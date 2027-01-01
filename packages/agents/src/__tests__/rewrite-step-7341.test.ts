@@ -186,6 +186,19 @@ describe("rewriteStep with references written as bare ids", () => {
     expect(checkRewriteSteps(flow([writer, declared("ghost")]))).toEqual(invalid("unknown rewriteStep"));
     expect(checkRewriteSteps(flow([{ ...draft, metadata: {}, data: { example } }]))).toEqual({ ok: true });
   });
+  it("follows no reference object and reads no definitions in a payload", () => {
+    const writes = (example: unknown) => ({ ...draft, data: { example } });
+    const dangling = { nodes: [{ $component_ref: "missing" }] };
+    expect(checkRewriteSteps(flow([writes(dangling), file]))).toEqual({ ok: true });
+    const table = { ghost: { ...node("ghost", "LlmNode"), metadata: { cinatra: { rewriteStep: "nobody" } } } };
+    const nodes = [{ $component_ref: "ghost" }];
+    const shape = { component_type: "Flow", id: "sample" };
+    for (const example of [{ ...shape, $referenced_components: table, nodes }, { ...shape, nodes, $referenced_components: table }])
+      expect(checkRewriteSteps(flow([writes(example), file]))).toEqual({ ok: true });
+    const inner = { component_type: "Flow", id: "inner", nodes: [{ $component_ref: "g" }], $referenced_components: { g: node("g", "LlmNode") } };
+    const held = { $referenced_components: { inner }, use: { $component_ref: "inner" } };
+    expect(checkRewriteSteps(flow([writes(held), declared("g")]))).toEqual(invalid("unknown rewriteStep"));
+  });
 });
 
 describe("walkComponents", () => {

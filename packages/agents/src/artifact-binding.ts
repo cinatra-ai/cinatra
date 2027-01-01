@@ -942,8 +942,6 @@ export type WalkedComponent = {
   owner: string;
   /** It is a reference that resolves nowhere. */
   unresolved: boolean;
-  /** It stands in a step's payload, not where a component holds another. */
-  payload: boolean;
 };
 
 /** The keys under which a component holds another one: the loader's own list. */
@@ -975,9 +973,11 @@ type Place = "component" | "definitions" | "payload";
  * one of the keys that hold components. A string in a step's payload stays a
  * string. `value` is a component.
  * The publishing-route check and the rewrite-step check read a flow through
- * this one walk.
+ * this one walk. The first reads every object. With `heldOnly` only what a
+ * component holds is read, its `$referenced_components` and those keys, so
+ * nothing in a step's payload is read or followed.
  */
-export function* walkComponents(value: unknown, outer: readonly Record<string, unknown>[], owner: string): Generator<WalkedComponent> {
+export function* walkComponents(value: unknown, outer: readonly Record<string, unknown>[], owner: string, heldOnly = false): Generator<WalkedComponent> {
   const seen = new Set<object>();
   const stack: Array<[unknown, readonly Record<string, unknown>[], string, Place]> = [[value, outer, owner, "component"]];
   while (stack.length > 0) {
@@ -998,13 +998,13 @@ export function* walkComponents(value: unknown, outer: readonly Record<string, u
       const scope = typeof ref === "string" ? scopes.find((s) => Object.prototype.hasOwnProperty.call(s, ref)) : undefined;
       target = scope ? scope[ref as string] : undefined;
     }
-    yield { component, scopes, owner: who, unresolved: refers && (!target || typeof target !== "object"), payload: place === "payload" };
+    yield { component, scopes, owner: who, unresolved: refers && (!target || typeof target !== "object") };
     if (target && typeof target === "object") stack.push([target, scopes, who, "component"]);
     for (const [key, child] of Object.entries(component)) {
       if (place === "definitions") stack.push([child, scopes, who, "component"]);
       else if (place === "component" && HOLDS.has(key)) stack.push([asReferences(child), scopes, who, "component"]);
       else if (place === "component" && key === "$referenced_components") stack.push([child, scopes, who, "definitions"]);
-      else stack.push([child, scopes, who, "payload"]);
+      else if (!heldOnly) stack.push([child, scopes, who, "payload"]);
     }
   }
 }
@@ -1051,9 +1051,8 @@ export function checkRewriteSteps(
   const note = (component: Component | null) => {
     if (component && Object.prototype.hasOwnProperty.call(flagsOf(component), "rewriteStep")) declaring.add(component);
   };
-  for (const { component, scopes, unresolved, payload } of walkComponents(document, [registry], "flow")) {
+  for (const { component, scopes, unresolved } of walkComponents(document, [registry], "flow", true)) {
     if (unresolved) unread = true;
-    if (payload) continue;
     note(component);
     // A flow as the loader reads it: by its kind, or by its shape when it has none.
     const isFlow = isFlowKind(component) || (component.component_type == null && isFlowDefinition(component));
