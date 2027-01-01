@@ -47,6 +47,7 @@ const TAKEN_FROM_THE_CHECK: Record<string, string> = {
   FILE_LIST_RULES: "names of rules, for the list of settings",
   MORE_ROLE_RULES: "names of rules, for the list of settings",
   RULES_BY_PART: "names of rules, for the list of settings",
+  RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION: "names of rules, for the list of settings",
   ScannerError: "the class of a failure to read a file; the thread hands its name over",
   agentFilesShippedFromTree: "which files of a repository the agent ships: an input of the entry",
   connectorConnectionProblems: "only asks whether the list of sign-in methods is well formed, before the application compares it with its own library; the entry reports what it finds, and nothing of it is reported here",

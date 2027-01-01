@@ -150,7 +150,7 @@ describe("T6: every resume carries the node list through mintResumeRunTokenMetad
     expect(Object.keys(await mintResumeRunTokenMetadata("R1"))).toEqual([CINATRA_RUN_TOKEN_MESSAGE_KEY, ANSWER_MARK]);
   });
 
-  it("each of the four resume callers sends that function's result as the message metadata", () => {
+  it("each resume sender includes the snapshot metadata", () => {
     const root = path.resolve(__dirname, "..");
     // cinatra#4245: the paused-run resumes run under the pause claim. The WayFlow approve
     // mints in prepareWayflowResume and sends prepared.metadata; the MCP resume mints in
@@ -158,7 +158,6 @@ describe("T6: every resume carries the node list through mintResumeRunTokenMetad
     const roads: Record<string, RegExp[]> = {
       "review-task-actions.ts": [/const metadata = await mintResumeRunTokenMetadata\(/, /metadata: prepared\.metadata/],
       "run-resume-under-claim.ts": [/const resumeMetadata = await mintResumeRunTokenMetadata\(/, /metadata: resumeMetadata/],
-      "orchestrator-actions.ts": [/const resumeMetadata = await mintResumeRunTokenMetadata\(/, /metadata: resumeMetadata/],
       "artifact-review-resume-delivery.ts": [
         /const metadata = await mintResumeRunTokenMetadata\(/,
         /resumeMetadata: metadata/,
@@ -169,6 +168,8 @@ describe("T6: every resume carries the node list through mintResumeRunTokenMetad
       const source = readFileSync(path.join(root, file), "utf8");
       for (const pin of pins) expect(source, file).toMatch(pin);
     }
+    // The resume after a stop reopens the recorded question and sends nothing.
+    expect(readFileSync(path.join(root, "orchestrator-actions.ts"), "utf8")).not.toContain("sendTask(");
   });
 
   it("the initial dispatch sends the list (empty when none) and the attempt it bound as the message metadata", () => {

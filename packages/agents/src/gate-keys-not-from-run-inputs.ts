@@ -52,6 +52,15 @@ export const GATE_OF_REVIEW_STEP = "x-gate-of-review-step";
  */
 export const GATE_SIGNED_CHOICE_NODE = "x-gate-signed-choice-node";
 
+/**
+ * cinatra#6472: the drafts a paused run could file, as they stood when it paused. Only the host writes it, into the stored
+ * record (`storedPauseSchema`), and only the filing reads it there; a schema read back for a screen does not carry it.
+ */
+export const GATE_DRAFTS_TO_FILE = "x-gate-drafts-to-file";
+
+/** By filing step: the digest of its draft and the answer that files it. All of one attempt of the run. */
+export type PausedDrafts = { attempt: string; steps: Record<string, { digest: string; field: string; value: string }> };
+
 /** The string entries of a list, or none when the value is not a list. */
 export function readKeyList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -127,15 +136,19 @@ export function storeGateSchema(schema: Record<string, unknown>): Record<string,
 
 /**
  * The schema of a pause as its record stores it. Both writers of that record use this, for every kind of pause: the list
- * step comes from the host's own field beside the schema, and a schema that brings the key itself loses it.
+ * step and the drafts come from the host's own fields beside the schema, and a schema that brings such a key loses it.
  */
-export function storedPauseSchema(pause: { inputSchema?: Record<string, unknown>; signedChoiceNode?: string }): Record<string, unknown> {
-  const schema = withoutKeys(storeGateSchema(pause.inputSchema ?? {}), [GATE_SIGNED_CHOICE_NODE]);
-  return pause.signedChoiceNode === undefined ? schema : { ...schema, [GATE_SIGNED_CHOICE_NODE]: pause.signedChoiceNode };
+export function storedPauseSchema(pause: { inputSchema?: Record<string, unknown>; signedChoiceNode?: string;
+  draftsToFile?: PausedDrafts }): Record<string, unknown> {
+  return {
+    ...withoutKeys(storeGateSchema(pause.inputSchema ?? {}), [GATE_SIGNED_CHOICE_NODE, GATE_DRAFTS_TO_FILE]),
+    ...(pause.signedChoiceNode === undefined ? {} : { [GATE_SIGNED_CHOICE_NODE]: pause.signedChoiceNode }),
+    ...(pause.draftsToFile === undefined ? {} : { [GATE_DRAFTS_TO_FILE]: pause.draftsToFile }),
+  };
 }
 
 export function restoreGateSchema(schema: Record<string, unknown>): Record<string, unknown> {
-  return mapGateSchema(schema, false);
+  return withoutKeys(mapGateSchema(schema, false), [GATE_DRAFTS_TO_FILE]);
 }
 
 function mapGateSchema(schema: Record<string, unknown>, writing: boolean): Record<string, unknown> {

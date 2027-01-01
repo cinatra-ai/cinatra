@@ -264,7 +264,7 @@ import { createZipBuffer, readZipFiles } from "../zip-helpers";
 import { publishAgentPackageFromGitDir } from "../verdaccio/client";
 import { __resetRegistryCacheForTests } from "../oas-compiler";
 import type { ImportCheck } from "../import-check";
-import { checkExtensionFiles } from "../../../extensions/check/src/index.mjs";
+import { checkExtensionFiles, RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION } from "../../../extensions/check/src/index.mjs";
 import { requireAdminSession } from "@/lib/auth-session";
 import { readInstalledExtensionsByPackageNames } from "@cinatra-ai/extensions/canonical-store";
 import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
@@ -1062,9 +1062,13 @@ describe("agent_import reports what the common check finds", () => {
     ).findings as Array<{ rule: string; severity?: string; file: string; detail: string }>;
     expect(expected.some((finding) => finding.file === "tools/run.py")).toBe(true);
     expect(check).toMatchObject({ state: "checked", checkedAs: "agent" });
-    // The check names a finding that blocks nothing "advisory"; one without a severity is an error.
+    // The check names a finding that blocks nothing "advisory"; one without a severity is an error. The
+    // import refuses nothing by the rules that refuse only before an installation, so it calls them warnings (cinatra#7019).
+    const blocksNothing = (rule: string, severity?: string) => severity === "advisory" || RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION.includes(rule);
+    expect(RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION).toBeDefined();
+    expect(RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION).toContain("flow.output-without-source");
     expect(check.findings).toEqual(
-      expected.map(({ rule, severity, file, detail }) => ({ rule, severity: severity === "advisory" ? "warning" : "error", file, message: detail })),
+      expected.map(({ rule, severity, file, detail }) => ({ rule, severity: blocksNothing(rule, severity) ? "warning" : "error", file, message: detail })),
     );
     expect(new Set(check.findings?.map((finding) => finding.severity))).toEqual(new Set(["error", "warning"]));
     expect(state.createCalls[0]!.status ?? "draft").toBe("draft");

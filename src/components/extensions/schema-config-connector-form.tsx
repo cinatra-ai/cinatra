@@ -506,7 +506,10 @@ export function SchemaConfigConnectorForm({
     // observable "connect -> connected" outcome on a connector that declares NO
     // Disconnect (the multi-connection Setup tab: Connect only), where the
     // buttons do not change.
+    // A fieldset is never narrower than its content unless told so, and the tab
+    // row below scrolls sideways only inside a form that fits the window.
     <FieldSet
+      className="min-w-0"
       data-testid="schema-config-form"
       data-package={packageName}
       data-connected={connected ? "" : undefined}

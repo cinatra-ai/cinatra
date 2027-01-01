@@ -45,6 +45,8 @@ const shared = vi.hoisted(() => ({
   dispatchRunWaitTransition: vi.fn(async () => undefined),
   /** The status a later read of the run finds. */
   committedStatus: undefined as string | undefined,
+  /** The run was stopped at a question and keeps its conversation. */
+  keptConversation: false,
 }));
 
 vi.mock("../db", async () => {
@@ -101,10 +103,12 @@ vi.mock("../db", async () => {
   // cinatra#2485 C: the `→queued` dispatch edge now asserts the run's install
   // scope before the org-write guard runs, so the fake answers the guard's two
   // reads — the run row and its org-scoped template.
-  const { agentRuns, agentTemplates } = await import("../schema");
+  const { agentRuns, agentRunWaitingConversations, agentTemplates } = await import("../schema");
   const select = () => ({
     from: (table: unknown) => ({
-      where: () => Object.assign(Promise.resolve(shared.committedStatus ? [{ status: shared.committedStatus }] : []), {
+      where: () => Object.assign(Promise.resolve(
+        table === agentRunWaitingConversations ? (shared.keptConversation ? [{ runId: "run-1" }] : [])
+          : shared.committedStatus ? [{ status: shared.committedStatus }] : []), {
         limit: async () =>
           table === agentRuns
             ? [{ id: "run-1", templateId: "tmpl-1", orgId: "org-1", runBy: "user-1" }]
@@ -210,6 +214,7 @@ beforeEach(() => {
   shared.kernelAnswers.organization = { archivedAt: null, archiveEpoch: 0 };
   shared.kernelAnswers.leaseHeld = false;
   shared.committedStatus = undefined;
+  shared.keptConversation = false;
 });
 
 describe("transitionRunStatus — an ended run that goes on keeps its log (cinatra#7854)", () => {
@@ -251,6 +256,19 @@ describe("transitionRunStatus — an ended run that goes on keeps its log (cinat
       expireRunStream.mockImplementation(async () => undefined);
       shared.keepRunStream.mockImplementation(async () => undefined);
     }
+  });
+
+  it.each([
+    ["stopped", true, [[RUN], [RUN, 30 * 86400]]],
+    ["stopped", false, [[RUN]]],
+    ["failed", true, [[RUN]]],
+  ] as const)("a run that ends as %s, its conversation kept: %s, gets the expiry that fits", async (to, kept, set) => {
+    shared.committedStatus = to;
+    shared.keptConversation = kept;
+    await transitionRunStatus(RUN, "pending_approval", to, undefined, SESSION);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(expireRunStream.mock.calls).toEqual(set);
+    expect(shared.keepRunStream).not.toHaveBeenCalled();
   });
 
   it("a look follows the change that corrects too", async () => {
