@@ -112,6 +112,9 @@ describe("conformance-gate — published files checked for private names (cinatr
     { file: "docs/GUIDE.MD", pkg: { files: ["docs"] }, expected: privateRepo },
     { file: "NOTICE", pkg: { files: ["src", "NOTICE*"] }, expected: privateRepo },
     { file: "src/blob.bin", pkg: { files: ["src"] }, lead: "\0", expected: null },
+    // GitHub and the name system read these names without regard to capitals (cinatra#8725).
+    { file: "src/capitals-repo.js", pkg: { files: ["src"] }, name: repo.toUpperCase(), expected: privateRepo },
+    { file: "src/capitals-host.js", pkg: { files: ["src"] }, name: ["db", "Internal", "Cinatra", "AI"].join("."), expected: internalHost },
   ])("$file yields $expected", ({ file, pkg, name = repo, extra, lead = "", expected }) => {
     const files = cleanConnectorFiles({ pkg });
     const pkgDir = writeFixture({ ...files, ...extra, [file]: `${lead}${files[file] ?? ""}// ${name}\n` });
@@ -2957,5 +2960,57 @@ describe("conformance-gate — cinatra.artifact.ui.sdkAbiRange must ADMIT the SD
     }
     rmSync(sdkRoot, { recursive: true, force: true });
     expect(actual).toEqual(cases.map(([range, ok]) => ({ range, findings: ok ? 0 : 1, namesAbi: true })));
+  });
+});
+
+describe("conformance-gate — what npm publishes, for display entries and the model rule (cinatra#8725)", () => {
+  const blocks = [
+    { rule: "manifest.artifact-ui-entry-out-of-scope", entry: "detail.tsx", fixture: () => artifactUiFixture({ ui: validUiBlock() }) },
+    {
+      rule: "manifest.artifact-ui-registry-item-entry-out-of-scope",
+      entry: "registry/stat-tile.tsx",
+      fixture: () => registryItemsFixture({ ui: { abiVersion: 1, sdkAbiRange: GEN_UI_RANGE, registryItems: [statTile()] } }),
+    },
+    { rule: "manifest.chat-views-entry-out-of-scope", entry: "views/chart.tsx", fixture: () => connectorWithViews({ abiVersion: 1, entries: [validViewEntry] }) },
+  ];
+  const cases = [
+    { name: "a pattern in files publishes the entry", files: ["src/**", "cinatra"], ignored: false, count: 0 },
+    { name: "an ignore file leaves the entry out", files: ["src", "cinatra"], ignored: true, count: 1 },
+  ];
+  const found = (files) => {
+    const pkgDir = writeFixture(files);
+    try {
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.infra).toBe(false);
+      return result.blocking;
+    } finally {
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
+  };
+
+  it.each(blocks.flatMap((block) => cases.map((one) => ({ ...block, ...one }))))("$rule: $name", ({ rule, entry, fixture, files, ignored, count }) => {
+    const out = fixture();
+    out["package.json"] = JSON.stringify({ ...JSON.parse(out["package.json"]), files }, null, 2);
+    if (ignored) out["src/.npmignore"] = `${entry}\n`;
+    expect(found(out).filter((f) => f.rule === rule)).toHaveLength(count);
+  });
+
+  // `src/` is always read. Outside it the model rule reads what npm publishes and the start file.
+  it("the model rule reads src/, the published files and the start file", () => {
+    const load = 'import "openai";\n';
+    const blocking = found({
+      ...cleanConnectorFiles({
+        pkg: {
+          main: "boot.ts",
+          exports: { ".": "./src/index.ts", "./register": "./entry/register.ts" },
+          files: ["src", "!src/dev", "tools", "!tools/dev", "cinatra"],
+        },
+      }),
+      "entry/register.ts": `${load}export function register() {}\n`,
+      "boot.ts": load,
+      "tools/dev/probe.ts": load,
+      "src/dev/probe.ts": load,
+    });
+    expect(blocking.filter((f) => f.rule === "connector.asks-model").map((f) => f.file).sort()).toEqual(["boot.ts", "entry/register.ts", "src/dev/probe.ts"]);
   });
 });

@@ -55,6 +55,38 @@ export type ExtensionArtifactContent = {
   totalBytes: number;
 };
 
+/** Takes a stored file piece by piece. `whole`, asked once after the last piece, says whether it is the
+ *  recorded revision: its recorded size and, where one is recorded, its hash. */
+export function compareWithRecorded(recorded: { sizeBytes: number; sha256?: string }) {
+  const hash = createHash("sha256");
+  let size = 0;
+  return {
+    add(bytes: Uint8Array): void {
+      size += bytes.length;
+      hash.update(bytes);
+    },
+    whole: (): boolean =>
+      size === recorded.sizeBytes && (!recorded.sha256 || hash.digest("hex") === recorded.sha256),
+  };
+}
+
+/** Whether these bytes are the whole recorded revision. */
+export function isWholeAsRecorded(bytes: Uint8Array, recorded: { sizeBytes: number; sha256?: string }): boolean {
+  const file = compareWithRecorded(recorded);
+  file.add(bytes);
+  return file.whole();
+}
+
+/** Exactly the text that these bytes hold, a byte order mark included, or null
+ *  when they are not valid UTF-8. No byte is ever replaced. */
+export function exactUtf8Text(bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * THE ONE READER of a representation's text, capped. No admission and no audit
  * of its own: the two callers differ only in the perimeter around them — the
@@ -138,23 +170,20 @@ export async function readArtifactRepresentationText(input: {
   const buf = Buffer.concat(chunks);
   let text: string;
   if (request.wholeAsRecorded) {
-    if (
-      buf.length !== resolved.sizeBytes ||
-      (resolved.sha256 && createHash("sha256").update(buf).digest("hex") !== resolved.sha256)
-    ) {
+    if (!isWholeAsRecorded(buf, resolved)) {
       throw new ArtifactContentRefusal(
         "not-as-recorded",
         `artifact_content_read: the bytes read of representation ${revisionId} are not the whole recorded revision`,
       );
     }
-    try {
-      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf);
-    } catch {
+    const exact = exactUtf8Text(buf);
+    if (exact === null) {
       throw new ArtifactContentRefusal(
         "not-utf8",
         `artifact_content_read: representation ${revisionId} is not valid UTF-8`,
       );
     }
+    text = exact;
   } else {
     text = buf.toString("utf8");
   }

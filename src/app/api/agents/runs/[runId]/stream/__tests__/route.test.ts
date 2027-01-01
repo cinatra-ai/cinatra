@@ -79,6 +79,19 @@ describe("GET /api/agents/runs/[runId]/stream", () => {
     expect(roles).toMatchObject({ platformRole: "member", actorOrganizationId: "org-1" });
   });
 
+  it.each([
+    ["the entry a page names, when it sends no header", "?after=5-0", null, "5-0"],
+    ["the header before the entry in the address", "?after=5-0", "7-1", "7-1"],
+    ["the entry in the address, when the header is no entry id", "?after=5-0", "newest", "5-0"],
+    ["the start, when neither is an entry id", "?after=5", null, undefined],
+  ])("reads the log after %s", async (_what, query, header, fromId) => {
+    requireAuthSession.mockResolvedValue(sessionFor("user-self", "org-1"));
+    readAgentRunById.mockResolvedValue({ id: "run-1", status: "stopped" });
+    const res = await GET(new Request(`${streamReq().url}${query}`, header ? { headers: { "last-event-id": header } } : {}), ctx("run-1"));
+    await res.text();
+    expect(subscribeToRunStreamWithId).toHaveBeenCalledWith("run-1", expect.objectContaining({ fromId }));
+  });
+
   it("returns 403 on a forbidden AuthzError and NEVER subscribes to the stream", async () => {
     requireAuthSession.mockResolvedValue(sessionFor("user-b", "org-b"));
     readAgentRunById.mockRejectedValue(

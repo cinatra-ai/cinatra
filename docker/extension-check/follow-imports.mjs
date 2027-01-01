@@ -1,8 +1,8 @@
 // The import step of the check service, run in a Node process of its own (imports.mjs):
 //
-//   node --experimental-import-meta-resolve follow-imports.mjs <empty folder>
+//   node --experimental-import-meta-resolve follow-imports.mjs <empty folder> [--installed]
 //
-// It reads a package tarball from its input and prints its findings as JSON. Nothing of
+// It reads a package tarball from its input and prints `{ findings, installed }` as JSON. Nothing of
 // the package is run: its code is parsed as text, and Node is only asked where an import
 // leads. For that the files stand below the folder, each empty but the package.json ones,
 // the only content Node reads to answer. Code is read from the tarball, never from disk.
@@ -32,6 +32,7 @@ import { builtInRules } from "../../packages/extensions/check/src/constants.mjs"
 import { fileNotInPackage, FOLLOWED_FILES_LIMIT, libraryNotInPackage, tooManyFiles } from "../../packages/extensions/check/src/import-findings.mjs";
 import { readPackageTarball } from "../../packages/extensions/check/src/read-tarball.mjs";
 import { TarballError } from "../../packages/extensions/check/src/tarball-error.mjs";
+import { installedPackages } from "./known-bad.mjs";
 
 // The answer of the service takes fewer.
 const FINDINGS_LIMIT = 1000;
@@ -423,8 +424,11 @@ function standIns(files, pkg) {
     .filter(([name]) => !paths.some((path) => path.startsWith(`node_modules/${name}/`)));
 }
 
-/** Writes the package below `folder` and follows its imports. A refused tarball has a finding of the common check. */
-export async function followImports(bytes, folder) {
+/**
+ * Writes the package below `folder` and follows its imports. A refused tarball has a finding of the common check.
+ * `collect` is given the files, for the list step.
+ */
+export async function followImports(bytes, folder, collect = () => {}) {
   const none = { findings: [] };
   let entries;
   try {
@@ -434,6 +438,7 @@ export async function followImports(bytes, folder) {
     throw error;
   }
   const files = new Map(entries.map(({ path, bytes }) => [path, bytes]));
+  collect(files);
   let pkg;
   try {
     pkg = JSON.parse(Buffer.from(files.get("package.json")).toString("utf8"));
@@ -481,5 +486,9 @@ export async function followImports(bytes, folder) {
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const parts = [];
   for await (const part of process.stdin) parts.push(part);
-  process.stdout.write(JSON.stringify(await followImports(Buffer.concat(parts), process.argv[2])));
+  let installed;
+  // Only where a list is given.
+  const collect = process.argv[3] === "--installed" ? (files) => (installed = installedPackages(files)) : undefined;
+  const followed = await followImports(Buffer.concat(parts), process.argv[2], collect);
+  process.stdout.write(JSON.stringify({ ...followed, installed }));
 }
