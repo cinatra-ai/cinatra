@@ -1,6 +1,6 @@
 import "server-only";
 
-import { type AnswerProducer, LOG_EVENT_MS, pause, startAnswer, streamFailed } from "@/lib/assistant-runtime/answer-run";
+import { type AnswerProducer, logTooLong, pause, startAnswer, streamFailed } from "@/lib/assistant-runtime/answer-run";
 import {
   bindThreadContainerIfUnbound,
   createAssistantThread,
@@ -401,13 +401,12 @@ export async function streamAgUiChatTurn(params: {
       // the time again.
       if (logComplete && !sawEnd && !tail.aborted) {
         await new Promise<void>((resolve) => {
-          let silent: NodeJS.Timeout | undefined;
+          let stopClock = logTooLong(resolve);
           heard = () => {
-            clearTimeout(silent);
-            silent = setTimeout(resolve, LOG_EVENT_MS);
+            stopClock();
+            stopClock = logTooLong(resolve);
           };
-          heard();
-          void reading.then(() => { clearTimeout(silent); resolve(); });
+          void reading.then(() => { stopClock(); resolve(); });
         });
       }
       // The log broke and has no end, so THIS consumer gets one directly.

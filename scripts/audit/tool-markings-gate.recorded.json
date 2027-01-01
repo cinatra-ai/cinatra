@@ -34,8 +34,6 @@
     {"item": "@cinatra-ai/email-connector: email_sender_addresses_list", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/gmail-connector: gmail_aliases_list", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/gmail-connector: gmail_aliases_refresh", "issue": "cinatra#6435"},
-    {"item": "@cinatra-ai/gmail-connector: gmail_email_find_reply", "issue": "cinatra#6435"},
-    {"item": "@cinatra-ai/gmail-connector: gmail_email_send", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/gmail-connector: gmail_status", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/google-appointment-schedules-connector: appointment_schedule_add", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/google-appointment-schedules-connector: appointment_schedule_list", "issue": "cinatra#6435"},

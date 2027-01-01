@@ -28,7 +28,9 @@ import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
 
 /** How long the log may take for ONE event. Each event has this time from its own start:
  *  a slow log is not a broken one, however many events wait. */
-export const LOG_EVENT_MS = 10_000;
+const LOG_EVENT_MS = 10_000;
+/** The limit is counted in steps of this length. */
+const STEP_MS = 1_000;
 /** When a renewal got no reply for this time, the next one does not wait for it. The pool
  *  waits longer than a place is kept. */
 const RENEW_REPLY_MS = 5_000;
@@ -58,6 +60,27 @@ export type AnswerProducer = (
 const STREAM_FAILED = "The assistant stream failed. Please try again.";
 export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Start a clock that says when the log took too long, and get the function that stops it.
+ *
+ * Only time in which this process ran counts. One slow query can hold up the whole process,
+ * and the log cannot be heard, or asked its second question, in that time. So a step that
+ * ends much too late is not counted.
+ */
+export function logTooLong(tooLong: () => void): () => void {
+  let left = LOG_EVENT_MS;
+  let from = performance.now();
+  const steps = setInterval(() => {
+    const now = performance.now();
+    if (now - from < 2 * STEP_MS) left -= STEP_MS;
+    from = now;
+    if (left > 0) return;
+    clearInterval(steps);
+    tooLong();
+  }, STEP_MS);
+  return () => clearInterval(steps);
+}
+
 /** What a reader hears when the log, or the row, did not take the end of an answer. */
 export const streamFailed = (threadId: string, runId: string): AgUiEvent => ({
   type: "RUN_ERROR",
@@ -72,14 +95,12 @@ export const streamFailed = (threadId: string, runId: string): AgUiEvent => ({
  *  would strand every subscriber without a terminal frame, so the adapter
  *  surfaces the failure instead of swallowing it. No reply in time is a failure too. */
 async function publishToRunLog(runId: string, event: AgUiEvent): Promise<void> {
-  let late: NodeJS.Timeout | undefined;
+  let stopClock = (): void => {};
   const limit = new Promise<never>((_, reject) => {
-    const tooLate = () => reject(new Error("The log of the run did not reply."));
-    // A process that stood still, for a slow query, first reads the replies that wait for it.
-    late = setTimeout(() => setImmediate(tooLate), LOG_EVENT_MS);
+    stopClock = logTooLong(() => reject(new Error("The log of the run did not reply.")));
   });
   const written = xaddRunEvent(runId, { channel: "ag-ui", ...(event as unknown as Record<string, unknown>) });
-  await Promise.race([written, limit]).finally(() => clearTimeout(late));
+  await Promise.race([written, limit]).finally(stopClock);
 }
 
 /**

@@ -248,6 +248,7 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
   it.each<[string, string | null, End[], Array<[heard: boolean | string, row: string]>]>([
     ["one end", null, [DONE], [[true, "completed, done, All"]]],
     ["an end without a text", null, [NO_TEXT], [[true, "error, error, no text"]]],
+    ["an end without a text, of an answer that has one", `UPDATE ${TURNS} SET content = '{"content":"Old"}' WHERE thread_id = $1`, [NO_TEXT], [[true, "error, error, Old"]]],
     ["the same end again, for a reply that was lost", null, [DONE, DONE, HALF],
       [[true, "completed, done, All"], [true, "completed, done, All"], [false, "completed, done, All"]]],
     ["another end after the first one", null, [HALF, DONE, { status: "error", content: text("More") }],

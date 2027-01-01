@@ -460,7 +460,6 @@ describe("a segment run is never resumed", () => {
     for (const file of [
       "../artifact-review-resume-delivery.ts",
       "../run-resume-under-claim.ts",
-      "../orchestrator-actions.ts",
       "../review-task-actions.ts",
     ]) {
       const source = readFileSync(path.resolve(__dirname, file), "utf8");

@@ -333,6 +333,7 @@ describe("the MIRROR-WON ordering (the field's normal one)", () => {
     const res = await run(turn);
     expect(res.status).toBe(200);
     expect(claimAnswer).toHaveBeenCalled();
+    expect(endAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: "completed" }));
   });
 
   it("an ALREADY-BOUND thread is left in the home it has — a later turn is a producer change, never a re-homing", async () => {
