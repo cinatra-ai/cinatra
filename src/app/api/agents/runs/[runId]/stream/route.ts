@@ -226,11 +226,27 @@ export async function GET(request: Request, context: RouteContext) {
             encoder.encode(`data: ${JSON.stringify(snapshotFrame)}\n\n`),
           );
         }
-        const gen = subscribeToRunStreamWithId(decodedRunId, {
-          signal: abortController.signal,
-          fromId,
-        });
-        for await (const item of gen) {
+        // cinatra#7462: the last stop in the log can be older than the run's state, when Resume committed and its start
+        // did not reach the log. Such a stop is left out, and the log is read on behind it. A stop commits before it is
+        // published, so the run's row is the newer word.
+        const readRunLog = async function* () {
+          for (let after = fromId; ; ) {
+            let oldStop: string | undefined;
+            for await (const item of subscribeToRunStreamWithId(decodedRunId, { signal: abortController.signal, fromId: after })) {
+              if (!("a2ui" in item) && item.id && item.event.type === "RUN_FINISHED" && item.event.status === "stopped") {
+                const now = await readAgentRunById(decodedRunId, actor, roles);
+                if (now && now.status !== "stopped") {
+                  oldStop = item.id;
+                  break;
+                }
+              }
+              yield item;
+            }
+            if (!oldStop || closed) return;
+            after = oldStop;
+          }
+        };
+        for await (const item of readRunLog()) {
           if (closed) break;
           if ("a2ui" in item) {
             // The run's A2UI frames (cinatra#5650) come off the same per-run
