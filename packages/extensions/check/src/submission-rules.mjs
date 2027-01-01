@@ -212,8 +212,9 @@ function installScripts(name, bytes) {
 
 /**
  * The findings for a submitted package, in the order of its paths. On the road
- * `submission` each is an error; on the road `install`, which refuses nothing new,
- * each is a warning.
+ * `submission` each is an error, but for the setup page that only the image draws,
+ * which is a warning; on the road `install`, which refuses nothing new, each is a
+ * warning.
  */
 export async function checkSubmissionFiles(files, { road = "submission" } = {}) {
   if (road !== "submission" && road !== "install") throw new ScannerError("the road is neither submission nor install; the check fails closed.");
