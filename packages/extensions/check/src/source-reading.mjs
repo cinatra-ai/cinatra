@@ -6,11 +6,12 @@
 import { loadTypeScriptParser } from "./conformance-rules.mjs";
 
 // In a file that can run a text every text is read: which of them reaches the run cannot be told
-// from the tree. Such a file names one of these,
-const RUNNER_NAMES = new Set(["eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "Worker", "SharedWorker", "Blob", "constructor", "Bun", "Deno"]);
-// (as a name or as a text of its own) or calls one of these,
-const RUNNER_CALLS = new Set(["runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile", "getBuiltinModule"]);
-// or gives one of these a text as the function to run, also through `call`, `apply` and `bind`,
+// from the tree. Such a file names one of these, as a name or as a text of its own,
+const RUNNER_NAMES = new Set([
+  "eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "constructor", "Worker", "SharedWorker", "Blob", "Bun", "Deno",
+  "runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile", "getBuiltinModule",
+]);
+// or names a timer other than to call it there, or calls one with a text,
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 // or writes the name of a module that runs code or writes files that can then be loaded, or of a path
 // below it,
@@ -77,6 +78,17 @@ function holdsText(ts, root) {
     return !found;
   });
   return found;
+}
+
+/** Whether `node`, the name of a timer, is what is called right there (`f(…)`, `a.f(…)`, `a["f"](…)`), or stands in a type. */
+function calledOrTyped(ts, node) {
+  let at = node;
+  const owner = at.parent;
+  if ((ts.isPropertyAccessExpression(owner) && owner.name === at) || (ts.isElementAccessExpression(owner) && owner.argumentExpression === at)) at = owner;
+  while (ts.isQualifiedName(at.parent)) at = at.parent;
+  if (ts.isTypeQueryNode(at.parent)) return true;
+  while (ts.isParenthesizedExpression(at.parent) || ts.isAsExpression(at.parent) || ts.isSatisfiesExpression(at.parent) || ts.isNonNullExpression(at.parent) || ts.isTypeAssertionExpression(at.parent)) at = at.parent;
+  return ts.isCallExpression(at.parent) && at.parent.expression === at;
 }
 
 /** The place of what stands inside the delimiters of a text. */
@@ -163,7 +175,7 @@ function readTree(ts, sf, code) {
         if (node.moduleSpecifier) reexport(node.moduleSpecifier.text);
         else for (const e of named ?? []) if (!e.isTypeOnly) reexport(imported.get((e.propertyName ?? e.name).text));
       }
-    } else if (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)) reexport(imported.get(node.expression.text));
+    } else if (ts.isExportAssignment(node) && ts.isIdentifier(unwrapped(ts, node.expression))) reexport(imported.get(unwrapped(ts, node.expression).text));
     else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const args = node.arguments ?? [];
       const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
@@ -172,16 +184,9 @@ function readTree(ts, sf, code) {
         moduleName(args[0]);
         if (args[0] && !ts.isStringLiteralLike(unwrapped(ts, args[0]))) runsText = true;
       }
-      const called = unwrapped(ts, node.expression);
-      const through = (name === "call" || name === "apply" || name === "bind") && ts.isPropertyAccessExpression(called) ? lastName(ts, called.expression) : null;
-      if (RUNNER_CALLS.has(name)) runsText = true;
-      // What a timer runs is its first argument; through `call` and `bind` the second, through
-      // `apply` the first of the list that stands there.
-      let handler = through === null ? args[0] : args[1];
-      if (name === "apply" && handler && ts.isArrayLiteralExpression(handler)) handler = handler.elements[0];
-      if (TIMERS.has(through ?? name) && handler && holdsText(ts, handler)) runsText = true;
+      if (TIMERS.has(name) && args[0] && holdsText(ts, args[0])) runsText = true;
     } else if (ts.isIdentifier(node)) {
-      if (RUNNER_NAMES.has(node.text)) runsText = true;
+      if (RUNNER_NAMES.has(node.text) || (TIMERS.has(node.text) && !calledOrTyped(ts, node))) runsText = true;
     } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
       const of = lastName(ts, node.expression);
       if (of === "ctx") ports.push(node.name.text);
@@ -191,6 +196,7 @@ function readTree(ts, sf, code) {
       const [start, end] = inside(ts, sf, node);
       const written = !ts.isJsxText(node) && !ts.isRegularExpressionLiteral(node);
       if (written && (RUNNER_NAMES.has(node.text) || RUNNER_MODULE_RE.test(node.text) || RUN_FLAG_RE.test(node.text) || SCRIPT_ADDRESS_RE.test(node.text))) runsText = true;
+      if (written && TIMERS.has(node.text) && !calledOrTyped(ts, node)) runsText = true;
       if (!(ts.isStringLiteral(node) && followsModuleWord(code, start - 1))) shown.push([start, end]);
     }
     return true;

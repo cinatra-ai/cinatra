@@ -2102,14 +2102,14 @@ pattern and the text between tags is not read. A module name in quotes after
 In a file that can run a text every text is read, as before: which text reaches
 the run cannot be told from the syntax tree. A file can run a text when it
 
-- names `eval`, `Function` or one of its async and generator forms, `Worker`,
-  `SharedWorker`, `Blob`, `Bun`, `Deno` or a `constructor`, as a name or as a
-  text of its own;
-- calls `runInContext`, `runInNewContext`, `runInThisContext`,
+- names, as a name or as a text of its own, `eval`, `Function` or one of its
+  async and generator forms, a `constructor`, `Worker`, `SharedWorker`, `Blob`,
+  `Bun`, `Deno`, `runInContext`, `runInNewContext`, `runInThisContext`,
   `compileFunction`, `Script`, `SourceTextModule`, `_compile` or
   `getBuiltinModule`;
-- gives `setTimeout` or `setInterval` a text as the function to run, also as one
-  of two choices or through `call`, `apply` and `bind`;
+- names `setTimeout` or `setInterval` other than to call it right there (an alias,
+  `bind`, `call`, `apply`), or calls one with a text as its first argument, also
+  as one of two choices;
 - loads a module whose name is not written out;
 - writes the name of `child_process`, `vm`, `worker_threads`, `module`,
   `cluster`, `inspector`, `repl` or `fs` (with or without `node:`), or of
@@ -2188,8 +2188,7 @@ the run cannot be told from the syntax tree. A file can run a text when it
 - A text that is built up elsewhere and run later: written in one file and handed
   to another file or to a package that runs it and is not named above, or to a
   page (a script element, markup, a `javascript:` address, a browser's
-  `evaluate`); or kept in a name and given to a timer, or run by a timer under
-  another name.
+  `evaluate`); or kept in a name and given to a timer.
 - A start file that exports through CommonJS (`module.exports`, `exports.name`).
 - A re-exported folder whose own `package.json` names another file in `main`:
   the release build takes that file, the rule reads the index file.

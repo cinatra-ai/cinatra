@@ -44,8 +44,8 @@ describe("a text that is only shown is no use", () => {
     ["a pattern", "export const a = /process.env|ctx.seed/;"],
     ["a type that is a text", 'export type A = "process.env";'],
     ["a key in quotes", 'export const a = { "process.env.A": "x" };'],
-    ["a text that a timer passes on to its function", 'setTimeout.call(window, console.log, 100, "process.env.A");'],
-    ["a text that a timer passes on through apply", 'setTimeout.apply(window, [console.log, 100, "process.env.A"]);'],
+    ["a text in a file whose timer is called right there", 'setTimeout(done, 1);\nexport const a = "process.env";'],
+    ["a text beside a type that names a timer", 'let t: ReturnType<typeof setTimeout> | typeof window.setInterval;\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
   });
@@ -121,6 +121,8 @@ describe("what the start file exports from", () => {
     ["an import that the file then exports", 'import { a } from "./boot";\nexport { a };'],
     ["an import exported under another name", 'import { a } from "./boot";\nexport { a as register };'],
     ["an import exported as the default", 'import a from "./boot";\nexport default a;'],
+    ["an import exported as the default in brackets", 'import a from "./boot";\nexport default (a);'],
+    ["an import exported as the default with a check of its type", 'import a from "./boot";\nexport default a satisfies unknown;'],
     ["all of a file imported and then exported", 'import * as life from "./boot";\nexport { life };'],
     ["an import by require that the file then exports", 'import register = require("./boot");\nexport { register };'],
     ["an import by require that is exported at once", 'export import boot = require("./boot");'],
@@ -203,6 +205,11 @@ describe("a text that is run is not only shown", () => {
     ["a timer called through call", 'setTimeout.call(window, "process.env.A", 1);', ENV],
     ["a timer bound to its text", 'window.setTimeout.bind(window, "process.env.A", 1)();', ENV],
     ["a timer given its text through apply", 'setTimeout.apply(window, ["process.env.A", 1]);', ENV],
+    ["a timer bound first and given its text later", 'window.setTimeout.bind(window)("process.env.A", 1);', ENV],
+    ["a timer kept under another name", 'const later = setTimeout;\nlater("process.env.A", 1);', ENV],
+    ["a timer applied through Reflect", 'Reflect.apply(setTimeout, window, ["process.env.A"]);', ENV],
+    ["a call of vm kept under another name", 'const run = host.runInThisContext;\nrun("process.env.A");', ENV],
+    ["a text that a timer passes on through call", 'setTimeout.call(window, console.log, 100, "process.env.A");', ENV],
     ["a constructor kept under a name", 'const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;\nawait new AsyncFn("return process.env.A")();', ENV],
     ["a constructor taken out of a value", 'const { constructor: Make } = async () => {};\nMake("return process.env.A")();', ENV],
     ["a constructor called through call", '(() => {}).constructor.call(null, "return process.env.A")();', ENV],
