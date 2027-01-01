@@ -47,9 +47,9 @@ vi.mock("../lifecycle-primitive", () => ({
   sourceSwitchExtension: async (id: string, source: Row["source"], opts: { version?: string }) =>
     change(id, { source, ...(opts.version ? { version: opts.version } : {}) }),
   recordExtensionDependencies: async (id: string, dependencies: unknown[]) => change(id, { dependencies }),
-  // The undo of a take-over in one write (#8816). It does not know the declaration.
-  putArchivedExtensionBack: async ({ id, source, version, dependencies }: Row) =>
-    change(id, { ["status"]: "archived", source, version, dependencies }) !== undefined,
+  // The undo of a take-over, in one write. It does not know the declaration.
+  prepareArchivedExtensionUndo: async ({ id, source, version, dependencies }: Row) => async () =>
+    void change(id, { ["status"]: "archived", source, version, dependencies }),
   deleteNonFinalizedCanonicalRow: async (id: string) => {
     store.rows = rows().filter((r) => r.id !== id);
   },
@@ -91,8 +91,6 @@ const live = [["iext_row", "active", declared("1.0.0")]];
 const liveWithNone = [["iext_row", "active", null]];
 const archived = [["iext_row", "archived", declared("1.0.0")]];
 const newArchived = [[expect.stringMatching(/^iext_/), "archived", null]];
-// The dispatcher leaves this one live today; whether it should is not the question here.
-const keptArchivedOrLive = [["iext_row", expect.any(String), declared("1.0.0")]];
 
 // The last two columns: what is left when the package is refused, and when the agent cannot be set up.
 const roads = [
@@ -100,7 +98,7 @@ const roads = [
   ["a first install of an upload", "install", upload, [], {}, [], newArchived],
   ["a retry of an install that never finished", "install", registry, [unfinishedRow()], {}, [], archived],
   ["a registry install over an archived record", "install", registry, [registryRow({ status: "archived" })], {},
-    keptArchivedOrLive, archived],
+    archived, archived],
   ["an upload over an archived record", "install", upload, [uploadedRow({ status: "archived" })], {}, archived, archived],
   ["an update from the registry", "update", registry, [registryRow()], {}, live, live],
   ["an update of a record that holds none", "update", registry, [registryRow({ assistantDeclaration: null })], {},
@@ -209,7 +207,7 @@ it.each([
 it("leaves the declaration as it was when archiving the organization records fails", async () => {
   store.rows = [registryRow({ status: "archived" })];
   primitive.supersedeOrganizationRowsForWorkspaceInstall.mockRejectedValue(new Error("no"));
-  await expect(run("install", registry, {})).rejects.toThrow("no");
+  await expect(run("install", registry, {})).rejects.toThrow(/^no$/);
   expect(rows().map((r) => r.assistantDeclaration)).toEqual([declared("1.0.0")]);
 });
 

@@ -5,6 +5,8 @@ export type PrimitiveInvocationMode = "deterministic" | "agentic" | "system";
 export type PrimitiveActorContext = {
   actorType: "human" | "model" | "system" | "a2a";
   userId?: string;
+  // Only server code that verified the A2A token may stamp the account's own id.
+  serviceAccountId?: string;
   sessionId?: string;
   requestId?: string;
   campaignId?: string;
