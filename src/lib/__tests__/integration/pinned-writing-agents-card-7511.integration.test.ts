@@ -36,7 +36,7 @@
  * text as other JSON, and nothing is delivered. What a model step
  * writes itself, through a tool that binds
  * nothing, is not judged: only that it arrives once. A value of a passthrough
- * step that no text row shows has to be held by the approved item
+ * step that no text row shows has to stand in the approved item
  * (cinatra#7714). The test writes it there, so it is not read that the flow's
  * filing step does so.
  *
@@ -354,7 +354,7 @@ async function writableTextForm() {
 type Item = { artifactId: string; representationRevisionId: string };
 const wordsOf = (runId: string, index: number) => `Reviewed words ${index + 1} of ${runId}`;
 
-/** Ordinary text items of one run, each approved in a review of its own, since a review pins one revision. Each holds
+/** Ordinary text items of one run, each approved in a review of its own, since a review pins one revision. Each carries
  * words of its own, or `content` where the call of a step takes values from the item. */
 async function reviewedItems(runId: string, count: number, content?: string): Promise<Item[]> {
   const { createSemanticArtifact } = await import("@/lib/artifacts/artifact-creation");
@@ -468,8 +468,8 @@ function changedInputs(written: unknown, sent: unknown): unknown[] {
   return [isJsonText(written) ? JSON.stringify({ changed: JSON.parse(sent as string) }) : "changed-value"];
 }
 
-/** The values a written input takes that no text row shows: the approved item has to hold them (cinatra#7714). */
-function heldByItem(written: unknown, values: Values, rows: PublishRowsMap[string]): string | undefined {
+/** The values a written input takes that no text row shows: the approved item has to carry them (cinatra#7714). */
+function contentForItem(written: unknown, values: Values, rows: PublishRowsMap[string]): string | undefined {
   const drawn = new Set(rows.flatMap(row => row.kind === "artifacts" || row.kind === "list" ? [] : [row.input]));
   const names = [...JSON.stringify(written).replace(COMMENT, "").matchAll(VARIABLE)].map(match => match[1]!)
     .filter(name => !drawn.has(name));
@@ -559,9 +559,9 @@ async function exercise(t: Trial, answer: "decline" | "approve") {
   const consumption = await import("../../../../packages/agents/src/run-action-decision-consumption");
   const written = t.kind === "passthrough"
     ? consumption.assertPassthroughStepTool(JSON.stringify(t.flow), t.stepId, t.tool).data.input : undefined;
-  // The values no item makes are known before the items are, so an item can hold those its card does not show.
+  // The values no item makes are known before the items are, so an item can carry those its card does not show.
   const draft = inputs(t, Array.from({ length: count }, () => ({ artifactId: "", representationRevisionId: "" })), config);
-  const content = written === undefined ? undefined : heldByItem(written, draft.values, t.rows[t.nodeId] ?? []);
+  const content = written === undefined ? undefined : contentForItem(written, draft.values, t.rows[t.nodeId] ?? []);
   const items = await reviewedItems(runId, count, content);
   const { values, args } = inputs(t, items, config);
   const actions = await import("../../../../packages/agents/src/publish-decision-actions");
@@ -756,8 +756,8 @@ it("sends a passthrough step its written input, knows what arrives, and changes 
     { ...sent, road: "changed-value" },
   ]);
   const row = (input: string) => ({ input, label: input });
-  expect(heldByItem(written, values, [row("title")])).toBe(JSON.stringify({ cinatraCall: { body: values.body } }));
-  expect(heldByItem(written, values, [row("title"), row("body")])).toBeUndefined();
+  expect(contentForItem(written, values, [row("title")])).toBe(JSON.stringify({ cinatraCall: { body: values.body } }));
+  expect(contentForItem(written, values, [row("title"), row("body")])).toBeUndefined();
   expect(filledByHost({ outward: { subject: { artifactId: "item", representationRevisionId: "revision" },
     bind: { fromRow: { count: { input: "total" } }, revisionText: "text" } } },
   { total: 8 }, { item: "a", revision: "a-1" }, { artifactId: "a", representationRevisionId: "a-1" }, "words"))
