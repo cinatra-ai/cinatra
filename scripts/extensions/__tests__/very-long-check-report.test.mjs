@@ -22,10 +22,11 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const call = (id, more = {}) => ({ component_type: "ApiNode", id, name: id, url: "{{CINATRA_BASE_URL}}/api/example", http_method: "POST", data: {}, inputs: [], outputs: [], ...more });
 const calls = (count, more) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`call${i}`, call(`call${i}`, more)]));
-/** The flow of the good test agent with these steps besides its own. */
+/** The flow of the good test agent with these steps besides its own. It lists the step `save`, as the rule on that step asks. */
 const flowWith = (components = {}, more = {}) => {
   const good = JSON.parse(readFileSync(join(GOOD_AGENT, "cinatra/oas.json"), "utf8"));
-  return { ...good, ...more, $referenced_components: { ...good.$referenced_components, ...components } };
+  const nodes = components.save ? [...good.nodes, { $component_ref: "save" }] : good.nodes;
+  return { ...good, nodes, ...more, $referenced_components: { ...good.$referenced_components, ...components } };
 };
 
 /** The good test agent with `count` warnings, one for each model step, and one error: it asks for a host port that does not exist. */
@@ -36,11 +37,16 @@ function packageWith(count) {
   writeFileSync(join(at, "package.json"), JSON.stringify({ ...pkg, cinatra: { ...pkg.cinatra, requestedHostPorts: ["plum"] } }));
   const good = flowWith();
   const cinatra = { ...good.metadata?.cinatra, llm: { provider: "openai", model: "a-model" } };
-  const oas = flowWith(calls(count, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge" }), { metadata: { ...good.metadata, cinatra } });
+  const oas = flowWith(calls(count, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: { agent_id: "made-up-agent" } }), { metadata: { ...good.metadata, cinatra } });
   writeFileSync(join(at, "cinatra/oas.json"), JSON.stringify(oas));
   return at;
 }
-const counted = (findings, rule) => findings.filter((f) => f.rule === rule).length;
+/** How many warnings of this rule there are, where they stand at `call0`, `call1` and on, each once and in this order. */
+const counted = (findings, rule) => {
+  const found = findings.filter((f) => f.rule === rule);
+  const other = found.find((f, i) => !f.item.endsWith(`.call${i}`));
+  return other ? `not in its place: ${other.item}` : found.length;
+};
 
 describe("a very long report", () => {
   it("of the gate holds each warning, and its one error blocks", () => {

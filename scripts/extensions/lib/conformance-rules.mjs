@@ -29,6 +29,20 @@ setTypeScriptParserLoader(() => createRequire(import.meta.url)("typescript"));
 // ---------------------------------------------------------------------------
 
 /**
+ * The agents whose caller always fills a hidden input, for `flow.hidden-input-not-supplied`:
+ * a copy of OAS_RUNTIME_014_EXEMPTIONS (scripts/extensions/platform-supplied-flow-inputs.mjs,
+ * which gives the reason of each). The check of an extension repository checks out this file
+ * and not that one; scripts/extensions/__tests__/agent-flow-written-rules.test.mjs fails when the
+ * two differ.
+ */
+export const HIDDEN_INPUTS_FILLED_BY_CALLERS = Object.freeze({
+  "@cinatra-ai/email-drafting-agent": Object.freeze(["campaignId", "confirmedRecipients"]),
+  "@cinatra-ai/email-follow-up-agent": Object.freeze(["campaignId"]),
+  "@cinatra-ai/email-test-delivery-agent": Object.freeze(["campaignId"]),
+  "@cinatra-ai/context-selection-agent": Object.freeze(["parentPackageName", "parentRunId", "slotId"]),
+});
+
+/**
  * Deny-by-default source rules (cinatra#981 node:fs ban, cinatra#982
  * process.env ban). Each entry is `"<packageName>:<posix-relative-path>"` —
  * an explicit, auditable, single-place exception list rather than a
@@ -458,6 +472,7 @@ export function loadLiveRules(sdkRepoRoot) {
     llmSkillDeliveryTransports: new Set(llmSkillDeliveryTransports),
     sdkExtensionsExports: Object.keys(sdkExtensionsPkg.exports ?? {}),
     sdkUiExports: Object.keys(sdkUiPkg.exports ?? {}),
+    hiddenInputsFilledByCallers: HIDDEN_INPUTS_FILLED_BY_CALLERS,
   };
 }
 
