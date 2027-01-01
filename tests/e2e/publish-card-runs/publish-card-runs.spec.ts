@@ -1,0 +1,163 @@
+/**
+ * THE TWO CONTENT AGENTS ON A RUNNING INSTANCE (cinatra#7458): what a person
+ * allows on the publish card is saved on the site, and what a person refuses is
+ * not.
+ *
+ * IT IS OPT-IN, and CI never runs it. It needs a standing instance with a working
+ * model provider and a connected test site, so it skips itself unless every
+ * parameter is given:
+ *
+ *   E2E_PUBLISH_CARD_RUNS_BASE_URL=http://localhost:3000   the instance
+ *   E2E_PUBLISH_CARD_RUNS_SITE_KIND=wordpress              or drupal
+ *   E2E_PUBLISH_CARD_RUNS_SITE_URL=http://localhost:8080   the test site
+ *   SUPABASE_DB_URL=...                                    the instance's database
+ *   E2E_PUBLISH_CARD_RUNS_SITE_CONTAINER=...               optional: the site's container
+ *   pnpm exec playwright test -c tests/e2e/config/publish-card-runs.config.ts
+ *
+ * THROWAWAY INSTANCES ONLY. It opens registration, signs up an account of its own,
+ * makes it a platform admin and an owner of the organization that holds the agent,
+ * and closes registration again. It refuses an instance that is not on a loopback
+ * address. It reads no account, password or key of the instance.
+ */
+import { randomUUID } from "node:crypto";
+import { expect, test, type Page } from "@playwright/test";
+import { Client } from "pg";
+
+import { driveHitlScreen, startAgentRun, waitForRunCompletion } from "../agents-run/hitl-actions";
+import type { AgentFixture } from "../agents-run/fixtures";
+import { closeRegistrationForFixtures, openRegistrationForFixtures } from "../open-registration";
+import { testSite, type SiteKind } from "./test-site";
+
+const BASE_URL = process.env.E2E_PUBLISH_CARD_RUNS_BASE_URL ?? "";
+const SITE_KIND = process.env.E2E_PUBLISH_CARD_RUNS_SITE_KIND ?? "";
+const SITE_URL = process.env.E2E_PUBLISH_CARD_RUNS_SITE_URL ?? "";
+const DATABASE_URL = process.env.SUPABASE_DB_URL ?? "";
+const SCHEMA = process.env.SUPABASE_SCHEMA ?? "cinatra";
+const CONTAINER = process.env.E2E_PUBLISH_CARD_RUNS_SITE_CONTAINER;
+
+const READY = BASE_URL !== "" && SITE_URL !== "" && DATABASE_URL !== "" && (SITE_KIND === "wordpress" || SITE_KIND === "drupal");
+
+const NOT_GIVEN =
+  "opt-in: set E2E_PUBLISH_CARD_RUNS_BASE_URL, E2E_PUBLISH_CARD_RUNS_SITE_KIND (wordpress or drupal), " +
+  "E2E_PUBLISH_CARD_RUNS_SITE_URL and SUPABASE_DB_URL";
+const NO_PROVIDER = "the instance has no working model provider (its setup is not done)";
+if (!READY) console.log(`[publish-card-runs] skipped: ${NOT_GIVEN}`);
+
+test.skip(!READY, NOT_GIVEN);
+
+const isLoopback = (url: string) => ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
+
+/** Sign up an account of this run's own and give it the agent's organization. */
+async function signInAsNewOwner(page: Page, agentPackage: string): Promise<void> {
+  const headers = { Origin: new URL(BASE_URL).origin };
+  const email = `publish-card-runs-${randomUUID()}@local.test`;
+  const password = `Pc-${randomUUID()}`;
+  await openRegistrationForFixtures({ databaseUrl: DATABASE_URL, schema: SCHEMA });
+  const client = new Client({ connectionString: DATABASE_URL, connectionTimeoutMillis: 5_000 });
+  let orgId = "";
+  try {
+    const signUp = await page.request.post("/api/auth/sign-up/email", {
+      data: { email, password, name: "Publish card runs" },
+      headers,
+      timeout: 240_000,
+    });
+    expect(signUp.ok(), `the instance refused a new account (HTTP ${signUp.status()})`).toBe(true);
+    await client.connect();
+    const user = await client.query<{ id: string }>(`UPDATE public."user" SET role = 'admin' WHERE email = $1 RETURNING id`, [email]);
+    const template = await client.query<{ org_id: string | null }>(
+      `SELECT org_id FROM "${SCHEMA}"."agent_templates" WHERE package_name = $1 LIMIT 1`,
+      [agentPackage],
+    );
+    orgId = template.rows[0]?.org_id ?? "";
+    expect(orgId, `no organization holds ${agentPackage} on this instance: the agent is not installed`).not.toBe("");
+    await client.query(
+      `INSERT INTO public."member" (id, "userId", "organizationId", role, "createdAt")
+         VALUES ($1, $2, $3, 'owner', now()) ON CONFLICT ("organizationId", "userId") DO NOTHING`,
+      [`publish-card-runs-${randomUUID()}`, user.rows[0]!.id, orgId],
+    );
+  } finally {
+    await client.end().catch(() => {});
+    await closeRegistrationForFixtures({ databaseUrl: DATABASE_URL, schema: SCHEMA });
+  }
+  const signIn = await page.request.post("/api/auth/sign-in/email", { data: { email, password }, headers, timeout: 240_000 });
+  expect(signIn.ok(), `sign-in failed (HTTP ${signIn.status()})`).toBe(true);
+  await page.request.post("/api/auth/organization/set-active", { data: { organizationId: orgId }, headers });
+}
+
+const DECISIONS = [
+  { name: "an allowed change is saved", action: "approve-publish -> released", saved: true },
+  { name: "a refused change is not saved", action: "decline-publish -> declined", saved: false },
+] as const;
+
+for (const decision of DECISIONS) {
+  test(`publish card runs :: ${SITE_KIND || "no site"} :: ${decision.name}`, async ({ page }) => {
+    expect(isLoopback(BASE_URL), "this spec grants admin rights: it runs only against an instance on a loopback address").toBe(true);
+    const site = testSite(SITE_KIND as SiteKind, CONTAINER);
+    const agentPackage = `@cinatra-ai/${site.agentSlug}`;
+
+    await signInAsNewOwner(page, agentPackage);
+    // Until the model step of the setup is done, every product route leads to /setup.
+    await page.goto("/agents", { waitUntil: "domcontentloaded" });
+    const noProvider = new URL(page.url()).pathname.startsWith("/setup");
+    if (noProvider) console.log(`[publish-card-runs] skipped: ${NO_PROVIDER}`);
+    test.skip(noProvider, NO_PROVIDER);
+
+    const marker = randomUUID().slice(0, 8);
+    const before = { title: `Card run ${marker}`, body: "A made-up entry about spring gardening.", published: true };
+    const after = `Card run ${marker} changed`;
+    const entryId = site.createPublished(before.title, before.body);
+    const instanceId = site.instanceId();
+    expect(instanceId, "the test site is not connected to the instance").not.toBe("");
+
+    const fixture: AgentFixture = {
+      packageName: agentPackage,
+      vendor: "cinatra-ai",
+      slug: site.agentSlug,
+      classification: "LIVE-RUNNABLE",
+      startInputs: {},
+      hitlScreens: [],
+      expectedTerminalStatus: "completed",
+    };
+    const runId = await startAgentRun(page, fixture);
+    // The run asks for its three required inputs one after the other, in this order.
+    const inputs: Array<[string, string]> = [
+      ["instanceId", instanceId],
+      [site.entryField, entryId],
+      ["instructions", `Set the title to exactly "${after}". Change nothing else.`],
+    ];
+    for (const [field, value] of inputs) {
+      await expect(page.locator(`[id="field-${field}"]`)).toBeVisible({ timeout: 240_000 });
+      await driveHitlScreen(page, {
+        kind: "custom-renderer",
+        xRenderer: "@cinatra-ai/agent-builder:schema-field-fallback",
+        action: { [field]: value },
+      });
+    }
+
+    // First the review of the composed page, then the publish card in front of the write.
+    const reviewed = page.locator('[data-action="continue-review -> resolved"]');
+    await expect(reviewed).toBeEnabled({ timeout: 600_000 });
+    await reviewed.click();
+    const card = page.locator('[data-lifecycle-card="publish_decision"]');
+    await expect(card).toBeVisible({ timeout: 300_000 });
+    // The site is unchanged while the card waits for its answer.
+    expect(site.read(entryId)).toEqual(before);
+    const answer = card.locator(`[data-action="${decision.action}"]`);
+    await expect(answer).toBeEnabled({ timeout: 120_000 });
+    await answer.click();
+
+    const status = await waitForRunCompletion(page.request, runId, { timeoutMs: 600_000 });
+    const entry = site.read(entryId);
+    if (decision.saved) {
+      expect(status).toBe("completed");
+      expect(entry.title).toBe(after);
+      // The post or node keeps its status: a published one stays published.
+      expect(entry.published).toBe(true);
+    } else {
+      expect(entry).toEqual(before);
+    }
+    const shown = await page.request.get(new URL(site.publicPath(entryId), SITE_URL).toString());
+    expect(shown.ok()).toBe(true);
+    expect(await shown.text()).toContain(decision.saved ? after : before.title);
+  });
+}
