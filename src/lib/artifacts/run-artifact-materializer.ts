@@ -17,6 +17,7 @@ import {
 import {
   deriveScopeOwnership,
   parseOboCeilingChain,
+  resourceWithinCeiling,
   type ScopeDerivedOwnership,
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { resolveBoundArtifactTarget } from "./resolve-bound-artifact-type";
@@ -1046,11 +1047,14 @@ async function readRunBoundArtifactBindings(
  * project included (cinatra#7632). A run without a stored owner gives the place its
  * agent is installed for.
  *
- * A result is never open to more people than the agent is installed for, and it lies
- * inside the scope that is stored with the run. A row cannot carry a second limit
+ * A result is never open to more people than the agent is installed for, and the scope
+ * that is stored with the run contains its place. A row cannot carry a second limit
  * (cinatra#7663). So a result that its row would open wider, for example one of a
- * team's agent in a project, belongs to the person who started the run. Without such
- * a person, or outside the stored scope, this throws and nothing is stored.
+ * team's agent in a project, belongs to the person who started the run. If the stored
+ * scope could not read a row of that person, a later step of the run could not either,
+ * and the result stays at the place the agent is installed for, if the stored scope and
+ * the limit contain that. Otherwise it belongs to the person all the same. Without a
+ * person, or with a scope of another organization, this throws and no artifact is stored.
  */
 export async function resolveRunScopeOwnership(input: {
   runId: string;
@@ -1078,34 +1082,46 @@ export async function resolveRunScopeOwnership(input: {
     const level = run.agent_level ?? "organization";
     const agent: Place = { level, id: run.agent_id || (level === "organization" ? input.orgId : null) };
     const installedFor: Place = run.installed_for ?? agent;
-    const place: Place = run.owner_level
-      ? { level: run.owner_level, id: run.owner_id }
-      : installedFor.id
-        ? installedFor
-        : agent;
-    const bounds: Place[] = [...scope.map(({ tier, id }) => ({ level: tier, id })), installedFor];
-    if (run.limit_level) bounds.push({ level: run.limit_level, id: run.limit_id });
-    const staysInside = (result: ScopeDerivedOwnership) =>
-      bounds.every((bound) => {
-        if (bound.level === "workspace") return true;
-        if (bound.level === "organization") return bound.id === input.orgId;
-        // The person who started the run was admitted to the agent; anybody else only as its own person.
-        if (result.ownerLevel === "user") return result.ownerId === (bound.level === "user" ? bound.id : run.run_by);
-        if (bound.level === "project") return bound.id === result.projectId;
-        // A project has members from outside the team. Every other bound admits a person only.
-        return bound.level === "team" && result.ownerLevel === "team" && bound.id === result.ownerId && !result.projectId;
-      });
+    // "Workspace" and "Workspace: Admins only" name no id: the row is the one of the agent's owner.
+    const installed = installedFor.id ? installedFor : agent;
+    const place: Place = run.owner_level ? { level: run.owner_level, id: run.owner_id } : installed;
+    const inScope = (result: ScopeDerivedOwnership) =>
+      resourceWithinCeiling(
+        { orgId: input.orgId, owner: { tier: result.ownerLevel, id: result.ownerId }, projectId: result.projectId },
+        scope,
+      );
+    /** Whether everybody who can open the result is inside the bound. */
+    const inside = (result: ScopeDerivedOwnership, bound: Place) => {
+      if (bound.level === "workspace") return true;
+      if (bound.level === "organization") return bound.id === input.orgId;
+      // The person who started the run was admitted to the agent; anybody else only as its own person.
+      if (result.ownerLevel === "user") return result.ownerId === (bound.level === "user" ? bound.id : run.run_by);
+      if (bound.level === "project") return bound.id === result.projectId;
+      // A project has members from outside the team. Every other bound admits a person only.
+      return bound.level === "team" && result.ownerLevel === "team" && bound.id === result.ownerId && !result.projectId;
+    };
+    const rowAt = async ({ level, id }: Place) => {
+      const result = deriveScopeOwnership({ ownerLevel: level, ownerId: id, orgId: input.orgId });
+      const holds = result && inside(result, installedFor) && (await liesInOrganization({ level, id }, input.orgId));
+      return holds ? result : null;
+    };
 
-    const atPlace = deriveScopeOwnership({
-      ownerLevel: place.level,
-      ownerId: place.id,
-      orgId: input.orgId,
-      // The project of a run without a stored owner marks a result that the whole organization may open anyway.
-      projectId: !run.owner_level && place.level === "organization" ? run.project_id : null,
-    });
-    if (atPlace && staysInside(atPlace) && (await liesInOrganization(place, input.orgId))) return atPlace;
-    const ofStarter = deriveScopeOwnership({ ownerLevel: "user", ownerId: run.run_by, orgId: input.orgId });
-    if (ofStarter && staysInside(ofStarter)) return ofStarter;
+    const limit = run.limit_level ? { level: run.limit_level, id: run.limit_id } : null;
+    const inLimit = (result: ScopeDerivedOwnership) => !limit || inside(result, limit);
+
+    const atPlace = await rowAt(place);
+    if (atPlace && inScope(atPlace) && inLimit(atPlace)) return atPlace;
+    const ofStarter = await rowAt({ level: "user", id: run.run_by });
+    if (ofStarter && inScope(ofStarter)) return ofStarter;
+    // The stored scope reads no row of the person.
+    const atInstall = await rowAt(installed);
+    if (atInstall && inLimit(atInstall)) {
+      const marked = { ...atInstall, projectId: atInstall.projectId ?? run.project_id };
+      // The project opens a result to its members, so only one that the whole organization may open carries it.
+      if (inScope(marked)) return atInstall.ownerLevel === "organization" ? marked : atInstall;
+    }
+    const sameOrganization = scope.every(({ tier, id }) => tier !== "organization" || id === input.orgId);
+    if (ofStarter && sameOrganization) return ofStarter;
   }
   throw new Error("the scope of the run does not hold for its result; nothing was stored");
 }

@@ -65,7 +65,7 @@ const PLACES = {
 };
 type Place = keyof typeof PLACES;
 
-/** What the install of each agent keeps. The last three keep no place: the template says whose they are. */
+/** What the install of each agent keeps. The last four keep no place: the template says whose they are. */
 const AGENTS = {
   organization: { installedFor: { level: "organization", id: ORG } },
   team: { installedFor: { level: "team", id: TEAM } },
@@ -74,6 +74,7 @@ const AGENTS = {
   admins: { installedFor: { level: "admin", id: null } },
   "no place, of the organization": { owner: ["organization", ORG] },
   "no place, of a team": { owner: ["team", TEAM] },
+  "no place, of a project": { owner: ["project", PROJECT] },
   "no place, of a person": { owner: ["user", STARTER] },
 } as const;
 type Agent = keyof typeof AGENTS;
@@ -125,6 +126,7 @@ const TABLE: Record<Agent, Partial<Record<Place, Stored>>> = {
   },
   "no place, of the organization": ofTheOrganization,
   "no place, of a team": ofTheTeam,
+  "no place, of a project": { ...everywhere(["project", PROJECT]), "the personal area": person },
   "no place, of a person": everywhere(person),
 };
 const ROWS = (Object.keys(TABLE) as Agent[]).flatMap((agent) =>
@@ -431,9 +433,10 @@ describe.skipIf(!HAS_DB)("a run belongs to the place it was started from (cinatr
       ["organization", ["organization", ORG, "organization", PROJECT]],
       ["workspace", ["organization", ORG, "organization", PROJECT]],
       ["project", toTheProject],
-      // Until cinatra#7663, as for a start from the project.
-      ["team", toTheStarter],
+      ["team", toTheTeam],
+      ["no place, of a team", toTheTeam],
       ["no place, of a person", toTheStarter],
+      ["admins", toTheAdmin],
     ] as [Agent, Filed][]) {
       await expectFiled(await start(agent, null, { projectId: PROJECT }), expected);
     }
@@ -470,6 +473,36 @@ describe.skipIf(!HAS_DB)("a run belongs to the place it was started from (cinatr
         expect([agent, from, Object.entries(people).filter(([, actor]) => mayOpen(id, actor)).map(([who]) => who)])
           .toEqual([agent, from, readers]);
       }
+    }
+  });
+
+  it.each([
+    // The stored scope of these runs names the team or the project, and no row of a person lies in it. So until
+    // cinatra#7663 the artifact stays where the agent is installed, and a later step of the run still has it.
+    ["no place, of a team", "the project", toTheTeam],
+    ["no place, of a team", "the personal area", toTheTeam],
+    ["no place, of a project", "the personal area", toTheProject],
+    // And the same starts of agents whose scope is the organization.
+    ["team", "the project", toTheStarter],
+    ["team", "the personal area", toTheStarter],
+    ["project", "the personal area", toTheStarter],
+  ] as [Agent, Place, Filed][])("a run of an agent of: %s, started from %s, reads and updates its own artifacts", async (agent, from, expected) => {
+    const runId = await start(agent, PLACES[from]);
+    await expectFiled(runId, expected);
+    const { rows: [run] } = await client.query(`SELECT obo_ceiling, run_by FROM "${SCHEMA}".agent_runs WHERE id = $1`, [runId]);
+    const ofRun = { ...viewer(run.run_by, [TEAM], [PROJECT]), oboCeiling: JSON.parse(run.obo_ceiling) };
+    // A member changes its own rows. To change those of a team or a project takes a person who may do that.
+    const mayChange = { ...ofRun, orgRole: expected[0] === "user" ? "member" : "org_admin" } as typeof ofRun;
+    const { rows } = await client.query(
+      `SELECT DISTINCT artifact_id AS id FROM "${SCHEMA}".representation WHERE created_by_run_id = $1`, [runId]);
+    expect(rows).toHaveLength(3);
+    const { createSessionObjectsClient } = await import("@cinatra-ai/objects");
+    for (const { id } of rows) {
+      expect(mayOpen(id, ofRun)).toBe(true);
+      await createSessionObjectsClient(mayChange).update({ objectId: id, data: { note: "a later step" } });
+      const { rows: [after] } = await client.query(`SELECT data->>'note' AS note FROM "${SCHEMA}".objects WHERE id = $1`, [id]);
+      expect(after.note).toBe("a later step");
+      expect(await filed(id)).toEqual(expected);
     }
   });
 
