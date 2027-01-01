@@ -515,7 +515,7 @@ describe("a connection from start to end", () => {
 
   it("keeps a waiting key when a temporary failure carries the code of a staff account", async () => {
     const staff = { status: 503, code: "cinatra.staff_account" };
-    market.faults.activate = [staff, staff];
+    market.faults.activate = [staff];
     expect((await connect()).outcome).toBe("activation_pending");
     expect(stored()?.pending).not.toBeNull();
     market.faults.activate = [staff];
@@ -646,7 +646,7 @@ describe("a step that fails after the callback was accepted", () => {
 
   it("a read that finds the old connection ended does not lose the key that waits", async () => {
     const reference = await connectedAndStarting("account-1");
-    market.faults.activate = ["lost-after", "lost-after"];
+    market.faults.activate = ["lost-after"];
     expect((await arrive(reference)).outcome).toBe("activation_pending");
     expect(statuses()).toEqual(["ended", "active"]);
     market.faults.activate = [{ status: 503, code: "cinatra.temporarily_unavailable" }];
@@ -654,21 +654,17 @@ describe("a step that fails after the callback was accepted", () => {
     expect((await refresh()).status).toBe("connected");
   });
 
-  it("one lost answer to activate is asked for again at once", async () => {
-    market.faults.activate = ["lost-after"];
-    expect((await connect()).outcome).toBe("connected");
-    expect(market.count("activate")).toBe(2);
-    expect(statuses()).toEqual(["active"]);
-  });
-
+  // The callback asks once; the refresh is the second try, started by a person or a page.
   it.each<[string, Fault]>([
     ["is lost", "lost-after"],
     ["is 429", { status: 429, code: "cinatra.rate_limited" }],
     ["is 503", { status: 503, code: "cinatra.temporarily_unavailable" }],
-  ])("when the answer to activate %s twice, a later read activates the stored key", async (_name, fault) => {
+  ])("when the answer to activate %s, a refresh activates the stored key", async (_name, fault) => {
     const reference = await connectedAndStarting();
-    market.faults.activate = [fault, fault];
+    const asked = market.count("activate") + 1;
+    market.faults.activate = [fault];
     expect((await arrive(reference)).outcome).toBe("activation_pending");
+    expect(market.count("activate")).toBe(asked);
     expect(stored()?.pending).not.toBeNull();
     expect(stored()?.active?.accountName).toBe("Name of account-1");
     expect((await refresh()).connection?.accountName).toBe("Name of account-2");
@@ -704,7 +700,7 @@ describe("a step that fails after the callback was accepted", () => {
   });
 
   it("ends a key that still waited when a newer one is stored", async () => {
-    market.faults.activate = ["lost-before", "lost-before"];
+    market.faults.activate = ["lost-before"];
     expect((await connect()).outcome).toBe("activation_pending");
     expect((await connect()).outcome).toBe("connected");
     expect(statuses()).toEqual(["ended", "active"]);
@@ -809,7 +805,7 @@ describe("whoever writes holds the lease, and answers success only from its last
 
   it("an end that stalls and is taken over ends no further key and says no success", async () => {
     await connect();
-    market.faults.activate = ["lost-before", "lost-before"];
+    market.faults.activate = ["lost-before"];
     await connect();
     market.duringEnd = async () => {
       runOut();
@@ -819,7 +815,7 @@ describe("whoever writes holds the lease, and answers success only from its last
     expect(statuses()).toEqual(["ended", "ended"]);
     // One by the end before it stalled, two by the refresh, none afterwards.
     expect(market.count("end")).toBe(3);
-    expect(market.count("activate")).toBe(3);
+    expect(market.count("activate")).toBe(2);
   });
 
   it("a callback that lost its lease during the exchange leaves the new key to expire", async () => {
@@ -856,7 +852,7 @@ describe("whoever writes holds the lease, and answers success only from its last
   });
 
   it("GET only reads: the stored row, also while another writes and a key waits", async () => {
-    market.faults.activate = ["lost-before", "lost-before"];
+    market.faults.activate = ["lost-before"];
     await connect();
     takenOver();
     const rows = new Map(db.rows);
@@ -923,7 +919,7 @@ describe("whoever writes holds the lease, and answers success only from its last
   });
 
   it("frees the lease when an operation fails", async () => {
-    market.faults.activate = ["lost-before", "lost-before"];
+    market.faults.activate = ["lost-before"];
     await connect();
     vi.stubEnv("CINATRA_ENCRYPTION_KEY", Buffer.alloc(32, 8).toString("base64"));
     await expect(refreshAnswer()).rejects.toThrow();
@@ -971,7 +967,7 @@ describe("a key is opened only for the marketplace that issued it", () => {
   });
 
   it("a waiting key is neither sent nor dropped", async () => {
-    market.faults.activate = ["lost-before", "lost-before"];
+    market.faults.activate = ["lost-before"];
     await connect();
     const calls = market.calls.length;
     elsewhere();
@@ -1031,7 +1027,7 @@ describe("a key is opened only for the marketplace that issued it", () => {
 });
 
 it("ends a displaced waiting key also when its replacement is refused", async () => {
-  market.faults.activate = ["lost-after", "lost-after"];
+  market.faults.activate = ["lost-after"];
   expect((await connect()).outcome).toBe("activation_pending");
   market.account = "account-2";
   const reference = await start();
@@ -1056,7 +1052,7 @@ it("a HEAD request to the callback uses nothing up", async () => {
 });
 
 it("a refresh that lost its lease while it waited says so also when it has nothing to write", async () => {
-  market.faults.activate = ["lost-before", "lost-before"];
+  market.faults.activate = ["lost-before"];
   await connect();
   market.faults.activate = ["lost-after"];
   market.duringActivate = async () => {
@@ -1066,7 +1062,7 @@ it("a refresh that lost its lease while it waited says so also when it has nothi
 });
 
 it("a callback taken over while its activation stays unanswered says busy", async () => {
-  market.faults.activate = ["lost-before", "lost-after"];
+  market.faults.activate = ["lost-after"];
   market.duringActivate = async () => {
     db.rows.set(LEASE_KEY, JSON.stringify({ token: "another", until: Date.now() + 60_000 }));
   };
@@ -1090,7 +1086,7 @@ describe("an old key that is still to be ended is told by every answer that name
 
   it("a refresh that activates the new key and cannot end the old one, until one can", async () => {
     const reference = await replacing();
-    market.faults.activate = ["lost-before", "lost-before"];
+    market.faults.activate = ["lost-before"];
     await arrive(reference);
     market.faults.end = ["lost-before", "lost-before"];
     const told = { status: "connected", oldNotEnded: true, connection: { accountName: "Name of account-2" } };
@@ -1109,7 +1105,7 @@ describe("the answer about the connection says everything the row still has open
   async function mint(account: string, activates: boolean) {
     db.rows.delete(CONNECTION_KEY);
     market.account = account;
-    market.faults.activate = activates ? [] : ["lost-before", "lost-before"];
+    market.faults.activate = activates ? [] : ["lost-before"];
     await connect();
     return (activates ? stored()!.active : stored()!.pending)!;
   }

@@ -34,12 +34,21 @@ describe("the stored spans", () => {
       .end();
     tracer.startSpan("GET", { attributes: { "http.target": "/configuration/environment?tab=one" } }).end();
     tracer.startSpan("GET", { attributes: { "http.target": `${CALLBACK}s?tab=two`, "url.query": "tab=two" } }).end();
+    // Neighbours on both sides of the path.
+    const neighbours = [`${CALLBACK}.json?tab=one`, `/projects${CALLBACK}?tab=one`, `https://cinatra.example/projects${CALLBACK}?tab=one`];
+    for (const target of neighbours) {
+      tracer.startSpan("GET", { attributes: { "http.target": target, "url.query": "tab=one" } }).end();
+    }
+    // The whole address and a span name with the method lose theirs.
+    tracer.startSpan("GET", { attributes: { "http.url": `https://cinatra.example${CALLBACK}${QUERY}`, name: `GET ${CALLBACK}${QUERY}` } }).end();
     await flushOtelTracing();
     vi.unstubAllEnvs();
     expect(stored.map((span) => span.attributes)).toEqual([
       { "http.target": CALLBACK, "http.method": "GET" },
       { "http.target": "/configuration/environment?tab=one" },
       { "http.target": `${CALLBACK}s?tab=two`, "url.query": "tab=two" },
+      ...neighbours.map((target) => ({ "http.target": target, "url.query": "tab=one" })),
+      { "http.url": `https://cinatra.example${CALLBACK}`, name: `GET ${CALLBACK}` },
     ]);
   });
 });

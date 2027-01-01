@@ -255,9 +255,8 @@ async function completeAlone(lease: Lease, admin: ConnectingAdmin, answer: Callb
     await endConnection(exchanged.data.key);
     return "not_stored";
   }
-  let outcome = await activatePendingKey(lease);
-  // A lost answer is asked for once more; an activation gives the same answer twice.
-  if (outcome === "activation_pending") outcome = await activatePendingKey(lease);
+  // Asked once: whatever fails, the key waits, and a refresh is the second try.
+  const outcome = await activatePendingKey(lease);
   // A key this one displaced is ended also when the new one did not take over.
   if (outcome !== "connected" && outcome !== "connected_old_not_ended") await endListedKeys(lease);
   return outcome ?? "failed";

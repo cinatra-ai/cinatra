@@ -66,9 +66,13 @@ function resolveDsn(): string | undefined {
  */
 export const MARKETPLACE_CALLBACK_PATH = "/configuration/marketplace/connect/callback";
 
-/** That path and no other that merely begins with it. */
-const NAMES_CALLBACK = new RegExp(`${MARKETPLACE_CALLBACK_PATH}(?![\\w/-])`);
-const CALLBACK_WITH_QUERY = new RegExp(`(${MARKETPLACE_CALLBACK_PATH})\\?[^\\s"']*`, "g");
+/**
+ * That path and no other: it begins a text or a word, or follows the origin of
+ * an address, and a query, a fragment or nothing comes after it.
+ */
+const FROM_ITS_START = `(?<=^|[\\s"'=(]|://[^/\\s"'?#]+)${MARKETPLACE_CALLBACK_PATH}`;
+const NAMES_CALLBACK = new RegExp(`${FROM_ITS_START}(?=$|[?#\\s"')])`);
+const CALLBACK_WITH_QUERY = new RegExp(`(${FROM_ITS_START})\\?[^\\s"']*`, "g");
 /** An array or a plain object (of any realm), not an instance of a class. */
 function isData(value: unknown): value is object {
   if (typeof value !== "object" || value === null) return false;
