@@ -540,6 +540,8 @@ describe("Google keys", () => {
     ["a key inside a longer name", "a.txt", () => `made-${googleKey()}-up`],
     ["a key behind a written line end", "a.json", () => JSON.stringify({ text: `made up\n${clientSecret()}` })],
     ["a key in a README, without a mark", "README.md", () => googleKey()],
+    ["a key behind a JSON escape", "a.json", () => `"https://made-up.net/js?key\\u003d${googleKey()}"`],
+    ["a key behind an escape of an address", "a.txt", () => `next=key%3D${googleKey()}`],
   ])("reports %s with its line", async (_what, path, text) => {
     expect(await scan(path, `made up\n${text()}\n`)).toEqual([secret(path, 2)]);
   });
@@ -576,6 +578,10 @@ describe("passwords in addresses", () => {
     ["a host that is named in angle brackets", address(PASSWORD, { host: "<host>/x" })],
     ["a host in other letters than of English", address(PASSWORD, { host: "bücher.made-up.net" })],
     ["an address in bold type", `**${address(PASSWORD)}**`],
+    ["a password of many signs", address("k7Q2".repeat(300))],
+    ["a user of many signs", address(PASSWORD, { user: "u".repeat(300) })],
+    ["an address with an example address behind a semicolon", `${address(PASSWORD, { host: "db.made-up.net" })};owner=ops@example.com`],
+    ["an address with an example address behind a comma", `${address(PASSWORD, { host: "db.made-up.net" })},ops@example.com`],
     ["a host that only begins like this machine", address(PASSWORD, { host: "localhost.made-up.net" })],
     ["a host that only ends like an example", address(PASSWORD, { host: "made-up-example.com" })],
     ["an address in a JSON text", JSON.stringify({ url: address(PASSWORD) })],
@@ -597,6 +603,8 @@ describe("passwords in addresses", () => {
     ["the name of the user once more", address("Postgres", { user: "postgres" })],
     ["a user and no password", ["https://", "reader", "@made-up.net/x"].join("")],
     ["a port and a mail address behind it", ["http://", "made-up.net:8080", ";", "a@made-up.net"].join("")],
+    ["a port, a written line end and a mail address", ["https://", "made-up.net:443", "\\nsupport@made-up.net"].join("")],
+    ["the digest of an image", ["docker://", "made-up:3.19@sha256:", "0a1b".repeat(16)].join("")],
     ["no scheme before the slashes", `://reader:${PASSWORD}@made-up.net`],
     // Stated limits.
     ["slashes written with a backslash", address(PASSWORD).replaceAll("/", "\\/")],
@@ -614,6 +622,11 @@ describe("passwords in addresses", () => {
   it("are reported each on its line, once where the password is a token, and up to 1,000", async () => {
     expect(await scan("a.txt", `${address(PASSWORD)} ${address(`${PASSWORD}2`)}\nmade up\n${address(token(), { scheme: "https" })}`)).toEqual([secret("a.txt", 1), secret("a.txt", 1), secret("a.txt", 3)]);
     expect(await scan("a.txt", `${address(PASSWORD)}\n`.repeat(1_001))).toEqual(Array.from({ length: 1_000 }, (_, at) => secret("a.txt", at + 1)));
+  });
+
+  it("are reported beside a token of an npm settings file that is one sign long", async () => {
+    const npm = `//registry.npmjs.org/:${NPM_LINE}a`;
+    expect(await scan(".npmrc", `${npm}\n${address(PASSWORD)}`)).toEqual([secret(".npmrc", 1), secret(".npmrc", 2)]);
   });
 
   it("are searched in a long line of slashes, colons and signs, within the time of a test", async () => {
@@ -647,6 +660,30 @@ describe("a found value in a finding of another rule", () => {
     const answer = await checkSubmissionFiles([file("a.txt", text())], { others: [{ rule: "made.up", severity: "error", file: "package.json", detail: told() }] });
     expect(answer.findings.map((finding) => finding.rule)).toContain("secrets.key-in-package");
     expect(answer.others).toEqual([{ rule: "made.up", severity: "error", file: "package.json", detail: read }]);
+  });
+
+  const LONG = "k7Q2x9Zp".repeat(20);
+  it.each([
+    ["at three dots", () => token(), () => `is "made-${token().slice(0, 30)}...`, 'is "made-(left out)...'],
+    ["at the dots of one sign", () => token(), () => `is made-${token().slice(0, 4)}…`, "is made-(left out)…"],
+    ["before the count of the rest", () => token(), () => `"made-${token().slice(0, 35)}" and 6 more characters`, '"made-(left out)" and 6 more characters'],
+    ["of an address, with the start of its password", () => address(LONG), () => `is "${address(LONG).slice(0, 60)}...`, 'is "postgres://(left out)...'],
+    ["with the end of a value behind the cut", () => token(), () => `starts…${token().slice(-20)} ends`, "starts…(left out) ends"],
+  ])("is left out as far as a rule shows it %s", async (_what, text, told, read) => {
+    expect(await leftOut("a.txt", text(), told())).toEqual([read]);
+  });
+
+  it("stays in a text where fewer than four signs stand beside a cut, or no cut at all", async () => {
+    expect(await leftOut("a.txt", token(), `${token().slice(0, 3)}...`, `${token().slice(0, 12)} names`)).toEqual([`${token().slice(0, 3)}...`, `${token().slice(0, 12)} names`]);
+  });
+
+  it("is left out in time when many lines of a key meet many findings", async () => {
+    const lines = Array.from({ length: 60_000 }, (_, at) => `k7Q2x9Zp${String(at).padStart(8, "0")}`);
+    const block = keyBlock("PRIVATE KEY", [], 64);
+    const others = Array.from({ length: 10_000 }, (_, at) => ({ rule: "made.up", severity: "error", file: "package.json", detail: `A library is not in the package: made-up-${at}` }));
+    const answer = await checkSubmissionFiles([file("a.txt", [block[0], ...lines, block.at(-1)].join("\n"))], { others: [...others, { ...others[0], detail: lines.at(-1) }] });
+    expect(answer.others?.slice(0, -1)).toEqual(others);
+    expect(answer.others?.at(-1).detail).toBe("(left out)");
   });
 
   it("is left out of every text of a finding but its rule and severity, also a part of a match and a line of a key", async () => {

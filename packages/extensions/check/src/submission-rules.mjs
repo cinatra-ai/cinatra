@@ -13,14 +13,17 @@
 //   under `__tests__`;
 // - two Google forms the detector has no rule for, in the same files and with the same
 //   examples: an API key (`AIza` and 35 signs) and the secret of an OAuth client (`GOCSPX-`
-//   and 28 signs), not inside a longer word;
+//   and 28 signs), not inside a longer word; an escape before it (`\n`, `\u003d`, `%3D`) is no
+//   part of its word;
 // - passwords in addresses: `scheme://user:password@host`, for every scheme, the user can
 //   be empty. Not reported: a host of this machine or of examples (localhost, 127.x.x.x,
 //   0.0.0.0, [::1], host.docker.internal, example.com, .net and .org, and names that end in
-//   .localhost, .example, .test or .invalid); a variable or a template in place of the
-//   password; a word or a filler that stands for one (`PLACEHOLDERS`); the name of the
-//   user once more; and a port with more text behind it. In a README or a test file a
-//   password that is marked as an example is not reported either;
+//   .localhost, .example, .test or .invalid) and the digest of an image (`@sha256:`); a
+//   variable or a template in place of the password; a word or a filler that stands for one
+//   (`PLACEHOLDERS`); the name of the user once more; and a port with more text behind it.
+//   In a README or a test file a password that is marked as an example is not reported
+//   either. A password with a `/`, `?`, `#`, quote, angle bracket or blank written as such
+//   is not read, nor is one with a `;` or `,` behind an `@` of its own;
 // - private keys: the opening words of a private key, and in the same text behind them the
 //   closing words of the same type, before another private key opens. The type is any words
 //   that end in "PRIVATE KEY", or in "PRIVATE KEY BLOCK" as for PGP. Between the two stand 40
@@ -56,10 +59,11 @@
 //
 // The findings of the other rules of a run can repeat a text of the package. The caller
 // hands them in as `others` and gets them back with each found value left out: also inside
-// a longer text, and as it reads with or without the escapes of a JSON text or of an
-// address. A password of fewer than six signs is left out only as a part of its address
+// a longer text, as it reads with or without the escapes of a JSON text or of an address,
+// and as far as a rule shows it, up to four signs beside a mark at which the rule cut its
+// text (`CUT`). A password of fewer than six signs is left out only as a part of its address
 // (`user:password@`). Not covered: a value in other letters (upper and lower case), in an
-// encoding, cut into pieces or written with escapes for some of its signs only; a short
+// encoding, cut into pieces otherwise or written with escapes for some of its signs only; a short
 // password that stands alone; what was found behind the 1,000th; and a run that ends
 // because a file cannot be read, where a finding about the list itself can name a path.
 //
@@ -123,13 +127,15 @@ const SHORTEST_KEY = 40;
 
 const GOOGLE_KEY = /AIza[0-9A-Za-z_-]{35}|GOCSPX-[0-9A-Za-z_-]{28}/g;
 const WORD_SIGN = /[0-9A-Za-z]/;
-// A written line end or tab before a key ends in a letter that is none of its word.
-const WRITTEN_BEFORE = /\\[nrt]$/;
+// A written line end, a tab or another escape before a key ends in a sign that is none of its word.
+const WRITTEN_BEFORE = /(?:\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2})$/;
 
-// What follows the `://` of an address with a password. The last `@` before the host ends the password.
-const AFTER_SCHEME = /(?<user>[^\s/?#:"'`<>\\]{0,256}):(?<password>[^\s/?#"'`<>]{1,512})@(?<host>\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})/uy;
+// What follows the `://` of an address with a password. The last `@` before the host ends the password; behind an
+// `@` of its own it has no `;` or `,`, so that a later address of a list is not taken for its host. Neither part can
+// run over the next `://`, so a long text costs one pass.
+const AFTER_SCHEME = /(?<user>[^\s/?#:"'`<>\\]*):(?<password>[^\s/?#"'`<>][^\s/?#"'`<>@]*(?:@[^\s/?#"'`<>@;,]*)*)@(?<host>\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})/uy;
 const SCHEME_SIGN = /[A-Za-z0-9+.-]/;
-const EXAMPLE_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)$|(?:^|\.)(?:localhost|example|invalid|test|example\.(?:com|net|org))$/i;
+const EXAMPLE_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal|sha256|sha512)$|(?:^|\.)(?:localhost|example|invalid|test|example\.(?:com|net|org))$/i;
 // What stands for a password in an example: a word, a variable or a template, a filler, the name of a
 // constant; and a port with more text behind it, which is no password.
 const PLACEHOLDERS = [
@@ -139,10 +145,15 @@ const PLACEHOLDERS = [
   /^(?:\$\w+|\$\(.*\)|%\w+%|%[sd]|\{.*\}|\[.*\])$/,
   /^(?:[x*.]+|(.)\1{2,})$/i,
   /^[A-Z]+(?:_[A-Z]+)+$/,
-  /^\d{1,5}[,;|)\]}]/,
+  /^\d{1,5}(?:[,;|)\]}]|\\[nrt"])/,
 ];
 
 const LEFT_OUT = "(left out)";
+// A rule can show a long text as far as a cut only, or from a cut on, with one of these marks there.
+const CUT = /\.\.\.|…|"? and \d+ more characters/g;
+// The fewest signs of a value beside a cut that are left out, and the most that are looked for behind one.
+const SHOWN = 4;
+const SHOWN_BEHIND = 256;
 // A shorter password alone can stand in many a word, so only its address part is left out.
 const SHORTEST_ALONE = 6;
 // The match of a detector can contain the name of a setting or an address beside the value.
@@ -219,7 +230,7 @@ function privateKeyLines(text, most, values) {
 /** The Google keys of a text that stand in no longer word. */
 function* googleKeys(text) {
   for (const { 0: key, index } of text.matchAll(GOOGLE_KEY)) {
-    if (WORD_SIGN.test(text.charAt(index - 1)) && !WRITTEN_BEFORE.test(text.slice(Math.max(0, index - 2), index))) continue;
+    if (WORD_SIGN.test(text.charAt(index - 1)) && !WRITTEN_BEFORE.test(text.slice(Math.max(0, index - 6), index))) continue;
     if (!WORD_SIGN.test(text.charAt(index + key.length))) yield { index, key };
   }
 }
@@ -238,8 +249,8 @@ function* addresses(text) {
 }
 
 /**
- * The lines of the first `most` Google keys and of the first `most` addresses with a password. `matched` has what
- * the detector matched in this text: a password that is one of its tokens is reported once.
+ * The lines of the first `most` Google keys and of the first `most` addresses with a password. `matched` has the
+ * places the detector matched in this text: a password that stands in one of them is reported once.
  */
 function formLines(text, most, matched, values, skip) {
   const places = [];
@@ -247,7 +258,7 @@ function formLines(text, most, matched, values, skip) {
     if (places.length >= most) break;
     if (skip(key)) continue;
     values.add(key);
-    matched.push(key);
+    matched.push([index, index + key.length]);
     places.push(index);
   }
   const keys = places.length;
@@ -256,7 +267,8 @@ function formLines(text, most, matched, values, skip) {
     if (skip(password)) continue;
     values.add(userinfo);
     if (password.length >= SHORTEST_ALONE) values.add(password);
-    if (!matched.some((match) => password.includes(match) || match.includes(userinfo))) places.push(index);
+    const [first, behind] = [index + 3, index + 3 + userinfo.length];
+    if (!matched.some(([from, to]) => from < behind && to > first)) places.push(index);
   }
   let line = 1;
   let next = behindLineEnd(text, 0);
@@ -279,13 +291,43 @@ function writtenForms(value) {
   return plain.flatMap((text) => [text, JSON.stringify(text).slice(1, -1), encodeURIComponent(text.toWellFormed())]);
 }
 
-const formsOf = (values) => new Set([...values].flatMap(writtenForms).filter((form) => form.length >= 3));
+/** The forms of the values, by their first and by their last signs. */
+function formsOf(values) {
+  const starts = new Map();
+  const ends = new Map();
+  const add = (map, key, form) => (map.get(key) ?? map.set(key, []).get(key)).push(form);
+  for (const form of new Set([...values].flatMap(writtenForms))) {
+    if (form.length < 3) continue;
+    add(starts, form.slice(0, SHOWN), form);
+    add(ends, form.slice(-SHOWN), form);
+  }
+  return { starts, ends };
+}
 
-/** The text without the forms: each run of signs that one of them covers becomes one mark. */
-function leaveOut(text, forms) {
+/**
+ * The text without the forms: each run of signs that one of them covers becomes one mark. A text is read once, however
+ * many forms there are.
+ */
+function leaveOut(text, { starts, ends }) {
   const taken = new Uint8Array(text.length);
-  for (const form of forms) {
-    for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, at + 1)) taken.fill(1, at, at + form.length);
+  const cuts = [...text.matchAll(CUT)];
+  for (let at = 0; at < text.length; at += 1) {
+    // A form of three signs is its own key.
+    for (const form of [...(starts.get(text.slice(at, at + 3)) ?? []), ...(starts.get(text.slice(at, at + SHOWN)) ?? [])]) {
+      let size = 0;
+      while (size < form.length && text[at + size] === form[size]) size += 1;
+      // Whole, or as far as a cut.
+      const end = size === form.length ? at + size : cuts.findLast(({ index }) => index >= at + SHOWN && index <= at + size)?.index;
+      if (end !== undefined) taken.fill(1, at, end);
+    }
+  }
+  // Behind this mark stands the end of a long text.
+  for (const { 0: mark, index } of cuts) {
+    if (mark !== "…") continue;
+    const from = index + 1;
+    for (let end = from + SHOWN; end <= Math.min(text.length, from + SHOWN_BEHIND); end += 1) {
+      for (const form of ends.get(text.slice(end - SHOWN, end)) ?? []) if (form.endsWith(text.slice(from, end))) taken.fill(1, from, end);
+    }
   }
   if (!taken.includes(1)) return text;
   let out = "";
@@ -324,7 +366,7 @@ async function search(path, text, most, values, skip = () => false) {
       const value = part.slice(from, to);
       if (before.has(match) || skip(value)) continue;
       lines.push(line + loc.start.line - 1);
-      matched.push(value);
+      matched.push([start + from, start + to]);
       values.add(value);
       for (const between of BETWEEN_PARTS) for (const piece of value.split(between)) if (tellsAValue(piece)) values.add(piece);
     }
