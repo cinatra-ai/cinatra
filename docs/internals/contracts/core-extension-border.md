@@ -2490,10 +2490,10 @@ that touches an unknown part does not count.
 
 In a migration, this rule and the next one read what `up` brings in. The exported `down` is not read, because it
 gives back what `up` took away, as `migrations/README.md` asks. A function or a variable at the top of the file
-that only `down` uses, also through another such one, is not read either. One that anything else in the file
-uses, or that nothing uses, is read. So an object that holds the texts for both ways is read as a whole: write
-the texts of `down` into `down` or into a declaration of their own. An `up` that makes a table, a column or an
-index again under a vendor's name is refused: it takes a neutral name then.
+that only `down` reaches is not read either. All that `up` or another part of the file reaches is read, and so
+is a part that nothing uses. So an object that holds the texts for both ways is read as a whole: write the texts
+of `down` into `down` or into a declaration of their own. An `up` that makes a table, a column or an index again
+under a vendor's name is refused: it takes a neutral name then.
 
 A place is `<file>::table <name>`, with the complete table name. A name counts once for each file, also
 when it carries several vendors; the message names them all, but an outside system only when no other
@@ -2530,7 +2530,8 @@ index and a new name for an index.
 | A statement put together from separate texts | `"ALTER TABLE notes " + "ADD COLUMN quill_id text"` | not read |
 
 A place is `<file>::column <name> of <table>` or `<file>::index <name>`, each once for a file, with the vendor
-it carries. The statement that creates a column and the one that adds it to an older table share one place. What
+it carries. The statement that creates a column and the one that adds it to an older table share one place. A
+change that gives a recorded table a new name also gives its recorded columns a neutral name. What
 the rule above says about unknown parts of a name holds here as well.
 
 This rule looks at no other rule: a name that `vendor-name-in-call-argument` reads in a call such as

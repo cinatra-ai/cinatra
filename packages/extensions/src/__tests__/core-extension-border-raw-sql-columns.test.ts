@@ -218,6 +218,8 @@ describe("columns and indexes that raw SQL in core names", () => {
     ["a constant that only it uses", `const OLD_SHAPE = ${BACK};\nexport function down(pgm) { pgm.sql(OLD_SHAPE); }`, []],
     ["an exported helper of a helper", `const OLD_SHAPE = ${BACK};\nexport function buildDownSql() { return [OLD_SHAPE]; }\nexport function down(pgm) { buildDownSql().forEach((s) => pgm.sql(s)); }`, []],
     ["a helper that calls itself", `function build(n) { return n ? build(n - 1) : ${BACK}; }\nexport function down(pgm) { pgm.sql(build(1)); }`, []],
+    ["two helpers that call each other", `function one(n) { return n ? two(n - 1) : ${BACK}; }\nfunction two(n) { return one(n); }\nexport function down(pgm) { pgm.sql(one(1)); }`, []],
+    ["constants from a list", `const [OLD_SHAPE] = [${BACK}];\nexport function down(pgm) { pgm.sql(OLD_SHAPE); }`, []],
     ["a helper that another part uses too", `function build() { return ${BACK}; }\nexport function check() { return build(); }\nexport function down(pgm) { pgm.sql(build()); }`, BOTH],
     ["a helper that another part uses in an object", `const build = () => ${BACK};\nexport const parts = { build };\nexport function down(pgm) { pgm.sql(build()); }`, BOTH],
     ["a helper that nothing uses", `export function build() { return ${BACK}; }\nexport function down() {}`, BOTH],
@@ -232,6 +234,10 @@ describe("columns and indexes that raw SQL in core names", () => {
       const text = `export function up(pgm) { pgm.sql(${BACK}); }\nexport function down(pgm) { pgm.sql(${back}); }`;
       expect(scan(text, { file: MIGRATION }).violations).toEqual(BOTH);
     }
+    const again = `const build = () => ${BACK};\nexport function up(pgm) { pgm.sql(build()); }\nexport function down(pgm) { return up(pgm); }`;
+    expect(scan(again, { file: MIGRATION }).violations).toEqual(BOTH);
+    const first = `export function up(pgm) { down(pgm); }\nexport function down(pgm) { pgm.sql(${BACK}); }`;
+    expect(scan(first, { file: MIGRATION }).violations).toEqual(BOTH);
     const shared = `const build = () => ${BACK};\nexport function up(pgm) { pgm.sql(build()); }\nexport function down(pgm) { pgm.sql(build()); }`;
     expect(scan(shared, { file: MIGRATION }).violations).toEqual(BOTH);
   });

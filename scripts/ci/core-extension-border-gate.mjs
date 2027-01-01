@@ -6619,34 +6619,43 @@ function constantLinkFindings(file, sf, combined, baselineKeys, own) {
   return out;
 }
 
-/** The declarations of a migration that only give back what its `up` takes away: the exported `down`, and each
- *  function and variable at the top of the file that is used, and used by nothing but these. */
-function restoringDeclarations(sf) {
+/** The parts of a migration that only give back what its `up` takes away: the exported `down` and what it
+ *  reaches at the top of the file, without all that `up` or another part reaches. An export is no use. */
+function restoringParts(sf) {
   const checker = nameCheckerOf(sf);
-  const exported = checker.getSymbolAtLocation(sf)?.exports?.get("down");
-  const down = exported && exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-  const restoring = new Set(down?.declarations);
-  if (!restoring.size) return restoring;
-  const uses = new Map(sf.statements.flatMap((statement) => {
-    if (ts.isFunctionDeclaration(statement)) return [[statement, []]];
-    return ts.isVariableStatement(statement) ? statement.declarationList.declarations.map((decl) => [decl, []]) : [];
+  const parts = new Map(sf.statements.flatMap((statement) => {
+    if (ts.isExportDeclaration(statement)) return [];
+    const nodes = ts.isVariableStatement(statement) ? statement.declarationList.declarations : [statement];
+    return nodes.map((node) => [node, new Set()]);
   }));
-  const visit = (node) => {
-    if (ts.isIdentifier(node)) {
-      const symbol = ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
-      for (const decl of symbol?.declarations ?? []) if (decl.name !== node) uses.get(decl)?.push(node);
-    }
-    ts.forEachChild(node, visit);
+  const partsOf = (symbol) => (symbol?.declarations ?? []).map((decl) => ts.findAncestor(decl, (node) => parts.has(node))).filter(Boolean);
+  const exported = (name) => {
+    const symbol = checker.getSymbolAtLocation(sf)?.exports?.get(name);
+    return partsOf(symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol);
   };
-  visit(sf);
-  for (let size = 0; size !== restoring.size;) {
-    size = restoring.size;
-    for (const [decl, places] of uses) {
-      const outside = places.filter((place) => !ts.findAncestor(place, (node) => node === decl));
-      if (outside.length && outside.every((place) => ts.findAncestor(place, (node) => restoring.has(node)))) restoring.add(decl);
-    }
+  const used = new Set();
+  for (const [part, uses] of parts) {
+    const visit = (node) => {
+      if (ts.isIdentifier(node)) {
+        const symbol = ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+        for (const other of partsOf(symbol).filter((found) => found !== part)) {
+          uses.add(other);
+          used.add(other);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(part);
   }
-  return restoring;
+  // A set gives the members that are added while it is read, too.
+  const reach = (from) => {
+    const reached = new Set(from);
+    for (const part of reached) for (const other of parts.get(part)) reached.add(other);
+    return reached;
+  };
+  const down = exported("down");
+  const read = reach([...exported("up"), ...[...parts.keys()].filter((part) => !used.has(part) && !down.includes(part))]);
+  return new Set([...reach(down)].filter((part) => !read.has(part)));
 }
 
 /** One finding for each table, column and index that raw SQL in the file names after an outside vendor. The
@@ -6666,7 +6675,7 @@ function rawSqlFindings(file, text, combined, baselineKeys) {
     const e = ts.isCallExpression(outer) && outer.arguments.length === 1 ? unwrap(outer.arguments[0]) : outer;
     return ts.isIdentifier(e) ? constantValue(e) : plainStringValue(e);
   };
-  const unread = file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`) ? restoringDeclarations(sf) : new Set();
+  const unread = file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`) ? restoringParts(sf) : new Set();
   const columns = rawSqlColumnsAndIndexes(sf, valueOf, unread).flatMap(({ label, known, line }) => {
     const names = positionMatches(known, combined);
     return names.length ? [positionFinding({
