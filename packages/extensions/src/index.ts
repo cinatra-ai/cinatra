@@ -1277,7 +1277,7 @@ async function recordInstalledAssistant(
  *  the source, version, dependencies and declared connector fields it held. */
 async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promise<void> {
   const { readInstalledExtensionById } = await import("./canonical-store");
-  const { recordExtensionConnectorConnectionDeclaration, recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
+  const { recordExtensionDependencies, sourceSwitchExtension, transitionExtensionLifecycle } =
     await import("./lifecycle-primitive");
   const opts = {
     actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
@@ -1288,6 +1288,7 @@ async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promis
   // cinatra#7137: the failed install may have written the new package's fields, its category among
   // them. They go back before the source, so the old version is never recorded under them.
   if (row.kind === "connector" && row.connectorConnectionDeclaration !== undefined) {
+    const { recordExtensionConnectorConnectionDeclaration } = await import("./lifecycle-primitive");
     await recordExtensionConnectorConnectionDeclaration(row.id, row.connectorConnectionDeclaration, opts);
   }
   await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
