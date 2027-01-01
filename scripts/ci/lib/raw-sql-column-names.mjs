@@ -4,20 +4,13 @@ import { CREATE, NAME, PART } from "./raw-sql-table-names.mjs";
 
 const ts = typescript;
 
-// A block comment of SQL can hold block comments, here up to three deep.
-const BLOCK_COMMENT = [1, 2, 3].reduce((inner) => String.raw`\/\*(?:${inner}(?!\/\*|\*\/)[^])*\*\/` + "|", "");
-// The strings, quoted names and comments of a statement, and each other character. A statement that stands in
-// a string, as in `EXECUTE '…'`, writes each quote of its own strings twice.
-const tokensOf = (string) => new RegExp(String.raw`${string}|"(?:[^"]|"")*"|--[^\n]*|${BLOCK_COMMENT}[^]`, "g");
-const ESCAPED_STRING = String.raw`\b[eE]'(?:\\[^]|[^'\\]|'')*'`;
-const PLAIN_STRING = String.raw`'(?:[^']|'')*'`;
-const INNER_STRING = String.raw`'{2}(?:[^']|'{4})*?'{2}`;
-const DOLLAR_STRING = String.raw`\$(\w*)\$[^]*?\$\1\$`;
-const TOKEN_RE = tokensOf(`${ESCAPED_STRING}|${PLAIN_STRING}`);
-const INNER_TOKEN_RE = tokensOf(INNER_STRING);
-// A dollar string in a list is a value. Anywhere else it can be the body of a block that holds statements.
-const LIST_TOKEN_RE = tokensOf(`${ESCAPED_STRING}|${PLAIN_STRING}|${DOLLAR_STRING}`);
-const INNER_LIST_TOKEN_RE = tokensOf(`${INNER_STRING}|${DOLLAR_STRING}`);
+// What SQL text is made of: a string with escapes, a plain string, a quoted name, a dollar string, a line
+// comment, the start of a block comment, and each other character.
+const TOKEN_RE = new RegExp([
+  String.raw`(?<!\w)[eE]'(?:\\[^]|''|[^'\\])*'`, String.raw`'(?:''|[^'])*'`, String.raw`"(?:""|[^"])*"`,
+  String.raw`(?<![\w$])\$(?<tag>(?:[A-Za-z_]\w*)?)\$[^]*?\$\k<tag>\$`, String.raw`--[^\n]*`, String.raw`\/\*`, "[^]",
+].join("|"), "y");
+const ESCAPES = { n: "\n", r: "\r", t: "\t" };
 const NEW_TABLE_RE = new RegExp(String.raw`${CREATE}\s*\(`, "gi");
 const TABLE_CHANGE_RE = new RegExp(String.raw`\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?${NAME}\s`, "gi");
 const INDEX_RE = new RegExp(
@@ -56,32 +49,53 @@ function sqlText(node, source, valueOf) {
   return { text: parts.map((part) => part.text).join(""), lineAt };
 }
 
-const withoutComment = (token) => (/^(?:--|\/\*)/.test(token) ? token.replace(/[^\n]/g, " ") : token);
+const blank = (text) => text.replace(/[^\n]/g, " ");
 
-/** The text with a space for each character of an SQL comment, also of one in a statement that stands in a
- *  string. `reading` gives the end of the text a place stands in, and how its parts are told apart. */
-function readable(text) {
-  const strings = [];
-  const code = text.replace(TOKEN_RE, (token, start) => {
-    if (token.length === 1 || token[0] !== "'") return withoutComment(token);
-    strings.push([start + 1, start + token.length - 1]);
-    return `'${token.slice(1, -1).replace(INNER_TOKEN_RE, withoutComment)}'`;
-  });
-  const reading = (place) => {
-    const string = strings.find(([start, end]) => start <= place && place < end);
-    return string ? { end: string[1], tokens: INNER_LIST_TOKEN_RE } : { end: code.length, tokens: LIST_TOKEN_RE };
-  };
-  return { code, reading };
+/** The place behind a block comment, which can hold block comments, or null when it does not end. */
+function commentEnd(text, start) {
+  let depth = 0;
+  for (const match of text.slice(start).matchAll(/\/\*|\*\//g)) {
+    depth += match[0] === "/*" ? 1 : -1;
+    if (depth === 0) return start + match.index + 2;
+  }
+  return null;
+}
+
+/** The SQL of a text, and the SQL in each of its strings as a text of its own, as in `EXECUTE '…'` and
+ *  `DO $$ … $$`. Each is `{ code, at }`: `code` has spaces for the comments and for what its strings hold, and
+ *  `at` gives the place of each character in the whole text. */
+function sqlTexts(text, at = Array.from({ length: text.length }, (_, place) => place)) {
+  const inner = [];
+  let code = "";
+  while (code.length < text.length) {
+    const start = code.length;
+    TOKEN_RE.lastIndex = start;
+    const [token] = TOKEN_RE.exec(text);
+    const open = token.match(/^(?:[eE]?'|\$\w*\$)(?=[^])/)?.[0];
+    if (token === "/*") code += blank(text.slice(start, commentEnd(text, start) ?? start + 1));
+    else if (token.startsWith("--")) code += blank(token);
+    else if (!open) code += token;
+    else {
+      const dollar = open.startsWith("$");
+      const content = token.slice(open.length, token.length - (dollar ? open.length : 1));
+      const units = [...content.matchAll(dollar ? /[^]/g : open === "'" ? /''|[^]/g : /\\[^]|''|[^]/g)];
+      const plain = units.map(([unit]) => (unit.length === 1 ? unit : unit === "''" ? "'" : ESCAPES[unit[1]] ?? unit[1])).join("");
+      inner.push(...sqlTexts(plain, units.map((unit) => at[start + open.length + unit.index])));
+      code += open + blank(content) + token.slice(open.length + content.length);
+    }
+  }
+  return [{ code, at }, ...inner];
 }
 
 /** The parts between the commas of a list that starts at `start`, as `{ text, start }`. The list ends at its
- *  closing bracket, at a semicolon or at `end`. */
-function listParts(code, start, { end, tokens }) {
+ *  closing bracket, at a semicolon or at the end of the text. */
+function listParts(code, start) {
   const parts = [];
   let from = start;
   let depth = 0;
+  let end = code.length;
   const close = (to) => parts.push({ text: code.slice(from, to), start: from });
-  for (const match of code.slice(start, end).matchAll(tokens)) {
+  for (const match of code.slice(start).matchAll(/"(?:""|[^"])*"|[(),;]/g)) {
     const place = start + match.index;
     if (match[0] === "(") depth += 1;
     else if (match[0] === ")") depth -= 1;
@@ -98,30 +112,34 @@ function listParts(code, start, { end, tokens }) {
   return parts;
 }
 
-/** Each column and index a file names in raw SQL once, as `{ label, known, line }`. `known` is as in rawSqlTables. */
+/** Each column and index a file names in raw SQL once, at its first line, as `{ label, known, line }`. `known`
+ *  is as in rawSqlTables. */
 export function rawSqlColumnsAndIndexes(source, valueOf) {
   const found = new Map();
+  const add = (written, line, labelOf) => {
+    const name = bare(written);
+    const label = labelOf(name);
+    if (found.get(label)?.line <= line) return;
+    found.set(label, { label, known: name.split(/[\p{L}\p{N}]*\$\{…\}[\p{L}\p{N}]*/u), line });
+  };
   const visit = (node) => {
-    ts.forEachChild(node, visit);
     const { text, lineAt } = sqlText(node, source, valueOf);
-    if (!/\b(?:table|index)\b/i.test(text)) return;
-    const { code, reading } = readable(text);
-    const add = (written, place, labelOf) => {
-      const name = bare(written);
-      const label = labelOf(name);
-      if (!found.has(label)) found.set(label, { label, known: name.split(/[\p{L}\p{N}]*\$\{…\}[\p{L}\p{N}]*/u), line: lineAt(place) });
-    };
-    for (const [statement, column] of [[NEW_TABLE_RE, NEW_COLUMN_RE], [TABLE_CHANGE_RE, CHANGED_COLUMN_RE]]) {
-      for (const match of code.matchAll(statement)) {
-        for (const part of listParts(code, match.index + match[0].length, reading(match.index))) {
-          const at = part.text.match(column);
-          if (at) add(at[1] ?? at[2], part.start + (at.indices[1] ?? at.indices[2])[0], (name) => `column ${name} of ${bare(match[1])}`);
+    for (const { code, at } of /\b(?:table|index)\b/i.test(text) ? sqlTexts(text) : []) {
+      for (const [statement, column] of [[NEW_TABLE_RE, NEW_COLUMN_RE], [TABLE_CHANGE_RE, CHANGED_COLUMN_RE]]) {
+        for (const match of code.matchAll(statement)) {
+          for (const part of listParts(code, match.index + match[0].length)) {
+            const name = part.text.match(column);
+            if (!name) continue;
+            const place = part.start + (name.indices[1] ?? name.indices[2])[0];
+            add(name[1] ?? name[2], lineAt(at[place]), (own) => `column ${own} of ${bare(match[1])}`);
+          }
         }
       }
+      for (const match of code.matchAll(INDEX_RE)) {
+        add(match[1] ?? match[3], lineAt(at[(match.indices[1] ?? match.indices[3])[0]]), (own) => `index ${own}`);
+      }
     }
-    for (const match of code.matchAll(INDEX_RE)) {
-      add(match[1] ?? match[3], (match.indices[1] ?? match.indices[3])[0], (name) => `index ${name}`);
-    }
+    ts.forEachChild(node, visit);
   };
   visit(source);
   return [...found.values()];
