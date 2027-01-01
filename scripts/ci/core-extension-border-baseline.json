@@ -76,7 +76,8 @@
     "extension-picture-table-in-core",
     "vendor-name-in-raw-sql-table",
     "vendor-name-in-call-object",
-    "vendor-name-in-call-list"
+    "vendor-name-in-call-list",
+    "vendor-name-in-jsx-attribute"
   ],
   "entries": [
     {
@@ -7552,6 +7553,216 @@
       "rule": "vendor-outside-system-name-in-core",
       "key": "src/components/connector-brand-icons.tsx::list value twenty-connector of Map carries twenty [vendor-name-in-call-list]",
       "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-extension-screen-body.tsx::attribute value value github of TabsContent carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-extension-screen-body.tsx::attribute value value github of TabsTrigger carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute data-conformance-id value upload-github-form of form carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute data-testid value github-upload-submit of Button carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute htmlFor value github-ref of FieldLabel carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute htmlFor value github-repo-url of FieldLabel carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute id value github-ref of Input carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute id value github-repo-url of InputGroupInput carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::attribute value value anthropic of SelectItem carries anthropic",
+      "reason": "A choice in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::attribute value value gemini of SelectItem carries gemini",
+      "reason": "A choice in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::attribute value value openai of SelectItem carries openai",
+      "reason": "A choice in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/anthropic-diagnostics-card.tsx::attribute data-testid value llm-anthropic-probe-result of Alert carries anthropic",
+      "reason": "The diagnostics card of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/anthropic-diagnostics-card.tsx::attribute data-testid value llm-anthropic-probe-run of Button carries anthropic",
+      "reason": "The diagnostics card of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute connectorKey value openai of ManagedApiCard carries openai",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute data-testid value openai-connected-key of p carries openai",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute value value /configuration/llm?modal=openai of Input carries openai",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/skills/page.tsx::attribute connectorKey value github of UserConnectButton carries github",
+      "reason": "The skills page opens the sign-in of one connector by its short name, in two buttons (connect and reconnect) with the same attribute, value and component, so they share this place. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::attribute data-testid value setup-anthropic-admin-pointer of p carries anthropic",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::attribute data-testid value setup-anthropic-consent of Checkbox carries anthropic",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::attribute htmlFor value setup-anthropic-api-key of FieldLabel carries anthropic",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::attribute id value setup-anthropic-api-key of SetupProviderKeyInput carries anthropic",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::attribute testId value setup-anthropic-api-key of SetupProviderKeyInput carries anthropic",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/openai-provider-step.tsx::attribute data-testid value setup-openai-admin-pointer of p carries openai",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/openai-provider-step.tsx::attribute htmlFor value setup-openai-api-key of FieldLabel carries openai",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/openai-provider-step.tsx::attribute id value setup-openai-api-key of SetupProviderKeyInput carries openai",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/openai-provider-step.tsx::attribute testId value setup-openai-api-key of SetupProviderKeyInput carries openai",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value apify of ApifyIcon carries apify",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value apollo of ApolloIcon carries apollo",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value drupal of SiDrupal carries drupal",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value gemini of SiGooglegemini carries gemini",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value github of SiGithub carries github",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value gmail of SiGmail carries gmail",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value google-calendar of SiGooglecalendar carries googleCalendar",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value google-oauth of SiGoogle carries googleOAuth",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value linkedin of FaLinkedin carries linkedin",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value linkedin-oauth of FaLinkedin carries linkedin",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value tailscale of TailscaleLogo carries tailscale",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value wordpress of SiWordpress carries wordpress",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value youtube of SiYoutube carries youtube",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/components/connector-brand-icons.tsx::attribute clipPath value url(#twenty-logo-clip) of g carries twenty [vendor-name-in-jsx-attribute]",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/components/connector-brand-icons.tsx::attribute id value twenty-logo-clip of clipPath carries twenty [vendor-name-in-jsx-attribute]",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value twenty of TwentyIcon carries twenty [vendor-name-in-jsx-attribute]",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
     }
   ]
 }

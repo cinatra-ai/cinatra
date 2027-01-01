@@ -58,6 +58,7 @@ import { Client } from "pg";
 import * as semver from "semver";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { runAllCleanups } from "./__fixtures__/integration-fixture-helpers";
+import { installThroughRoute } from "./upload-route-harness";
 
 const DB_URL = process.env.SUPABASE_DB_URL;
 const HAS_DB = typeof DB_URL === "string" && DB_URL.length > 0 && !isPlaceholderDbUrl(DB_URL);
@@ -120,6 +121,8 @@ const seams = vi.hoisted(() => ({
 
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(async () => seams.session),
+  getAuthSession: vi.fn(async () => seams.session),
+  isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_owner" })),
 }));
 
@@ -341,7 +344,7 @@ function publishClosure(root: string): string[] {
 
 function uploadFile(packageName: string, version?: string) {
   const text = JSON.stringify(manifestOf(packageName, version));
-  return actions.installSuppliedArchiveAction({
+  return installThroughRoute({
     zipBase64: Buffer.from(text).toString("base64"),
     accessTarget: TARGET,
   });
