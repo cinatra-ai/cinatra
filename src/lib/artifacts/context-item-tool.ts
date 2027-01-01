@@ -13,6 +13,11 @@ const CONTEXT_READ_TOOL_NAME = "context_read";
  */
 const TOOL_ANSWER_CHARS = 8_000;
 
+/** JSON on one line: the three other characters that end a line are escaped too. */
+function onOneLine(value: object): string {
+  return JSON.stringify(value).replace(/[\u0085\u2028\u2029]/g, (end) => `\\u${end.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
 /**
  * The list of a run's picked items and the tool that reads them, for a model
  * step of that run. The list holds no content. `undefined` when nothing is picked.
@@ -23,7 +28,7 @@ export async function contextItemsForModelStep(
   const items = await describePickedContextItems(runId);
   if (items.length === 0) return undefined;
   const lines = items.map((entry) =>
-    JSON.stringify(
+    onOneLine(
       "status" in entry
         ? { item: entry.item, unavailable: entry.message }
         : { item: entry.item, title: entry.title, type: entry.type, form: entry.mime },
