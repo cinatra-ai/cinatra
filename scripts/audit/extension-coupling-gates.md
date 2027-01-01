@@ -2216,6 +2216,10 @@ the run cannot be told from the syntax tree. A file can run a text when it
 
 **Not read today; the next change of these rules reads them**
 
+- Further forms of a text that is run: a `data:` address whose type is put in and
+  is followed by a quote or by the rest of the type. Such a text is taken as only
+  shown in a file with no other sign, although the reading before cinatra#8725
+  reported a use in it.
 - npm's list in four further places: the rule on ports, which follows the start
   file; the three rules on a display entry that is not published, which compare the
   names in `files` as they are written; the model rule and the program files of an
