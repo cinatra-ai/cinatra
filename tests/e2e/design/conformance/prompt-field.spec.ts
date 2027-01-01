@@ -14,6 +14,7 @@ async function measure(field: Locator) {
     const send = part("send")!;
     const menu = part("menu");
     const rect = box.getBoundingClientRect();
+    const square = send.querySelector("rect");
     const button = send.getBoundingClientRect();
     const icon = send.querySelector("svg")!;
     const probe = document.createElement("div");
@@ -57,12 +58,18 @@ async function measure(field: Locator) {
         fill: getComputedStyle(send).backgroundColor, ink: getComputedStyle(send).color,
         opacity: getComputedStyle(send).opacity, pointer: getComputedStyle(send).getPropertyValue("cursor"),
         icon: [getComputedStyle(icon).width, getComputedStyle(icon).height, getComputedStyle(icon).strokeWidth],
+        // A corner of half the side or more draws a circle, as the drawing's 18px does on 28px.
+        round: parseFloat(getComputedStyle(send).borderTopLeftRadius) >= button.width / 2, clip: getComputedStyle(send).backgroundClip,
+        // The side of the drawn stop square, in px with two places.
+        square: square && Math.round(square.getBoundingClientRect().width * 100) / 100,
       },
       menu: menu && {
         size: [menu.offsetWidth, menu.offsetHeight], bottom: rect.bottom - menu.getBoundingClientRect().bottom,
         opacity: getComputedStyle(menu).opacity, ink: getComputedStyle(menu).color,
         icon: getComputedStyle(menu.querySelector("svg")!).width,
         stroke: getComputedStyle(menu.querySelector("svg")!).strokeWidth,
+        left: menu.getBoundingClientRect().left - rect.left,
+        sign: menu.querySelector("svg")!.getBoundingClientRect().left - rect.left,
       },
     };
   });
@@ -143,14 +150,30 @@ for (const pack of ["neutral", "retro"] as const) {
               size: retro ? [32, 32] : [28, 28], right: retro ? 9 : 10, bottom: 9,
               fill: grey ? t.muted : t.primary, ink: grey ? t.grey : t.onPrimary,
               opacity: grey || disabled ? "0.5" : "1",
-              icon: retro ? (state === "answering" ? ["7.5px", "7.5px", "2.5px"] : ["14px", "14px", "2.5px"]) : waiting ? ["14px", "14px", "1px"] : ["16px", "16px", "2px"],
+              icon: retro ? ["14px", "14px", "2.5px"] : waiting || state === "answering" ? ["16px", "16px", "1px"] : ["16px", "16px", "2px"],
+              round: true, clip: "padding-box",
+              // 11 of 24 of the sign: the small square of the drawing at 16px, and of the retro theme at 14px.
+              square: waiting || state === "answering" ? (retro ? 6.42 : 7.33) : null,
             });
             if (!retro && inactive) expect(m.button.pointer).toBe("default");
             expect(m.menu).toEqual(menu ? {
-              size: retro ? [32, 32] : [28, 28], bottom: 9, ink: t.grey,
+              size: retro ? [32, 32] : [32, 28], bottom: 9, ink: t.grey,
               opacity: disabled && !retro ? "0.5" : "1", icon: retro ? "16px" : "15px", stroke: "2px",
+              // The press area stands around the sign, which is 13px from the edge of the box.
+              left: retro ? 9 : 4.5, sign: retro ? 17 : 13,
             } : null);
           }
+
+          // A pasted text keeps its lines, and the box grows with them.
+          const pasted = example("empty");
+          await pasted.getByRole("textbox").click();
+          await pasted.getByRole("textbox").evaluate((node) => {
+            const data = new DataTransfer();
+            data.setData("text/plain", "one\ntwo\nthree");
+            node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+          });
+          await expect.poll(() => pasted.evaluate((node) => node.getBoundingClientRect().height))
+            .toBe((retro ? 50 : 46) + 2 * (retro ? 24 : 21));
 
           // Below a review: the row of the review says what the person replies to.
           const review = page.locator("[data-prompt-review]");
@@ -193,6 +216,12 @@ for (const pack of ["neutral", "retro"] as const) {
               });
               await field.locator('[data-slot="prompt-field-menu"]').click();
               await expect(page.getByRole("menu")).toBeVisible();
+              // The left edge of the open menu is in line with the plus button.
+              await expect.poll(async () => {
+                const open = (await page.getByRole("menu").boundingBox())!;
+                const control = (await field.locator('[data-slot="prompt-field-menu"]').boundingBox())!;
+                return Math.abs(open.x - control.x);
+              }, { message: `${id}: menu` }).toBeLessThan(1);
               await expect(editor, `${id}: plus`).not.toBeFocused();
               await page.keyboard.press("Escape");
               await expect(page.getByRole("menu")).toHaveCount(0);

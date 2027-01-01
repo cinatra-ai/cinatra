@@ -1066,7 +1066,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   if (!hasMessages && !activeThreadId) {
     return (
       <div className="flex h-full">
-          <main className="flex flex-1 flex-col items-center justify-center px-5 pb-[80px]">
+          <main className="flex flex-1 flex-col items-center justify-center px-4 pb-[80px]">
             <div className="flex w-full max-w-2xl flex-col items-center gap-8 -mt-[30px]">
               <div className="-translate-y-[30px]"><DancingRobot /></div>
               <div className="flex w-full flex-col items-center gap-8 -mt-[120px]">

@@ -2,7 +2,7 @@
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowUp, Plus, Paperclip, ExternalLink, Square } from "lucide-react";
+import { ArrowUp, Plus, Paperclip, ExternalLink } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
 import { Button } from "./ui/button";
 import { Command, CommandItem, CommandList } from "./ui/command";
@@ -338,7 +338,7 @@ function AttachmentMenu({ disabled, autosave, onUploadClick, uploadDisabled = fa
           size="icon"
           aria-label="Prompt options"
           className={cn(
-            "-mx-[6.5px] mb-2 size-7 rounded-none border-0 shadow-none hover:bg-transparent aria-expanded:bg-transparent",
+            "-mx-[8.5px] mb-2 h-7 w-8 rounded-none border-0 shadow-none hover:bg-transparent aria-expanded:bg-transparent",
             "flex items-center justify-center bg-transparent outline-none transition",
             "text-muted-foreground hover:text-primary focus-visible:text-primary aria-expanded:text-primary data-[state=open]:text-primary",
           )}
@@ -867,7 +867,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
           onPaste={handlePaste}
           style={editorStyle}
           className={cn(
-            "col-start-1 row-start-1 block min-h-[calc(var(--prompt-field-rows)*1lh+2*var(--prompt-field-pad-y,11.5px))] w-full min-w-0 overflow-y-auto py-[var(--prompt-field-pad-y,11.5px)] text-sm leading-[21px] text-foreground outline-none",
+            "col-start-1 row-start-1 block min-h-[calc(var(--prompt-field-rows)*1lh+2*var(--prompt-field-pad-y,11.5px))] w-full min-w-0 overflow-y-auto whitespace-pre-wrap py-[var(--prompt-field-pad-y,11.5px)] text-sm leading-[21px] text-foreground outline-none",
             isDisabled && "cursor-not-allowed",
             dimmed && "opacity-50",
           )}
@@ -904,12 +904,10 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
           state === "waiting" && "bg-surface-muted text-muted-foreground hover:bg-surface-muted",
         )}
       >
-        {state === "waiting" ? (
-          <svg viewBox="0 0 24 24" fill="currentColor" className="size-3.5">
+        {stops ? (
+          <svg viewBox="0 0 24 24" fill="currentColor" className="size-4">
             <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
           </svg>
-        ) : state === "answering" ? (
-          <Square className="size-4" fill="currentColor" />
         ) : (
           <ArrowUp className="size-4" />
         )}

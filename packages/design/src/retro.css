@@ -2571,11 +2571,6 @@
   height: 14px;
   stroke-width: 2.5;
 }
-/* The stop square is 6.4px, its stroke included. */
-:where([data-theme="retro"]) [data-slot="prompt-field-send"][data-state="answering"] svg {
-  width: 7.5px;
-  height: 7.5px;
-}
 
 /* The same letter on the other tiles: 26/56 of the 64px, the 40px and the 32px tile. */
 :where([data-theme="retro"]) [data-slot="extension-card-letter"][data-tile="detail"] {
