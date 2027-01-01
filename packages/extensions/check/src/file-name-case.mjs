@@ -84,7 +84,8 @@ function expectedFiles(pkg, present, { isPublished, readme, license }) {
   }
   if (kind !== "connector") for (const name of SETUP_PAGE_FILES) names.push([name, "a setup page"]);
   if (readme) names.push(["README.md", "the README"]);
-  const licenseFile = license ? namedLicenseFile(pkg) : null;
+  // The import of an agent file never reads the old field "licenses", so a file only it names is not looked up.
+  const licenseFile = license ? namedLicenseFile(kind === "agent" ? { license: pkg.license } : pkg) : null;
   if (licenseFile !== null) names.push([licenseFile, "the license file"]);
   const logo = pkg?.cinatra?.logo;
   if (typeof logo === "string" && lower(logo.trim().slice(-4)) === ".svg") {

@@ -24,7 +24,7 @@ describe.each(LICENSE_CASES)("%s", (_case, license, more, _agent, _connector, an
       mkdirSync(dirname(join(folder, path)), { recursive: true });
       writeFileSync(join(folder, path), content);
     }
-    const reported = checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings.some((f: { rule: string }) => f.rule.startsWith("manifest.license-") && !f.rule.startsWith("manifest.license-text"));
+    const reported = checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings.some((f: { rule: string }) => f.rule === "manifest.file-name-case" || (f.rule.startsWith("manifest.license-") && !f.rule.startsWith("manifest.license-text")));
     expect((await detectSpdxLicense(folder)).tier === "reject").toBe(answer === "refuses");
     expect(reported).toBe(answer !== "takes");
   });

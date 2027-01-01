@@ -7,7 +7,8 @@ import { FIXES } from "../../../packages/extensions/check/src/result.mjs";
 import { findingsOf } from "../../../packages/extensions/check/src/run-findings.mjs";
 import { LICENSE_CASES } from "./agent-license-cases.mjs";
 
-const RULES = ["manifest.license-list", "manifest.license-missing", "manifest.license-file-missing", "manifest.license-entry-refused"];
+// The file name rule is counted too: it looks up the file a license entry names.
+const RULES = ["manifest.file-name-case", "manifest.license-list", "manifest.license-missing", "manifest.license-file-missing", "manifest.license-entry-refused"];
 const filesOf = (kind, license, more) =>
   [["package.json", JSON.stringify({ name: "@example-org/made-up-package", version: "0.1.0", ...license, cinatra: { kind } })], ...Object.entries(more)].map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
 const licenseRules = (findings) => findings.filter((f) => RULES.includes(f.rule)).map((f) => f.rule);
