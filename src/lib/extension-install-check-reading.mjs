@@ -122,8 +122,9 @@ function isOwn(rel) {
 
 /**
  * The files as the rules read them. A file is opened only when a rule reads it. `count` is told before a
- * rule reads one as a text, and not when it takes the bytes: the search for names in the published files
- * takes those of every file, and needs 5 ms for 1 MB.
+ * rule reads one to judge what it holds, as a text or as bytes (`readContent`). It is not told when the
+ * search for names in the published files takes the bytes: that search takes those of every file, and
+ * needs 5 ms for 1 MB.
  */
 function treeOf({ storeDir, files, sizes }, count = () => {}) {
   const open = (rel) => at(rel, () => readFileSync(path.join(storeDir, rel)));
@@ -136,11 +137,11 @@ function treeOf({ storeDir, files, sizes }, count = () => {}) {
       },
     })),
   );
-  const readText = (rel) => {
+  const counted = (read) => (rel) => {
     count(rel);
-    return tree.readText(rel);
+    return read(rel);
   };
-  return { ...tree, readText };
+  return { ...tree, readText: counted(tree.readText), readContent: counted(tree.readBytes) };
 }
 
 /** What both readings give the entry of the check as the files of its rules. */

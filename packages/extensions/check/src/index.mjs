@@ -163,6 +163,8 @@ export function packageFindings(tree, pkg, options = {}) {
   const installed = files.published ?? tree.paths;
   const isInstalled = new Set(installed);
   const readText = (rel) => tree.readText(rel);
+  // The bytes of a file that a rule judges. A tree that counts what it opens counts them too (`readContent`).
+  const readContent = (rel) => (tree.readContent ?? tree.readBytes)(rel);
   // `<path>/` for each exact setup page path that is a folder.
   const setupFolders = () => SETUP_PAGE_FILES.filter((p) => all.some((rel) => rel.startsWith(`${p}/`))).map((p) => `${p}/`);
   const used = (part) => RULES_BY_PART[part].some((rule) => !unusedRules.has(rule));
@@ -191,7 +193,7 @@ export function packageFindings(tree, pkg, options = {}) {
     ...checkManifest(tree, manifest, rules, { unusedRules }),
     ...checkManifestShape(pkg, regular, rules),
     ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
-    ...ifUsed("license", () => [...licenseDeclarationFindings(pkg, tree.paths, (rel) => tree.readBytes(rel)), ...licenseTextFindings(pkg, tree.paths, readText)]),
+    ...ifUsed("license", () => [...licenseDeclarationFindings(pkg, tree.paths, readContent), ...licenseTextFindings(pkg, tree.paths, readText)]),
     ...checkAgentKindRoles(pkg),
     ...ifUsed("readme", () => readmeFindings(pkg, readText)),
     ...uiImportFindings(pkg, files.uiImports ?? code, readText),

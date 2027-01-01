@@ -408,6 +408,8 @@ describe("a look for warnings that would open more than 4 MiB of files", () => {
     ["code files that are too large together", testPackage("connector-good", { "src/a.mjs": text(LIMIT / 2), "src/b.mjs": text(LIMIT / 2) })],
     ["the license file that package.json names, a PDF", testPackage("connector-good", { "LICENSE.pdf": text(LIMIT) }, license("LICENSE.pdf"))],
     ["a license file", testPackage("connector-good", { LICENSE: text(LIMIT) })],
+    // The limit held for this file before too: red-first-pin: an agent's license file that package.json names
+    ["an agent's license file that package.json names", testPackage("agent-good", { LICENSE: text(LIMIT) }, license("LICENSE"))],
     ["the README", testPackage("connector-good", { "README.md": text(LIMIT) })],
     ["the README, the last file that is opened", testPackage("skill-good", { "README.md": text(LIMIT) })],
     ["the connection settings", testPackage("connector-good", { "cinatra/config.json": testPackage("connector-good")["cinatra/config.json"] + " ".repeat(LIMIT) })],
