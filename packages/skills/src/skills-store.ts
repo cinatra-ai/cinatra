@@ -2309,9 +2309,7 @@ export async function uninstallSkillPackage(packageId: string) {
     await deleteExtensionPermissions("skill_package", packageId);
 
     replaceSkillCatalogInDatabase({
-      installation: packageId.startsWith("verdaccio:")
-        ? { removePackage: packageId.slice("verdaccio:".length) }
-        : undefined,
+      ...(packageId.startsWith("verdaccio:") && { installation: { removePackage: packageId.slice("verdaccio:".length) } }),
       skillPackages: existingCatalog.skillPackages.filter((p) => p.id !== packageId),
       skills: existingCatalog.skills.filter((s) => s.packageId !== packageId),
     });
