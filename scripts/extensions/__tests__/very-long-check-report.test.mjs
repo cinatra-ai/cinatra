@@ -35,7 +35,8 @@ function packageWith(count) {
   const at = mkdtempSync(join(root, "package-"));
   cpSync(GOOD_AGENT, at, { recursive: true });
   const pkg = JSON.parse(readFileSync(join(at, "package.json"), "utf8"));
-  writeFileSync(join(at, "package.json"), JSON.stringify({ ...pkg, cinatra: { ...pkg.cinatra, requestedHostPorts: ["plum"] } }));
+  // With a `files` list the package says what it publishes, so no rule asks for one and the report ends with its flow warnings.
+  writeFileSync(join(at, "package.json"), JSON.stringify({ ...pkg, files: ["cinatra"], cinatra: { ...pkg.cinatra, requestedHostPorts: ["plum"] } }));
   const good = flowWith();
   const cinatra = { ...good.metadata?.cinatra, llm: { provider: "openai", model: "a-model" } };
   const oas = flowWith(calls(count, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge" }), { metadata: { ...good.metadata, cinatra } });
