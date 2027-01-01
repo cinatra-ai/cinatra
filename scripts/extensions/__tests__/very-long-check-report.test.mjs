@@ -61,8 +61,15 @@ describe("a very long report", () => {
     // More than a pipe takes at once.
     expect(run.stdout.length).toBeGreaterThan(2 ** 16);
     // red-first-expect: to deeply equal
-    if (options.length === 0) expect(RULES.map((rule) => run.stdout.split("\n").filter((line) => line.startsWith(`  WARN  [${rule}]`)).length), "the report ends early").toEqual([101, 101]);
-    else {
+    if (options.length === 0) {
+      const lines = run.stdout.split("\n");
+      expect(RULES.map((rule) => lines.filter((line) => line.startsWith(`  WARN  [${rule}]`)).length), "the report ends early").toEqual([101, 101]);
+      // The whole line on the faults left out, one of each rule (100 of 5,000 are listed); the second ends the report, with its line break.
+      const last = Object.entries({ "flow.model-step-without-agent-id": "llm_bridge_missing_agent_id", "flow.model-step-without-model": "OAS-RUNTIME-006" }).map(([rule, code]) =>
+        `  WARN  [${rule}] cinatra/oas.json: The application refuses this flow when an agent is written or changed there (${code}): 4900 more of these faults are not listed`);
+      expect(lines.filter((line) => line.includes("more of these faults")), "a last line is cut").toEqual(last);
+      expect(lines.slice(-2), "the report ends early").toEqual([last[1], ""]);
+    } else {
       expect(run.stdout.endsWith("}\n"), "the report ends early").toBe(true);
       const result = JSON.parse(run.stdout);
       expect([listed(result.advisory), result.blocking.map((f) => f.rule)]).toEqual([LISTED(5_000), [ERROR]]);
