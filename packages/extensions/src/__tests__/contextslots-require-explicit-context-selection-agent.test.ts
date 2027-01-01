@@ -594,7 +594,7 @@ describe("every contextSlots agent carries explicit context-resolution wiring", 
     const names = slotted.map((f) => f.agent);
     expect(names).toEqual(
       expect.arrayContaining([
-        "email-outreach-agent",
+        "email-drafting-agent",
         "blog-idea-generator-agent",
         "blog-draft-writer-agent",
         "blog-image-generator-agent",

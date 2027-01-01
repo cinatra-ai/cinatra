@@ -3483,6 +3483,12 @@ that does not parse fails the gate on a pull request's run; an absent one
 holds no records. The shared helper holds the reader and the rules once
 (`parsePermits`, `checkPermits` in `scripts/audit/lib/floor-base-guard.mjs`).
 
+The check of the agent lifecycle has the same road for one kind of count:
+a count of list rows (`scripts/audit/lifecycle-content-gate.permits.json`)
+grows only with its record, and only for a row that feeds a call which takes
+its values from a list row. See `scripts/audit/lifecycle-content-gate.md`,
+"A higher count of list rows".
+
 The other guarded floors list tolerated faults (a raw write outside the
 registry, an embedded skill, a forbidden import): they have no record road
 and only shrink. The route graph's ceilings are no such floor: a raise passes

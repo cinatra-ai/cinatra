@@ -265,8 +265,7 @@
       "@cinatra-ai/product-portfolio-artifact": 1
     },
     "packages/extensions/src/__tests__/email-outreach-agent-explicit-context-selection-agent.test.ts": {
-      "@cinatra-ai/context-selection-agent": 1,
-      "@cinatra-ai/email-outreach-agent": 1
+      "@cinatra-ai/context-selection-agent": 1
     },
     "packages/extensions/src/__tests__/naming-conformance.test.ts": {
       "@cinatra-ai/blog-draft-writer-agent": 1,

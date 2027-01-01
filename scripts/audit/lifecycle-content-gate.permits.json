@@ -1,0 +1,29 @@
+{
+  "note": "Records of a higher count of list rows under \"flows\" in scripts/audit/lifecycle-content-gate.recorded.json (cinatra#7909; see \"A higher count of list rows\" in scripts/audit/lifecycle-content-gate.md). A record is { list: \"flows\", row: { pack, file, from, to, issue }, reason (a sentence of at least six words of three letters or more, at least four of them different), pr (the pull request's number) }. It is carried forward unchanged while its count stands, and goes or is rewritten when the count changes.",
+  "permits": [
+    {
+      "list": "flows",
+      "row": {
+        "pack": "@cinatra-ai/email-delivery-agent",
+        "file": "cinatra/oas.json",
+        "from": 1,
+        "to": 2,
+        "issue": "cinatra#7909"
+      },
+      "reason": "The test card's list row carries the address and the subject of the test email, and the email connector's send takes both from a list row over that input; without the row core refuses the call.",
+      "pr": 9208
+    },
+    {
+      "list": "flows",
+      "row": {
+        "pack": "@cinatra-ai/email-outreach-agent",
+        "file": "cinatra/oas.json",
+        "from": 1,
+        "to": 2,
+        "issue": "cinatra#7909"
+      },
+      "reason": "The test card's list row carries the address and the subject of the test email, and the email connector's send takes both from a list row over that input; without the row core refuses the call.",
+      "pr": 9208
+    }
+  ]
+}

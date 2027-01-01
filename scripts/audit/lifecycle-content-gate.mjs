@@ -237,7 +237,7 @@ export function permittedGrowth(row) {
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to <= from) {
     throw new Error('"from" and "to" are counts, and "to" is the higher one');
   }
-  if (typeof issue !== "string" || !/^[a-z0-9._-]+#[1-9]\d*$/.test(issue)) throw new Error('"issue" names an issue, such as cinatra#7909');
+  if (typeof issue !== "string" || !/^cinatra#[1-9]\d*$/.test(issue)) throw new Error('"issue" names the issue as cinatra#<n>');
   return growthLine("flows", flowKey(row), from, to);
 }
 

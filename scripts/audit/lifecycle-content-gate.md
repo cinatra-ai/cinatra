@@ -345,6 +345,9 @@ person reads the reason in the review.
 
 - The record allows exactly that growth: that pack, that file, from the count on
   the base to the new count. The check prints one line for it.
+- `from` is 0 for a pack or file that the base does not list, so a first row takes
+  the same road.
+- `issue` names the issue as `cinatra#<n>`, as the list does.
 - `reason` is a sentence of at least six words of three letters or more, at least
   four of them different. `pr` is the number of the pull request that carries the
   growth.
@@ -353,6 +356,10 @@ person reads the reason in the review.
   stays unchanged; when the count changes, it goes or is rewritten for the new
   growth.
 - A count under `code` has no such road.
+- The check in an agent's own repository counts against the list of the core
+  commit that its workflow names. It refuses the new row until that commit holds
+  the higher count, and core can record the count only in the pull request that
+  moves the pin: a count cannot be `ahead`.
 
 ## Limits
 

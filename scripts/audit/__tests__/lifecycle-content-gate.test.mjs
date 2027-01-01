@@ -1624,13 +1624,13 @@ describe("a recorded count of list rows grows only with its record", () => {
   const permits = (...records) => ({ note: "fixture", permits: records });
 
   /** A tree whose base records `base` list rows (with `baseRecords`) and whose change records `now` (with `records`). */
-  function grown({ base = 1, now = 2, baseRecords, records, rows = now === 2 ? [LIST_ROW, SECOND] : [LIST_ROW] } = {}) {
+  function grown({ base = 1, now = 2, baseRecords, records, code = [], rows = now === 2 ? [LIST_ROW, SECOND] : [LIST_ROW] } = {}) {
     const at = makeRoot({ rows, recorded: counts(base) });
     if (baseRecords) writeFile(join(at, PERMITS_REL), permits(...baseRecords));
     git(at, "init", "-q");
     git(at, "add", "-A", "--", ".", ":!extensions");
     git(at, "commit", "-qm", "base");
-    writeFile(join(at, RECORDED_REL), counts(now));
+    writeFile(join(at, RECORDED_REL), { ...counts(now), code });
     rmSync(join(at, PERMITS_REL), { force: true });
     if (records) writeFile(join(at, PERMITS_REL), permits(...records));
     return runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
@@ -1693,10 +1693,28 @@ describe("a recorded count of list rows grows only with its record", () => {
     expect(gone.ok, text(gone)).toBe(true);
   });
 
+  it("takes a first row the same way, with 0 as the count on the base", () => {
+    const refused = grown({ base: 0, now: 1 });
+    expect(refused.ok).toBe(false);
+    expect(text(refused)).toContain(`+ flows ${PACK} :: ${FILE} (0 on the base, 1 now)`);
+    const passed = grown({ base: 0, now: 1, records: [record({}, { from: 0, to: 1 })] });
+    expect(passed.ok, text(passed)).toBe(true);
+  });
+
+  it("refuses a higher count under code also beside a record", () => {
+    const code = [{ file: "packages/agents/src/run-panel.tsx", what: "<pre>", count: 1, issue: "cinatra#7909" }];
+    const r = grown({ records: [record()], code });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("+ code ");
+    expect(text(r)).toContain("(0 on the base, 1 now)");
+  });
+
   it("has no road for a count under code, and refuses a row of another form", () => {
     expect(() => permittedGrowth({ file: "a", what: "<pre>", from: 1, to: 2, issue: "cinatra#7909" })).toThrow("exactly pack, file, from, to and issue");
     expect(() => permittedGrowth(record({}, { to: 1 }).row)).toThrow('"to" is the higher one');
-    expect(() => permittedGrowth(record({}, { issue: "" }).row)).toThrow("names an issue");
+    for (const issue of ["", "cinatra#0", "design#7909", "7909"]) {
+      expect(() => permittedGrowth(record({}, { issue }).row), issue).toThrow("cinatra#<n>");
+    }
     const r = grown({ records: [record({ reason: "Needed." })] });
     expect(r.ok).toBe(false);
     expect(text(r)).toContain("needs a reason");
