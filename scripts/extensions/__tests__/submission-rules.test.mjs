@@ -598,7 +598,7 @@ describe("passwords in addresses", () => {
     ...["localhost", "localhost:5432", "a.localhost", "127.0.0.1", "127.1.2.3:80", "0.0.0.0", "[::1]:5432", "host.docker.internal", "example.com", "db.example.org/x", "example.net.", "made.example", "db.test", "x.invalid", "EXAMPLE.COM", "localhost**"]
       .map((host) => [`the host ${host}`, address(PASSWORD, { host })]),
     ...["password", "PASSWORD", "passwd", "pass", "pwd", "pw", "p", "secret", "token", "changeme", "change-me", "change_me", "placeholder", "example", "redacted", "x-oauth-basic",
-      "your_password", "your-db-password", "mypassword", "my_secret_here", "${DB_PASSWORD}", "made-${PART}", "{{password}}", "$DB_PASSWORD", "%DB_PASSWORD%", "%s", "%(password)s", "{password}", "[password]",
+      "your_password", "your-db-password", "mypassword", "my_secret_here", "${DB_PASSWORD}", "made-${PART}", "{{password}}", "$DB_PASSWORD", "%DB_PASSWORD%", "%s", "%(password)s", "$env:GITHUB_TOKEN_2", "$$DB_PASS_2", "{password}", "[password]",
       "****", "xxxx", "x", "*", "...", "aaaa", "DB_PASSWORD", "READER_SECRET_KEY"].map((password) => [`the placeholder ${password}`, address(password)]),
     ["a password in angle brackets", address("<password>")],
     ["a password from a call in a template", address("${encodeURIComponent(password)}")],
@@ -607,6 +607,9 @@ describe("passwords in addresses", () => {
     ["a user and no password", ["https://", "reader", "@made-up.net/x"].join("")],
     ["a port and a mail address behind it", ["http://", "made-up.net:8080", ";", "a@made-up.net"].join("")],
     ["a port, a written line end and a mail address", ["https://", "made-up.net:443", "\\nsupport@made-up.net"].join("")],
+    ["a variable with a default as the user, and no password", "ssh://\${GIT_USER:-git}@made-up.net/a.git"],
+    ["variables with defaults as the user and the host", "postgres://\${PGUSER:-postgres}@\${PGHOST:-made-up}:5432/db"],
+    ["a variable with a default as the user and a variable as the password", "postgres://\${PGUSER:-app}:$PGPASSWORD@db/x"],
     ["the digest of an image", ["docker://", "made-up:3.19@sha256:", "0a1b".repeat(16)].join("")],
     ["no scheme before the slashes", `://reader:${PASSWORD}@made-up.net`],
     // Stated limits.
@@ -617,9 +620,17 @@ describe("passwords in addresses", () => {
     expect(await scan("a.txt", `${text}\n${address(PASSWORD)}`)).toEqual([secret("a.txt", 2)]);
   });
 
-  it.each(["\\nADMIN_EMAIL=", "&mail=", "|", ")", ";owner=", "\\t"])("give the password alone to the run where a mail address stands behind %j", async (joint) => {
-    const text = `${address(PASSWORD, { host: "db.made-up.net" })}${joint}ops@made-up.net`;
+  const joints = ["\\nADMIN_EMAIL=", "&mail=", "|", ")", "]", ";owner=", "\\t"].map((joint) => ["db.made-up.net", joint]);
+  const hosts = ["\${REDIS_HOST}", "$REDIS_HOST", "%REDIS_HOST%", "<redis-host>", "db:\${PORT}", "[2001:db8::7]:6379"].map((host) => [host, "|"]);
+  it.each([...joints, ...hosts])("give the password alone to the run where the host %s and a mail address are joined by %j", async (host, joint) => {
+    const text = `${address(PASSWORD, { host })}${joint}ops@made-up.net`;
     const answer = await checkSubmissionFiles([file("a.txt", text)], { others: [{ rule: "made.up", severity: "error", file: "package.json", detail: `names ${PASSWORD}` }] });
+    expect(answer.findings).toEqual([secret("a.txt", 1)]);
+    expect(answer.others?.map((finding) => finding.detail)).toEqual(["names (left out)"]);
+  });
+
+  it("give the password behind a user that is a variable with a default, and that password alone", async () => {
+    const answer = await checkSubmissionFiles([file("a.txt", address(PASSWORD, { user: "\${PGUSER:-app}" }))], { others: [{ rule: "made.up", severity: "error", file: "package.json", detail: `names ${PASSWORD}` }] });
     expect(answer.findings).toEqual([secret("a.txt", 1)]);
     expect(answer.others?.map((finding) => finding.detail)).toEqual(["names (left out)"]);
   });
@@ -640,7 +651,7 @@ describe("passwords in addresses", () => {
   });
 
   it("are searched in a long line of slashes, colons and signs, within the time of a test", async () => {
-    const long = `${"x://u:".repeat(500_000)}\n${"x://:".repeat(1)}${"a@".repeat(500_000)}\n${"://".repeat(1_000_000)}\n`;
+    const long = `x://u:${"a@b|".repeat(200_000)}z@made-up.net ${"x://u:".repeat(500_000)}\n${"x://:".repeat(1)}${"a@".repeat(500_000)}\n${"://".repeat(1_000_000)}\n`;
     expect(await scan("a.txt", `${long}${address(PASSWORD)}`)).toContainEqual(secret("a.txt", 4));
   });
 });

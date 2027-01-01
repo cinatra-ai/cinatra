@@ -24,7 +24,8 @@
 //   In a README or a test file a password that is marked as an example is not reported
 //   either. A password with a `/`, `?`, `#`, quote, angle bracket, blank or written line
 //   end or tab in it is not read, nor is one with a `;` or `,` behind an `@` of its own.
-//   Of a list of hosts the first one counts;
+//   Of a list of hosts the first one counts. A mail address behind an address is told apart
+//   from it behind the first four `@` signs of a password only;
 // - private keys: the opening words of a private key, and in the same text behind them the
 //   closing words of the same type, before another private key opens. The type is any words
 //   that end in "PRIVATE KEY", or in "PRIVATE KEY BLOCK" as for PGP. Between the two stand 40
@@ -132,11 +133,13 @@ const WORD_SIGN = /[0-9A-Za-z]/;
 const WRITTEN_BEFORE = /(?:\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2})$/;
 
 // What follows the `://` of an address with a password. The last `@` before the host ends the password; behind an
-// `@` of its own it has no `;` or `,`. A written line end or tab ends every address. Neither part can run over the
-// next `://`, so a long text costs one pass.
-const AFTER_SCHEME = /(?<user>[^\s/?#:"'`<>\\]*):(?<password>(?!\\[nrt])[^\s/?#"'`<>][^\s/?#"'`<>@\\]*(?:\\(?![nrt])[^\s/?#"'`<>@\\]*)*(?:@[^\s/?#"'`<>@;,\\]*(?:\\(?![nrt])[^\s/?#"'`<>@;,\\]*)*)*)@(?<host>\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})/uy;
-// A host with a port or not, and behind it a sign at which a text goes on with something else.
-const ADDRESS_ENDS = /^(\[[0-9A-Fa-f:.]{2,45}\]|[\p{L}\p{N}_.-]{1,255})(?::\d{1,5})?[\\&|)=]/u;
+// `@` of its own it has no `;` or `,`. A written line end or tab ends every address. A `${...}` in the user is read as
+// one piece, with the `:` of its default value. Neither part can run over the next `://`, so a long text costs one pass.
+const AFTER_SCHEME = /(?<user>(?:\$\{[^{}\s/?#"'`<>\\]*\}|\$(?!\{)|[^\s/?#:"'`<>\\$])*):(?<password>(?!\\[nrt])[^\s/?#"'`<>][^\s/?#"'`<>@\\]*(?:\\(?![nrt])[^\s/?#"'`<>@\\]*)*(?:@[^\s/?#"'`<>@;,\\]*(?:\\(?![nrt])[^\s/?#"'`<>@;,\\]*)*)*)@(?<host>\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})/uy;
+// A host as above, with a port or not, and behind it a sign at which a text goes on with something else. Only behind
+// the first four `@` signs of a password, so that the cost stays with the length of the text.
+const ADDRESS_ENDS = /^(\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})(?::(?:\d{1,5}|\$\{?\w+\}?))?[\\&|)=\]]/u;
+const READ_AGAIN = 4;
 // The sign before `://`: the last one of a scheme, or of a template that stands for one.
 const SCHEME_SIGN = /[A-Za-z0-9+.}-]/;
 const EXAMPLE_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal|sha256|sha512)$|(?:^|\.)(?:localhost|example|invalid|test|example\.(?:com|net|org))$/i;
@@ -146,7 +149,7 @@ const PLACEHOLDERS = [
   /^(?:password|passwd|pass|pwd|pw|p|secret|token|changeme|change[-_]me|placeholder|example|redacted|x-oauth-basic)$/i,
   /^(?:your|my)[-_]?(?:(?:db|database)[-_]?)?(?:password|passwd|pass|pwd|secret|token)(?:[-_]?here)?$/i,
   /\$\{|\{\{/,
-  /^(?:\$\w+|\$\(.*\)|%\w+%|%[sd]|%\(\w+\)s|\{.*\}|\[.*\])$/,
+  /^(?:\$\$?(?:env:)?\w+|\$\(.*\)|%\w+%|%[sd]|%\(\w+\)s|\{.*\}|\[.*\])$/,
   /^(?:[x*.]+|(.)\1{2,})$/i,
   /^[A-Z]+(?:_[A-Z]+)+$/,
   /^\d{1,5}[,;|)\]}]/,
@@ -262,7 +265,7 @@ function* addresses(text) {
       if (isSecret(user, secret, behind)) secrets.push({ password: secret, userinfo: `${user}:${secret}@` });
     };
     read(password, host);
-    for (let sign = password.indexOf("@"); sign !== -1; sign = password.indexOf("@", sign + 1)) {
+    for (let sign = password.indexOf("@"), times = 0; sign !== -1 && times < READ_AGAIN; sign = password.indexOf("@", sign + 1), times += 1) {
       const ends = ADDRESS_ENDS.exec(password.slice(sign + 1, sign + 320));
       if (ends) read(password.slice(0, sign), ends[1]);
     }
