@@ -7,6 +7,7 @@ const store = vi.hoisted(() => ({
   rows: new Map<string, unknown[]>(),
   archived: new Set<string>(),
   connected: new Set<string>(),
+  askers: [] as unknown[],
   down: false,
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", async (original) => ({
@@ -43,7 +44,10 @@ const listed = new Set(catalog.map((d) => d.packageId));
 // Both account readers answer from one set: whether they agree in the product is
 // outside this file.
 for (const d of catalog) {
-  registerConnectorReadinessProbe(d.packageId, async () => ({ connected: store.connected.has(d.packageId) }));
+  registerConnectorReadinessProbe(d.packageId, async (asker) => {
+    store.askers.push(asker);
+    return { connected: store.connected.has(d.packageId) };
+  });
 }
 
 const person: ActorContext = { principalType: "HumanUser", principalId: "u", organizationId: "o", orgRole: "member", platformRole: "member", authSource: "ui", policyVersion: "1" };
@@ -103,6 +107,12 @@ describe("a connector of another vendor with the same last part of the name", ()
   it("is not judged by our account where no person's organization is known", async () => {
     expect(await cardNames([edge(foreign)], null)).toEqual([]);
   });
+});
+
+it("the card asks for an account of the person in the person's organization", async () => {
+  store.askers.length = 0;
+  await card([edge(catalog[0]!.packageId)]);
+  expect(store.askers).toEqual([{ userId: "u", organizationId: "o" }]);
 });
 
 describe("a needed connector that is not in the catalog", () => {
