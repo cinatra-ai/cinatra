@@ -1290,12 +1290,13 @@ async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promis
   };
   const now = await readInstalledExtensionById(row.id);
   if (now && now.status !== "archived") await transitionExtensionLifecycle(row.id, "archive", opts);
-  await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
-  await recordExtensionDependencies(row.id, row.dependencies, opts);
-  // cinatra#7137: the failed install may have written the new package's fields, its category among them.
+  // cinatra#7137: the failed install may have written the new package's fields, its category among
+  // them. They go back before the source, so the old version is never recorded under them.
   if (row.connectorConnectionDeclaration !== undefined) {
     await recordExtensionConnectorConnectionDeclaration(row.id, row.connectorConnectionDeclaration, opts);
   }
+  await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
+  await recordExtensionDependencies(row.id, row.dependencies, opts);
 }
 
 /** The stable code a failed canonical-row compensation carries. */

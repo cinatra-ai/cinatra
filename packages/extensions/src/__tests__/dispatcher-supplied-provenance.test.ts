@@ -412,6 +412,25 @@ describe("an upload over an archived row of the same package", () => {
     expect(rows.map((r) => [r.status, r.version, r.connectorConnectionDeclaration])).toEqual([["archived", "0.1.0", declared]]);
   });
 
+  // red-first-expect: to deeply equal [ '0.1.1' ]
+  it("gives the declared connector fields back while the row still holds the new version", async () => {
+    const declared = { category: { is: "parcel", label: "Parcel", needsProvider: false } };
+    rows = [{ ...archived(), packageName: "@acme/thing-connector", kind: "connector", connectorConnectionDeclaration: declared }];
+    extensionRegistry.register(makeHandler("connector"));
+    fireExtensionActivate.mockImplementation(async () => ({ finalized: false, activated: false }));
+    const versions: string[] = [];
+    const { recordExtensionConnectorConnectionDeclaration } = await import("../lifecycle-primitive");
+    vi.mocked(recordExtensionConnectorConnectionDeclaration).mockImplementationOnce(async () => {
+      versions.push(rows[0]!.version);
+      return rows[0] as never;
+    });
+
+    const upload = { ...corrected("0.1.1"), packageName: "@acme/thing-connector" };
+    await expect(extensionRegistry.install("connector", upload, actor)).rejects.toThrow(/did not finalize/);
+
+    expect(versions).toEqual(["0.1.1"]);
+  });
+
   it("puts the archived row back as it was when the new file cannot be registered", async () => {
     hookAnswers(true);
     const handler = makeHandler("agent");
