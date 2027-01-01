@@ -599,7 +599,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
   });
 
   // cinatra#7021: the rules on the flow document read it only when it ships.
-  it("gives no warning about the flow of a draft beside a valid assistant", () => {
+  it("gives no finding about the flow of a draft beside a valid assistant", () => {
     const files = {
       "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG),
       "cinatra/oas.json": FLOW.replace('"Flow"', '"Flow","note":"{{INTERNAL_URL}}"'),
@@ -607,7 +607,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     // red-first-expect: to deeply equal
     expect(withWarningOnly(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(WARNING_ONLY);
     const published = cleanOf(gateOver(agentFixture(files)));
-    expect({ ...published, advisory: published.advisory.map((f) => f.rule) }).toEqual({ ...CLEAN, advisory: ["flow.environment-placeholder"] });
+    expect({ ...published, blocking: published.blocking.map((f) => f.rule) }).toEqual({ ...CLEAN, blocking: ["flow.environment-placeholder"], conform: false });
   });
 
   it("fails a valid cinatra/oas.json that is not published (#4920)", () => {

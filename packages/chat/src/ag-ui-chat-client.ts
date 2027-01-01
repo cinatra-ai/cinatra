@@ -458,11 +458,21 @@ export async function streamAssistantTurn(
       credentials,
       signal: options.signal,
     });
-    if (!resume.ok || !resume.body) throw new Error("Chat request failed.");
+    const log = resume.body;
+    if (!resume.ok || !log) throw new Error("Chat request failed.");
     let fresh = initialConversationState();
-    fresh = await foldSseBody(resume.body, fresh, (event, next) => {
+    fresh = await foldSseBody(log, fresh, (event, next) => {
+      // The log keeps about its last 1000 events, and each piece of text is one. So a long
+      // answer has lost its start there, and its words with it. What the page shows stays.
+      if (next.runId === null && next.status !== "error") {
+        last ??= next;
+        throw new Error(GENERIC_TURN_REJECTION);
+      }
       fresh = next;
       emit(event, next);
+    }).catch((err) => {
+      void log.cancel().catch(() => {});
+      throw err;
     });
     return fresh;
   };
@@ -508,9 +518,13 @@ export async function streamAssistantTurn(
   // The log gave nothing either, whether it refused, broke or closed. A broken connection
   // stays what it was, so the caller asks the turn again.
   if (!runId || !read) throw broken ? broken.err : new Error(GENERIC_TURN_REJECTION);
+  // The server stops an answer whose connection broke. Its log can then have an end and nothing
+  // for the person: no words, and no card that every layout draws. That end is not an answer.
+  const ended = read.status === "finished"
+    && (!broken || turnCarriesLifecycleItems({ dataParts: read.dataParts, parts: read.message.parts }));
   // A part with words stays as it is, like a stream that breaks after its first event: the
   // page hides the words of a message that has an error.
-  if (read.status === "finished" || read.status === "error" || read.message.content.trim()) return read;
+  if (ended || read.status === "error" || read.message.content.trim()) return read;
   // A part without words would be an empty message. A card that it holds stays beside the error.
   const failed: AgUiEvent = {
     type: "RUN_ERROR", threadId: options.threadId, runId, message: GENERIC_TURN_REJECTION, timestamp: Date.now(),

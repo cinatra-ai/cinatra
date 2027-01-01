@@ -113,6 +113,7 @@ import {
   FILE_LIST_RULES,
   MORE_ROLE_RULES,
   RULES_BY_PART,
+  RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION,
   ScannerError,
 } from "../../packages/extensions/check/src/index.mjs";
 import { HEAP_LIMIT_MB, OUT_OF_MEMORY, RUN_TIME_LIMIT_MS, superviseThread } from "../../packages/extensions/check/src/supervise.mjs";
@@ -246,7 +247,10 @@ export const RULES_THAT_REFUSE_NO_INSTALL: ReadonlyArray<{ rules: readonly strin
   { rules: RULES_BY_PART.connectorWork, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
   { rules: ["border.connector-requests-artifact-writing-port"], reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
   { rules: RULES_BY_PART.hostPeerImport, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
-  { rules: RULES_BY_PART.agentFlow, reason: "The check gives them as warnings only. The installation compiles the flow itself and refuses there what it cannot run." },
+  {
+    rules: RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION,
+    reason: "The check in the repository of the extension and the one at a submission refuse by them. Versions that are installed or published already stay usable (cinatra#7019), and the installation compiles a flow itself.",
+  },
   { rules: RULES_BY_PART.source, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). A built start file also holds the code of its libraries." },
   { rules: RULES_BY_PART.connectorSource, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). The recorded uses of the known connectors are not at hand." },
   { rules: RULES_BY_PART.publishedFiles, reason: "What npm publishes is a matter of publishing. An installed package runs with a file too many." },

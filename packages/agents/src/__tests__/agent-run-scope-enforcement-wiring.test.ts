@@ -246,9 +246,9 @@ describe("layer 2: shared dispatch guard", () => {
     // gates: both the ACTOR and the run OWNER must be inside the agent's scope.
     const src = read("packages/agents/src/orchestrator-actions.ts");
     const body = src.slice(at(src, "export async function resumeStoppedOrchestratorAction("));
-    expect(body).toMatch(
-      /transitionRunStatus\(\s*runId,\s*"stopped",\s*"queued",[\s\S]{0,400}?actingUserId: actorUserId/,
-    );
+    expect(body).toMatch(/resumeStoppedRun\(runId, .*authority, actorUserId,/);
+    const writer = read("packages/agents/src/run-transition.ts").split("export async function resumeStoppedRun(")[1]!;
+    expect(writer).toContain('assertAgentRunDispatchAuthorized({ runId, stage: "dispatch", actingUserId })');
     // The sweeper stays owner-bound on purpose — it has no human initiator.
     const sweeper = read("packages/agents/src/artifact-review-resume-delivery.ts");
     expect(sweeper).not.toContain("actingUserId");

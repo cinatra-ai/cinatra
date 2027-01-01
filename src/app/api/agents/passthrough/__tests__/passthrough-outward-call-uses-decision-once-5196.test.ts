@@ -82,6 +82,8 @@ vi.mock("@cinatra-ai/agents", () => ({
 vi.mock("@cinatra-ai/agents/store", () => ({
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
   verifyRunExecutedSource: h.verifyRunExecutedSource,
+  DRAFT_NOT_SENT: "proposal_needs_a_released_decision",
+  draftSentByPerson: async () => false,
   readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async () => h.policy,
   assertRunStepToolAllowed: () => ({ kind: "declared" }),

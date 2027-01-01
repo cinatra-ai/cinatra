@@ -358,6 +358,8 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       "keepSenderAlive",
       // the dead-sender sweep's take-over of a dead send (cinatra#5983), banned to the sweep
       "takeOverDeadSend",
+      // the reopening of a stopped run's recorded wait (cinatra#7462), banned to the Resume action
+      "resumeStoppedRun",
       // the end of an answer (cinatra#7964), banned to the run of an answer
       "endAnswer",
     ]) {
@@ -385,10 +387,11 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
     // record recordExecutionLegEnded); cinatra#5983 added 1 (keepSenderAlive,
     // the keeper of a send's alive time, banned to the publish card's Allow);
     // cinatra#5983 added 1 more (takeOverDeadSend, the dead-sender sweep's
-    // take-over of a dead send, banned to the sweep);
+    // take-over of a dead send, banned to the sweep).
+    // cinatra#7462 added 1 (resumeStoppedRun, banned to the Resume action).
     // cinatra#7964 added 1 (endAnswer, enumerated above).
-    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 1 = 49.
-    expect(banned.size).toBe(49);
+    // 20 + 8 + 2 + 3 + 3 + 3 + 1 + 4 + 1 + 1 + 1 + 1 + 1 + 1 = 50.
+    expect(banned.size).toBe(50);
   });
 });
 

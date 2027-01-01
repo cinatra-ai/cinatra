@@ -11,7 +11,7 @@
 // value (roles.migrations-dir-declared-in-agent).
 
 import { agentManifestFindings } from "./agent-manifest.mjs";
-import { MANIFEST_VALUE_RULES as RULES, dependenciesFindings } from "./conformance-rules.mjs";
+import { MANIFEST_SHAPE_RULES, MANIFEST_VALUE_RULES as RULES, dependenciesFindings } from "./conformance-rules.mjs";
 import { SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { extensionMigrationNamespace, migrationFilesOf, migrationsFolderOf } from "./migration-files.mjs";
 import { plainPath } from "./package-files.mjs";
@@ -25,7 +25,8 @@ const found = (rule, detail, file = "package.json") => ({ rule, file, detail });
 /** The needed packages, as they can be compared: a list with a finding of its own is corrected first. */
 const readList = (pkg) => {
   const { dependencies: list } = pkg.cinatra;
-  return Array.isArray(list) && dependenciesFindings(pkg).every((f) => f.severity === "advisory") ? list : undefined;
+  // An entry of a retired kind is well-formed: its own rule says that the kind is retired.
+  return Array.isArray(list) && dependenciesFindings(pkg).every((f) => f.rule === MANIFEST_SHAPE_RULES.dependencyKindRetired) ? list : undefined;
 };
 
 /** A name and a version (`packages/extension-types/src/index.ts`); a connector and an artifact have a name of the form that their handlers in `packages/extensions/src/` state. */

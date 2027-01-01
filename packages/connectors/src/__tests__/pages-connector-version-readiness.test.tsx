@@ -1,7 +1,8 @@
 /**
  * The card on the Connectors page asks a connector for its own readiness answer
- * when the person uses a version of it that is not the default one, and shows
- * the built-in answer in every other case. The real page, the real pick of the
+ * when the person uses a version of it that is not the default one, or when the
+ * bundled copy is its only installation and is in service, and shows the built-in
+ * answer in every other case. The real page, the real pick of the
  * installation and the real registries run; the stored installations and the
  * connectors are made up. Where the connector answers, its answer is the
  * opposite of the built-in one, so the card tells which one was read.
@@ -18,6 +19,11 @@
  * red-first-pin: the installations are not read when no version registered an answer
  * red-first-pin: is not asked when it is removed
  * red-first-pin: is not asked when its replacement is not finished
+ * red-first-pin: the bundled copy is not asked beside any second installation
+ * red-first-pin: the bundled copy is not asked where it is not in force, or not for this person
+ * red-first-pin: the bundled copy is not asked when it did not start in full, and the installations are not read
+ * red-first-pin: the bundled copy is not asked when it is taken down
+ * red-first-pin: the bundled copy is not asked when a load of an installation is tried
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement, ReactNode } from "react";
@@ -94,7 +100,14 @@ vi.mock("@/lib/connector-access-config-host", () => ({
 }));
 
 import { readInstalledExtensionsByPackageName } from "@cinatra-ai/extensions/canonical-store";
-import { __resetCapabilityRegistry, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
+import { getActorContext } from "@/lib/auth-session";
+import {
+  __resetCapabilityRegistry,
+  closeBundledExtensionIdentity,
+  invalidateProvidersForPackage,
+  registerCapabilityProvider,
+} from "@/lib/extension-capabilities-registry";
+import * as capabilities from "@/lib/extension-capabilities-registry";
 import {
   __resetVersionKeyedServingForTests,
   beginVersionKeyedRegistration,
@@ -166,7 +179,34 @@ function versionAnswers(version: string, value: unknown) {
   return impl;
 }
 
-/** What is registered under the package name alone. No case may ask it. */
+/** The stored row of the bundled copy. */
+const BUNDLED_ROW: Record<string, unknown> = {
+  id: "bundled-row",
+  packageName: NAME,
+  status: "active",
+  organizationId: null,
+  ownerLevel: "platform",
+  ownerId: null,
+  source: { type: "bundled" },
+  version: "1.0.0",
+  isDefault: true,
+};
+
+/** The bundled copy registers this, and it is the only installation. */
+function bundledCopyRegisters(impl: unknown): void {
+  state.rows.set(NAME, [BUNDLED_ROW]);
+  registerCapabilityProvider(CAPABILITY, { packageName: NAME, impl });
+  // `?.`: before this change there is no such note, and then the cases fail on what the card shows.
+  capabilities.recordBundledCopyStarted?.(NAME);
+}
+
+function bundledCopyAnswers(value: unknown) {
+  const impl = answers(value);
+  bundledCopyRegisters(impl);
+  return impl;
+}
+
+/** What is registered under the package name alone, by no copy that is known. No case may ask it. */
 let byName: ReturnType<typeof answers>;
 let warn: ReturnType<typeof vi.spyOn>;
 
@@ -426,6 +466,123 @@ describe("a promise that comes in place of a value", () => {
       fail();
     });
     expect(unhandled).toEqual([]);
+  });
+});
+
+describe("the bundled copy, where it is the only installation and in service (cinatra#4518)", () => {
+  it("shows its answer with its label, whatever the built-in one says", async () => {
+    const archived = { ...BUNDLED_ROW, id: "other-row", status: "archived", source: { type: "verdaccio" } };
+    for (const rows of [[BUNDLED_ROW], [{ ...BUNDLED_ROW, status: "locked" }], [archived, BUNDLED_ROW], [BUNDLED_ROW, archived]]) {
+      for (const builtIn of [true, false]) {
+        state.catalog.length = 0;
+        catalogConnector(builtIn);
+        const own = bundledCopyAnswers({ connected: !builtIn, connectedLabel: "4" });
+        state.rows.set(NAME, rows);
+        expect(await card(), JSON.stringify(rows)).toMatchObject({ connected: !builtIn, connectedLabel: "4" });
+        expect(own.read.mock.calls).toEqual([[{ userId: "user-1" }]]);
+      }
+    }
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("shows it to a person of any organization or team, and to one without", async () => {
+    catalogConnector(false);
+    bundledCopyAnswers({ connected: true });
+    for (const actor of [
+      { principalId: "user-1", organizationId: "org-2", teamIds: [] },
+      { principalId: "user-1", organizationId: "org-1", teamIds: ["team-1"] },
+      { principalId: "user-1", teamIds: [] },
+    ]) {
+      vi.mocked(getActorContext).mockResolvedValueOnce(actor as never);
+      expect(await card(), JSON.stringify(actor)).toMatchObject({ connected: true });
+    }
+  });
+
+  it("shows the answer that stands under its own package, whatever name another provider carries", async () => {
+    catalogConnector(false);
+    const other = { packageName: "@example-vendor/other-connector", impl: answers({ connected: false }) };
+    registerCapabilityProvider(CAPABILITY, other);
+    other.packageName = NAME;
+    bundledCopyAnswers({ connected: true });
+    expect(await card()).toMatchObject({ connected: true });
+    expect(other.impl.read).not.toHaveBeenCalled();
+  });
+
+  it("reads not connected when its answer fails or is malformed, and logs the package only", async () => {
+    catalogConnector(true);
+    const fails = () => {
+      throw new Error("the-secret-value");
+    };
+    const forms: unknown[] = [
+      undefined, null, {}, { read: "yes" }, { read: fails }, { read: async () => fails() },
+      ...[undefined, null, "yes", {}, { connected: "yes" }, { connected: true, connectedLabel: 2 }].map((value) => ({ read: async () => value })),
+    ];
+    for (const [index, impl] of forms.entries()) {
+      bundledCopyRegisters(impl);
+      expect(await card(), `form ${index}`).toMatchObject({ connected: false });
+    }
+    const line = ['[connector-readiness] "%s": its own answer failed, so it reads not connected', NAME];
+    expect(warn.mock.calls).toEqual(forms.map(() => line));
+  });
+
+  it("answers with what it has registered after the installations were read", async () => {
+    catalogConnector(false);
+    const before = bundledCopyAnswers({ connected: false });
+    state.duringRead = () => void bundledCopyAnswers({ connected: true, connectedLabel: "3" });
+    expect(await card()).toMatchObject({ connected: true, connectedLabel: "3" });
+    expect(before.read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["it is taken down", () => invalidateProvidersForPackage(NAME)],
+    ["a load of an installation is tried", () => closeBundledExtensionIdentity(NAME)],
+  ])("the bundled copy is not asked when %s", async (_what, change) => {
+    catalogConnector(true);
+    const own = bundledCopyAnswers({ connected: false });
+    state.duringRead = change;
+    expect(await card()).toMatchObject({ connected: true });
+    expect(own.read).not.toHaveBeenCalled();
+  });
+
+  it("the bundled copy is not asked beside any second installation", async () => {
+    catalogConnector(true);
+    const own = bundledCopyAnswers({ connected: false });
+    const other = { ...BUNDLED_ROW, id: "other-row", organizationId: "org-1", ownerLevel: "organization", ownerId: "org-1", version: "2.0.0", source: { type: "verdaccio" } };
+    for (const second of [
+      other,
+      { ...other, status: "locked" },
+      { ...other, isDefault: false },
+      { ...other, organizationId: "org-2", ownerId: "org-2" },
+      { ...other, source: { type: "local" } },
+    ]) {
+      for (const rows of [[BUNDLED_ROW, second], [second, BUNDLED_ROW]]) {
+        state.rows.set(NAME, rows);
+        expect(await card(), JSON.stringify(rows)).toMatchObject({ connected: true });
+      }
+    }
+    expect(own.read).not.toHaveBeenCalled();
+  });
+
+  it("the bundled copy is not asked where it is not in force, or not for this person", async () => {
+    catalogConnector(true);
+    const own = bundledCopyAnswers({ connected: false });
+    for (const rows of [
+      [],
+      [{ ...BUNDLED_ROW, status: "archived" }],
+      [{ ...BUNDLED_ROW, source: { type: "verdaccio" } }],
+      [{ ...BUNDLED_ROW, organizationId: "org-2", ownerLevel: "organization", ownerId: "org-2" }],
+    ]) {
+      state.rows.set(NAME, rows);
+      expect(await card(), JSON.stringify(rows)).toMatchObject({ connected: true });
+    }
+    expect(own.read).not.toHaveBeenCalled();
+  });
+
+  it("the bundled copy is not asked when it did not start in full, and the installations are not read", async () => {
+    catalogConnector(true);
+    state.rows.set(NAME, [BUNDLED_ROW]);
+    expect(await card()).toMatchObject({ connected: true });
+    expect(readInstalledExtensionsByPackageName).not.toHaveBeenCalled();
   });
 });
 

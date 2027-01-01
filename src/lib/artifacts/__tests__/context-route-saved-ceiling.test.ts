@@ -71,7 +71,7 @@ describe("the scopes of a context call", () => {
       { narrower: { tier: "user", id: "user-1" }, wider: { tier: "team", id: "team-1" } },
     ]);
     if (!saved.ok) throw new Error("the two scopes must compose");
-    expect(saved.chain).toContainEqual({ tier: "user", id: "user-1" });
+    expect(saved.chain).toContainEqual({ tier: "user", id: "user-1", within: [{ tier: "team", id: "team-1" }] });
     saveRun(saved.chain);
 
     expect((await call(kind)).actor.oboCeiling).toEqual(saved.chain);
