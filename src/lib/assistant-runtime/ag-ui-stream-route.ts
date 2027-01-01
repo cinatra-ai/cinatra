@@ -181,6 +181,9 @@ export async function streamAgUiChatTurn(params: {
    * bind-at-creation section of assistant-thread-store.ts).
    */
   container: ThreadContainer;
+  /** The turn names nobody, so the assistant of `container` was chosen to answer it. It is
+   *  refused when another request gave the chat another home meanwhile (cinatra#7877). */
+  namesNobody?: boolean;
   /** Resolved caller identity (owner claim + create-race reauthorization). */
   userId: string;
   isAdmin: boolean;
@@ -283,7 +286,7 @@ export async function streamAgUiChatTurn(params: {
     // SET-ONCE bind, owner-scoped with NO admin bypass, re-asserting the whole
     // predicate in its own WHERE clause.
     //
-    // EVERY outcome PROCEEDS, deliberately. A refusal (a foreign org, a team
+    // EVERY outcome PROCEEDS, deliberately, but for the one below. A refusal (a foreign org, a team
     // thread, a slug already taken in the target container) leaves the row
     // EXACTLY as unbound as it is without this change — the state #2649's read-side alias and best-effort repair
     // already address — while failing the turn would break a working chat
@@ -291,9 +294,12 @@ export async function streamAgUiChatTurn(params: {
     // already-bound thread is simply left in the home it has: a later turn under
     // a different assistant is a PRODUCER change, never a re-homing.
     //
-    // Nothing downstream reads the outcome; it is typed so the decision table is
-    // testable and so a future caller cannot mistake a refusal for a bind.
-    bindThreadContainerIfUnbound(threadId, container, { userId, orgId: mirrorOrgId });
+    // THE ONE: a turn that names nobody, in a chat that another request bound elsewhere
+    // since the caller read it. Its producer is the assistant of the home that lost.
+    const outcome = bindThreadContainerIfUnbound(threadId, container, { userId, orgId: mirrorOrgId });
+    if (params.namesNobody && outcome.kind === "bound-elsewhere") {
+      return Response.json({ error: "Assistant not found" }, { status: 404 });
+    }
     // cinatra#2815 S3: a row created before this change still carries no
     // scopes, and the seam records them from the ROW'S OWN creation-time
     // columns. This turn's session is deliberately NOT passed: its participant
