@@ -2,15 +2,19 @@
 // at 70% of it, full under the pointer and on keyboard focus. The look is the
 // utility `link-text` of packages/design/src/theme.css.
 //
-// This test compiles the classes with Tailwind and compares the declarations. It
-// does not measure what a browser draws.
+// This test compiles the classes with Tailwind and compares the declarations, and
+// it reads each link of the source files (see `faults`). It does not measure what a
+// browser draws.
 //
 //   pnpm exec vitest run src/components/__tests__/one-link-look.test.ts
 
 import { readFileSync } from "node:fs";
 
 import { compile } from "tailwindcss";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
+
+import { AUTH_VIEW_CLASS_NAMES, AUTH_VIEW_CLASS_NAMES_BELOW_FIELD } from "@/lib/password-toggle-a11y";
 
 import { listSourceFiles } from "../../../scripts/design/scan-raw-colors.mjs";
 
@@ -41,6 +45,7 @@ async function look(className: string): Promise<string[]> {
 }
 
 const LOOK = [
+  "rest font-weight: inherit",
   "rest color: var(--primary)",
   "rest text-decoration-line: underline",
   "rest text-decoration-color: color-mix(in oklab, currentcolor 70%, transparent)",
@@ -89,6 +94,60 @@ const NO_TEXT_LINK: Record<string, [times: number, what: string]> = {
   "src/components/ui/button.tsx": [1, "the variant link of the stock part"],
 };
 
+/** The stock parts that give the look to a link inside them (KINDS). */
+const PARTS = /^(Alert|AlertDialog|Dialog|Empty|Field)(Title|Description|Error)$|^AccordionContent$/;
+
+/**
+ * The one rule for a link that is written in a source file, and what breaks it.
+ *
+ * A link around words has `link-text`, or it stands in a stock part that gives
+ * the look, or it shows another look under the pointer (a button, a menu, the name
+ * that opens a row). Nothing beside `link-text` changes its colour, line or weight,
+ * and an arrow in a text link stands in an inline-block, so it has no line.
+ */
+function faults(source: string): string[] {
+  const file = ts.createSourceFile("x.tsx", source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
+  const found: string[] = [];
+  type Open = { tag: string; classes: string | null; names: string[] };
+  const open = (node: ts.JsxElement): Open => {
+    const { tagName, attributes } = node.openingElement;
+    const props = attributes.properties.filter(ts.isJsxAttribute);
+    const value = props.find((prop) => prop.name.getText(file) === "className")?.initializer;
+    return {
+      tag: tagName.getText(file),
+      // null: the class is not a plain text, or it can come from outside.
+      classes: value ? (ts.isStringLiteral(value) ? value.text : null) : attributes.properties.some(ts.isJsxSpreadAttribute) ? null : "",
+      names: props.map((prop) => prop.name.getText(file)),
+    };
+  };
+  const visit = (node: ts.Node, above: Open[], link: string | null) => {
+    if (ts.isJsxElement(node)) {
+      const own = open(node);
+      if (/^(a|Link|AppRouteLink)$/.test(own.tag)) {
+        const tokens = own.classes?.split(/\s+/) ?? [];
+        const words = node.children.some((child) => (ts.isJsxText(child) ? /[\p{L}\p{N}]/u.test(child.text) : ts.isJsxExpression(child)));
+        const at = `line ${file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1}`;
+        const styled = tokens.includes("link-text") || above.some(({ tag }) => PARTS.test(tag));
+        const other = tokens.some((name) => name.startsWith("hover:") && !(tokens.includes("text-primary") && name.startsWith("hover:text-")));
+        if (styled) {
+          const beside = tokens.filter((name) => /^(.+:)?(font-|(no-)?underline|decoration-|text-(?!(xs|sm)$))/.test(name));
+          if (beside.length > 0) found.push(`${at}: ${beside.join(" ")} beside link-text`);
+          link = at;
+        } else if (own.classes !== null && words && !other && !above.at(-1)?.names.includes("asChild")) {
+          found.push(`${at}: no link-text`);
+        }
+      } else if (own.classes?.split(/\s+/).includes("inline-block")) {
+        link = null;
+      }
+      above = [...above, own];
+    }
+    if (link && (ts.isJsxText(node) || ts.isStringLiteral(node)) && /[\u2190-\u21ff]/.test(node.text)) found.push(`${link}: a line under the arrow`);
+    ts.forEachChild(node, (child) => visit(child, above, link));
+  };
+  visit(file, [], null);
+  return found;
+}
+
 describe("the one look of a text link", () => {
   it.each(KINDS)("%s", async (_kind, files, times, className) => {
     const important = className.endsWith("!") ? " !important" : "";
@@ -102,6 +161,48 @@ describe("the one look of a text link", () => {
     expect(read("src/app/globals.css")).toMatch(
       /\.markdown-body a,\s+\[data-markdown-body\] a,\s+\.prose a \{\s+@apply link-text;\s+\}/,
     );
+  });
+
+  it.each([
+    ['<p>See <Link href="/a" className="link-text text-sm">the page</Link></p>', []],
+    ['<Link href="/a" className="link-text">Back<span className="inline-block"> →</span></Link>', []],
+    ['<AlertDescription><p><a href="/a">the page</a></p></AlertDescription>', []],
+    ['<Button asChild><Link href="/a">Open</Link></Button>', []],
+    ['<Link href="/a" className="hover:underline">A name in a row</Link>', []],
+    ['<Link href="/a" className="text-primary">the page</Link>', ["line 1: no link-text"]],
+    ['<Link href="/a" className="text-primary hover:text-primary/80">the page</Link>', ["line 1: no link-text"]],
+    ['<Link href="/a" className="w-fit text-xs">the page</Link>', ["line 1: no link-text"]],
+    ['<Link href="/a">{name}</Link>', ["line 1: no link-text"]],
+    ['<Link href="/a" className="link-text font-semibold">the page</Link>', ["line 1: font-semibold beside link-text"]],
+    ['<Link href="/a" className="link-text text-muted-foreground no-underline">the page</Link>', ["line 1: text-muted-foreground no-underline beside link-text"]],
+    ['<FieldDescription><a href="/a" className="font-medium">the page</a></FieldDescription>', ["line 1: font-medium beside link-text"]],
+    ['<Link href="/a" className="link-text">the page →</Link>', ["line 1: a line under the arrow"]],
+    ['<Link href="/a" className="link-text"><span>{"← "}</span>Back</Link>', ["line 1: a line under the arrow"]],
+  ])("the rule reads %s", (source, expected) => {
+    expect(faults(source)).toEqual(expected);
+  });
+
+  it("every link of the application follows the rule", () => {
+    // The name of a submission opens its page. The drawing of that table gives it no look.
+    const plain = "src/app/configuration/extensions/submissions/page.tsx";
+    const found = listSourceFiles()
+      .filter((file: string) => /\.tsx$/.test(file) && /^(src|packages)\//.test(file) && !/\/design-fixtures\//.test(file) && file !== plain)
+      .flatMap((file: string) => faults(read(file)).map((fault) => `${file}, ${fault}`));
+    expect(found).toEqual([]);
+  });
+
+  it("the sign-in pages give the look to the links of the library", () => {
+    expect(AUTH_VIEW_CLASS_NAMES).toEqual({ footerLink: "link-text!", form: { forgotPasswordLink: "link-text" } });
+    expect(AUTH_VIEW_CLASS_NAMES_BELOW_FIELD).toEqual({ footerLink: "link-text!", form: { forgotPasswordLink: "cinatra-forgot-password-link link-text" } });
+    // Only a page with ForgotPasswordBelowField moves the link below the field.
+    const used = (file: string) => [...read(file).matchAll(/<AuthView\b[^>]*?(?:classNames=\{(\w+)\} )?\/>/g)].map(([, name]) => name);
+    expect(used("packages/mcp-server/src/index.tsx")).toEqual(["AUTH_VIEW_CLASS_NAMES"]);
+    expect(used("src/components/widget-auth/widget-auth-login.tsx")).toEqual(["AUTH_VIEW_CLASS_NAMES"]);
+    expect(used("packages/permissions/src/pages.tsx")).toEqual(["AUTH_VIEW_CLASS_NAMES_BELOW_FIELD", "AUTH_VIEW_CLASS_NAMES_BELOW_FIELD"]);
+  });
+
+  it("the retro theme never takes the line away", () => {
+    expect(read("packages/design/src/retro.css")).not.toMatch(/\btext-decoration(-line)?\s*:|no-underline/);
   });
 
   it("no other text link draws a line of its own", () => {

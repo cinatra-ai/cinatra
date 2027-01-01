@@ -88,7 +88,7 @@ export function ConfigurationNeedsRow({
                 {connector.displayName}
               </Link>
             ) : (
-              <span data-field="manifest.displayName" className="font-semibold">
+              <span data-field="manifest.displayName">
                 {connector.displayName}
               </span>
             )}

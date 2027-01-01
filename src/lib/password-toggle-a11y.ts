@@ -152,8 +152,7 @@ export function applyPasswordToggleA11y(root: ParentNode): number {
  *
  * We identify the link itself via the classNames hook rather than by text or
  * href, so this survives localization overrides: callers must pass
- * `classNames={{ form: { forgotPasswordLink: FORGOT_PASSWORD_LINK_CLASS } }}`
- * to `AuthView`/`SignInForm`.
+ * `classNames={AUTH_VIEW_CLASS_NAMES_BELOW_FIELD}` to `AuthView`/`SignInForm`.
  */
 export const FORGOT_PASSWORD_LINK_CLASS = "cinatra-forgot-password-link";
 
@@ -163,7 +162,13 @@ export const FORGOT_PASSWORD_LINK_CLASS = "cinatra-forgot-password-link";
  * weight of its own, so that one is marked important.
  */
 export const AUTH_VIEW_CLASS_NAMES = {
-  footerLink: "link-text! font-normal",
+  footerLink: "link-text!",
+  form: { forgotPasswordLink: "link-text" },
+};
+
+/** The same for an `AuthView` inside `ForgotPasswordBelowField`, which finds the link by its class. */
+export const AUTH_VIEW_CLASS_NAMES_BELOW_FIELD = {
+  ...AUTH_VIEW_CLASS_NAMES,
   form: { forgotPasswordLink: `${FORGOT_PASSWORD_LINK_CLASS} link-text` },
 };
 

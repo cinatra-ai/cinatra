@@ -33,8 +33,6 @@
  *     src/__tests__/run-page-composition-single-rail.test.tsx
  */
 import React from "react";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 

@@ -72,7 +72,7 @@ export function MarketplaceModalByline({
         ) : (
           <span
             data-slot="marketplace-modal-vendor-label"
-            className="font-semibold text-foreground"
+            className="text-foreground"
           >
             {vendorLabel}
           </span>

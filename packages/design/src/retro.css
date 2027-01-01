@@ -2349,6 +2349,16 @@
   box-shadow: none;
 }
 
+/* A link in a document keeps the look it had in this theme: the blue of the
+   theme and a full line, 2px below the words. */
+[data-theme="retro"] .markdown-body a,
+[data-theme="retro"] [data-markdown-body] a,
+[data-theme="retro"] .prose a {
+  color: var(--info);
+  text-decoration-color: currentcolor;
+  text-underline-offset: 2px;
+}
+
 /* Sidebar header, light mode: the mark and the wordmark in the logo ink. */
 :is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
   color: var(--logo-color);

@@ -9,7 +9,7 @@ import { Main } from "@/components/layout/main";
 import { BrandMark } from "@/components/brand-mark";
 import { BrandingSlot } from "@/components/branding-slot";
 import { PasswordToggleA11y, ForgotPasswordBelowField } from "@/components/password-toggle-a11y";
-import { AUTH_VIEW_CLASS_NAMES } from "@/lib/password-toggle-a11y";
+import { AUTH_VIEW_CLASS_NAMES_BELOW_FIELD } from "@/lib/password-toggle-a11y";
 
 export function generatePermissionsAuthStaticParams() {
   return Object.values(authViewPaths).map((path) => ({ path }));
@@ -121,7 +121,7 @@ export async function PermissionsAuthPage({
             {/* cinatra#883: keep the "Forgot your password?" link directly
                 below the password field here too. */}
             <ForgotPasswordBelowField>
-              <AuthView path="sign-in" redirectTo={safeNext} classNames={AUTH_VIEW_CLASS_NAMES} />
+              <AuthView path="sign-in" redirectTo={safeNext} classNames={AUTH_VIEW_CLASS_NAMES_BELOW_FIELD} />
             </ForgotPasswordBelowField>
           </div>
         ) : (
@@ -131,7 +131,7 @@ export async function PermissionsAuthPage({
           // not a position override).
           <ForgotPasswordBelowField>
             <PasswordToggleA11y>
-              <AuthView path={path} redirectTo={safeNext} classNames={AUTH_VIEW_CLASS_NAMES} />
+              <AuthView path={path} redirectTo={safeNext} classNames={AUTH_VIEW_CLASS_NAMES_BELOW_FIELD} />
             </PasswordToggleA11y>
           </ForgotPasswordBelowField>
         )}

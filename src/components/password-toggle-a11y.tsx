@@ -74,7 +74,7 @@ export function PasswordToggleA11y({ children }: { children: ReactNode }) {
  * the reposition happens afterwards).
  *
  * Callers must render the `AuthView`/`SignInForm` inside with
- * `classNames={{ form: { forgotPasswordLink: FORGOT_PASSWORD_LINK_CLASS } }}`
+ * `classNames={AUTH_VIEW_CLASS_NAMES_BELOW_FIELD}`
  * so the link can be found — see `@/lib/password-toggle-a11y`.
  */
 export function ForgotPasswordBelowField({ children }: { children: ReactNode }) {
