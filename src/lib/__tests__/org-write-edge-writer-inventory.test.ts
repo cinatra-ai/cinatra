@@ -179,6 +179,7 @@ describe("newly registered stores — writer-set lockstep", () => {
     "src/lib/connect-sites-store.ts",
     "src/lib/widget-user-auth.ts",
     "src/lib/assistant-thread-store.ts",
+    "src/lib/assistant-thread-snapshot.ts",
     "src/lib/assistant-thread-dormant-content-purge.ts",
     "src/lib/assistant-turn-supersede.ts",
   ];
@@ -223,7 +224,9 @@ describe("newly registered stores — writer-set lockstep", () => {
       // 11 -> 12 (cinatra#7807): renameAssistantThread's one title-only UPDATE.
       // 12 -> 16 (cinatra#7877): the numbers of older messages; then the mark, the
       // conversation and the answer of an outside assistant, in one statement.
-      "src/lib/assistant-thread-store.ts": 16,
+      // 16 -> 15 (cinatra#9008): the binding repair moved to the awaited module below.
+      "src/lib/assistant-thread-store.ts": 15,
+      "src/lib/assistant-thread-snapshot.ts": 1,
       "src/lib/assistant-thread-dormant-content-purge.ts": 1,
       // cinatra#2823 S9j: the truncation tombstone's ONE statement — the whole
       // reason this module exists. A second org-axis statement here is a
@@ -330,12 +333,20 @@ describe("newly registered stores — writer-set lockstep", () => {
       // cinatra#2815 S3: the set-once assignment-scope freeze (registered).
       "freezeAssistantThreadAssignmentScopeIfAbsent",
       "renameAssistantThread",
-      "repairImplicitDefaultThreadBinding",
       "setAssistantThreadPauseParticipant",
       "touchAssistantThread",
       "updateAssistantTurn",
     ]);
     expect(registryWriters("src/lib/assistant-thread-store.ts")).toEqual(detected);
+  });
+
+  it("assistant-thread-snapshot: the binding repair is its module's only raw-DML export and stays registered", () => {
+    const detected = exportedSegments("src/lib/assistant-thread-snapshot.ts")
+      .filter((s) => RAW_VERBS.test(s.body))
+      .map((s) => s.name)
+      .sort();
+    expect(detected).toEqual(["repairImplicitDefaultThreadBinding"]);
+    expect(registryWriters("src/lib/assistant-thread-snapshot.ts")).toEqual(detected);
   });
 
   it("assistant-turn-supersede: the tombstone builder is its module's only DML export and stays registered", () => {

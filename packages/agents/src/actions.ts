@@ -52,11 +52,8 @@ import {
   deleteAgentTemplate,
   readAgentTemplateById,
   readAgentTemplateByPackageName,
-  readAgentVersionById,
-  createAgentTemplate,
   createAgentVersion,
   createShareBinding,
-  createAgentFork,
   checkRegistryPermission,
   readRegistryEntryById,
   updateAgentTemplate,
@@ -65,7 +62,6 @@ import {
   rollbackAgentTemplateToVersion,
 } from "./store";
 import type {
-  CompiledStep,
   AgentRunRecord,
   AgentTemplateRecord,
   CreateAgentRunInput,
@@ -926,61 +922,6 @@ export async function uninstallRegistryPackage(input: {
 
     redirect("/configuration/extensions/installations");
   });
-}
-
-// forkRegistryEntry — server action
-
-export async function forkRegistryEntry(entryId: string): Promise<void> {
-  "use server";
-  const session = await requireAuthSession();
-  const userId = session.user.id;
-  const isAdmin = isPlatformAdmin(session);
-
-  const entry = await readRegistryEntryById(entryId);
-  if (!entry) throw new Error("Registry entry not found");
-
-  const canRun = await checkRegistryPermission(entryId, userId, isAdmin, "canRun");
-  if (!canRun) throw new Error("Not authorized to fork");
-
-  // Load the pinned version snapshot from the registry entry
-  const version = await readAgentVersionById(entry.versionId);
-  if (!version) throw new Error("Version snapshot not found");
-
-  const snapshot = version.snapshot;
-  const sourceNl = (snapshot.sourceNl ?? "") as string;
-  const compiledPlan = (snapshot.compiledPlan ?? []) as CompiledStep[];
-  const inputSchema = (snapshot.inputSchema ?? {}) as Record<string, unknown>;
-  const outputSchema = (snapshot.outputSchema ?? null) as Record<string, unknown> | null;
-  const approvalPolicy = (snapshot.approvalPolicy ?? { steps: [] }) as { steps: Array<{ stepNumber: number; riskClass: string; requiresApproval: boolean }> };
-
-  const newTemplate = await createAgentTemplate({
-    id: randomUUID(),
-    orgId: undefined,
-    creatorId: userId,
-    name: "Fork of " + entry.title,
-    description: entry.description ?? undefined,
-    sourceNl,
-    compiledPlan,
-    inputSchema,
-    outputSchema: outputSchema ?? undefined,
-    approvalPolicy,
-    status: "draft",
-  });
-
-  await createAgentVersion({
-    id: randomUUID(),
-    templateId: newTemplate.id,
-    contentHash: version.contentHash,
-    snapshot: version.snapshot,
-  });
-
-  await createAgentFork({
-    registryEntryId: entryId,
-    forkedTemplateId: newTemplate.id,
-    forkedBy: userId,
-  });
-
-  redirect("/agents");
 }
 
 // runFromRegistry — server action

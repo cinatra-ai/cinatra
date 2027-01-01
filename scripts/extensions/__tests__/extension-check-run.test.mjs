@@ -12,6 +12,7 @@ import { checkExtensionFiles } from "../../../packages/extensions/check/src/inde
 import { FILE_LIST_LIMITS } from "../../../packages/extensions/check/src/list-limits.mjs";
 import { FIXES, formatFindings } from "../../../packages/extensions/check/src/result.mjs";
 import { checkSubmissionFiles, SearchError } from "../../../packages/extensions/check/src/submission-rules.mjs";
+import { superviseThread } from "../../../packages/extensions/check/src/supervise.mjs";
 
 // Loaded so that, where the run is not there, each test fails by its own assertion.
 const load = (part) => part.catch(() => ({}));
@@ -785,5 +786,38 @@ describe("what a worker does, in one answer", () => {
     expect(await run('parentPort.postMessage([]); parentPort.postMessage(["late"]); setInterval(() => {}, 1000);')).toEqual({ state: "checked", findings: [] });
     await ended.mock.results[0].value;
     expect(ended).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a thread that gives its answer in parts", () => {
+  /** What the supervisor says of a thread that brings these events in this order, and the parts it handed on. */
+  async function heard(events) {
+    const thread = Object.assign(new EventEmitter(), { terminate() {} });
+    const parts = [];
+    const answer = superviseThread(() => () => thread, { timeoutMs: 10_000, onPart: (part) => void parts.push(part) });
+    for (const [name, value] of events) thread.emit(name, value);
+    return { parts, state: (await answer).state };
+  }
+
+  // Messages and a failure come over two channels, so the failure can be here first. Every message is here before the exit.
+  // red-first-expect: to deeply equal { parts: [ 'first' ]
+  it("is heard to its last part when it fails right after it", async () => {
+    expect(await heard([["error", new Error("made up")], ["message", { part: "first" }], ["exit", 1]])).toEqual({ parts: ["first"], state: "could-not-run" });
+  });
+
+  // red-first-expect: to deeply equal { parts: [ 'first' ]
+  it("has the message without a part as its answer", async () => {
+    expect(await heard([["message", { part: "first" }], ["message", null], ["message", { part: "late" }], ["exit", 0]])).toEqual({ parts: ["first"], state: "checked" });
+  });
+
+  // red-first-pin: is stopped when a part comes after its time, and the part is not handed on
+  it("is stopped when a part comes after its time, and the part is not handed on", async () => {
+    const thread = Object.assign(new EventEmitter(), { terminate() {} });
+    const parts = [];
+    const answer = superviseThread(() => () => thread, { timeoutMs: 10_000, onPart: (part) => void parts.push(part) });
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 20_000);
+    thread.emit("message", { part: "late" });
+    clock.mockRestore();
+    expect({ parts, state: (await answer).state }).toEqual({ parts: [], state: "stopped-after-20-seconds" });
   });
 });

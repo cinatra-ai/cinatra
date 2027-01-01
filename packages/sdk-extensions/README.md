@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.28.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.29.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -223,6 +223,16 @@ section below says "NOT part of the ABI".
   `stream` of an LLM adapter, with the function `finishToolAnswer`. The host gives
   it to an adapter that states `toolAnswerInput`. The adapter hands over the tool
   it ran and the result, and sends the parts it gets (cinatra#7758).
+- **`2.29.0`** — a tool registration may state `records` (`typeId`,
+  `resultField`): after a successful call the host stores what the result holds
+  as records of a type an artifact dependency owns (the dependency states `kind: "artifact"`). Only a type with a record
+  identity is stored: its manifest names it with `x-cinatra-identity` in the
+  type's schema; the named fields are non-empty strings. A declaration the host
+  cannot use (unreadable, or on a tool marked `readOnlyHint`) is not refused: the
+  tool runs, nothing is stored and the host logs one warning. Only the default
+  version of a package stores. The host takes such a tool's result once, as plain
+  data, and that copy is what is stored and sent on. A type no artifact dependency owns is refused at the
+  save, with a logged reason, and the call succeeds. Additive optional field.
 
 ### ABI-evolution policy
 
@@ -387,11 +397,33 @@ A connector MAY declare the category it belongs to (cinatra#7137). The host read
 this field, and nothing else, to know it; a connector without the field belongs to
 no category.
 
-- The category connector, the one agents talk to:
-  `"category": { "is": "example", "label": "Example" }`. It needs at least one
-  provider, unless it adds `"needsProvider": false`.
-- A provider, the connector to one real system:
-  `"category": { "provides": ["example"] }`. It can name several categories.
+The category connector, the one agents talk to, declares what each provider must supply.
+
+```json
+{
+  "category": {
+    "is": "example",
+    "label": "Example",
+    "providers": { "capability": "example-provider", "functions": ["findItem", "saveItem"] }
+  }
+}
+```
+
+`providers` is required beside `is` when `needsProvider` is true or omitted.
+If the connector works without a provider, set `"needsProvider": false` and
+omit `providers`. Only two keys belong in `providers`, both required.
+
+- `capability` is the opaque ID under which providers register. Write a non-empty
+  string without whitespace.
+- `functions` lists the functions of a provider without which the category
+  connector cannot work. Leave out a function it calls only when the provider
+  has it. Write at least one name and list each name once. A name is what
+  JavaScript accepts as a method name, so a letter of any alphabet counts.
+
+A provider declares `"category": { "provides": ["example"] }`. It can name
+several categories. Only a connector declaring `is` can set `label`,
+`needsProvider` or `providers`. The check validates the declaration's form
+without comparing it with a registration.
 
 A category name starts with a lower-case letter and has only lower-case letters and
 digits, with single hyphens between them. A connector cannot be the category connector and a provider of the

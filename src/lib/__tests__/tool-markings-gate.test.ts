@@ -474,7 +474,7 @@ describe("the rule on made-up tools", () => {
     const before = await reading();
     const { registerExtensionMcpTool, removeExtensionMcpToolsForPackage } = await import("@/lib/extension-mcp-registry");
     // One name the registration pass claims, one the runtime server claims after it, and one of the extension's own.
-    const names = ["agent_compile", "system_screen_lookup"];
+    const names = ["agent_list", "system_screen_lookup"];
     for (const name of [...names, "example_org_core_pass"]) {
       registerExtensionMcpTool(PKG, { name, inputSchema: z.object({}), annotations: writes, handler: async () => ({}) });
     }

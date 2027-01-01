@@ -27,23 +27,25 @@ const lstatFailures = vi.hoisted(() => new Map<string, string>());
 // A made-up folder, by the end of its path, that lists this many files without
 // one of them being written.
 const madeUpFolders = vi.hoisted(() => new Map<string, number>());
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:fs/promises")>();
-  const lstat = ((target: string) => {
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const lstatSync = ((target: string) => {
     const code = [...lstatFailures].find(([end]) => String(target).endsWith(end))?.[1];
-    if (code) return Promise.reject(Object.assign(new Error(`made-up ${code}`), { code }));
+    if (code) throw Object.assign(new Error(`made-up ${code}`), { code });
     const folder = [...madeUpFolders.keys()].find((end) => String(target).endsWith(end) || String(target).includes(`${end}/`));
-    if (!folder) return real.lstat(target);
+    if (!folder) return real.lstatSync(target);
     const isFile = !String(target).endsWith(folder);
-    return Promise.resolve({ size: 0, isFile: () => isFile, isDirectory: () => !isFile });
-  }) as typeof real.lstat;
-  const readdir = ((target: string, options?: { withFileTypes?: boolean }) => {
+    return { size: 0, isFile: () => isFile, isDirectory: () => !isFile };
+  }) as typeof real.lstatSync;
+  const readdirSync = ((target: string, ...options: unknown[]) => {
     const count = [...madeUpFolders].find(([end]) => String(target).endsWith(end))?.[1];
-    if (count === undefined) return (real.readdir as (...args: unknown[]) => unknown)(target, options);
-    return Promise.resolve(Array.from({ length: count }, (_, i) => (options?.withFileTypes ? { name: `${i}.txt` } : `${i}.txt`)));
-  }) as typeof real.readdir;
-  return { ...real, lstat, readdir, default: { ...real, lstat, readdir } };
+    if (count === undefined) return (real.readdirSync as (...args: unknown[]) => unknown)(target, ...options);
+    return Array.from({ length: count }, (_, i) => `${i}.txt`);
+  }) as typeof real.readdirSync;
+  return { ...real, lstatSync, readdirSync, default: { ...real, lstatSync, readdirSync } };
 });
+// The thread of the reading has modules of its own, which these mocks do not reach.
+vi.mock("node:worker_threads", async (importOriginal) => (await import("./helpers/reading-in-place")).withReadingInPlace(await importOriginal<typeof import("node:worker_threads")>()));
 
 const ORIGINAL_PATH = process.env.PATH;
 const temps: string[] = [];

@@ -286,7 +286,16 @@ async function putCanonical(vendor: string): Promise<Canon> {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Result = any;
 
-function run(name: string, input: Record<string, unknown>): Promise<Result> {
+async function run(name: string, input: Record<string, unknown>): Promise<Result> {
+  // A package names itself: agent_export refuses a source package without that.
+  if (name === "agent_export") {
+    for (const vendor of [OPERATOR, FIRST_PARTY]) {
+      const directory = path.join(tmpRoot, vendor, SLUG);
+      if (await fs.stat(path.join(directory, "cinatra")).then(() => true, () => false)) {
+        await fs.writeFile(path.join(directory, "package.json"), JSON.stringify({ name: `@${vendor}/${SLUG}`, version: "1.0.0" }));
+      }
+    }
+  }
   const handler = createAgentBuilderPrimitiveHandlers()[name];
   return handler({
     primitiveName: name,

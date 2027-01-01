@@ -1009,6 +1009,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
         template: template as never,
         version: { id: "v1", templateId: "tpl-lantern", versionNumber: 1, contentHash: "abcdef0123456789", snapshot: {}, createdAt: new Date() } as never,
         semver: "1.2.0",
+        license: "MIT",
         packageName: "@fixture-ns/lantern-courier-agent",
         title: "Lantern courier",
         changelog: null,
@@ -1021,8 +1022,8 @@ describe("agent creation: built in a private folder, published under `proposed`,
     );
 
     expect(result.published).toBe(true);
-    // The package a template publish builds names no license, so it is never recorded.
-    expect(result.checkRefusal).toMatchObject({ code: "license_refused" });
+    // The package states its license, so the check before a record passes.
+    expect(result.checkRefusal).toBeNull();
     const { createHash } = await import("node:crypto");
     const received = Buffer.from(registry.tarballs.get("@fixture-ns/lantern-courier-agent-1.2.0.tgz")!, "base64");
     expect(result.integrity).toBe(`sha512-${createHash("sha512").update(received).digest("base64")}`);

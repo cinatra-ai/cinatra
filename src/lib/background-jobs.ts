@@ -133,7 +133,6 @@ const RUNTIME_VERSION = `${process.pid}-${process.env.CINATRA_RUNTIME_BOOT_TS ??
 
 declare global {
   var __cinatraBackgroundJobRuntime: BackgroundJobRuntime | undefined;
-  var __cinatraBackgroundJobExecutionDepth: number | undefined;
 }
 
 function getRedisUrl() {
@@ -240,16 +239,13 @@ async function dispatchBackgroundJob(job: Job, token?: string) {
 }
 
 /**
- * Inner dispatch body: bumps the execution-depth counter, validates the
- * payload against the registered handler's schema, and invokes the handler.
- * The name-keyed handler table + per-job payload schemas + the shared
- * recurring-loop helper live in `background-jobs-registry.ts`; this function
- * is the thin runtime seam that wraps the registry dispatch with the
- * execution-depth bookkeeping the old monolithic switch carried.
+ * Inner dispatch body: validates the payload against the registered handler's
+ * schema and invokes the handler. The name-keyed handler table + per-job
+ * payload schemas + the shared recurring-loop helper live in
+ * `background-jobs-registry.ts`; this function is the thin runtime seam around
+ * the registry dispatch.
  */
 async function dispatchBackgroundJobImpl(job: Job, _token?: string) {
-  globalThis.__cinatraBackgroundJobExecutionDepth =
-    (globalThis.__cinatraBackgroundJobExecutionDepth ?? 0) + 1;
   const jobId = String(job.id ?? "");
   try {
     await dispatchRegisteredJob(job, jobId);
@@ -261,11 +257,6 @@ async function dispatchBackgroundJobImpl(job: Job, _token?: string) {
       resolveJobSystemRuntime()?.auditUnclassifiedRefusal(job.name, jobId);
     }
     throw err;
-  } finally {
-    globalThis.__cinatraBackgroundJobExecutionDepth = Math.max(
-      0,
-      (globalThis.__cinatraBackgroundJobExecutionDepth ?? 1) - 1,
-    );
   }
 }
 
@@ -285,10 +276,6 @@ export const __dispatchBackgroundJobForTests = dispatchBackgroundJobImpl;
  * `globalThis.__cinatraJobSystemRuntime` slot directly.
  */
 export const __dispatchBackgroundJobForS2Tests = dispatchBackgroundJob;
-
-export function isBackgroundJobExecutionContext() {
-  return (globalThis.__cinatraBackgroundJobExecutionDepth ?? 0) > 0;
-}
 
 /**
  * Capped exponential backoff for Redis client reconnect — RETRIES FOREVER.
