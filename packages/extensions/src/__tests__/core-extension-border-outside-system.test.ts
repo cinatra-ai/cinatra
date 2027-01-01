@@ -198,6 +198,10 @@ describe("the outside system a connector declares", () => {
     ["object of a call", "vendor-name-in-call-object", (n) => code(`open({ to: "${n}" });`)],
     ["list of a call", "vendor-name-in-call-list", (n) => code(`open({ to: ["${n}"] });`)],
     ["attribute of a component", "vendor-name-in-jsx-attribute", (n) => ({ "src/lib/open.tsx": `export const view = <Open to="${n}" />;` })],
+    ["name of an attribute", "vendor-name-in-jsx-attribute-name", (n) => ({ "src/lib/open.tsx": `export const view = <Open ${n}-to />;` })],
+    ["function in a property", "vendor-name-in-function-property", (n) => code(`open({ "${n}-run": () => 1 });`)],
+    ["single string type", "vendor-name-in-single-string-type", (n) => code(`let to: "${n}";`)],
+    ["column in raw SQL", "vendor-name-in-raw-sql-column", (n) => code(`run('ALTER TABLE notes ADD "${n}-id" int');`)],
     ["table in raw SQL", "vendor-name-in-raw-sql-table", (n) => code(`run('CREATE TABLE "${n}-notes" (id int)');`)],
     ["address", "connector-short-name-in-core-address", (n) => code(`open("/connectors/${n}");`)],
   ];

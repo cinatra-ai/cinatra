@@ -4,9 +4,9 @@ import { writtenText } from "./address-short-names.mjs";
 
 const ts = typescript;
 
-const PART = String.raw`(?:"(?:[^"]|"")+"|[^\s"'().,;]+)`;
-const NAME = String.raw`(?:${PART}\.)*(${PART})`;
-const CREATE = String.raw`\bcreate\s+(?:(?:global|local)\s+)?(?:(?:temp|temporary|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?${NAME}`;
+export const PART = String.raw`(?:"(?:[^"]|"")+"|[^\s"'().,;]+)`;
+export const NAME = String.raw`(?:${PART}\.)*(${PART})`;
+export const CREATE = String.raw`\bcreate\s+(?:(?:global|local)\s+)?(?:(?:temp|temporary|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?${NAME}`;
 // What stands behind the name of a new table, so a sentence about a table is no statement.
 const DEFINITION = String.raw`(?:\s*\(|\s+(?:\$\{…\}|as\s+(?:select|with|table|values|execute)\b|as\s*\(|partition\s+of\b|on\s+commit\b))`;
 const RENAME = String.raw`\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?${NAME}\s+rename\s+to\s+(${PART})`;

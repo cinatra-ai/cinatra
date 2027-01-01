@@ -77,7 +77,11 @@
     "vendor-name-in-raw-sql-table",
     "vendor-name-in-call-object",
     "vendor-name-in-call-list",
-    "vendor-name-in-jsx-attribute"
+    "vendor-name-in-jsx-attribute",
+    "vendor-name-in-raw-sql-column",
+    "vendor-name-in-jsx-attribute-name",
+    "vendor-name-in-function-property",
+    "vendor-name-in-single-string-type"
   ],
   "entries": [
     {
@@ -7763,6 +7767,286 @@
       "rule": "vendor-outside-system-name-in-core",
       "key": "src/components/connector-brand-icons.tsx::attribute key value twenty of TwentyIcon carries twenty [vendor-name-in-jsx-attribute]",
       "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "packages/agents/src/llm-provider-policy.ts::function property anthropic carries anthropic",
+      "reason": "A function for one provider in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "packages/agents/src/llm-provider-policy.ts::function property gemini carries gemini",
+      "reason": "A function for one provider in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "packages/agents/src/llm-provider-policy.ts::function property openai carries openai",
+      "reason": "A function for one provider in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "packages/skills/src/mcp/client/deterministic-client.ts::function property installFromGitHub carries github",
+      "reason": "The name of core's tool that installs skills from a repository. It stays in core: copying skills from and to a chosen repository is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "packages/skills/src/mcp/handlers.ts::function property skills_packages_install_from_github carries github",
+      "reason": "The name of core's tool that installs skills from a repository. It stays in core: copying skills from and to a chosen repository is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-instance-write-authority.ts::function property drupal carries drupal",
+      "reason": "A function for one of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-instance-write-authority.ts::function property wordpress carries wordpress",
+      "reason": "A function for one of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property anthropic-connector carries anthropic",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property apify-connector carries apify",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property apollo-connector carries apollo",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property drupal-mcp-connector carries drupal",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property gemini-connector carries gemini",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property gmail-connector carries gmail",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property google-calendar-connector carries googleCalendar",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property google-oauth-connector carries googleOAuth",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property linkedin-connector carries linkedin",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property openai-connector carries openai",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property tailscale-connector carries tailscale",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property wordpress-assistant-connector carries wordpress",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property wordpress-mcp-connector carries wordpress",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property youtube-connector carries youtube",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property clearNangoConnectionRecords carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property createNangoConnectSession carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property handleNangoConnectionSaveRequest carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property handleNangoConnectSessionRequest carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property handleNangoWebhookRequest carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property importNangoConnection carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property removeNangoConnectionRecord carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property saveNangoConnectionRecord carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-host-context.ts::function property getNangoOAuthCallbackUrl carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/development/tunnel-tab.tsx::attribute name tailscaleConnected of PublicBaseUrlForm carries tailscale",
+      "reason": "An attribute for one outside system on a core page. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/development/tunnel-tab.tsx::attribute name tailscaleUrl of PublicBaseUrlForm carries tailscale",
+      "reason": "An attribute for one outside system on a core page. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/development/tunnel-tab.tsx::attribute name tailscaleUrlReason of PublicBaseUrlForm carries tailscale",
+      "reason": "An attribute for one outside system on a core page. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute name anthropicConnected of DefaultProvidersCard carries anthropic",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute name geminiConnected of DefaultProvidersCard carries gemini",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute name openaiConnected of DefaultProvidersCard carries openai",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::column anthropic_skill_id of anthropic_skill_lease carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::column anthropic_skill_id of anthropic_skill_sync carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::column anthropic_version of anthropic_skill_lease carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::column anthropic_version of anthropic_skill_sync carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::column nango_connection_id of external_mcp_servers carries nango",
+      "reason": "A column or an index of the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index anthropic_skill_lease_expires_idx carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index anthropic_skill_lease_skill_idx carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index anthropic_skill_sync_skill_idx carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index nango_connection_live_identity_idx carries nango",
+      "reason": "A column or an index of the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index nango_connection_org_idx carries nango",
+      "reason": "A column or an index of the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index nango_connection_owner_idx carries nango",
+      "reason": "A column or an index of the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index nango_connection_package_idx carries nango",
+      "reason": "A column or an index of the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/skill-lifecycle-schema.ts::index anthropic_skill_reconcile_outbox_done_idx carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/skill-lifecycle-schema.ts::index anthropic_skill_reconcile_outbox_due_idx carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-single-string-type",
+      "key": "packages/agents/src/preflight-agent-creation.ts::single string type anthropic_no_skills_resolved of code carries anthropic",
+      "reason": "A preflight code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-single-string-type",
+      "key": "packages/agents/src/preflight-agent-creation.ts::single string type anthropic_opt_in_off of code carries anthropic",
+      "reason": "A preflight code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-single-string-type",
+      "key": "packages/sdk-extensions/src/host-context.ts::single string type apollo of source carries apollo",
+      "reason": "A value in an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-single-string-type",
+      "key": "src/lib/extension-schema-config.ts::single string type nango-connect of kind carries nango",
+      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/connector-readiness.server.ts::function property twenty-connector carries twenty [vendor-name-in-function-property]",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/register-host-connector-services.ts::function property devAttachTwentyBearer carries twenty [vendor-name-in-function-property]",
+      "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7326). cinatra#4528 removes it."
     }
   ]
 }

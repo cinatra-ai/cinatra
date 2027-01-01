@@ -2341,7 +2341,7 @@ word parts.
 | The name as whole word parts, in any writing | yes |
 | A longer word that only holds the letters | no |
 | A member with whitespace or a web link | no |
-| A single string type outside a union | no |
+| A single string type outside a union | no, `vendor-name-in-single-string-type` reads it at a declaration |
 | A template with a substitution | no |
 | A member that is a name | no |
 | A member that is an intersection | no |
@@ -2358,8 +2358,7 @@ The rule cannot tell an outside system's name in a decision from the same word a
 of a library or a share network. Six such places are recorded and stay in core. A new file uses the
 type that exists and does not write the union again; a new value of that kind in core is refused.
 
-Next stage: the rows with a string type outside a union, a template with a substitution, an
-intersection and an enum member.
+Next stage: a template with a substitution, an intersection and an enum member.
 
 ### Three more positions of a vendor name (cinatra#7326, stage 1)
 
@@ -2474,7 +2473,7 @@ change nothing. `${…}` stands for a substitution.
 | The vendor's name as a whole word beside a substitution | `CREATE TABLE quill_${kind} (id int)` | finding |
 | A substitution that touches the vendor's name | `CREATE TABLE quill${kind} (id int)` | none |
 | A longer word | `CREATE TABLE quilled_notes (id int)` | none |
-| The vendor's name in the schema, a column or a constraint only | `CREATE TABLE quill.notes (quill_id int)` | none |
+| The vendor's name in the schema, a column or a constraint only | `CREATE TABLE quill.notes (quill_id int)` | none, the rule below reads the column |
 | A statement that only uses, changes or drops a table | `ALTER TABLE quill_notes ADD id int` | none |
 | A sentence about a table | `Create table quill first` | none |
 | A sentence with the form of a statement | `Create table quill (first)` | finding |
@@ -2493,8 +2492,43 @@ A place is `<file>::table <name>`, with the complete table name. A name counts o
 when it carries several vendors; the message names them all, but an outside system only when no other
 vendor stands in the name.
 
-The next stage covers the rows that are not read, column, index, constraint, trigger, function, type,
-view and sequence names in raw SQL, and `.sql` files.
+The next stage covers the rows that are not read, constraint, trigger, function, type, view and sequence
+names in raw SQL, and `.sql` files.
+
+### `vendor-name-in-raw-sql-column` (cinatra#7326)
+
+Core names no column and no index after an outside vendor in raw SQL. The rule reads the same texts in the same
+files as the rule above, with the same names. It reads four statements: a new table, a change of a table, a new
+index and a new name for an index.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| A column of a new table | `CREATE TABLE notes (id int, quill_id text)` | finding |
+| A new column of a table, also one of several changes | `ALTER TABLE notes ADD COLUMN IF NOT EXISTS quill_id text` | finding |
+| A new name for a column | `ALTER TABLE notes RENAME COLUMN id TO quill_id` | finding |
+| A new index | `CREATE INDEX IF NOT EXISTS quill_notes_idx ON notes (id)` | finding |
+| A new name for an index | `ALTER INDEX notes_idx RENAME TO quill_notes_idx` | finding |
+| A name or a list of columns from a plain string or a constant with one in the same file, alone or as the only argument of a call | `ALTER TABLE notes ADD COLUMN ${COLUMN} text` | finding |
+| A statement in a body or a string of the SQL | `DO $$ BEGIN ALTER TABLE notes ADD COLUMN quill_id text; END $$` | finding |
+| The vendor's name as a whole word beside a substitution | `ALTER TABLE notes ADD COLUMN quill_${kind} text` | finding |
+| A substitution that touches the vendor's name | `ALTER TABLE notes ADD COLUMN quill${kind} text` | none |
+| A longer word | `CREATE TABLE notes (quilled_at date)` | none |
+| The vendor's name in a type, a default, a check, a key or a constraint | `CREATE TABLE notes (kind text DEFAULT 'quill', CONSTRAINT quill_key UNIQUE (kind))` | none |
+| The vendor's name in the table only | `CREATE TABLE quill_notes (id int)` | none, the rule above reads the table |
+| A statement that only uses, changes or drops a column or an index | `ALTER TABLE notes DROP COLUMN quill_id, ALTER COLUMN quill_id SET NOT NULL` | none |
+| A comment of the SQL | `CREATE TABLE notes (id int -- quill_id text` | none |
+| A column without a type, as before `AS` and a query | `CREATE TABLE notes (quill_id) AS SELECT 1` | not read |
+| A column behind a substitution without a comma between them | `CREATE TABLE notes (${shared} quill_id text)` | not read |
+| A column of a view, of a type or of the result of a function | `CREATE VIEW notes_view (quill_id) AS SELECT 1` | not read |
+| A statement put together from separate texts | `"ALTER TABLE notes " + "ADD COLUMN quill_id text"` | not read |
+
+A place is `<file>::column <name> of <table>` or `<file>::index <name>`, each once for a file, with the vendor
+it carries. The statement that creates a column and the one that adds it to an older table share one place. What
+the rule above says about unknown parts of a name holds here as well.
+
+This rule looks at no other rule: a name that `vendor-name-in-call-argument` reads in a call such as
+`text("quill_id")` is a place of its own. A spaced dot behind a schema and the rare forms of a new table are
+not read, as above.
 
 ### `vendor-name-in-module-constant`
 
@@ -2527,12 +2561,55 @@ Whole word parts count, and a name gives one place per file, with the ledger rul
 | A function exported under another name | yes |
 | A function exported under its own name | no, the export rule reads it |
 | A variable that holds something else, also the result of a call | no |
-| A method, or a property that holds a function | no |
+| A method, or a property that holds a function | no, the rule below reads it |
 | A parameter or a destructured name with a function as default | no |
 | A variable that gets its function in a later assignment | no |
 
-Parentheses, `as`, `satisfies` and `!` around a value change nothing. The next stage covers methods
-and properties that hold a function.
+Parentheses, `as`, `satisfies` and `!` around a value change nothing.
+
+### `vendor-name-in-function-property` (cinatra#7326)
+
+In the same product code roots, the gate reads the name of each method, and of each property that holds a
+function, in an object or a class. What holds a function is decided as in the rule above.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| A method of an object or a class | `({ saveQuill() {} })` | finding |
+| A getter or a setter | `({ get quill() { return 1; } })` | finding |
+| A property of an object that holds a function | `({ saveQuill: () => 1 })` | finding |
+| A property of a class that holds a function | `class Port { saveQuill = () => 1 }` | finding |
+| A name in quotes, also in brackets | `({ "quill-connector": () => 1 })` | finding |
+| A longer word | `({ quilling() {} })` | none |
+| A property that holds something else | `({ saveQuill: save })` | none |
+| A property without a value of its own | `({ saveQuill })` | none |
+| A member of a type | `interface Port { saveQuill(): void }` | not read |
+| A name from code, or a later assignment | `port.saveQuill = () => 1` | not read |
+
+A place is `<file>::function property <name>`, once for each file. This rule looks at no other rule: a name that
+a rule for object keys also records stands in both lists. Two recorded places stay in core. They belong to the
+tool that installs skills from a repository that a person chooses, which is core's own function.
+
+### `vendor-name-in-single-string-type` (cinatra#7326)
+
+In the same product code roots, the gate reads a declaration whose type is one written string. A string in a
+union belongs to `vendor-name-in-type-union`.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| The type of a property in a type or an interface | `type Field = { kind: "quill-connect" }` | finding |
+| The type of a property of a class | `class Field { kind: "quill-connect" }` | finding |
+| The type of a parameter | `function open(kind: "quill-connect") {}` | finding |
+| The type of a variable | `let kind: "quill-connect"` | finding |
+| A type with a name | `type Kind = "quill-connect"` | finding |
+| A longer word | `type Kind = "quilling"` | none |
+| A text with whitespace or a web link | `type Kind = "Use quill"` | none |
+| A member of a union | `type Kind = "quill-connect" \| "local"` | none, the rule for unions reads it |
+| The name of the declaration only | `type Quill = "local"` | none |
+| A string in a list, a type argument, an index or a result type | `type Kinds = ["quill-connect"]` | not read |
+| A template with a substitution | ``type Kind = `quill-${string}` `` | not read |
+
+Parentheses around the string and a template without a substitution change nothing. A place is
+`<file>::single string type <string> of <declaration>`, once for each file.
 
 ### `vendor-name-in-permitted-value`
 
@@ -2695,7 +2772,7 @@ expression or a list, or the compiler makes them itself.
 This rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
 both when it is removed. Two recorded places name the origin of an imported agent and stay in core.
 
-The next stage covers a single string type outside a union, and the names of indexes, constraints and columns in raw SQL. Spreads, conditions, joined strings and templates
+Spreads, conditions, joined strings and templates
 with a substitution are stated limits, and so is an object behind a condition or a fallback, such as
 `connect(on ? { provider: "quill" } : {})`.
 
@@ -2763,7 +2840,7 @@ is written there, at any depth. Only a value that is a plain string counts.
 | A string in a function | `<Connect provider={() => "quill"} />` | none |
 | A string that is handed to a call | `<Connect provider={pick("quill")} />` | none, the rules for calls read it |
 | The content of a component | `<Connect>quill</Connect>` | not read |
-| The name of an attribute or of a component | `<Connect quillReady />` | not read |
+| The name of an attribute or of a component | `<Connect quillReady />` | none, the rule below reads the attribute |
 | A spread, a condition, a fallback, a joined string or a template with a substitution | `<Connect provider={on ? "quill" : ""} />` | not read |
 | A character reference | `<Connect provider="&#113;uill" />` | not read |
 
@@ -2777,8 +2854,26 @@ This rule looks at no other rule: a place that another rule also records stands 
 both when it is removed. Eight recorded places stay in core. They belong to the form that takes an extension
 from a repository that a person chooses, which is core's own function.
 
-The next stage covers the names of attributes, such as `quillReady`. The other rows that are not read are
-stated limits, and so is a name declared as an ordinary word.
+The rows that are not read are stated limits, and so is a name declared as an ordinary word.
+
+### `vendor-name-in-jsx-attribute-name` (cinatra#7326)
+
+In the same product code roots, the gate reads the name of each attribute that core writes at a component or at
+an element of the page, whatever its value is.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| The name of an attribute with a value | `<Connect quillReady={ready} />` | finding |
+| The name of an attribute without a value | `<Connect quillReady />` | finding |
+| An attribute of an element of the page | `<p data-quill="1" />` | finding |
+| A longer word | `<Connect quilling />` | none |
+| The value of an attribute | `<Connect provider="quill" />` | none, the rule above reads it |
+| The name of a component | `<Quill ready />` | none |
+| A spread | `<Connect {...{ quillReady: true }} />` | not read |
+
+A place is `<file>::attribute name <name> of <component>`, once for each file, with the component named as in
+the rule above. The rules for attribute names, for functions in properties and for single string types do not
+read a name declared as an ordinary word.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
