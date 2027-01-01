@@ -44,6 +44,7 @@ import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { replaceSkillCatalogInDatabase } from "@/lib/database";
 import { registerExtensionSkill } from "./register-extension-skill";
+import { getInstalledSkillById } from "./skills-registry";
 import { resolveSkillOwnerPackageCandidates } from "./manifest-identity";
 import { commitSkillChange } from "./storage/git-commit";
 import {
@@ -189,8 +190,10 @@ export async function registerColocatedWorkspaceSkills(input: {
         input.pkgDirName,
         slug,
       );
-      // The install wrote these skills, each installation's own. The shared row stays the shipped text.
-      if (!input.installed) await registerExtensionSkill({ skillId, packageName, skillMdPath });
+      // The install wrote the skills of an installed version, so a shared row that is there stays.
+      if (!input.installed || !(await getInstalledSkillById(skillId, { snapshot: true }))) {
+        await registerExtensionSkill({ skillId, packageName, skillMdPath });
+      }
       registered.push(skillId);
     } catch (err) {
       console.warn(
