@@ -1403,6 +1403,24 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     },
   },
   {
+    // cinatra#7877: the same conditional bind as a STATEMENT, which the save of a chat
+    // (`upsertChatThreadInDatabase`) runs in its own transaction. The conditions of its
+    // sibling above stand in the same WHERE clause: an unbound chat of this person, without
+    // a team, and without an organization or in the one the person acts in.
+    module: "src/lib/assistant-thread-store.ts",
+    exportName: "buildThreadHomeQuery",
+    capability: "content.write",
+    orgIdExtractor: "thread row's org_id (container bind, re-asserted in the UPDATE predicate)",
+    storageReferences: ["assistant_threads"],
+    cascadeOwnership: "inert-history",
+    importBanned: false,
+    importBanExemption: {
+      issue: 1939,
+      reason:
+        "org axis is nullable by design (ambient threads) — converts with the chat-thread family ruling",
+    },
+  },
+  {
     // cinatra#2815 S3 (epic #2812): the SET-ONCE assignment-scope freeze. A
     // conversation's applicable scopes are decided at creation and never
     // updated; this writer exists because a second creator (the legacy chat
