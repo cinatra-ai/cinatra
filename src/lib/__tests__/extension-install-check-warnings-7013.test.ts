@@ -73,10 +73,10 @@ beforeEach(() => {
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-/** A test package of the check, with more files and another manifest where a test gives them. */
 /** A made-up address of a private network. */
 const INTERNAL_ADDRESS = [10, 1, 2, 3].join(".");
 
+/** A test package of the check, with more files and another manifest where a test gives them. */
 function testPackage(folder: string, more: Files = {}, change: (manifest: Manifest) => void = () => {}): Files {
   const at = join(__dirname, "../../../packages/extensions/check/test-packages", folder);
   const paths = readdirSync(at, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));

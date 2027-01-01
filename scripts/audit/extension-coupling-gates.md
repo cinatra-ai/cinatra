@@ -491,7 +491,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      The warnings about what npm publishes, about published text and about the source
      text read no library in a `node_modules` folder; of a repository or an uploaded
      archive they read only what the names in `files` of package.json publish (no
-     `.npmignore` is read there), and about text only source files, `.md` files and package.json.
+     `.npmignore` is read there; the rule on ports follows the start file also where it is not published), and the
+     search of the text takes each of these that is not binary.
      Both readings of a package run in one thread
      (`src/lib/extension-install-check-worker.mjs`) that is ended after 20 seconds
      and has 512 MB. The first one runs the rules that refuse. When it is not at its
@@ -2174,17 +2175,17 @@ not match is not read.
 
 **What they read**
 
-- **An import** (`IMPORT_PATTERNS`), with a module name in quotes:
-  `import <names> from "…"` with a blank before the names, before `from` and
-  after it; `import "…"` with a blank; `export <names> from "…"` with a blank
-  before the names and after `from`; `require("…")`; `import("…")`. Names are
+- **An import** (`extractImportSpecifiers`), with a module name in quotes:
+  `import <names> from "…"`; `import "…"`; `export <names> from "…"`;
+  `require("…")`; `import("…")`. A blank stands only where JavaScript needs
+  one: `import{a}from"…"` is read too. Names are
   letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks.
 - **The file system** (`FS_IMPORT_RE`): `fs` or `fs/promises`, with or without
-  `node:`, in quotes after `from` and a blank, in `require(` or in `import(`.
+  `node:`, in quotes after `from`, in `require(` or in `import(`.
 - **The environment:** the text `process.env`.
 - **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
   each file it exports from with `export * from "./…"` or
-  `export { … } from "./…"` (`LOCAL_REEXPORT_RE`), one step.
+  `export { … } from "./…"` (`localReExports`), one step.
 - **The start file:** the file that the loader takes (`declaredServerEntry`):
   the target of the `exports` key that `cinatra.serverEntry` names, from a map of
   conditions the value of `import`, else `default`, else `require`; without that
@@ -2210,9 +2211,7 @@ not match is not read.
 
 **Not read today; the next change of these rules reads them**
 
-- A form without the blank that the language does not need:
-  `import{a}from"@/lib/a"`, `import"@/a"`, `export{x}from"./boot"`,
-  `export*from"./boot"`; and one with a blank the pattern does not know:
+- A form with a blank the pattern does not know:
   `require ("…")`, `ctx .name`, a line break before `.name` or `.env`.
 - For the four import rules, a name with `$` or a letter outside `a` to `z`, or
   in quotes, between `import` or `export` and `from`.

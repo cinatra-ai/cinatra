@@ -266,33 +266,59 @@ describe("the files that a package publishes", () => {
     expect(performance.now() - start).toBeLessThan(5_000);
   }, 120_000);
 
+  /**
+   * What each road finds in the repository that `files` are, as `<rule> <file>` of the rules that `of` names.
+   * A submission brings the files that npm publishes, and with `all` every one.
+   */
+  const onEachRoad = (pkg, files, of, all = false) => {
+    const said = (findings) => findings.filter((f) => of.test(f.rule)).map((f) => `${f.rule} ${f.file}`).sort();
+    const atInstall = (root, wholeTree) => readInstalledPackage({
+      storeDir: root, expectedKind: pkg.cinatra.kind, wholeTree, warnings: true, allRules: entry.builtInRules(), refusingRules: entry.builtInRules(),
+      notRunAtInstall: new Set(Object.values(entry.RULES_BY_PART).flat()), warnsOnly: { has: () => true }, definitionFile: "cinatra/oas.json", passthroughUrl: "",
+    }, () => {});
+    return inFolder({ "package.json": JSON.stringify(pkg), ...files }, (root) => {
+      const { blocking, advisory } = gate.runConformanceGate({ packageDir: root, sdkRoot: SDK_ROOT, baseline: {} });
+      const packed = resolvePacklist(root).files;
+      const textOf = (path) => readFileSync(join(root, path), "utf8");
+      const sent = all ? ["package.json", ...Object.keys(files)] : packed;
+      const tree = entry.packageTree(sent.map((path) => ({ path, bytes: Buffer.from(textOf(path)) })));
+      return {
+        gate: said([...blocking, ...advisory]),
+        repository: said(atInstall(root, true)),
+        package: inFolder(Object.fromEntries(packed.map((path) => [path, textOf(path)])), (store) => said(atInstall(store, false))),
+        // A submission leaves some rules out of its report. Here they are in, so that the files they read show.
+        submission: said(entry.packageFindings(tree, pkg, { finished: true, stripComments })),
+      };
+    });
+  };
+
   // red-first-expect: to deeply equal
   it("are read alike by the gate, at both forms of an installation, and with the files of a submission", () => {
     const host = `http://${[10, 0, 0, 1].join(".")}/`;
     const fault = 'import { a } from "@/lib/made-up";\nexport { a };\n';
     const pkg = { name: "@example-org/made-up-connector", version: "1.0.0", files: ["dist/**", "cinatra", "!cinatra/dev"], cinatra: { kind: "connector" } };
     const files = {
-      "package.json": JSON.stringify(pkg), "README.md": host, "dist/ask.mjs": `${fault}// ${host}\n`, "dist/words.txt": host, "dist/picture.bin": `\0${host}`,
+      "README.md": host, "dist/ask.mjs": `${fault}// ${host}\n`, "dist/words.txt": host, "dist/picture.bin": `\0${host}`,
       "cinatra/config.json": JSON.stringify({ note: host }), "cinatra/dev/draft.json": host, "tools/a.mjs": `${fault}// ${host}\n`, "notes.md": host,
     };
-    const said = (findings) => findings.filter((f) => /^(?:hygiene|imports)\./.test(f.rule)).map((f) => `${f.rule} ${f.file}`).sort();
-    const atInstall = (root, wholeTree) => readInstalledPackage({
-      storeDir: root, expectedKind: "connector", wholeTree, warnings: true, allRules: entry.builtInRules(), refusingRules: entry.builtInRules(),
-      notRunAtInstall: new Set(Object.values(entry.RULES_BY_PART).flat()), warnsOnly: { has: () => true }, definitionFile: "cinatra/oas.json", passthroughUrl: "",
-    }, () => {});
-    const roads = inFolder(files, (root) => {
-      const packed = resolvePacklist(root).files;
-      const shipped = Object.fromEntries(packed.map((path) => [path, files[path]]));
-      const tree = entry.packageTree(packed.map((path) => ({ path, bytes: Buffer.from(files[path]) })));
-      return {
-        gate: said(gate.runConformanceGate({ packageDir: root, sdkRoot: SDK_ROOT, baseline: {} }).blocking),
-        repository: said(atInstall(root, true)),
-        package: inFolder(shipped, (store) => said(atInstall(store, false))),
-        // A submission leaves these rules out of its report. Here they are in, so that the files they read show.
-        submission: said(entry.packageFindings(tree, pkg, { finished: true, stripComments })),
-      };
-    });
+    const roads = onEachRoad(pkg, files, /^(?:hygiene|imports)\./);
     const published = ["hygiene.internal-hostname-reference README.md", "hygiene.internal-hostname-reference cinatra/config.json", "hygiene.internal-hostname-reference dist/ask.mjs", "hygiene.internal-hostname-reference dist/words.txt", "imports.core-internal dist/ask.mjs"];
     expect(roads).toEqual({ gate: published, repository: published, package: published, submission: published });
+  }, 60_000);
+
+  // A file that the package does not publish: a repository has it when it is installed, and a package does not.
+  // red-first-pin: a folder for migrations: each road reads the files that are there when the package is installed
+  // red-first-pin: a chat request of a connector: each road reads the files that are there when the package is installed
+  // red-first-pin: the flow of an agent: each road reads the files that are there when the package is installed
+  // red-first-pin: a copy of the SDK: each road reads the files that are there when the package is installed
+  it.each([
+    ["a folder for migrations", "connector", { migrationsDir: "./migrations" }, { "migrations/ext_example-org_made-up__0001_a.mjs": "export const up = () => {};\n" }, "manifest.migrations-folder-invalid", { inPackage: ["package.json"], inRepository: [] }],
+    ["a chat request of a connector", "connector", {}, { "tools/a.mjs": 'export const ask = () => fetch("/api/chat");\n' }, "connector.calls-chat-route", { inPackage: [], inRepository: ["tools/a.mjs"] }],
+    ["the flow of an agent", "agent", {}, { "cinatra/oas.json": JSON.stringify({ component_type: "Flow", name: "f", nodes: [{ name: "a" }, { name: "a" }] }) }, "flow.start-step-not-one", { inPackage: [], inRepository: ["cinatra/oas.json"] }],
+    ["a copy of the SDK", "connector", {}, { "node_modules/@cinatra-ai/sdk-ui/index.js": "export {};\n" }, "manifest.sdk-copy-in-package", { inPackage: [], inRepository: ["node_modules/@cinatra-ai/sdk-ui/index.js"] }],
+  ])("%s: each road reads the files that are there when the package is installed", (_what, kind, block, files, rule, { inPackage, inRepository }) => {
+    const pkg = { name: "@example-org/made-up", version: "1.0.0", files: ["dist"], cinatra: { kind, ...block } };
+    const [a, b] = [inPackage, inRepository].map((found) => found.map((file) => `${rule} ${file}`));
+    expect(onEachRoad(pkg, { "dist/a.mjs": "export {};\n", ...files }, new RegExp(`^${rule.replace(".", "\\.")}$`), true)).toEqual({ gate: a, repository: b, package: a, submission: b });
   }, 60_000);
 });

@@ -126,10 +126,23 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *   - `names`: the rule about capitals, and `publishedNames` those of them that are published;
  *   - `setupPages`: the rule about the files of a setup page;
  *   - `code`: the rules about imports, steps and roles, and `uiImports` the one about UI packages;
- *   - `published`: what the package publishes, for every rule about that;
+ *   - `published`: what npm publishes, where the caller has asked npm;
  *   - `shipped`: the rule about program files of an agent, each a path or `{ rel, link }`, or a
  *     function that gives them; it is asked when the rule runs, so after `onFileList`;
  *   - `isOwn`: whether the rule about ports follows an export of the start file to this file.
+ *
+ * Which of the three lists a rule reads:
+ *
+ * | list | rules | why |
+ * | --- | --- | --- |
+ * | published: what npm publishes | `source`, `connectorSource` | they judge the code that leaves the repository |
+ * | | `publishedFiles`, `publishedText` | they judge what npm makes public |
+ * | installed: what an installation has before it; in the gate what npm publishes, else every file given | `manifestValues` | the application reads skills and migrations from the installed folder |
+ * | | `sdkCopy` | a copy does harm where it is installed, in a `node_modules` folder too |
+ * | | `connectorWork`, `agentFlow` | the application runs or reads these files where they are installed; the gate adds `src/` and the start file, from which a build makes what is published |
+ * | every file given, for most of them without `node_modules` | `files.*`, names, setup page, `license`, `finished` | they judge the files as they are given |
+ * | | manifest, manifest shape, `readme`, `hostPeerImport`, ports | they look for a file that the manifest or another file names |
+ * | | UI packages, sharing panels, roles, `flowSteps` | the gate refuses these in a file that is not published too |
  *
  * A file that a rule cannot read is thrown to the caller, never passed.
  *
@@ -145,7 +158,9 @@ export function packageFindings(tree, pkg, options = {}) {
   const { repository = false } = options;
   const { code = regular, published = repository ? publishedPaths(pkg, tree.paths) : tree.paths, shipped = tree.paths, isOwn } = files;
   const { packlist = { files: published.filter(isOwnFile), error: null } } = options;
-  const isPublished = new Set(published);
+  // What an installation has before it: npm's list in a repository, else every file given.
+  const installed = files.published ?? tree.paths;
+  const isInstalled = new Set(installed);
   const readText = (rel) => tree.readText(rel);
   // `<path>/` for each exact setup page path that is a folder.
   const setupFolders = () => SETUP_PAGE_FILES.filter((p) => all.some((rel) => rel.startsWith(`${p}/`))).map((p) => `${p}/`);
@@ -179,15 +194,14 @@ export function packageFindings(tree, pkg, options = {}) {
     ...checkAgentKindRoles(pkg),
     ...ifUsed("readme", () => readmeFindings(pkg, readText)),
     ...uiImportFindings(pkg, files.uiImports ?? code, readText),
-    ...ifUsed("connectorWork", () => connectorWorkFindings(pkg, regular.filter((rel) => rel.startsWith("src/") || isPublished.has(rel) || rel === declaredServerEntry(pkg)?.rel), readText)),
-    ...ifUsed("manifestValues", () => manifestValueFindings(manifest, readText, rules, published)),
+    ...ifUsed("connectorWork", () => connectorWorkFindings(pkg, regular.filter((rel) => rel.startsWith("src/") || isInstalled.has(rel) || rel === declaredServerEntry(pkg)?.rel), readText)),
+    ...ifUsed("manifestValues", () => manifestValueFindings(manifest, readText, rules, installed)),
     ...ifUsed("hostPeerImport", () => hostPeerValueImportFindings(pkg, regular, readText)),
-    ...ifUsed("sdkCopy", () => sdkCopyFindings(pkg, published, tree.paths)),
+    ...ifUsed("sdkCopy", () => sdkCopyFindings(pkg, installed, tree.paths)),
     ...sharingPanelsImportFindings(pkg, code, readText, SHARING_PANELS_SPECIFIERS),
     ...checkMoreRoleRules(pkg, code, readText, stepReading, PINNED_MODEL_FACTS),
     ...programFileInAgentFindings(pkg, (typeof shipped === "function" ? shipped() : shipped).map((entry) => (typeof entry === "string" ? { rel: entry, link: false } : entry))),
-    // From a repository the host reads the flow also where the package does not publish it.
-    ...ifUsed("agentFlow", () => agentFlowFindings(pkg, regular.filter((rel) => repository || isPublished.has(rel)), readText, rules)),
+    ...ifUsed("agentFlow", () => agentFlowFindings(pkg, regular.filter((rel) => isInstalled.has(rel)), readText, rules)),
     ...ifUsed("source", () => [...importFindings(pkg, source, readCode, rules), ...contextPortFindings(followed, pkg, readCode, rules), ...fsAndEnvFindings(pkg, source, readCode, allowed)]),
     ...ifUsed("publishedFiles", () => checkPacklist(pkg, packlist, () => finished || tree.exists(".npmignore"))),
     ...ifUsed("publishedText", () => publishedTextFindings(tree, packlist.files ?? [])),

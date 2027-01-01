@@ -30,7 +30,10 @@ import { CODE_FILE_RE, CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile, declaredS
 //   - dynamic `import("x")`
 // The two with bindings are read from the quote back to the keyword (`namedAfterFrom`): as one pattern
 // each, they go over the same blanks and names many times.
-const SIDE_EFFECT_IMPORT_RE = /\bimport\s+["']([^"']+)["']/g;
+// Without a blank the quote can also end a text whose last word is `import` or `from`, such as
+// "./bulk-import". Only what looks like a module name counts then.
+const SIDE_EFFECT_IMPORT_RE = /\bimport(?:\s+["']([^"']+)|["']((?:\.{0,2}\/|[\w@#$~])[^"'\s]*))["']/g;
+const MODULE_NAME_RE = /^(?:\.{0,2}\/|[\w@#$~])\S*$/;
 const REQUIRE_RE = /\brequire\(\s*["']([^"']+)["']\s*\)/g;
 const DYNAMIC_IMPORT_RE = /\bimport\(\s*["']([^"']+)["']\s*\)/g;
 
@@ -38,7 +41,7 @@ const BINDING_RE = /[\w*\s{},]/;
 
 /**
  * The names after `from` in `<keyword> <bindings> from "x"`. `hasBindings(text)` judges what stands
- * between the keyword and `from`: signs of bindings only, with a blank at its start. What one match
+ * between the keyword and `from`: signs of bindings only. What one match
  * took is no start of another.
  */
 function* namedAfterFrom(text, keywordRe, hasBindings) {
@@ -50,26 +53,26 @@ function* namedAfterFrom(text, keywordRe, hasBindings) {
     while (start > taken && BINDING_RE.test(text[start - 1])) start--;
     const run = text.slice(start, m.index);
     const before = run.trimEnd();
-    if (before === run || !before.endsWith("from")) continue;
+    if (!before.endsWith("from")) continue;
     const head = before.slice(0, -"from".length);
     const keyword = keywordRe.exec(head);
     if (!keyword || !hasBindings(head.slice(keyword.index + keyword[0].length))) continue;
     quoted.lastIndex = m.index + 1;
     const name = quoted.exec(text);
-    if (!name) continue;
+    const bothBlanks = before !== run && /\s/.test(head[keyword.index + keyword[0].length]);
+    if (!name || (!bothBlanks && !MODULE_NAME_RE.test(name[0]))) continue;
     yield name[0].slice(0, -1);
     taken = quote.lastIndex = quoted.lastIndex;
   }
 }
 
 function extractImportSpecifiers(fileText) {
-  const names = (re) => Array.from(fileText.matchAll(re), (m) => m[1]);
+  const names = (re) => Array.from(fileText.matchAll(re), (m) => m[1] ?? m[2]);
   return [
-    // `import a from`: a blank, at least one sign, and a blank before `from`.
-    ...namedAfterFrom(fileText, /\bimport(?=\s)/, (bindings) => bindings.length > 2 && /\s/.test(bindings.at(-1))),
+    // `import a from`, `import{a}from`: a name is apart from both words.
+    ...namedAfterFrom(fileText, /\bimport(?=[\s{*])/, (bindings) => (bindings.length > 2 || bindings === "{}") && /\W/.test(bindings.at(-1))),
     ...names(SIDE_EFFECT_IMPORT_RE),
-    // `export {a}from`: no blank is needed before `from`.
-    ...namedAfterFrom(fileText, /\bexport(?=\s)/, () => true),
+    ...namedAfterFrom(fileText, /\bexport(?=[\s{*])/, () => true),
     ...names(REQUIRE_RE),
     ...names(DYNAMIC_IMPORT_RE),
   ];
@@ -208,8 +211,8 @@ function resolveServerEntryFile(tree, pkg) {
  * the same `}` after them, and the text after that is read once.
  */
 function localReExports(text) {
-  const start = /\bexport\s+[*{]/g;
-  const named = /\s+from\s+["'](\.\.?\/[^"']+)["']/y;
+  const start = /\bexport\s*[*{]/g;
+  const named = /\s*from\s*["'](\.\.?\/[^"']+)["']/y;
   const names = [];
   let close = -1;
   let refused = -1;
@@ -291,7 +294,7 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
 
 // `importFindings` skips `node:` specifiers; this rule reads those of the file
 // system: after `from`, in `require(…)` and in `import(…)`.
-const FS_IMPORT_RE = /(?:from\s+|require\(\s*|import\(\s*)["'](node:)?fs(\/promises)?["']/;
+const FS_IMPORT_RE = /(?:from\s*|require\(\s*|import\(\s*)["'](node:)?fs(\/promises)?["']/;
 
 /**
  * RULE: a source file reads no file system and no process.env. `allowed` names the files the caller
