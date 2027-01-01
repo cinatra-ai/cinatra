@@ -264,19 +264,18 @@ export async function appendArtifactRevision(input: {
   // ------------------------------------------------------------------
   const objectRow = await sql(
     `SELECT type, owner_level, owner_id, project_id,
-            (SELECT obo_ceiling FROM "${schema}"."agent_runs" WHERE id = $3 AND org_id = $2) AS run_place
+            (SELECT obo_ceiling FROM "${schema}"."agent_runs" WHERE id = $3 AND org_id = $2) AS obo_ceiling
        FROM "${schema}"."objects" WHERE id = $1 AND org_id = $2 LIMIT 1`,
     [input.artifactId, input.orgId, input.runId],
   );
-  // cinatra#7659: a run revises only what belongs to the place it stores. A stored
-  // place that cannot be read admits nothing.
-  const place = objectRow?.run_place as string | null | undefined;
-  const inPlace = place == null || resourceWithinCeiling({
+  // cinatra#7659: a run revises only what lies in the scope that is stored with it, as
+  // its new results do. A run whose scope is missing or cannot be read revises nothing.
+  const inScope = resourceWithinCeiling({
     orgId: input.orgId,
     owner: { tier: objectRow?.owner_level, id: objectRow?.owner_id },
     projectId: objectRow?.project_id,
-  } as CeilingResource, parseOboCeilingChain(place));
-  if (!objectRow || typeof objectRow.type !== "string" || !inPlace) {
+  } as CeilingResource, parseOboCeilingChain((objectRow?.obo_ceiling ?? null) as string | null));
+  if (!objectRow || typeof objectRow.type !== "string" || !inScope) {
     return {
       ok: false,
       reason: "artifact_not_found",
@@ -564,19 +563,17 @@ SELECT r.id AS resource_id, r.is_new AS is_new, r.metadata->>'storageKey' AS sto
       // write, held to commit, so a Publish's locked fence read never runs
       // while this revision is written but its event (below) is not. Empty when
       // no event is spliced or no run is named (see `producerRunLockOps`).
-      // cinatra#7659: then the artifact's own row, held to commit, for a run that
-      // stores a place: the artifact can move while the file is being stored.
+      // cinatra#7659: then the artifact's own row, held to commit: the artifact can
+      // move while the file is being stored.
       leadingOps: (representationRevisionId) =>
         producerRunLockOps(schema, input.runId, producedEventOpFor(representationRevisionId)).concat(
-          place == null
-            ? []
-            : sameOwnerAndProjectOps(schema, {
-                artifactId: input.artifactId,
-                orgId: input.orgId,
-                ownerLevel: objectRow.owner_level,
-                ownerId: objectRow.owner_id,
-                projectId: objectRow.project_id,
-              }),
+          sameOwnerAndProjectOps(schema, {
+            artifactId: input.artifactId,
+            orgId: input.orgId,
+            ownerLevel: objectRow.owner_level,
+            ownerId: objectRow.owner_id,
+            projectId: objectRow.project_id,
+          }),
         ),
       additionalOps: (representationRevisionId) => {
         const producedEventOp = producedEventOpFor(representationRevisionId);
@@ -667,9 +664,11 @@ ON CONFLICT (org_id, artifact_id, representation_revision_id) DO NOTHING`,
       };
     }
     if (err instanceof Error && err.message.includes(PLACE_CHANGED_SENTINEL)) {
-      // The transaction rolled back whole. The append starts again, so the place
-      // check reads the artifact as it is now: it refuses, or this time writes.
-      await discardStaged();
+      // The transaction rolled back whole, so no row of the revision stays. The append
+      // starts again and reads the artifact as it is now: it refuses, or this time writes.
+      // The stored file and its resource are not taken back. They are shared by content,
+      // and another write may be about to use them; the next write of the same bytes
+      // finds them again.
       await releaseClaim();
       return appendArtifactRevision(input);
     }
