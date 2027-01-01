@@ -505,20 +505,33 @@ const SAMPLE_READS: Record<string, (words: string) => Values> = {
 /** The tools whose input the route gives back as it is written; another tool's may be shaped on the way. */
 const GIVEN_BACK_AS_WRITTEN = new Set(["artifacts_get", "objects_save"]);
 
-/** The fields every save answers; a save with `ifAbsent: true` may answer the stored object's version and data too. */
-const SAVED = ["objectId", "type", "isNew", "wasMerged", "confidence", "changeSetId"];
+/** The fields every save answers. A write answers its change set too; a save with `ifAbsent: true` that finds its
+ * record answers the stored version and data in its place. */
+const SAVED = ["objectId", "type", "isNew", "wasMerged", "confidence"];
+const WRITTEN = [...SAVED, "changeSetId"];
 
 /** The fields the route answers for each of these tools. */
 const ANSWERED: Record<string, (input: Record<string, unknown>) => string[]> = {
   artifacts_get: () => ["artifact"],
-  objects_save: input => input.ifAbsent === true ? [...SAVED, "version", "data"] : SAVED,
+  // Of a save that may answer either way, only what both answers have is taken as answered.
+  objects_save: input => {
+    if (!["boolean", "undefined"].includes(typeof input.ifAbsent)) {
+      throw new Error("a save whose ifAbsent is not written as true or false, which this test cannot read");
+    }
+    return input.ifAbsent ? SAVED : WRITTEN;
+  },
   artifact_materialize: input => readArtifactMaterializeForm(input).form === "list" ? ["artifacts", "reviewTargets"]
     : ["artifactId", "representationRevisionId", "deduped",
       ...(input.artifactId !== undefined && input.baseRepresentationRevisionId !== undefined ? ["revision"] : [])],
 };
 
-/** The field of an input given back that the route writes the call's id over. */
-const writtenOver = (named: unknown) => typeof named === "string" ? named : "id";
+/** The field of an input given back that the route writes the call's id over; the route gets it as the flow fills it. */
+const writtenOver = (named: unknown) => {
+  if (typeof named === "string" && /\{\{|\{%/.test(named)) {
+    throw new Error("the field the id is written over is a template, which this test cannot read");
+  }
+  return typeof named === "string" ? named : "id";
+};
 
 /** One output of a step: a template and a check program run as written, and a field the route gives back is the step's
  * own written input; what the other kinds would answer is a sample. */
@@ -560,7 +573,9 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
       // answers only `artifact`, so any other field is given nothing.
       if (output === writtenOver(saved)) {
         if (call.tool === "artifacts_get" && output !== "artifact") return null;
-        if (call.tool === "objects_save" && output !== "objectId" && ANSWERED.objects_save!(call.input ?? {}).includes(output)) {
+        // Either answer of the save counts here: one with that field would be written where the id goes.
+        const answers = [...WRITTEN, ...(call.input?.ifAbsent ? ["version", "data"] : [])];
+        if (call.tool === "objects_save" && output !== "objectId" && answers.includes(output)) {
           throw unread("a field of the save that the route answers where the id goes");
         }
       } else {
@@ -621,6 +636,10 @@ function runAbove(flow: Flow, nodeId: string, words: string) {
       made(flow, edge.source, edge.output, words);
       // Every program of a check step runs, also one whose output no road to the publishing step takes.
       for (const output of Object.keys(edge.source.output_values ?? {})) made(flow, edge.source, output, words);
+      // The runtime asks for every output a step declares, read or not: each one of a call with a fixed answer is read.
+      if (Object.hasOwn(ANSWERED, passedCall(edge.source)?.tool ?? "")) {
+        for (const port of edge.source.outputs ?? []) made(flow, edge.source, port.title!, words);
+      }
       open.push(edge.source);
     }
   }
@@ -978,7 +997,8 @@ it("samples an answer by the type its output declares", () => {
 it("gives an output the route does not answer its declared default, whatever the step declares", () => {
   const ports: Port[] = [{ title: "artifact", type: "object", json_schema: { properties: { objectType: {} } } },
     ...["artifactId", "representationRevisionId", "revision", "deduped", "artifacts", "objectId", "type", "error",
-      "title", "version"].map(title => ({ title, type: "string" })), { title: "reviewTargets", type: "string", default: "[]" },
+      "title", "version", "changeSetId"].map(title => ({ title, type: "string" })),
+    { title: "reviewTargets", type: "string", default: "[]" },
     { title: "objectTypeServedVersion", type: "string", default: "current" }];
   const list = { memberContentField: "body", memberTitleField: "title" };
   const at = (tool: string, input: Record<string, unknown>) => {
@@ -993,7 +1013,12 @@ it("gives an output the route does not answer its declared default, whatever the
   expect(["artifacts", "reviewTargets"].map(output => at("artifact_materialize", list)(output))).toEqual(["42", "42"]);
   expect(["objectId", "type", "objectTypeServedVersion"].map(output => at("objects_save", {})(output)))
     .toEqual(["42", "42", "current"]);
-  expect(at("objects_save", { ifAbsent: true })("version")).toBe("42");
+  expect(at("objects_save", {})("changeSetId")).toBe("42");
+  expect(at("objects_save", { ifAbsent: false })("changeSetId")).toBe("42");
+  for (const output of ["changeSetId", "version"]) {
+    expect(() => at("objects_save", { ifAbsent: true })(output), output).toThrow("an output the call does not answer");
+  }
+  expect(() => at("objects_save", { ifAbsent: "{{ once }}" })("changeSetId")).toThrow("not written as true or false");
   expect(() => at("objects_save", { ifAbsent: false })("version")).toThrow("an output the call does not answer");
   // Another tool's answer is a sample for every output.
   expect(at("note_read", {})("title")).toBe("42");
@@ -1069,6 +1094,7 @@ it("takes a field the route gives back from the step's own input, not from a sam
     shaped: echo("objects_update", { data: "{{ id }}" }, {}, text("data")),
     typed: echo("objects_save", { rawData: {} }, { result_id_field: "type" }, text("type")),
     versioned: echo("objects_save", { rawData: {}, ifAbsent: true }, { result_id_field: "version" }, text("version")),
+    templated: echo("artifacts_get", { reviewedPage: [] }, { result_id_field: "{{ mode }}" }, text("reviewedPage")),
     plain: { ...passing("note_read", { mode: "{{ mode }}" }), inputs: [{ title: "mode" }], outputs: text("mode") },
   }, [["form", "output", "gather", "mode"], ["form", "output", "saved", "mode"]]);
   const read = (step: string, output: string) => made(flow, flow.$referenced_components[step]!, output, "w");
@@ -1079,6 +1105,7 @@ it("takes a field the route gives back from the step's own input, not from a sam
   expect([read("named", "id"), read("plain", "mode")]).toEqual([null, "42"]);
   expect(read("whole", "artifact")).toEqual({ objectType: "w" });
   expect(() => read("shaped", "data")).toThrow("an input the route may shape before it gives it back");
+  expect(() => read("templated", "reviewedPage")).toThrow("the field the id is written over is a template");
   for (const [step, output] of [["typed", "type"], ["versioned", "version"]] as const) {
     expect(() => read(step, output), step).toThrow("a field of the save that the route answers where the id goes");
   }
@@ -1188,6 +1215,12 @@ it("runs every template above a publishing step, also behind a read and where no
   }, [["form", "output", "read", "x"], ["read", "text", "publish", "words"]]);
   expect(() => runAbove(above("{{ x | tojson }}"), "publish", "w")).not.toThrow();
   expect(() => runAbove(above("{{ x | upper }}"), "publish", "w")).toThrow("cannot fill");
+  // Of a call with a fixed answer every declared output is read, also one that no road to the publishing step takes.
+  const read = madeUpFlow({
+    read: { ...passing("artifacts_get"), outputs: [{ title: "artifact", type: "object" }, { title: "title", type: "string" }] },
+    publish: passing("note_send"),
+  }, [["read", "artifact", "publish", "item"]]);
+  expect(() => runAbove(read, "publish", "w")).toThrow("title: an output the call does not answer");
 });
 
 it("fills a template's filters in their order, and fails on any other form", () => {
