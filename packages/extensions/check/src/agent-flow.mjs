@@ -709,7 +709,7 @@ export const NO_END_STEP = `flow has no EndNode (expected exactly one node with 
 
 /** @param {Record<string, unknown>} document @returns {string | null} */
 export function endStepRefusal(document) {
-  return endStepId(document) === undefined ? NO_END_STEP : null;
+  return endStepId(document) ? null : NO_END_STEP;
 }
 
 /** @param {unknown} document @returns {string | null} */

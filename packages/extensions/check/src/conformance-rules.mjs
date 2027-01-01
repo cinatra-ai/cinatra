@@ -2024,12 +2024,14 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       throw err;
     }
     // What the compile of an installation says of the shape and the steps of the flow, one finding each.
-    const compile = compileShapeRefusals(document, textOrEmpty(pkg.name))
-      .slice(0, LISTED_FLOW_FAULTS)
-      .map((message) => ({
-        ...finding(COMPILE_RULES.refused, rel, `An installation refuses this flow: ${cutText(message)}`),
-        severity: "advisory",
-      }));
+    const refusals = compileShapeRefusals(document, textOrEmpty(pkg.name));
+    const compile = refusals.slice(0, LISTED_FLOW_FAULTS).map((message) => ({
+      ...finding(COMPILE_RULES.refused, rel, `An installation refuses this flow: ${cutText(message)}`),
+      severity: "advisory",
+    }));
+    if (refusals.length > LISTED_FLOW_FAULTS) {
+      compile.push({ ...finding(COMPILE_RULES.refused, rel, `${refusals.length - LISTED_FLOW_FAULTS} more of these faults are not listed`), severity: "advisory" });
+    }
     if (document === null || typeof document !== "object" || Array.isArray(document)) return compile;
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.

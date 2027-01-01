@@ -2175,7 +2175,7 @@ export async function compileOasAgentJson(opts: {
 
   // Derive EndNode by graph structure — do NOT use array.last.
   const endNodeId = endStepId(parsed);
-  if (endNodeId === undefined) {
+  if (!endNodeId) {
     return { ok: false, error: NO_END_STEP };
   }
 

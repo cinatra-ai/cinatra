@@ -70,6 +70,7 @@ describe("the shape of a flow", () => {
 const STEPS: Array<[string, Record<string, unknown>]> = [
   ["another form of the passthrough path", flow({ call: { component_type: "ApiNode", id: "call", name: "call", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough/" } })],
   ["no end step", flow({}, { nodes: [ref("start")], control_flow_connections: [], $referenced_components: { start: { component_type: "StartNode", id: "start", name: "start", inputs: [] } } })],
+  ["an end step with an empty id", flow({}, { nodes: [ref("start"), ref("")], control_flow_connections: [], $referenced_components: { start: { component_type: "StartNode", id: "start", name: "start", inputs: [] }, "": { component_type: "EndNode", id: "", name: "end", outputs: [] } } })],
   ["a wait for a trigger", flow({ wait: { component_type: "TriggerWaitNode", id: "wait", name: "wait" } })],
   ["a question without an output", flow({ ask: { component_type: "InputMessageNode", id: "ask", name: "ask", outputs: [] } })],
 ];
