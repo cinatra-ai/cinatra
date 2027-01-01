@@ -11,9 +11,13 @@ export const flowKey = (e) => `${e.pack} :: ${e.file}`;
 /** The parts whose entries carry a count. */
 export const SECTIONS = [["code", codeKey], ["flows", flowKey]];
 const returnKey = (e) => `${e.pack} :: ${e.file} :: ${e.step}`;
+const inputKey = (e) => `${returnKey(e)}, row input ${e.input}`;
 const pairKey = (e) => `${e.pack} :: ${e.file} :: ${e.first}, then ${e.second}`;
-/** The parts whose entries carry a reason instead of a count. */
-export const REASONED = [["returns", returnKey], ["pairs", pairKey], ["withoutItem", returnKey]];
+/**
+ * The parts whose entries carry a reason instead of a count. Such an entry may have `"ahead": true`:
+ * its step comes with a later pin.
+ */
+export const REASONED = [["returns", returnKey], ["pairs", pairKey], ["withoutItem", returnKey], ["notSent", inputKey]];
 
 /** What is wrong with the shape of the recorded list (one line each). */
 function problemsOf(recorded) {
@@ -24,11 +28,13 @@ function problemsOf(recorded) {
   for (const [s, keyOf] of sections) {
     const seen = new Set();
     recorded[s].forEach((e, i) => {
-      const names = { code: ["file", "what"], flows: ["pack", "file"], returns: ["pack", "file", "step"], pairs: ["pack", "file", "first", "second"], withoutItem: ["pack", "file", "step"] }[s];
+      const names = { code: ["file", "what"], flows: ["pack", "file"], returns: ["pack", "file", "step"], pairs: ["pack", "file", "first", "second"], withoutItem: ["pack", "file", "step"], notSent: ["pack", "file", "step", "input"] }[s];
       if (!isPlainObject(e) || names.some((k) => typeof e[k] !== "string")) return out.push(`${s}[${i}] needs ${names.join(" and ")} (strings)`);
       if (REASONED.some(([r]) => r === s)) {
         if (typeof e.reason !== "string" || !e.reason.trim()) out.push(`${s}[${i}] needs a reason`);
-      } else if (!Number.isInteger(e.count) || e.count < 1) out.push(`${s}[${i}] needs a count of 1 or more`);
+        if (e.ahead !== undefined && e.ahead !== true) out.push(`${s}[${i}] has an "ahead" that is not true`);
+      } else if (e.ahead !== undefined) out.push(`${s}[${i}] cannot be ahead`);
+      else if (!Number.isInteger(e.count) || e.count < 1) out.push(`${s}[${i}] needs a count of 1 or more`);
       if (typeof e.issue !== "string" || !ISSUE_RE.test(e.issue)) out.push(`${s}[${i}] names no issue (cinatra#<n>)`);
       if (seen.has(keyOf(e))) out.push(`${s}[${i}] records ${keyOf(e)} a second time`);
       seen.add(keyOf(e));

@@ -1,6 +1,6 @@
 // The rules over the text of a package's source files: what it imports, which host ports its
 // start file uses, and that it reads neither the file system nor process.env (cinatra#7012).
-// Only the gate of the repositories asks them today; an install does not.
+// They refuse in the gate of the repositories only; an installation does not run them (cinatra#7013).
 //
 // `readCode(rel)` gives the text of a file without its comments. `tree` is the package as in
 // ./package-files.mjs; only its `isFile` is asked for. The caller says which files are read.
@@ -9,7 +9,7 @@
 // stands in scripts/audit/extension-coupling-gates.md, "The rules over the source text of a package".
 
 import { posix } from "node:path";
-import { CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile } from "./conformance-rules.mjs";
+import { CODE_FILE_RE, CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile, declaredServerEntry } from "./conformance-rules.mjs";
 
 // ---------------------------------------------------------------------------
 // 1. Imports — only public SDK entrypoints, no core-internal/deep-dist/
@@ -28,20 +28,54 @@ import { CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile } from "./conformance-ru
 //   - re-export: `export {a} from "x"` / `export * from "x"`
 //   - `require("x")`
 //   - dynamic `import("x")`
-const IMPORT_PATTERNS = [
-  /\bimport\s+(?:type\s+)?[\w*\s{},]+\s+from\s+["']([^"']+)["']/g,
-  /\bimport\s+["']([^"']+)["']/g,
-  /\bexport\s+(?:type\s+)?[\w*\s{},]*\s*from\s+["']([^"']+)["']/g,
-  /\brequire\(\s*["']([^"']+)["']\s*\)/g,
-  /\bimport\(\s*["']([^"']+)["']\s*\)/g,
-];
+// The two with bindings are read from the quote back to the keyword (`namedAfterFrom`): as one pattern
+// each, they go over the same blanks and names many times.
+// Without a blank the quote can also end a text whose last word is `import` or `from`, such as
+// "./bulk-import". Only what looks like a module name counts then.
+const SIDE_EFFECT_IMPORT_RE = /\bimport(?:\s+["']([^"']+)|["']((?:\.{0,2}\/|[\w@#$~])[^"'\s]*))["']/g;
+const MODULE_NAME_RE = /^(?:\.{0,2}\/|[\w@#$~])\S*$/;
+const REQUIRE_RE = /\brequire\(\s*["']([^"']+)["']\s*\)/g;
+const DYNAMIC_IMPORT_RE = /\bimport\(\s*["']([^"']+)["']\s*\)/g;
+
+const BINDING_RE = /[\w*\s{},]/;
+
+/**
+ * The names after `from` in `<keyword> <bindings> from "x"`. `hasBindings(text)` judges what stands
+ * between the keyword and `from`: signs of bindings only. What one match
+ * took is no start of another.
+ */
+function* namedAfterFrom(text, keywordRe, hasBindings) {
+  const quote = /["']/g;
+  const quoted = /[^"']+["']/y;
+  let taken = 0;
+  for (let m = quote.exec(text); m; m = quote.exec(text)) {
+    let start = m.index;
+    while (start > taken && BINDING_RE.test(text[start - 1])) start--;
+    const run = text.slice(start, m.index);
+    const before = run.trimEnd();
+    if (!before.endsWith("from")) continue;
+    const head = before.slice(0, -"from".length);
+    const keyword = keywordRe.exec(head);
+    if (!keyword || !hasBindings(head.slice(keyword.index + keyword[0].length))) continue;
+    quoted.lastIndex = m.index + 1;
+    const name = quoted.exec(text);
+    const bothBlanks = before !== run && /\s/.test(head[keyword.index + keyword[0].length]);
+    if (!name || (!bothBlanks && !MODULE_NAME_RE.test(name[0]))) continue;
+    yield name[0].slice(0, -1);
+    taken = quote.lastIndex = quoted.lastIndex;
+  }
+}
 
 function extractImportSpecifiers(fileText) {
-  const specs = [];
-  for (const re of IMPORT_PATTERNS) {
-    for (const m of fileText.matchAll(re)) specs.push(m[1]);
-  }
-  return specs;
+  const names = (re) => Array.from(fileText.matchAll(re), (m) => m[1] ?? m[2]);
+  return [
+    // `import a from`, `import{a}from`: a name is apart from both words.
+    ...namedAfterFrom(fileText, /\bimport(?=[\s{*])/, (bindings) => (bindings.length > 2 || bindings === "{}") && /\W/.test(bindings.at(-1))),
+    ...names(SIDE_EFFECT_IMPORT_RE),
+    ...namedAfterFrom(fileText, /\bexport(?=[\s{*])/, () => true),
+    ...names(REQUIRE_RE),
+    ...names(DYNAMIC_IMPORT_RE),
+  ];
 }
 
 function subpathFor(specifier, pkgName) {
@@ -134,40 +168,70 @@ export function importFindings(pkg, relFiles, readCode, rules) {
 
 const CTX_ACCESS_RE = /\bctx\.([A-Za-z_$][\w$]*)/g;
 
+// The endings the release build (esbuild, scripts/extensions/build-server-entry.mjs) puts after a
+// name, in its order, and the source endings it reads for a name that ends like a built file.
+const BUILD_ENDINGS = [".tsx", ".ts", ".jsx", ".js"];
+const SOURCE_ENDINGS = { ".js": [".ts", ".tsx"], ".jsx": [".ts", ".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+
 /**
- * Resolve `cinatra.serverEntry` (an exports-map key, e.g. "./register") to
- * the on-disk file it points at, the same resolution
- * `runtime-loader.resolveDeclaredServerEntry` performs host-side. Returns
- * null when it can't be resolved (reported as a separate, distinct finding
- * by the caller — a dangling serverEntry is itself a real problem, but not
- * this check's job to report twice).
+ * The file of the package that the path `name` stands for, as the release build finds it: the file
+ * itself, the name with an ending, the source of a built name, the index file of a folder. After
+ * these the other endings of source code (`candidateFile`). The paths of `names` are looked up in
+ * their order, and the first that a file stands for decides. Null when there is none, and for a
+ * named file that is no code file (data such as JSON): no port is read of it.
+ */
+function namedFile(tree, ...names) {
+  for (const name of names) {
+    const ending = posix.extname(name);
+    const candidates = [
+      name,
+      ...BUILD_ENDINGS.map((e) => `${name}${e}`),
+      ...(SOURCE_ENDINGS[ending] ?? []).map((e) => `${name.slice(0, -ending.length)}${e}`),
+      ...BUILD_ENDINGS.map((e) => `${name}/index${e}`),
+    ];
+    const found = candidates.find((c) => tree.isFile(c)) ?? candidateFile(tree, name);
+    if (found) return found === name && ending && !CODE_FILE_RE.test(name) ? null : found;
+  }
+  return null;
+}
+
+/**
+ * The start file of `cinatra.serverEntry` as the loader takes it (`declaredServerEntry`): the target
+ * of its `exports` key, from a map of conditions the value of `import`, else `default`, else
+ * `require`; without that key the path itself. Null where the loader takes none, which
+ * `manifest.server-entry-unresolved` reports.
  */
 function resolveServerEntryFile(tree, pkg) {
-  const entry = pkg?.cinatra?.serverEntry;
-  if (typeof entry !== "string") return null;
-  const target = pkg.exports?.[entry];
-  if (typeof target === "string") {
-    const rel = target.replace(/^\.\//, "");
-    return tree.isFile(rel) ? rel : candidateFile(tree, rel.replace(/\.[^./]+$/, ""));
-  }
-  // `target` can also be a CONDITIONAL exports subtree ({types, default, ...})
-  // rather than a bare string — resolveDeclaredServerEntry's host-side
-  // authority handles the full conditions algorithm; this is a lighter mirror
-  // that just takes the conditional entry's "default" (or first string value)
-  // as the best-effort target.
-  if (target && typeof target === "object") {
-    const candidate = target.default ?? Object.values(target).find((v) => typeof v === "string");
-    if (typeof candidate === "string") {
-      const rel = candidate.replace(/^\.\//, "");
-      if (tree.isFile(rel)) return rel;
+  const rel = declaredServerEntry(pkg)?.rel;
+  return rel ? namedFile(tree, rel) : null;
+}
+
+/**
+ * The relative names in `export * from "./x"` and `export {a} from "./x"`. Many such starts can have
+ * the same `}` after them, and the text after that is read once.
+ */
+function localReExports(text) {
+  const start = /\bexport\s*[*{]/g;
+  const named = /\s*from\s*["'](\.\.?\/[^"']+)["']/y;
+  const names = [];
+  let close = -1;
+  let refused = -1;
+  for (let m = start.exec(text); m; m = start.exec(text)) {
+    let end = start.lastIndex - 1;
+    if (text[end] === "{") {
+      if (close < end) close = text.indexOf("}", end);
+      if (close === -1) close = text.length;
+      if (close === text.length || close === refused) continue;
+      end = close;
     }
+    named.lastIndex = end + 1;
+    const found = named.exec(text);
+    if (found) {
+      names.push(found[1]);
+      start.lastIndex = named.lastIndex;
+    } else if (end === close) refused = close;
   }
-  // Literal-fallback: `serverEntry` not found in (or package has no)
-  // `exports` — treat it as a direct relative path (with a source extension
-  // guessed), the same fallback the host's `resolveDeclaredServerEntry`
-  // applies when an extension omits an exports map entirely.
-  const literal = entry.replace(/^\.\//, "");
-  return candidateFile(tree, literal);
+  return names;
 }
 
 /**
@@ -190,8 +254,6 @@ function resolveServerEntryFile(tree, pkg) {
  * that entirely would be a material blind spot on exactly the lifecycle
  * hooks this check exists for.
  */
-const LOCAL_REEXPORT_RE = /\bexport\s+(?:\*|\{[^}]*\})\s+from\s+["'](\.\.?\/[^"']+)["']/g;
-
 export function contextPortFindings(tree, pkg, readCode, rules) {
   const findings = [];
   const entryFile = resolveServerEntryFile(tree, pkg);
@@ -199,8 +261,11 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
 
   const filesToScan = [entryFile];
   const entryText = readCode(entryFile);
-  for (const m of entryText.matchAll(LOCAL_REEXPORT_RE)) {
-    const resolved = candidateFile(tree, posix.join(posix.dirname(entryFile), m[1]).replace(/\.[^./]+$/, ""));
+  for (const written of localReExports(entryText)) {
+    const folder = posix.dirname(entryFile);
+    // A written name that no file stands for is looked up without its query or fragment, as the
+    // release build does. They are cut from the written name, never from the folder.
+    const resolved = namedFile(tree, posix.join(folder, written), posix.join(folder, written.split(/[?#]/)[0]));
     if (resolved && !filesToScan.includes(resolved)) filesToScan.push(resolved);
   }
 
@@ -229,7 +294,7 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
 
 // `importFindings` skips `node:` specifiers; this rule reads those of the file
 // system: after `from`, in `require(…)` and in `import(…)`.
-const FS_IMPORT_RE = /(?:from\s+|require\(\s*|import\(\s*)["'](node:)?fs(\/promises)?["']/;
+const FS_IMPORT_RE = /(?:from\s*|require\(\s*|import\(\s*)["'](node:)?fs(\/promises)?["']/;
 
 /**
  * RULE: a source file reads no file system and no process.env. `allowed` names the files the caller

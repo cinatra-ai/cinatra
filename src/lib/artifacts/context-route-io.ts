@@ -27,6 +27,7 @@ import { getInstalledExtensionDescriptors } from "./context-mcp";
 import {
   ContextRouteError,
   findBoundChildPackageForSlot,
+  verifyContextRecord,
   normalizeProjectId,
   type ContextCandidate,
 } from "./context-route-support";
@@ -45,7 +46,7 @@ import { resolveExtensionDataRoot } from "@/lib/extension-data-root";
 
 // ---------------------------------------------------------------------------
 // Heavy IO for the context routes: auth + run + actor derivation (reuses the
-// /api/llm-bridge pattern), trusted on-disk OAS slot loading, and candidate
+// /api/llm-bridge pattern), trusted slot loading, and candidate
 // resolution. Kept separate from context-route-support.ts so the pure logic
 // stays unit-testable without the agents / MCP import chain.
 // ---------------------------------------------------------------------------
@@ -108,30 +109,34 @@ export async function readInstalledOasForPackage(
   return readInstalledOas(packageName);
 }
 
-/** Load + validate the trusted slot from the parent package's installed OAS.
- *  Throws ContextRouteError(404) when missing, (422) when the package's slot
- *  list is wrong, a double id included. NEVER trusts a caller-supplied OAS body. */
+/** Load the slot from a verified record or the installed owner OAS.
+ *  Throws ContextRouteError(404) when missing, (422) when the installed
+ *  package's slot list is wrong, a double id included. NEVER trusts a
+ *  caller-supplied OAS body. */
 export async function loadTrustedSlot(
   parentPackageName: string,
   slotId: string,
+  verifiedSlots: AgentContextSlot[] | null = null,
 ): Promise<AgentContextSlot> {
-  const oas = await readInstalledOas(parentPackageName);
-  if (!oas) {
-    throw new ContextRouteError(
-      404,
-      "oas_missing",
-      `no installed OAS for parent package '${parentPackageName}'`,
-    );
-  }
-  let slots: AgentContextSlot[];
-  try {
-    slots = readAgentContextSlotsFromOas(oas);
-  } catch (err) {
-    throw new ContextRouteError(
-      422,
-      "slots_invalid",
-      `parent package '${parentPackageName}': ${err instanceof Error ? err.message : String(err)}`,
-    );
+  let slots = verifiedSlots;
+  if (slots === null) {
+    const oas = await readInstalledOas(parentPackageName);
+    if (!oas) {
+      throw new ContextRouteError(
+        404,
+        "oas_missing",
+        `no installed OAS for parent package '${parentPackageName}'`,
+      );
+    }
+    try {
+      slots = readAgentContextSlotsFromOas(oas);
+    } catch (err) {
+      throw new ContextRouteError(
+        422,
+        "slots_invalid",
+        `parent package '${parentPackageName}': ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
   const slot = slots.find((s) => s.slotId === slotId);
   if (!slot) {
@@ -154,12 +159,9 @@ export type DerivedContext = {
   /** The run's TEMPLATE package (server-derived, NOT the body). The trust root
    *  for actor + audit-store scoping. */
   trustedPackageName: string;
-  /** The verified OWNER of the requested slot: the run package for a leaf run,
-   *  or — for an orchestrator resolving a composed child's slot — the child
-   *  package that the run's mounted flow binds to this slotId.
-   *  ALL slot loading MUST use this (never the caller-supplied value); it is
-   *  only ever the run package or an execution-structure-verified child. */
+  /** Run package, signed embedded owner, or owner of an installed marker. */
   trustedSlotPackageName: string;
+  verifiedSlots: AgentContextSlot[] | null;
 };
 
 async function readRunFlow(runId: string, orgId: string): Promise<Record<string, unknown>> {
@@ -185,6 +187,7 @@ async function readRunFlow(runId: string, orgId: string): Promise<Record<string,
 /** #907: checks that the calling step is a context step of the requested slot. */
 function enforceContextAttestation(input: {
   req: Request;
+  attestationHeader: string | null;
   a2aContextId: string | null;
   runOas: Record<string, unknown>;
   slotId: string;
@@ -199,7 +202,7 @@ function enforceContextAttestation(input: {
     key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
     contextId: a2aContextId,
     nodeIdHeader: req.headers.get(CONTEXT_NODE_HEADER),
-    attestationHeader: req.headers.get(CONTEXT_ATTESTATION_HEADER),
+    attestationHeader: input.attestationHeader,
     runOas,
     slotId,
     expectedKind,
@@ -219,17 +222,86 @@ function enforceContextAttestation(input: {
     // CINATRA_CONTEXT_ATTEST_ACCEPT_V1=0.
     console.warn(
       "[context-attestation] accepted a legacy v1 (no-expiry) attestation — " +
-        "transitional; the intra-run replay window is only closed for v2. Once " +
+        "transitional; the intra-run replay window is closed for v2 and v3. Once " +
         "the wayflow minter image has rolled, set CINATRA_CONTEXT_ATTEST_ACCEPT_V1=0.",
     );
   }
 }
 
-/** Authorize the request, resolve the parent run (preferring the auth-injected
- *  context-id over the body, like /api/llm-bridge), build the run-user actor,
- *  and reject any caller-supplied parentPackageName that disagrees with the
- *  run's TEMPLATE package (forged-body defense). Throws ContextRouteError on
- *  any failure.
+/**
+ * The person for whom a run chooses and reads context, with their LIVE
+ * standing. Null when that person has none.
+ *
+ * The ONE derivation for both: the context routes offer what this person may
+ * see, and the reader of a picked item (`./context-item-read`, cinatra#7745)
+ * asks it again at every reading. It carries no scope ceiling of the run; each
+ * caller sets the one it works under.
+ */
+export async function deriveContextPersonForRun(
+  run: AgentRunRecord,
+): Promise<ActorContext | null> {
+  if (!run.orgId || !run.runBy) return null;
+  // The run-user actor with team + project visibility (canonical agent-run
+  // actor pattern; mirrors packages/agents mcp/handlers.ts).
+  // resolveAgentRunMcpActor returns null for a non-member/demoted run user —
+  // fail CLOSED (never default to org-scoped "member").
+  const mcpActor = await resolveAgentRunMcpActor({
+    runId: run.id,
+    runBy: run.runBy,
+    orgId: run.orgId,
+    sourceType: run.sourceType,
+  });
+  if (!mcpActor) return null;
+  const teamIds = (await readTeamsForUser(run.runBy, run.orgId)).map((t) => t.id);
+  const projectGrants = await readProjectGrantsForUser(run.runBy, run.orgId, {
+    teamIds,
+  });
+  const actor = buildActorContextFromPrimitive(
+    {
+      actorType: "human",
+      source: "agent",
+      userId: run.runBy,
+    } as Parameters<typeof buildActorContextFromPrimitive>[0],
+    run.orgId,
+    {
+      platformRole: mcpActor.platformRole,
+      actorOrganizationId: run.orgId,
+      teamIds,
+      projectGrants,
+    },
+  ) as unknown as ActorContext;
+
+  // THE PERSONAL LAYER BELONGS TO A PERSON (cinatra#2815 S3, epic #2812).
+  //
+  // The actor above is built from `run.runBy`, which is durable OWNERSHIP and
+  // not evidence that a person started THIS run: a schedule, a trigger or an
+  // orchestrator child all keep a human owner. So a headless run was handed its
+  // owner's own user axis, and the ownership filter then admitted that person's
+  // PRIVATE artifacts into a run nobody was watching.
+  //
+  // The run's frozen snapshot is the authority on whether a person started it,
+  // exactly as it is for assigned skills. When it names no originating human,
+  // or names a different one, the user axis is REMOVED. Only that axis moves:
+  // the team, project, organization and platform-role axes are what the run
+  // legitimately carries, and the OBO ceiling still narrows all of them.
+  //
+  // The filter binds `principalId ?? null`, and `owner_id = NULL` matches no
+  // row, so an absent axis contributes nothing rather than matching something
+  // else. This actor resolves the candidates and reads the picked items; the
+  // audit rows take their creator from the run, not from here.
+  const originatingHumanUserId = resolveAssignmentScopeChain({
+    snapshot: run.assignmentScopeSnapshot,
+    durableOrgId: run.orgId,
+  }).snapshot.originatingHumanUserId;
+
+  return originatingHumanUserId && originatingHumanUserId === run.runBy
+    ? actor
+    : ({ ...actor, principalId: undefined } as unknown as ActorContext);
+}
+
+/** Resolve the run by token, build the run-user actor and verify slot ownership.
+ *  A context step of an embedded agent that declares its slots carries a signed
+ *  record. Throws ContextRouteError on failure.
  *
  *  `expectedKind` is the endpoint this call serves ("resolve" for
  *  /api/context-resolve, "finalize" for /api/context-finalize) — bound into the
@@ -238,12 +310,20 @@ export async function deriveContextRouteContext(
   req: Request,
   body: {
     parentRunId: string;
+    contextRecord?: string;
     parentPackageName: string;
     slotId: string;
     projectId?: unknown;
   },
   expectedKind: ContextNodeKind,
 ): Promise<DerivedContext> {
+  // A v3 proof requires a signed record. The run id may be empty because the token names the run.
+  // Whatever begins as v3 is one, so a cut-off proof is refused and never read as an older one.
+  const attestationHeader = req.headers.get(CONTEXT_ATTESTATION_HEADER);
+  const embedded = attestationHeader?.startsWith("v3");
+  if (!embedded && !body.parentRunId) {
+    throw new ContextRouteError(400, "invalid_body", "parentRunId is required");
+  }
   // 1. Dual auth: bridge token (WayFlow TS) OR Bearer JWT (Python containers).
   if (!isAuthorizedBridgeRequest(req)) {
     const jwt = await verifyLangGraphBridgeToken(req);
@@ -334,12 +414,8 @@ export async function deriveContextRouteContext(
       );
     }
   }
-  if (!run) {
-    throw new ContextRouteError(
-      404,
-      "run_missing",
-      `parent run '${body.parentRunId}' not found`,
-    );
+  if (!embedded && body.contextRecord !== undefined) {
+    throw new ContextRouteError(403, "attestation_missing", "contextRecord requires a v3 proof");
   }
   // #1193 run-token spine (W2): which-path-served metric for the W3 legacy-
   // removal gate — per-(kind, via) counter + info line (#1197). Ids only — the
@@ -377,10 +453,29 @@ export async function deriveContextRouteContext(
     );
   }
   let trustedSlotPackageName = runPackageName;
-  if (body.parentPackageName !== runPackageName) {
+  let verifiedSlots: AgentContextSlot[] | null = null;
+  if (embedded) {
+    const result = verifyContextRecord({
+      key: process.env.CINATRA_CONTEXT_ATTEST_KEY,
+      contextId: a2aContextId,
+      nodeIdHeader: req.headers.get(CONTEXT_NODE_HEADER),
+      attestationHeader,
+      record: body.contextRecord ?? null,
+      packageName: body.parentPackageName,
+      slotId: body.slotId,
+      expectedKind,
+    });
+    if (!result.ok) throw new ContextRouteError(403, result.code, result.message);
+    trustedSlotPackageName = body.parentPackageName; // matched the signed owner
+    verifiedSlots = result.slots;
+  } else if (body.parentPackageName !== runPackageName) {
+    // A placed step in an embedded copy that declares no slots uses v2. The run's stored
+    // flow must bind this slot to exactly the named package, and the signed step must be
+    // that slot's marked step.
     const runOas = await readRunFlow(run.id, run.orgId);
     enforceContextAttestation({
       req,
+      attestationHeader,
       a2aContextId,
       runOas,
       slotId: body.slotId,
@@ -401,72 +496,19 @@ export async function deriveContextRouteContext(
   // Actor + audit-store scoping stays on the RUN package; slot loading uses the
   // verified owner (trustedSlotPackageName), never the raw body.
   const trustedPackageName = runPackageName;
-  // 4. Build the run-user actor with team + project visibility (canonical
-  //    agent-run actor pattern; mirrors packages/agents mcp/handlers.ts).
-  //    resolveAgentRunMcpActor returns null for a non-member/demoted run user
-  //    — fail CLOSED (never default to org-scoped "member").
-  const mcpActor = await resolveAgentRunMcpActor({
-    runId: run.id,
-    runBy: run.runBy,
-    orgId: run.orgId,
-  });
-  if (!mcpActor) {
+  // 4. The run-user actor, or a refusal when that person has no standing.
+  const contextActor = await deriveContextPersonForRun(run);
+  if (!contextActor) {
     throw new ContextRouteError(
       403,
       "actor_unresolved",
       "run user is not a current member of the run org — refusing context resolution",
     );
   }
-  const teamIds = (await readTeamsForUser(run.runBy, run.orgId)).map((t) => t.id);
-  const projectGrants = await readProjectGrantsForUser(run.runBy, run.orgId, {
-    teamIds,
-  });
-  const actor = buildActorContextFromPrimitive(
-    {
-      actorType: "human",
-      source: "agent",
-      userId: run.runBy,
-    } as Parameters<typeof buildActorContextFromPrimitive>[0],
-    run.orgId,
-    {
-      platformRole: mcpActor.platformRole,
-      actorOrganizationId: run.orgId,
-      teamIds,
-      projectGrants,
-    },
-  ) as unknown as ActorContext;
 
   // The scopes saved with the run at its start, for a child run also when they
   // were composed with those of its parent. None is derived here.
-  actor.oboCeiling = run.oboCeiling;
-
-  // THE PERSONAL LAYER BELONGS TO A PERSON (cinatra#2815 S3, epic #2812).
-  //
-  // The actor above is built from `run.runBy`, which is durable OWNERSHIP and
-  // not evidence that a person started THIS run: a schedule, a trigger or an
-  // orchestrator child all keep a human owner. So a headless run was handed its
-  // owner's own user axis, and the ownership filter then admitted that person's
-  // PRIVATE artifacts into a run nobody was watching.
-  //
-  // The run's frozen snapshot is the authority on whether a person started it,
-  // exactly as it is for assigned skills. When it names no originating human,
-  // or names a different one, the user axis is REMOVED. Only that axis moves:
-  // the team, project, organization and platform-role axes are what the run
-  // legitimately carries, and the OBO ceiling above still narrows all of them.
-  //
-  // The filter binds `principalId ?? null`, and `owner_id = NULL` matches no
-  // row, so an absent axis contributes nothing rather than matching something
-  // else. This actor is used for candidate resolution only; the audit rows take
-  // their creator from the run, not from here.
-  const originatingHumanUserId = resolveAssignmentScopeChain({
-    snapshot: run.assignmentScopeSnapshot,
-    durableOrgId: run.orgId,
-  }).snapshot.originatingHumanUserId;
-
-  const contextActor: ActorContext =
-    originatingHumanUserId && originatingHumanUserId === run.runBy
-      ? actor
-      : ({ ...actor, principalId: undefined } as unknown as ActorContext);
+  contextActor.oboCeiling = run.oboCeiling;
 
   // THE RUN'S FROZEN SCOPES DECIDE THE PROJECT (cinatra#2815 S3, epic #2812).
   //
@@ -505,6 +547,7 @@ export async function deriveContextRouteContext(
     servedBy,
     trustedPackageName,
     trustedSlotPackageName,
+    verifiedSlots,
   };
 }
 

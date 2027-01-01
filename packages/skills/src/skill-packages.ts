@@ -1018,6 +1018,89 @@ export async function removeSkillCoOwner(
   return { ok: true };
 }
 
+type StoredRow = { id: string; payload: string };
+export type AutosaveTarget = {
+  id: string;
+  skill?: PersistedSkill;
+  guardWrite: () => Promise<Array<{ text: string; values: unknown[] }>>;
+};
+
+function otherSkillOwners(s: string) {
+  return `SELECT user_id FROM ${s}."skill_co_owners" WHERE skill_id = $1 AND user_id <> $2
+    UNION ALL SELECT user_id FROM ${s}."extension_co_owners"
+    WHERE resource_kind = 'skill' AND resource_id = $1 AND user_id <> $2`;
+}
+
+export function newAutosaveTarget(owner: string, id = `custom:personal-skills:${randomUUID()}`): AutosaveTarget {
+  return {
+    id,
+    guardWrite: async () => {
+      const { postgresSchema } = await loadDb();
+      const s = `"${postgresSchema.replaceAll('"', '""')}"`;
+      return [{
+        text: `SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM ${s}."skills" WHERE id = $1)
+          AND NOT EXISTS (${otherSkillOwners(s)})
+          THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
+        values: [id, owner],
+      }];
+    },
+  };
+}
+
+export async function readAutosaveTarget(id: string, owner: string, agentId: string): Promise<AutosaveTarget | null> {
+  try {
+    const store = await loadSkillsStore();
+    const { postgresSchema } = await loadDb();
+    const s = `"${postgresSchema.replaceAll('"', '""')}"`;
+    const [skills, packages, others] = await runRows(() => [
+      { text: `SELECT payload FROM ${s}."skills" WHERE id = $1`, values: [id] },
+      { text: `SELECT id, payload FROM ${s}."skill_packages"`, values: [] },
+      { text: otherSkillOwners(s), values: [id, owner] },
+    ]);
+    if (others.rows.length) return null;
+    if (!skills.rows.length) return newAutosaveTarget(owner, id);
+    const stored = JSON.parse((skills.rows[0] as { payload: string }).payload);
+    const skill = store.normalizeStoredSkill(stored);
+    // The write's check reads the stored level, not one derived from other fields.
+    if (!skill?.isCustomSkill || skill.id !== id || (skill.ownerUserId || skill.scope) !== owner || (skill.agentId ?? "") !== agentId ||
+        stored.level !== "personal" || (skill.scope && skill.scope !== owner)) return null;
+
+    let pkg: PersistedSkillPackage | null = null;
+    let packagePolicy: unknown;
+    for (const row of packages.rows as StoredRow[]) {
+      const raw = JSON.parse(row.payload);
+      if (row.id !== skill.packageId && raw.id !== skill.packageId && raw.packageId !== skill.packageId) continue;
+      if (pkg) return null;
+      pkg = store.normalizeStoredSkillPackage(raw);
+      // The write's check reads the policy of the package row with this id.
+      if (!pkg || pkg.id !== row.id || row.id !== skill.packageId) return null;
+      packagePolicy = raw.accessPolicy;
+    }
+    // The skill's own stored policy, else its package's, as the write's check
+    // reads it. One that does not parse is not the same as none.
+    const named = stored.accessPolicy ?? packagePolicy;
+    const policy = normalizeStoredAccessPolicy(named);
+    if (named != null && !policy) return null;
+    if (policy && ![policy.runListVisibility].flat().every((grant) => grant === "owner")) return null;
+
+    // The check of a chat save: what the skill says and who reads it. A change of
+    // anything else in the stored rows does not make a second skill.
+    const [lock, unchanged] = buildPrivateSkillUnchangedGuard(postgresSchema, {
+      id, ownerUserId: owner, agentId, name: skill.name, content: skill.content, description: skill.description,
+    });
+    return {
+      id, skill,
+      guardWrite: async () => [
+        lock,
+        { text: `SELECT id FROM ${s}."skill_packages" WHERE id = $1 FOR UPDATE`, values: [skill.packageId] },
+        unchanged,
+      ],
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** The marker a guarded catalog write fails with; see buildPrivateSkillUnchangedGuard. */
 export const PRIVATE_SKILL_CHANGED = "cinatra.private_skill_changed";
 
@@ -1029,8 +1112,11 @@ export async function runSkillGuard(queries: Array<{ text: string; values: unkno
  * Statements a catalog write runs first, under its own lock (cinatra#6807): the
  * write is aborted unless the skill is still the row that was read (owner,
  * agent, name, description, text) and is still read by its owner alone (access labels, access
- * policy of its own or its package's, co-owners). The row lock also holds back a
- * new co-owner row, which references the skill row, until the write commits.
+ * policy of its own or its package's, co-owners in both tables). A personal skill
+ * that records no owner belongs to the person its scope names. A new co-owner
+ * waits for the row lock until the write commits: a `skill_co_owners` row through
+ * its foreign key, a shared-table row because its writer takes the same lock
+ * (the extensions' permissions store).
  */
 export function buildPrivateSkillUnchangedGuard(
   schema: string,
@@ -1046,11 +1132,11 @@ export function buildPrivateSkillUnchangedGuard(
         `CROSS JOIN LATERAL (SELECT k.payload::jsonb AS j) r ` +
         `LEFT JOIN ${s}."skill_packages" p ON p.id = r.j->>'packageId' ` +
         `CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(r.j->'accessPolicy', 'null'::jsonb), p.payload::jsonb->'accessPolicy')->'runListVisibility' AS grants) a ` +
-        `WHERE k.id = $1 AND r.j->>'ownerUserId' = $2 AND COALESCE(r.j->>'agentId', '') = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
+        `WHERE k.id = $1 AND COALESCE(NULLIF(r.j->>'ownerUserId', ''), r.j->>'scope') = $2 AND COALESCE(r.j->>'agentId', '') = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
         `AND COALESCE(r.j->>'description', '') = $6 ` +
         `AND r.j->>'level' = 'personal' AND COALESCE(NULLIF(r.j->>'scope', ''), $2) = $2 ` +
         `AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(a.grants) WHEN 'array' THEN a.grants WHEN 'string' THEN jsonb_build_array(a.grants) ELSE '[]'::jsonb END) g(token) WHERE g.token <> 'owner') ` +
-        `AND NOT EXISTS (SELECT 1 FROM ${s}."skill_co_owners" c WHERE c.skill_id = k.id AND c.user_id <> $2)` +
+        `AND NOT EXISTS (${otherSkillOwners(s)})` +
         `) THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
       values: [read.id, read.ownerUserId, read.agentId, read.name, read.content, read.description ?? ""],
     },

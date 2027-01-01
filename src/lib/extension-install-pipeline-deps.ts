@@ -191,7 +191,7 @@ export async function makeDefaultInstallPipelineDeps(): Promise<InstallPipelineD
     // ASSISTANT PRE-FINALIZE GATE (cinatra#1874 W1): the host reader — fail-closed
     // resolve of the agent-kind cinatra/config.json assistant block + the XOR
     // executor signal, through the shared SDK parser.
-    readAssistantInstallSignals: (storeDir) => readAssistantInstallSignalsFromStore(storeDir),
+    readAssistantInstallSignals: readAssistantInstallSignalsFromStore,
     // cinatra#2089 (S2): the packaging/structure verdict at the pre-journal
     // seam — one bundle per skill extension, singular `-skill`, Anthropic-clean
     // SKILL.md, and no embedded skill in a non-skill extension.

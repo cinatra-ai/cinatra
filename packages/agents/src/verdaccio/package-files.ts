@@ -84,7 +84,7 @@ function normalizeToolAccess(toolAccess: string[]): string[] {
 // ---------------------------------------------------------------------------
 //
 // Synthesize a structurally-valid OAS Flow document from the DB
-// AgentTemplateRecord so publishAgentPackage (the chat "save & publish" path,
+// AgentTemplateRecord so publishAgentPackage (the agent_registry_publish path,
 // which works purely from the DB template — there is NO authored OAS on disk
 // for a freshly-saved-but-not-installed agent) emits a package the post-
 // engineering#378 installer can seed. The installer
@@ -109,7 +109,7 @@ const OAS_AGENTSPEC_VERSION = "26.1.0";
 
 /**
  * Map the 8-value template `type` enum onto the 4 values the OAS Flow schema
- * (oas-compiler.ts `flowSchema.metadata.cinatra.type`) accepts. The OAS Flow
+ * (`OAS_CINATRA_TYPES` of the extension check, which the compiler reads) accepts. The OAS Flow
  * document is a WayFlow artifact and only models leaf / orchestrator / node /
  * flow topologies; proxy / parallel / supervisor / iterative agents collapse
  * onto their closest WayFlow-runnable equivalent so the synthesized doc stays
@@ -342,9 +342,8 @@ function buildAgentMetadata(
     // publish. Without these, the marketplace `?tab=agent` filter excludes the
     // card because kind derivation in packages/registries/src/verdaccio/client.ts
     // returns null when cinatra.kind is missing. This handler is agent-only
-    // (DB-template publish path via agent_registry_publish + UI publish +
-    // promotion), mirroring the same constants `publishAgentPackageFromGitDir`
-    // emits.
+    // (DB-template publish path via agent_registry_publish), mirroring the same
+    // constants `publishAgentPackageFromGitDir` emits.
     kind: "agent",
     apiVersion: "cinatra.ai/v1",
     sdkAbiRange: publishedSdkAbiRange(undefined),
@@ -382,7 +381,8 @@ function buildReadme(
     "",
     description,
     "",
-    `Published package: \`${packageName}@${input.semver}\``,
+    // Two words: joined to its version a harmless name can look random (cinatra#8339).
+    `Published package: \`${packageName}\`, version \`${input.semver}\``,
     "",
     "## Package Metadata",
     "",
@@ -405,6 +405,7 @@ function buildReadme(
 export function buildAgentPackageFiles(
   input: BuildAgentPackageInput,
   config: VerdaccioConfig,
+  license?: string,
 ): AgentPackageFiles {
   const title = input.title.trim() || input.template.name;
   const description = input.description?.trim() || input.template.description || null;
@@ -425,6 +426,7 @@ export function buildAgentPackageFiles(
   const manifest = parseAgentPackageManifest({
     name: packageName,
     version: input.semver,
+    ...(license !== undefined ? { license } : {}),
     description,
     keywords: ["cinatra", "cinatra-agent"],
     publishConfig: {

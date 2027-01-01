@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { naiveDatetimeToUtcMs, proposeTriggerSchedule } from "../trigger-schedule-propose";
 import { installIntentFor } from "../trigger-schedule-proposal-service";
-import { setRunTriggerForActor } from "../trigger-service";
+import { setRunTriggerForActor, updateRunTriggerScheduleForActor } from "../trigger-service";
 import { readRunTriggerByRunId, type TriggerRecord } from "../trigger-store";
 
 const memory = vi.hoisted(() => ({
@@ -114,10 +114,39 @@ describe("near a clock change", () => {
     ]);
   });
 
-  // red-first-pin: near a clock change a time that is left out or repeated is read as before -7564
-  it("a time that is left out or repeated is read as before -7564", () => {
+  // Lord Howe moves its clocks by half an hour, Adelaide stands half an hour off.
+  it.each([
+    [berlin, "2027-03-28T02:00"],
+    [berlin, "2027-03-28T02:30"],
+    [berlin, "2027-03-28T02:59:59"],
+    ["America/New_York", "2027-03-14T02:30"],
+    ["Australia/Adelaide", "2027-10-03T02:30"],
+    ["Australia/Lord_Howe", "2027-10-03T02:15"],
+  ])("%s %s is left out and refused on every road -7674", async (timezone, clock) => {
+    expect(await schedule(clock, timezone)).toEqual(invalid);
+    expect(memory.row).toBeNull();
+    expect(memory.enqueue).not.toHaveBeenCalled();
+    expect(installIntentFor({ kind: "scheduled", runAt: clock, timezone })).toBeNull();
+    expect(await proposeTriggerSchedule({
+      templateId: "template", orgId: "org", userId: actor.userId,
+      schedule: { kind: "scheduled", runAt: clock, timezone },
+    })).toEqual({ ok: false, reason: "past_time" });
+  });
+
+  it("a set start is not moved to a time that is left out -7674", async () => {
+    await schedule("2027-03-28T01:30");
+    const move = (runAt: string) => updateRunTriggerScheduleForActor(actor, {
+      runId, schedule: { kind: "scheduled", runAt, timezone: berlin },
+    });
+    expect(await move("2027-03-28T02:30")).toEqual(invalid);
+    await expectScheduled("2027-03-28T00:30:00.000Z");
+    expect(await move("2027-03-28T03:00")).toMatchObject({ ok: true });
+    await expectScheduled("2027-03-28T01:00:00.000Z");
+  });
+
+  // red-first-pin: near a clock change a time that is repeated is read as before -7564
+  it("a time that is repeated is read as before -7564", () => {
     const read = (clock: string) => new Date(naiveDatetimeToUtcMs(clock, berlin)).toISOString();
-    expect(read("2027-03-28T02:30")).toBe("2027-03-28T00:30:00.000Z");
     expect(read("2027-10-31T02:30")).toBe("2027-10-31T01:30:00.000Z");
   });
 });

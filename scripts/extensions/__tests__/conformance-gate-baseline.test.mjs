@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { dropContentAtBase, makeFloorRepo } from "../../audit/__tests__/floor-base-fixture.mjs";
+import { compilableFlow } from "./compilable-flow.mjs";
 
 // A README that meets the README contract (rule readme.section-contract, cinatra#3828).
 const FIXTURE_README =
@@ -61,7 +62,7 @@ function agentPackage({ tool, migrationsDir }) {
   const files = {
     "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["cinatra"], cinatra }),
     "README.md": FIXTURE_README,
-    "cinatra/oas.json": JSON.stringify({ ok: true }),
+    "cinatra/oas.json": JSON.stringify(compilableFlow()),
   };
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
@@ -78,7 +79,7 @@ function agentWith(extra, shipped = {}) {
   const files = {
     "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["cinatra", "src"], cinatra }),
     "README.md": FIXTURE_README,
-    "cinatra/oas.json": JSON.stringify({ ok: true }),
+    "cinatra/oas.json": JSON.stringify(compilableFlow()),
     ...shipped,
   };
   for (const [rel, text] of Object.entries(files)) {
@@ -268,8 +269,9 @@ function skillWith({ exports, shipped = {} }) {
   const root = mkdtempSync(join(tmpdir(), "conformance-baseline-"));
   temps.push(root);
   const files = {
-    "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["src"], ...(exports ? { exports } : {}), cinatra: { kind: "skill", apiVersion: "cinatra.ai/v1", dependencies: [] } }),
+    "package.json": JSON.stringify({ name: AGENT, version: "0.0.1", license: "Apache-2.0", files: ["src", "skills"], ...(exports ? { exports } : {}), cinatra: { kind: "skill", apiVersion: "cinatra.ai/v1", dependencies: [] } }),
     "README.md": FIXTURE_README,
+    "skills/sample/SKILL.md": "# Sample\n",
     ...shipped,
   };
   for (const [rel, text] of Object.entries(files)) {

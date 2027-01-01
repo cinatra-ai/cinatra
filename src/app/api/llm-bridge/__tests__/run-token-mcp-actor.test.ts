@@ -18,6 +18,7 @@
  * `resolveAgentRunMcpActor` is only called when a run was selected for minting,
  * so its (non-)invocation is the load-bearing assertion.
  */
+import { resourceWithinCeiling } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -736,7 +737,7 @@ describe("bridge run-token selection for MCP OBO minting", () => {
   it("the identity gate precedes every dispatch path in the source", () => {
     const src = readFileSync(join(__dirname, "..", "route.ts"), "utf8");
     const gate = src.indexOf("#1193 RUN-IDENTITY GATE");
-    const dispatchResolve = src.indexOf("resolveCinatraLlmDispatch(body.cinatra_llm");
+    const dispatchResolve = src.indexOf("await resolveStepDispatch(");
     const mediaBranch = src.indexOf("const wantsMediaInput");
     expect(gate).toBeGreaterThan(-1);
     // A regression that moves the gate below either of these reopens the
@@ -861,6 +862,29 @@ describe("bridge run-token selection for MCP OBO minting", () => {
     // the fallback in-bridge (same tool, plus the durable binding).
     expect(override).toEqual(expect.objectContaining({ type: "mcp" }));
     expect(buildLlmMcpServerToolForAgentRunMock).not.toHaveBeenCalled();
+  });
+
+  it("the agent of a team that a personal run started gets the run's own tools (cinatra#7659)", async () => {
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    const oboCeiling = [
+      { tier: "user", id: "user-victim", within: [{ tier: "team", id: "team-1" }] },
+      { tier: "organization", id: "org-victim" },
+    ];
+    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, oboCeiling });
+    readAgentTemplateByIdMock.mockResolvedValue({ ownerLevel: "team", ownerId: "team-1" });
+    const res = await POST(
+      makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }),
+    );
+    expect(res.status).toBe(200);
+    await invokeOverride();
+    expect(buildLlmMcpServerToolForAgentRunMock).toHaveBeenCalledTimes(1);
+    const actorArg = (
+      buildLlmMcpServerToolForAgentRunMock.mock.calls[0] as unknown[]
+    )[1] as { oboCeiling?: Parameters<typeof resourceWithinCeiling>[1] };
+    expect(actorArg.oboCeiling).toEqual(oboCeiling);
+    // The tools are bounded by the stored place: what is the person's, nothing of the team.
+    const reaches = (tier: "user" | "team", id: string) => resourceWithinCeiling({ orgId: "org-victim", owner: { tier, id } }, actorArg.oboCeiling);
+    expect([reaches("user", "user-victim"), reaches("team", "team-1")]).toEqual([true, false]);
   });
 
   it("W1: mint-time ceiling mismatch (persisted does NOT contain re-derived) → fail closed", async () => {

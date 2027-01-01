@@ -29,6 +29,12 @@ interface PageHeaderProps {
   label?: string;
   description?: string;
   /**
+   * Let the description take as many lines as it needs. Default false: the
+   * header holds it to one line on every page. Set it only on a page whose
+   * design spec says that the description is never cut.
+   */
+  descriptionWraps?: boolean;
+  /**
    * A MONO META LINE beneath the title — the ratified drawing's own header
    * shape for a surface that names a record rather than a section: the type,
    * the revision, and the row facts the host authorized. Rendered as one line
@@ -112,6 +118,7 @@ export function PageHeader({
   titleContent,
   label,
   description,
+  descriptionWraps = false,
   meta,
   actions,
   size = "lg",
@@ -173,7 +180,14 @@ export function PageHeader({
                line for every page rather than each caller shortening its own
                string (cinatra#2807 fix leg 5 — the project landing's wrapped to
                two). */
-            <p className="mt-1 line-clamp-1 max-w-[64ch] text-sm text-pretty leading-[1.55] text-muted-foreground">{description}</p>
+            <p
+              className={cn(
+                "mt-1 max-w-[64ch] text-sm text-pretty leading-[1.55] text-muted-foreground",
+                !descriptionWraps && "line-clamp-1"
+              )}
+            >
+              {description}
+            </p>
           )}
         </div>
         {actions && (
@@ -188,7 +202,11 @@ export function PageHeader({
               // button is the size it always was).
               "max-sm:min-w-0 max-sm:shrink max-sm:flex-wrap",
               "max-sm:[&>[data-slot=button]]:h-auto max-sm:[&>[data-slot=button]]:min-h-8 max-sm:[&>[data-slot=button]]:max-w-full max-sm:[&>[data-slot=button]]:py-1 max-sm:[&>[data-slot=button]]:text-center max-sm:[&>[data-slot=button]]:whitespace-normal",
-              "max-sm:[&>[data-slot=button][data-size=sm]]:min-h-7"
+              "max-sm:[&>[data-slot=button][data-size=sm]]:min-h-7",
+              // A slot that holds a row of stacked buttons (FormActions) takes
+              // the full width below 640px, so the buttons fill it under the
+              // title block. Every other slot keeps its width.
+              "max-sm:has-[>[data-slot=form-actions]]:w-full"
             )}
           >
             {actions}

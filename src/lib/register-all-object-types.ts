@@ -5,9 +5,6 @@ import "server-only";
 // registers at activation — resolved generically here, never by importing an
 // extension package by name (lazy/guarded host-access cutover).
 import { runExtensionObjectTypeRegistrars } from "@/lib/extension-object-type-registrars";
-// Blog object types are registered from the host module. The host helper
-// delegates to the asset-blog implementation.
-import { registerBlogObjectTypes } from "@/lib/blog-project-store";
 import { registerAgentBuilderObjectTypes } from "@cinatra-ai/agents/integration/register-object-types";
 import path from "node:path";
 // Object-registry descriptor bridge: scans the extensions tree for packages
@@ -43,9 +40,6 @@ export const ENTITY_TYPE_IDS = new Set(objectTypeIdsForFamily("entity"));
 
 export const OBJECT_TYPE_NEW_URLS: Record<string, string> = {
   "@cinatra-ai/agent-builder:agent-template":          "/chat",
-  // Blog types (`@cinatra-ai/assets:blog-project|blog-idea|blog-post`) have
-  // NO standalone /new route — creation flows through the dashboard portlets
-  // shipped by the `@cinatra-ai/blog-content-workflow` extension.
   // CRM types (account / contact / list) — creation flows through agent
   // dispatch (`company-discovery-agent`, `contact-discovery-agent`,
   // `apollo-prospecting-agent`, `list-curator-agent`) rather than a cinatra
@@ -73,7 +67,7 @@ export function registerAllObjectTypes(): void {
   // template, url-import, matcher-runtime — instead of incidental HTTP import
   // ordering. Runs FIRST to establish the foundational package built-ins before
   // the host/extension registrars run; the ids are DISJOINT from the host
-  // registrars below (email/campaign/… vs blog/agent-builder/artifact-ref), so
+  // registrars below (email/campaign/… vs agent-builder/artifact-ref), so
   // ordering is not a correctness lever here. All of these register as
   // null-definer built-ins, so the registry's guard treats a same-id repeat as
   // an idempotent replace and throws `ObjectTypeDefinitionConflictError` only on
@@ -83,7 +77,6 @@ export function registerAllObjectTypes(): void {
   // byte-for-byte unchanged.
   registerObjectsPackageObjectTypes();
   runExtensionObjectTypeRegistrars();
-  registerBlogObjectTypes();
   registerAgentBuilderObjectTypes();
   // Bridge built-in + any added kind:"artifact" extensions into the object
   // registry as generic artifact-bearing types. Pass the extensions ROOT (not
@@ -101,7 +94,6 @@ export function registerAllObjectTypes(): void {
   // system-base pack (pdf/audio/video/image) or is refused.
   registerArtifactRefObjectType();
   registerCmsPreviewCaptureObjectType();
-  registerCmsContentSnapshotObjectType();
 }
 
 /**
@@ -181,86 +173,9 @@ function registerCmsPreviewCaptureObjectType(): void {
   });
 }
 
-// The CMS content-snapshot type (cinatra#2043 S5 capture / cinatra#2044 S6
-// review). The CMS capture wrote its immutable snapshot identity
-// row under `@cinatra-ai/objects:cms-content-snapshot` — a HOST-owned type (core
-// is the writer; no extension pack owns it). Nothing registered it, so
-// `artifactObjectTypeIds()` did not admit it and `readArtifactForDetail` answered
-// `not-found` for every captured snapshot: the review gate floored at
-// "review target unavailable — unknown-or-tombstoned" BEFORE the renderer
-// dispatch (`resolveMount`) was ever consulted. Found by the #2044 L-A3 live
-// walk; registering the type is what makes the captured snapshot a readable,
-// reviewable artifact row at all.
-//
-// It declares BOTH admission signals, because they are DIFFERENT gates (each was
-// a distinct floor in the live walk): the `isArtifact` DESCRIPTOR is what the
-// version-pinned SERVE resolver reads (`objectTypeRegistry.listArtifacts()`) —
-// without it the pinned revision is unresolvable ("revision-not-member"); the
-// `artifact-safe` DISPOSITION is the epic #1785 A1 library/type-admission seam
-// the projector / rebuild / recall also read, so every surface agrees. Sibling of
-// the L-B `cms-preview-capture` type above, which registers for the same reason.
-// `snapshotPolicy: "none"` + `mutability: "record"` mirror the capture's own
-// immutability contract (a snapshot is frozen at capture and never re-snapshotted).
-function registerCmsContentSnapshotObjectType(): void {
-  objectTypeRegistry.register({
-    type: "@cinatra-ai/objects:cms-content-snapshot",
-    category: "report",
-    // The identity row's data is the capture's own envelope (pointer, capturedAt,
-    // scope manifest, representation binding); the reviewed BYTES live in the
-    // representation, not here. Permissive by design — the capture writer was the
-    // schema authority (it left with cinatra#3862) and a stricter shape here could
-    // only reject the rows it wrote.
-    schema: z.object({}).passthrough(),
-    lifecycle: {
-      // Capture was driven by the connector staged-write adapter on an agent run.
-      sources: ["agent"],
-      // A captured snapshot is IMMUTABLE — the review decision binds to it.
-      mutableBy: [],
-    },
-    renderers: {
-      listRow: null,
-      card: null,
-      // No SEMANTIC renderer: the snapshot renders through the org-scoped
-      // REPRESENTATION provider for its MIME
-      // (`application/vnd.cinatra.cms-fields+json`), which is exactly the
-      // dispatch path #2100's review fallback + this lane's activation-coupled
-      // binding resolve.
-      detail: null,
-    },
-    // ARTIFACT BY DESCRIPTOR (not merely by disposition): the SERVE path
-    // (`resolveArtifactVersionForServe`) admits a representation only for a type
-    // in `objectTypeRegistry.listArtifacts()` (the epic #1785 wave A4 pack-typed
-    // arm) — a disposition alone leaves the pinned revision unresolvable
-    // ("revision-not-member" on the review gate). The descriptor states the ONE
-    // representation form a captured snapshot ever has: the connector's canonical
-    // CMS-fields serialization. It declares NO renderer `ui` block — presentation
-    // is the extension pack's, resolved through the org-scoped representation
-    // provider, so core stays type-generic.
-    isArtifact: {
-      accepts: {
-        file: { mimeTypes: ["application/vnd.cinatra.cms-fields+json"] },
-      },
-    },
-    dispositions: {
-      projection: "artifact-safe",
-      pinnable: true,
-      snapshotPolicy: "none",
-      sensitivity: "normal",
-      mutability: "record",
-    },
-    crudPolicy: {
-      // Never auto-mapped: no objects write mints a snapshot. The capture
-      // transaction that minted them left the application (cinatra#3862).
-      onMatch: "skip",
-      onNoMatch: "hitl",
-      requiredFields: [],
-    },
-  });
-}
-
 // Typed artifact-ref reference contract.
-// Distinct from the generic `@cinatra-ai/artifact:object` catch-all above: a
-// blog-post (and other object types) carry artifact refs (blob/version pointers
+// Distinct from the generic `@cinatra-ai/artifact:object` catch-all above: an
+// object type can carry artifact refs (blob/version pointers
 // from packages/artifacts/) in their `data`; registering this type makes those
 // refs a CLASSIFIED, typed surface rather than a silently-dynamic second object
 // surface. No row is created per ref — the type exists for classification;

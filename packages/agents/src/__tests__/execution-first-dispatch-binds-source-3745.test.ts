@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createHash, createHmac } from "node:crypto";
 
@@ -57,8 +58,11 @@ vi.mock("../run-produced-review-hold", () => ({
 
 vi.mock("@/lib/background-jobs", () => ({ enqueueBackgroundJob: vi.fn(async () => "queued") }));
 
+/** A module whose every async function, so each that can write or send, is a stand-in that does what it does: its calls are counted. */
+const watched = vi.hoisted(() => (actual: Record<string, unknown>) => Object.fromEntries(Object.entries(actual).map(([name, value]) =>
+  [name, typeof value === "function" && value.constructor.name === "AsyncFunction" ? vi.fn(value as () => Promise<unknown>) : value])));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
-  const actual = (await orig()) as Record<string, unknown>;
+  const actual = watched((await orig()) as Record<string, unknown>);
   return {
     ...actual,
     publishAgUiEvent: vi.fn(async () => undefined),
@@ -160,7 +164,7 @@ const sendTask = vi.hoisted(() => vi.fn(async (params: unknown) => {
   throw new Error("sent (test stop)");
 }));
 vi.mock("@cinatra-ai/a2a", async (orig) => ({
-  ...((await orig()) as Record<string, unknown>),
+  ...watched((await orig()) as Record<string, unknown>),
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
   resolveRunIdByWayflowTaskId: vi.fn(async () => null),
   resolveLatestWayflowGateTaskId: vi.fn(async () => "task-1"),
@@ -175,9 +179,9 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
 const recordLegEnded = vi.hoisted(() => vi.fn(async () => true));
 const bindResumeLeg = vi.hoisted(() => vi.fn(async () => true));
 // cinatra#6469: the one write that binds the first dispatch's answer to its generation; the answer is applied unless a test says otherwise.
-const bindDispatchAnswer = vi.hoisted(() => vi.fn(async (answer: unknown) => { void answer; return true; }));
+const bindDispatchAnswer = vi.hoisted(() => vi.fn(async (answer: unknown): Promise<{ executionAttemptId: string | null } | null> => { void answer; return { executionAttemptId: "attempt-taken" }; }));
 vi.mock("../run-transition", async (orig) => ({
-  ...((await orig()) as Record<string, unknown>),
+  ...watched((await orig()) as Record<string, unknown>),
   recordExecutionLegEnded: recordLegEnded,
   bindResumeLegToTask: bindResumeLeg,
   bindDispatchAnswer,
@@ -291,6 +295,21 @@ describe("cinatra#3745 - the first dispatch binds the executed source before it 
     }) as never);
     await run();
     expect(failedWith()).toBe("The agent was restarted while this run was waiting. Start the run again.");
+  });
+
+  it("cinatra#6469: a task that ended because a step left a waiting call fails the run with the plain reason", async () => {
+    const code = "step_left_waiting_calls";
+    sendTask.mockImplementationOnce(async () => ({
+      id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "failed" },
+      history: [{ role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: code } }] }],
+    }) as never);
+    await run();
+    expect(failedWith()).toBe(
+      "A step of this run left an action that waits for approval. The run ended, and the action was not carried out.",
+    );
+    // The code as the runtime sends it, so a rename on one side fails here.
+    expect(readFileSync(new URL("../../../../docker/wayflow/waiting_calls.py", import.meta.url), "utf8"))
+      .toContain(`STEP_LEFT_WAITING_CALLS_REFUSAL = "${code}"`);
   });
 
   // red-first-pin: cinatra#5989: any other failed task keeps its own reason, and a refusal in the sent message is not read
@@ -764,6 +783,97 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a failed answer: the attempt the run took it in", "answered", () => ({ executionAttemptId: "attempt-taken", a2aTaskId: "task-1" })],
+    ["a fault after the run took the answer: that attempt too", "broken", () => ({ executionAttemptId: "attempt-taken", a2aTaskId: "task-1" })],
+    ["a send that is refused: the attempt this job started", "refused", (started: string) => ({ executionAttemptId: started })],
+  ] as const)("cinatra#6469: the later try of an end that could not be written names its attempt (%s)", async (_what, how, attempt) => {
+    const { holdRunForProducedReview } = await import("../run-produced-review-hold");
+    const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
+    vi.mocked(enqueueBackgroundJob).mockClear();
+    vi.mocked(holdRunForProducedReview).mockResolvedValueOnce({ held: true, reason: "hold-unpersisted" } as never);
+    const transitions = () => storeMock.transitionRunStatus.mock.calls as unknown as [string, string, string, { dispatch?: { attemptId: string } }?][];
+    const started = () => transitions().find(([, , to]) => to === "running")?.[3]?.dispatch?.attemptId;
+    // The attempt this job started is not the one the run reads as: that one is never asked for.
+    storeMock.readAgentRunById.mockImplementation(async () => makeRun({ executionAttemptId: "attempt-read" }));
+    const snapshots = vi.mocked((await import("../step-snapshots")).persistStepSnapshots);
+    if (how === "broken") snapshots.mockRejectedValueOnce(new Error("made-up fault"));
+    if (how !== "refused") sendTask.mockImplementationOnce(async () => failedAnswer());
+    else sendTask.mockRejectedValueOnce(new Error("made-up refusal"));
+    await run();
+    const [[, job]] = vi.mocked(enqueueBackgroundJob).mock.calls as unknown as [[string, { producedReviewHold: { attempt?: unknown } }]];
+    expect(job.producedReviewHold.attempt).toEqual(attempt(started()!));
+  });
+
+  /** Between the answer of the runtime and the recording of the stop, and after it, the worker calls no stand-in of this
+   *  suite: no write of a run, no word to its log, no job. Vitest numbers the calls of all stand-ins in one order. */
+  const onlyRecords = (recording: { mock: { invocationCallOrder: number[] } }) => {
+    const after = vi.fn();
+    after();
+    const sent = sendTask.mock.invocationCallOrder.at(-1)!;
+    expect([recording.mock.invocationCallOrder, after.mock.invocationCallOrder]).toEqual([[sent + 1], [sent + 2]]);
+  };
+
+  // red-first-expect: recordStopForHeldCalls
+  it("a stop for held calls that is not recorded leaves the run as it is, and is queued to be tried again", async () => {
+    // cinatra#6469. The worker's own catch would end the run.
+    const heldCalls = await import("../publish-decision-actions");
+    const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
+    vi.mocked(enqueueBackgroundJob).mockClear();
+    const stop = { report: { taskId: "task-1", contextId: "ctx-1", claim: { node: "write", attestation: "h1:made-up" } }, attemptGeneration: 0, leg: 7 };
+    const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockRejectedValueOnce(new heldCalls.StopNotRecordedError(RUN_ID, stop, new Error("connection lost")));
+    sendTask.mockResolvedValueOnce({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "input-required" },
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "write", attestation: "h1:made-up" } } }] } as never);
+    const failure = await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469").then(() => null, (err: { name: string; delivered?: boolean }) => ({ name: err.name, delivered: err.delivered }));
+    expect(failure).toEqual({ name: "ProducedReviewHoldUnpersistedError", delivered: true });
+    expect(told).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ claim: { node: "write", attestation: "h1:made-up" } }));
+    expect(vi.mocked(enqueueBackgroundJob).mock.calls).toEqual([[expect.anything(),
+      expect.objectContaining({ runId: RUN_ID, producedReviewHoldPark: 1, producedReviewHold: { withheld: { status: "failed" }, attempt: { executionAttemptId: "attempt-1" }, stop } }), expect.anything()]]);
+    const moves = vi.mocked(storeMock.transitionRunStatus as unknown as (...a: unknown[]) => unknown).mock.calls;
+    expect(moves.map(([, from, to]) => [from, to])).toEqual([["queued", "running"]]);
+    told.mockRestore();
+  });
+
+  // red-first-expect: recordStopForHeldCalls
+  it.each([null, "ctx-stored"])("a stop for held calls is recorded from the answer as it came, and with the conversation, the leg and the attempt of this dispatch. The run has the conversation %j before it", async (stored) => {
+    const heldCalls = await import("../publish-decision-actions");
+    const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockResolvedValueOnce(null);
+    // Each reading of the run gives another attempt: only the one the message was sent with is the right one.
+    let reading = 0;
+    storeMock.readAgentRunById.mockImplementation(async () => makeRun({ a2aContextId: stored, resetGeneration: 3, executionAttemptId: `attempt-${++reading}` }));
+    const answer = { id: "task-1", contextId: "ctx-named", kind: "task", status: { state: "input-required" },
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "write", attestation: "h1:made-up" } } }] };
+    const asSent = structuredClone(answer);
+    sendTask.mockResolvedValueOnce(answer as never);
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469-context");
+    expect(told).toHaveBeenCalledTimes(1);
+    onlyRecords(told);
+    const { contextId: sent, metadata } = (sendTask.mock.calls.at(-1)![0] as { message: { contextId: string; metadata: Record<string, unknown> } }).message;
+    expect(sent).toMatch(stored ?? /./);
+    const attemptId = metadata.__cinatra_execution_attempt__;
+    expect(attemptId).toMatch(/^attempt-[2-9]/);
+    // The report is held against that conversation and that attempt. With another leg or count of retries the stop would count as late.
+    // The dispatch moved the run to `running`; the run as the job read it still says `queued`, and a move from there would count as late too.
+    expect(told.mock.calls[0]![0]).toMatchObject({ run: { id: RUN_ID, orgId: "org-1", a2aContextId: sent }, fromStatus: "running", authority: { orgId: "org-1" }, claim: { node: "write", attestation: "h1:made-up" }, leg: 7, attemptGeneration: 3, attemptId });
+    expect(told.mock.calls[0]![0].task).toEqual(asSent);
+    told.mockRestore();
+  });
+
+  it.each([[0, 1], [1, 0]])("the log of a run that ended in place of its stop is told so once, and not when the run was set back since (now at %i)", async (now, times) => {
+    const heldCalls = await import("../publish-decision-actions");
+    const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+    const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockImplementationOnce(async () => {
+      storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "failed", resetGeneration: now }));
+      return "made-up error";
+    });
+    sendTask.mockResolvedValueOnce({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "input-required" },
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "write", attestation: "h1:made-up" } } }] } as never);
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469-ended");
+    const ends = vi.mocked(publishAgUiEvent).mock.calls.map(([, event]) => event as { type: string; message?: string }).filter(({ type }) => type === "RUN_ERROR");
+    expect(ends.map(({ message }) => message)).toEqual(Array(times).fill("made-up error"));
+    told.mockRestore();
+  });
+
   // red-first-pin: a second delivery of the dispatch job finds the run running and starts no second handler
   it("a second delivery of the dispatch job finds the run running and starts no second handler", async () => {
     // A stalled job taken by another worker, or a retry: the run already left `queued` under the first delivery.
@@ -946,7 +1056,7 @@ describe("cinatra#6469 - an answer from before a retry", () => {
     const { persistStepSnapshots } = await import("../step-snapshots");
     const { rememberLatestWayflowGateTask } = await import("@cinatra-ai/a2a");
     const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
-    bindDispatchAnswer.mockResolvedValueOnce(false);
+    bindDispatchAnswer.mockResolvedValueOnce(null);
     await handleFirstDispatchTaskState({
       runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: answered(state),
       authority: { orgId: "org-1" } as never, leg: 7, attemptGeneration: 0,

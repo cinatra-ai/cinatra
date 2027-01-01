@@ -122,8 +122,8 @@ const TEST_SCHEMA = H.schema;
 const ORG = H.org;
 const USER = H.user;
 const TEMPLATE = "tpl-4223";
-const SHOT_EXT = "@cinatra-ai/screenshot-artifact";
-const SHOT_TYPE = "@cinatra-ai/screenshot-artifact:screenshot";
+const SHOT_EXT = "@example/page-capture-artifact";
+const SHOT_TYPE = "@example/page-capture-artifact:page-capture";
 /** The connect-registered site, on loopback. */
 const SITE_ORIGIN = "http://localhost:4223";
 const PAGE_URL = `${SITE_ORIGIN}/about/`;
@@ -134,7 +134,7 @@ const PAGE_HTML = "<html><body><h1>About</h1><p>Who we are.</p></body></html>";
 const PNG_RED =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
 
-/** The pack's own `objectTypes[0]` entry, copied from `@cinatra-ai/screenshot-artifact` `src/index.ts` at c901c855. */
+/** The type entry of the made-up pack: the screenshot pack's own `objectTypes[0]` (its `src/index.ts` at c901c855) under a made-up type id. */
 const SCREENSHOT_OBJECT_TYPE_ENTRY = {
   type: SHOT_TYPE,
   claim: "dedicated",
@@ -186,9 +186,9 @@ async function sql(text: string, values: unknown[] = []) {
 
 async function seedRun(runId: string) {
   await sql(
-    `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, run_by, status, input_params)
-       VALUES ($1, $2, $3, $4, 'running', '{}')`,
-    [runId, TEMPLATE, ORG, USER],
+    `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, run_by, status, input_params, obo_ceiling)
+       VALUES ($1, $2, $3, $4, 'running', '{}', $5)`,
+    [runId, TEMPLATE, ORG, USER, JSON.stringify([{ tier: "organization", id: ORG }])],
   );
 }
 

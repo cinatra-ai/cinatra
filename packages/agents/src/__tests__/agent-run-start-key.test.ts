@@ -44,6 +44,8 @@ const authSessionMock = vi.hoisted(() => ({
   // module. "member" keeps the allowed-actor paths this suite pins flowing
   // (the authority semantics themselves are covered by the org-write suites).
   resolveOrgRoleForUser: vi.fn(async () => "member"),
+  // The start check reads the memberships: a read that works and finds none.
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ teamIds: [], projectGrants: [] })),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
 
@@ -222,10 +224,16 @@ vi.mock("@/lib/mcp-pagination", () => ({
   decodeCursor: vi.fn(() => 0),
   buildListPage: vi.fn(() => ({ items: [], nextCursor: null })),
 }));
+// The start check reads the installer and the co-owners: this agent has none.
+vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
+  readExtensionInstalledBy: vi.fn(async () => null),
+  readExtensionCoOwners: vi.fn(async () => []),
+}));
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
   readUserById: vi.fn(async () => null),
+  readUserIsPlatformAdminStrict: vi.fn(async () => false),
 }));
 
 // ---------------------------------------------------------------------------
@@ -718,5 +726,9 @@ describe("the start key helpers", () => {
     expect(key([org, team("a"), org])).toBe(base);
     for (const other of [[team("b"), org], [org], null]) expect(key(other)).not.toBe(base);
     expect(key(undefined)).toBe(key(null));
+    // The runs above count too: one person, started under two teams, has two keys.
+    const person = (...within: Array<ReturnType<typeof team>>) => [{ tier: "user", id: "u", within } as const, org];
+    expect(key(person(team("a"), team("b")))).toBe(key(person(team("b"), team("a"))));
+    expect(new Set([person(), person(team("a")), person(team("b")), person(team("a"), team("b"))].map(key)).size).toBe(4);
   });
 });

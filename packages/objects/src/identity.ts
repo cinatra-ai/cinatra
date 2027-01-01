@@ -18,7 +18,12 @@ import { objectTypeRegistry } from "./registry";
  * The resulting hash is used as an attribute filter against Graphiti
  * `/retrieve/search` to locate an existing entity before insert (dedup).
  */
-export function resolveIdentity(type: string, data: unknown): string | null {
+export function resolveIdentity(
+  type: string,
+  data: unknown,
+  // The definition a caller holds; without one the registered one is asked.
+  held?: Pick<NonNullable<ReturnType<typeof objectTypeRegistry.resolve>>, "identityKey" | "identityKeyIsExact">,
+): string | null {
   // Layer 1: explicit external_id wins over everything
   const dataObj = data as Record<string, unknown> | null;
   if (dataObj && typeof dataObj === "object") {
@@ -37,7 +42,7 @@ export function resolveIdentity(type: string, data: unknown): string | null {
   }
 
   // Layer 2: canonical key extraction via type's identityKey function
-  const def = objectTypeRegistry.resolve(type);
+  const def = held ?? objectTypeRegistry.resolve(type);
   if (!def || !def.identityKey) return null;
   let raw: string | null;
   try {

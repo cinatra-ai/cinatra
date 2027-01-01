@@ -179,6 +179,17 @@ async function resolveCallerBoundIdentity(
 }
 
 /**
+ * A tool of the host has no registration object of its own: its entry of the captured map, made anew by each
+ * registration pass, stands for it, so a confirmed call runs the function that was checked (cinatra#6324).
+ */
+function pinnedToEntry(
+  entry: CapturedHostPrimitive,
+  target: NonNullable<PlannedPrimitive["dispatchTarget"]>,
+): NonNullable<PlannedPrimitive["dispatchTarget"]> {
+  return target.kind === "host" ? { ...target, registration: entry } : target;
+}
+
+/**
  * The current planned owner and outward declaration of a host primitive, bound
  * to the caller of the current request frame as `callHostPrimitive` binds it
  * (cinatra#6324: the resume of a held outward call checks them against the
@@ -193,7 +204,24 @@ export async function readCallerBoundToolPlan(primitiveName: string): Promise<{
   if (!captured) return null;
   const identity = await resolveCallerBoundIdentity(captured.planned);
   if (!identity?.dispatchTarget) return null;
-  return { dispatchTarget: identity.dispatchTarget, declaredOutward: identity.declaredOutward };
+  return { dispatchTarget: pinnedToEntry(captured, identity.dispatchTarget), declaredOutward: identity.declaredOutward };
+}
+
+/**
+ * What the registration that serves `primitiveName` for the run `runId` states
+ * about its outward calls, and whether it only reads (cinatra#7468). `null` for
+ * no such tool, for one that does not resolve for this run, and for a run that
+ * is bound to another version of the extension than the default one (its own
+ * registration is not read here).
+ */
+export async function readRunToolStatements(
+  primitiveName: string,
+  runId: string,
+): Promise<Pick<PlannedPrimitive, "declaredOutward" | "onlyReads"> | null> {
+  const captured = (await getHandlers()).get(primitiveName);
+  if (!captured || captured.planned.dispatchTarget?.kind === "extension-versioned") return null;
+  const planned = await resolveCallerBoundIdentity(captured.planned, runId);
+  return planned && { declaredOutward: planned.declaredOutward, onlyReads: planned.onlyReads };
 }
 
 /**
@@ -267,6 +295,17 @@ export async function callHostPrimitive(
     let chatTarget: PlannedPrimitive["dispatchTarget"] =
       captured.planned.identityFailure === null ? captured.planned.dispatchTarget : null;
     let chatSnapshot: DelegatedChatAdmissionSnapshot | undefined;
+    // cinatra#6324: a confirmed call may have run from the one line that starts its handler, the serving version
+    // already chosen. Whatever ends it before that line refuses a call that did not run.
+    const { outwardHoldReleaseAwaits, markOutwardHoldReleaseStarted } = await import(
+      "@/lib/connector-instance-pending-call-store"
+    );
+    const confirmed = outwardHoldReleaseAwaits(primitiveName);
+    // What serves the call when that line is reached: the planned target, or the one a dispatch below is pinned to.
+    let runs = captured.planned.dispatchTarget;
+    const starts = (stillRegistered = true) => {
+      if (stillRegistered) markOutwardHoldReleaseStarted(primitiveName, runs && pinnedToEntry(captured, runs));
+    };
     // (a) THE SHARED EVALUATOR — parity with the live transport's registration
     // choke point and call-time guard: the same pure function, the same planned
     // primitive identity, the same immutable request snapshot.
@@ -314,6 +353,7 @@ export async function callHostPrimitive(
       }
       const decision = evaluateDelegatedChatAdmission(identity, admissionSnapshot);
       chatTarget = identity.dispatchTarget;
+      runs = identity.dispatchTarget;
       chatSnapshot = admissionSnapshot;
       if (!decision.allowed) {
         throw new Error(
@@ -335,12 +375,24 @@ export async function callHostPrimitive(
           "@/lib/extension-authorized-dispatch"
         );
         handler = (pinnedInput: unknown) =>
-          dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput);
+          dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, starts);
       }
+    } else if (confirmed && captured.planned.dispatchTarget && captured.planned.dispatchTarget.kind !== "host") {
+      // cinatra#6324: a confirmed call of an extension's tool takes the pinned dispatch on the person's own session
+      // too. The captured wrapper chooses the serving version inside itself and can still refuse there.
+      const pinned = (await resolveCallerBoundIdentity(captured.planned))?.dispatchTarget;
+      if (!pinned) {
+        throw new Error(
+          `[extension-self-mcp] "${primitiveName}": identity_unresolved (the caller's serving version could not be resolved).`,
+        );
+      }
+      const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+      runs = pinned;
+      handler = (pinnedInput: unknown) => dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, starts);
     }
     // (b) Deny-by-default MCP boundary — identical gate to the live transport.
     // Fail CLOSED on a deny OR any boundary error.
-    let decision: { allowed: boolean; shouldBlock?: boolean; reason?: string };
+    let decision: import("@/lib/authz/mcp-boundary").McpBoundaryDecision;
     try {
       const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
       // cinatra#3745: a run frame's call first proves the run's verified executing
@@ -377,7 +429,8 @@ export async function callHostPrimitive(
           const pinned = outwardOwner;
           if (pinned && pinned.kind !== "host") {
             const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
-            handler = (pinnedInput: unknown) => dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput);
+            runs = pinned;
+            handler = (pinnedInput: unknown) => dispatchAuthorizedExtensionPrimitive(pinned, pinnedInput, starts);
           }
         }
         outward = { outwardOwner, outwardSubject: captured.planned.declaredOutward?.subject ?? null,
@@ -409,20 +462,29 @@ export async function callHostPrimitive(
     }
     if (!decision.allowed && decision.shouldBlock) {
       throw new Error(
-        `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
+        decision.message ?? `[extension-self-mcp] authorization denied for "${primitiveName}": ${decision.reason}`,
       );
     }
     // (c) RE-ENTER the ALS frame around the handler — the awaits above (boundary
     // import + enforcement) can drop the mcpRequestContextStorage frame on some
     // runtimes, so re-run under `ctx` exactly as policedRegisterTool does, or the
     // handler would see a missing request context.
-    const runHandler = () => handler(input, makeMinimalExtra());
-    const result = (await (ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler())) as
+    const runHandler = () => {
+      // A tool of the host starts on this line; a pinned dispatch says itself when its handler starts.
+      if (handler === captured.handler) starts();
+      return handler(input, makeMinimalExtra());
+    };
+    const dispatch = () => ctx ? mcpRequestContextStorage.run(ctx, runHandler) : runHandler();
+    const result = (await (decision.observeCall ? decision.observeCall(dispatch) : dispatch())) as
       | { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> }
       | undefined;
     // A failure told in words only is no value: its words are the error, as when the tool throws them. A tool
-    // of the host may answer with an error and data; its callers read the data.
-    if (result?.isError === true && result.structuredContent === undefined) {
+    // of the host may answer with an error and data; its callers read the data. A confirmed call has no reader of
+    // the data, only a record of how it went (cinatra#6324): its error mark stands, also the mark that an
+    // extension's error without a readable text carries inside its data.
+    const marked = confirmed && (result?.isError === true ||
+      (handler !== captured.handler && (result?.structuredContent as { isError?: unknown } | null | undefined)?.isError === true));
+    if (marked || (result?.isError === true && result.structuredContent === undefined)) {
       const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
       throw new Error(readableTexts(result).join("\n") || "the tool answered with an error");
     }
@@ -502,12 +564,19 @@ export async function callDeclaredStepPrimitive(primitiveName: string, input: un
     ...(step === "publishing" ? { outwardOwner: owner, outwardSubject: outward?.subject ?? null, toolArguments: prepared } : {}) });
   if (!decision.allowed) {
     const guarded = `${RECORDED_DECISION_REQUIRED_REASON}:`;
+    if (decision.message && decision.reason.startsWith(guarded)) {
+      const error = new OutwardActionRefusal(decision.reason.slice(guarded.length));
+      error.message = decision.message;
+      throw error;
+    }
     return refuse(decision.reason.startsWith(guarded) ? decision.reason.slice(guarded.length) : "passthrough_step_not_authorized");
   }
-  const result = (await mcpRequestContextStorage.run(ctx, async () => owner.kind === "host"
+  const dispatch = () => mcpRequestContextStorage.run(ctx, async () => owner.kind === "host"
     ? captured.handler(accepted.value, makeMinimalExtra())
     : (await import("@/lib/extension-authorized-dispatch")).dispatchAuthorizedExtensionPrimitive(owner, accepted.value),
-  )) as Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
+  );
+  const result = (await (decision.observeCall ? decision.observeCall(dispatch) : dispatch())) as
+    Parameters<typeof unwrapCallToolResult>[0] & { isError?: boolean };
   // A failure told in words only has no outputs for the flow: it fails the step, it is no answer.
   if (result?.isError === true && result.structuredContent === undefined) throw new Error("the tool answered with an error");
   return unwrapCallToolResult(result);

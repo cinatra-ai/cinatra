@@ -12,8 +12,6 @@ const NEW = "b".repeat(64);
 type Row = Record<string, unknown> & { version: string; status: string };
 const state = vi.hoisted(() => ({
   rows: [] as unknown[],
-  /** The install records of the dependencies. */
-  dependencyRows: [] as Array<{ packageName: string }>,
   uploaded: { kind: "agent", version: "1.1.0" },
   unfinished: 0,
   countedWhere: [] as unknown[],
@@ -22,6 +20,7 @@ const state = vi.hoisted(() => ({
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(async () => ({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } })),
   isPlatformAdmin: vi.fn(() => true),
+  getAuthSession: vi.fn(async () => ({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } })),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
 const authz = vi.hoisted(() => ({
@@ -41,8 +40,6 @@ vi.mock("@/lib/supplied-package-install", () => road);
 
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: vi.fn(async () => [...state.rows]),
-  readInstalledExtensionsByPackageNames: vi.fn(async (names: string[]) =>
-    new Map(names.map((name) => [name, state.dependencyRows.filter((row) => row.packageName === name)]))),
   readInstalledExtensionByIdentity: vi.fn(async () => state.rows[0] ?? null),
 }));
 const access = vi.hoisted(() => ({ setExtensionInstallAccess: vi.fn(async () => undefined) }));
@@ -76,7 +73,7 @@ vi.mock("../db", () => ({
   },
 }));
 
-import { installSuppliedArchiveAction } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 
 const installed = (over: Record<string, unknown> = {}): Row => ({
   id: "iext-1",
@@ -94,7 +91,7 @@ const upload = (
   replace?: { installedVersion: string; contentDigest: string },
   level: "workspace" | "organization" = "workspace",
 ) =>
-  installSuppliedArchiveAction({
+  installThroughRoute({
     zipBase64: Buffer.from("zip").toString("base64"),
     accessTarget: { level, id: "org-1" },
     ...(replace ? { replace } : {}),
@@ -107,7 +104,6 @@ beforeEach(() => {
   state.rows = [installed()];
   state.uploaded = { kind: "agent", version: "1.1.0" };
   state.unfinished = 0;
-  state.dependencyRows = [];
   state.countedWhere = [];
   whileWaiting.run = () => {};
   road.installSuppliedCandidate.mockImplementation(async () => undefined);
@@ -125,7 +121,6 @@ const nothingWasInstalled = () => {
 };
 
 describe("the question", () => {
-  // red-first-expect: to match object
   it.each(["agent", "skill", "connector", "artifact"])(
     "is asked before anything is installed (%s)",
     async (kind) => {
@@ -136,7 +131,6 @@ describe("the question", () => {
     },
   );
 
-  // red-first-expect: to match object
   it("is asked again when the installed version changed since", async () => {
     state.rows = [installed({ version: "1.0.5" })];
     expect(await upload(yes)).toMatchObject({
@@ -147,13 +141,11 @@ describe("the question", () => {
     nothingWasInstalled();
   });
 
-  // red-first-expect: to match object
   it("is asked again when the answer was given for another file", async () => {
     expect(await upload({ ...yes, contentDigest: OLD })).toMatchObject({ ok: false, stage: "replace", question });
     nothingWasInstalled();
   });
 
-  // red-first-expect: to match object
   it("is asked again when another install came first while this one waited", async () => {
     whileWaiting.run = () => {
       state.rows = [installed({ version: "1.0.5" })];
@@ -184,7 +176,6 @@ describe("the question", () => {
 });
 
 describe("the replacement", () => {
-  // red-first-expect: to match object
   it("goes over the installed row, at its own scope, and leaves its access alone", async () => {
     const result = await upload(yes, "organization");
     expect(result).toMatchObject({ ok: true, version: "1.1.0", replacedVersion: "1.0.0" });
@@ -195,27 +186,15 @@ describe("the replacement", () => {
     expect(access.setExtensionInstallAccess).not.toHaveBeenCalled();
   });
 
-  it("names what the new version declares, for the scope of the installed one (cinatra#7014)", async () => {
-    const peer = (packageName: string) => ({
-      packageName, kind: "connector", edgeType: "peer", requirement: "required", versionConstraint: { kind: "semver-range", range: "^1.0.0" },
-    });
-    state.rows = [installed({ dependencies: [peer("@acme/old-connector")] })];
-    const packageJson = JSON.stringify({ name: PKG, version: "1.1.0", cinatra: { kind: "agent", dependencies: [peer("@acme/new-connector")] } });
-    road.prepareSuppliedArchiveSnapshot.mockResolvedValueOnce({ package: { packageJson } });
-    road.installSuppliedCandidate.mockImplementationOnce(async () => {
-      state.rows = [installed({ version: "1.1.0", dependencies: [peer("@acme/new-connector")] })];
-      return undefined;
-    });
-    // The organization on the screen has it, the workspace, where the package stands, does not.
-    state.dependencyRows = [{ id: "iext-9", packageName: "@acme/new-connector", status: "active", isDefault: true, ownerLevel: "organization", organizationId: "org-1" } as never];
+  // red-first-expect: to not have property "checkWarnings"
+  it("answers with what was replaced, and nothing of a peer dependency that is not installed", async () => {
+    const dependencies = [{ packageName: "@acme/new-connector", kind: "connector", edgeType: "peer", requirement: "required", versionConstraint: { kind: "semver-range", range: "^1.0.0" } }];
+    road.prepareSuppliedArchiveSnapshot.mockResolvedValueOnce({ package: { packageJson: JSON.stringify({ name: PKG, version: "1.1.0", cinatra: { kind: "agent", dependencies } }) } });
     const result = await upload(yes, "organization");
     expect(result).toMatchObject({ ok: true, version: "1.1.0", replacedVersion: "1.0.0" });
-    expect(result.ok && result.notInstalledDependencies).toEqual([
-      { packageName: "@acme/new-connector", kind: "connector", edgeType: "peer", requirement: "required", version: "^1.0.0" },
-    ]);
+    for (const field of ["checkWarnings", "dependencyCheckWarnings", "notInstalledDependencies", "dependenciesNotRead"]) expect(result).not.toHaveProperty(field);
   });
 
-  // red-first-expect: expected true to be false
   it("needs the right to install at the installed version's scope", async () => {
     authz.assertCanInstallAtTarget.mockImplementation(async (_roles, target) => {
       if (target.level === "workspace") throw new Error("not allowed for the workspace");
@@ -230,7 +209,6 @@ describe("the replacement", () => {
     }
   });
 
-  // red-first-expect: to match object
   it("says that the old version stays when the new one fails", async () => {
     road.installSuppliedCandidate.mockRejectedValueOnce(new Error("The flow file is not valid."));
     expect(await upload(yes)).toMatchObject({
@@ -240,7 +218,6 @@ describe("the replacement", () => {
     expect(access.setExtensionInstallAccess).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: to match object
   it("never claims the old version stays when its row says otherwise", async () => {
     road.installSuppliedCandidate.mockImplementationOnce(async () => {
       state.rows = [installed({ version: "1.1.0" })];
@@ -261,59 +238,29 @@ describe("what is refused instead of asked", () => {
     nothingWasInstalled();
   };
 
-  // red-first-expect: to match object
   it("an older version", async () => {
     state.rows = [installed({ version: "2.0.0" })];
     await refusal(/2\.0\.0 is installed and is newer than 1\.1\.0.*Uninstall 2\.0\.0 first/);
   });
 
-  // red-first-expect: to match object
   it("an extension that was not installed from an uploaded package", async () => {
     state.rows = [installed({ source: { type: "verdaccio", packageName: PKG, version: "1.0.0" } })];
     await refusal(/was not installed from an uploaded package/);
   });
 
-  // red-first-expect: to match object
   it("a package of another kind under the same name", async () => {
     state.rows = [installed({ kind: "skill" })];
     await refusal(/installed as another kind of extension/);
   });
 
-  // red-first-expect: to match object
   it("an agent with runs that would be lost, even after the answer", async () => {
     state.unfinished = 2;
     await refusal(/^2 runs of @acme\/thing-agent are still working or waiting/, yes);
     expect(state.countedWhere).toHaveLength(1);
   });
 
-  // red-first-expect: to match object
   it("a replacement whose old version is gone", async () => {
     state.rows = [];
     await refusal(/1\.0\.0 is no longer installed, so nothing was replaced/, yes);
-  });
-});
-
-describe("the dependencies that a first upload did not bring (cinatra#7014)", () => {
-  const upFirst = async (level: "workspace" | "organization") => {
-    state.rows = [];
-    const peer = (packageName: string, kind: string) => ({
-      packageName, kind, edgeType: "peer", requirement: "required", versionConstraint: { kind: "semver-range", range: "^1.0.0" },
-    });
-    const dependencies = [peer("@acme/here-connector", "connector"), peer("@acme/helper-agent", "agent")];
-    road.prepareSuppliedArchiveSnapshot.mockResolvedValueOnce({ package: { packageJson: JSON.stringify({ name: PKG, version: "1.1.0", cinatra: { kind: "agent", dependencies } }) } });
-    state.dependencyRows = [{ id: "iext-9", packageName: "@acme/here-connector", status: "active", isDefault: true, ownerLevel: "organization", organizationId: "org-1" } as never];
-    return upload(undefined, level);
-  };
-
-  it("are read for the organization it is installed for", async () => {
-    const result = await upFirst("organization");
-    expect(result).toMatchObject({ ok: true, notInstalledDependencies: [{ packageName: "@acme/helper-agent" }] });
-    expect(result.ok && result.notInstalledDependencies).toHaveLength(1);
-  });
-
-  it("are not said to be missing for the workspace, where an agent can stand in an organization", async () => {
-    const result = await upFirst("workspace");
-    expect(result).toMatchObject({ ok: true, dependenciesNotRead: expect.stringContaining(PKG) });
-    expect(result).not.toHaveProperty("notInstalledDependencies");
   });
 });

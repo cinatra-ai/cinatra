@@ -1,7 +1,11 @@
 import "server-only";
 
 import { MarketplaceMcpError, type MarketplaceRowEligibility } from "@cinatra-ai/marketplace-mcp-client";
-import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client/http-client";
+import {
+  createHttpMarketplaceMcpClient,
+  resolveMarketplaceBaseUrl,
+  whyNothingArrived,
+} from "@cinatra-ai/marketplace-mcp-client/http-client";
 
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import {
@@ -239,6 +243,13 @@ export function anyMarketplaceCredential(): boolean {
 // never re-introduces the vendored name. Returns the client for the bearer.
 export function createMarketplaceClient(token: string) {
   return createHttpMarketplaceMcpClient({ token });
+}
+
+export { whyNothingArrived };
+
+/** The address of the marketplace that {@link createMarketplaceClient} calls. */
+export function marketplaceBaseUrl(): string {
+  return resolveMarketplaceBaseUrl();
 }
 
 // --- Capped, ~60s server cache for the direction counts --------------------

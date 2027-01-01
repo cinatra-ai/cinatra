@@ -50,6 +50,7 @@ vi.mock("@cinatra-ai/agents/lifecycle-policy-store", () => ({
 }));
 
 import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server";
+import { oboCeilingContains, type OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 
 import {
   LIFECYCLE_PRODUCER_TOOLS,
@@ -424,6 +425,43 @@ describe("artifact_review_gates_list", () => {
 // ---------------------------------------------------------------------------
 // The refusal contract
 // ---------------------------------------------------------------------------
+
+describe("the place of a run (cinatra#7659)", () => {
+  const ORGANIZATION = { tier: "organization", id: "org-1" } as const;
+  const placeOf: Record<string, OboCeilingChain> = {
+    "run-team-a": [{ tier: "team", id: "team-a" }, ORGANIZATION],
+    "run-team-b": [{ tier: "team", id: "team-b" }, ORGANIZATION],
+    "run-personal": [{ tier: "user", id: "u-reviewer" }, ORGANIZATION],
+  };
+  const TEAM_A_RUN = { ...CALLER, runId: "run-caller", oboCeiling: placeOf["run-team-a"] };
+
+  beforeEach(() => {
+    listOpenReviewGateCandidates.mockResolvedValue(Object.keys(placeOf).map((runId) => gateRow(runId, "task-1")));
+    // The rule of the run access check for a caller with a place, on a person who may read every run here.
+    enforceReviewRunAccess.mockImplementation(async (runId: string, actor: { oboCeiling?: OboCeilingChain }) => ({
+      ok: !actor.oboCeiling || oboCeilingContains(placeOf[runId], actor.oboCeiling),
+    }));
+  });
+
+  const listedRuns = async (ctx: Partial<McpRequestContext>) => {
+    const { refs } = (await call("artifact_review_gates_list", {}, ctx)).structuredContent as { refs: string[] };
+    return refs.map((ref) => decodeLifecycleGateRef(ref)?.runId);
+  };
+
+  it("lists for a run of a team only the reviews of that team's runs", async () => {
+    expect(await listedRuns(TEAM_A_RUN)).toEqual(["run-team-a"]);
+  });
+
+  it("lists for a person every review the person may read", async () => {
+    expect(await listedRuns(CALLER)).toEqual(Object.keys(placeOf));
+  });
+
+  it("refuses a run of a team the card of a review of another team", async () => {
+    const refs = await listRefs();
+    expect(text(await call("artifact_review_gate_render", { ref: refs[1] }, TEAM_A_RUN))).toBe(LIFECYCLE_REFUSAL_RESULT);
+    expect(text(await call("artifact_review_gate_render", { ref: refs[0] }, TEAM_A_RUN))).not.toBe(LIFECYCLE_REFUSAL_RESULT);
+  });
+});
 
 describe("the refusal contract", () => {
   const refusalCases: [string, unknown, Partial<McpRequestContext>][] = [

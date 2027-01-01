@@ -11,10 +11,11 @@
 // value (roles.migrations-dir-declared-in-agent).
 
 import { agentManifestFindings } from "./agent-manifest.mjs";
-import { MANIFEST_VALUE_RULES as RULES, dependenciesFindings } from "./conformance-rules.mjs";
+import { MANIFEST_SHAPE_RULES, MANIFEST_VALUE_RULES as RULES, dependenciesFindings } from "./conformance-rules.mjs";
 import { SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { extensionMigrationNamespace, migrationFilesOf, migrationsFolderOf } from "./migration-files.mjs";
 import { plainPath } from "./package-files.mjs";
+import { canHoldSkill, groupPackageBundles } from "./skill-folders.mjs";
 
 const CONFIG = "cinatra/config.json";
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -24,7 +25,8 @@ const found = (rule, detail, file = "package.json") => ({ rule, file, detail });
 /** The needed packages, as they can be compared: a list with a finding of its own is corrected first. */
 const readList = (pkg) => {
   const { dependencies: list } = pkg.cinatra;
-  return Array.isArray(list) && dependenciesFindings(pkg).every((f) => f.severity === "advisory") ? list : undefined;
+  // An entry of a retired kind is well-formed: its own rule says that the kind is retired.
+  return Array.isArray(list) && dependenciesFindings(pkg).every((f) => f.rule === MANIFEST_SHAPE_RULES.dependencyKindRetired) ? list : undefined;
 };
 
 /** A name and a version (`packages/extension-types/src/index.ts`); a connector and an artifact have a name of the form that their handlers in `packages/extensions/src/` state. */
@@ -131,6 +133,23 @@ const visibilityFindings = ({ cinatra }) =>
     ? [found(RULES.visibility, `cinatra.visibility is ${JSON.stringify(cinatra.visibility)}, and nothing reads it. The scope of a connector stands in ${CONFIG} alone. Take the field out.`)]
     : [];
 
+/**
+ * A package of kind skill ships exactly one skill, at `skills/<name>/SKILL.md`, and no other
+ * SKILL.md ("not-exactly-one-bundle" and "stray-skill-md",
+ * scripts/audit/_lib/skill-packaging-verdict.mjs). Where a skill stands is read with the function
+ * of the installation. Only the paths are read; the content of the file is not judged.
+ */
+function skillFindings({ name, cinatra: { kind } }, shipped) {
+  if (kind !== "skill") return [];
+  const { bundles, strays } = groupPackageBundles(shipped.filter(canHoldSkill));
+  const must = `${isFilledText(name) ? name : "the package"}: a kind:"skill" extension must ship exactly one skill bundle (found ${bundles.length}).`;
+  return [
+    ...(bundles.length === 0 ? [found(RULES.skill, `${must} No file of the package is skills/<name>/SKILL.md in a folder that an installation reads. Put the skill there, and publish the folder skills.`)] : []),
+    ...(bundles.length > 1 ? [found(RULES.moreSkills, `${must} The package holds ${bundles.map(({ relDir }) => relDir).sort().join(", ")}. Keep one of them, and publish each other skill as an extension of its own.`)] : []),
+    ...strays.map((path) => found(RULES.straySkillFile, `${path} is not at skills/<name>/SKILL.md, the one place of a skill, and an installation refuses the package. Take it out, or give it another name.`, path)),
+  ];
+}
+
 /** The retired field for migrations (`src/lib/extension-migration-host.ts`). */
 const retiredFindings = ({ cinatra: { kind, migrations } }) =>
   migrations === undefined || kind === "artifact" ? [] : [found(RULES.migrationsRetired, "cinatra.migrations is a retired field, and an installation refuses it with any value. Take it out.")];
@@ -173,6 +192,7 @@ export function manifestValueFindings(pkg, readText, { connectorAccessScopes, pr
     ...fixedScopeFindings(pkg, readText, connectorAccessScopes, protectedConnectorSlugs),
     ...startFileFindings(pkg),
     ...visibilityFindings(pkg),
+    ...skillFindings(pkg, shipped),
     ...retiredFindings(pkg),
     ...migrationsFolderFindings(pkg, shipped),
   ];

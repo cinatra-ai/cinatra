@@ -58,8 +58,6 @@
     { "file": "src/lib/authz/inventory-augment.ts", "name": "email_send", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "gmail_aliases_list", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "gmail_aliases_refresh", "issue": "cinatra#5365", "reading": "property-name" },
-    { "file": "src/lib/authz/inventory-augment.ts", "name": "gmail_email_find_reply", "issue": "cinatra#5365", "reading": "property-name" },
-    { "file": "src/lib/authz/inventory-augment.ts", "name": "gmail_email_send", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "gmail_status", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "linkedin_accounts_list", "issue": "cinatra#5365", "reading": "property-name" },
     { "file": "src/lib/authz/inventory-augment.ts", "name": "linkedin_destinations_list", "issue": "cinatra#5365", "reading": "property-name" },

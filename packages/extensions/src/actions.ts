@@ -755,6 +755,9 @@ export async function reinstallLatestExtensionPackage(
       );
       return { success: true };
     }
+    // One turn for both steps: a refused second step would leave the extension removed.
+    const { withGlobalExtensionLifecycleLock } = await import("@cinatra-ai/agents/materialize-agent-package");
+    return await withGlobalExtensionLifecycleLock(async () => {
     // cinatra#2698 (S4, change 2): CAPTURE THE ROW'S OWN ANCHOR BEFORE THE
     // UNINSTALL. A reinstall is the one lifecycle operation that genuinely
     // destroys and RE-CREATES the canonical row (for an unused extension the
@@ -770,11 +773,16 @@ export async function reinstallLatestExtensionPackage(
     // installed) keeps the dispatcher's actor-derived anchor, byte-identically
     // to the pre-#2698 path.
     const priorRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
+    // The new package is fetched and checked before the uninstall: a refused one leaves the installed version.
+    const { withPackageReadBeforeReinstall } = await import("@/lib/extension-reinstall-check");
+    const orgId = priorRowAnchor ? priorRowAnchor.organizationId : (actor.orgId ?? null);
+    return await withPackageReadBeforeReinstall({ packageName, version: latestVersion, kind: typeId, orgId }, async () => {
     // Step 1: uninstall (archive or hard-delete per predicate)
     await extensionRegistry.uninstall(
       typeId,
       { registryUrl: "", packageName, version: latestVersion },
       actor,
+      { reinstall: true },
     );
     // Step 2: install at the latest resolved version, AT THE PRIOR ROW'S ANCHOR
     try {
@@ -799,6 +807,8 @@ export async function reinstallLatestExtensionPackage(
       };
     }
     return { success: true };
+    });
+    });
   } catch (err) {
     return {
       success: false,
@@ -1307,7 +1317,7 @@ export async function installExtensionPackageFormAction(input: {
     }
   }
 
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 export async function updateExtensionPackageFormAction(input: {
@@ -1327,7 +1337,7 @@ export async function updateExtensionPackageFormAction(input: {
     // #1539: carry the chokepoint diagnostic reference to the client toast.
     return { ok: false, category, reference: result.reference };
   }
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 // ---------------------------------------------------------------------------
@@ -1385,7 +1395,7 @@ export async function archiveExtensionPackageFormAction(input: {
     return failure;
   }
   // revalidatePath is unnecessary because redirect re-renders the destination.
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 export async function restoreExtensionPackageFormAction(input: {
@@ -1406,7 +1416,7 @@ export async function restoreExtensionPackageFormAction(input: {
     return { ok: false, category };
   }
   // revalidatePath is unnecessary because redirect re-renders the destination.
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 /**
@@ -1579,7 +1589,7 @@ export async function retryExtensionActivationFormAction(input: {
     );
     return { ok: false, category: "unrecoverable" };
   }
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 /**
@@ -1715,7 +1725,7 @@ export async function rollBackExtensionToBundledFormAction(input: {
     );
     return { ok: false, category: "unrecoverable" };
   }
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 export async function reinstallLatestFormAction(input: {
@@ -1733,7 +1743,7 @@ export async function reinstallLatestFormAction(input: {
     throw new Error(result.error ?? "Reinstall failed");
   }
   // revalidatePath is unnecessary because redirect re-renders the destination.
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 export async function forceDeleteExtensionPackageFormAction(input: {
@@ -1780,5 +1790,5 @@ export async function forceDeleteExtensionPackageFormAction(input: {
     throw new Error(result.error ?? "Force-delete failed");
   }
   // revalidatePath is unnecessary because redirect re-renders the destination.
-  redirect("/configuration/extensions?tab=archived");
+  redirect("/configuration/extensions/installations?tab=archived");
 }

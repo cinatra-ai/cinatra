@@ -68,6 +68,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => true),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
 }));
 
@@ -108,6 +109,7 @@ vi.mock("../a2a-actions", () => ({
 }));
 
 vi.mock("../use-ag-ui-run-stream", () => ({
+  followRunAfterItsEnd: vi.fn((_runId: string, resume: () => Promise<unknown>) => resume()),
   useAgUiRunStream: (_runId: string, opts: { initialStatus?: string }) => ({
     status: opts?.initialStatus ?? "completed",
     interruptContext: null,
@@ -130,6 +132,7 @@ vi.mock("../review-gate-card", () => ({
 
 import { toast } from "@/lib/cinatra-toast";
 import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
+import { followRunAfterItsEnd } from "../use-ag-ui-run-stream";
 import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } from "../hitl-gate-submit";
 import { RunCompletionCard } from "../run-completion-affordances";
 import { OrchestratorStepperPanel, type OrchestratorStepperPanelProps } from "../orchestrator-stepper-panel";
@@ -336,6 +339,7 @@ describe.each(["stopped card", "inline pause"])("resume from the %s", (surface) 
     if (surface === "inline pause") fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
     fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
+    expect(vi.mocked(followRunAfterItsEnd).mock.calls).toEqual([[RUN_ID, expect.any(Function)]]);
   });
 });
 

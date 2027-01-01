@@ -63,6 +63,7 @@ import {
   validateSkillBundle,
   validateSkillExtensionPackage,
 } from "./_lib/skill-packaging-verdict.mjs";
+import { FOLDERS_WITHOUT_SKILLS, groupPackageBundles } from "../../packages/extensions/check/src/skill-folders.mjs";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -78,7 +79,6 @@ export const FLOOR_BASE_VAR = "SKILL_PACKAGING_BASE";
 
 const HOST_SCAN_PREFIXES = ["packages/", "src/"];
 const EXTENSIONS_ROOT = join(REPO_ROOT, "extensions");
-const SKIP_DIR_NAMES = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage", ".turbo"]);
 
 function readJson(path, fallback) {
   try {
@@ -179,7 +179,7 @@ function walkPackageFiles(root) {
     for (const e of entries) {
       const full = join(dir, e.name);
       if (e.isDirectory()) {
-        if (SKIP_DIR_NAMES.has(e.name)) continue;
+        if (FOLDERS_WITHOUT_SKILLS.includes(e.name)) continue;
         walk(full);
       } else if (e.isFile()) {
         out.push(relPosix(root, full));
@@ -212,34 +212,6 @@ export function discoverExtensionPackages(extensionsRoot) {
   return out.sort((a, b) => String(a.packageName).localeCompare(String(b.packageName)));
 }
 
-/**
- * Group a package's files into bundles (a directory holding a `SKILL.md`) and
- * strays. A bundle's files are everything under the bundle directory.
- */
-export function groupPackageBundles(files) {
-  const routers = files.filter((f) => f === SKILL_ROUTER_FILENAME || f.endsWith(`/${SKILL_ROUTER_FILENAME}`));
-  const bundles = [];
-  const strays = [];
-  for (const router of routers) {
-    const dir = router === SKILL_ROUTER_FILENAME ? "" : router.slice(0, -(SKILL_ROUTER_FILENAME.length + 1));
-    // The canonical authoring layout is `skills/<name>/SKILL.md`. A router at
-    // any other depth is not a bundle root the packager would upload.
-    const segments = dir === "" ? [] : dir.split("/");
-    if (segments.length !== 2 || segments[0] !== "skills") {
-      strays.push(router);
-      continue;
-    }
-    const prefix = `${dir}/`;
-    bundles.push({
-      relDir: dir,
-      dirName: segments[1],
-      routerRel: router,
-      bundleFiles: files.filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length)),
-    });
-  }
-  return { bundles, strays };
-}
-
 function runArmB(allowlist, ledger, baseline, options) {
   const packages = discoverExtensionPackages(EXTENSIONS_ROOT);
   const violations = [];
@@ -264,7 +236,7 @@ function runArmB(allowlist, ledger, baseline, options) {
               return "";
             }
           })(),
-          files: b.bundleFiles.map((p) => ({ path: p, byteLength: sizeOf(join(pkg.root, b.relDir, p)) })),
+          files: files.filter((f) => f.startsWith(`${b.relDir}/`)).map((f) => f.slice(b.relDir.length + 1)).map((p) => ({ path: p, byteLength: sizeOf(join(pkg.root, b.relDir, p)) })),
         })),
       });
       const { blocking, waived } = applyLegacyExceptions(raw, {

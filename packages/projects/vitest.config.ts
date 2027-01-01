@@ -15,6 +15,7 @@ export default defineConfig({
     alias: {
       // Workspace package aliases for tests.
       "@cinatra-ai/agents/frame-role-hints": path.join(root, "packages/agents/src/frame-role-hints.ts"),
+      "@cinatra-ai/agents/agent-start-access": path.join(root, "packages/agents/src/agent-start-access.ts"),
       "@cinatra-ai/projects": path.join(__dirname, "src/index.ts"),
       // Authz sub-files used by the projects handlers — resolve to the
       // real sources so type/shape compatibility is preserved. The barrel
@@ -26,6 +27,7 @@ export default defineConfig({
       "@/lib/authz/enforce-resource-access": path.join(root, "src/lib/authz/enforce-resource-access.ts"),
       "@/lib/authz/errors": path.join(root, "src/lib/authz/errors.ts"),
       "@/lib/authz/build-actor-context": path.join(root, "src/lib/authz/build-actor-context.ts"),
+      "@/lib/authz/project-read-gate": path.join(root, "src/lib/authz/project-read-gate.ts"),
       "@/lib/authz/permissions": path.join(root, "src/lib/authz/permissions.ts"),
       "@/lib/authz/resource-ref": path.join(root, "src/lib/authz/resource-ref.ts"),
       "@/lib/authz/actor-context": path.join(root, "src/lib/authz/actor-context.ts"),

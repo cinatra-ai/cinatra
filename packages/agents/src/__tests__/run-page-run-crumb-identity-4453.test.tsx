@@ -16,7 +16,7 @@
  */
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 
 import {
   clearCrumbContributions,
@@ -257,6 +257,11 @@ vi.mock("../hitl-context", () => ({
   deriveRunHitlContext: vi.fn(async () => null),
 }));
 
+const canResume = vi.hoisted(() => vi.fn());
+vi.mock("../orchestrator-actions", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  canResumeStoppedOrchestratorAction: canResume,
+}));
 vi.mock("../run-actions", () => ({
   createAndTriggerRunWithContext: vi.fn(async () => ({ ok: false })),
   buildSubmissionMapByStepIndex: vi.fn(async () => []),
@@ -342,6 +347,7 @@ function elementsOf(
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AgentPageLayout } from "../agent-page-layout";
 import { SetupScreen } from "../instance-screens";
+import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 
 beforeEach(() => {
   clearCrumbContributions();
@@ -492,5 +498,20 @@ describe("the run's crumb the layout publishes", () => {
   it("draws the run's own name, trimmed", () => {
     renderLayout({ initialRunName: "  Launch notes ", runFallbackName: "Blog Idea Generator" });
     expect(runCrumbOn(BARE_RUN)).toBe("Launch notes");
+  });
+});
+
+// cinatra#7462: the page loaded again after the stop. The server says whether the run can be resumed.
+describe("the page of a stopped run", () => {
+  it.each([["offers Resume when the run can be resumed", true, 1], ["offers none when it cannot", false, 0]])("%s", async (_what, resumable, buttons) => {
+    row.status = "stopped";
+    canResume.mockResolvedValue(resumable);
+    const panels = elementsOf(await SetupScreen({ agentId: AGENT_ID, instanceId: RUN_ID })).filter((el) => el.type === OrchestratorStepperPanel);
+    expect(panels).toHaveLength(1);
+    render(<TooltipProvider>{panels[0]}</TooltipProvider>);
+    expect(await screen.findByText("Run stopped")).toBeTruthy();
+    expect(await screen.findByText(resumable ? /You can resume from the last checkpoint/ : /Start a fresh run to continue/)).toBeTruthy();
+    expect(canResume).toHaveBeenCalledWith(RUN_ID);
+    expect(screen.queryAllByRole("button", { name: "Resume" })).toHaveLength(buttons);
   });
 });

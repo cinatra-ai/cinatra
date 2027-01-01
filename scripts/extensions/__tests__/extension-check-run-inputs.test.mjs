@@ -3,11 +3,12 @@
 
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Gunzip, gunzipSync, gzipSync } from "node:zlib";
-import { Parser, ReadEntry, Header } from "tar";
+import { Parser, Header } from "tar";
 import { applyConnectorKnownFindingsFloor, checkExtensionFiles, isInScope, modelFactsOf, NODE_IMPORT_CONDITIONS, nodePackageExportsResolve, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
 import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
 import { readPackageTarball, TarballError as exportedByTheReader } from "../../../packages/extensions/check/src/read-tarball.mjs";
 import { TarballError } from "../../../packages/extensions/check/src/tarball-error.mjs";
+import { compilableFlow } from "./compilable-flow.mjs";
 
 /** What `promise` rejects with; a value that it gives, also an error, fails the test. */
 const rejectionOf = (promise) => promise.then(
@@ -58,14 +59,25 @@ describe("what the tarball reader calls a damaged archive", () => {
   });
 
   it("is not an allocation that fails while it reads", async () => {
-    const input = gzipSync(Buffer.alloc(1024, 1));
+    const input = packed();
     const toString = Buffer.prototype.toString;
     const failure = new RangeError("Array buffer allocation failed");
     vi.spyOn(Buffer.prototype, "toString").mockImplementation(function (...args) {
-      if (this.length === 512 && this[0] === 1) throw failure;
+      // The header block of the one file.
+      if (this.length === 512 && this[0] === 0x70) throw failure;
       return toString.apply(this, args);
     });
     await expect(readPackageTarball(input)).rejects.toBe(failure);
+  });
+
+  it("is not a fault of the machine while a header block is checked", async () => {
+    const input = packed();
+    const failure = new RangeError("Array buffer allocation failed");
+    const decode = vi.spyOn(Header.prototype, "decode").mockImplementation(() => {
+      throw failure;
+    });
+    expect(await rejectionOf(readPackageTarball(input))).toBe(failure);
+    expect(decode).toHaveBeenCalledTimes(1);
   });
 
   // One file, so that the parser gets a header, gives an entry and reads content.
@@ -79,10 +91,11 @@ describe("what the tarball reader calls a damaged archive", () => {
     expect((await readPackageTarball(packed())).map((file) => file.path)).toEqual(["a.txt"]);
   });
 
+  // red-first-expect: is not defined on the object
   it.each([
-    ["an error event of the parser", Parser.prototype, "write", function (failure) { this.emit("error", failure); }],
-    ["an error that the parser hands on", Parser.prototype, "write", function (failure) { this.warn("TAR_ENTRY_INVALID", failure); }],
-    ["a listener of the parser", ReadEntry.prototype, "resume", function (failure) { throw failure; }],
+    ["the parser when it takes a block", Parser.prototype, "push", function (failure) { throw failure; }],
+    ["an error that the parser hands on", Parser.prototype, "push", function (failure) { this.warn("TAR_ENTRY_INVALID", failure); }],
+    ["the parser when it gives an entry", Parser.prototype, "next", function (failure) { throw failure; }],
     ["the unpacking stream", Gunzip.prototype, "_transform", function (failure, _chunk, _encoding, done) { done(failure); }],
   ])("is not a fault of the machine that comes out of %s", async (_label, target, method, fail) => {
     const input = packed();
@@ -96,8 +109,8 @@ describe("what the tarball reader calls a damaged archive", () => {
   const zlibCoded = (code) => Object.assign(new Error("made-up fault"), { code });
 
   it.each([
-    ["an error event of the parser with zlib's code for bad data", Parser.prototype, "write", "Z_DATA_ERROR", function (failure) { this.emit("error", failure); }],
-    ["a listener of the parser with zlib's code for bad data", ReadEntry.prototype, "resume", "Z_DATA_ERROR", function (failure) { throw failure; }],
+    ["the parser when it takes a block, with zlib's code for bad data", Parser.prototype, "push", "Z_DATA_ERROR", function (failure) { throw failure; }],
+    ["the parser when it gives an entry, with zlib's code for bad data", Parser.prototype, "next", "Z_DATA_ERROR", function (failure) { throw failure; }],
     ["the unpacking stream when it has no memory", Gunzip.prototype, "_transform", "Z_MEM_ERROR", function (failure, _chunk, _encoding, done) { done(failure); }],
   ])("is not what comes out of %s", async (_label, target, method, code, fail) => {
     const input = packed();
@@ -117,7 +130,7 @@ describe("what the tarball reader calls a damaged archive", () => {
     const input = packed();
     const failure = make();
     const fields = { ...failure };
-    vi.spyOn(Parser.prototype, "write").mockImplementation(function () {
+    vi.spyOn(Parser.prototype, "push").mockImplementation(function () {
       this.warn("TAR_ENTRY_INVALID", failure);
     });
     expect(await rejectionOf(readPackageTarball(input))).toBe(failure);
@@ -129,23 +142,55 @@ describe("what the tarball reader calls a damaged archive", () => {
     const blocks = ["package/a.txt", "package/b.txt"].flatMap((path) => {
       const header = new Header({ path, type: "File", size: 1, mtime: new Date(0) });
       header.encode();
-      return [header.block, Buffer.from("a".padEnd(512, "\0"))];
+      return [Buffer.from(header.block), Buffer.from("a".padEnd(512, "\0"))];
     });
     spoil(blocks[2]);
     return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
   }
-  // The modification time, written as a number in base 256.
-  const timeOf = (first) => (block) => block.fill(0xff, 136, 148).writeUInt8(first, 136);
+  // The modification time, written as a number in base 256, under a checksum that fits it.
+  const timeOf = (first) => (block) => {
+    block.fill(0xff, 136, 148).writeUInt8(first, 136);
+    block.fill(32, 148, 156);
+    block.write(`${block.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, "0")}\0 `, 148);
+  };
   const damaged = "The gzip tar archive is damaged or incomplete.";
 
   it.each([
-    ["a number out of range", timeOf(0x80), "package/a.txt"],
-    ["a number in no known encoding", timeOf(0x81), "package/a.txt"],
-    ["a checksum that does not fit", (block) => block.write("c", 8), "package/c.txt"],
-  ])("is an archive with %s", async (_label, spoil, path) => {
+    ["a number out of range", timeOf(0x80)],
+    ["a number in no known encoding", timeOf(0x81)],
+    ["a checksum that does not fit", (block) => block.write("c", 8)],
+  ])("is an archive with %s, and no name of that block is quoted", async (_label, spoil) => {
     const error = await rejectionOf(readPackageTarball(spoiled(spoil)));
     expect(error).toBeInstanceOf(TarballError);
-    expect([error.code, error.message]).toEqual(["invalid-archive", `${damaged} (${JSON.stringify(path)})`]);
+    expect([error.code, error.message]).toEqual(["invalid-archive", damaged]);
+  });
+
+  // Text of a file must not come back as the name of an entry: a block is a header only if its checksum holds.
+  const SECRET = "zqXv9QkJ7wPz4TnB";
+  const textWith = (byte156, start = SECRET) => {
+    const text = Buffer.from(start.padEnd(600, " made-up words"));
+    text.write(byte156, 156);
+    return text;
+  };
+
+  it.each([
+    ["a letter that is no type", textWith("Q")],
+    ["the type of a file", textWith("0")],
+    ["the type of a folder", textWith("5")],
+    ["the type of an extended header", textWith("x", `PaxHeader/${SECRET}`)],
+  ])("is gzipped text whose byte 156 is %s", async (_label, text) => {
+    const error = await rejectionOf(readPackageTarball(gzipSync(text)));
+    expect([error.code, error.message]).toEqual(["invalid-archive", damaged]);
+  });
+
+  it("is a tarball whose size field is too small, so that content stands where a header is read", async () => {
+    const header = new Header({ path: "package/a.txt", type: "File", size: 1 });
+    header.encode();
+    const content = Buffer.alloc(1024);
+    textWith("Q", "a".repeat(512)).copy(content, 0, 0, 512);
+    textWith("Q").copy(content, 512, 0, 512);
+    const error = await rejectionOf(readPackageTarball(gzipSync(Buffer.concat([header.block, content, Buffer.alloc(1024)]))));
+    expect([error.code, error.message]).toEqual(["invalid-archive", damaged]);
   });
 
   it.each([
@@ -160,11 +205,11 @@ describe("what the tarball reader calls a damaged archive", () => {
 
   it("is what the parser itself says of what it reads", async () => {
     const input = packed();
-    const write = Parser.prototype.write;
-    // The writes go on, so that the archive is refused for the complaint or not at all.
-    vi.spyOn(Parser.prototype, "write").mockImplementation(function (...args) {
+    const push = Parser.prototype.push;
+    // The blocks go on, so that the archive is refused for the complaint or not at all.
+    vi.spyOn(Parser.prototype, "push").mockImplementation(function (...args) {
       this.warn("TAR_BAD_ARCHIVE", "made-up complaint", { entry: { path: "package/only-the-complaint" } });
-      return write.apply(this, args);
+      return push.apply(this, args);
     });
     const error = await rejectionOf(readPackageTarball(input));
     expect(error).toBeInstanceOf(TarballError);
@@ -216,7 +261,7 @@ describe("a value of a package file that is no text is read as empty", () => {
 
   // The messages that put the name of the package into their text, each whole.
   const refusedFlow = (code, told) => `An installation refuses this flow (${code}): : ${told}`;
-  const flow = { component_type: "Flow", id: "f", inputs: [{ title: "topic" }], metadata: { made: "{{BASE_URL}}" } };
+  const flow = compilableFlow({ id: "f", inputs: [{ title: "topic", type: "string" }], metadata: { made: "{{BASE_URL}}", cinatra: { type: "leaf" } } });
   const artifact = (more) => ({ kind: "artifact", artifact: { accepts: { dashboard: true }, ...more } });
 
   it.each([
@@ -225,8 +270,8 @@ describe("a value of a package file that is no text is read as empty", () => {
       (more) => files({ version: "0.1.0", cinatra: { kind: "agent" }, ...more }, { "cinatra/oas.json": flow }),
       /^flow\./,
       [
-        { rule: "flow.visible-input-not-asked", file: "cinatra/oas.json", item: `inputs[] "topic" (Flow "f")`, severity: "advisory", detail: refusedFlow("visible_input_setup_omission", `visible Flow input "topic" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`) },
-        { rule: "flow.environment-placeholder", file: "cinatra/oas.json", severity: "advisory", detail: refusedFlow("OAS-RUNTIME-017", "the flow carries {{BASE_URL}}; the only environment placeholder a flow may carry is {{CINATRA_BASE_URL}} (cinatra#5062). The flow service refuses to load it. Remove the placeholder, or pass the value as a flow input.") },
+        { rule: "flow.visible-input-not-asked", file: "cinatra/oas.json", item: `inputs[] "topic" (Flow "f")`, detail: refusedFlow("visible_input_setup_omission", `visible Flow input "topic" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`) },
+        { rule: "flow.environment-placeholder", file: "cinatra/oas.json", detail: refusedFlow("OAS-RUNTIME-017", "the flow carries {{BASE_URL}}; the only environment placeholder a flow may carry is {{CINATRA_BASE_URL}} (cinatra#5062). The flow service refuses to load it. Remove the placeholder, or pass the value as a flow input.") },
       ],
     ],
     [

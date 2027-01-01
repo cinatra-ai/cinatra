@@ -458,20 +458,20 @@ describe.skipIf(!HAS_DB)("cinatra#4245 the pause claim (real database)", () => {
   it("the setup resume is refused under a live claim and clears an expired one", async () => {
     const live = await seedRun("pending_approval", 0);
     await claims.claimPause({ runId: live, orgId: ORG, generation: 0 }, SESSION, { token: "tok-l" });
-    await expect(setup.resumeRunFromSetupApproval(live, null, SESSION)).rejects.toMatchObject({
+    await expect(setup.resumeRunFromSetupApproval(live, null, SESSION, { readAt: { pauseGeneration: 0 } })).rejects.toMatchObject({
       code: "stale_from_status",
     });
     expect(await read(live)).toMatchObject({ status: "pending_approval", token: "tok-l" });
 
     const marked = await seedRun("pending_approval", 0);
     await setClaim(marked, "tok-cr", "changes_requested", null);
-    await expect(setup.resumeRunFromSetupApproval(marked, null, SESSION)).rejects.toMatchObject({
+    await expect(setup.resumeRunFromSetupApproval(marked, null, SESSION, { readAt: { pauseGeneration: 0 } })).rejects.toMatchObject({
       code: "stale_from_status",
     });
 
     const expired = await seedRun("pending_approval", 0);
     await setClaim(expired, "tok-x", "claimed", -1);
-    await setup.resumeRunFromSetupApproval(expired, null, SESSION);
+    await setup.resumeRunFromSetupApproval(expired, null, SESSION, { readAt: { pauseGeneration: 0 } });
     expect(await read(expired)).toMatchObject({ status: "queued", token: null, phase: null, left: null });
   });
 });

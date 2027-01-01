@@ -15,7 +15,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { scanOasForStartNodeInputsWithoutRequired } from "../validate-agent-json";
+import { runLintPolicyScan, scanOasForStartNodeInputsWithoutRequired } from "../validate-agent-json";
 
 type OasFixture = Record<string, unknown>;
 
@@ -200,5 +200,23 @@ describe("scanOasForStartNodeInputsWithoutRequired", () => {
       },
     };
     expect(scanOasForStartNodeInputsWithoutRequired(oas)).toEqual([]);
+  });
+
+  it("reads on behind an entry that is no object, among the components and the inputs, also in a flow inside", () => {
+    const start = (id: string, title: string) => ({ component_type: "StartNode", id, name: id, inputs: [null, "x", { title, type: "string" }] });
+    const oas = {
+      ...buildOasWithStartNode({}),
+      $referenced_components: { gone: null, word: "x", start: start("start", "topic"), lane: { component_type: "Flow", id: "lane", $referenced_components: { gone: null, first: start("first", "tone") } } },
+    };
+    // red-first-expect: Cannot read properties of
+    const found = runLintPolicyScan(oas, null).filter((f) => f.code === "start_node_inputs_without_required");
+    expect(found.map((f) => [f.location, /declares input\(s\) \[(.*?)\]/.exec(f.message)?.[1]])).toEqual([
+      ["$referenced_components.start", '"topic"'],
+      ["$referenced_components.lane.$referenced_components.first", '"tone"'],
+    ]);
+  });
+
+  it.each([["a text", "x"], ["a list", [{ component_type: "StartNode", inputs: [{ title: "topic" }] }]], ["null", null]])("finds nothing when %s stands in place of the components", (_, held) => {
+    expect(scanOasForStartNodeInputsWithoutRequired({ ...buildOasWithStartNode({}), $referenced_components: held })).toEqual([]);
   });
 });

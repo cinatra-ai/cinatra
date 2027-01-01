@@ -152,20 +152,20 @@ const OAS = JSON.stringify({
   metadata: { cinatra: { packageName: PKG } },
 });
 
-function zip(oas = OAS): string {
+function zip(oas = OAS, packageName = PKG): string {
   return createZipBuffer([
     { name: "cinatra/oas.json", content: oas },
     { name: "manifest.json", content: JSON.stringify({ version: 1 }) },
     {
       name: "package.json",
-      content: JSON.stringify({ name: PKG, version: "0.3.1", license: "Apache-2.0" }),
+      content: JSON.stringify({ name: packageName, version: "0.3.1", license: "Apache-2.0" }),
     },
   ]).toString("base64");
 }
 
 /** The supplied-install road: what the import screen's server action calls. */
-const suppliedInstall = () =>
-  importAgentTemplateCore(zip(), undefined, {
+const suppliedInstall = (archive = zip()) =>
+  importAgentTemplateCore(archive, undefined, {
     redirect: false,
     destination: "private",
     requireRuntimeMount: true,
@@ -300,12 +300,13 @@ describe("cinatra#3493 — the supplied-install road materializes and mounts wha
     await expect(suppliedInstall()).rejects.toThrow(/no_base_url/);
   });
 
-  it("writes NO template row at all when the package cannot be materialized under the mount", async () => {
-    // An unscoped name has no `<vendor>/<slug>` mount path, so the materializer
-    // refuses it — and the refusal lands BEFORE any durable write.
+  it("writes NO template row at all for a name that has no mount path", async () => {
+    // An unscoped name has no `<vendor>/<slug>` mount path: the import refuses
+    // it before the materializer and BEFORE any durable write (cinatra#6311).
     COMPILED.packageName = "blog-drafter";
 
-    await expect(suppliedInstall()).rejects.toThrow(/could not be materialized/i);
+    // red-first-expect: to throw error matching
+    await expect(suppliedInstall(zip(OAS, "blog-drafter"))).rejects.toThrow(/declares no package name of the form/);
 
     expect(createTemplate).not.toHaveBeenCalled();
     expect(updateTemplate).not.toHaveBeenCalled();
@@ -384,7 +385,7 @@ describe("cinatra#3493 — the supplied-install road materializes and mounts wha
         undefined,
         { redirect: false, destination: "private", requireRuntimeMount: true },
       ),
-    ).rejects.toThrow(/escapes the package directory/);
+    ).rejects.toThrow(/is not allowed/);
     expect(reload).not.toHaveBeenCalled();
   });
 

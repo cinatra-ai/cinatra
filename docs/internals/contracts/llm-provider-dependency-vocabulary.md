@@ -7,8 +7,9 @@ semantics epic #1055).
 
 An agent selects an LLM provider through the OAS `metadata.cinatra.llm` block
 (`{ preferredProvider?, preferredModel?, capabilityRequired? }`, validated by
-`packages/agents/src/validate-agent-json.ts` against `OasCinatraLlmSchema` in
-`packages/agents/src/llm-provider-policy.ts`). The runtime bridge already
+`packages/agents/src/validate-agent-json.ts`, which reads its form with
+`modelSettingsFindings` of `packages/extensions/check`; a run reads it with
+`OasCinatraLlmSchema` in `packages/agents/src/llm-provider-policy.ts`). The runtime bridge already
 enforces provider availability with an actionable error at dispatch time
 (`resolveCinatraLlmDispatch` in `src/app/api/llm-bridge/_llm-dispatch.ts`).
 

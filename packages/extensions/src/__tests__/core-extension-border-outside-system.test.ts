@@ -185,6 +185,7 @@ describe("the outside system a connector declares", () => {
     ["job", "vendor-short-name-in-core-job", (n) => ({ "src/lib/background-jobs-names.ts": `export const BACKGROUND_JOB_NAMES = { RUN: "${n}-sync" } as const;` })],
     ["export", "vendor-short-name-in-core-export", (n) => code(`export const ${n}Parts = () => [];`)],
     ["name of a constant", "vendor-name-in-module-constant", (n) => code(`const ${n}Limit = 3;`)],
+    ["web link of a constant", "vendor-name-in-constant-web-link", (n) => code(`const LINK = "https://${n}.example";`)],
     ["local function", "vendor-name-in-local-function", (n) => code(`function ${n}Run() {}`)],
     ["longer value of a constant", "vendor-name-in-module-constant", (n) => code(`const QUEUE = "${n}-sync";`)],
     ["member of an SDK type", "vendor-name-in-sdk-member", (n) => ({ "packages/sdk-x/src/types.ts": `interface Port { ${n}Id: string }` })],
@@ -195,6 +196,14 @@ describe("the outside system a connector declares", () => {
     ["configuration file", "vendor-name-in-docker-and-config-file", (n) => ({ "config/up.json": JSON.stringify({ services: [{ id: `${n}-db` }] }) })],
     ["docker lock file", "vendor-name-in-docker-lock-file", (n) => ({ "docker/build/pins.lock": JSON.stringify({ [`${n}-x`]: "1" }) })],
     ["argument of a call", "vendor-name-in-call-argument", (n) => code(`open("${n}");`)],
+    ["object of a call", "vendor-name-in-call-object", (n) => code(`open({ to: "${n}" });`)],
+    ["list of a call", "vendor-name-in-call-list", (n) => code(`open({ to: ["${n}"] });`)],
+    ["attribute of a component", "vendor-name-in-jsx-attribute", (n) => ({ "src/lib/open.tsx": `export const view = <Open to="${n}" />;` })],
+    ["name of an attribute", "vendor-name-in-jsx-attribute-name", (n) => ({ "src/lib/open.tsx": `export const view = <Open ${n}-to />;` })],
+    ["function in a property", "vendor-name-in-function-property", (n) => code(`open({ "${n}-run": () => 1 });`)],
+    ["single string type", "vendor-name-in-single-string-type", (n) => code(`let to: "${n}";`)],
+    ["column in raw SQL", "vendor-name-in-raw-sql-column", (n) => code(`run('ALTER TABLE notes ADD "${n}-id" int');`)],
+    ["table in raw SQL", "vendor-name-in-raw-sql-table", (n) => code(`run('CREATE TABLE "${n}-notes" (id int)');`)],
     ["address", "connector-short-name-in-core-address", (n) => code(`open("/connectors/${n}");`)],
   ];
   const hit = (reading: string, name: string) => [expect.stringMatching(new RegExp(`^${RULE}: .*\\b${name}\\b.* \\[${reading}\\]$`))];

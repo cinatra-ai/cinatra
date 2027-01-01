@@ -225,10 +225,9 @@ function templateRow(opts: { persistedDeclaration: string | null; rowVersion?: s
       });
     }
     if (sql.includes("package_name")) return Promise.resolve({ rows: [{ package_name: PKG }] });
-    if (sql.includes("owner_level")) {
-      return Promise.resolve({ rows: [{ owner_level: "organization", owner_id: "org-a" }] });
+    if (sql.includes("obo_ceiling")) {
+      return Promise.resolve({ rows: [{ obo_ceiling: '[{"tier":"organization","id":"org-a"}]' }] });
     }
-    if (sql.includes("project_id")) return Promise.resolve({ rows: [{ project_id: null }] });
     return Promise.resolve({ rows: [] });
   });
 }

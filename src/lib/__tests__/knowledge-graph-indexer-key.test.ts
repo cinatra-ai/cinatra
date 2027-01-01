@@ -308,6 +308,29 @@ describe("connection changes in another process", () => {
     expect(readSettings()).toBe("original");
   });
 
+  it("one reading reads each row once, as it is stored now, also after a wait and in a call inside it", async () => {
+    const scope = await import("../connector-config-fresh-scope");
+    expect(scope).toHaveProperty("withOneConnectorConfigReading");
+    const { withFreshConnectorConfig, withOneConnectorConfigReading } = scope;
+    const row = "connector_config:example";
+    const read = (fallback: string | null = null) => readConnectorConfigFromDatabase<string | null>("example", fallback);
+    state.metadata.set(row, JSON.stringify("kept"));
+    expect(read()).toBe("kept");
+    state.metadata.set(row, JSON.stringify("first"));
+    await withOneConnectorConfigReading(async () => {
+      expect(read()).toBe("first");
+      state.metadata.set(row, JSON.stringify("second"));
+      await Promise.resolve();
+      expect([read(), withOneConnectorConfigReading(read), withFreshConnectorConfig(read)]).toEqual(["first", "first", "second"]);
+    });
+    expect([withOneConnectorConfigReading(read), read()]).toEqual(["second", "kept"]);
+    // Without a row, each read keeps its own fallback; a stored null is no missing row.
+    state.metadata.delete(row);
+    expect(withOneConnectorConfigReading(() => [read("a"), read("b")])).toEqual(["a", "b"]);
+    state.metadata.set(row, "null");
+    expect(withOneConnectorConfigReading(() => [read("a"), read("b")])).toEqual([null, null]);
+  });
+
   it("unseals the replacement key on each lookup", async () => {
     vi.stubEnv("CINATRA_ENCRYPTION_KEY", "ab".repeat(32));
     const readSettings = () => readConnectorConfigFromDatabase<{ secretKey: string } | null>("nango", null);

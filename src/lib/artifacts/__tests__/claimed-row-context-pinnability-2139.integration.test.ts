@@ -75,9 +75,6 @@ const CLAIM_ID_2 = "claim-pack-2-2139";
  * class cinatra#1430's claimant isolation governs. */
 const DATA_TYPE = "@cinatra-ai/campaigns:campaign";
 const DATA_EXT = "@cinatra-ai/campaigns";
-/** The CMS page snapshot type, registered isArtifact. */
-const CMS_SNAPSHOT_TYPE = "@cinatra-ai/objects:cms-content-snapshot";
-const CMS_SNAPSHOT_EXT = "@example/site-snapshot-artifact";
 
 let uniq = 0;
 const nextId = (p: string) => `${p}-${Date.now()}-${uniq++}`;
@@ -268,7 +265,6 @@ beforeAll(async () => {
     );
   artifactType(PACK_TYPE, ["text/markdown"], PACK_EXT);
   artifactType(PACK_TYPE_2, ["text/markdown"], PACK_EXT_2);
-  artifactType(CMS_SNAPSHOT_TYPE, ["application/vnd.cinatra.cms-fields+json"], CMS_SNAPSHOT_EXT);
   // The typed-DATA type: claim-backed but NOT an artifact descriptor.
   objectTypeRegistry.register(
     {

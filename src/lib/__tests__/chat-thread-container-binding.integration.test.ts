@@ -60,6 +60,7 @@ type Inheritance = typeof import("@/lib/project-inheritance");
 
 let admin: Client;
 let store: Store;
+let snapshot: typeof import("@/lib/assistant-thread-snapshot");
 let resolver: Resolver;
 let inheritance: Inheritance;
 
@@ -95,19 +96,19 @@ function depsFor(actor: UnboundThreadActor): ChatRouteResolverDeps {
     readVisibleRegistry: async () => REGISTRY,
     authorizeInstance: async () => true,
     resolveThreadIdBySlug: async (pkg, instanceId, titleSlug) =>
-      store.getAssistantThreadBySlug(pkg, instanceId, titleSlug)?.id ?? null,
+      (await snapshot.getAssistantThreadBySlug(pkg, instanceId, titleSlug))?.id ?? null,
     resolveThreadIdById: async (pkg, instanceId, threadId) =>
-      store.getAssistantThreadByIdInContainer(pkg, instanceId, threadId)?.id ?? null,
+      (await snapshot.getAssistantThreadByIdInContainer(pkg, instanceId, threadId))?.id ?? null,
     resolveUnboundThreadIdById: async (threadId) => {
-      const t = store.getOwnedUnboundAssistantThreadById(threadId, actor);
+      const t = await snapshot.getOwnedUnboundAssistantThreadById(threadId, actor);
       if (!t) return null;
-      store.repairImplicitDefaultThreadBinding(t.id, actor);
+      await snapshot.repairImplicitDefaultThreadBinding(t.id, actor);
       return t.id;
     },
     resolveUnboundThreadIdBySlug: async (titleSlug) => {
-      const t = store.getOwnedUnboundAssistantThreadBySlug(titleSlug, actor);
+      const t = await snapshot.getOwnedUnboundAssistantThreadBySlug(titleSlug, actor);
       if (!t) return null;
-      store.repairImplicitDefaultThreadBinding(t.id, actor);
+      await snapshot.repairImplicitDefaultThreadBinding(t.id, actor);
       return t.id;
     },
   };
@@ -184,6 +185,7 @@ beforeAll(async () => {
     true;
 
   store = await import("@/lib/assistant-thread-store");
+  snapshot = await import("@/lib/assistant-thread-snapshot");
   resolver = await import("@/lib/chat-route-resolver");
   inheritance = await import("@/lib/project-inheritance");
 }, 60_000);
@@ -562,7 +564,7 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
     expect(after.assistant_package).toBeNull(); // unchanged
     expect(after.title_slug).toBe(heldSlug); // NEVER cleared, NEVER re-minted
     // and the row stays reachable exactly as #2649 leaves it
-    expect(store.getOwnedUnboundAssistantThreadBySlug(heldSlug, OWNER)?.id).toBe(victim);
+    expect((await snapshot.getOwnedUnboundAssistantThreadBySlug(heldSlug, OWNER))?.id).toBe(victim);
   });
 
   it("a MALFORMED partial row (an instance with no package) is refused, never adopted into a scope nobody authorized", async () => {
@@ -622,8 +624,8 @@ describeDb("cinatra#2650 — bind at creation (real Postgres)", () => {
       assistantPackage: OTHER_PACKAGE,
       instanceId: null,
     });
-    expect(store.getOwnedUnboundAssistantThreadById(id, OWNER)).toBeNull();
-    expect(store.repairImplicitDefaultThreadBinding(id, OWNER)).toBe(false);
+    expect(await snapshot.getOwnedUnboundAssistantThreadById(id, OWNER)).toBeNull();
+    expect(await snapshot.repairImplicitDefaultThreadBinding(id, OWNER)).toBe(false);
     expect(
       await resolver.resolveChatRoute([vendor, slug, id], depsFor(OWNER)),
     ).toEqual({ kind: "not-found" });

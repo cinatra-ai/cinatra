@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 
 import { enforceKindRoleRulesInertly, readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
+import { captureOutput } from "./helpers/captured-output";
 
 // Every way to start a process records its name and starts nothing.
 const processes = vi.hoisted(() => [] as string[]);
@@ -26,23 +27,25 @@ const lstatFailures = vi.hoisted(() => new Map<string, string>());
 // A made-up folder, by the end of its path, that lists this many files without
 // one of them being written.
 const madeUpFolders = vi.hoisted(() => new Map<string, number>());
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:fs/promises")>();
-  const lstat = ((target: string) => {
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const lstatSync = ((target: string) => {
     const code = [...lstatFailures].find(([end]) => String(target).endsWith(end))?.[1];
-    if (code) return Promise.reject(Object.assign(new Error(`made-up ${code}`), { code }));
+    if (code) throw Object.assign(new Error(`made-up ${code}`), { code });
     const folder = [...madeUpFolders.keys()].find((end) => String(target).endsWith(end) || String(target).includes(`${end}/`));
-    if (!folder) return real.lstat(target);
+    if (!folder) return real.lstatSync(target);
     const isFile = !String(target).endsWith(folder);
-    return Promise.resolve({ size: 0, isFile: () => isFile, isDirectory: () => !isFile });
-  }) as typeof real.lstat;
-  const readdir = ((target: string, options: unknown) => {
+    return { size: 0, isFile: () => isFile, isDirectory: () => !isFile };
+  }) as typeof real.lstatSync;
+  const readdirSync = ((target: string, ...options: unknown[]) => {
     const count = [...madeUpFolders].find(([end]) => String(target).endsWith(end))?.[1];
-    if (count === undefined) return (real.readdir as (...args: unknown[]) => unknown)(target, options);
-    return Promise.resolve(Array.from({ length: count }, (_, i) => ({ name: `${i}.txt` })));
-  }) as typeof real.readdir;
-  return { ...real, lstat, readdir, default: { ...real, lstat, readdir } };
+    if (count === undefined) return (real.readdirSync as (...args: unknown[]) => unknown)(target, ...options);
+    return Array.from({ length: count }, (_, i) => `${i}.txt`);
+  }) as typeof real.readdirSync;
+  return { ...real, lstatSync, readdirSync, default: { ...real, lstatSync, readdirSync } };
 });
+// The thread of the reading has modules of its own, which these mocks do not reach.
+vi.mock("node:worker_threads", async (importOriginal) => (await import("./helpers/reading-in-place")).withReadingInPlace(await importOriginal<typeof import("node:worker_threads")>()));
 
 const ORIGINAL_PATH = process.env.PATH;
 const temps: string[] = [];
@@ -156,17 +159,15 @@ describe("install road: no process (cinatra#7010)", () => {
     expect(processes).toEqual([]);
   });
 
-  it("warns about a file list beyond the limits, refuses nothing and prints no file name", async () => {
+  // red-first-expect: the check of its files did not load
+  it("refuses nothing for a file list beyond the limits, and says nothing of it", async () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const output = captureOutput();
     try {
       await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
-      const lines = warn.mock.calls.map((call) => call.join(" "));
-      expect(lines).toEqual([
-        `[kind-role-rules] ${dir}: [files.unsafe-path] Use a relative path with nonempty parts separated by forward slashes, no "." or ".." parts, no leading drive letter, and no backslashes or control characters.`,
-      ]);
+      expect(output.all()).not.toMatch(/notes|success|files\./);
     } finally {
-      warn.mockRestore();
+      output.restore();
     }
   });
 
@@ -189,11 +190,11 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
     ["cinatra/Agent.json", "cinatra/agent.json"],
   ])("refuses an agent with a valid assistant beside %s", async (spelled, exact) => {
     const files = { "package.json": JSON.stringify(agent()), "cinatra/config.json": assistant };
-    const install = (storeFiles: Record<string, string>, wholeTree: boolean) =>
+    const gate = (storeFiles: Record<string, string>, wholeTree: boolean) =>
       enforceKindRoleRulesInertly({}, { storeDir: storeDir(storeFiles), packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
     for (const wholeTree of [false, true]) {
-      await expect(install({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
-      await expect(install(files, wholeTree)).resolves.toBeUndefined();
+      await expect(gate({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
+      await expect(gate(files, wholeTree)).resolves.toBeUndefined();
     }
   });
 
@@ -206,11 +207,12 @@ describe("a name that differs from an expected one only in capitals (cinatra#701
 });
 
 describe("the listing of the store folder", () => {
-  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}" };
+  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}", "src/setup-page.tsx": "" };
 
   it.each([
     ["a failed read of a listed entry", "cinatra/config.json", "EIO"],
     ["a listed entry that is gone", "cinatra/config.json", "ENOENT"],
+    // The page is in the folder: the gate reads the entries that a folder lists and looks for no other path.
     ["a failed look for a setup page", "setup-page.tsx", "EACCES"],
   ])("refuses the install on %s", async (_, path, code) => {
     lstatFailures.set(path, code);
@@ -229,32 +231,20 @@ const VERY_MANY = 200_000;
 describe("a package with very many files or entries", () => {
   const packageName = "@example-org/made-up-agent";
 
-  it("installs with a warning when one folder holds them", async () => {
+  it("installs when one folder holds them", async () => {
     madeUpFolders.set("/data/many", VERY_MANY);
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "data/many/written.txt": "" });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName, isLiveDigest: () => false });
-      expect(warn.mock.calls.map((call) => call.join(" ")).filter((line) => line.includes("files.too-many-entries"))).toHaveLength(1);
-    } finally {
-      warn.mockRestore();
-    }
+    await expect(enforceKindRoleRulesInertly({}, { storeDir: dir, packageName, isLiveDigest: () => false })).resolves.toBeUndefined();
   }, 120_000);
 
-  it("installs a connector with a warning when a setup page folder holds them", async () => {
+  it("installs a connector when a setup page folder holds them", async () => {
     madeUpFolders.set("/src/setup-page.tsx", VERY_MANY);
     const dir = storeDir({
       "package.json": JSON.stringify(connector),
       "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }),
       "src/setup-page.tsx/written.txt": "",
     });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: connector.name, isLiveDigest: () => false });
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("[files.too-many-entries]"));
-    } finally {
-      warn.mockRestore();
-    }
+    await expect(enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: connector.name, isLiveDigest: () => false })).resolves.toBeUndefined();
   }, 120_000);
 
   it("answers with the rules' finding when the manifest holds them", async () => {

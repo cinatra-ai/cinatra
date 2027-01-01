@@ -741,7 +741,7 @@ def test_a_mount_with_a_context_injection_records_the_gated_document(tmp_path, m
             return type("_Agent", (), {})()
 
     monkeypatch.setattr(
-        agent_loader, "inject_context_subflows", lambda d, label: (copy.deepcopy(d), [{"slot": "s"}])
+        agent_loader, "inject_context_subflows", lambda d, label, records=None: (copy.deepcopy(d), [{"slot": "s"}])
     )
     monkeypatch.setattr(agent_loader, "A2AServer", _Server)
     monkeypatch.setattr(agent_loader, "_discover_a2a_asgi_app", lambda server, label: object())
@@ -828,6 +828,49 @@ def test_a_run_stops_at_the_gate_before_the_publishing_call_and_names_the_gate()
     assert agent_loader._find_yielding_step_id(status, conversation) == PREFIX + "announce"
     surfaced = json.loads(conversation.get_messages()[-1].content)
     assert surfaced == {"message": "hello"}
+
+
+@pytest.mark.skipif(AgentSpecLoader is None, reason="wayflowcore not installed (run inside the wayflow image)")
+@pytest.mark.parametrize(
+    ("answered", "expected_calls", "waiting_at"),
+    [
+        (0, [], "announce"),
+        (1, ["/announce", "/between"], "post"),
+        (2, ["/announce", "/between", "/post"], None),
+    ],
+)
+def test_each_publishing_call_is_made_only_after_the_answer_at_its_own_gate(
+    monkeypatch, answered, expected_calls, waiting_at
+):
+    """One run with two publishing steps. The host resumes a gate when its card is allowed and sends
+    nothing when it is declined, so the run makes neither that call nor a later one."""
+    import httpx  # wayflowcore brings it
+
+    calls: list[str] = []
+
+    def answer(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"announced": "done", "note": "a note", "postedUrl": "/p"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *args, **kwargs: real_client(*args, **{**kwargs, "transport": httpx.MockTransport(answer)}),
+    )
+    conversation = _load(_preloaded("two-publishing-steps")).start_conversation(
+        inputs={"message": "hello", "cinatra_run_id": "run-1"}
+    )
+    status = conversation.execute()
+    for _ in range(answered):
+        conversation.append_user_message("[Publish approved]")
+        status = conversation.execute()
+    assert calls == expected_calls
+    if waiting_at is None:
+        assert not isinstance(status, UserMessageRequestStatus)
+    else:
+        assert isinstance(status, UserMessageRequestStatus)
+        assert agent_loader._find_yielding_step_id(status, conversation) == PREFIX + waiting_at
 
 
 @pytest.mark.skipif(AgentSpecLoader is None, reason="wayflowcore not installed (run inside the wayflow image)")

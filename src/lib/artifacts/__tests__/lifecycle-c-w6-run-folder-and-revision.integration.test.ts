@@ -171,6 +171,17 @@ async function pickUp(input: {
   fileBindings?: import("@/lib/artifacts/default-road-pickup").RunFileBinding[];
   endNodeOutputs?: Record<string, unknown> | null;
 }) {
+  // The run row carries the scope that a start stores: the writer files only inside it.
+  await sql(
+    `INSERT INTO "${S()}"."agent_templates" (id, name, package_name, source_nl, compiled_plan, input_schema, approval_policy)
+       VALUES ($1, $1, $1, '', '[]', '{}', '{}') ON CONFLICT (id) DO NOTHING`,
+    [TEMPLATE],
+  );
+  await sql(
+    `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, status, input_params, obo_ceiling)
+       VALUES ($1, $2, $3, 'completed', '{}', $4) ON CONFLICT (id) DO NOTHING`,
+    [input.runId, TEMPLATE, ORG, JSON.stringify([{ tier: "organization", id: ORG }])],
+  );
   const files = await folder.listRunOutputFiles({ orgId: ORG, runId: input.runId });
   return pickup.pickUpDefaultRoadOutputs(
     {

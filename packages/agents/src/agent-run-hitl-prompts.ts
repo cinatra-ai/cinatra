@@ -23,11 +23,17 @@
 // ---------------------------------------------------------------------------
 
 import { restoreGateSchema, storeGateSchema } from "./gate-keys-not-from-run-inputs";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 
 import { db, agentBuilderPool } from "./db";
 import { agentRunHitlPrompts, artifactReviewGates } from "./schema";
+
+/**
+ * Who gave an answer (cinatra#6472): `person` is a person in Cinatra, in the form of the app or on the screen in the chat.
+ * `service` is every other caller, also an assistant that acts for a person. The entry says it, never the answer.
+ */
+export type AnswerGiver = "person" | "service";
 
 export type WriteHitlPromptInput = {
   runId: string;
@@ -37,6 +43,7 @@ export type WriteHitlPromptInput = {
   submittedValues?: Record<string, unknown> | null;   //
   schemaSnapshot?: Record<string, unknown> | null;
   excluded?: boolean;                                  // Pattern 4(b): bare-approval rows pass true so autosave skips them
+  answeredBy?: AnswerGiver;                            // none given: stored empty, which counts as no person
 };
 
 async function insertHitlPrompt(input: WriteHitlPromptInput): Promise<string> {
@@ -62,6 +69,7 @@ async function insertHitlPrompt(input: WriteHitlPromptInput): Promise<string> {
     submittedValues: input.submittedValues ?? null,   //
     schemaSnapshot: input.schemaSnapshot ? storeGateSchema(input.schemaSnapshot) : null,
     excluded: input.excluded ?? false,                //
+    answeredBy: input.answeredBy ?? null,
   });
   return id;
 }
@@ -72,7 +80,7 @@ export async function writeHitlPrompt(input: WriteHitlPromptInput): Promise<void
 }
 
 /** Internal approval capture: same insert, with its exact immutable ID. */
-export async function captureHitlPromptForContinue(input: WriteHitlPromptInput): Promise<string> {
+export async function captureHitlPromptForContinue(input: WriteHitlPromptInput & { answeredBy: AnswerGiver }): Promise<string> {
   return insertHitlPrompt(input);
 }
 
@@ -107,8 +115,8 @@ export async function updateHitlPromptExcluded(id: string, excluded: boolean): P
  * answers a paused flow step records it under the step's bare task id once its
  * fence is won, before the answer is sent (Continue, the resume tool).
  */
-export async function hasHitlPromptForStep(runId: string, stepKey: string): Promise<boolean> {
-  const rows = await db
+export async function hasHitlPromptForStep(runId: string, stepKey: string, executor = db): Promise<boolean> {
+  const rows = await executor
     .select({ id: agentRunHitlPrompts.id })
     .from(agentRunHitlPrompts)
     .where(and(eq(agentRunHitlPrompts.runId, runId), eq(agentRunHitlPrompts.stepKey, stepKey)))
@@ -361,15 +369,18 @@ export type ContinueGateSnapshot = DurableHitlGateArtifact & {
 };
 
 export async function readDurableHitlGateForContinue(
-  runId: string, reviewTaskId: string, deps: {query?: HitlGateQuery} = {},
+  runId: string, reviewTaskId: string, deps: {query?: HitlGateQuery; tx?: typeof db} = {},
 ): Promise<ContinueGateSnapshot | null> {
-  const rows = await (deps.query ?? receiptQuery)<{
+  type Row = {
     run_id: string; review_task_id: string; x_renderer: string;
     input_schema: Record<string, unknown>; gate_values: Record<string, unknown>;
     field_name: string | null; materialized_at: Date | string;
-  }>(`SELECT run_id, review_task_id, x_renderer, input_schema, gate_values,
-           field_name, materialized_at FROM ${table("agent_run_hitl_gates")}
-       WHERE run_id = $1 AND review_task_id = $2`, [runId, reviewTaskId]);
+  };
+  const select = `SELECT run_id, review_task_id, x_renderer, input_schema, gate_values,
+           field_name, materialized_at FROM ${table("agent_run_hitl_gates")}`;
+  const rows = deps.tx
+    ? (await deps.tx.execute<Row>(sql`${sql.raw(select)} WHERE run_id = ${runId} AND review_task_id = ${reviewTaskId} FOR SHARE`)).rows
+    : await (deps.query ?? receiptQuery)<Row>(`${select} WHERE run_id = $1 AND review_task_id = $2`, [runId, reviewTaskId]);
   const row = rows[0];
   if (!row || row.run_id !== runId || row.review_task_id !== reviewTaskId) return null;
   const materializedAt = new Date(row.materialized_at).toISOString();

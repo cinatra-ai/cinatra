@@ -16,6 +16,7 @@ import {
   DEFAULT_CHAT_PATH,
   buildChatPath,
   packageNameToVendorSlug,
+  splitChatScopeBase,
 } from "./chat-path-codec";
 import type { UiThreadSummary } from "./types";
 
@@ -152,6 +153,9 @@ export function resolveChatPushUrl<T extends ThreadUrlFields & { id: string }>(
   );
 }
 
+const isUnderProject = (projectId: string): boolean =>
+  splitChatScopeBase(window.location.pathname).scopeBase === `/projects/${encodeURIComponent(projectId)}`;
+
 /** The /chat CONTAINER a turn is dispatched in (cinatra#2650) — what the server
  *  re-resolves and binds the thread to. Always fully-resolved: an unbound thread
  *  reports the DEFAULT package, never `null`. */
@@ -240,6 +244,8 @@ export function useChatUrlSync<T extends ThreadUrlFields & { id: string }>(
    *  LIVE refs, so it is correct at DISPATCH time — after a sidebar selection, a
    *  New-chat, or a retry — not a stale render snapshot. */
   chatTurnContainer: (threadId: string | null) => ChatTurnContainer;
+  /** Whether the page still stands under this project; it leaves with its first chat. */
+  isUnderProject: (projectId: string) => boolean;
 } {
   // Live refs so the []-deps window-event handlers never read a stale closure.
   const threadsRef = useRef<readonly T[]>([]);
@@ -314,7 +320,7 @@ export function useChatUrlSync<T extends ThreadUrlFields & { id: string }>(
     [],
   );
 
-  return { pushChatUrl, pushNewChatUrl, restoreActiveThread, adoptThreadBinding, newThreadSummary, chatTurnContainer };
+  return { pushChatUrl, pushNewChatUrl, restoreActiveThread, adoptThreadBinding, newThreadSummary, chatTurnContainer, isUnderProject };
 }
 
 // ---------------------------------------------------------------------------

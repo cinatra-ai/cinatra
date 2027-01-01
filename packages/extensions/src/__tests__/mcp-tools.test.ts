@@ -1,3 +1,4 @@
+// red-first-expect: Cannot read properties of undefined
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createExtensionsPrimitiveHandlers } from "../mcp/handlers";
 import type { Actor } from "@cinatra-ai/extension-types";
@@ -215,7 +216,6 @@ describe("extensions MCP tool handlers", () => {
       success: true,
       packageName: "@cinatra/my-agent",
       packageVersion: "2.0.0",
-      notInstalledDependencies: [],
     });
   });
 
@@ -245,7 +245,6 @@ describe("extensions MCP tool handlers", () => {
       success: true,
       packageName: "@cinatra/my-agent",
       packageVersion: "3.4.5",
-      notInstalledDependencies: [],
     });
   });
 

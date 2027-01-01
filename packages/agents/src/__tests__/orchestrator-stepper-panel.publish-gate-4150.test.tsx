@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { toast } from "@/lib/cinatra-toast";
 import { cancelOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
+import { followRunAfterItsEnd } from "../use-ag-ui-run-stream";
 
 vi.mock("lucide-react", async () => {
   const actual = await vi.importActual<typeof import("lucide-react")>("lucide-react");
@@ -34,6 +35,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => true),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock("../run-actions", () => ({
@@ -82,6 +84,7 @@ const streamState = vi.hoisted(() => ({
   interruptContext: null as Record<string, unknown> | null,
 }));
 vi.mock("../use-ag-ui-run-stream", () => ({
+  followRunAfterItsEnd: vi.fn((_runId: string, resume: () => Promise<unknown>) => resume()),
   useAgUiRunStream: () => ({
     status: streamState.status,
     interruptContext: streamState.interruptContext,
@@ -572,6 +575,7 @@ describe("OrchestratorStepperPanel at a publish gate (cinatra#4150)", () => {
     expect(box(container)).toEqual(PAUSED);
     await press(container, "Resume");
     expect(resumeStoppedOrchestratorAction).toHaveBeenCalledWith(RUN_ID);
+    expect(followRunAfterItsEnd).toHaveBeenCalledWith(RUN_ID, expect.any(Function));
     expect(streamState.status).toBe("running");
     expect(box(container)).toEqual(WORKS);
   });
