@@ -13,7 +13,7 @@
  * bidirectional Playwright walk on the real running surface is the proof-at-close
  * on the PR (design-surface doctrine).
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -65,7 +65,9 @@ const REVIEW_PROMPT_WINDOW = readRepo("packages/agents/src/review-gate-card.tsx"
 // route-local files are now re-export shims, so this suite follows the source to
 // its new home rather than asserting against a two-line re-export.
 const REVIEW_GATE_CARD = readRepo("packages/agents/src/review-gate-card.tsx");
-const REVIEW_TARGET_HEADER = readRepo("packages/agents/src/review-target-header.tsx");
+// The header of a target has a file of its own (cinatra#7458). A missing file fails the test below on its own line.
+const TARGET_HEADER_FILE = "packages/agents/src/review-target-header.tsx";
+const REVIEW_TARGET_HEADER = existsSync(path.join(REPO_ROOT, TARGET_HEADER_FILE)) ? readRepo(TARGET_HEADER_FILE) : "";
 /** The artifact-side binder that builds the card's display props. */
 const PREPARE = read(path.join(SRC_ROOT, "app", "artifacts", "[id]", "review-target-prepare.ts"));
 const DECISION_BAR = readRepo("packages/agents/src/review-decision-bar.tsx");
@@ -340,6 +342,11 @@ describe("§I — one type-agnostic surface (G1-clean: no concrete type / render
 });
 
 describe("§II — the immutable target header is inert (no edit control, no revision picker)", () => {
+  it("is drawn by the file of its own that the lists above read", () => {
+    // red-first-expect: the file of the header
+    expect(REVIEW_TARGET_HEADER, "the file of the header").toContain('data-conformance-id="review-target-header"');
+  });
+
   it("carries the pinned marker + the name=type.displayName field binding", () => {
     expect(TARGET_PANEL).toMatch(/data-conformance-id="review-target"/);
     expect(TARGET_PANEL).toMatch(/data-field="name=type\.displayName"/);

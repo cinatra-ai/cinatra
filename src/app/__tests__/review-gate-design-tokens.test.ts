@@ -23,7 +23,7 @@
 // THE VALUES ARE THE DRAWING'S OWN, resolved through the token chain the app
 // declares, so a token renamed underneath is caught here rather than in a
 // picture taken later.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -182,6 +182,8 @@ function radiusUtilityOf(classes: string): string | null {
 
 describe("#3141 items 2-4 — the drawing's colours are REGISTERED colours", () => {
   it("every colour utility the review-gate components ask for resolves to a registered theme colour", () => {
+    // red-first-expect: each source is read
+    expect(REVIEW_GATE_SOURCES.filter((source) => !existsSync(join(ROOT, source))), "each source is read").toEqual([]);
     const unregistered: string[] = [];
     for (const source of REVIEW_GATE_SOURCES) {
       for (const name of utilityColoursIn(source)) {
