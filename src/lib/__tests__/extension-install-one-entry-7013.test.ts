@@ -42,6 +42,7 @@ const TAKEN_FROM_THE_CHECK: Record<string, string> = {
   RUN_TIME_LIMIT_MS: "the time after which the thread is ended",
   FILE_LIST_RULES: "names of rules, for the list of settings",
   MORE_ROLE_RULES: "names of rules, for the list of settings",
+  OAS_RUNTIME_014_EXEMPTIONS: "the hidden inputs that known callers fill: an input of the entry",
   RULES_BY_PART: "names of rules, for the list of settings",
   ScannerError: "the class of a failure to read a file; the thread hands its name over",
   agentFilesShippedFromTree: "which files of a repository the agent ships: an input of the entry",

@@ -31,7 +31,7 @@ import { readInstanceIdentity } from "@/lib/instance-identity-store";
 // Same strict shape as PACKAGE_NAME_RE in wayflow-url.ts. Embedded slashes in
 // slug are rejected; lowercase + digit + hyphen only. Keeps the alias dialect
 // consistent with the canonical packageName invariant.
-const STRICT_PACKAGE_NAME_RE = /^@([a-z0-9][a-z0-9-]*)\/([a-z0-9][a-z0-9-]*)$/;
+export const STRICT_PACKAGE_NAME_RE = /^@([a-z0-9][a-z0-9-]*)\/([a-z0-9][a-z0-9-]*)$/;
 
 export function aliasPackageNameToCanonicalScope(
   packageName: string,
