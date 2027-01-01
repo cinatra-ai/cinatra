@@ -1253,6 +1253,9 @@ async function runInstallPipelineCore(
             reason,
           }),
       );
+      // cinatra#7137: the declared connector fields, the category among them, go back before the
+      // provenance restore makes the OLD install resolvable again: the category rule reads them.
+      await connectionDeclaration.restore((reason) => emitDurableRestoreFailure(deps, { packageName: input.packageName, orgId: input.orgId, step: "connection-declaration", scope: "pre-finalize", reason }));
       // ALSO restore the OLD provenance + dependency EDGES (#180). The tail of the
       // try block is `recordProvenance` → `persistDependencyEdges` → forward gate →
       // finalize, so a throw in that window can leave the NEW version's source/edges
@@ -1324,7 +1327,6 @@ async function runInstallPipelineCore(
             reason,
           }),
       );
-      await connectionDeclaration.restore((reason) => emitDurableRestoreFailure(deps, { packageName: input.packageName, orgId: input.orgId, step: "connection-declaration", scope: "pre-finalize", reason }));
     }
     throw err;
   }
@@ -1432,6 +1434,8 @@ async function runInstallPipelineCore(
           (reason) => recordFailure("widget-auth-token-keys", reason),
         );
       }
+      // cinatra#7137: the declared connector fields go back before the journal re-pin as well.
+      await connectionDeclaration.restore((reason) => recordFailure("connection-declaration", reason));
       // (i-b) JOURNAL re-pin (cinatra#158): terminalize the NEW op, then re-promote
       // the OLD `superseded` op back to `finalized`. With the append-only journal the
       // OLD row was never destroyed. Re-pin OLD through the ATOMIC supersession seam
@@ -1499,7 +1503,6 @@ async function runInstallPipelineCore(
         { packageName: input.packageName, orgId: input.orgId, accessDeclaration, isUpdate, prior: priorAccessDeclaration },
         (reason) => recordFailure("access-declaration", reason),
       );
-      await connectionDeclaration.restore((reason) => recordFailure("connection-declaration", reason));
       return failedSteps.length === 0
         ? { complete: true }
         : { complete: false, reason: `failed restore steps: ${failedSteps.join(", ")}` };

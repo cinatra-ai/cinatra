@@ -982,6 +982,47 @@ describe("installExtensionFromRegistry — Design B durable-rollback routing + r
     expect(r.reason, "the failed restore step is surfaced").toContain("provenance");
   });
 
+  /** An update that records the order of the writes of fields, source and journal. */
+  function orderedDeps(over: (writes: string[]) => Partial<InstallPipelineDeps>) {
+    const writes: string[] = [];
+    const held = { category: { is: "parcel", label: "Parcel", needsProvider: false } };
+    const deps = {
+      ...updateBaseDeps({
+        recordProvenance: async (i) => { writes.push(`source ${i.version}`); },
+        finalizeInstallOp: async (id) => { writes.push(id === "old-op" ? "journal old" : "journal new"); },
+        readCurrentSource: async () => ({ registryUrl: REGISTRY, version: "1.0.0", integrity: "sha512-old", contentHash: "ch-old" }),
+        ...over(writes),
+      }),
+      readConnectorConnectionDeclaration: async () => null,
+      readCurrentConnectorConnectionDeclaration: async () => held,
+      persistConnectorConnectionDeclaration: async (i: { declaration: unknown }) => { writes.push(i.declaration ? "old fields" : "new fields"); },
+    } as InstallPipelineDeps;
+    return { writes, deps };
+  }
+
+  // cinatra#7137: the category rule reads the declared fields of the installation that serves.
+  // red-first-expect: to deeply equal [ 'old fields'
+  it("a rollback before the finalize gives the declared fields back before the old source", async () => {
+    const { writes, deps } = orderedDeps((recorded) => ({
+      finalizeInstallOp: async () => { recorded.push("journal new"); throw new Error("the journal is away"); },
+    }));
+    await expect(installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "2.0.0", orgId: null }, deps)).rejects.toThrow("the journal is away");
+    expect(writes.slice(writes.indexOf("journal new") + 1)).toEqual(["old fields", "source 1.0.0"]);
+  });
+
+  // red-first-expect: to deeply equal [ 'source 1.0.0'
+  it("a rollback after the finalize gives the declared fields back before the old journal", async () => {
+    const { writes, deps } = orderedDeps((recorded) => ({
+      activateUpdateWithRollback: async (i) => {
+        recorded.length = 0;
+        await i.restoreDurableAnchor();
+        return { activated: false, rolledBack: true, reason: "failed:register-threw" };
+      },
+    }));
+    await installExtensionFromRegistry({ packageName: "@cinatra-ai/foo", version: "2.0.0", orgId: null }, deps);
+    expect(writes).toEqual(["source 1.0.0", "old fields", "journal old"]);
+  });
+
   it("HIGH 3: when the activator forwards rollbackComplete:false (or omits it), the pipeline fail-closes rollbackComplete to false (never a spurious clean rollback)", async () => {
     // An activator that reports a rollback but OMITS rollbackComplete must be treated
     // as INCOMPLETE (fail-closed) — never claim a clean rollback we cannot confirm.
