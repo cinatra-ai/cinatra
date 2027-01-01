@@ -18,9 +18,9 @@ export async function proxy(request: NextRequest) {
 
 // REQUEST BODIES. For an address the proxy runs for, Next.js keeps a copy of the
 // body and cuts it, without an error, at `experimental.proxyClientMaxBodySize`
-// (10 MB by default); the route handler then reads the cut body. The two upload
+// (10 MB by default); the route handler then reads the cut body. The three upload
 // addresses named first take larger bodies, so the proxy leaves them out. That
-// removes no protection: `guardAppRoute` passes both on untouched (they are on
+// removes no protection: `guardAppRoute` passes them on untouched (they are on
 // its public list), and such a route checks its caller itself.
 //
 // Whoever adds a route that accepts more than that has to add its exact address,
@@ -33,5 +33,5 @@ export async function proxy(request: NextRequest) {
 //
 // The matcher has to stay a literal in this file: Next.js reads it at build time.
 export const config = {
-  matcher: ["/((?!api/artifacts/upload$|api/cli/extensions/submit$|_next/static|_next/image|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|txt|xml)$).*)"],
+  matcher: ["/((?!api/artifacts/upload$|api/cli/extensions/submit$|api/extensions/upload$|_next/static|_next/image|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|txt|xml)$).*)"],
 };
