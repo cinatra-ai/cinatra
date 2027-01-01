@@ -243,7 +243,7 @@ describe("a package in which a key or a password was found", () => {
   it("has no name of its imports quoted", async () => {
     const value = ["q7Bz", "93Lw"].join("");
     const url = ["postgres", "://reader:", value, "@db.made-up.net/x"].join("");
-    const answer = await checkPackage({ bytes: packed({ "register.mjs": `import "./lib/${value}.mjs";`, "a.txt": url }) });
+    const answer = await checkPackage({ bytes: packed({ "package.json": manifest({ files: ["register.mjs", "a.txt"] }), "register.mjs": `import "./lib/${value}.mjs";`, "a.txt": url }) });
     expect(answer.state, answer.reason).toBe("checked");
     expect(answer.findings.map((finding) => finding.rule)).toContain("secrets.key-in-package");
     expect(JSON.stringify(answer.findings)).not.toContain(value);
@@ -253,7 +253,7 @@ describe("a package in which a key or a password was found", () => {
     const value = ["q7Bz", "93Lw"].join("");
     const said = [value.toUpperCase(), Buffer.from(value).toString("base64")];
     const url = ["postgres", "://reader:", value, "@db.made-up.net/x"].join("");
-    const answer = await checkPackage({ bytes: packed({ "package.json": manifest({ dependencies: { [said[0]]: "1.0.0" } }, { serverEntry: `./${said[1]}.mjs` }), "a.txt": url }) });
+    const answer = await checkPackage({ bytes: packed({ "package.json": manifest({ files: ["a.txt"], dependencies: { [said[0]]: "1.0.0" } }, { serverEntry: `./${said[1]}.mjs` }), "a.txt": url }) });
     const others = answer.findings.filter((finding) => finding.rule !== "secrets.key-in-package");
     expect(others.map((finding) => finding.rule)).toContain("manifest.server-entry-unresolved");
     for (const finding of others) expect(Object.keys(finding).sort()).toEqual(["fix", "message", "rule", "severity"]);

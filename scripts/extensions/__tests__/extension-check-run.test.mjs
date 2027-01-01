@@ -95,7 +95,7 @@ describe("a run that was able to check", () => {
   const ENCODED = Buffer.from(PASSWORD).toString("base64");
   const DETAILS = "Details are left out because the package holds a key or a password. Correct that first and run the check again.";
   const repeating = (text) => fileList({
-    "package.json": manifest({ kind: "connector", serverEntry: `./${ENCODED}.mjs` }, { dependencies: { [CAPITALS]: "1.0.0" }, scripts: { postinstall: "node made-up.js" } }),
+    "package.json": manifest({ kind: "connector", serverEntry: `./${ENCODED}.mjs` }, { files: ["a.txt"], dependencies: { [CAPITALS]: "1.0.0" }, scripts: { postinstall: "node made-up.js" } }),
     "a.txt": text,
   });
   const ADDRESS = ["postgres", "://reader:", PASSWORD, "@db.made-up.net/x"].join("");
@@ -121,7 +121,7 @@ describe("a run that was able to check", () => {
 
   it("says no more of a package that cannot be read where it had found a password", async () => {
     // A nested package.json that does not parse is found by the rules for a submission, behind their search.
-    const broken = (text) => fileList({ "package.json": manifest({ kind: "connector" }), [`${CAPITALS}.txt`]: text, "vendor/package.json": "{" });
+    const broken = (text) => fileList({ "package.json": manifest({ kind: "connector" }, { files: ["vendor"] }), [`${CAPITALS}.txt`]: text, "vendor/package.json": "{" });
     const { findings } = await runExtensionCheck({ files: broken(`${ADDRESS}\n`) });
     expect(findings.map(({ rule }) => rule)).toContain("check.package-unreadable");
     expect(findings).toEqual(findings.map(({ rule, severity }) => ({ rule, severity, message: DETAILS, fix: FIXES[rule] })));
