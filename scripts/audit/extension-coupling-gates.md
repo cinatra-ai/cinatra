@@ -705,7 +705,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      that is written in place in `nodes` is not read. A name in
      `$referenced_components` that holds only a reference to another one is not followed,
      by this rule, by OAS-RUNTIME-004 or by OAS-RUNTIME-010: a step that is listed under
-     such a second name is not judged, and an edge to it counts for no step. Not judged is
+     such a second name is not judged, and an edge to it counts for no step. A step that
+     is written out whole under two names counts as two: an edge to one gives nothing to
+     the other. Not judged is
      whether the source of an edge runs before the step that takes the value, whether
      the types at both ends fit, and whether a list has a title twice. They warn for
      some flows that the flow service may take: a value from a start step that is written in place, a flow
