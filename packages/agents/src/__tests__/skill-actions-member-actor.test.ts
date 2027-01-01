@@ -41,7 +41,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
 vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readTeamsForUser: async () => [],
-  readProjectGrantsForUser: async () => [],
+  readProjectGrantsForUserInOrg: async () => [],
 }));
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),

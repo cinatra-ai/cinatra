@@ -60,7 +60,7 @@ export type ExtensionPermissionsClientProps = {
   /**
    * Optional override for the redirect target after a self-removal that
    * loses access. When omitted, PermissionsForm falls back to a kind-derived
-   * default (/skills, /configuration/extensions, etc).
+   * default (/skills, /configuration/extensions/installations, etc).
    */
   selfRemoveRedirect?: string;
   /** Optional helper-text overrides forwarded verbatim. */

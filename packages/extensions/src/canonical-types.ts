@@ -1191,3 +1191,11 @@ export function installedAudienceWithinDeclaredCeiling(
       return false; // unknown scope vocabulary — fail closed
   }
 }
+
+/**
+ * The organisation rule of an install row: only an explicit null is platform-wide;
+ * a row of one organisation serves that organisation, and a missing field none.
+ */
+export function installServesOrg(rowOrg: unknown, orgId: string): boolean {
+  return rowOrg === null || rowOrg === orgId;
+}

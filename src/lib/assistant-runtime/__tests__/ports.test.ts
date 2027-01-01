@@ -17,7 +17,7 @@ function cfg(overrides: Record<string, unknown> = {}) {
   });
 }
 
-const ASSISTANT = { assistant: "assistant-1" };
+const ASSISTANT = { assistant: "assistant-1", assistantPackageName: "@acme/test-assistant" };
 
 describe("buildAssistantRuntimeConfig", () => {
   it("names the assistant the config belongs to (cinatra#7915)", () => {
@@ -27,6 +27,8 @@ describe("buildAssistantRuntimeConfig", () => {
   it("qualifies skillBundle slugs with the default namespace and picks skillBundle[0] as the system skill", () => {
     const rt = buildAssistantRuntimeConfig(cfg(), ASSISTANT);
     expect(rt.skillIdNamespace).toBe(DEFAULT_SKILL_ID_NAMESPACE);
+    // The package is the assistant's own and never the shared namespace.
+    expect(rt.assistantPackageName).toBe("@acme/test-assistant");
     expect(rt.skillIds).toEqual([
       `${DEFAULT_SKILL_ID_NAMESPACE}:core-skill`,
       `${DEFAULT_SKILL_ID_NAMESPACE}:extra-skill`,

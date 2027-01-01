@@ -20,6 +20,7 @@
 import type { HostPortName } from "./host-context";
 import type { ExtensionDependency } from "./dependencies";
 import type { ConsumedPrimitive } from "./consumes";
+import type { LlmCapability } from "./llm-provider-contract";
 import type { DashboardContributionManifest } from "./dashboard-contribution-contract";
 
 /**
@@ -98,20 +99,30 @@ export type ConnectorSettingsOwner = "person" | "organization" | "installation";
  * opaque keys; it has no list of them.
  */
 export type ConnectorCategoryDeclaration =
-  | {
+  | ({
       /** The category this connector is the category connector of. */
       is: string;
       /** The name of the category that people read. */
       label: string;
-      /** `false`: the category connector works without a provider. Default `true`. */
-      needsProvider?: boolean;
       /** The other categories this connector is a provider for. */
       provides?: string[];
-    }
+    } & (
+      | { needsProvider?: true; providers: { capability: string; functions: [string, ...string[]] } }
+      | { needsProvider: false; providers?: never }
+    ))
   | {
+      is?: never;
+      label?: never;
+      needsProvider?: never;
+      providers?: never;
       /** The categories this connector is a provider for. */
       provides: string[];
     };
+
+/** One need for a model provider (`cinatra.llmRequirements`): at least one of the two keys. */
+type LlmRequirement =
+  | { preferredProvider: string; capabilityRequired?: LlmCapability }
+  | { preferredProvider?: string; capabilityRequired: LlmCapability };
 
 /** The `cinatra` manifest block (additive fields marked). */
 export type CinatraManifest = {
@@ -307,6 +318,14 @@ export type CinatraManifest = {
    * Core does not read them yet (ABI 2.22.0, cinatra#4526).
    */
   signInMethods?: string[];
+  /**
+   * Agent only (cinatra#7022). What the flow needs from a model provider: one item
+   * for each different need that `cinatra/oas.json` states, with the provider it
+   * prefers, the capability it requires, or both. The flow stays the source of
+   * truth, and the packaging steps of the application write this from it. It is no
+   * dependency on a connector.
+   */
+  llmRequirements?: [LlmRequirement, ...LlmRequirement[]];
 
   /**
    * Manifest-declared env-override layer (cinatra#982): a map from a

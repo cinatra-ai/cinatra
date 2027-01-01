@@ -86,7 +86,7 @@ import { LIFECYCLE_VIEW_SCHEMA_VERSION, ReviewGateCard } from "./review-gate-car
 // (cinatra#3007) from that same module.
 import { ReviewGateBlocked, ReviewGatePlaceholder, shortRunReference } from "./review-gate-states";
 import { toast } from "@/lib/cinatra-toast";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 // Shared gate-submit payload builders (cinatra#853) — the WayFlow
 // user_envelope attachment wrap, the setup/grouped/mid-run resume-payload
 // discrimination, and the #817 context-selector envelope synthesis all
@@ -113,6 +113,7 @@ import {
   setupFieldRendererValue,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
+  nameTypedText,
   withGateBoxAnswer,
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
@@ -1321,9 +1322,14 @@ export function AgenticRunPanel({
       clearAttachmentsOnSuccess: boolean;
       errorMode: "rethrow" | "toast";
       holdKey?: string | null;
+      automatic?: boolean;
     }) => {
       // Reported unsendable: nothing is sent and nothing is changed.
       if (args.holdKey !== undefined && gateValidity.isHeld(args.holdKey)) return;
+      if (args.automatic) {
+        const outcome = await readListAgain(args.reviewTaskId).catch(() => null);
+        if (!outcome?.ok || latestHitlContextRef.current?.reviewTaskId !== args.reviewTaskId) return;
+      }
       if (args.trackApproving) setIsApproving(true);
       // This submit's own token: a failure below releases only what it added,
       // never the pair or the claim of another submit (cinatra#3080).
@@ -1353,6 +1359,7 @@ export function AgenticRunPanel({
           }),
         );
       }
+      if (args.automatic) return;
       // The person's answer is put into the text the run resumes with
       // (cinatra#5649), for every road into this submit; an answer put into
       // words here takes the pending attachments with it.
@@ -1587,7 +1594,8 @@ export function AgenticRunPanel({
         reviewTaskId: ctx.reviewTaskId,
         xRenderer: ctx.xRenderer,
         payload: send.payload,
-        trackApproving: true,
+        automatic: send.automatic,
+        trackApproving: !send.automatic,
         suppressGate: true,
         clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,
         errorMode: "toast",
@@ -3006,9 +3014,18 @@ export function AgenticRunPanel({
   // THE PUBLISH CARD (cinatra#4150), keyed by the run under this panel's own `run_card` declaration. It stands down
   // inside a conversation host for the hitl screen's reason, and draws nothing with no decision. ONE element, drawn by
   // exactly one of the two arms below.
+  // UNTIL THE FIRST PUBLISH READ ENDS, a wait with no screen of its own may be a publish gate or an ordinary approval
+  // (cinatra#7876). The run page draws the card's loading reading, which names no decision, and holds back the general
+  // approval box until the read answers or fails.
+  const awaitingPublishRead =
+    panelMountsHitlScreenCard &&
+    publishRead.firstReadPending === true &&
+    isPendingApproval &&
+    !effectiveHitlContext?.xRenderer &&
+    !(parkedWithNoGate && gateGoneOnResume);
   const publishCard = panelMountsHitlScreenCard ? (
     <LifecycleCardSurfaceProvider host="run_card">
-      <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />
+      <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} awaitingFirstRead={awaitingPublishRead} />
     </LifecycleCardSurfaceProvider>
   ) : null;
 
@@ -3464,7 +3481,7 @@ export function AgenticRunPanel({
                         await performGateSubmit({
                           reviewTaskId: effectiveHitlContext.reviewTaskId,
                           xRenderer: effectiveHitlContext.xRenderer,
-                          payload,
+                          payload: nameTypedText({ reviewTaskId: effectiveHitlContext.reviewTaskId, schema: effectiveHitlContext.inputSchema, xRenderer: effectiveHitlContext.xRenderer }, payload),
                           payloadFieldName,
                           trackApproving: false,
                           suppressGate: false,
@@ -3567,7 +3584,7 @@ export function AgenticRunPanel({
         // that can never resolve, because the gate it waits for is decided and
         // gone. The surface draws its blocked state instead.
         <ReviewGateBlocked reason="no-longer-pending" />
-      ) : isPendingApproval ? (
+      ) : isPendingApproval && !awaitingPublishRead ? (
         // Standard HITL approval banner (tool-call gate without x-renderer).
         // cinatra#2444 — the decision for an actively-watched run is taken
         // INLINE: the shared renderApprovalActionsRow (the same machinery the

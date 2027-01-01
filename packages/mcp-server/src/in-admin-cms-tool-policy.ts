@@ -60,18 +60,18 @@
 //
 // TRUE-IoC (core→extension instance-coupling ban): this policy's code names
 // NO extension package and NO extension tool. WHICH dispatched agent runs
-// are in-admin CMS content editors is resolved by the HOST from the generated
+// are in-admin CMS content editors is resolved by the HOST from the generated and recorded
 // `relayAgentPackage` bindings — the same manifest-driven source
 // (`cinatra.widgetStream.relayAgentPackage`) the widget-stream relay already
 // uses (see src/lib/widget-stream-agents.server.ts,
-// `isInAdminCmsContentEditorPackage`), and the tool list from those agents'
+// `contentEditorToolOffer`), and the tool list from those agents'
 // declarations (`inAdminCmsContentEditorDeclaredTools`, same file). The host
 // passes both into {@link resolveAgentRunCinatraMcpAllowedTools}.
 // ---------------------------------------------------------------------------
 
 /**
  * Resolve the cinatra self-MCP `allowedTools` value for a dispatched agent run.
- * `isInAdminCmsContentEditor` is decided by the HOST from the generated
+ * `isInAdminCmsContentEditor` is decided by the HOST from the generated and recorded
  * `relayAgentPackage` bindings (no extension package is named here — see the
  * module header). For an in-admin CMS content-editor run the result is
  * `contentEditorTools` (a fresh mutable copy for the

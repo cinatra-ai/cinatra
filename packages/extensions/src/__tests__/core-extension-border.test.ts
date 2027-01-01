@@ -189,7 +189,7 @@ const sharedScan: GateModule["scanRepository"] = (input) => {
 };
 const gate: GateModule = { ...loadedGate, scanRepository: sharedScan };
 
-const PACKS = new Set(["@cinatra-ai/blog-pipeline-agent", "@cinatra-ai/screenshot-artifact"]);
+const PACKS = new Set(["@cinatra-ai/story-pipeline-agent", "@cinatra-ai/page-capture-artifact"]);
 const WORKSPACE = new Set(["@cinatra-ai/agents", "@cinatra-ai/extensions", "@cinatra-ai/chat"]);
 
 function scan(file: string, text: string): Finding[] {
@@ -200,32 +200,32 @@ describe("core/extension border — fixture detection per crossing class", () =>
   it("catches a pack's physical table name spelled in core", () => {
     const found = scan(
       "src/lib/blog/stored-ideas-gate.ts",
-      'export const IDEA_RELATION_TABLE = "ext_cinatra_ai_blog_pipeline_agent_idea_drafts";\n',
+      'export const IDEA_RELATION_TABLE = "ext_cinatra_ai_story_pipeline_agent_idea_drafts";\n',
     );
     expect(found.map((f) => f.rule)).toContain("pack-table-literal");
     expect(found[0].line).toBe(1);
-    expect(found[0].detail).toBe("ext_cinatra_ai_blog_pipeline_agent_idea_drafts");
+    expect(found[0].detail).toBe("ext_cinatra_ai_story_pipeline_agent_idea_drafts");
   });
 
   it("catches a pack's type id hard-coded in core", () => {
     const found = scan(
       "packages/agents/src/synthetic-core-binding-fixture.tsx",
-      'const BINDING = "@cinatra-ai/blog-pipeline-agent:idea-selection";\n',
+      'const BINDING = "@cinatra-ai/story-pipeline-agent:idea-selection";\n',
     );
     expect(found.map((f) => f.rule)).toEqual(["pack-type-id-in-core"]);
-    expect(found[0].detail).toBe("@cinatra-ai/blog-pipeline-agent:idea-selection");
+    expect(found[0].detail).toBe("@cinatra-ai/story-pipeline-agent:idea-selection");
   });
 
   it("catches a package-name branch in product code", () => {
     const found = scan(
       "src/lib/router.ts",
-      'if (packageName === "@cinatra-ai/blog-pipeline-agent") { return special(); }\n',
+      'if (packageName === "@cinatra-ai/story-pipeline-agent") { return special(); }\n',
     );
     expect(found.map((f) => f.rule)).toEqual(["pack-package-name-branch"]);
   });
 
   it("catches the reversed package-name branch too", () => {
-    const found = scan("src/lib/router.ts", 'if ("@cinatra-ai/screenshot-artifact" !== name) {}\n');
+    const found = scan("src/lib/router.ts", 'if ("@cinatra-ai/page-capture-artifact" !== name) {}\n');
     expect(found.map((f) => f.rule)).toEqual(["pack-package-name-branch"]);
   });
 
@@ -233,7 +233,7 @@ describe("core/extension border — fixture detection per crossing class", () =>
     const found = scan(
       "src/lib/artifacts/featured-image-fields.ts",
       [
-        'const TYPE = "@cinatra-ai/screenshot-artifact:picture";',
+        'const TYPE = "@cinatra-ai/page-capture-artifact:picture";',
         'export const FEATURED_PLACEMENT = "featured" as const;',
       ].join("\n") + "\n",
     );
@@ -252,7 +252,7 @@ describe("core/extension border — fixture detection per crossing class", () =>
   it("catches a package-name branch written as a switch case", () => {
     const found = scan(
       "src/lib/router.ts",
-      'switch (name) { case "@cinatra-ai/blog-pipeline-agent": return a(); }\n',
+      'switch (name) { case "@cinatra-ai/story-pipeline-agent": return a(); }\n',
     );
     expect(found.map((f) => f.rule)).toEqual(["pack-package-name-branch"]);
   });
@@ -260,23 +260,23 @@ describe("core/extension border — fixture detection per crossing class", () =>
   it("catches a pack-named admission in a lower-camel tool set too", () => {
     const found = gate.scanScopedToolAdmissions({
       file: "src/lib/x.ts",
-      text: 'const runScopedTools = new Set(["objects_save", "blog_pipeline_ideas"]);\n',
+      text: 'const runScopedTools = new Set(["objects_save", "story_pipeline_ideas"]);\n',
       packs: PACKS,
     });
-    expect(found.map((f) => f.detail)).toEqual(["blog_pipeline_ideas"]);
+    expect(found.map((f) => f.detail)).toEqual(["story_pipeline_ideas"]);
   });
 
   it("counts a repeated crossing so a second occurrence cannot ride the first entry", () => {
     const found = scan(
       "src/lib/x.ts",
       [
-        'const a = "ext_cinatra_ai_blog_pipeline_agent_idea_drafts";',
-        'const b = "ext_cinatra_ai_blog_pipeline_agent_idea_drafts";',
+        'const a = "ext_cinatra_ai_story_pipeline_agent_idea_drafts";',
+        'const b = "ext_cinatra_ai_story_pipeline_agent_idea_drafts";',
       ].join("\n") + "\n",
     );
     expect(found.map((f) => f.detail)).toEqual([
-      "ext_cinatra_ai_blog_pipeline_agent_idea_drafts",
-      "ext_cinatra_ai_blog_pipeline_agent_idea_drafts (occurrence 2)",
+      "ext_cinatra_ai_story_pipeline_agent_idea_drafts",
+      "ext_cinatra_ai_story_pipeline_agent_idea_drafts (occurrence 2)",
     ]);
   });
 
@@ -289,12 +289,12 @@ describe("core/extension border — fixture detection per crossing class", () =>
         '  "artifacts_list",',
         '  "artifacts_get",',
         '  "artifact_content_read",',
-        '  "blog_pipeline_ideas",',
+        '  "story_pipeline_ideas",',
         "]);",
       ].join("\n"),
       packs: PACKS,
     });
-    expect(found.map((f) => f.detail)).toEqual(["blog_pipeline_ideas"]);
+    expect(found.map((f) => f.detail)).toEqual(["story_pipeline_ideas"]);
     expect(found[0].rule).toBe("pack-named-passthrough");
   });
 
@@ -311,8 +311,8 @@ describe("core/extension border — fixture detection per crossing class", () =>
       doc: {
         exceptions: [],
         embeddedSkills: [
-          "@cinatra-ai/media-transcript-agent :: skills/transcribe-media/SKILL.md",
-          "@cinatra-ai/screenshot-artifact :: skills/screenshot-matcher/SKILL.md",
+          "@cinatra-ai/recording-notes-agent :: skills/note-recording/SKILL.md",
+          "@cinatra-ai/page-capture-artifact :: skills/page-capture-matcher/SKILL.md",
         ],
       },
     });
@@ -324,7 +324,7 @@ describe("core/extension border — fixture detection per crossing class", () =>
     ]);
     const violations = gate.violationsOf(found, baselined);
     expect(violations.map((f) => f.detail)).toEqual([
-      "embeddedSkills :: @cinatra-ai/screenshot-artifact :: skills/screenshot-matcher/SKILL.md",
+      "embeddedSkills :: @cinatra-ai/page-capture-artifact :: skills/page-capture-matcher/SKILL.md",
     ]);
   });
 
@@ -334,8 +334,8 @@ describe("core/extension border — fixture detection per crossing class", () =>
       doc: {
         exceptions: [],
         embeddedSkills: [
-          "@cinatra-ai/media-transcript-agent :: skills/transcribe-media/SKILL.md",
-          "@cinatra-ai/media-transcript-agent :: skills/transcribe-media/SKILL.md",
+          "@cinatra-ai/recording-notes-agent :: skills/note-recording/SKILL.md",
+          "@cinatra-ai/recording-notes-agent :: skills/note-recording/SKILL.md",
         ],
       },
     });
@@ -345,8 +345,8 @@ describe("core/extension border — fixture detection per crossing class", () =>
 
   it("does not flag a pack named only in a comment", () => {
     const text = [
-      '// A run of "@cinatra-ai/blog-pipeline-agent:idea-selection" declares its own type.',
-      "/* ext_cinatra_ai_blog_pipeline_agent_idea_drafts is the pack's own table. */",
+      '// A run of "@cinatra-ai/story-pipeline-agent:idea-selection" declares its own type.',
+      "/* ext_cinatra_ai_story_pipeline_agent_idea_drafts is the pack's own table. */",
       "export const ok = 1;",
     ].join("\n");
     expect(scan("src/lib/notes.ts", text)).toEqual([]);
@@ -370,7 +370,7 @@ describe("core/extension border — fixture detection per crossing class", () =>
   it("does not mistake a URL inside a string for a comment", () => {
     const found = scan(
       "src/lib/x.ts",
-      'const u = "https://example.invalid/a"; const t = "@cinatra-ai/blog-pipeline-agent:idea";\n',
+      'const u = "https://example.invalid/a"; const t = "@cinatra-ai/story-pipeline-agent:idea";\n',
     );
     expect(found.map((f) => f.rule)).toEqual(["pack-type-id-in-core"]);
   });
@@ -392,10 +392,9 @@ describe("core/extension border — the repository itself", () => {
     }
   });
 
-  it("carries the standing debt the audit named", () => {
-    const baseline = gate.readBaseline(BASELINE_PATH);
-    const keys = [...baseline.keys].join("\n");
-    expect(keys).toContain("src/lib/blog");
+  it('the folder src/lib/blog is gone and no recorded key contains "src/lib/blog" (cinatra#4864)', () => {
+    expect(existsSync(path.join(REPO_ROOT, "src/lib/blog"))).toBe(false);
+    expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain("src/lib/blog");
   });
 
   it("records the drafts review screen no longer: the screen left core (cinatra#4852)", () => {
@@ -476,34 +475,34 @@ describe("core/extension border — evasions the scanner must not fall for", () 
     // behaviour past it.
     const found = scan(
       "src/lib/x.ts",
-      'const SPECIAL = ["@cinatra-ai/blog-pipeline-agent"];\nif (SPECIAL.includes(pkg)) special();\n',
+      'const SPECIAL = ["@cinatra-ai/story-pipeline-agent"];\nif (SPECIAL.includes(pkg)) special();\n',
     );
     expect(found.map((f) => f.rule)).toEqual(["pack-package-name-branch"]);
-    expect(found[0].detail).toBe("@cinatra-ai/blog-pipeline-agent");
+    expect(found[0].detail).toBe("@cinatra-ai/story-pipeline-agent");
   });
 
   it("names a pack used as a computed object key", () => {
-    const found = scan("src/lib/x.ts", 'const forms = { ["@cinatra-ai/blog-pipeline-agent"]: ["title"] };\n');
+    const found = scan("src/lib/x.ts", 'const forms = { ["@cinatra-ai/story-pipeline-agent"]: ["title"] };\n');
     expect(found.map((f) => f.rule)).toEqual(["pack-package-name-branch"]);
   });
 
   it("reports a pack name only once, not once per matching rule shape", () => {
-    const found = scan("src/lib/x.ts", 'if (pkg === "@cinatra-ai/blog-pipeline-agent") go();\n');
+    const found = scan("src/lib/x.ts", 'if (pkg === "@cinatra-ai/story-pipeline-agent") go();\n');
     expect(found.filter((f) => f.rule === "pack-package-name-branch")).toHaveLength(1);
   });
 
   it("catches a type id declared under the pack's bare stem, not its package name", () => {
-    // `@cinatra-ai/email-artifacts` declares `@cinatra-ai/email:*`. Reading only
+    // `@cinatra-ai/letter-artifacts` declares `@cinatra-ai/letter:*`. Reading only
     // the package spelling made every restatement of those types invisible.
-    const packs = new Set(["@cinatra-ai/email-artifacts"]);
+    const packs = new Set(["@cinatra-ai/letter-artifacts"]);
     const found = gate.scanTextForCrossings({
       file: "packages/objects/src/integration/register-types.ts",
-      text: 'registerType({ type: "@cinatra-ai/email:recipient", schema });\n',
+      text: 'registerType({ type: "@cinatra-ai/letter:recipient", schema });\n',
       packs,
       workspacePackages: WORKSPACE,
     });
     expect(found.map((f) => f.rule)).toEqual(["pack-type-id-in-core"]);
-    expect(found[0].message).toContain("@cinatra-ai/email-artifacts");
+    expect(found[0].message).toContain("@cinatra-ai/letter-artifacts");
   });
 
   it("does not read a host namespace as a pack merely because a pack name starts with it", () => {
@@ -515,25 +514,25 @@ describe("core/extension border — evasions the scanner must not fall for", () 
   });
 
   it("catches an admission spelled through a same-file constant", () => {
-    // `new Set([...GENERIC, BLOG_TOOL])` admits the tool exactly as the inline
+    // `new Set([...GENERIC, STORY_TOOL])` admits the tool exactly as the inline
     // literal does; only the literal form was read before.
     const found = gate.scanScopedToolAdmissions({
       file: "src/lib/extension-scoped-tools.ts",
       text:
-        'const BLOG_TOOL = "blog_pipeline_ideas";\n' +
-        "export const EXTENSION_SCOPED_TOOLS = new Set([...GENERIC_TOOLS, BLOG_TOOL]);\n",
+        'const STORY_TOOL = "story_pipeline_ideas";\n' +
+        "export const EXTENSION_SCOPED_TOOLS = new Set([...GENERIC_TOOLS, STORY_TOOL]);\n",
       packs: PACKS,
     });
     expect(found).toHaveLength(1);
-    expect(found[0].detail).toBe("blog_pipeline_ideas");
+    expect(found[0].detail).toBe("story_pipeline_ideas");
   });
 
   it("keeps a real crossing that sits after a regular expression holding a slash", () => {
     // Without regex-literal state the masker read the `/` inside the character
     // class as a block comment and blanked the rest of the file — losing the
     // crossing on the next line.
-    const text = 'const delimiter = /[/*]/;\nconst TYPE = "@cinatra-ai/blog-pipeline-agent:idea";\n';
-    expect(gate.maskComments(text)).toContain("@cinatra-ai/blog-pipeline-agent:idea");
+    const text = 'const delimiter = /[/*]/;\nconst TYPE = "@cinatra-ai/story-pipeline-agent:idea";\n';
+    expect(gate.maskComments(text)).toContain("@cinatra-ai/story-pipeline-agent:idea");
     const found = scan("src/lib/x.ts", text);
     expect(found.map((f) => f.rule)).toEqual(["pack-type-id-in-core"]);
     expect(found[0].line).toBe(2);
@@ -566,51 +565,51 @@ describe("core/extension border — the text reading of type ids reads whole par
 
   it("reads a whole-literal id in single quotes, double quotes and a backtick without a substitution", () => {
     const text = [
-      "const a = '@cinatra-ai/blog-pipeline:idea';",
-      'const b = "@cinatra-ai/blog-pipeline:draft";',
-      "const c = `@cinatra-ai/blog-pipeline:outline`;",
+      "const a = '@cinatra-ai/story-pipeline:idea';",
+      'const b = "@cinatra-ai/story-pipeline:draft";',
+      "const c = `@cinatra-ai/story-pipeline:outline`;",
     ].join("\n");
     expect(ids("src/lib/x.ts", text)).toEqual([
-      "1 @cinatra-ai/blog-pipeline:idea",
-      "2 @cinatra-ai/blog-pipeline:draft",
-      "3 @cinatra-ai/blog-pipeline:outline",
+      "1 @cinatra-ai/story-pipeline:idea",
+      "2 @cinatra-ai/story-pipeline:draft",
+      "3 @cinatra-ai/story-pipeline:outline",
     ]);
   });
 
   it("RED: reads a whole id written as JSX text", () => {
-    expect(ids("src/app/panel.tsx", "export const P = () => <p>  @cinatra-ai/blog-pipeline:idea </p>;\n")).toEqual([
-      "1 @cinatra-ai/blog-pipeline:idea",
+    expect(ids("src/app/panel.tsx", "export const P = () => <p>  @cinatra-ai/story-pipeline:idea </p>;\n")).toEqual([
+      "1 @cinatra-ai/story-pipeline:idea",
     ]);
   });
 
   it("reads an id written as an object key and inside an `as const` array", () => {
     const text = [
-      'const LABELS = { "@cinatra-ai/blog-pipeline:idea": "Idea", ["@cinatra-ai/blog-pipeline:draft"]: "Draft" };',
-      'const TYPES = ["@cinatra-ai/blog-pipeline:outline", "@cinatra-ai/screenshot:picture"] as const;',
+      'const LABELS = { "@cinatra-ai/story-pipeline:idea": "Idea", ["@cinatra-ai/story-pipeline:draft"]: "Draft" };',
+      'const TYPES = ["@cinatra-ai/story-pipeline:outline", "@cinatra-ai/page-capture:picture"] as const;',
     ].join("\n");
     expect(ids("src/lib/x.ts", text)).toEqual([
-      "1 @cinatra-ai/blog-pipeline:idea",
-      "1 @cinatra-ai/blog-pipeline:draft",
-      "2 @cinatra-ai/blog-pipeline:outline",
-      "2 @cinatra-ai/screenshot:picture",
+      "1 @cinatra-ai/story-pipeline:idea",
+      "1 @cinatra-ai/story-pipeline:draft",
+      "2 @cinatra-ai/story-pipeline:outline",
+      "2 @cinatra-ai/page-capture:picture",
     ]);
   });
 
   it("RED: an id-like value with a dot or a slash in its local part is not a type id", () => {
     const text = [
-      'const a = "@cinatra-ai/blog-pipeline:idea.v2";',
-      "const b = '@cinatra-ai/blog-pipeline:ideas/list';",
-      "const c = `@cinatra-ai/blog-pipeline:./draft`;",
+      'const a = "@cinatra-ai/story-pipeline:idea.v2";',
+      "const b = '@cinatra-ai/story-pipeline:ideas/list';",
+      "const c = `@cinatra-ai/story-pipeline:./draft`;",
     ].join("\n");
     expect(ids("src/lib/x.ts", text)).toEqual([]);
   });
 
   it("an id in a comment, a URL, a template with a substitution or an id-shaped text of no lock namespace is no finding", () => {
     const text = [
-      '// "@cinatra-ai/blog-pipeline:idea" is named in a comment',
-      '/* "@cinatra-ai/blog-pipeline:draft" */',
-      'const u = "https://example.invalid/@cinatra-ai/blog-pipeline:idea";',
-      "const t = `${prefix}@cinatra-ai/blog-pipeline:idea`;",
+      '// "@cinatra-ai/story-pipeline:idea" is named in a comment',
+      '/* "@cinatra-ai/story-pipeline:draft" */',
+      'const u = "https://example.invalid/@cinatra-ai/story-pipeline:idea";',
+      "const t = `${prefix}@cinatra-ai/story-pipeline:idea`;",
       'const o = "@cinatra-ai/unpinned:idea";',
       'const h = "@cinatra-ai/host:wordpress-mcp";',
       'const w = "@cinatra-ai/agents:run";',
@@ -1468,7 +1467,7 @@ const floorFixture: FloorFixture = (await import(
 describe("core/extension border — the floor is compared with the base branch", () => {
   // The gate's own ledger path (the old config/ path on the base tree of the move).
   const FLOOR = gate.FLOOR_FILE;
-  const KEY = "src/lib/example-module.ts::@cinatra-ai/web-research-agent:finding";
+  const KEY = "src/lib/example-module.ts::@cinatra-ai/desk-research-agent:finding";
   const REASON = "a crossing recorded in a fixture ledger, with its reason";
   const typeEntry = () => ({ rule: "pack-type-id-in-core", key: KEY, reason: REASON });
   const domainEntry = (lines: number) => ({
@@ -1654,7 +1653,7 @@ describe("core/extension border — pack-step-kind-in-core", () => {
   it("the real table has no pack-named kind and only the recorded kinds are unused", () => {
     const r = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
     const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
-    const keys = ["final-list-review", "scrape-schema-review", "wayflow-setup-form"].map((k) => `packages/agents/src/register-default-renderers.ts::${k}`);
+    const keys = ["wayflow-setup-form"].map((k) => `packages/agents/src/register-default-renderers.ts::${k}`);
     for (const rule of ["pack-step-kind-in-core", "unused-step-kind"]) {
       const expected = rule === "unused-step-kind" ? keys : [];
       expect(doc.rules).toContain(rule);
@@ -4002,7 +4001,7 @@ describe("core/extension border — pack-slug-in-core-root-json", () => {
       const found = r.findings.filter((f) => f.rule === RULE).map((f) => `${f.file}::${f.detail}`).sort();
       const doc = JSON.parse(readFileSync(BASELINE_PATH, "utf8"));
       expect(doc.rules).toContain(RULE);
-      expect(found.length).toBeGreaterThan(0);
+      expect(found).toEqual([]);
       expect(doc.entries.filter((x: { rule: string }) => x.rule === RULE).map((x: { key: string }) => x.key).sort()).toEqual(found);
     }, 120_000);
   });
@@ -7493,7 +7492,46 @@ describe("core/extension border — vendor-short-name-type-in-core", () => {
     expect(read(text, "src/lib/x.ts")).toEqual([]);
   });
 
-  it("passes the neighbours: port names, set members, tags, other generic types, comments and strings, closed sets", () => {
+  // cinatra#7325. Whatever takes the type argument, one string in it names one extension's entry.
+  it.each<[form: string, text: (name: string) => string, taker: string, file?: string]>([
+    ["a type", (n) => `export type A = ConnectionRow<"${n}">;`, "ConnectionRow"],
+    ["a type of a namespace", (n) => `export type A = rows.Row<"${n}">;`, "rows.Row"],
+    ["a table type", (n) => `export type A = Record<"${n}", string>;`, "Record"],
+    ["a later argument", (n) => `export type A = Row<string, "${n}">;`, "Row"],
+    ["a template", (n) => `export type A = Row<\`${n}\`>;`, "Row"],
+    ["parentheses", (n) => `export type A = Row<("${n}")>;`, "Row"],
+    ["an argument inside another one", (n) => `export type A = Promise<Row<"${n}">>;`, "Row"],
+    ["the first argument of a picking type", (n) => `export type A = Extract<"${n}", Names>;`, "Extract"],
+    ["a call", (n) => `connectionFor<"${n}">();`, "connectionFor"],
+    ["a call of a member", (n) => `rows.of<"${n}">(1);`, "rows.of"],
+    ["a new object", (n) => `new Row<"${n}">();`, "Row"],
+    ["a function that is not called", (n) => `const a = connectionFor<"${n}">;`, "connectionFor"],
+    ["a tagged template", (n) => `row<"${n}">\`x\`;`, "row"],
+    ["an extends clause", (n) => `class A extends Row<"${n}"> {}`, "Row"],
+    ["the type of a value", (n) => `type A = typeof connectionFor<"${n}">;`, "connectionFor"],
+    ["an imported type", (n) => `type A = import("./rows").Row<"${n}">;`, "Row"],
+    ["an element", (n) => `const a = <Row<"${n}">></Row>;`, "Row", "src/app/x/page.tsx"],
+    ["an element without a body", (n) => `const a = <Row<"${n}"> />;`, "Row", "src/app/x/page.tsx"],
+    ["a JavaScript file", (n) => `/** @type {Row<"${n}">} */\nexport const a = 1;`, "Row", "src/lib/x.mjs"],
+  ])("reads a short name that is one type argument: %s", (_form, text, taker, file = "src/lib/x.ts") => {
+    expect(read(text("quill"), file)).toEqual([`${RULE} 1 quill vs ${taker} (type argument)`]);
+    expect(read(text("local"), file)).toEqual([]);
+    // "relay" is a host port name here.
+    expect(read(text("relay"), file)).toEqual([]);
+  });
+
+  it("does not read a type argument that is more than one string", () => {
+    const text = [
+      'export type A = Row<"quill" | "local">;',
+      'export type B = Row<{ kind: "quill" }>;',
+      'export type C = Row<["quill"]>;',
+      'export type D<N = "quill"> = Row<N>;',
+      'export type E = Row<"quill-row">;',
+    ].join("\n");
+    expect(read(text)).toEqual([]);
+  });
+
+  it("passes the neighbours: port names, set members, tags, comments and strings, closed sets", () => {
     const text = [
       "type Ctx = { quill: number; relay: number; local: number };",
       'export type A = Ctx["relay"];',
@@ -7501,8 +7539,6 @@ describe("core/extension border — vendor-short-name-type-in-core", () => {
       'export type C = Ctx["local"];',
       'export type S = "quill" | "zip";',
       'export type T = { source: "quill"; provider: "quill" | "local"; kind: "quill" };',
-      'export type U = Record<"quill", number>;',
-      'export type V = Set<"quill">;',
       'export const w = (x: unknown): x is "quill" => typeof x === "string";',
       '// export type X = Ctx["quill"];',
       "export const y = 'export type Y = Ctx[\"quill\"];';",
@@ -9614,7 +9650,10 @@ describe("core/extension border — more vendor name positions", () => {
   const FUNCTION = "vendor-name-in-local-function";
   const VALUE = "vendor-name-in-permitted-value";
   const ARGUMENT = "vendor-name-in-call-argument";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE, ARGUMENT];
+  const OBJECT = "vendor-name-in-call-object";
+  const LIST = "vendor-name-in-call-list";
+  const ATTRIBUTE = "vendor-name-in-jsx-attribute";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE, ARGUMENT, OBJECT, LIST, ATTRIBUTE];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -10324,6 +10363,11 @@ describe("core/extension border — more vendor name positions", () => {
     `${ARGUMENT}::packages/skills/src/skill-source.ts::argument github: of startsWith carries github`,
     `${ARGUMENT}::packages/skills/src/mcp/client/deterministic-client.ts::argument skills_packages_install_from_github of invoke carries github`,
     ...["ARCHIVE_HOSTS", "OWNER_PATTERN", "REPO_PATTERN", "SYNC_MARKER"].map((name) => `${CONSTANT}::packages/skills/src/github.ts::constant GITHUB_${name} carries github`),
+    // The origin that core records for an imported agent.
+    ...["agent-creation-request-handlers", "handlers"].map((name) => `${OBJECT}::packages/agents/src/mcp/${name}.ts::object value github of updateAgentTemplateOrigin carries github`),
+    // The same host, and the names of two color themes of a library.
+    `${LIST}::packages/cli/src/extension-source-hosts.mjs::list value github.com of freeze carries github`,
+    ...["dark", "light"].map((theme) => `${LIST}::packages/chat/src/syntax-highlight.ts::list value github-${theme} of createHighlighter carries github`),
     ...["cloneGitHubRepoToDirectory", "getGitHubSyncMarkerPath", "readGitHubSyncMarker", "writeGitHubSyncMarker"].map((name) => `${FUNCTION}::packages/skills/src/github.ts::function ${name} carries github`),
     `${FUNCTION}::packages/skills/src/extension-handler.ts::function takesLegacyGitHubRoad carries github`,
     ...["extension-handler", "index", "mcp/handlers", "skills-store", "storage/git-commit"].map((name) => `${IMPORT}::packages/skills/src/${name}.ts::imports packages/skills/src/github.ts (file github carries github)`),
@@ -10331,7 +10375,17 @@ describe("core/extension border — more vendor name positions", () => {
     ...["github.com", "www.github.com", "codeload.github.com"].map((host) => `${VALUE}::packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value ${host} carries github`),
     `${VALUE}::packages/skills/src/skill-source.ts::list SKILL_SOURCE_ORIGINS value github carries github`,
     `${VALUE}::packages/skills/src/agent-skill-assignability.ts::list PACKAGE_ID_PREFIXES value github: carries github`,
+    // The form on which a person names the repository of an extension.
+    ...["TabsContent", "TabsTrigger"].map((name) => `${ATTRIBUTE}::packages/agents/src/upload-extension-screen-body.tsx::attribute value value github of ${name} carries github`),
+    ...[
+      "data-conformance-id value upload-github-form of form", "data-testid value github-upload-submit of Button", "htmlFor value github-ref of FieldLabel",
+      "htmlFor value github-repo-url of FieldLabel", "id value github-ref of Input", "id value github-repo-url of InputGroupInput",
+    ].map((place) => `${ATTRIBUTE}::packages/agents/src/upload-repository-link-form.tsx::attribute ${place} carries github`),
   ];
+
+  // The files in which core skips folders of a repository it reads. Such a folder's name begins with a dot.
+  const skippedFolders = ["src/lib/agents-store", "packages/skills/src/github", "packages/skills/src/skills-store"]
+    .map((name) => `${LIST}::${name}.ts::list value .`);
 
   it("matches all ledgers to one scan and records an issue for each row", () => {
     const { findings } = gate.scanRepository({ repoRoot: REPO_ROOT, baselinePath: BASELINE_PATH });
@@ -10343,7 +10397,7 @@ describe("core/extension border — more vendor name positions", () => {
       expect(entries.map((row) => row.key).sort(), rule).toEqual(keys);
       // A row without a removing issue is one of the permitted places. Fewer of them is fine.
       const stays = entries.filter((row) => !/cinatra#\d+ removes it\.$/.test(row.reason)).map((row) => `${row.rule}::${row.key}`);
-      expect(stays.filter((key) => !permitted.includes(key))).toEqual([]);
+      expect(stays.filter((key) => !permitted.includes(key) && !skippedFolders.some((start) => key.startsWith(start)))).toEqual([]);
     }
   }, 120_000);
 

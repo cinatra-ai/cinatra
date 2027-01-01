@@ -14,19 +14,23 @@ import { resolveAgentRunCinatraMcpAllowedTools } from "../../../packages/mcp-ser
 // are active here, no longer from a list kept in core. WHICH runs are pinned is
 // unchanged (the bridge's run selection). This file proves:
 //   - on the build-time agents (the real generated maps), the declared union is
-//     EXACTLY the list core carried before;
+//     EXACTLY the list below: what core carried before, and each tool a
+//     pinned agent has declared since;
 //   - an agent installed and approved at run time keeps its declared tools in a
 //     build with no build-time content editor;
 //   - an unapproved runtime agent, a missing or unreadable declaration, and no
 //     content editor at all each give no tool, never all tools.
 
 // The list packages/mcp-server/src/in-admin-cms-tool-policy.ts carried before
-// cinatra#4530, copied here as the reference.
+// cinatra#4530, copied here as the reference, with each tool declared since.
 const FORMER_PINNED_TOOLS = [
   "wordpress_site_tool_call",
   "wordpress_site_tool_write",
   "wordpress_site_tools_list",
   "drupal_node_get",
+  // Declared by the Drupal agent since its pin of 2026-12-30: it reads the page
+  // it is about to change.
+  "drupal_node_read_for_edit",
   "drupal_node_create_draft_revision",
   "drupal_node_update",
   "drupal_node_publish",
@@ -126,6 +130,7 @@ function runtimeDeps(input: {
   const deps: WidgetStreamRuntimeResolveDeps = {
     metadataGrantDeps: {
       query: async <T>(text: string, values?: readonly unknown[]): Promise<T[]> => {
+        if (text.includes("SELECT canon_json")) return input.rows as T[];
         if (text.includes("ORDER BY agent_slug")) {
           return input.rows.filter((r) => r.org_id === null && r.status === "approved") as T[];
         }
@@ -233,10 +238,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// Before cinatra#4530 the host had no reader of the agents' declared tools:
-// red-first-expect: TypeError: widgetStream.inAdminCmsContentEditorDeclaredTools is not a function
 describe.skipIf(realBuildTimeEditors.size === 0)("the pin on the build-time agents (real generated maps)", () => {
-  it("the agents' declared union is exactly the list core carried before", async () => {
+  it("the agents' declared union is exactly the list core carried before and the tools declared since", async () => {
     vi.resetModules();
     const widgetStream = await import("@/lib/widget-stream-agents.server");
     const tools = await widgetStream.inAdminCmsContentEditorDeclaredTools(runtimeDeps({ rows: [] }));
@@ -256,7 +259,6 @@ describe.skipIf(realBuildTimeEditors.size === 0)("the pin on the build-time agen
 });
 
 describe("the pin reads the active content-editor agents' declarations (made-up agents)", () => {
-  // red-first-expect: TypeError: widgetStream.inAdminCmsContentEditorDeclaredTools is not a function
   it("build-time agents: the union of their declarations, an optional entry included", async () => {
     const widgetStream = await loadWith(
       { a: relayEntry("@example/a-agent"), b: relayEntry("@example/b-agent"), c: relayEntry() },
@@ -276,7 +278,7 @@ describe("the pin reads the active content-editor agents' declarations (made-up 
     expect(sorted(tools)).toEqual(["a_read", "b_list", "b_write"]);
   });
 
-  // red-first-expect: TypeError: widgetStream.inAdminCmsContentEditorDeclaredTools is not a function
+  // red-first-expect: TypeError: widgetStream.contentEditorToolOffer is not a function
   it("a build with no build-time content editor keeps the tools of one installed and approved at run time", async () => {
     const widgetStream = await loadWith({ c: relayEntry() }, {});
     const deps = runtimeDeps({
@@ -290,15 +292,16 @@ describe("the pin reads the active content-editor agents' declarations (made-up 
         },
       },
     });
-    expect(await widgetStream.isInAdminCmsContentEditorPackage(RUNTIME_RELAY, deps)).toBe(true);
     const tools = await widgetStream.inAdminCmsContentEditorDeclaredTools(deps);
+    expect(
+      await widgetStream.contentEditorToolOffer({ packageName: RUNTIME_RELAY, orgId: null, editorSource: false }, deps),
+    ).toEqual(tools);
     expect(sorted(tools)).toEqual(["runtime_read", "runtime_write"]);
     // The list applies only to the runs the selection pins; any other run stays unrestricted.
     expect(sorted(resolveAgentRunCinatraMcpAllowedTools(true, null, tools)!)).toEqual(["runtime_read", "runtime_write"]);
     expect(resolveAgentRunCinatraMcpAllowedTools(false, null, tools)).toBeNull();
   });
 
-  // red-first-expect: TypeError: widgetStream.inAdminCmsContentEditorDeclaredTools is not a function
   it("build-time and runtime agents together give the union of both", async () => {
     const widgetStream = await loadWith(
       { a: relayEntry("@example/a-agent") },
@@ -311,7 +314,6 @@ describe("the pin reads the active content-editor agents' declarations (made-up 
     expect(sorted(await widgetStream.inAdminCmsContentEditorDeclaredTools(deps))).toEqual(["a_read", "runtime_read"]);
   });
 
-  // red-first-expect: TypeError: widgetStream.inAdminCmsContentEditorDeclaredTools is not a function
   it("the same runtime agent, not approved, gives no tool", async () => {
     const widgetStream = await loadWith({ c: relayEntry() }, {});
     const deps = runtimeDeps({
@@ -323,7 +325,6 @@ describe("the pin reads the active content-editor agents' declarations (made-up 
 
   // The declaration is taken from the store record that was integrity-verified,
   // never from a second lookup of the store after the verification.
-  // red-first-expect: TypeError: widgetStream.inAdminCmsContentEditorDeclaredTools is not a function
   it("a store record that changes after its verification adds only the verified record's tools", async () => {
     // The connector's own install (the approved grant) and the content-editor
     // agent's install (whose declaration the pin reads) are both in the store.

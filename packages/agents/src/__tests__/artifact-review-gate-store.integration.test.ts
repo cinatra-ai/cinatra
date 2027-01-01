@@ -325,6 +325,32 @@ afterAll(async () => {
     expect(state.status).toBe("pending");
   });
 
+  it("TICKED ROWS: a list of 200 rows is continued without three of them; a key of no row stores nothing (cinatra#7947)", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const list: Target = { artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-2" };
+    const keys = Array.from({ length: 200 }, (_, i) => `row-${i + 1}`);
+    const kept = keys.filter((key) => !["row-3", "row-14", "row-15"].includes(key));
+    const { gateId } = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets: [list] });
+    const go = (rows: string[]) =>
+      submitReviewDecisionCore(
+        {
+          ...mkDecision({ runId, reviewTaskId, disposition: "approve", targets: [list] }),
+          tickedRows: { representationRevisionId: "rev-2", rows },
+        },
+        { ...makeDecidePorts(), readItemRowKeys: async () => keys },
+      );
+
+    const before = await readDecisionRows(gateId);
+    expect(await go([...kept, "row-201"])).toMatchObject({ ok: false, error: { kind: "row-not-in-item" } });
+    expect(await readDecisionRows(gateId)).toEqual(before);
+
+    expect(await go(kept)).toMatchObject({ ok: true, idempotent: false });
+    expect(await go([...kept].reverse())).toMatchObject({ ok: true, idempotent: true });
+    expect(await go(keys)).toMatchObject({ ok: false, error: { kind: "gate-conflict" } });
+    expect(await gateStore.readGateAuditRows(gateId)).toMatchObject([{ ...list, disposition: "approve", tickedRows: kept }]);
+    expect(kept).toHaveLength(197);
+  });
+
   it("OPEN READ: an artifact reads as under review only while a gate of its organization is open on it", async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const artifactId = `art-${randomUUID()}`;
@@ -477,8 +503,8 @@ afterAll(async () => {
 
     const ports = makeDecidePorts({
       provenance: {
-        [aBuild]: { kind: "build-map", packageName: "@cinatra-ai/email-artifacts", digest: null },
-        [aRuntime]: { kind: "runtime", packageName: "@cinatra-ai/blog-post-artifact", digest: "sha256:deadbeef" },
+        [aBuild]: { kind: "build-map", packageName: "@example/letter-artifacts", digest: null },
+        [aRuntime]: { kind: "runtime", packageName: "@example/field-note-artifact", digest: "sha256:deadbeef" },
       },
     });
     const res = await  submitReviewDecisionCore(
@@ -501,10 +527,12 @@ afterAll(async () => {
     const buildRow = audit.find((r) => r.artifactId === aBuild)!;
     expect(buildRow.representationRevisionId).toBe("rev-b");
     expect(buildRow.rendererKind).toBe("build-map");
-    expect(buildRow.rendererPackage).toBe("@cinatra-ai/email-artifacts");
+    expect(buildRow.rendererPackage).toBe("@example/letter-artifacts");
     expect(buildRow.rendererDigest).toBeNull();
     const runtimeRow = audit.find((r) => r.artifactId === aRuntime)!;
+    expect(runtimeRow.representationRevisionId).toBe("rev-r");
     expect(runtimeRow.rendererKind).toBe("runtime");
+    expect(runtimeRow.rendererPackage).toBe("@example/field-note-artifact");
     expect(runtimeRow.rendererDigest).toBe("sha256:deadbeef");
 
     // RESUME-INTENT: exactly one; approve-discriminated; asserts approval.
@@ -707,7 +735,7 @@ afterAll(async () => {
 
     const ports = makeDecidePorts({
       provenance: {
-        [aDraft]: { kind: "build-map", packageName: "@cinatra-ai/markdown-artifact", digest: null },
+        [aDraft]: { kind: "build-map", packageName: "@example/plain-note-artifact", digest: null },
       },
     });
     const res = await submitReviewDecisionCore(
@@ -723,7 +751,7 @@ afterAll(async () => {
     const audit = await gateStore.readGateAuditRows(emit.gateId);
     expect(audit).toHaveLength(1);
     expect(audit[0].rendererKind).toBe("build-map");
-    expect(audit[0].rendererPackage).toBe("@cinatra-ai/markdown-artifact");
+    expect(audit[0].rendererPackage).toBe("@example/plain-note-artifact");
     expect(audit[0].rendererDigest).toBeNull();
     expect(audit[0].representationRevisionId).toBe("rev-md-draft");
     // Rendered, never a fallback: the floor gate counts floor rows, and there is none.
@@ -957,7 +985,7 @@ afterAll(async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const art = `art-${randomUUID()}`;
     const targets = [{ artifactId: art, representationRevisionId: "rev-1" }];
-    await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
+    const { gateId } = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
 
     const auditRow = {
       artifactId: art,
@@ -1000,7 +1028,26 @@ afterAll(async () => {
       }),
     ).rejects.toThrow(/disagrees with the plan disposition/);
 
-    // Neither attempt touched the gate.
+    const before = await readDecisionRows(gateId);
+    for (const disposition of ["comment", "reject"] as const) {
+      await expect(
+        gateStore.commitReviewDecision({
+          runId,
+          reviewTaskId,
+          disposition,
+          terminal: disposition !== "comment",
+          fingerprint: `fp-${randomUUID()}`,
+          comment: "a note",
+          decidedBy: "user-V-reviewer",
+          auditRows: [{ ...auditRow, disposition, tickedRows: ["row-1"] }],
+          dispositionOps: [],
+          resumeIntent: null,
+          suggestionPlan: null,
+        }),
+      ).rejects.toThrow(/audit row tickedRows require "approve"/);
+      expect(await readDecisionRows(gateId)).toEqual(before);
+    }
+
     const gate = await gateStore.readReviewGate(runId, reviewTaskId);
     expect(gate?.status).toBe("pending");
     expect(gate?.resolvedBy).toBeNull();

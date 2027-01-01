@@ -54,7 +54,7 @@ const setupTab = (status: Status) =>
               ],
             },
           },
-          // Declared the other way round: the row still puts Connect first.
+          // The row has its own order, whatever order is declared.
           { component: "action-button", props: { actionId: "remove", label: "Disconnect", role: "disconnect" } },
           { component: "action-button", props: { actionId: "save", label: "Connect", role: "connect" } },
           { component: "status-card", props: { status, label: "Signed in", checkActionId: "probe" } },
@@ -137,10 +137,19 @@ describe("SetupPage draws every component and field kind", () => {
     expect(document.querySelector("b")).toBeNull();
   });
 
-  it("puts Connect before Disconnect in one row", () => {
-    render(<SetupPage page={page()} pageKey="a" onRunAction={ok()} />);
-    const row = button("Connect").parentElement!;
-    expect(within(row).getAllByRole("button").map((b) => b.textContent)).toEqual(["Connect", "Disconnect"]);
+  // Catches: a button that does not work now, another order, a wrong or missing icon, the left end.
+  it.each([
+    ["disconnected", [["Connect", "lucide-plug-connected"]]],
+    ["connected", [["Disconnect", "lucide-unplug"], ["Save", "lucide-save"]]],
+  ] as Array<[Status, string[][]]>)("draws only the buttons that work on a %s card, at the right end", (status, drawn) => {
+    render(<SetupPage page={page(status)} pageKey="a" onRunAction={ok()} />);
+    const row = button(drawn[0][0]).parentElement!;
+    const buttons = within(row).getAllByRole("button");
+    expect(buttons.map((b) => b.textContent)).toEqual(drawn.map(([name]) => name));
+    buttons.forEach((b, i) => expect(b.querySelector("svg")!.classList).toContain(drawn[i][1]));
+    // As drawn: 8px between the buttons, and the narrower space beside an icon that stands first.
+    expect([...row.classList].sort()).toEqual(["flex", "flex-wrap", "gap-2", "justify-end", "pt-2"]);
+    buttons.forEach((b) => expect(b.querySelector("svg")!.getAttribute("data-icon")).toBe("inline-start"));
   });
 
   it("keeps the secret field masked and empty", () => {
@@ -214,7 +223,7 @@ describe("SetupPage hands actions to the caller", () => {
     expect(onRunAction).toHaveBeenCalledTimes(1);
     expect(cardStatus()).toBe("connected");
     expect(button("Check").disabled).toBe(false);
-    expect(button("Connect").disabled).toBe(false);
+    expect(button("Save").disabled).toBe(false);
     expect(button("Disconnect").disabled).toBe(false);
   });
 
@@ -240,30 +249,33 @@ describe("SetupPage hands actions to the caller", () => {
 });
 
 describe("SetupPage Connect and Disconnect", () => {
-  it("keeps Disconnect disabled until the supplied page says connected", async () => {
+  it("draws Disconnect and Save only while the supplied page says connected", async () => {
     const onRunAction = ok();
     const { rerender } = render(<SetupPage page={page()} pageKey="a" onRunAction={onRunAction} />);
-    expect(button("Disconnect").disabled).toBe(true);
-    await click(button("Disconnect"));
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    const names = () => ["Connect", "Disconnect", "Save"].filter((name) => screen.queryByRole("button", { name }));
+    expect(names()).toEqual(["Connect"]);
 
     await click(button("Connect"));
     expect(onRunAction).toHaveBeenLastCalledWith("save", expect.objectContaining({ userName: "ada" }));
-    expect(button("Disconnect").disabled).toBe(true);
+    expect(names()).toEqual(["Connect"]);
 
     rerender(<SetupPage page={page("connected")} pageKey="a" onRunAction={onRunAction} />);
     expect(cardStatus()).toBe("connected");
-    expect(button("Disconnect").disabled).toBe(false);
+    expect(names()).toEqual(["Disconnect", "Save"]);
+    await click(button("Save"));
+    expect(onRunAction).toHaveBeenCalledTimes(2);
+    expect(onRunAction).toHaveBeenLastCalledWith("save", expect.objectContaining({ userName: "ada" }));
     rerender(<SetupPage page={page("disconnected")} pageKey="a" onRunAction={onRunAction} />);
     expect(cardStatus()).toBe("disconnected");
-    expect(button("Disconnect").disabled).toBe(true);
+    expect(names()).toEqual(["Connect"]);
   });
 
   it.each([
     ["Check", "disconnected", true],
     ["Check", "connected", false],
     ["Connect", "disconnected", true],
-    ["Connect", "connected", false],
+    ["Connect", "disconnected", false],
+    ["Save", "connected", false],
     ["Disconnect", "connected", true],
     ["Disconnect", "connected", false],
   ] as const)("shows the supplied status after %s on a %s card answers ok %s", async (name, status, succeeded) => {
@@ -274,8 +286,102 @@ describe("SetupPage Connect and Disconnect", () => {
     expect(onRunAction).toHaveBeenCalledTimes(1);
     expect(cardStatus()).toBe(status);
     expect(screen.getByText("Signed in")).toBeTruthy();
-    expect(button("Connect").disabled).toBe(false);
-    expect(button("Disconnect").disabled).toBe(status === "disconnected");
+    for (const shown of status === "connected" ? ["Disconnect", "Save"] : ["Connect"]) {
+      expect(button(shown).disabled).toBe(false);
+    }
+  });
+
+  const roleButton = (role: "connect" | "disconnect", id: string, label: string) => ({
+    component: "action-button",
+    props: { actionId: `${role}-${id}`, label, role },
+  });
+  const cardOf = (status: Status, checkActionId: string) => ({ component: "status-card", props: { status, checkActionId } });
+  const pageWith = (...children: object[]) =>
+    ({ component: "page", props: { title: "Made-up" }, children }) as unknown as SetupPageNode;
+  const actions = () => screen.getAllByRole("button").map((b) => b.textContent).filter((name) => name !== "Check");
+
+  // Catches: Save decided by the list a button stands in, not by its card.
+  it.each([
+    ["Connect outside the columns", (status: Status) => pageWith(
+      roleButton("connect", "a", "Connect"),
+      { component: "columns", children: [roleButton("disconnect", "a", "Disconnect"), cardOf(status, "probe")] },
+    ), ["Disconnect", "Save"]],
+    ["Disconnect outside the columns", (status: Status) => pageWith(
+      { component: "columns", children: [roleButton("connect", "a", "Connect"), cardOf(status, "probe")] },
+      roleButton("disconnect", "a", "Disconnect"),
+    ), ["Save", "Disconnect"]],
+  ] as Array<[string, (status: Status) => SetupPageNode, string[]]>)("counts the two buttons of a card together: %s", (_where, of, connected) => {
+    const { rerender } = render(<SetupPage page={of("connected")} pageKey="a" onRunAction={ok()} />);
+    expect(actions()).toEqual(connected);
+    rerender(<SetupPage page={of("disconnected")} pageKey="a" onRunAction={ok()} />);
+    expect(actions()).toEqual(["Connect"]);
+  });
+
+  // Catches: a row at the place of its first action, above a field or a text that is declared later.
+  it.each([
+    ["disconnected", ["Connect"]],
+    ["connected", ["Disconnect", "Save"]],
+  ] as Array<[Status, string[]]>)("draws the row below every field and text, whatever the declared order, on a %s card", (status, names) => {
+    const mixed = [
+      roleButton("connect", "a", "Connect"),
+      { component: "secret-field", props: { name: "apiKey", label: "API key" } },
+      roleButton("disconnect", "a", "Disconnect"),
+      { component: "field", props: { kind: "text", name: "region", label: "Region" } },
+      { component: "text", props: { text: "Declared last." } },
+      cardOf(status, "probe"),
+    ];
+    render(<SetupPage page={pageWith({ component: "columns", children: mixed })} pageKey="a" onRunAction={ok()} />);
+    expect(actions()).toEqual(names);
+    const row = button(names[0]).parentElement!;
+    const above = [input("API key"), input("Region"), screen.getByText("Declared last.")];
+    expect(above.every((node) => node.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(row.parentElement!.lastElementChild).toBe(row);
+  });
+
+  // Catches: two buttons named Save that run different actions, also when they stand apart.
+  it.each([
+    ["in one place", (...buttons: object[]) => pageWith({ component: "columns", children: [...buttons, cardOf("connected", "probe")] })],
+    ["in two places", (first: object, ...others: object[]) => pageWith(
+      first,
+      { component: "columns", children: [...others, cardOf("connected", "probe")] },
+    )],
+  ] as Array<[string, (...buttons: object[]) => SetupPageNode]>)("keeps the label of each connect action when a connected card has two %s", async (_where, of) => {
+    const onRunAction = ok();
+    render(<SetupPage
+      page={of(roleButton("connect", "key", "Connect with a key"), roleButton("connect", "login", "Connect with a login"), roleButton("disconnect", "a", "Disconnect"))}
+      pageKey="a"
+      onRunAction={onRunAction}
+    />);
+    expect(actions().sort()).toEqual(["Connect with a key", "Connect with a login", "Disconnect"]);
+    for (const name of ["Connect with a key", "Connect with a login"]) {
+      expect(button(name).querySelector("svg")!.classList).toContain("lucide-plug-connected");
+    }
+    await click(button("Connect with a login"));
+    expect(onRunAction).toHaveBeenLastCalledWith("connect-login", expect.anything());
+  });
+
+  // Catches: Save on a card because another card has a Disconnect.
+  it("draws the buttons of each card by its own state", () => {
+    const account = (id: string, status: Status, ...more: object[]) => ({
+      component: "columns",
+      children: [roleButton("connect", id, `Connect ${id}`), ...more, cardOf(status, `probe-${id}`)],
+    });
+    const of = (x: Status, y: Status) =>
+      pageWith(account("x", x), account("y", y, roleButton("disconnect", "y", "Disconnect")));
+    const { rerender } = render(<SetupPage page={of("connected", "connected")} pageKey="a" onRunAction={ok()} />);
+    expect(actions()).toEqual(["Connect x", "Disconnect", "Save"]);
+    rerender(<SetupPage page={of("connected", "disconnected")} pageKey="a" onRunAction={ok()} />);
+    expect(actions()).toEqual(["Connect x", "Connect y"]);
+  });
+
+  // Catches: "Save" where the button adds one more connection.
+  // red-first-pin: keeps Connect on a connected card of a page without a disconnect button
+  it("keeps Connect on a connected card of a page without a disconnect button", () => {
+    const connect = { component: "action-button", props: { actionId: "add", label: "Connect", role: "connect" } };
+    const card = { component: "status-card", props: { status: "connected" } };
+    const only = { component: "page", props: { title: "Made-up" }, children: [{ component: "columns", children: [connect, card] }] };
+    render(<SetupPage page={only as SetupPageNode} pageKey="a" onRunAction={ok()} />);
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Connect"]);
   });
 
   it("asks before it disconnects", async () => {
@@ -377,14 +483,14 @@ describe("SetupPage runs one action of a card at a time", () => {
   const off = (name: string, at = 0) =>
     (screen.getAllByRole("button", { name, hidden: true })[at] as HTMLButtonElement).disabled;
   const offs = () => ({
-    x: [off("Check", 0), off("Connect x"), off("Disconnect x")],
-    y: [off("Check", 1), off("Connect y"), off("Disconnect y")],
+    x: [off("Check", 0), off("Save", 0), off("Disconnect x")],
+    y: [off("Check", 1), off("Save", 1), off("Disconnect y")],
   });
   const none = [false, false, false];
   const all = [true, true, true];
   const press = (name: string) => click(screen.getAllByRole("button", { name })[0]);
 
-  it.each(["Check", "Connect x", "Disconnect x"])(
+  it.each(["Check", "Save", "Disconnect x"])(
     "disables the actions of a card while its %s runs, and none of another card",
     async (name) => {
       const { onRunAction, answer } = held();
@@ -429,9 +535,9 @@ describe("SetupPage runs one action of a card at a time", () => {
     const next = supply(both(), onRunAction);
     await press("Check");
     next(pageOf(account("y", "connected"), account("x", "connected")));
-    expect(off("Connect x")).toBe(true);
+    expect(off("Save", 1)).toBe(true);
     expect(off("Disconnect x")).toBe(true);
-    expect(off("Connect y")).toBe(false);
+    expect(off("Save", 0)).toBe(false);
     await answer();
   });
 
@@ -444,11 +550,11 @@ describe("SetupPage runs one action of a card at a time", () => {
     props: { status: "connected", checkActionId: "probe" },
   };
 
-  it.each(["Check", "connect"])("counts buttons outside the columns to the only card: %s runs", async (name) => {
+  it.each(["Check", "Save"])("counts buttons outside the columns to the only card: %s runs", async (name) => {
     const { onRunAction, answer } = held();
     supply(pageOf(role("connect"), role("disconnect"), { component: "columns", children: [card] }), onRunAction);
     await press(name);
-    expect([off("Check"), off("connect"), off("disconnect")]).toEqual(all);
+    expect([off("Check"), off("Save"), off("disconnect")]).toEqual(all);
     await answer();
   });
 
@@ -837,7 +943,7 @@ const cardWith = (at: string, { check, connect, disconnect }: Ids) => {
   };
 };
 
-/** The labels of the disabled buttons, card by card: Connect, Disconnect, Check. */
+/** The labels of the disabled buttons, card by card: Disconnect, Connect or Save, Check. */
 const disabled = () =>
   screen
     .getAllByRole("button")
@@ -847,8 +953,8 @@ const disabled = () =>
 describe("SetupPage keeps a run with its card over a newly supplied page", () => {
   const x = { check: "probe-x", connect: "save-x" };
   const y = { check: "probe-y", connect: "save-y", disconnect: "remove-y" };
-  const allX = ["Connect x", "Disconnect x", "Check"];
-  const allY = ["Connect y", "Disconnect y", "Check"];
+  const allX = ["Disconnect x", "Save", "Check"];
+  const allY = ["Disconnect y", "Save", "Check"];
   const both = () => pageOf(cardWith("x", x), cardWith("y", y));
 
   it.each<[string, SetupPageNode[], string[]]>([
@@ -872,7 +978,7 @@ describe("SetupPage keeps a run with its card over a newly supplied page", () =>
           cardWith("y", y),
         ),
       ],
-      ["Connect x", "Check"],
+      ["Check", "Connect x"],
     ],
     ["removes the card", [pageOf(cardWith("y", y))], []],
     [
@@ -984,7 +1090,7 @@ describe("SetupPage waits for the answer of an action", () => {
     });
     render(<SetupPage page={page("connected")} pageKey="a" onRunAction={onRunAction} />);
     await click(button("Check"));
-    expect([button("Check").disabled, button("Connect").disabled]).toEqual([false, false]);
+    expect([button("Check").disabled, button("Save").disabled]).toEqual([false, false]);
     await click(button("Disconnect"));
     await click(within(dialog()).getByRole("button", { name: "Disconnect" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();

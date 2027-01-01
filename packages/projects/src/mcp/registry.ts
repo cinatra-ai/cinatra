@@ -1,24 +1,27 @@
 import { z } from "zod";
 import type { McpRequestContext, McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
-import { resolveCallerRights } from "@cinatra-ai/agents/frame-role-hints";
+import { callerRightsReadFailed, resolveCallerRights } from "@cinatra-ai/agents/frame-role-hints";
 import { createProjectsPrimitiveHandlers } from "./handlers";
 import * as schemas from "./schemas";
 
-async function resolveActorRoleExtension(frame?: McpRequestContext) {
-  const { platformRole, roleNames, teamIds, projectGrants } = await resolveCallerRights(frame ?? {});
+async function resolveActorRoleExtension(name: string, frame?: McpRequestContext) {
+  const rights = await resolveCallerRights(frame ?? {});
+  const { platformRole, orgRole, roleNames, teamIds, teamRoles, projectGrants } = rights;
   const orgId = frame?.orgId;
   const roles = new Set<string>();
   if (platformRole === "platform_admin") roles.add(platformRole);
   for (const role of roleNames ?? []) roles.add(role);
   return {
     ...(orgId && { organizationId: orgId, orgId }),
-    ...(orgId && frame.orgRole && { orgRole: frame.orgRole }),
+    ...(orgRole && { orgRole }),
     ...(platformRole && { platformRole }),
     ...(roles.size && { roles: [...roles] }),
     ...(teamIds?.length && { teamIds }),
+    ...(teamRoles && { teamRoles }),
     ...(projectGrants?.length && { projectIds: projectGrants.map((grant) => grant.projectId) }),
     ...(projectGrants && { projectGrants }),
+    ...(name === "projects_get" && rights[callerRightsReadFailed] && { [callerRightsReadFailed]: true }),
   };
 }
 
@@ -134,7 +137,7 @@ export function registerProjectsPrimitives(server: McpRuntimeToolServer) {
         const userId = requestCtx?.userId ?? null;
 
         const actorBase: Record<string, unknown> = {
-          ...(await resolveActorRoleExtension(requestCtx)),
+          ...(await resolveActorRoleExtension(name, requestCtx)),
           actorType: requestCtx?.platformRole ? "human" : "model",
           source: "agent",
         };

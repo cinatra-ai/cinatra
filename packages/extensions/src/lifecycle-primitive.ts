@@ -16,6 +16,7 @@ import "server-only";
 
 import {
   _internalDeleteInstalledExtension as deleteRow,
+  _internalFollowSourceVersion as followRowVersion,
   _internalInsertInstalledExtension as insertRow,
   _internalReanchorInstallRowAtomic as reanchorRow,
   _internalUpdateInstalledExtensionMetadata as updateRowMetadata,
@@ -48,6 +49,10 @@ import {
   type ResolvedConnectorAccessDeclaration,
 } from "./canonical-types";
 import { validateExtensionDependencyShape } from "./manifest-dependencies";
+import {
+  safeParseAssistantDeclaration,
+  type ResolvedAssistantDeclaration,
+} from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import { connectorConnectionProblems } from "../../../scripts/extensions/lib/connector-connection-fields.mjs";
 
 // THE INSTALL-RECORD CHANGE SIGNAL (cinatra#5317, step 1). Every store write of
@@ -109,6 +114,8 @@ async function signalAfter<R>(write: Promise<R>, packageNameOf: (result: R) => s
 const rowPackage = (row: { packageName: string }) => row.packageName;
 const _internalInsertInstalledExtension: typeof insertRow = (...a) => signalAfter(insertRow(...a), rowPackage);
 const _internalUpdateInstalledExtensionStatus: typeof updateRowStatus = (...a) => signalAfter(updateRowStatus(...a), rowPackage);
+const _internalFollowSourceVersion: typeof followRowVersion = (...a) =>
+  signalAfter(followRowVersion(...a), (row) => row?.packageName ?? null);
 const _internalUpdateInstalledExtensionSource: typeof updateRowSource = (...a) => signalAfter(updateRowSource(...a), rowPackage);
 const _internalUpdateInstalledExtensionMetadata: typeof updateRowMetadata = (...a) => signalAfter(updateRowMetadata(...a), rowPackage);
 const _internalReanchorInstallRowAtomic: typeof reanchorRow = (...a) => signalAfter(reanchorRow(...a));
@@ -617,7 +624,7 @@ export async function reanchorInstallRow(args: {
   //
   // Imported from the lock's OWN module rather than the agents barrel: the
   // barrel would drag the whole agents graph onto every route that can reach a
-  // §V save, and the lock module itself imports only node builtins. Dynamic
+  // §V save, and the lock module itself imports only node builtins and the Postgres client. Dynamic
   // import because @cinatra-ai/agents → @cinatra-ai/extensions is a static
   // cycle (the same reason the dispatcher imports it this way).
   const { withInstallLock } = await import("@cinatra-ai/agents/materialize-agent-package");
@@ -884,6 +891,14 @@ export async function deleteNonFinalizedCanonicalRow(rowId: string): Promise<voi
  */
 const DEV_RECORD_ACTOR_SOURCES: ReadonlySet<string> = new Set(["dev-compile", "dev-watcher"]);
 
+/** The version column follows the record's source, or stays: see the store's writer. */
+export async function followSourceVersion(
+  id: string,
+  version: string,
+): Promise<InstalledExtension | null> {
+  return _internalFollowSourceVersion(id, version);
+}
+
 /**
  * Source-switch — explicit reinstall-with-provenance.
  * Identity (package name + scope) preserved; lifecycle status preserved;
@@ -1131,6 +1146,42 @@ export async function recordExtensionConnectorConnectionDeclaration(
   return _internalUpdateInstalledExtensionMetadata(id, {
     connectorConnectionDeclaration: declaration === null ? null : { ...declaration },
   });
+}
+
+/**
+ * Record what an agent package declares about the assistant it is, or that it declares
+ * none (cinatra#1927). The dispatcher calls it as the last step of an install or update,
+ * for the files just installed (`activeDigest`). It creates no user, handle or audience.
+ */
+export async function recordExtensionAssistantDeclaration(
+  id: string,
+  installed: { activeDigest: string; declaration: ResolvedAssistantDeclaration | null },
+  opts: TransitionOpts,
+): Promise<void> {
+  const ext = await readInstalledExtensionById(id);
+  if (!ext) throw new LifecycleTransitionError("EXT_NOT_FOUND", `installed_extension '${id}' not found`);
+  const { activeDigest, declaration } = installed;
+  let judged: ResolvedAssistantDeclaration | null = null;
+  if (declaration !== null) {
+    // Judged again here, so nothing but the shared parser's own result reaches the row.
+    const parsed = safeParseAssistantDeclaration(
+      { formatVersion: declaration.formatVersion, assistant: declaration.block },
+      { packageName: ext.packageName },
+    );
+    if (ext.kind !== "agent" || !parsed.ok || !parsed.declaration) {
+      const why = ext.kind !== "agent" ? `a package of kind ${ext.kind} declares no assistant`
+        : parsed.ok ? "it has no assistant block" : parsed.error;
+      throw new LifecycleTransitionError(
+        "INVALID_INPUT",
+        `recordExtensionAssistantDeclaration refused for ${ext.packageName} — ${why} ` +
+          `(actor: ${opts.actor.source}, reason: ${opts.reason})`,
+      );
+    }
+    judged = parsed.declaration;
+  }
+  await _internalUpdateInstalledExtensionMetadata(
+    id, { assistantDeclaration: judged }, { installedFiles: activeDigest },
+  );
 }
 
 /**

@@ -46,15 +46,22 @@ describe("classifyMidRunHitl — strict-equality renderer IDs", () => {
     expect(classifyMidRunHitl(id)).toBe(false);
   });
 
-  it("preserved pre-existing suffix classifiers still match", () => {
-    // Pre-existing suffix matchers are retained for now; narrowing those
-    // is a separate audit. Spot-check a representative set so a refactor
-    // accidentally dropping them gets caught.
-    // :contact-source-selector retired with the lists_* / segment surface.
-    // `:list-picker` left with the list picker (cinatra#5291): that ending makes no step mid-run.
+  it.each(["scrape-schema-review", "final-list-review"])(
+    "an id ending in :%s is mid-run only when its binding declares it",
+    (suffix) => {
+      const id = `@example-org/review-agent:${suffix}`;
+      expect(classifyMidRunHitl(id)).toBe(false);
+      const binding = { id, kind: "context-selector", priority: 90 };
+      registerFieldRendererBindings([binding]);
+      expect(classifyMidRunHitl(id)).toBe(false);
+      registerFieldRendererBindings([{ ...binding, midRunHitl: true }]);
+      expect(classifyMidRunHitl(id)).toBe(true);
+    },
+  );
+
+  // red-first-pin: list and setup endings alone do not mark a gate mid-run
+  it("list and setup endings alone do not mark a gate mid-run", () => {
     expect(classifyMidRunHitl("@cinatra/whatever:list-picker")).toBe(false);
-    expect(classifyMidRunHitl("@cinatra/whatever:scrape-schema-review")).toBe(true);
-    expect(classifyMidRunHitl("@cinatra/whatever:final-list-review")).toBe(true);
     // The setup form step is found by its declared kind, not by the id's end
     // (cinatra#5445): a made-up agent that declares it is, a look-alike is not.
     noteFieldRendererBindingKinds([{ id: "@example-org/intake-agent:intake", kind: "wayflow-setup-form" }]);

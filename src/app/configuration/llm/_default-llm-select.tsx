@@ -29,16 +29,10 @@ type DefaultProvidersCardProps = {
    * Agent-creation per-purpose override. These props drive the "Agent creation
    * (preview)" section — a genuine per-purpose Anthropic selection that is
    * wired to `agent_creation_*` settings and NEVER to the global default.
-   * Serialized string[] is passed from the server page so the connector package
-   * never enters this client bundle.
+   * The server page passes one map from provider to the models its active
+   * connector declares, so the connector package never enters this client bundle.
    */
-  anthropicModels: string[];
-  /**
-   * OpenAI model option set for the agent-creation section. MUST match the
-   * server action's `AGENT_CREATION_OPENAI_MODELS` allow-list (gpt-5 family);
-   * anything outside it is silently rejected by the action.
-   */
-  agentCreationOpenaiModels: string[];
+  agentCreationModels: Record<string, string[]>;
   agentCreationProvider: string | null;
   agentCreationModel: string | null;
   /**
@@ -60,8 +54,7 @@ export function DefaultProvidersCard({
   openaiConnected,
   anthropicConnected,
   geminiConnected,
-  anthropicModels,
-  agentCreationOpenaiModels,
+  agentCreationModels,
   agentCreationProvider,
   agentCreationModel,
   agentCreationPinActive = false,
@@ -87,16 +80,14 @@ export function DefaultProvidersCard({
   // the stored provider's option set, so `openai` is never seeded with a Claude
   // model or vice-versa.
   const acInitialProvider = agentCreationProvider ?? "openai";
-  const acInitialOptions =
-    acInitialProvider === "anthropic" ? anthropicModels : agentCreationOpenaiModels;
+  const acInitialOptions = agentCreationModels[acInitialProvider] ?? [];
   const acInitialModel =
     agentCreationModel && acInitialOptions.includes(agentCreationModel)
       ? agentCreationModel
       : acInitialOptions[0] ?? "";
   const [acProvider, setAcProvider] = useState(acInitialProvider);
   const [acModel, setAcModel] = useState(acInitialModel);
-  const acModelOptions =
-    acProvider === "anthropic" ? anthropicModels : agentCreationOpenaiModels;
+  const acModelOptions = agentCreationModels[acProvider] ?? [];
 
   const [pending, startTransition] = useTransition();
   const [providerChangePending, startProviderChangeTransition] = useTransition();
@@ -235,11 +226,7 @@ export function DefaultProvidersCard({
                   value={acProvider}
                   onValueChange={(v) => {
                     setAcProvider(v);
-                    setAcModel(
-                      v === "anthropic"
-                        ? (anthropicModels[0] ?? "")
-                        : (agentCreationOpenaiModels[0] ?? ""),
-                    );
+                    setAcModel(agentCreationModels[v]?.[0] ?? "");
                   }}
                 >
                   <SelectTrigger className="w-44">

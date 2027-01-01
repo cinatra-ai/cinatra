@@ -52,6 +52,10 @@ The ABI is semantic-versioned independently of the npm package version (see
   include it in that release.
 - **PATCH** — documentation/typing clarifications with no surface change.
 
+An added **optional** manifest field that no host reads differently (every host
+accepts, refuses and does the same with and without it) takes no ABI bump; its
+section below says "NOT part of the ABI".
+
 ### ABI changelog
 
 - **`2.0.0`** — added the `telemetry` host port (metered connectors).
@@ -195,6 +199,40 @@ The ABI is semantic-versioned independently of the npm package version (see
   (`dashboard` is the only kind today). Only the package that owns the type may
   declare it. A kind the host does not know is refused at install, and older
   hosts refuse the field (cinatra#8061).
+- **`2.25.0`** — added optional `settings` and `secrets` ports to
+  `ExtensionDevSetupContext`. They serve the install owner's organization
+  (cinatra#5574). When the hook returns a status or throws, both ports close in
+  that same step. If it returns a promise, they close in the host's first step
+  after it settles. The host waits for calls already started to finish. Both
+  ports refuse every later call. A hook that never answers keeps its ports.
+  The host prints text from `log` and the hook's status as written, so keep
+  secrets out of both.
+- **`2.26.0`** — removed the host service
+  `@cinatra-ai/host:content-editor-dispatch` with its types
+  `HostContentEditorDispatchService`, `WidgetActorContext` and
+  `WidgetActorOverride`. A connector starts no content edit: an edit from a
+  website goes through the assistant. A connector that still looks the service
+  up finds no provider (cinatra#7789).
+- **`2.27.0`** — added `withConnectionForCurrentCall` on the host connection
+  gate. A connector passes the connector key, the connection id, a source word
+  and its own read of the connection. The host decides for the current call,
+  runs the read, decides once more and only then returns what was read. A call
+  that the person makes is answered, only for a key that the asking connector
+  alone declares. A call of an agent run is refused (cinatra#7169).
+- **`2.28.0`** — added the optional second argument `host` of `generate` and
+  `stream` of an LLM adapter, with the function `finishToolAnswer`. The host gives
+  it to an adapter that states `toolAnswerInput`. The adapter hands over the tool
+  it ran and the result, and sends the parts it gets (cinatra#7758).
+- **`2.29.0`** — a tool registration may state `records` (`typeId`,
+  `resultField`): after a successful call the host stores what the result holds
+  as records of a type an artifact dependency owns (the dependency states `kind: "artifact"`). Only a type with a record
+  identity is stored: its manifest names it with `x-cinatra-identity` in the
+  type's schema; the named fields are non-empty strings. A declaration the host
+  cannot use (unreadable, or on a tool marked `readOnlyHint`) is not refused: the
+  tool runs, nothing is stored and the host logs one warning. Only the default
+  version of a package stores. The host takes such a tool's result once, as plain
+  data, and that copy is what is stored and sent on. A type no artifact dependency owns is refused at the
+  save, with a logged reason, and the call succeeds. Additive optional field.
 - **`2.30.0`** — added the optional `storeEnvironmentKey` on
   `LlmProviderSurface`: the connector stores a key that the environment supplies,
   if none is stored yet. A stored key stays, also one that cannot be read, unless
@@ -363,11 +401,33 @@ A connector MAY declare the category it belongs to (cinatra#7137). The host read
 this field, and nothing else, to know it; a connector without the field belongs to
 no category.
 
-- The category connector, the one agents talk to:
-  `"category": { "is": "example", "label": "Example" }`. It needs at least one
-  provider, unless it adds `"needsProvider": false`.
-- A provider, the connector to one real system:
-  `"category": { "provides": ["example"] }`. It can name several categories.
+The category connector, the one agents talk to, declares what each provider must supply.
+
+```json
+{
+  "category": {
+    "is": "example",
+    "label": "Example",
+    "providers": { "capability": "example-provider", "functions": ["findItem", "saveItem"] }
+  }
+}
+```
+
+`providers` is required beside `is` when `needsProvider` is true or omitted.
+If the connector works without a provider, set `"needsProvider": false` and
+omit `providers`. Only two keys belong in `providers`, both required.
+
+- `capability` is the opaque ID under which providers register. Write a non-empty
+  string without whitespace.
+- `functions` lists the functions of a provider without which the category
+  connector cannot work. Leave out a function it calls only when the provider
+  has it. Write at least one name and list each name once. A name is what
+  JavaScript accepts as a method name, so a letter of any alphabet counts.
+
+A provider declares `"category": { "provides": ["example"] }`. It can name
+several categories. Only a connector declaring `is` can set `label`,
+`needsProvider` or `providers`. The check validates the declaration's form
+without comparing it with a registration.
 
 A category name starts with a lower-case letter and has only lower-case letters and
 digits, with single hyphens between them. A connector cannot be the category connector and a provider of the
@@ -384,6 +444,33 @@ states its own owner, list at least two different values, each only once.
 The host reads ownership only from this field. A connector that saves nothing
 leaves it out. For a connector with a setup page, the check reports a missing
 field as an advisory. A missing value never implies any of the three owners.
+
+## `cinatra.llmRequirements` — what an agent needs from a model provider (NOT part of the ABI)
+
+An agent package can state in `package.json` what its flow needs: a list with one
+item for each different need, holding `preferredProvider`, `capabilityRequired`
+(`media_input`, `function_tools` or `native_mcp`) or both. A provider id has 1 to
+64 characters: lowercase letters and digits, in groups joined by single hyphens.
+The type takes any text there; an entry with another id is badly formed.
+
+```json
+"llmRequirements": [{ "preferredProvider": "gemini", "capabilityRequired": "media_input" }]
+```
+
+The flow (`cinatra/oas.json`) stays the source of truth. A package that the
+application publishes gets the entry from its flow; a flow that states no need
+gets none. The conformance check reports a missing, different or badly formed
+entry: as an advisory at an installation and in CI, and as an error that refuses
+the package when it judges a submission. When a need in the flow cannot be read,
+no missing or different entry is reported; a badly formed one still is.
+The entry is no dependency on a connector, and no host chooses a model by it.
+
+## `cinatra.pairedBrand` — a card drawn paired with Cinatra (NOT part of the ABI)
+
+A connector MAY declare the name of the brand it connects in both directions, for
+example `"pairedBrand": "Example"`. Its card then shows the declared logo, an arrow
+and the Cinatra mark, and names the brand for screen readers. Without the field, or
+with a blank value, the card shows the logo alone.
 
 ## `cinatra.devServices` — the connector's development services (NOT part of the ABI)
 

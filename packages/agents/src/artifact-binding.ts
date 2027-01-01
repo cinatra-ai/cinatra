@@ -859,9 +859,8 @@ export {
 // `metadata.cinatra.purpose` = `<prefix><slotId>`, and its `subflow` holds
 // the flow of the context step: in place, or by a reference in either form the
 // loader accepts (`{ "$component_ref": id }` or the bare id). The
-// compiler (readContextFlows) and the server's context verifier (src/lib/
-// artifacts/context-attestation.ts, context-route-support.ts: readContextMarker
-// and readContextMarkers) ask here. It sits in this
+// compiler, the server's context verifier and the copied-step audit
+// share this marker grammar. It sits in this
 // module because all of them can load it without a new module on a route. The
 // loader writes the same two prefixes in its own language
 // (docker/wayflow/context_subflow_injection.py); a test compares them.
@@ -1006,8 +1005,7 @@ export function readContextFlows(document: unknown): ReadonlySet<object> {
 }
 
 /** Every context marker a document carries, at any depth and in any position,
- *  payload included, in walk order: the server's verifier refuses a slot such
- *  a marker names, as the loader injects no step for it. */
+ *  payload included, in walk order for the copied-step audit. */
 export function readContextMarkers(document: unknown): ContextMarker[] {
   const out: ContextMarker[] = [];
   const walk = (value: unknown): void => {
@@ -1501,18 +1499,9 @@ export function readFlowControlTopology(doc: Record<string, unknown>): {
   return { adjacency, reachable };
 }
 
-/**
- * The artifact-review marker exactly as the compiler puts it on an
- * InputMessageNode step (cinatra#1796): `metadata.cinatra.artifactReview.targetsInput`
- * when it is a non-empty string, otherwise undefined.
- */
-export function readArtifactReviewTargetsInput(component: unknown): string | undefined {
-  const raw = (component as
-    | { metadata?: { cinatra?: { artifactReview?: { targetsInput?: unknown } } } }
-    | null
-    | undefined)?.metadata?.cinatra?.artifactReview?.targetsInput;
-  return typeof raw === "string" && raw.length > 0 ? raw : undefined;
-}
+// The artifact-review marker of a step. The common extension check judges a review
+// step by it, so the reading lives there (cinatra#7020).
+export { readArtifactReviewTargetsInput } from "../../extensions/check/src/agent-flow-review.mjs";
 
 // ---------------------------------------------------------------------------
 // The EXECUTED artifact-binding declaration, persisted (cinatra#3208).
