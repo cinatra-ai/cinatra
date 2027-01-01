@@ -46,7 +46,6 @@ type Change = (typeof PERSON)[number];
 type Cell = (typeof POINTS)[number] | Change;
 
 const everywhere: Partial<Record<Cell, number[]>> = {
-  owner: [7661, 7138],
   skills: [7811],
 };
 const shared: Partial<Record<Cell, number[]>> = {
@@ -60,7 +59,6 @@ const waitsFor: Record<Scope | typeof TEAM_AGENT, Partial<Record<Cell, number[]>
   // The switch to a run without an organization is #7667. It keeps the cells that hold here.
   workspace: {
     ...everywhere,
-    owner: [7667, 7138],
     context: [7923],
     "leaves the organization": [7923],
     "is deleted": [7923],
@@ -69,7 +67,7 @@ const waitsFor: Record<Scope | typeof TEAM_AGENT, Partial<Record<Cell, number[]>
   team: shared,
   project: shared,
   personal: { ...everywhere, context: [7811], "leaves the organization": [7775], "is deleted": [7775] },
-  [TEAM_AGENT]: { "second limit": [7661, 7138] },
+  [TEAM_AGENT]: {},
 };
 
 const clock = vi.hoisted(() => ({
