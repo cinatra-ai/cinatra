@@ -60,22 +60,6 @@ export function applicableInstallation<T extends Omit<InstallRow, "has_entries" 
     ?? pickers.pickSingleActiveRow(rows, null);
 }
 
-/** The installation whose skill a person would edit, and whether that person administers it. */
-export async function installationToEdit(
-  skill: SkillKey,
-  actor: { orgId: string | null; orgRole?: "org_owner" | "org_admin" | "member"; platformRole?: string },
-) {
-  const rows = (await readInstallations([skill])).get(skill) ?? [];
-  const pickers = await import("@/lib/extension-install-anchor");
-  const installation = applicableInstallation(rows, actor.orgId, pickers);
-  const { actorHasWriteStandingOverRow } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
-  return {
-    installation,
-    entry: selectEntry(rows, actor.orgId, pickers),
-    administers: !installation || actorHasWriteStandingOverRow(actor as never, installation.organizationId),
-  };
-}
-
 /** Null selects the shared row. Undefined means that the skill is not installed here. */
 export function selectEntry(rows: readonly InstallRow[], orgId: string | null, pickers: Pickers) {
   const row = applicableInstallation(rows, orgId, pickers);
@@ -91,7 +75,7 @@ export function overlayRunSkill<T extends SkillKey>(shared: T, entry: PersistedS
   return { ...shared, content, sourcePath, source, name, description };
 }
 
-type SkillKey = { id: string; name?: string; packageId?: string };
+export type SkillKey = { id: string; name?: string; packageId?: string };
 
 function packageFor(skill: SkillKey) {
   const separator = skill.id.indexOf(":");
@@ -168,42 +152,6 @@ export async function installedSkillAtPath(sourcePath: string) {
     }],
   });
   return result.rows[0]?.skill_id as string | undefined;
-}
-
-export type InstallationChange = {
-  installId: string;
-  skills: readonly { id: string }[];
-} | { removePackage: string };
-
-export function installationQueries(schema: string, change?: InstallationChange) {
-  if (!change) return [];
-  const namespace = `"${schema.replaceAll('"', '""')}"`;
-  const table = `${namespace}."skill_installation_entries"`;
-  if ("removePackage" in change) {
-    return [{
-      text: `DELETE FROM ${table} WHERE install_id IN
-        (SELECT id FROM ${namespace}."installed_extension" WHERE package_name = $1)`,
-      values: [change.removePackage],
-    }];
-  }
-  return [
-    { text: `DELETE FROM ${table} WHERE install_id = $1`, values: [change.installId] },
-    ...change.skills.map(skill => ({
-      text: `INSERT INTO ${table} (install_id, skill_id, payload) VALUES ($1,$2,$3)`,
-      values: [change.installId, skill.id, JSON.stringify(skill)],
-    })),
-  ];
-}
-
-// Keep shared rows represented by any installation after this write.
-export function pruneCatalog(schema: string, table: "skills" | "skill_packages", ids: string[]) {
-  const namespace = `"${schema.replaceAll('"', '""')}"`;
-  return {
-    text: `DELETE FROM ${namespace}."${table}" c WHERE c.id <> ALL($1::text[])
-      AND NOT EXISTS (SELECT FROM ${namespace}."skill_installation_entries" e
-        WHERE ${table === "skills" ? "e.skill_id" : "e.payload->>'packageId'"} = c.id)`,
-    values: [ids],
-  };
 }
 
 // Preserve enabled uploads across a reinstall.

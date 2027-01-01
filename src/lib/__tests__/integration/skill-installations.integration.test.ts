@@ -11,8 +11,7 @@ import { uninstallSkillPackage, writeSkillsStorageConfig } from "../../../../pac
 import { runSkillEntry, SkillNotInstalledError } from "../../../../packages/skills/src/run-skill";
 import { createSkillExtensionHandler } from "../../../../packages/skills/src/extension-handler";
 import { registerColocatedWorkspaceSkills, scanSkillExtensions } from "../../../../packages/skills/src/extension-skill-resolver";
-import { editInstalledSkill } from "../../../../packages/skills/src/installed-skill-edit";
-import { installationToEdit } from "../../../../packages/skills/src/run-skill";
+import { editInstalledSkill, installationToEdit } from "../../../../packages/skills/src/installed-skill-edit";
 import * as db from "../../database";
 
 vi.mock("@/lib/database", async () => await import("../../database"));

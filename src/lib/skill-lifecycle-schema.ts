@@ -636,3 +636,39 @@ export function skillInstallationSchemaQueries(schemaName: string) {
     { text: `CREATE INDEX IF NOT EXISTS skill_installation_entries_skill_id_idx ON "${q}"."skill_installation_entries" (skill_id)` },
   ];
 }
+
+export type InstallationChange = {
+  installId: string;
+  skills: readonly { id: string }[];
+} | { removePackage: string };
+
+export function installationQueries(schema: string, change?: InstallationChange) {
+  if (!change) return [];
+  const namespace = `"${schema.replaceAll('"', '""')}"`;
+  const table = `${namespace}."skill_installation_entries"`;
+  if ("removePackage" in change) {
+    return [{
+      text: `DELETE FROM ${table} WHERE install_id IN
+        (SELECT id FROM ${namespace}."installed_extension" WHERE package_name = $1)`,
+      values: [change.removePackage],
+    }];
+  }
+  return [
+    { text: `DELETE FROM ${table} WHERE install_id = $1`, values: [change.installId] },
+    ...change.skills.map(skill => ({
+      text: `INSERT INTO ${table} (install_id, skill_id, payload) VALUES ($1,$2,$3)`,
+      values: [change.installId, skill.id, JSON.stringify(skill)],
+    })),
+  ];
+}
+
+// Keep shared rows represented by any installation after this write.
+export function pruneCatalog(schema: string, table: "skills" | "skill_packages", ids: string[]) {
+  const namespace = `"${schema.replaceAll('"', '""')}"`;
+  return {
+    text: `DELETE FROM ${namespace}."${table}" c WHERE c.id <> ALL($1::text[])
+      AND NOT EXISTS (SELECT FROM ${namespace}."skill_installation_entries" e
+        WHERE ${table === "skills" ? "e.skill_id" : "e.payload->>'packageId'"} = c.id)`,
+    values: [ids],
+  };
+}

@@ -19,13 +19,13 @@ const selectEntry = vi.hoisted(() => vi.fn(async (skill: { id: string }, orgId?:
 ));
 const readInstallationToEdit = vi.hoisted(() => vi.fn());
 vi.mock("../run-skill", async importOriginal => ({
-  ...await importOriginal<typeof import("../run-skill")>(), runSkillEntry: selectEntry, installationToEdit: readInstallationToEdit,
+  ...await importOriginal<typeof import("../run-skill")>(), runSkillEntry: selectEntry,
 }));
 const editInstalledSkill = vi.hoisted(() => vi.fn());
 vi.mock("../skill-packages", async importOriginal => ({
   ...await importOriginal<typeof import("../skill-packages")>(), readSkillCatalogUnmovedGuard: async () => [],
 }));
-vi.mock("../installed-skill-edit", () => ({ editInstalledSkill }));
+vi.mock("../installed-skill-edit", () => ({ editInstalledSkill, installationToEdit: readInstallationToEdit }));
 vi.mock("server-only", () => ({}));
 
 // Mock the skills-store, personal-skills, skills-registry, github, and

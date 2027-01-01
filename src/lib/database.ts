@@ -1,4 +1,4 @@
-import { installationQueries, pruneCatalog, type InstallationChange } from "@cinatra-ai/skills/run-skill";
+import { installationQueries, pruneCatalog, type InstallationChange } from "@/lib/skill-lifecycle-schema";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import {
   runPostgresQueriesSync,

@@ -1,7 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { cp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { applicableInstallation, readInstallations, selectEntry, type SkillKey } from "./run-skill";
 import type { PersistedSkill } from "./skills-store";
+
+/** The installation whose skill a person would edit, and whether that person administers it. */
+export async function installationToEdit(
+  skill: SkillKey,
+  actor: { orgId: string | null; orgRole?: "org_owner" | "org_admin" | "member"; platformRole?: string },
+) {
+  const rows = (await readInstallations([skill])).get(skill) ?? [];
+  const pickers = await import("@/lib/extension-install-anchor");
+  const installation = applicableInstallation(rows, actor.orgId, pickers);
+  const { actorHasWriteStandingOverRow } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
+  return {
+    installation,
+    entry: selectEntry(rows, actor.orgId, pickers),
+    administers: !installation || actorHasWriteStandingOverRow(actor as never, installation.organizationId),
+  };
+}
 
 /** The files of an installation's edited skills. The package store holds the files of a
  * version for every installation of it, so an edit never changes a file there. */
