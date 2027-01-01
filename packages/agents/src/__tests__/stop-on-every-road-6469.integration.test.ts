@@ -1,7 +1,7 @@
 /**
  * cinatra#6469: a stop for held calls is read on every road that hands over an answer of the runtime: the pass of a waived
- * review, Continue, Publish, the resume tool, the delivery of a review decision with its two replays, and the resume after a
- * stop. Each road runs as it is, on a real Postgres and Redis; only the runtime, the sign-in and the template are made up.
+ * review, Continue, Publish, the resume tool, and the delivery of a review decision with its two replays. Each
+ * road runs as it is, on a real Postgres and Redis; only the runtime, the sign-in and the template are made up.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with a Redis of its own in REDIS_URL and:
  *   CINATRA_TEST_DB_URL=postgres://postgres:postgres@localhost:5634/postgres \
@@ -103,7 +103,7 @@ const stopsOf = async (runId: string) => (await admin.query(`SELECT held_calls_l
 const intentOf = async (runId: string) => (await one(`SELECT status, dead_lettered_at IS NOT NULL AS dead FROM ${T("artifact_review_resume_outbox")} WHERE run_id = $1`, [runId]));
 
 /** A run in its third leg, its flow bound to its attempt, moved to `status` by the store. Its question is the task `task-<run>`. */
-async function seed(status: "running" | "pending_approval" | "stopped") {
+async function seed(status: "running" | "pending_approval") {
   const runId = `run-${randomUUID()}`;
   const attemptId = `attempt-${randomUUID()}`;
   await admin.query(`INSERT INTO ${T("agent_runs")} (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, a2a_task_id, execution_leg, execution_deadline_at)
@@ -164,23 +164,22 @@ async function finishesTheStop(runId: string, queued: Awaited<ReturnType<typeof 
 
 const PERSON = { actorType: "human", source: "ui", userId: USER } as never;
 /** The roads that send a message: each starts a leg, and the runtime answers that message with its stop. */
-const RESUMES: Array<[string, "pending_approval" | "stopped", (runId: string) => Promise<unknown>]> = [
-  ["Continue", "pending_approval", async (runId) => (await import("../review-task-actions")).approveReviewTaskInternal(`wayflow-task-${runId}`, USER, { userResponse: "Go on." })],
-  ["Publish", "pending_approval", async (runId) => {
+const RESUMES: Array<[string, (runId: string) => Promise<unknown>]> = [
+  ["Continue", async (runId) => (await import("../review-task-actions")).approveReviewTaskInternal(`wayflow-task-${runId}`, USER, { userResponse: "Go on." })],
+  ["Publish", async (runId) => {
     const { decision } = await decisions.insertParkedDecision({ orgId: ORG, runId, nodeId: "send_mail", gateTaskId: `task-${runId}`, a2aContextId: `ctx-${runId}`, declaredRows: [{ label: "Title", input: "title" }], surfacedValues: { title: "A title" } });
     seam.__cinatraArtifactReviewGateSeam = { hasPendingProducedReview: async () => false, listReviewsOfRevisions: async () => [], releaserMayReadArtifacts: async () => true,
       listReviews: async () => [{ id: "review", status: "resolved", disposition: "approve", runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "reviewer", successorGateId: null, createdAt: new Date() }] };
     return gate.approvePublishDecision({ runId, decisionId: decision.id, actorContext: PERSON, roleHints: { orgRole: "member", actorOrganizationId: ORG } } as never);
   }],
-  ["the resume tool", "pending_approval", async (runId) => (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers().agent_run_resume({
+  ["the resume tool", async (runId) => (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers().agent_run_resume({
     primitiveName: "agent_run_resume", input: { runId, userResponse: "Go on." }, actor: { actorType: "user", source: "mcp", userId: USER }, mode: "deterministic" } as never)],
-  ["the delivery of a review decision", "pending_approval", async (runId) => { await decided(runId); return sweep(); }],
-  ["the resume after a stop", "stopped", async (runId) => (await import("../orchestrator-actions")).resumeStoppedOrchestratorAction(runId)],
+  ["the delivery of a review decision", async (runId) => { await decided(runId); return sweep(); }],
 ];
 
 describe.skipIf(!HAS_DB)("a stop for held calls on a road that resumes the run", () => {
-  it.each(RESUMES)("%s: the stop is recorded for the leg this road started", async (_road, status, resume) => {
-    const runId = await seed(status);
+  it.each(RESUMES)("%s: the stop is recorded for the leg this road started", async (_road, resume) => {
+    const runId = await seed("pending_approval");
     answers(runId);
     await resume(runId);
     expect(wire.sendTask).toHaveBeenCalledTimes(1);
@@ -189,8 +188,8 @@ describe.skipIf(!HAS_DB)("a stop for held calls on a road that resumes the run",
     expect(await callOf(runId)).toBe("pending");
   });
 
-  it.each(RESUMES)("%s: a stop nobody signed ends the run as failed, and the call is closed", async (_road, status, resume) => {
-    const runId = await seed(status);
+  it.each(RESUMES)("%s: a stop nobody signed ends the run as failed, and the call is closed", async (_road, resume) => {
+    const runId = await seed("pending_approval");
     answers(runId, { says: "h1:made-up" });
     await resume(runId);
     expect(await rowOf(runId)).toMatchObject({ status: "failed", error: expect.stringMatching(/^publish_gate_unverified: /) });
@@ -207,14 +206,8 @@ describe.skipIf(!HAS_DB)("a stop for held calls on a road that resumes the run",
       transitionRunStatus(id, from, to, meta && { ...meta, onLegStarted: undefined } as never, ...(rest as [never]))) as never);
     await resume().finally(() => { spy.mockRestore(); storeSpy.mockRestore(); });
   };
-  it("the resume after a stop reads the run again once its leg began: the leg is known there without being told", async () => {
-    const runId = await seed("stopped");
-    answers(runId);
-    await withNoLegTold(() => RESUMES[4]![2](runId));
-    expect(await stopsOf(runId)).toEqual([{ leg: 4, task: `stop-${runId}`, status: "parked" }]);
-  });
-  it.each(RESUMES.slice(0, 4))("%s: when the road does not say which leg it started, the run ends as failed and the record of the person's answer stays", async (road, status, resume) => {
-    const runId = await seed(status);
+  it.each(RESUMES)("%s: when the road does not say which leg it started, the run ends as failed and the record of the person's answer stays", async (road, resume) => {
+    const runId = await seed("pending_approval");
     answers(runId);
     await withNoLegTold(() => resume(runId));
     expect(await rowOf(runId)).toMatchObject({ status: "failed", error: expect.stringMatching(/^publish_decision_unrecorded: /), leg: 4 });
@@ -229,8 +222,8 @@ describe.skipIf(!HAS_DB)("a stop for held calls on a road that resumes the run",
     }
   });
 
-  it.each(RESUMES)("%s: the run that was stopped again before the answer came keeps its state, and a road that answers its sender says that nothing was applied", async (road, status, resume) => {
-    const runId = await seed(status);
+  it.each(RESUMES)("%s: the run that was stopped again before the answer came keeps its state, and a road that answers its sender says that nothing was applied", async (road, resume) => {
+    const runId = await seed("pending_approval");
     let before: unknown;
     wire.sendTask.mockImplementationOnce(async () => {
       const answer = await stopped(runId);
@@ -241,27 +234,25 @@ describe.skipIf(!HAS_DB)("a stop for held calls on a road that resumes the run",
     const told = await resume(runId);
     expect([await rowOf(runId), await stopsOf(runId)]).toEqual([before, []]);
     if (road === "the resume tool") expect(told).toMatchObject({ status: "stopped", error: expect.stringContaining("the reply was not applied") });
-    if (road === "the resume after a stop") expect(told).toEqual({ ok: false, error: "race condition — run status changed" });
   });
 
-  it.each(RESUMES.filter(([road]) => road === "the resume tool" || road === "the resume after a stop"))("%s: the run is stopped again after a first try of its stop was rolled back: the sender learns that nothing was applied", async (road, status, resume) => {
-    const runId = await seed(status);
+  it("the resume tool: the run is stopped again after a first try of its stop was rolled back: the sender learns that nothing was applied", async () => {
+    const runId = await seed("pending_approval");
     answers(runId);
     const broken = vi.spyOn(a2a, "rememberWayflowGateNodeClaim").mockRejectedValueOnce(new Error("connection lost"));
     const between: Array<Promise<unknown>> = [];
     const warned = vi.spyOn(console, "warn").mockImplementation((text: unknown) => {
       if (String(text).includes("could not be written, attempt 1")) between.push(admin.query(`UPDATE ${T("agent_runs")} SET status = 'stopped' WHERE id = $1`, [runId]));
     });
-    const told = await resume(runId).finally(() => { broken.mockRestore(); warned.mockRestore(); });
+    const told = await RESUMES[2]![1](runId).finally(() => { broken.mockRestore(); warned.mockRestore(); });
     await Promise.all(between);
     expect([between.length, (await rowOf(runId)).status, await stopsOf(runId)]).toEqual([1, "stopped", []]);
-    if (road === "the resume tool") expect(told).toMatchObject({ status: "stopped", error: expect.stringContaining("the reply was not applied") });
-    else expect(told).toEqual({ ok: false, error: "race condition — run status changed" });
+    expect(told).toMatchObject({ status: "stopped", error: expect.stringContaining("the reply was not applied") });
   });
 
   // No stop ends a leg, also when the task that carries it says that it ended.
-  it.each(RESUMES.filter(([road]) => road !== "the resume after a stop"))("%s: no end of the leg is recorded for a task that names a stop and says it ended", async (_road, status, resume) => {
-    const runId = await seed(status);
+  it.each(RESUMES)("%s: no end of the leg is recorded for a task that names a stop and says it ended", async (_road, resume) => {
+    const runId = await seed("pending_approval");
     await admin.query(`UPDATE ${T("agent_runs")} SET execution_leg_ended_at = now() WHERE id = $1`, [runId]);
     wire.sendTask.mockImplementationOnce(async () => ({ ...await stopped(runId), status: { state: "completed" } }));
     await resume(runId);
@@ -271,21 +262,38 @@ describe.skipIf(!HAS_DB)("a stop for held calls on a road that resumes the run",
 
   it("the resume tool answers that the run waits when its stop is recorded, and that it failed when the stop cannot be verified", async () => {
     const [recorded, refused] = [await seed("pending_approval"), await seed("pending_approval")];
-    const tool = RESUMES[2]![2];
+    const tool = RESUMES[2]![1];
     answers(recorded);
     expect(await tool(recorded)).toMatchObject({ runId: recorded, status: "pending_approval" });
     answers(refused, { says: "h1:made-up" });
     expect(await tool(refused)).toMatchObject({ runId: refused, status: "failed" });
   });
 
-  it.each(RESUMES)("%s: a stop that can be neither recorded nor ended now is left to a later try, which finishes it, and the run is not taken for one nobody works on", async (road, status, resume) => {
-    const runId = await seed(status);
+  it.each(RESUMES)("%s: a stop that can be neither recorded nor ended now is left to a later try, which finishes it, and the run is not taken for one nobody works on", async (road, resume) => {
+    const runId = await seed("pending_approval");
     answers(runId);
     const { answer, queued } = await whileNoMoveIsWritten(() => resume(runId));
     expect(await rowOf(runId)).toMatchObject({ status: "running", leg: 4 });
     if (road === "the resume tool") expect(answer).toEqual({ runId, status: "running" });
     expect((await one(`SELECT pause_send_alive_at AS at FROM ${T("agent_runs")} WHERE id = $1`, [runId])).at).toBeNull();
     await finishesTheStop(runId, queued, 4);
+  });
+});
+
+describe.skipIf(!HAS_DB)("a run that a person stops while it waits at its stop for held calls", () => {
+  it("is not resumed: nothing is sent, no leg starts and no question is opened", async () => {
+    const runId = await seed("pending_approval");
+    answers(runId);
+    await RESUMES[0]![1](runId);
+    expect(await stopsOf(runId)).toEqual([{ leg: 4, task: `stop-${runId}`, status: "parked" }]);
+    const { cancelOrchestratorAction, resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
+    expect(await cancelOrchestratorAction(runId)).toEqual({ ok: true });
+    const before = await rowOf(runId);
+    expect(before).toMatchObject({ status: "stopped", leg: 4 });
+    wire.sendTask.mockClear();
+    expect(await resumeStoppedOrchestratorAction(runId)).toEqual({ ok: false, error: "publish_decision_required" });
+    expect(wire.sendTask).not.toHaveBeenCalled();
+    expect(await rowOf(runId)).toEqual(before);
   });
 });
 

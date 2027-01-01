@@ -69,6 +69,7 @@ import {
 } from "./wayflow-url";
 import {
   claimPendingResumeIntents,
+  closeIntentOfStoppedRun,
   deadLetterExhaustedResumeIntents,
   deadLetterResumeIntentUnderLease,
   deferResumeIntent,
@@ -266,6 +267,13 @@ async function deliverWayflowResume(
       return closeIntent(gateId, leaseToken, run.id, `was delivered; another driver moves the run on (kind=${kind})`);
     }
     return deferIntent(gateId, leaseToken, run.id, `is held by another driver (kind=${kind})`);
+  }
+  if (run.status === "stopped") {
+    const closed = await closeIntentOfStoppedRun(run.id, gateId, leaseToken);
+    // A Resume reopened the run after the read above: read it again.
+    if (closed === null) return deliverWayflowResume(intent, leaseToken, lease, afterRelease);
+    console.log(`[artifact-review-resume] gate=${gateId} run=${run.id} already stopped (kind=${kind}) — marked ${closed ? "done" : "LEASE-LOST"}`);
+    return closed ? "already-advanced" : "lease-lost";
   }
   if (run.status !== "pending_approval" && run.status !== "running") {
     return closeIntent(gateId, leaseToken, run.id, `already ${run.status} (kind=${kind})`);
