@@ -1,6 +1,6 @@
 {
-  "seq": "0175",
-  "file": "core/core__0175_skill-installation-entries.mjs",
+  "seq": "0177",
+  "file": "core/core__0177_skill-installation-entries.mjs",
   "summary": "The skills of each installation of a skill package (cinatra#7281): one new table, keyed by the installation record and removed with it. Twin of the bootstrap statements in src/lib/skill-lifecycle-schema.ts. Down drops the table.",
   "destructive": false,
   "tables": [
