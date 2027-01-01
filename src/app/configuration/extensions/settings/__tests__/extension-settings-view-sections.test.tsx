@@ -69,7 +69,7 @@ const ACTIONS: ExtensionSettingsActions = {
 /**
  * An AGENT settings page with every optional affordance switched ON — the one
  * shape that rendered a Skills section before it was retired, and the shape
- * that binds all seven lifecycle actions at once.
+ * that binds all eight lifecycle actions at once.
  */
 const SKILLS_NODE = <p data-slot="would-be-skills">Injected skills section</p>;
 
@@ -80,9 +80,8 @@ const props = (): ExtensionSettingsViewProps => ({
   vendor: "Acme Corp",
   recovery: { showRetryActivation: true, showRollBackToBundled: true },
   updateRow: {
-    enabled: false,
-    description: "Currently on version 0.5.0 — up to date.",
-    disabledReason: "Already on the newest version.",
+    enabled: true,
+    description: "Currently on version 0.4.2 — version 0.5.0 is available.",
   },
   archiveDisabled: null,
   activateDisabled: null,
@@ -172,7 +171,13 @@ describe("§V extension settings — the Skills section is retired (cinatra#2702
     expect(walk.slots).not.toContain("would-be-skills");
     expect(Array.from(bound.get("settings-marketplace") ?? [])).toEqual([ACTIONS.publish]);
     expect(bound.get("settings-maintenance")).toEqual(
-      new Set([ACTIONS.archive, ACTIONS.activate, ACTIONS.retryActivation, ACTIONS.rollBackToBundled]),
+      new Set([
+        ACTIONS.update,
+        ACTIONS.archive,
+        ACTIONS.activate,
+        ACTIONS.retryActivation,
+        ACTIONS.rollBackToBundled,
+      ]),
     );
     expect(bound.get("settings-danger-zone")).toEqual(
       new Set([ACTIONS.reinstall, ACTIONS.forceDelete]),

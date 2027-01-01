@@ -132,9 +132,12 @@ function updateRow(container: HTMLElement) {
   const title = [...container.querySelectorAll<HTMLElement>('[data-slot="settings-maintenance"] div')]
     .find((el) => el.children.length === 0 && el.textContent === "Update")!;
   const row = title.parentElement!.parentElement!;
+  const button = row.querySelector("button");
+  // red-first-expect: the row Update has a button
+  expect(button, "the row Update has a button").not.toBeNull();
   return {
     words: title.nextElementSibling!.textContent,
-    button: row.querySelector("button")!,
+    button: button!,
     links: row.querySelectorAll("a, [data-href]").length,
   };
 }

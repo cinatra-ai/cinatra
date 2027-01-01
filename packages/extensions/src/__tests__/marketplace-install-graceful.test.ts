@@ -178,6 +178,9 @@ describe("#2333 — the no-category fallbacks render the real escalation copy", 
     expect(read("extension-install-scope-panel.tsx")).toContain(
       "reportFailure(defaultFailureMessage)",
     );
+    const updatePlan = read("update-plan-flow.tsx");
+    expect(updatePlan).toContain("toast.error(defaultFailureMessage)");
+    expect(updatePlan).toContain("setFailureCopy(defaultFailureMessage)");
   });
 });
 
