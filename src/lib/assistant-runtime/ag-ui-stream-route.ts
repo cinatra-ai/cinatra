@@ -65,6 +65,30 @@ export type AgUiChatRunProducer = (
   turnIdentity: { turnId: string; runId: string },
 ) => Promise<void>;
 
+/** The answer to a refused start, unless the caller gives another one. */
+const FORBIDDEN = { status: 403, error: "Forbidden" };
+
+/** A chat with an owner is that person's alone; no role replaces this. */
+function mayStartTurn(
+  thread: { ownerUserId: string | null },
+  callerId: string,
+  isAdmin: boolean,
+): boolean {
+  return thread.ownerUserId ? thread.ownerUserId === callerId : isAdmin;
+}
+
+/** Who may send in a stored chat, decided on the row that the caller has read: its owner
+ *  alone; in a chat of a team, a member of the team's organization or an administrator.
+ *  A legacy unowned thread is grandfathered writable (save-route parity). */
+export function maySendInStoredThread(
+  thread: { ownerUserId: string | null; teamId: string | null },
+  callerId: string,
+  isAdmin: boolean,
+): boolean {
+  if (thread.ownerUserId) return mayStartTurn(thread, callerId, isAdmin);
+  return !thread.teamId || isAdmin || isActorTeamMemberForChat(thread.teamId, callerId);
+}
+
 export type ThreadAuthorization =
   | { ok: true; mirrorOrgId: string | null; needsStructuredRow: boolean }
   | { ok: false; status: number; error: string };
@@ -83,33 +107,13 @@ export function authorizeThreadForTurn(params: {
 
   const legacy = readChatThreadOwnershipById(threadId);
   if (legacy) {
-    if (legacy.ownerUserId) {
-      if (legacy.ownerUserId !== callerId && !isAdmin) {
-        return { ok: false, status: 403, error: "Forbidden" };
-      }
-      return {
-        ok: true,
-        mirrorOrgId: sessionOrgId,
-        needsStructuredRow: getAssistantThread(threadId) === null,
-      };
-    }
-    if (legacy.teamId) {
-      if (!isAdmin && !isActorTeamMemberForChat(legacy.teamId, callerId)) {
-        return { ok: false, status: 403, error: "Forbidden" };
-      }
-      // Team threads keep the NULL org anchor (P2b mirror policy; the
-      // team→org anchoring decision is flagged on #1218 — set-once keeps it
-      // repairable).
-      return {
-        ok: true,
-        mirrorOrgId: null,
-        needsStructuredRow: getAssistantThread(threadId) === null,
-      };
-    }
-    // Legacy unowned thread — grandfathered writable (save-route parity).
+    if (!maySendInStoredThread(legacy, callerId, isAdmin)) return { ok: false, ...FORBIDDEN };
     return {
       ok: true,
-      mirrorOrgId: null,
+      // Team threads keep the NULL org anchor (P2b mirror policy; the
+      // team→org anchoring decision is flagged on #1218 — set-once keeps it
+      // repairable), and so does a legacy unowned thread.
+      mirrorOrgId: legacy.ownerUserId ? sessionOrgId : null,
       needsStructuredRow: getAssistantThread(threadId) === null,
     };
   }
@@ -117,14 +121,12 @@ export function authorizeThreadForTurn(params: {
   // No legacy row. A structured row may exist (created by a previous turn on
   // this wire before the client's unawaited legacy save landed, or a
   // post-cutover thread): authorize against ITS owner axis. FAIL-CLOSED for
-  // an ownerless structured row (owner-or-admin only) — this route always
+  // an ownerless structured row (an administrator only) — this route always
   // claims new rows with an owner, and the resume route denies ownerless
   // structured rows to non-admins too (POST/GET policy symmetry).
   const structured = getAssistantThread(threadId);
   if (structured) {
-    if (!isAdmin && structured.ownerUserId !== callerId) {
-      return { ok: false, status: 403, error: "Forbidden" };
-    }
+    if (!mayStartTurn(structured, callerId, isAdmin)) return { ok: false, ...FORBIDDEN };
     return { ok: true, mirrorOrgId: sessionOrgId, needsStructuredRow: false };
   }
 
@@ -157,6 +159,8 @@ async function publishToRunLog(runId: string, event: AgUiEvent): Promise<void> {
 export async function streamAgUiChatTurn(params: {
   request: Request;
   threadId: string;
+  /** The answer when another person's chat took the id meanwhile. Default: 403. */
+  refusal?: { status: number; error: string };
   /** From the caller's `authorizeThreadForTurn` result. */
   mirrorOrgId: string | null;
   needsStructuredRow: boolean;
@@ -177,6 +181,9 @@ export async function streamAgUiChatTurn(params: {
    * bind-at-creation section of assistant-thread-store.ts).
    */
   container: ThreadContainer;
+  /** The turn names nobody, so the assistant of `container` was chosen to answer it. It is
+   *  refused when another request gave the chat another home meanwhile (cinatra#7877). */
+  namesNobody?: boolean;
   /** Resolved caller identity (owner claim + create-race reauthorization). */
   userId: string;
   isAdmin: boolean;
@@ -267,8 +274,9 @@ export async function streamAgUiChatTurn(params: {
         // letting appendAssistantTurn hit the FK with no thread row.
         return Response.json({ error: "Could not bind the chat thread." }, { status: 500 });
       }
-      if (!isAdmin && winner.ownerUserId !== userId) {
-        return Response.json({ error: "Forbidden" }, { status: 403 });
+      if (!mayStartTurn(winner, userId, isAdmin)) {
+        const { error, status } = params.refusal ?? FORBIDDEN;
+        return Response.json({ error }, { status });
       }
     }
   }
@@ -278,24 +286,26 @@ export async function streamAgUiChatTurn(params: {
     // SET-ONCE bind, owner-scoped with NO admin bypass, re-asserting the whole
     // predicate in its own WHERE clause.
     //
-    // EVERY outcome PROCEEDS, deliberately. A refusal (another owner's unbound
-    // row under an admin, a foreign org, a team thread, a slug already taken in
-    // the target container) leaves the row EXACTLY as unbound as it is without
-    // this change — the state #2649's read-side alias and best-effort repair
+    // EVERY outcome PROCEEDS, deliberately, but for the one below. A refusal (a foreign org, a team
+    // thread, a slug already taken in the target container) leaves the row
+    // EXACTLY as unbound as it is without this change — the state #2649's read-side alias and best-effort repair
     // already address — while failing the turn would break a working chat
     // message for a row this change did not create and cannot improve. And an
     // already-bound thread is simply left in the home it has: a later turn under
     // a different assistant is a PRODUCER change, never a re-homing.
     //
-    // Nothing downstream reads the outcome; it is typed so the decision table is
-    // testable and so a future caller cannot mistake a refusal for a bind.
-    bindThreadContainerIfUnbound(threadId, container, { userId, orgId: mirrorOrgId });
+    // THE ONE: a turn that names nobody, in a chat that another request bound elsewhere
+    // since the caller read it. Its producer is the assistant of the home that lost.
+    const outcome = bindThreadContainerIfUnbound(threadId, container, { userId, orgId: mirrorOrgId });
+    if (params.namesNobody && outcome.kind === "bound-elsewhere") {
+      return Response.json({ error: "Assistant not found" }, { status: 404 });
+    }
     // cinatra#2815 S3: a row created before this change still carries no
     // scopes, and the seam records them from the ROW'S OWN creation-time
     // columns. This turn's session is deliberately NOT passed: its participant
-    // may be an administrator continuing somebody else's conversation, or the
-    // owner working in a different organization, and either would write a
-    // provenance the conversation never had. A row the mirror creates from here
+    // may be another member of a team chat, or the owner working in a
+    // different organization, and either would write a provenance the
+    // conversation never had. A row the mirror creates from here
     // on already froze its scopes in its own insert, so this call finds nothing
     // to do for it.
     freezeAssistantThreadAssignmentScopeIfAbsent(threadId);

@@ -54,9 +54,9 @@
 //     answers from the run's OWN stated moment. Until it answers this renders
 //     nothing — not a skeleton. A transport failure keeps the last authorized
 //     answer rather than inventing one.
-//  3. NO TIMER. The card re-reads on exactly the events that can change the
-//     answer: mount, a change in the run's wire ref, window focus, and its own
-//     submit landing.
+//  3. A BOUNDED REPEAT. Mount, a change in the run's wire ref, window focus and
+//     its own submit landing start a read. While the wire ref is set and the last
+//     read brought no form, it is repeated, at most five times for one event.
 //
 // ONE ANSWER, TWO DOORS — AND THE WIDGET'S CONTINUE ACTS.
 //
@@ -97,13 +97,16 @@
 //     `x-renderer` string (convergence). A wire id does not determine which
 //     component is mounted: a manifest binding maps an arbitrary id onto a host
 //     kind, and an extension binding loads a component this repository has never
-//     read. The grouped setup form has a separate schema-only path that
-//     never resolves child renderers on a credential-only host.
+//     read. Absent means unsafe, so a grouped-setup form — which resolves its
+//     own children — and every extension binding are withheld too, without
+//     needing to be named. Giving those renderers the host's credential is
+//     their own work, not this slice's.
 // ---------------------------------------------------------------------------
 
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useInsertionEffect,
   useMemo,
   useRef,
@@ -134,17 +137,14 @@ import {
   type AgentHitlScreenState,
 } from "./agent-hitl-screen";
 import { getAgentHitlScreenStateAction } from "./agent-hitl-screen-actions";
-import { AGENT_BODY_INSET_MAX_WIDTH } from "./agent-body-width";
-import { GroupedSetupFormRenderer } from "./grouped-setup-form-renderer";
 import { fieldRendererRegistry, type FieldRendererContext } from "./field-renderer-registry";
 import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, useGateBoxSlot, useGateFieldHold } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 import { toast } from "@/lib/cinatra-toast";
-import { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 import {
   A2UI_SURFACE_UNAVAILABLE_TEXT,
   A2UiSurfaceRenderer,
@@ -173,6 +173,7 @@ import {
   midRunBooleanFieldHidesSubmit,
   readSchemaFieldGateForm,
   setupFieldRendererValue,
+  nameTypedText,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
   wrapPrimitiveSetupPayload,
@@ -200,7 +201,23 @@ const HOST_FRAME: Record<LifecycleCardHost, string> = {
   page_gate_region: "flex w-full min-w-0 flex-col gap-3",
 };
 
-// Conversation hosts have a separate chat composer.
+/**
+ * §I INPUT HIERARCHY — WHICH TREATMENT THE CARD'S FIELDS TAKE, PER HOST.
+ *
+ * The ratified drawing at the contract's pin, §I, under "The rule, wherever a
+ * card meets a chat box", verbatim:
+ *
+ *   "Exactly one primary input is drawn per conversation, and it is the chat
+ *    box. Any field a card carries is drawn subordinate to it. Where there is
+ *    no chat box to be subordinate to — the run page and the review page — the
+ *    card's field is the only input there is and takes the primary treatment
+ *    instead. The hierarchy is between the two inputs, not a fixed look for
+ *    either one."
+ *
+ * A TOTAL MAP, so a host cannot be added to the epic without deciding which
+ * side of that rule it is on. The two conversation hosts have a chat box below
+ * them; the run page and the review page do not.
+ */
 const FIELD_PRESENTATION: Record<LifecycleCardHost, HitlFieldPresentation> = {
   chat_thread: "subordinate",
   site_widget: "subordinate",
@@ -210,10 +227,41 @@ const FIELD_PRESENTATION: Record<LifecycleCardHost, HitlFieldPresentation> = {
 
 export type HitlFieldPresentation = "subordinate" | "primary";
 
-// §V.1 keeps the region unboxed and leaves field styling to the components.
+/**
+ * THE ONE PLACE THE TREATMENT IS APPLIED — the card's FIELDS REGION, which is
+ * the single element every field renderer this card can mount is drawn inside.
+ *
+ * WHY HERE AND NOT PER RENDERER. The card mounts whatever the gate's renderer
+ * resolves to: a host-internal kind, a manifest binding onto a host kind, an
+ * extension binding loading a component this repository has never read, the
+ * grouped-setup form that resolves its own children, or the generic dispatch
+ * renderer a presentation hint short-circuits to. A rule that each of those had
+ * to opt into would reach the ones that were edited and silently miss the rest,
+ * and could not reach an extension component at all. A scope on the REGION
+ * reaches every one of them by containment, so a renderer that has never heard
+ * of §I is still drawn subordinate inside a conversation.
+ *
+ * WHAT IT CANNOT REACH, stated rather than implied: anything a renderer draws
+ * OUTSIDE this subtree — a popover or dialog portalled to `document.body`, or a
+ * field inside a nested browsing context or a shadow root. Nothing shipped in
+ * this repository draws a HITL field that way; an extension could, and that
+ * would be its own work.
+ *
+ * The subordinate rules themselves live in the app stylesheet beside the other
+ * cross-package card chrome (`src/app/globals.css`,
+ * `.lifecycle-fields-subordinate`) — the same place `soft-panel` is defined,
+ * which this region has always used.
+ */
 export const HITL_FIELDS_REGION_CLASS: Record<HitlFieldPresentation, string> = {
+  // PRIMARY — the run card and the review page's gate region. §V.1 places the
+  // fields "in their own detail region without a second outer box", so the
+  // region draws no box, ground or inset of its own: the host's detail region
+  // is the only frame. The fields keep the primary treatment of §I, because
+  // nothing here gives up their weight (that is the subordinate class below).
   primary: "flex w-full min-w-0 flex-col gap-4",
-  // The conversation class also scopes submit hiding when the card owns Continue.
+  // SUBORDINATE — the region gives up the box and the fill (the class carries
+  // the same give-ups down to every field inside it), and the card's own frame
+  // around it is unchanged: §I takes the weight off the FIELD, not off the card.
   subordinate: "lifecycle-fields-subordinate flex w-full min-w-0 flex-col gap-4",
 };
 
@@ -248,8 +296,43 @@ export function hitlGateKey(gate: AgentHitlScreenGate): string {
 }
 
 /**
- * For a single setup field, the card owns Continue in conversations.
- * On page hosts it supplies Continue only if the renderer has no submit.
+ * §I "NO SEND" — WHOSE CONTROL THE SEND IS, ON A SETUP GATE IN A CONVERSATION.
+ *
+ * The same clause that decides the treatment decides this, because it is one
+ * sentence: where the field is drawn SUBORDINATE it gives up "the enclosing
+ * box, the raised ground and the send affordance", and §I's own example draws
+ * that field with no button at all. A send drawn INSIDE the subordinate field
+ * is the second primary input the rule exists to forbid — it does not stop
+ * being one because the component that drew it is a field renderer.
+ *
+ * On a SETUP gate the card drew no Continue of its own, so the renderer's own
+ * button WAS the send and it sat inside the region. That is the shape this
+ * moves: on a conversation host the card draws its own Continue outside the
+ * region, and the renderer's own submit is not drawn inside it.
+ *
+ * TWO SHAPES ARE DELIBERATELY LEFT ALONE, and both are stated rather than
+ * hidden:
+ *
+ *   · a MID-RUN gate, where the card ALREADY draws its own Continue and the
+ *     renderer keeps whatever control it has. Nothing about that screen moves
+ *     here. A mid-run renderer that draws its own send inside the region on a
+ *     conversation host is a §I hole this does not close, and closing it means
+ *     changing a screen this is not measuring;
+ *   · a GROUPED-SETUP form, which owns ONE submit for the whole form and
+ *     resolves its own children, so the card draws no Continue for it on any
+ *     host and cannot take the form's over. Giving the card that form's send
+ *     means the form handing its whole validated value out on demand, which is
+ *     its own work.
+ *
+ * On the run page and the review page the field is the primary input and the
+ * renderer keeps its own control — UNLESS IT HAS NONE (cinatra#3532). A
+ * renderer whose registry entry declares no submit control of its own
+ * (`FieldRendererEntry.drawsOwnSubmit`) leaves the reader nothing to press
+ * there, which is not a hierarchy question at all: it is a field that cannot be
+ * passed. The wizard's second field, drawn by a pack's own renderer, was exactly
+ * that, and no run could be started through it. So on a primary host the card
+ * takes the send for that field and only for that field — the fallback field,
+ * which draws its own Continue, declares one and keeps it.
  */
 export function cardOwnsTheSetupSend(
   host: LifecycleCardHost,
@@ -290,6 +373,8 @@ async function readHitlScreenThroughBroker(
           headers: { "Content-Type": "application/json", ...auth.headers() },
           body: JSON.stringify({ runId }),
           credentials: auth.credentials,
+          // The next event ends this read, so a request that hangs keeps no later read waiting.
+          signal: ended,
         }),
       ended,
     );
@@ -328,8 +413,9 @@ async function readHitlScreenThroughBroker(
 async function submitHitlScreenThroughBroker(input: {
   runId: string;
   reviewTaskId: string;
-  values: unknown;
-  fieldName: string | undefined;
+  readListAgain?: true;
+  values?: unknown;
+  fieldName?: string;
   auth: LifecycleCardAuth;
 }): Promise<boolean> {
   try {
@@ -339,7 +425,8 @@ async function submitHitlScreenThroughBroker(input: {
       body: JSON.stringify({
         runId: input.runId,
         reviewTaskId: input.reviewTaskId,
-        ...(input.values !== undefined ? { values: input.values } : {}),
+        readListAgain: input.readListAgain,
+        values: input.values,
         ...(input.fieldName !== undefined ? { fieldName: input.fieldName } : {}),
       }),
       credentials: input.auth.credentials,
@@ -386,6 +473,8 @@ export type AgentHitlScreenCarry = {
   runId: string;
   /** The last authorized answer, or `null` if none has landed yet. */
   state: AgentHitlScreenState | null;
+  /** The signal that answer was read for (cinatra#7673). */
+  wireRef: string | null;
   /** The gate the buffer below was typed into (`hitlGateKey`), so a buffer that
    *  belongs to a question no longer on screen is dropped exactly as it is
    *  inside one instance's lifetime. */
@@ -397,30 +486,37 @@ export type AgentHitlScreenCarry = {
 /** The box itself — a ref the moving container owns. */
 export type AgentHitlScreenCarrier = { current: AgentHitlScreenCarry | null };
 
-/**
- * The authorized state for one run, re-read on the four events that can change
- * it and on nothing else.
- *
- * `null` until the first read completes — the caller draws nothing while it is
- * null. A failed read is never turned into a state.
- */
+const HITL_READ_RETRY_MS = 3_000;
+const HITL_READ_MAX_RETRIES = 5;
+
+/** Every event starts a read. While the signal is present and the last read brought no form, it is repeated, at most
+ *  five times for one event; not after a failure when the form of this signal, or the form just answered here, is on the
+ *  screen. Keep the last authorized state on failure. */
 export function useAgentHitlScreenState(params: {
   runId: string;
   wireRef: string | null;
+  /** Raised when the answer given on this card was sent. */
   reloadToken: number;
   auth: LifecycleCardAuth | null;
   /** The answer a previous instance of this same card already held for this
    *  same run (cinatra#3193). Seeds the first frame so a card that was MOVED
    *  rather than opened does not blank while it re-reads. */
-  carried?: AgentHitlScreenState | null;
+  carried?: Pick<AgentHitlScreenCarry, "state" | "wireRef"> | null;
   /** Where to put every answer this hook lands, so it outlives the move. */
-  onResolved?: (state: AgentHitlScreenState) => void;
+  onResolved?: (state: AgentHitlScreenState, wireRef: string | null) => void;
 }): AgentHitlScreenState | null {
   const { runId, wireRef, reloadToken, auth, carried, onResolved } = params;
   const [resolved, setResolved] = useState<{ runId: string; state: AgentHitlScreenState } | null>(
-    () => (runId && carried ? { runId, state: carried } : null),
+    () => (runId && carried?.state ? { runId, state: carried.state } : null),
   );
   const [focusToken, setFocusToken] = useState(0);
+  // The read that is open, kept across restarts of the effect below: a server
+  // action cannot be cancelled, so the next read starts when this one has ended.
+  const openRead = useRef<Promise<void>>(Promise.resolve());
+  // The signal whose form is on the screen. A card that was moved brings both along.
+  const formOf = useRef(carried?.state?.state === "asking" ? { runId, wireRef: carried.wireRef } : null);
+  // The last sending a read was started for.
+  const sending = useRef(reloadToken);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -431,22 +527,40 @@ export function useAgentHitlScreenState(params: {
 
   useEffect(() => {
     if (!runId) return;
-    let live = true;
+    // Each start of this effect is one event, and each event has its own further reads.
+    const sent = sending.current !== reloadToken;
+    sending.current = reloadToken;
+    let retries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     // Ends a broker read's wait across the host's renewal (cinatra#4217 fold 3)
     // when this read goes stale.
     const ended = new AbortController();
-    void (async () => {
+    async function read() {
       const state = auth
         ? await readHitlScreenThroughBroker(runId, auth, ended.signal)
         : await getAgentHitlScreenStateAction({ runId }).catch(() => null);
-      // A read that could not be completed is a FAILURE, not a state: the last
-      // authorized answer stands, and an unread card stays silent.
-      if (!live || state === null) return;
-      setResolved({ runId, state });
-      onResolved?.(state);
-    })();
+      if (ended.signal.aborted) return;
+      if (state !== null) {
+        setResolved({ runId, state });
+        onResolved?.(state, wireRef);
+        formOf.current = state.state === "asking" ? { runId, wireRef } : null;
+      }
+      // A failed read leaves the form where it is. When it is the form of this signal, or the one just answered
+      // (for whichever signal it was read), a repeat could only take it away.
+      const formStands = formOf.current?.runId === runId && (sent || formOf.current.wireRef === wireRef);
+      if (wireRef !== null && !formStands && retries < HITL_READ_MAX_RETRIES) {
+        retries += 1;
+        timer = setTimeout(start, HITL_READ_RETRY_MS);
+      }
+    }
+    function start() {
+      openRead.current = openRead.current
+        .then(() => (ended.signal.aborted ? undefined : read()))
+        .catch(() => undefined);
+    }
+    start();
     return () => {
-      live = false;
+      clearTimeout(timer);
       ended.abort();
     };
     // `onResolved` is deliberately NOT a dependency: it is a write-through into
@@ -509,55 +623,18 @@ function presentationHintOf(gate: AgentHitlScreenGate): PresentationHint | null 
 }
 
 /**
- * "Nothing is connected" — the honest starting point, and the whole answer on a
- * surface that cannot ask. Frozen so it is one identity rather than a new
- * object per render.
+ * The context of a renderer before its gate adds to it: the list of connected
+ * apps is empty. Frozen so it is one identity rather than a new object per
+ * render.
  */
 const NO_CONNECTED_APPS: FieldRendererContext = Object.freeze({ connectedApps: [] });
 
-/**
- * THE READER'S CONNECTED SENDING ACCOUNTS, on a host that can ask for them.
- *
- * WHY THE CARD HAS TO LOAD THIS. A renderer's condition or its component may
- * read the reader's connectivity, and inside a conversation the run panel
- * STANDS DOWN in favour of this card. The panel loads this context for its own
- * screen; without the card loading it too, the two surfaces would hand the same
- * renderer a different context for the same reader. So it is loaded through the
- * SAME shipped action the panel calls.
- *
- * ONLY WHERE THERE IS A SESSION TO ASK WITH. The action is cookie-bound. On a
- * credential-declaring host it is never called — that is the ambient-cookie
- * hazard this card's containment exists for — and the context stays "nothing is
- * connected", which is not a guess: it is the truthful statement that this
- * surface cannot see the reader's connections, and it makes a connectivity-gated
- * renderer decline to match rather than draw against connectivity it cannot
- * prove.
- */
+/** A host with a cookie session names the run to the renderer; any other does not. */
 function useFieldRendererContext(runId: string, cookieSession: boolean): FieldRendererContext {
-  const [loaded, setLoaded] = useState<{ connectedApps: string[] } | null>(null);
-  useEffect(() => {
-    if (!cookieSession) return;
-    let live = true;
-    void getFieldRendererContextForAgentBuilderAction()
-      .then((data) => {
-        if (live) setLoaded({ connectedApps: data.connectedApps });
-      })
-      .catch(() => {
-        // A context that could not be read is not a context: the card keeps the
-        // empty one, which declines connectivity-gated renderers rather than
-        // matching them on a guess.
-      });
-    return () => {
-      live = false;
-    };
-  }, [cookieSession]);
-  return useMemo<FieldRendererContext>(() => {
-    if (!cookieSession || loaded === null) return NO_CONNECTED_APPS;
-    return {
-      connectedApps: loaded.connectedApps,
-      runId,
-    };
-  }, [cookieSession, loaded, runId]);
+  return useMemo<FieldRendererContext>(
+    () => (cookieSession ? { connectedApps: [], runId } : NO_CONNECTED_APPS),
+    [cookieSession, runId],
+  );
 }
 
 /**
@@ -658,11 +735,6 @@ function resolveHitlGateEntry(runId: string, gate: AgentHitlScreenGate) {
   );
 }
 
-/** A credential-only host cannot mount children that use the browser session. */
-function SchemaOnlyGroupedSetupFormRenderer(props: Parameters<typeof GroupedSetupFormRenderer>[0]) {
-  return <GroupedSetupFormRenderer {...props} schemaOnly />;
-}
-
 export function AgentHitlScreenFields({
   runId,
   host,
@@ -672,7 +744,6 @@ export function AgentHitlScreenFields({
   onSubmitField,
   onSubmitBuffer,
   withholdRenderer,
-  schemaOnlySetup,
   rendererContext,
   hideRendererSubmit,
   registerFlush,
@@ -692,7 +763,6 @@ export function AgentHitlScreenFields({
   /** This renderer talks to the server on its OWN cookie and this host has no
    *  session — see the header. The region is drawn; the renderer is not. */
   withholdRenderer?: boolean;
-  schemaOnlySetup?: boolean;
   /** The reader's connected sending accounts, where the host could ask for
    *  them. Empty on a host that cannot — see `useFieldRendererContext`. */
   rendererContext?: FieldRendererContext;
@@ -733,12 +803,12 @@ export function AgentHitlScreenFields({
     xRenderer: gate.xRenderer,
   };
   const entry =
-    hint || withholdRenderer === true || schemaOnlySetup
+    hint || withholdRenderer === true
       ? null
       : fieldRendererRegistry.resolve(HITL_PLACEHOLDER_FIELD_NAME, fieldSchema, context);
   const { "x-renderer": _xr, ...renderSchema } = fieldSchema;
   void _xr;
-  const Renderer = schemaOnlySetup ? SchemaOnlyGroupedSetupFormRenderer : entry?.renderer ?? null;
+  const Renderer = entry?.renderer ?? null;
   // cinatra#6168 - a paused gate whose declared fields the fallback draws is
   // drawn as the stepper draws it (`fallbackGateFieldsSchema`): from its
   // reading's schema, inside the hold, so one frame holds the declared fields
@@ -750,8 +820,6 @@ export function AgentHitlScreenFields({
   });
 
   const presentation = hitlFieldPresentationFor(host);
-  const insetGroupedFields = presentation === "subordinate" &&
-    (Renderer === GroupedSetupFormRenderer || Renderer === SchemaOnlyGroupedSetupFormRenderer);
   const flushKey = gateKey ?? hitlGateKey(gate);
   // WHAT THE FIELD SHOWS WHILE THE CARD HOLDS ITS ANSWER (cinatra#3532,
   // convergence finding 1). Where the card owns the send, a setup field's
@@ -805,7 +873,6 @@ export function AgentHitlScreenFields({
           // The full gate identity (review task, renderer, field), as the buffer
           // is keyed (cinatra#3380, cinatra#3035): a later gate remounts with no pick.
           key={hitlGateKey(gate)}
-          {...(insetGroupedFields ? { conversationInset: AGENT_BODY_INSET_MAX_WIDTH } : {})}
           fieldName={hitlRendererFieldName(gate.fieldName ?? undefined)}
           schema={fallbackFieldsSchema ?? renderSchema}
           value={
@@ -851,7 +918,7 @@ export function AgentHitlScreenFields({
                   if (hideRendererSubmit === true) {
                     setSetupDraft({ key: flushKey, value: next });
                   }
-                  await onSubmitField(payload, payloadFieldName);
+                  await onSubmitField(nameTypedText({ reviewTaskId: gate.reviewTaskId, schema: gate.inputSchema, xRenderer: gate.xRenderer }, payload), payloadFieldName);
                 }
           }
           context={context}
@@ -897,6 +964,7 @@ function HitlContinueControl({
   return (
     <div className="flex justify-end items-center gap-2 pt-2 border-t border-line">
       <Button
+        size="sm"
         className="gap-1.5"
         data-action="submit-hitl-screen"
         disabled={submitting || blocked || held || awaitingRendererValue}
@@ -1009,10 +1077,8 @@ export function AgentHitlScreenCard({
   wireRef,
   screen,
   carrier,
-  onSetupChange,
 }: {
   runId: string;
-  onSetupChange?: (runId: string, open: boolean) => void;
   /**
    * The run's own wire ref for this moment, when the host has a stream. A pure
    * CHANGE SIGNAL: nothing is read out of it, and a forged one buys nothing,
@@ -1063,7 +1129,7 @@ export function AgentHitlScreenCard({
       const base: AgentHitlScreenCarry =
         carrier.current?.runId === runId
           ? carrier.current
-          : { runId, state: null, gateKey: null, buffered: EMPTY_BUFFER };
+          : { runId, state: null, wireRef: null, gateKey: null, buffered: EMPTY_BUFFER };
       carrier.current = { ...base, ...patch, runId };
     },
     [carrier, runId],
@@ -1151,7 +1217,7 @@ export function AgentHitlScreenCard({
   // or one that supplies its own screen — asks for nothing, because the empty
   // run id short-circuits the read.
   const onResolvedState = useCallback(
-    (next: AgentHitlScreenState) => writeCarry({ state: next }),
+    (next: AgentHitlScreenState, readFor: string | null) => writeCarry({ state: next, wireRef: readFor }),
     [writeCarry],
   );
   const state = useAgentHitlScreenState({
@@ -1159,7 +1225,7 @@ export function AgentHitlScreenCard({
     wireRef: wireRef ?? null,
     reloadToken,
     auth,
-    carried: carriedRef.current?.state ?? null,
+    carried: carriedRef.current,
     onResolved: onResolvedState,
   });
 
@@ -1172,14 +1238,6 @@ export function AgentHitlScreenCard({
     () => (gate === null ? undefined : selectGateSurface({ runId, gate, surfaces: runSurfaces })),
     [gate, runId, runSurfaces],
   );
-
-  const setupOpen = gate !== null && gateSurface === undefined &&
-    isSetupGateTaskId(gate.reviewTaskId) && isGroupedSetupRenderer(gate.xRenderer);
-  useEffect(() => {
-    if (!setupOpen || !onSetupChange) return;
-    onSetupChange(runId, true);
-    return () => onSetupChange(runId, false);
-  }, [setupOpen, runId, onSetupChange]);
 
   // THE BUFFER BELONGS TO ONE GATE, AND ONLY TO IT.
   //
@@ -1259,13 +1317,27 @@ export function AgentHitlScreenCard({
   const asking = hostSuppliesScreen || gate !== null;
 
   const submit = useCallback(
-    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void) => {
+    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void, automatic = false) => {
       if (!gate) return;
       // NO IDENTITY, NO REQUEST. A host that declares neither a cookie session
       // nor a credential has nothing to answer with, and firing either door
       // from it would be asking the server to guess who is calling. This is the
       // same silence the Continue's `blocked` state draws.
       if (!auth && !cookieSession) return;
+      if (automatic) {
+        const { reviewTaskId, xRenderer, fieldName } = gate;
+        const accepted = auth
+          ? await submitHitlScreenThroughBroker({ runId, reviewTaskId, readListAgain: true, auth })
+          : await readListAgain(reviewTaskId).then(result => result.ok, () => false);
+        if (!accepted) return;
+        // Also when the list has left the screen: the return to the window reads the screen too, and that read can find
+        // the run between its two pauses. Without this read the new rows would not be drawn.
+        const attempt = answeredRegister?.announceAnswered(runId, { reviewTaskId, xRenderer, fieldName });
+        answeredRegister?.acceptAnswered(attempt ?? null);
+        clearBufferOf(gateKey);
+        setReloadToken(n => n + 1);
+        return;
+      }
       // The person's answer is put into the text the run resumes with
       // (cinatra#5649), for every road into this submit and on both doors.
       const payload = carryGateAnswer({
@@ -1477,7 +1549,7 @@ export function AgentHitlScreenCard({
           gate={gate}
           submitting={submitting}
           presentation={hitlFieldPresentationFor(host)}
-          onSend={(send) => submit(send.payload, undefined)}
+          onSend={(send) => submit(send.payload, undefined, undefined, send.automatic)}
         />
       );
     }
@@ -1490,11 +1562,7 @@ export function AgentHitlScreenCard({
     // wherever there is no session — see the header. The condition is the
     // ABSENCE of a session rather than the presence of a credential, so a host
     // that declares neither is covered by it too.
-    // Only the host's own setup form has a schema-only variant. Select it
-    // directly so a binding change cannot substitute a cookie-bound child.
-    const schemaOnlySetup = !cookieSession && isGroupedSetup && isSetupGateTaskId(gate.reviewTaskId)
-      && resolveHitlGateEntry(runId, gate)?.renderer === GroupedSetupFormRenderer;
-    const withholdRenderer = !cookieSession && !schemaOnlySetup && !gateRendererIsSessionFree(runId, gate);
+    const withholdRenderer = !cookieSession && !gateRendererIsSessionFree(runId, gate);
     // §I "NO SEND" — see `cardOwnsTheSetupSend` and
     // `gateMountsAnAnsweringRenderer`. On a conversation host the SETUP gate's
     // send is the CARD'S: the card draws its own Continue outside the region and
@@ -1520,7 +1588,6 @@ export function AgentHitlScreenCard({
           onSubmitField={cardOwnsSetupSend ? stageSetupAnswer : submit}
           onSubmitBuffer={onSubmitBuffer}
           withholdRenderer={withholdRenderer}
-          schemaOnlySetup={schemaOnlySetup}
           rendererContext={rendererContext}
           hideRendererSubmit={cardOwnsSetupSend}
           registerFlush={cardOwnsSetupSend ? registerRendererFlush : undefined}
@@ -1621,16 +1688,21 @@ export type GateSurfaceGate = {
 /** The surface a paused step is drawn as; a form carries the step's form it was built from. */
 export type GateSurface = { kind: "choice"; frames: unknown } | { kind: "form"; frames: unknown; step: FormStep };
 
-/** The field names the latest whole data model of a surface's frames states, or null. */
-function formSurfaceNames(frames: unknown): unknown {
+function latestSurfaceModel(frames: unknown) {
   if (!Array.isArray(frames)) return null;
-  let names: unknown = null;
+  let data: Record<string, unknown> | null = null;
   for (const frame of frames as unknown[]) {
     const message = (frame as { message?: { updateDataModel?: { path?: unknown; value?: unknown } } } | null)?.message;
     const model = message?.updateDataModel;
-    if (model && (model.path === undefined || model.path === "/")) names = (model.value as { names?: unknown } | null)?.names ?? null;
+    if (model && (model.path === undefined || model.path === "/")) data = model.value as Record<string, unknown> | null;
   }
-  return names;
+  return data;
+}
+
+function emptyChoiceRetry(surface: GateSurface): string | null {
+  const data = surface.kind === "choice" ? latestSurfaceModel(surface.frames) : null;
+  return data?.read === "ok" && Array.isArray(data.rows) && data.rows.length === 0 &&
+    typeof data.retry === "string" && data.retry.length > 0 ? data.retry : null;
 }
 
 /**
@@ -1644,7 +1716,7 @@ function decisionFormOf(gate: GateSurfaceGate, frames: unknown): FormStep | null
   if (schema === undefined) return null;
   const step = readSchemaFieldGateForm({ schema, values: gate.values ?? gate.currentValues ?? {}, reviewTaskId: gate.reviewTaskId });
   if (step === null || !step.fields.some((f) => f.kind === "decision")) return null;
-  const names = formSurfaceNames(frames);
+  const names = latestSurfaceModel(frames)?.names;
   const same = Array.isArray(names) && names.length === step.fields.length && step.fields.every((f, i) => names[i] === f.name);
   return same ? step : null;
 }
@@ -1673,7 +1745,7 @@ export function selectGateSurface(args: {
 }
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
-export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+export type GateSurfaceSend = { automatic?: boolean; payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
 
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
@@ -1775,6 +1847,29 @@ export function GateSurfaceMount({
 }) {
   const gateKey = hitlGateIdentityKey(gate);
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
+  const retry = emptyChoiceRetry(surface);
+  const reading = useRef(false);
+  const readAgain = useEffectEvent(async () => {
+    if (retry === null || submitting || blocked || reading.current) return;
+    reading.current = true;
+    try {
+      await onSend({ automatic: true, payload: {}, clearAttachmentsOnSuccess: false });
+    } finally {
+      reading.current = false;
+    }
+  });
+  useEffect(() => {
+    if (retry === null) return;
+    const focus = () => void readAgain();
+    const visible = () => { if (document.visibilityState === "visible") focus(); };
+    focus();
+    window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [gateKey, retry]);
   return (
     <div
       className={HITL_FIELDS_REGION_CLASS[presentation]}

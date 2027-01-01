@@ -85,9 +85,9 @@ export async function buildActorContextFromRun(
   const owningOrg = orgs.find((o) => o.id === run.orgId);
   const teamIds = owningOrg?.teams.map((t) => t.id) ?? [];
   // Route through the canonical resolver: owned ∪ accessed,
-  // role-by-authority, active-org-anchored on run.orgId. teamRoles is
-  // unavailable from public."teamMember" (no role column); missing teamRoles
-  // degrades team-owned implicit grants to {read, team} — safe.
+  // role-by-authority, active-org-anchored on run.orgId. A run does not take
+  // the stored team roles of its person; without them a team-owned implicit
+  // grant is {read, team} — safe.
   const projectGrants = await readProjectGrantsForUser(userId, run.orgId, {
     teamIds,
   });

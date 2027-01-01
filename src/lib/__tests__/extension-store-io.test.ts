@@ -50,9 +50,9 @@ describe("pure layout grammar", () => {
   });
 
   it("slug = the npm name verbatim as segments (@scope kept, validate-and-reject)", () => {
-    expect(storeSlugSegments("@cinatra-ai/github-connector")).toEqual([
-      "@cinatra-ai",
-      "github-connector",
+    expect(storeSlugSegments("@example/code-host-connector")).toEqual([
+      "@example",
+      "code-host-connector",
     ]);
     expect(storeSlugSegments("lodash")).toEqual(["lodash"]);
     for (const bad of [

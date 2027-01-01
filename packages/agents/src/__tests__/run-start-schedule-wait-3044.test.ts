@@ -35,61 +35,17 @@ import {
   RUN_START_SCHEDULE_WAIT_CLAUSE,
   RUN_START_STARTED_CLAUSE,
   correctRunStartSentenceForScheduleWait,
-  correctRunStartSentenceForSetupWait,
-  correctRunStartSentenceForFiredSchedule,
-  RUN_START_SCHEDULE_FIRED_SENTENCE,
   describeStartedRun,
   runIsWaitingForItsSchedule,
 } from "../run-status";
 
 const RUN = {
-  packageName: "@cinatra-ai/blog-idea-generator-agent",
+  packageName: "@example/letter-idea-agent",
   runId: "2315b02a-cda3-488c-ad1f-a634dce702b6",
 };
 
 /** The exact sentence the graded capture read above a pending schedule card. */
 const THE_SENTENCE_IN_THE_PICTURES = describeStartedRun({ ...RUN, status: "queued" });
-
-it("uses the display name or a neutral subject for a blank name", () => {
-  const run = { ...RUN, status: "pending_approval", setupOpen: true };
-  expect(describeStartedRun({ ...run, agentName: " Content calendar " })).toBe("Content calendar needs your input.");
-  expect(describeStartedRun({ ...run, agentName: "  " })).toBe("This agent needs your input.");
-});
-
-it("keeps two named forms distinct and leaves an unkeyed line alone", () => {
-  const second = describeStartedRun({ ...RUN, runId: "second", status: "queued" });
-  const first = correctRunStartSentenceForSetupWait({
-    text: THE_SENTENCE_IN_THE_PICTURES + "\n" + second, runId: RUN.runId, agentName: "Calendar",
-  });
-  const text = correctRunStartSentenceForSetupWait({ text: first, runId: "second", agentName: "Draft" });
-  expect(text).toBe("Calendar needs your input.\nDraft needs your input.");
-  expect(correctRunStartSentenceForScheduleWait({
-    text, runId: "second", agentName: "Draft", scheduleRunIds: [RUN.runId, "second"],
-  })).toBe(text);
-});
-
-it("hands the setup line to the schedule and fired readings", () => {
-  const runId = RUN.runId;
-  const text = correctRunStartSentenceForSetupWait({ text: THE_SENTENCE_IN_THE_PICTURES, runId });
-  expect(text).toBe("This agent needs your input.");
-  const input = { text, runId, scheduleRunIds: [runId] };
-  expect(correctRunStartSentenceForScheduleWait(input)).toBe(RUN_START_SCHEDULE_WAIT_CLAUSE);
-  expect(correctRunStartSentenceForFiredSchedule(input)).toBe(RUN_START_SCHEDULE_FIRED_SENTENCE);
-});
-
-it("keeps the setup and schedule lines with their runs", () => {
-  const runId = "second";
-  const second = describeStartedRun({ packageName: "sample", runId, status: "queued" });
-  const text = correctRunStartSentenceForSetupWait({
-    text: THE_SENTENCE_IN_THE_PICTURES + "\n" + second, runId: RUN.runId,
-  });
-  const setup = "This agent needs your input.";
-  expect(text).toBe(setup + "\n" + second);
-  const runs = { runId, scheduleRunIds: [RUN.runId, runId] };
-  expect(correctRunStartSentenceForScheduleWait({ ...runs, text }))
-    .toBe(setup + "\n" + RUN_START_SCHEDULE_WAIT_CLAUSE);
-  expect(correctRunStartSentenceForScheduleWait({ ...runs, text: setup })).toBe(setup);
-});
 
 describe("the start's own sentence for a run that parks at its schedule", () => {
   it("says the run WAITS, and says neither `started` nor `queued`", () => {

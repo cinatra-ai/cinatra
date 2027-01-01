@@ -68,8 +68,8 @@ const HOST_TYPE = "@cinatra-ai/email:body";
 const HOST_EXT = "@cinatra-ai/email";
 // A NON-claimed registered PACK type: isArtifact present ⇒ the bare-type branch
 // covers it, no binding is ever owed (the unchanged-behavior control).
-const PACK_TYPE = "@cinatra-ai/pdf-artifact:document";
-const PACK_EXT = "@cinatra-ai/pdf-artifact";
+const PACK_TYPE = "@example/paged-file-artifact:document";
+const PACK_EXT = "@example/paged-file-artifact";
 
 let uniq = 0;
 const nextId = (p: string) => `${p}-${Date.now()}-${uniq++}`;

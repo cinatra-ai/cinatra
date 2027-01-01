@@ -2,12 +2,13 @@
 // every catalog descriptor maps to a `setup` subroute, the registry resolves
 // an entry for it, and the policy stub's admin/workspace split holds.
 
-import { describe, expect, it, vi } from "vitest";
-import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import {
   getConnectorRegistryEntryBySlug,
   connectorRequiresSetupPageLoader,
 } from "@/lib/connectors-registry.server";
+import { GENERATED_CONNECTOR_SETUP_PAGES } from "@/lib/generated/connector-setup-pages";
 
 // enforceConnectorPolicy resolves the canonical connector access FIRST. With no
 // DB in this unit test the canonical read would fail closed
@@ -71,9 +72,27 @@ const workspaceActor: ActorContext = {
   policyVersion: POLICY_VERSION,
 };
 
+// One connector that the build adds stands beside the hand entries in every loop below.
+const ADDED = { packageId: "@example/drawn-connector", slug: "drawn-connector", displayName: "Drawn", setupSubroute: "setup", mcpPrimitivePrefixes: [] };
+const catalogKey = Symbol.for("cinatra.built-in-connector-descriptors");
+const host = globalThis as Record<symbol, unknown>;
+const published = host[catalogKey] as unknown[] | undefined;
+
+beforeAll(() => {
+  host[catalogKey] = [...(published ?? []), ADDED];
+  GENERATED_CONNECTOR_SETUP_PAGES[ADDED.slug] = { resolution: "required", load: async () => ({ default: () => null }) };
+});
+
+afterAll(() => {
+  delete GENERATED_CONNECTOR_SETUP_PAGES[ADDED.slug];
+  if (published === undefined) delete host[catalogKey];
+  else host[catalogKey] = published;
+});
+
 describe("dispatch route invariants", () => {
   it("every catalog descriptor resolves to a registry entry via slug", () => {
-    for (const d of CONNECTOR_DESCRIPTORS) {
+    expect(listConnectorDescriptors()).toContainEqual(ADDED);
+    for (const d of listConnectorDescriptors()) {
       const entry = getConnectorRegistryEntryBySlug(d.slug);
       expect(entry, `entry for ${d.slug}`).toBeDefined();
       expect(entry?.packageId).toBe(d.packageId);
@@ -98,7 +117,7 @@ describe("dispatch route invariants", () => {
 
 describe("connector policy stub invariants", () => {
   it("admin actor sees every connector", () => {
-    for (const d of CONNECTOR_DESCRIPTORS) {
+    for (const d of listConnectorDescriptors()) {
       expect(
         enforceConnectorPolicy(d.packageId, adminActor, "read").allowed,
         `admin should read ${d.slug}`,
@@ -107,7 +126,7 @@ describe("connector policy stub invariants", () => {
   });
 
   it("non-admin actor sees ONLY workspace-visibility connectors", () => {
-    for (const d of CONNECTOR_DESCRIPTORS) {
+    for (const d of listConnectorDescriptors()) {
       const allowed = enforceConnectorPolicy(
         d.packageId,
         workspaceActor,
@@ -120,7 +139,7 @@ describe("connector policy stub invariants", () => {
   });
 
   it("manage mode is admin-only even for workspace-visibility connectors", () => {
-    const workspaceConnector = CONNECTOR_DESCRIPTORS.find(
+    const workspaceConnector = listConnectorDescriptors().find(
       (d) => expectedTier(d.packageId) === "workspace",
     );
     expect(workspaceConnector).toBeDefined();

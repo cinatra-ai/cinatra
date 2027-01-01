@@ -14,10 +14,6 @@
 // This module imports nothing (no DB, no drizzle) — it is a leaf.
 // ---------------------------------------------------------------------------
 
-export function isConversationStart(run: { launchProducer?: string | null; humanPresent?: boolean | null }): boolean {
-  return run.launchProducer === "chat_or_widget_dispatch" && run.humanPresent === true;
-}
-
 export type AgentRunStatus =
   | "queued"
   | "running"
@@ -368,8 +364,8 @@ export const LEGAL_TRANSITIONS = new Set<`${AgentRunStatus}->${AgentRunStatus}`>
   "pending_approval->completed",  // execution.ts: handleWayflowTaskState (resume terminal-success path)
 
   // Failures from paused states
-  "pending_approval->failed",     // langgraph-resume-handler.ts + actions.ts rejectReviewTask setup-path
-  "pending_input->failed",        // actions.ts rejectReviewTask setup-path
+  "pending_approval->failed",     // execution.ts, publish-decision-actions.ts, artifact-review-resume-delivery.ts, run-produced-review-hold.ts, run-transition.ts (finalizeExpiredLeaseRun)
+  "pending_input->failed",        // run-transition.ts: finalizeExpiredLeaseRun
 
   // User-driven resets / resumes
   "failed->pending_input",        // run-actions.ts: resetAgentRun
@@ -1050,13 +1046,20 @@ export const RUN_START_SCHEDULE_WAIT_CLAUSE =
   "The run has not started: it is waiting for its schedule, and the card in " +
   "this conversation is where that schedule is decided.";
 
-export function runStartSetupWaitSentence(agentName?: string | null): string {
-  return `${agentName?.trim() || "This agent"} needs your input.`;
-}
-
-export const RUN_START_SCHEDULE_CONFIRMED_SENTENCE = "The schedule is confirmed.";
+/**
+ * The line the ratified drawing puts over a schedule that has not fired
+ * (cinatra#2853 fix leg 2).
+ *
+ * Section VI gives a turn that carries a schedule card exactly one prose line,
+ * and it is the section's own: "the first shown, configured and expired
+ * readings drawn below all carry" this sentence word for word, in place of the
+ * assistant's own lead-in. A schedule that has fired, or that was stopped,
+ * carries its own sentence instead — see the fired and stopped sentences of
+ * this file.
+ */
 export const RUN_START_SCHEDULE_PROPOSAL_SENTENCE =
-  "Check the schedule on the card below, then confirm it.";
+  "Schedule proposal is ready. Confirm it on the card below and I will arm it; " +
+  "change the rows first if it is not right.";
 
 /**
  * Is this reading of a run one of a run WAITING FOR ITS SCHEDULE?
@@ -1260,10 +1263,7 @@ export function describeStartedRun(input: {
    * reconciles the sentence with the card when it does.
    */
   moment?: string | null;
-  setupOpen?: boolean;
-  agentName?: string | null;
 }): string {
-  if (input.setupOpen) return runStartSetupWaitSentence(input.agentName);
   // THE SENTENCE MAY NOT OUTRANK THE CARD BENEATH IT. A run waiting for its
   // schedule has not started and is not queued, so neither word is said and
   // the status token — the one that read `queued` over a card still asking
@@ -1426,7 +1426,6 @@ const PLATFORM_START_CLAUSES: readonly string[] = [
     RUN_START_NOT_STARTED_CLAUSE,
     RUN_START_PARKED_CLAUSE,
     RUN_START_SCHEDULE_WAIT_CLAUSE,
-    RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
   ]),
 ].sort((a, b) => b.length - a.length);
 
@@ -1559,11 +1558,8 @@ export function textCarriesRunStartSentence(text: string, runId: string): boolea
 function rewritePlatformStartSentence(input: {
   text: string;
   runId: string;
-  agentName?: string | null;
   replace: (packageName: string) => string;
 }): string {
-  // A display name can itself quote a dispatch.
-  if (input.agentName && input.text.trim() === runStartSetupWaitSentence(input.agentName)) return input.text;
   return input.text.replace(
     platformStartSentencePattern(input.runId),
     (
@@ -1600,25 +1596,13 @@ function rewritePlatformStartSentence(input: {
  * PURE, and in this leaf, so the surface that draws the card and the primitive
  * that mints the sentence say the same words without either pulling a graph.
  */
-export function correctRunStartSentenceForSetupWait(input: {
-  text: string;
-  runId: string;
-  agentName?: string | null;
-}): string {
-  return rewritePlatformStartSentence({
-    ...input,
-    replace: () => runStartSetupWaitSentence(input.agentName),
-  });
-}
-
 export function correctRunStartSentenceForScheduleWait(input: {
   text: string;
   runId: string;
-  agentName?: string | null;
-  scheduleRunIds?: readonly string[];
 }): string {
-  const keyed = rewritePlatformStartSentence({
-    ...input,
+  return rewritePlatformStartSentence({
+    text: input.text,
+    runId: input.runId,
     replace: (packageName) =>
       describeStartedRun({
         packageName,
@@ -1627,10 +1611,6 @@ export function correctRunStartSentenceForScheduleWait(input: {
         moment: "schedule",
       }),
   });
-  if (keyed !== input.text || !thisRunIsTheOnlyScheduleRun(input.runId, input.scheduleRunIds)) {
-    return keyed;
-  }
-  return rewriteStandingWaitClause(keyed, RUN_START_SCHEDULE_WAIT_CLAUSE, input.agentName);
 }
 
 /**
@@ -1662,7 +1642,6 @@ export function correctRunStartSentenceForScheduleWait(input: {
 export function correctRunStartSentenceForFiredSchedule(input: {
   text: string;
   runId: string;
-  agentName?: string | null;
   /**
    * EVERY SCHEDULE RUN THIS TURN IS DRAWING A CARD FOR, this one included.
    *
@@ -1687,9 +1666,7 @@ export function correctRunStartSentenceForFiredSchedule(input: {
    */
   firedScheduleRunIds?: readonly string[];
 }): string {
-  return correctRunStartSentenceForScheduleReading(
-    input, RUN_START_SCHEDULE_FIRED_SENTENCE, input.firedScheduleRunIds,
-  );
+  return correctRunStartSentenceForFiredReading(input, RUN_START_SCHEDULE_FIRED_SENTENCE);
 }
 
 /**
@@ -1713,46 +1690,57 @@ export function correctRunStartSentenceForFiredSchedule(input: {
 export function correctRunStartSentenceForFiredRecurringSchedule(input: {
   text: string;
   runId: string;
-  agentName?: string | null;
   scheduleRunIds?: readonly string[];
   firedScheduleRunIds?: readonly string[];
 }): string {
-  return correctRunStartSentenceForScheduleReading(
+  return correctRunStartSentenceForFiredReading(
     input,
     RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
-    input.firedScheduleRunIds,
   );
 }
 
-export type ScheduleSentence =
-  | typeof RUN_START_SCHEDULE_CONFIRMED_SENTENCE
-  | typeof RUN_START_STARTED_CLAUSE
-  | typeof RUN_START_SCHEDULE_FIRED_SENTENCE
-  | typeof RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE
-  | typeof RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE
-  | typeof RUN_START_SCHEDULE_PROPOSAL_SENTENCE;
-
-/** Only replace unkeyed lines when all possible owners agree. */
-export function correctRunStartSentenceForScheduleReading(
+/** The body both fired corrections share; only the drawing's sentence differs. */
+function correctRunStartSentenceForFiredReading(
   input: {
     text: string;
     runId: string;
-    agentName?: string | null;
     scheduleRunIds?: readonly string[];
+    firedScheduleRunIds?: readonly string[];
   },
-  sentence: ScheduleSentence,
-  matchingRunIds?: readonly string[],
+  sentence: string,
 ): string {
   const keyed = rewritePlatformStartSentence({
-    ...input,
+    text: input.text,
+    runId: input.runId,
     replace: () => sentence,
   });
   if (keyed !== input.text) return keyed;
   const onlyThisRun = thisRunIsTheOnlyScheduleRun(input.runId, input.scheduleRunIds);
-  const ids = input.scheduleRunIds;
-  const allAgree = ids && ids.length > 0 && ids.every((id) => matchingRunIds?.includes(id));
-  if (!onlyThisRun && !allAgree) return input.text;
-  return rewriteStandingWaitClause(keyed, sentence, input.agentName, !onlyThisRun);
+  const everyRunFired = everyScheduleRunHasFired(
+    input.scheduleRunIds,
+    input.firedScheduleRunIds,
+  );
+  if (!onlyThisRun && !everyRunFired) return input.text;
+  return rewriteStandingWaitClause(keyed, sentence, everyRunFired && !onlyThisRun);
+}
+
+/**
+ * IS EVERY SCHEDULE RUN IN THIS TURN PAST ITS SCHEDULE (converge round)?
+ *
+ * The second road to an unambiguous rewrite, and it does not need to tell the
+ * clauses apart: where every schedule run the turn draws has fired, every
+ * standing clause in it belongs to a fired run, and §VI gives them all one
+ * sentence — so rewriting all of them says nothing about any run that is not
+ * true of it. Unknown on either side refuses, and an empty turn is not a turn
+ * whose runs have all fired.
+ */
+function everyScheduleRunHasFired(
+  scheduleRunIds: readonly string[] | undefined,
+  firedScheduleRunIds: readonly string[] | undefined,
+): boolean {
+  if (scheduleRunIds === undefined || firedScheduleRunIds === undefined) return false;
+  if (scheduleRunIds.length === 0) return false;
+  return scheduleRunIds.every((id) => firedScheduleRunIds.includes(id));
 }
 
 /**
@@ -1807,24 +1795,15 @@ function thisRunIsTheOnlyScheduleRun(
 function rewriteStandingWaitClause(
   text: string,
   sentence: string,
-  agentName?: string | null,
   all: boolean = false,
 ): string {
-  const clause = [
-    ...(sentence === RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE
-      ? [RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE] : []),
-    RUN_START_SCHEDULE_WAIT_CLAUSE,
-    runStartSetupWaitSentence(agentName),
-    runStartSetupWaitSentence(),
-    ...(sentence === RUN_START_SCHEDULE_WAIT_CLAUSE ? [] : [RUN_START_SCHEDULE_CONFIRMED_SENTENCE]),
-  ]
-    .map(escapeLiteral).join("|");
-  const standing = new RegExp("(?:^|\\n)[ \\t]*(" + clause + ")[ \\t]*(?=\\n|$)", "g");
+  const clause = escapeLiteral(RUN_START_SCHEDULE_WAIT_CLAUSE);
+  const standing = new RegExp("(?:^|\\n)[ \\t]*" + clause + "[ \\t]*(?=\\n|$)", "g");
   const hits = text.match(standing);
   if (hits === null) return text;
   if (!all && hits.length !== 1) return text;
-  return text.replace(standing, (match, wait: string) =>
-    match.replace(wait, sentence),
+  return text.replace(standing, (match) =>
+    match.replace(RUN_START_SCHEDULE_WAIT_CLAUSE, sentence),
   );
 }
 
@@ -1838,8 +1817,28 @@ function rewriteStandingWaitClause(
 export const AGENT_RUN_START_KEY_RE = /^[A-Za-z0-9._:/-]{1,200}$/;
 export const AGENT_RUN_START_KEY_GRAMMAR = "1 to 200 characters: letters, digits and . _ : / -";
 
+/** A caller can explain a refused start without quoting the handler's error. */
+export const START_REFUSAL = {
+  unavailable: "AGENT_START_UNAVAILABLE",
+  notInstalled: "AGENT_NOT_INSTALLED",
+  past: "START_AT_PAST",
+  project: "AGENT_START_PROJECT_DENIED",
+  otherAgent: "AGENT_RUN_START_KEY_OTHER_AGENT",
+  otherScope: "AGENT_RUN_START_KEY_OTHER_SCOPE",
+  notCompared: "AGENT_RUN_START_KEY_NOT_COMPARED",
+  unreadable: "AGENT_RUN_START_KEY_UNREADABLE",
+} as const;
+
+export const START_AT_PAST =
+  "startAt is in the past or less than a second away. A run can only be set to start later. Nothing was started.";
+
 /** The one sentence a refused run tool call is answered with. */
 export const RUN_ACTION_REFUSED = "The run's tool call was refused.";
+
+// The refusal of an item used before a retry of the failed run (cinatra#7272), and its sentence. The MCP boundary and the
+// passthrough both answer it; they live here because this module imports nothing.
+export const EARLIER_RELEASE = "action_already_used_in_run";
+export const SETTLED_ITEM = "This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run.";
 
 /** The sentences of a refused call that a flow step makes without a model of a tool declared `passthroughStep`
  * (cinatra#3745), by the refusal's code. Fixed texts: no tool, step or stored value is named. */
@@ -1857,6 +1856,7 @@ export const PASSTHROUGH_STEP_REFUSALS: Readonly<Record<string, string>> = {
   action_run_source_stale: "The run has stopped, or it no longer runs the flow this step belongs to.",
   action_person_decision_already_consumed: "This release was already used for one call. A person must release the step again.",
   action_release_on_earlier_reviews: "This release rests on a review of an earlier run, so a flow step cannot write with it.",
+  [EARLIER_RELEASE]: SETTLED_ITEM,
 };
 
 /** The sentence that answers a refused call of that road; the general one for a code without its own. */

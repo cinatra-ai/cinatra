@@ -49,9 +49,6 @@ vi.mock("../agent-run-serde", async (orig) => ({
   assertAgentRunScopeAuthorized: vi.fn(async () => undefined),
   assertAgentRunDispatchAuthorized: vi.fn(async () => undefined),
 }));
-vi.mock("@/lib/org-write/dispatch-freeze", () => ({
-  readOrgArchivedAtForDispatch: async () => false,
-}));
 vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
 vi.mock("../skill-autosave", () => ({
   runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),
@@ -210,28 +207,6 @@ describe("a setup question raises core's agent input card (cinatra#5941)", () =>
     expect(edges()).toEqual(["queued->pending_approval"]);
   });
 
-  it.each([
-    [false, false], [true, false], [false, true],
-  ])("shows the conversation form (resume %s, scheduled %s)", async (resumedFromSetup, scheduled) => {
-    if (scheduled) triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType: "immediate" });
-    const inputParams = { note: "given", topic: "editable" };
-    storeMock.readAgentRunById.mockResolvedValue({ ...makeRun(), launchProducer: "chat_or_widget_dispatch", inputParams });
-    const fields = { note: { type: "string" }, topic: { type: "string" }, count: { type: "integer" }, hidden: { "x-hidden": true, default: 1 } };
-    storeMock.readAgentTemplateById.mockResolvedValue({
-      ...makeTemplate(fields), inputSchema: { properties: fields, required: ["topic", "count", "hidden"] },
-    });
-    await runAgentBuilderExecutionJob({ runId: RUN_ID, resumedFromSetup }, "review");
-    const emitted = onInterruptSpy.mock.calls.at(-1) as unknown[];
-    expect(emitted[1]).toBe(GROUPED_SETUP_FORM);
-    expect(emitted[2]).toEqual(inputParams);
-    expect(storeMock.writeDurableHitlGateArtifact).toHaveBeenCalledWith(
-      expect.objectContaining({ inputSchema: emitted[0], values: inputParams }),
-    );
-    expect((emitted[0] as Record<string, unknown>)["x-needs-schedule"]).toBe(scheduled ? undefined : true);
-    expect(emitted[0]).toMatchObject({ required: ["topic", "count"] });
-    expect(Object.keys((emitted[0] as { properties: object }).properties)).toEqual(["topic", "count", "note"]);
-  });
-
   // red-first-pin: the grouped setup form states the hitl moment once the park wins
   it("the grouped setup form states the hitl moment once the park wins", async () => {
     // Two pending fields that opt into the grouped form: the grouped road.
@@ -248,7 +223,6 @@ describe("a setup question raises core's agent input card (cinatra#5941)", () =>
     const emitted = onInterruptSpy.mock.calls.at(-1) as unknown[];
     expect(emitted[1]).toBe(GROUPED_SETUP_FORM);
     expect(Object.keys((emitted[0] as { properties: Record<string, unknown> }).properties).sort()).toEqual(["audience", "topic"]);
-    expect(emitted[0]).not.toHaveProperty("x-needs-schedule");
     expect(emitted[4]).toBeUndefined();
     expect(coordinator.onAgentHitl).toHaveBeenCalledTimes(1);
     const [input] = coordinator.onAgentHitl.mock.calls[0] as unknown as [{ screenRef: string }];

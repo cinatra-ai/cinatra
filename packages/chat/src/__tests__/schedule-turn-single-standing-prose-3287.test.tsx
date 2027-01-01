@@ -105,7 +105,7 @@ import { chatSurfaceElement, mountSurface } from "./conversation-column-harness"
  * drawing's, so a constant edited in place cannot make this file pass.
  */
 const PROPOSAL_SENTENCE =
-  "Check the schedule on the card below, then confirm it.";
+  "Schedule proposal is ready. Confirm it on the card below and I will arm it; change the rows first if it is not right.";
 const FIRED_RECURRING_SENTENCE =
   "It is still recurring, so the rows below still take a change — it applies to the runs still to come.";
 const SPENT_ONE_OFF_SENTENCE =
@@ -361,9 +361,15 @@ async function expectOneProseLine(
   // screen — and measure the prose blocks standing with it.
   await waitFor(() => {
     const blocks = assistantProseBlocks(container);
-    const prose = blocks.map((block) => JSON.stringify(block.textContent)).join(" | ");
-    expect(blocks, `the turn draws ${blocks.length} prose blocks: ${prose}`).toHaveLength(1);
-    expect(blocks[0]!.getAttribute("data-schedule-standing-line"), prose).toBe(reading);
+    const settled =
+      blocks.length === 1 && blocks[0]!.getAttribute("data-schedule-standing-line") === reading;
+    if (!settled) {
+      throw new Error(
+        `the turn draws ${blocks.length} prose blocks: ${blocks
+          .map((b) => JSON.stringify(b.textContent))
+          .join(" | ")}`,
+      );
+    }
   }, { timeout: 2_000 });
   const blocks = assistantProseBlocks(container);
   expect(blocks).toHaveLength(1);
@@ -418,7 +424,6 @@ describe.each<TurnRoad>(["ordered", "flat-views", "ordered-unpositioned"])(
 it("drops a model follow-up after the schedule card", async () => {
   serveReading(RECURRING_BODY, true);
   const messages = proposalTurn();
-  messages[1]!.parts!.unshift({ kind: "text", content: 'I found "Calendar tips" on https://example.com.' });
   messages[1]!.parts!.push({ kind: "text", content: "Your proposal is ready to review." });
   const { container } = await mountSurface("chat", { messages });
   await expectOneProseLine(container, FIRED_RECURRING_SENTENCE, "fired-recurring");
@@ -432,14 +437,10 @@ describe.each<TurnRoad>(["ordered", "flat-views", "ordered-unpositioned"])(
       ["configured", RECURRING_BODY],
       ["configured", ONE_OFF_BODY],
       ["expired", EXPIRED_BODY],
-    ])("uses the resolved line for %s", async (reading, body) => {
+    ])("uses the drawn proposal line for %s", async (reading, body) => {
       serveReading(body, false);
       const { container } = await mountProposalTurn(reading, road);
-      if (reading === "configured") {
-        await expectOneProseLine(container, "The schedule is confirmed.", "confirmed");
-      } else {
-        await expectOneProseLine(container, PROPOSAL_SENTENCE, "never-fired");
-      }
+      await expectOneProseLine(container, PROPOSAL_SENTENCE, "never-fired");
     });
 
     it("waits for authorization and drops the previous reference's sentence", async () => {

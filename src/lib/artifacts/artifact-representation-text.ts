@@ -10,25 +10,29 @@ import "server-only";
 // a run call. It lives apart from `./artifact-read` so that the revision
 // resolver it loads from there stays a separate module, as before the move.
 
+import { createHash } from "node:crypto";
+
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { getArtifact } from "./artifact-service";
-import { isJsonDocumentMime } from "./artifact-content-channel";
+import { baseMime, isJsonDocumentMime } from "./artifact-content-channel";
+import { isKeptTextMime } from "./stored-text-mime";
 
 /** "the text of a representation up to a cap" — the cap. */
 export const EXTENSION_ARTIFACT_CONTENT_MAX_BYTES = 256 * 1024;
 
-/** The forms a content read is admitted for: text, and nothing else. */
-export const EXTENSION_ARTIFACT_TEXT_MIME_RE =
-  /^(text\/|application\/(json|xml|x-ndjson|yaml|x-yaml)\b)/i;
+/** Text forms that the store does not keep for a text; a template can declare them. */
+const OTHER_TEXT_MIME_RE = /^application\/(?:x-ndjson|yaml|x-yaml)$/;
 
 /**
- * Whether a content read is admitted for this mime: the text forms above, and
- * every JSON document form, `application/<x>+json` included (cinatra#6285
+ * Whether a content read is admitted for this mime: every type that the store
+ * keeps for a text (`./stored-text-mime`), the text forms above, and every JSON
+ * document form, `application/<x>+json` included (cinatra#6285
  * follow-up). An artifact extension that stores JSON declares such a type, and
  * its agents read it here like `application/json`.
  */
 export function isExtensionArtifactTextMime(mime: string): boolean {
-  return EXTENSION_ARTIFACT_TEXT_MIME_RE.test(mime) || isJsonDocumentMime(mime);
+  const base = baseMime(mime);
+  return isKeptTextMime(base) || OTHER_TEXT_MIME_RE.test(base) || isJsonDocumentMime(base);
 }
 
 export class ArtifactContentRefusal extends Error {
@@ -51,6 +55,38 @@ export type ExtensionArtifactContent = {
   totalBytes: number;
 };
 
+/** Takes a stored file piece by piece. `whole`, asked once after the last piece, says whether it is the
+ *  recorded revision: its recorded size and, where one is recorded, its hash. */
+export function compareWithRecorded(recorded: { sizeBytes: number; sha256?: string }) {
+  const hash = createHash("sha256");
+  let size = 0;
+  return {
+    add(bytes: Uint8Array): void {
+      size += bytes.length;
+      hash.update(bytes);
+    },
+    whole: (): boolean =>
+      size === recorded.sizeBytes && (!recorded.sha256 || hash.digest("hex") === recorded.sha256),
+  };
+}
+
+/** Whether these bytes are the whole recorded revision. */
+export function isWholeAsRecorded(bytes: Uint8Array, recorded: { sizeBytes: number; sha256?: string }): boolean {
+  const file = compareWithRecorded(recorded);
+  file.add(bytes);
+  return file.whole();
+}
+
+/** Exactly the text that these bytes hold, a byte order mark included, or null
+ *  when they are not valid UTF-8. No byte is ever replaced. */
+export function exactUtf8Text(bytes: Uint8Array): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * THE ONE READER of a representation's text, capped. No admission and no audit
  * of its own: the two callers differ only in the perimeter around them — the
@@ -66,6 +102,9 @@ export async function readArtifactRepresentationText(input: {
   maxBytes?: number;
   /** Saves a second `getArtifact` when the caller already read the row. */
   knownLatestRevisionId?: string | null;
+  /** Refuse unless the bytes read are the whole recorded revision (its recorded size and, where recorded, its hash)
+   *  and are valid UTF-8, so the text is exactly what the revision holds. */
+  wholeAsRecorded?: boolean;
 }): Promise<ExtensionArtifactContent> {
   const request = input;
   const artifact =
@@ -129,11 +168,30 @@ export async function readArtifactRepresentationText(input: {
   const chunks: Buffer[] = [];
   for await (const chunk of handle.stream) chunks.push(Buffer.from(chunk));
   const buf = Buffer.concat(chunks);
+  let text: string;
+  if (request.wholeAsRecorded) {
+    if (!isWholeAsRecorded(buf, resolved)) {
+      throw new ArtifactContentRefusal(
+        "not-as-recorded",
+        `artifact_content_read: the bytes read of representation ${revisionId} are not the whole recorded revision`,
+      );
+    }
+    const exact = exactUtf8Text(buf);
+    if (exact === null) {
+      throw new ArtifactContentRefusal(
+        "not-utf8",
+        `artifact_content_read: representation ${revisionId} is not valid UTF-8`,
+      );
+    }
+    text = exact;
+  } else {
+    text = buf.toString("utf8");
+  }
   return {
     artifactId: request.artifactId,
     representationRevisionId: revisionId,
     mime: resolved.mime,
-    text: buf.toString("utf8"),
+    text,
     truncated: handle.totalSize > buf.length,
     bytesRead: buf.length,
     totalBytes: handle.totalSize,

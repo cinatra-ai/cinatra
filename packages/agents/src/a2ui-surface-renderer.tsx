@@ -33,8 +33,9 @@ import {
   type A2UiSurfaceNode,
   type A2UiTextVariant,
 } from "@cinatra-ai/agent-ui-protocol/surface-reader";
-import { ArrowRight, CircleAlert } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ArrowRight } from "lucide-react";
+import { StatusAlert } from "@/components/status-alert";
+import { AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -268,14 +269,13 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
         <div key={node.id} className="flex flex-col gap-3">
           {question === undefined ? null : question.component === "Text" ? questionRow(question) : draw(question, false)}
           {/* The design keeps the message in ink; only the icon and the border are red. */}
-          <Alert variant="destructive" className="border-destructive/30 bg-destructive/10 text-foreground *:data-[slot=alert-description]:text-foreground">
-            <CircleAlert aria-hidden="true" />
+          <StatusAlert tone="destructive" className="border-destructive/30 bg-destructive/10 text-foreground *:data-[slot=alert-description]:text-foreground">
             <AlertDescription className="flex flex-wrap items-start justify-between gap-3 text-foreground">
               {/* The message asks for a 14rem line before it shares its row: when the alert is narrower than that plus Try again, the button wraps under the message instead of squeezing it. */}
               <span className="min-w-0 grow basis-56">{rest.filter((c) => c.component === "Text").map((c) => draw(c, true))}</span>
               {rest.filter((c) => c.component === "Button").map((c) => draw(c, false, true))}
             </AlertDescription>
-          </Alert>
+          </StatusAlert>
           {/* Where the host draws the floor, its Continue stands here, unavailable. */}
           {hostFloor ? null : (
             <div className="flex justify-end border-t border-line pt-3">
@@ -337,7 +337,11 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
     const optionId = (i: number) => `${elementId}/option-${i}`;
     const detailId = (i: number) => `${optionId(i)}/detail`;
     const titleId = (i: number) => `${optionId(i)}/title`;
-    // The label makes the whole row clickable. The title names the control.
+    // Each option is a row card; a picked row takes the primary border. The row
+    // is the label that wraps its control (cinatra#6267), the form an option row
+    // takes so that a conversation's field treatment draws it as an option and
+    // not as a field label (globals.css, `.lifecycle-fields-subordinate label`);
+    // the title keeps the label's own look and slot, and names the control.
     const option = (o: Picker["options"][number], i: number, control: ReactNode) => (
       <label
         key={o.value}
@@ -402,6 +406,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
       value: valueOf(node),
       disabled,
       maxLength: A2UI_SURFACE_BOUNDS.textLength,
+      className: "border-line",
       "aria-required": node.required || undefined,
       "aria-invalid": problem !== null || undefined,
       "aria-describedby": problem === null ? undefined : problemIdOf(elementId),
@@ -437,6 +442,7 @@ export const A2UI_SURFACE_DRAWERS: Drawers = Object.freeze<Drawers>({
         <div className="min-w-0 flex-1">
           <DatePicker
             id={elementId}
+            className="border-line"
             value={day}
             disabled={disabled}
             onValueChange={(next: unknown) => {

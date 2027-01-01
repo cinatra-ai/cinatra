@@ -36,7 +36,7 @@ import {
   PENDING_CONFIRMATION_RESULT_PREFIX,
 } from "./pending-tool-confirmation-card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { avatarAccentProps, userAvatarAccent, userInitials } from "@cinatra-ai/sdk-ui/lib/user-avatar";
+import { AVATAR_LOGO_CLASS, avatarAccentProps, userAvatarAccent, userInitials } from "@cinatra-ai/sdk-ui/lib/user-avatar";
 // Direct per-icon imports — avoid Turbopack processing the full simple-icons barrel (see apis-page.tsx note)
 import SiAnthropic from "@icons-pack/react-simple-icons/icons/SiAnthropic.mjs";
 import SiGooglegemini from "@icons-pack/react-simple-icons/icons/SiGooglegemini.mjs";
@@ -52,7 +52,7 @@ import {
   RenderableViewCard,
   RenderableViewFallback,
 } from "./renderable-views";
-import { AppRouteLink } from "./app-route-link";
+import { AppRouteLink, useBrokerCredentialSurface } from "./app-route-link";
 import { buildChartView } from "@cinatra-ai/agent-ui-protocol/renderable-views/chart";
 import { FriendlyErrorBody } from "./chat-error-display"; // friendly error card (#534)
 import { InlineAgentRunCard } from "./inline-agent-run-card";
@@ -78,6 +78,7 @@ import {
 // The ONE renderer of `publish_decision` (cinatra#4150), by its own subpath for the same reason.
 import {
   PublishDecisionCard,
+  publishDecisionIsSettled,
   publishGateIsOpen,
   usePublishDecisionCardRead,
   usePublishDecisionDecide,
@@ -103,16 +104,10 @@ import {
 // applies to a sentence that has been outlived by its own card (cinatra#3044).
 // The zero-dependency run-status leaf, reached by its own subpath.
 import {
-  type ScheduleSentence,
-  correctRunStartSentenceForScheduleReading,
+  correctRunStartSentenceForFiredRecurringSchedule,
+  correctRunStartSentenceForFiredSchedule,
   correctRunStartSentenceForScheduleWait,
-  correctRunStartSentenceForSetupWait,
   runIsWaitingForItsSchedule,
-  textCarriesRunStartSentence,
-  RUN_START_STARTED_CLAUSE,
-  runStartSetupWaitSentence,
-  RUN_START_SCHEDULE_WAIT_CLAUSE,
-  RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
   RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE,
   RUN_START_SCHEDULE_FIRED_SENTENCE,
   RUN_START_SCHEDULE_PROPOSAL_SENTENCE,
@@ -302,8 +297,9 @@ function AgentRunTurnSlot({
   views,
   onActiveGateChange,
   onScheduleWaitChange,
+  onScheduleFiredChange,
+  onScheduleFiredRecurringChange,
   onScheduleStandingReadingChange,
-  showStandingLine,
   children,
 }: {
   runId: string;
@@ -325,8 +321,28 @@ function AgentRunTurnSlot({
    *  reading the card itself is drawn from — never from a second poller and
    *  never from the frozen text. */
   onScheduleWaitChange?: (runId: string, waiting: boolean) => void;
+  /** THE OTHER HALF OF THE SAME REPORT (cinatra#3044). A run whose one-off has
+   *  FIRED is not waiting for anything, and the drawing gives that reading its
+   *  own line; the answer is read here — off this container's own settled
+   *  reading and the card's own body — and reported up to the parts list for
+   *  exactly the reason the wait is: the sentence is a SIBLING of this
+   *  container, not a child of it. */
+  onScheduleFiredChange?: (runId: string, fired: boolean) => void;
+  /** THE THIRD READING THE DRAWING HAS A LINE FOR (cinatra#3174 fix leg 3,
+   *  criterion 4). A RECURRING schedule that has fired is not waiting and is
+   *  not spent: §VI gives it its own sentence, and it is reported here on
+   *  exactly the terms the other two are — off this container's own settled
+   *  reading, up to the parts list that draws the sibling line. */
+  onScheduleFiredRecurringChange?: (runId: string, firedRecurring: boolean) => void;
+  /** THE READING ITSELF, NOT A BOOLEAN DERIVED FROM IT (cinatra#3281). The two
+   *  booleans above answer "is this run's card in MY reading" for two of the
+   *  three readings the drawing writes a sentence for, and the stopped one is
+   *  not carried at all — so the turn's own prose could not ask "which sentence
+   *  does §VI give the card standing in this slot". This reports the settled
+   *  card's standing reading on exactly the terms its neighbours are reported
+   *  on: off this container's own settled reading, up to the parts list that
+   *  draws the sibling prose. */
   onScheduleStandingReadingChange?: (runId: string, reading: ScheduleCardReading, slot: number) => void;
-  showStandingLine: boolean;
   /** The renderable views this same step produced, drawn under the run card. */
   children?: ReactNode;
 }) {
@@ -364,8 +380,6 @@ function AgentRunTurnSlot({
   // until this container's own read has answered; `null` for a row with no
   // stamp. No second reader and no new poll.
   const [runStartedAt, setRunStartedAt] = useState<string | null | undefined>(undefined);
-  const scheduleTurn = useContext(ScheduleWaitContext);
-  const reportAgentName = scheduleTurn?.reportAgentName;
   const momentReader = useMemo<RunMomentCardReader | null>(() => {
     const request = runSeedRequest(credential, runId);
     // A host that cannot say who is asking reads NOTHING, and the turn keeps
@@ -384,13 +398,12 @@ function AgentRunTurnSlot({
       const body: unknown = await response.json();
       const card = parseRunMomentCard(body);
       if (card) {
-        const { startedAt: stamp, agentName } = body as { startedAt?: unknown; agentName?: unknown };
-        if (!signal.aborted) reportAgentName?.(runId, typeof agentName === "string" ? agentName.trim() : "");
+        const stamp = (body as { startedAt?: unknown }).startedAt;
         setRunStartedAt(typeof stamp === "string" && stamp.length > 0 ? stamp : null);
       }
       return card;
     };
-  }, [credential, runId, reportAgentName]);
+  }, [credential, runId]);
   const {
     card: momentCard,
     answered: momentAnswered,
@@ -561,12 +574,42 @@ function AgentRunTurnSlot({
   // "where the sentence and the card could disagree, the card is right" the
   // wait correction already follows, applied to the half the row cannot answer.
   const [settledReading, setSettledReading] = useState<ScheduleCardReading>("other");
-  const scheduleStandingReading =
-    settledReading === "never-fired" && settledMomentViews.length === 0
-      ? "other"
-      : settledReading;
+  const scheduleHasFired =
+    settledMomentViews.length > 0 && settledReading === "spent-one-off";
+  useEffect(() => {
+    onScheduleFiredChange?.(runId, scheduleHasFired);
+    // A SLOT THAT LEAVES TAKES ITS ANSWER WITH IT, exactly as the wait does.
+    if (!scheduleHasFired) return;
+    return () => {
+      onScheduleFiredChange?.(runId, false);
+    };
+  }, [onScheduleFiredChange, runId, scheduleHasFired]);
+
+  // THE RECURRING HALF OF THE SAME REPORT (cinatra#3174 fix leg 3). Kept as its
+  // own list rather than folded into the fired one: §VI draws a DIFFERENT
+  // sentence over it, so a turn that could not tell the two apart would say
+  // "the rows below are the record of it and cannot be changed" over a schedule
+  // whose rows still take a change.
+  const scheduleFiredRecurring =
+    settledMomentViews.length > 0 && settledReading === "fired-recurring";
+  useEffect(() => {
+    onScheduleFiredRecurringChange?.(runId, scheduleFiredRecurring);
+    if (!scheduleFiredRecurring) return;
+    return () => {
+      onScheduleFiredRecurringChange?.(runId, false);
+    };
+  }, [onScheduleFiredRecurringChange, runId, scheduleFiredRecurring]);
+
+  // AND THE STANDING READING ITSELF (cinatra#3281), for the road whose prose is
+  // a sibling of this container and which therefore has no slot to ask. It is
+  // the settled card's own reading while this container is drawing one, and
+  // "other" when it is drawing none — the same question the two booleans above
+  // ask, asked once and without losing the stopped reading on the way.
+  const scheduleStandingReading: ScheduleCardReading =
+    settledMomentViews.length > 0 ? settledReading : "other";
   useEffect(() => {
     onScheduleStandingReadingChange?.(runId, scheduleStandingReading, slot);
+    // A SLOT THAT LEAVES TAKES ITS ANSWER WITH IT, exactly as the two above.
     if (scheduleStandingReading === "other") return;
     return () => {
       onScheduleStandingReadingChange?.(runId, "other", slot);
@@ -686,6 +729,7 @@ function AgentRunTurnSlot({
   // A durable view without a producing-step stamp is drawn by the turn's
   // sibling view list. Associate it only through the admitted body's run ID,
   // never through its opaque reference or the first run in the transcript.
+  const scheduleTurn = useContext(ScheduleWaitContext);
   const turnLevelSettledSchedule = scheduleTurn !== null &&
     [...scheduleTurn.settledScheduleRuns.values()].includes(runId);
   const turnCarriesSettledSchedule = settledScheduleCards.size > 0 || turnLevelSettledSchedule;
@@ -780,14 +824,19 @@ function AgentRunTurnSlot({
   // THE DECIDE DOOR (cinatra#4758) for the host's transport: the session action on /chat, the broker answer with the
   // widget's own credential on the site widget.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
-  const publishCard = <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />;
+  // In the turn of a settled schedule the open card stands in the screen's own place below; once answered it stands
+  // directly above the run's box, which goes on from it (cinatra#7954).
+  const publishAboveTheRun =
+    turnCarriesSettledSchedule && publishDecisionIsSettled(publishRead) && !panelDrawsReview;
+  const publishDecisionCard = <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />;
+  const publishCard = publishAboveTheRun ? null : publishDecisionCard;
   // ONE HELD-RUN CARD PER TURN (cinatra#4150), by the run panels' own rule (`publishGateIsOpen`): a run parked at its
   // publish gate is parked there and nowhere else, so while the shared read POSITIVELY answers `pending` the hitl
   // screen for this run is a stale reading (its own read landed first, or a failed re-read kept its last answer) and
   // the publish card is the turn's only card. Any other publish reading (not landed, failed, `none`, settled) leaves
   // the screen exactly as it was. The screen is withheld, not blanked: its own stale-on-failed-refresh rule stands.
   const hitlScreen = publishGateIsOpen(publishRead) ? null : (
-    <AgentHitlScreenCard runId={runId} wireRef={gateSignal} carrier={screenCarrier} onSetupChange={scheduleTurn?.onSetupChange} />
+    <AgentHitlScreenCard runId={runId} wireRef={gateSignal} carrier={screenCarrier} />
   );
 
   // THE RUN-PROGRESS PANEL, written once for the same reason.
@@ -823,6 +872,9 @@ function AgentRunTurnSlot({
   const publishDecisionIsOpen = publishGateIsOpen(publishRead);
   const turnOwesTheReaderAReview =
     !publishDecisionIsOpen && (panelDrawsReview || runCardDrawsAReview);
+  // Once the person answered the publish card, the run's box shows that the run goes on and how it ended, also in a
+  // turn that stood it down before (cinatra#7954).
+  const showsRunPanel = turnOwesTheReaderAReview || publishDecisionIsSettled(publishRead);
 
   const turn = (
     // THE REGISTER THIS CONTAINER LISTENS ON (cinatra#3174), around the whole
@@ -918,7 +970,6 @@ function AgentRunTurnSlot({
             key={`settled-moment-${String(view.viewType)}-${String(view.ref)}`}
             data-settled-moment-reading={String(view.ref)}
           >
-            {showStandingLine && <StandingScheduleLine reading={scheduleStandingReading} />}
             <RenderableViewCard data={view} />
           </div>
         ))}
@@ -1028,12 +1079,13 @@ function AgentRunTurnSlot({
           reports no result" and is "replaced, in place, by the review", and a
           run's steps and what each did are read on the run page (Agent run &
           review §I). */}
+      {publishAboveTheRun ? publishDecisionCard : null}
       {runCardWaits || runCardStandsDown ? null : turnCarriesSettledSchedule || decided ? (
         <div
-          hidden={!turnOwesTheReaderAReview}
-          aria-hidden={turnOwesTheReaderAReview ? undefined : true}
+          hidden={!showsRunPanel}
+          aria-hidden={showsRunPanel ? undefined : true}
           data-inline-run-panel-stood-down={
-            turnOwesTheReaderAReview ? undefined : runId
+            showsRunPanel ? undefined : runId
           }
         >
           {runPanel}
@@ -1054,16 +1106,13 @@ function AgentRunTurnSlot({
           card in the same place. See the selection above for which reference it
           is addressed by, and for why a run that has moved on draws none. */}
       {momentKind && momentRef ? (
-        <ScheduleReadingReport onReading={setSettledReading}>
-          {showStandingLine && <StandingScheduleLine reading={scheduleStandingReading} />}
-          <RenderableViewCard
-            data={{
-              viewType: momentKind,
-              schemaVersion: LIFECYCLE_VIEW_SCHEMA_VERSION,
-              ref: momentRef,
-            }}
-          />
-        </ScheduleReadingReport>
+        <RenderableViewCard
+          data={{
+            viewType: momentKind,
+            schemaVersion: LIFECYCLE_VIEW_SCHEMA_VERSION,
+            ref: momentRef,
+          }}
+        />
       ) : null}
         {children}
       </div>
@@ -1134,58 +1183,28 @@ function carriedMomentView(view: Record<string, unknown>): boolean {
   );
 }
 
-type RunScheduleReading = { runId: string; reading: ScheduleCardReading; slot: number };
-
-function turnRunIds(parts: readonly AssistantMessagePart[]) {
-  return parts.flatMap((part) =>
-    part.kind === "tool_call" && part.runId && isRunStartToolName(part.name) ? [part.runId] : [],
-  );
-}
-
-function singleScheduleReading(
-  readings: readonly RunScheduleReading[],
-  runIds: readonly string[],
-): ScheduleCardReading | null {
-  const first = readings[0];
-  if (!first || readings.length > 1) return null;
-  if (runIds.some((id) => id !== first.runId)) return null;
-  return first.reading;
-}
-
-function correctScheduleText(
-  text: string,
-  readings: readonly RunScheduleReading[],
-  waiting: readonly string[],
-  setup: readonly string[],
-  names?: ReadonlyMap<string, string>,
-  slots: readonly string[] = [],
-): string {
-  const scheduleRunIds = [...readings.map(({ runId }) => runId), ...waiting, ...setup, ...slots];
-  for (const { runId, reading } of readings) {
-    const sentence = standingScheduleLineFor(reading);
-    if (!sentence) continue;
-    const matching = readings.filter((entry) => entry.reading === reading);
-    text = correctRunStartSentenceForScheduleReading(
-      { text, runId, scheduleRunIds, agentName: names?.get(runId) }, sentence, matching.map((entry) => entry.runId),
-    );
-  }
-  for (const runId of waiting) {
-    const corrected = correctRunStartSentenceForScheduleWait({ text, runId, scheduleRunIds, agentName: names?.get(runId) });
-    text = separateRunLine(text, corrected, RUN_START_SCHEDULE_WAIT_CLAUSE);
-  }
-  for (const runId of setup) {
-    // Character references keep names literal through Markdown and subsequent corrections.
-    const name = names?.get(runId) ?? "";
-    const agentName = Array.from(name, (char) => `&#${char.codePointAt(0)};`).join("");
-    const corrected = correctRunStartSentenceForSetupWait({ text, runId, agentName });
-    text = separateRunLine(text, corrected, runStartSetupWaitSentence(agentName));
-  }
-  return text;
-}
-
-function standingScheduleLineFor(reading: ScheduleCardReading): ScheduleSentence | null {
-  if (reading === "confirmed") return RUN_START_SCHEDULE_CONFIRMED_SENTENCE;
-  if (reading === "spent-immediate") return RUN_START_STARTED_CLAUSE;
+/**
+ * THE LINE SECTION VI DRAWS OVER A SCHEDULE THAT HAS FIRED (cinatra#3174 fix
+ * leg 7, criterion 4).
+ *
+ * The section gives the two fired readings their own words and gives them
+ * DIFFERENT words — see `RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE` and
+ * `RUN_START_SCHEDULE_FIRED_SENTENCE` for the sentences and for why each is a
+ * standing sentence rather than a clause after a dispatch head. The readings
+ * that have not fired — first shown, configured and expired — draw section
+ * VI's proposal sentence (`RUN_START_SCHEDULE_PROPOSAL_SENTENCE`, cinatra#2853
+ * fix leg 2), and only a card with no reading yet draws no line of its own.
+ *
+ * AND THE STOP IS A READING TOO (fix leg 8). Section VI's Cancel schedule
+ * "stops the recurring schedule and then leaves the rows no longer editable",
+ * and the fourth graded round measured the fired-recurring sentence standing
+ * over a card that had just been stopped — the firing that elects that sentence
+ * stays true across the press, so nothing in the turn moved. The stopped
+ * reading takes the section's own words: see
+ * `RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE`. It is asked FIRST, because a
+ * stopped schedule is a fired one until the stop is consulted.
+ */
+function standingScheduleLineFor(reading: ScheduleCardReading): string | null {
   if (reading === "stopped-recurring") return RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE;
   if (reading === "fired-recurring") return RUN_START_SCHEDULE_FIRED_RECURRING_SENTENCE;
   if (reading === "spent-one-off") return RUN_START_SCHEDULE_FIRED_SENTENCE;
@@ -1231,22 +1250,6 @@ function StandingScheduleLine({
       {line}
     </p>
   );
-}
-
-function splitScheduleText(original: string, corrected: string, line: string) {
-  // Skip copies quoted before the corrected sentence.
-  let at = corrected.indexOf(line);
-  while (at >= 0 && original.startsWith(corrected.slice(0, at + line.length))) {
-    at = corrected.indexOf(line, at + line.length);
-  }
-  if (at < 0) return { before: "", after: "" };
-  return { before: corrected.slice(0, at).trimEnd(), after: corrected.slice(at + line.length).trimStart() };
-}
-
-function separateRunLine(original: string, corrected: string, line: string) {
-  if (original === corrected) return original;
-  const { before, after } = splitScheduleText(original, corrected, line);
-  return [before, line, after].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -1334,6 +1337,8 @@ function OrderedPartsSection({
   onMarkdownClick,
   onActiveGateChange,
   onWaitingRunsChange,
+  onFiredRunsChange,
+  onFiredRecurringRunsChange,
   onScheduleStandingReadingsChange,
 }: {
   parts: AssistantMessagePart[];
@@ -1360,12 +1365,18 @@ function OrderedPartsSection({
    *  the turn's prose as flat `content` beside this list rather than inside it
    *  (the pinned Slack layout, and any turn that carries no ordered trace). */
   onWaitingRunsChange?: (runIds: readonly string[]) => void;
+  /** The same answer for the runs whose one-off has FIRED (cinatra#3044), for
+   *  the same layouts and the same reason. */
+  onFiredRunsChange?: (runIds: readonly string[]) => void;
+  /** The fired-RECURRING readings in this turn (cinatra#3174 fix leg 3). */
+  onFiredRecurringRunsChange?: (runIds: readonly string[]) => void;
   /** THE STANDING READINGS THIS TURN'S SLOTS SETTLED ON (cinatra#3281), in slot
    *  order, for the layouts whose prose is a SIBLING of this list. The prose
    *  there has to make the very decision this list makes below — which slot's
    *  sentence is the turn's one line — and only the slots know the answer. */
-  onScheduleStandingReadingsChange?: (readings: readonly RunScheduleReading[]) => void;
+  onScheduleStandingReadingsChange?: (readings: readonly ScheduleCardReading[]) => void;
 }) {
+  const appLinksInNewTab = useBrokerCredentialSurface();
   // WHICH RUNS IN THIS TURN ARE WAITING FOR A SCHEDULE (cinatra#3044). Each
   // run's own container reads its row for the card it draws and reports the
   // answer here, because the sentence that has to be corrected is a SIBLING of
@@ -1388,7 +1399,50 @@ function OrderedPartsSection({
   useEffect(() => {
     onWaitingRunsChange?.(scheduleWaitRunIds);
   }, [onWaitingRunsChange, scheduleWaitRunIds]);
-  const [scheduleStandingReadings, setScheduleStandingReadings] = useState<readonly RunScheduleReading[]>([]);
+  // WHICH RUNS IN THIS TURN HAVE A SPENT ONE-OFF ON SCREEN (cinatra#3044). The
+  // mirror of the wait list above, kept apart from it because the two say
+  // different things about the same run at different times and the sentence
+  // they choose is a different sentence. A run cannot be in both: the container
+  // reports "waiting" only while the row still names the schedule and "fired"
+  // only once it no longer does.
+  const [scheduleFiredRunIds, setScheduleFiredRunIds] = useState<readonly string[]>([]);
+  const onScheduleFiredChange = useCallback((runId: string, fired: boolean) => {
+    setScheduleFiredRunIds((prev) => {
+      const known = prev.includes(runId);
+      if (fired === known) return prev;
+      return fired ? [...prev, runId] : prev.filter((id) => id !== runId);
+    });
+  }, []);
+  useEffect(() => {
+    onFiredRunsChange?.(scheduleFiredRunIds);
+  }, [onFiredRunsChange, scheduleFiredRunIds]);
+  // AND WHICH OF THEM ARE RECURRING SCHEDULES THAT HAVE FIRED (cinatra#3174 fix
+  // leg 3). A third list, for the third sentence §VI draws.
+  const [scheduleFiredRecurringRunIds, setScheduleFiredRecurringRunIds] = useState<
+    readonly string[]
+  >([]);
+  const onScheduleFiredRecurringChange = useCallback(
+    (runId: string, firedRecurring: boolean) => {
+      setScheduleFiredRecurringRunIds((prev) => {
+        const known = prev.includes(runId);
+        if (firedRecurring === known) return prev;
+        return firedRecurring ? [...prev, runId] : prev.filter((id) => id !== runId);
+      });
+    },
+    [],
+  );
+  useEffect(() => {
+    onFiredRecurringRunsChange?.(scheduleFiredRecurringRunIds);
+  }, [onFiredRecurringRunsChange, scheduleFiredRecurringRunIds]);
+  // AND THE STANDING READING OF EACH RUN THAT HAS ONE (cinatra#3281). The two
+  // lists above are kept exactly as they are — the platform-sentence
+  // corrections still ask their questions — and this one carries the answer
+  // those two cannot give: WHICH sentence §VI draws over this run's card.
+  // Readings that draw no sentence are not carried at all, so the list is the
+  // turn's drawn sentences in slot order and an empty list means "no line".
+  const [scheduleStandingReadings, setScheduleStandingReadings] = useState<
+    readonly { runId: string; reading: ScheduleCardReading; slot: number }[]
+  >([]);
   const onScheduleStandingReadingChange = useCallback(
     (runId: string, reading: ScheduleCardReading, slot: number) => {
       setScheduleStandingReadings((prev) => {
@@ -1409,8 +1463,17 @@ function OrderedPartsSection({
     [],
   );
   useEffect(() => {
-    onScheduleStandingReadingsChange?.(scheduleStandingReadings);
-    if (scheduleStandingReadings.length === 0) return;
+    const readings = scheduleStandingReadings.map((entry) => entry.reading);
+    onScheduleStandingReadingsChange?.(readings);
+    // A LIST THAT LEAVES TAKES ITS ANSWER WITH IT, exactly as each slot does
+    // above (cinatra#3281, convergence). This mount can go away while the prose
+    // that reads its answer stays: `MessageLifecycleSlots` draws nothing once
+    // the turn carries no admitted slot, so the individual slots' own cleanup
+    // has no list left to report into. Without this the flat prose would go on
+    // drawing a sentence for a card that is no longer on the screen, and go on
+    // withholding the turn's own lead-in. The two boolean lists above are left
+    // exactly as they are, as this leg's own scope requires.
+    if (readings.length === 0) return;
     return () => {
       onScheduleStandingReadingsChange?.([]);
     };
@@ -1440,57 +1503,103 @@ function OrderedPartsSection({
   const carriedStandingLine = (scheduleSentences?.carriedStandingReadings ?? []).some(
     (reading) => standingScheduleLineFor(reading) !== null,
   );
-  const setupRunIds = scheduleSentences?.setupRunIds ?? [];
-  const slots = turnRunIds(parts);
-  const singleReading = singleScheduleReading(scheduleStandingReadings, [...scheduleWaitRunIds, ...setupRunIds, ...slots]);
-  const runStandingLine = singleReading && standingScheduleLineFor(singleReading);
-  const correctPlatformScheduleText = (text: string) => correctScheduleText(
-    text, scheduleStandingReadings, scheduleWaitRunIds, setupRunIds, scheduleSentences?.agentNames, slots,
+  // A run slot paints the card without a StandingScheduleLine. Its reported
+  // reading still owns one platform-corrected sentence in the text slots.
+  const runStandingLine = scheduleStandingReadings
+    .map(({ reading }) => standingScheduleLineFor(reading))
+    .find((line) => line !== null) ?? null;
+  const correctPlatformScheduleText = (text: string): string => {
+    let raw = trimContent ? trimContent(text) : text;
+    // THE PLATFORM'S OWN SENTENCE, CORRECTED AT THE CARD. Narrow by
+    // construction: only the sentence this platform minted, only for a
+    // run this turn is drawing a schedule card for, and only while that
+    // run is waiting. Prose the model wrote is not touched.
+    // THE SPENT ONE-OFF'S LINE FIRST. Its correction replaces the whole
+    // platform sentence rather than its clause, so a run corrected here
+    // leaves nothing for the wait correction below to match — which is
+    // what keeps the two from ever composing into one line.
+    for (const firedRunId of scheduleFiredRunIds) {
+      raw = correctRunStartSentenceForFiredSchedule({
+        text: raw,
+        runId: firedRunId,
+        // THE TURN'S OWN SCHEDULE RUNS, so the headless fallback can tell
+        // whether a standing clause is provably this run's line.
+        scheduleRunIds: [
+          ...scheduleFiredRunIds,
+          ...scheduleFiredRecurringRunIds,
+          ...scheduleWaitRunIds,
+        ],
+        // AND WHICH OF THEM HAVE FIRED (converge round), so a turn whose
+        // schedule runs have ALL fired is corrected rather than left
+        // permanently saying that runs which have all started have not.
+        // THE READING'S OWN LIST (fix leg 3): the lift is taken only where
+        // every schedule run in the turn is in THIS reading, so the two
+        // fired sentences can never both claim one standing clause.
+        firedScheduleRunIds: scheduleFiredRunIds,
+      });
+    }
+    // THE FIRED RECURRING LINE, ON THE SAME TERMS (cinatra#3174 fix leg 3).
+    for (const firedRunId of scheduleFiredRecurringRunIds) {
+      raw = correctRunStartSentenceForFiredRecurringSchedule({
+        text: raw,
+        runId: firedRunId,
+        scheduleRunIds: [
+          ...scheduleFiredRunIds,
+          ...scheduleFiredRecurringRunIds,
+          ...scheduleWaitRunIds,
+        ],
+        firedScheduleRunIds: scheduleFiredRecurringRunIds,
+      });
+    }
+    for (const waitingRunId of scheduleWaitRunIds) {
+      raw = correctRunStartSentenceForScheduleWait({ text: raw, runId: waitingRunId });
+    }
+    return raw;
+  };
+  const firstRunStandingTextSlot = runStandingLine === null ? -1 : parts.findIndex(
+    (part) => part.kind === "text" && correctPlatformScheduleText(part.content).includes(runStandingLine),
   );
-  const texts = parts.map((part) => part.kind === "text"
-    ? (trimContent ? trimContent(part.content) : part.content) : "");
-  const corrected = texts.map((text) => text && correctPlatformScheduleText(text));
-  const firstRunStandingTextSlot = runStandingLine
-    ? corrected.findIndex((text, i) => text !== texts[i] && text.includes(runStandingLine)) : -1;
-  const prose = firstRunStandingTextSlot >= 0 && runStandingLine
-    ? splitScheduleText(texts[firstRunStandingTextSlot]!, corrected[firstRunStandingTextSlot]!, runStandingLine) : null;
-  const otherLine = !prose && (slottedStandingLine || carriedStandingLine);
-  const showRunLine = !!singleReading && !otherLine && texts.some(Boolean);
   if (parts.length === 0) return null;
   // THE LINE FIRST, THEN THE ROW (cinatra#3062, §V): the platform's start
   // sentence for a run is drawn above that run's slot; every part keeps its
   // own index. See `drawOrderWithRunStartLinesFirst`.
   const drawOrder = drawOrderWithRunStartLinesFirst(parts);
-  // A standalone clause has no dispatch head to put it above its card.
-  const owner = scheduleStandingReadings[0];
-  if (owner && firstRunStandingTextSlot > owner.slot) {
-    const line = drawOrder.indexOf(firstRunStandingTextSlot);
-    const card = drawOrder.indexOf(owner.slot);
-    if (card >= 0 && line > card) {
-      drawOrder.splice(line, 1);
-      drawOrder.splice(card, 0, firstRunStandingTextSlot);
-    }
-  }
-  const markdown = (raw: string, idx: number, key = `text-${idx}`) => raw.trim() ? (
-    <div
-      key={key}
-      data-embed-content
-      data-transcript-slot={idx}
-      className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets) }}
-    />
-  ) : null;
   return (
     <div className="flex flex-col gap-2" onClick={onMarkdownClick}>
-      {drawOrder.flatMap((idx) => {
+      {drawOrder.map((idx) => {
         const part = parts[idx]!;
         // Filter in place: keeping the original index and component key retains
         // the last answered lifecycle state across a terminal stream error.
         if (lifecycleOnly && !isLifecycleSlotPart(part)) return null;
         if (part.kind === "text") {
-          if (otherLine || (singleReading && !prose)) return null;
-          if (prose && idx === firstRunStandingTextSlot) return markdown(prose.before, idx);
-          return markdown(corrected[idx]!, idx);
+          // §VI: the authorized schedule reading owns this turn's one prose
+          // sentence. Neither a lead-in nor a follow-up accompanies it; the
+          // stored transcript and every other turn remain unchanged.
+          if (slottedStandingLine || carriedStandingLine) return null;
+          let raw = correctPlatformScheduleText(part.content);
+          if (runStandingLine !== null) {
+            // Keep the existing platform correction, once, rather than model
+            // lead-in or follow-up beside the resolved schedule card.
+            if (idx !== firstRunStandingTextSlot) return null;
+            raw = runStandingLine;
+          }
+          // Skip pure-whitespace text parts (they're separator artifacts).
+          if (!raw.replace(/\s+/g, "").length) return null;
+          return (
+            // `data-embed-content` is the stable assistant-content hook the
+            // render-parity harness scrapes (one per assistant-text part). It
+            // used to exist ONLY on the embed's own bespoke content block; the
+            // widget now renders through THIS list, so the hook lives with the
+            // content it names and both surfaces expose it identically.
+            // Passive test observability — it drives no behaviour.
+            <div
+              key={`text-${idx}`}
+              data-embed-content
+              data-transcript-slot={idx}
+              className="max-w-none break-words text-message leading-relaxed text-foreground [&_table]:my-0"
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
+            />
+          );
         }
         // The views this step PRODUCED (cinatra#2827, epic #2784 S9i). A
         // lifecycle card is minted at a tool RESULT, and the wire names the call
@@ -1530,7 +1639,7 @@ function OrderedPartsSection({
         // BOTH START DOORS (cinatra#2935, lifecycle-b W5d) — the widget's
         // `agent_named_start` produces the SAME run through the SAME primitive.
         if (part.kind === "tool_call" && isRunStartToolName(part.name) && part.runId) {
-          return [
+          return (
             <AgentRunTurnSlot
               key={`agent-run-${part.runId}`}
               runId={part.runId}
@@ -1538,13 +1647,13 @@ function OrderedPartsSection({
               views={momentViews}
               onActiveGateChange={onActiveGateChange}
               onScheduleWaitChange={onScheduleWaitChange}
+              onScheduleFiredChange={onScheduleFiredChange}
+              onScheduleFiredRecurringChange={onScheduleFiredRecurringChange}
               onScheduleStandingReadingChange={onScheduleStandingReadingChange}
-              showStandingLine={showRunLine && idx === owner?.slot}
             >
               {slottedViews}
-            </AgentRunTurnSlot>,
-            idx === owner?.slot && prose?.after ? markdown(prose.after, firstRunStandingTextSlot, "after") : null,
-          ];
+            </AgentRunTurnSlot>
+          );
         }
         // A step that produced a view gets its own container at its own slot.
         if (slottedViews.length > 0) {
@@ -1791,7 +1900,8 @@ function UserMessageBubble({
   mentionables = [],
 }: {
   message: UiMessage;
-  onEdit: (messageId: string, newContent: string) => void;
+  /** `false`: the edit was not taken, so the field stays open with its text. */
+  onEdit: (messageId: string, newContent: string) => void | false;
   disabled?: boolean;
   isSlackMode?: boolean;
   editRequested?: boolean;
@@ -1847,8 +1957,7 @@ function UserMessageBubble({
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               if (draft.trim()) {
-                setEditing(false);
-                onEdit(message.id, draft);
+                if (onEdit(message.id, draft) !== false) setEditing(false);
               }
             }
             if (e.key === "Escape") {
@@ -1873,8 +1982,7 @@ function UserMessageBubble({
             type="button"
             onClick={() => {
               if (draft.trim()) {
-                setEditing(false);
-                onEdit(message.id, draft);
+                if (onEdit(message.id, draft) !== false) setEditing(false);
               }
             }}
             className="h-auto rounded-lg bg-primary px-[0.75rem] py-1.5 text-xs font-medium text-primary-foreground transition hover:bg-primary/[0.8]"
@@ -1935,18 +2043,16 @@ function getParticipantInitials(handle: string | undefined): string {
 }
 
 // Inline OpenAI icon (removed from simple-icons)
-function OpenAIChatIcon({ size = 12 }: { size?: number }) {
+function OpenAIChatIcon() {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v 5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855-5.843-3.368L15.116 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.104v-5.678a.79.79 0 0 0-.407-.666zm2.01-3.023-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08-4.778 2.758a.795.795 0 0 0-.393.681zm1.097-2.365 2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z"/>
     </svg>
   );
 }
 
 function CinatraAvatarIcon() {
-  // The Cinatra mark is square, so it sits at the 12px size of the sibling
-  // provider glyphs (#502).
-  return <CinatraMark ariaLabel="Cinatra" className="size-3" />;
+  return <CinatraMark ariaLabel="Cinatra" />;
 }
 
 // The square mark, drawn here from the shared logo data rather than through
@@ -1967,13 +2073,15 @@ function CinatraMark({ className, ariaLabel, decorative = false }: { className?:
   );
 }
 
+// The logo of an assistant for its avatar. No size and no colour here:
+// AVATAR_LOGO_CLASS on the AvatarFallback gives them.
 function getAssistantProviderIcon(handle: string | undefined): React.ReactNode | null {
   if (!handle) return null;
   const h = handle.toLowerCase();
   if (h.includes("cinatra")) return <CinatraAvatarIcon />;
-  if (h.includes("claude") || h.includes("anthropic")) return <SiAnthropic size={12} />;
-  if (h.includes("gpt") || h.includes("openai")) return <OpenAIChatIcon size={12} />;
-  if (h.includes("gemini") || h.includes("google")) return <SiGooglegemini size={12} />;
+  if (h.includes("claude") || h.includes("anthropic")) return <SiAnthropic />;
+  if (h.includes("gpt") || h.includes("openai")) return <OpenAIChatIcon />;
+  if (h.includes("gemini") || h.includes("google")) return <SiGooglegemini />;
   return null;
 }
 
@@ -2187,7 +2295,7 @@ function MessageRenderableViews({
   }, [reportCarriedStandingReadings, standingReadings]);
   const earlierStandingLine = scheduleSentences?.slottedStandingLine ||
     (scheduleSentences?.standingReadings ?? []).some(
-      ({ reading }) => standingScheduleLineFor(reading) !== null,
+      (reading) => standingScheduleLineFor(reading) !== null,
     );
   if (entries.length === 0) return null;
   const line = !earlierStandingLine && standingReadings[0] ? (
@@ -2259,18 +2367,18 @@ function MessageRenderableViews({
 // draws the card and read by the block that renders the prose.
 // ---------------------------------------------------------------------------
 const ScheduleWaitContext = createContext<{
-  agentNames: ReadonlyMap<string, string>;
-  reportAgentName: (runId: string, name: string) => void;
-  setupRunIds: readonly string[];
-  onSetupChange: (runId: string, open: boolean) => void;
   waitingRunIds: readonly string[];
+  firedRunIds: readonly string[];
+  firedRecurringRunIds: readonly string[];
   /** The sentences §VI draws over this turn's settled cards, in slot order
    *  (cinatra#3281) — the answer the flat prose needs and cannot derive. */
-  standingReadings: readonly RunScheduleReading[];
+  standingReadings: readonly ScheduleCardReading[];
   carriedStandingReadings: readonly ScheduleCardReading[];
   slottedStandingLine: boolean;
   reportWaitingRunIds: (runIds: readonly string[]) => void;
-  reportStandingReadings: (readings: readonly RunScheduleReading[]) => void;
+  reportFiredRunIds: (runIds: readonly string[]) => void;
+  reportFiredRecurringRunIds: (runIds: readonly string[]) => void;
+  reportStandingReadings: (readings: readonly ScheduleCardReading[]) => void;
   reportCarriedStandingReadings: (readings: readonly ScheduleCardReading[]) => void;
   reportSlottedStandingLine: (drawn: boolean) => void;
   settledScheduleRuns: ReadonlyMap<string, string>;
@@ -2300,19 +2408,10 @@ function ScheduleWaitTurnBody({
       return next;
     });
   }, []);
-  const [agentNames, setAgentNames] = useState(() => new Map<string, string>());
-  const reportAgentName = useCallback((runId: string, name: string) => {
-    setAgentNames((prev) => (prev.get(runId) ?? "") === name ? prev : new Map(prev).set(runId, name));
-  }, []);
-  const [setupRunIds, setSetupRunIds] = useState<readonly string[]>([]);
-  const onSetupChange = useCallback((runId: string, open: boolean) => {
-    setSetupRunIds((ids) => {
-      if (ids.includes(runId) === open) return ids;
-      return open ? [...ids, runId] : ids.filter((id) => id !== runId);
-    });
-  }, []);
   const [waitingRunIds, setWaitingRunIds] = useState<readonly string[]>([]);
-  const [standingReadings, reportStandingReadings] = useState<readonly RunScheduleReading[]>([]);
+  const [firedRunIds, setFiredRunIds] = useState<readonly string[]>([]);
+  const [firedRecurringRunIds, setFiredRecurringRunIds] = useState<readonly string[]>([]);
+  const [standingReadings, setStandingReadings] = useState<readonly ScheduleCardReading[]>([]);
   const [carriedStandingReadings, setCarriedStandingReadings] = useState<readonly ScheduleCardReading[]>([]);
   const [slottedStandingLine, reportSlottedStandingLine] = useState(false);
   // Identity is preserved when the answer did not change, so a run that reports
@@ -2322,6 +2421,23 @@ function ScheduleWaitTurnBody({
       prev.length === next.length && prev.every((id, i) => id === next[i]) ? prev : next,
     );
   }, []);
+  const reportFiredRunIds = useCallback((next: readonly string[]) => {
+    setFiredRunIds((prev) =>
+      prev.length === next.length && prev.every((id, i) => id === next[i]) ? prev : next,
+    );
+  }, []);
+  const reportFiredRecurringRunIds = useCallback((next: readonly string[]) => {
+    setFiredRecurringRunIds((prev) =>
+      prev.length === next.length && prev.every((id, i) => id === next[i]) ? prev : next,
+    );
+  }, []);
+  const reportStandingReadings = useCallback((next: readonly ScheduleCardReading[]) => {
+    setStandingReadings((prev) =>
+      prev.length === next.length && prev.every((reading, i) => reading === next[i])
+        ? prev
+        : next,
+    );
+  }, []);
   const reportCarriedStandingReadings = useCallback((next: readonly ScheduleCardReading[]) => {
     setCarriedStandingReadings((prev) =>
       prev.length === next.length && prev.every((reading, i) => reading === next[i]) ? prev : next,
@@ -2329,15 +2445,15 @@ function ScheduleWaitTurnBody({
   }, []);
   const value = useMemo(
     () => ({
-      agentNames,
-      reportAgentName,
-      setupRunIds,
-      onSetupChange,
       waitingRunIds,
+      firedRunIds,
+      firedRecurringRunIds,
       standingReadings,
       carriedStandingReadings,
       slottedStandingLine,
       reportWaitingRunIds,
+      reportFiredRunIds,
+      reportFiredRecurringRunIds,
       reportStandingReadings,
       reportCarriedStandingReadings,
       reportSlottedStandingLine,
@@ -2346,15 +2462,15 @@ function ScheduleWaitTurnBody({
       setScreenContainer,
     }),
     [
-      agentNames,
-      reportAgentName,
-      setupRunIds,
-      onSetupChange,
       waitingRunIds,
+      firedRunIds,
+      firedRecurringRunIds,
       standingReadings,
       carriedStandingReadings,
       slottedStandingLine,
       reportWaitingRunIds,
+      reportFiredRunIds,
+      reportFiredRecurringRunIds,
       reportStandingReadings,
       reportCarriedStandingReadings,
       reportSlottedStandingLine,
@@ -2385,52 +2501,78 @@ function FlatAssistantContent({
   detectWidgets,
   streaming,
   onMarkdownClick,
-  onActiveGateChange,
 }: {
   message: UiMessage;
   theme: ThemeName;
   detectWidgets: (content: string) => DetectedWidget[];
   streaming: boolean;
-  onActiveGateChange: Parameters<typeof MessageLifecycleSlots>[0]["onActiveGateChange"];
   onMarkdownClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }) {
+  const appLinksInNewTab = useBrokerCredentialSurface();
   const scheduleSentences = useContext(ScheduleWaitContext);
-  const readings = scheduleSentences?.standingReadings ?? [];
-  const waiting = scheduleSentences?.waitingRunIds ?? [];
-  const setup = scheduleSentences?.setupRunIds ?? [];
-  const content = streaming ? trimIncompleteEmbeds(message.content) : message.content;
-  const slots = turnRunIds(message.parts ?? message.lifecycleParts ?? []);
-  const raw = correctScheduleText(content, readings, waiting, setup, scheduleSentences?.agentNames, slots);
-  const singleReading = singleScheduleReading(readings, [...waiting, ...setup, ...slots]);
-  // With multiple runs, preserve ambiguous platform lines. A model lead-in
-  // still gives way to the first card in slot order.
-  const leadIn = !singleReading && readings[0] && raw === content &&
-    !slots.some((id) => textCarriesRunStartSentence(content, id)) && ![
-    runStartSetupWaitSentence(), RUN_START_SCHEDULE_WAIT_CLAUSE, RUN_START_SCHEDULE_CONFIRMED_SENTENCE,
-    ...slots.map((runId) => runStartSetupWaitSentence(scheduleSentences?.agentNames.get(runId))),
-  ].some((line) => content.includes(line));
-  const reading = singleReading ?? (leadIn ? readings[0]?.reading : null);
-  const line = reading && standingScheduleLineFor(reading);
-  const prose = line ? splitScheduleText(content, raw, line) : null;
-  const carried = scheduleSentences?.carriedStandingReadings.some(
-    (entry) => standingScheduleLineFor(entry) !== null,
-  );
-  const markdown = (text: string) => text.trim() ? (
+  // THE TURN'S ONE PROSE LINE IS THE DRAWN SENTENCE, ON THIS ROAD TOO
+  // (cinatra#3281). This is the identical decision `OrderedPartsSection` makes
+  // inside its own list — prose standing ABOVE the slot that draws §VI's
+  // sentence is not drawn — expressed once on the road where the prose is a
+  // SIBLING of that slot and could see no answer until the slots reported one.
+  //
+  // THE FIRST READING THAT HAS A SENTENCE decides, exactly as the first slot
+  // that draws a line does there: a turn can carry more than one card, and what
+  // §VI rules out is prose standing above the sentence.
+  //
+  // NOTHING WRITTEN BY THE MODEL IS READ, MATCHED OR REWRITTEN. The lead-in is
+  // not drawn; it is not parsed, and no reading with no sentence of its own can
+  // reach this branch, so a schedule that has never fired keeps its lead-in
+  // byte for byte with its corrections still applied.
+  const standingReading =
+    (scheduleSentences?.standingReadings ?? []).find(
+      (reading) => standingScheduleLineFor(reading) !== null,
+    ) ?? null;
+  if (standingReading !== null) return <StandingScheduleLine reading={standingReading} />;
+  // The turn-level card's line is rendered with that card, after any trace.
+  if ((scheduleSentences?.carriedStandingReadings ?? []).some(
+    (reading) => standingScheduleLineFor(reading) !== null,
+  )) return null;
+  // While streaming, trim incomplete embed prefixes so partial JSON/mermaid
+  // never flashes as raw text in the markdown output.
+  let raw = streaming ? trimIncompleteEmbeds(message.content) : message.content;
+  // Same order as the trace's own correction, for the same reason.
+  for (const runId of scheduleSentences?.firedRunIds ?? []) {
+    raw = correctRunStartSentenceForFiredSchedule({
+      text: raw,
+      runId,
+      // Same knowledge, same reason as the trace's own correction.
+      scheduleRunIds: [
+        ...(scheduleSentences?.firedRunIds ?? []),
+        ...(scheduleSentences?.firedRecurringRunIds ?? []),
+        ...(scheduleSentences?.waitingRunIds ?? []),
+      ],
+      firedScheduleRunIds: scheduleSentences?.firedRunIds ?? [],
+    });
+  }
+  for (const runId of scheduleSentences?.firedRecurringRunIds ?? []) {
+    raw = correctRunStartSentenceForFiredRecurringSchedule({
+      text: raw,
+      runId,
+      scheduleRunIds: [
+        ...(scheduleSentences?.firedRunIds ?? []),
+        ...(scheduleSentences?.firedRecurringRunIds ?? []),
+        ...(scheduleSentences?.waitingRunIds ?? []),
+      ],
+      firedScheduleRunIds: scheduleSentences?.firedRecurringRunIds ?? [],
+    });
+  }
+  for (const runId of scheduleSentences?.waitingRunIds ?? []) {
+    raw = correctRunStartSentenceForScheduleWait({ text: raw, runId });
+  }
+  return (
     <div
       data-embed-content
-      className="max-w-none text-message leading-relaxed text-foreground [&_table]:my-0"
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(text, theme, detectWidgets) }}
+      className="max-w-none break-words text-message leading-relaxed text-foreground [&_table]:my-0"
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(raw, theme, detectWidgets, appLinksInNewTab) }}
+      /* renderMarkdown strips mermaid blocks; they are rendered separately below */
       onClick={onMarkdownClick}
     />
-  ) : null;
-  return (
-    <>
-      {markdown(prose?.before ?? (carried ? "" : raw))}
-      {reading && <StandingScheduleLine reading={reading} />}
-      <MessageLifecycleSlots message={message} theme={theme} detectWidgets={detectWidgets}
-        onActiveGateChange={onActiveGateChange} />
-      {prose && markdown(prose.after)}
-    </>
   );
 }
 
@@ -2453,6 +2595,8 @@ function MessageLifecycleSlots({
   // of this block in these layouts and not a child of it (cinatra#3044).
   const scheduleSentences = useContext(ScheduleWaitContext);
   const reportWaitingRunIds = scheduleSentences?.reportWaitingRunIds;
+  const reportFiredRunIds = scheduleSentences?.reportFiredRunIds;
+  const reportFiredRecurringRunIds = scheduleSentences?.reportFiredRecurringRunIds;
   const reportStandingReadings = scheduleSentences?.reportStandingReadings;
   // The ordered-parts branch condition, restated: when it ran, it already drew
   // every slot in the trace and this mount must draw nothing.
@@ -2466,6 +2610,10 @@ function MessageLifecycleSlots({
       detectWidgets={detectWidgets}
       onActiveGateChange={onActiveGateChange}
       {...(reportWaitingRunIds ? { onWaitingRunsChange: reportWaitingRunIds } : {})}
+      {...(reportFiredRunIds ? { onFiredRunsChange: reportFiredRunIds } : {})}
+      {...(reportFiredRecurringRunIds
+        ? { onFiredRecurringRunsChange: reportFiredRecurringRunIds }
+        : {})}
       {...(reportStandingReadings
         ? { onScheduleStandingReadingsChange: reportStandingReadings }
         : {})}
@@ -2504,6 +2652,8 @@ function MessageCitations({ message }: { message: UiMessage }) {
 
 export type ChatMessagesViewProps = {
   messages: UiMessage[];
+  /** The conversation that `messages` belong to. A row keeps nothing (an open edit) for a message of another one. */
+  messagesOf?: string | null;
   isSlackMode: boolean;
   animating: boolean;
   theme: ThemeName;
@@ -2524,7 +2674,7 @@ export type ChatMessagesViewProps = {
   hasActiveStream: boolean;
   /** True while `messageId` has an in-flight stream (abort-controller registry). */
   isStreaming: (messageId: string) => boolean;
-  onEditAndResend: (messageId: string, newContent: string) => void;
+  onEditAndResend: (messageId: string, newContent: string) => void | false;
   onActivateResource: (resourceType: string, resourceId: string) => void;
   widgetRuntime: ChatWidgetRuntime;
   widgetSubmitRef: React.RefObject<WidgetSubmitHandle | null>;
@@ -2554,6 +2704,7 @@ export type ChatMessagesViewComponent = ComponentType<ChatMessagesViewProps>;
 
 export function ChatMessagesView({
   messages,
+  messagesOf,
   isSlackMode,
   animating,
   theme,
@@ -2664,6 +2815,8 @@ export function ChatMessagesView({
     }
   }, []);
 
+  const rowKey = (messageId: string) => `${messagesOf ?? ""}/${messageId}`;
+
   // The signed-in person's avatar ground (cinatra#4292): their persisted
   // accent, else one derived from their stable id. Assistants keep their own.
   const sessionUserAccent = userAvatarAccent({
@@ -2704,7 +2857,7 @@ export function ChatMessagesView({
           const assistantIcon = !isUser ? getAssistantProviderIcon(messageHandle ?? undefined) : null;
           return (
             <div
-              key={message.id}
+              key={rowKey(message.id)}
               className={cn(
                 "group flex flex-col gap-1",
                 animating && "animate-slack-slide-left",
@@ -2721,7 +2874,7 @@ export function ChatMessagesView({
                   const avatarEl = (
                     <Avatar size="sm">
                       {isUser && sessionUser?.image && <AvatarImage src={sessionUser.image} />}
-                      <AvatarFallback {...avatarAccentProps(isUser ? sessionUserAccent : undefined)}>{assistantIcon ?? initials}</AvatarFallback>
+                      <AvatarFallback className={AVATAR_LOGO_CLASS} {...avatarAccentProps(isUser ? sessionUserAccent : undefined)}>{assistantIcon ?? initials}</AvatarFallback>
                     </Avatar>
                   );
                   return (
@@ -2910,7 +3063,6 @@ export function ChatMessagesView({
                           theme={theme}
                           detectWidgets={widgetRuntime.detectWidgets}
                           streaming={isStreaming(message.id)}
-                          onActiveGateChange={onActiveGateChange}
                           onMarkdownClick={handleAssistantMarkdownClick}
                         />
                         <MessageWidgetEmbeds
@@ -2922,6 +3074,15 @@ export function ChatMessagesView({
                         />
                         <MessageMermaidEmbeds message={message} />
                         <MessageChartEmbeds message={message} chatViews={chatViews} />
+                        {/* cinatra#2825 (S9l) — in this layout the ordered trace
+                            is omitted by design, so the lifecycle slot it carried
+                            is drawn here, beside the other adjuncts. */}
+                        <MessageLifecycleSlots
+                          message={message}
+                          theme={theme}
+                          detectWidgets={widgetRuntime.detectWidgets}
+                          onActiveGateChange={onActiveGateChange}
+                        />
                         <MessageRenderableViews message={message} />
                         <MessageCitations message={message} />
                         {isStreaming(message.id) && shouldShowLiveProgressStatus(message) && (
@@ -2966,7 +3127,7 @@ export function ChatMessagesView({
         const nmAssistantIcon = !isUser ? getAssistantProviderIcon(nmHandle ?? undefined) : null;
         const nmInitials = !isUser ? getParticipantInitials(nmHandle ?? undefined) : nmUserInitials;
         return (
-          <div key={message.id} className={cn("flex flex-col gap-1", isUser && "items-end")}>
+          <div key={rowKey(message.id)} className={cn("flex flex-col gap-1", isUser && "items-end")}>
             {showParticipantHeaders && (
               isUser ? (
                 <div className="flex items-center gap-2">
@@ -2979,7 +3140,7 @@ export function ChatMessagesView({
               ) : (
                 <div className="flex items-center gap-2">
                   <Avatar size="sm">
-                    <AvatarFallback>{nmAssistantIcon ?? nmInitials}</AvatarFallback>
+                    <AvatarFallback className={AVATAR_LOGO_CLASS}>{nmAssistantIcon ?? nmInitials}</AvatarFallback>
                   </Avatar>
                   <span className="text-xs font-medium text-muted-foreground">{nmDisplayName}</span>
                 </div>
@@ -3094,7 +3255,6 @@ export function ChatMessagesView({
                       theme={theme}
                       detectWidgets={widgetRuntime.detectWidgets}
                       streaming={isStreaming(message.id)}
-                      onActiveGateChange={onActiveGateChange}
                       onMarkdownClick={handleAssistantMarkdownClick}
                     />
                     <MessageWidgetEmbeds

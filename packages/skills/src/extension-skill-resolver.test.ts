@@ -639,13 +639,13 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
       pkgDir: "desk-research-agent",
       name: "@example/desk-research-agent",
       kind: "agent",
-      dependencies: over?.consumerDeps ?? [skillEdge("@cinatra-ai/web-research-skill")],
+      dependencies: over?.consumerDeps ?? [skillEdge("@example/desk-research-skill")],
       slugs: [],
     });
     await writeExtension({
       vendor: "cinatra-ai",
-      pkgDir: "web-research-skill",
-      name: "@cinatra-ai/web-research-skill",
+      pkgDir: "desk-research-skill",
+      name: "@example/desk-research-skill",
       kind: over?.providerKind ?? "skill",
       slugs: over?.providerSlugs ?? ["web-research"],
     });
@@ -655,16 +655,16 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
     await writeConsumerAndProvider();
     const edge = await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent");
     expect(edge).toEqual({
-      packageName: "@cinatra-ai/web-research-skill",
+      packageName: "@example/desk-research-skill",
       slug: "web-research",
-      skillId: "@cinatra-ai/web-research-skill:web-research",
+      skillId: "@example/desk-research-skill:web-research",
       // process.cwd() (not tmpDir): macOS resolves /var -> /private/var on
       // chdir, and the scan reports the resolved root.
       sourcePath: path.join(
         process.cwd(),
         "extensions",
         "cinatra-ai",
-        "web-research-skill",
+        "desk-research-skill",
         "skills",
         "web-research",
         "SKILL.md",
@@ -692,7 +692,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
   it("FAILS CLOSED when the consumer declares TWO install-blocking skill edges", async () => {
     await writeConsumerAndProvider({
       consumerDeps: [
-        skillEdge("@cinatra-ai/web-research-skill"),
+        skillEdge("@example/desk-research-skill"),
         skillEdge("@cinatra-ai/other-skill"),
       ],
     });
@@ -701,7 +701,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
 
   it("ignores an OPTIONAL skill edge (only a required one delivers)", async () => {
     await writeConsumerAndProvider({
-      consumerDeps: [skillEdge("@cinatra-ai/web-research-skill", { requirement: "optional" })],
+      consumerDeps: [skillEdge("@example/desk-research-skill", { requirement: "optional" })],
     });
     expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
   });
@@ -709,7 +709,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
   it("delivers on a RUNTIME edge only — peer and install-time never inject", async () => {
     for (const edgeType of ["peer", "install-time"]) {
       await writeConsumerAndProvider({
-        consumerDeps: [skillEdge("@cinatra-ai/web-research-skill", { edgeType })],
+        consumerDeps: [skillEdge("@example/desk-research-skill", { edgeType })],
       });
       expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
     }
@@ -724,13 +724,13 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
       pkgDir: "chained-skill",
       name: "@cinatra-ai/chained-skill",
       kind: "skill",
-      dependencies: [skillEdge("@cinatra-ai/web-research-skill")],
+      dependencies: [skillEdge("@example/desk-research-skill")],
       slugs: ["chained"],
     });
     await writeExtension({
       vendor: "cinatra-ai",
-      pkgDir: "web-research-skill",
-      name: "@cinatra-ai/web-research-skill",
+      pkgDir: "desk-research-skill",
+      name: "@example/desk-research-skill",
       kind: "skill",
       slugs: ["web-research"],
     });
@@ -745,11 +745,11 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
         pkgDir: "some-consumer",
         name: `@cinatra-ai/some-${kind}`,
         kind,
-        dependencies: [skillEdge("@cinatra-ai/web-research-skill")],
+        dependencies: [skillEdge("@example/desk-research-skill")],
         slugs: [],
       });
       expect(await resolveDeclaredSkillEdgeForExtensionDir("some-consumer")).toEqual(
-        expect.objectContaining({ packageName: "@cinatra-ai/web-research-skill" }),
+        expect.objectContaining({ packageName: "@example/desk-research-skill" }),
       );
     }
   });
@@ -760,7 +760,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
       pkgDir: "desk-research-agent",
       name: "@example/desk-research-agent",
       kind: "agent",
-      dependencies: [skillEdge("@cinatra-ai/web-research-skill")],
+      dependencies: [skillEdge("@example/desk-research-skill")],
       slugs: [],
     });
     expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
@@ -781,7 +781,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
   it("returns null when the provider extension is TOMBSTONED (all rows archived)", async () => {
     await writeConsumerAndProvider();
     readEffectiveStatusMock.mockResolvedValue(
-      new Map([["@cinatra-ai/web-research-skill", "archived"]]),
+      new Map([["@example/desk-research-skill", "archived"]]),
     );
     expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toBeNull();
   });
@@ -795,7 +795,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
     await writeConsumerAndProvider();
     readEffectiveStatusMock.mockRejectedValue(new Error("status store down"));
     expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toEqual(
-      expect.objectContaining({ skillId: "@cinatra-ai/web-research-skill:web-research" }),
+      expect.objectContaining({ skillId: "@example/desk-research-skill:web-research" }),
     );
   });
 
@@ -804,7 +804,7 @@ describe("resolveDeclaredSkillEdgeForExtensionDir", () => {
       consumerDeps: [
         null,
         "not-an-object",
-        { packageName: "@cinatra-ai/web-research-skill", kind: "skill" }, // no edgeType/requirement
+        { packageName: "@example/desk-research-skill", kind: "skill" }, // no edgeType/requirement
         { edgeType: "runtime", requirement: "required", kind: "skill" }, // no packageName
       ],
     });
@@ -836,13 +836,13 @@ describe("declared skill edge — ROLE selection", () => {
       pkgDir: "desk-research-agent",
       name: "@example/desk-research-agent",
       kind: "agent",
-      dependencies: [skillEdgeLocal("@cinatra-ai/web-research-skill")],
+      dependencies: [skillEdgeLocal("@example/desk-research-skill")],
       slugs: [],
     });
     await writeExtension({
       vendor: "cinatra-ai",
-      pkgDir: "web-research-skill",
-      name: "@cinatra-ai/web-research-skill",
+      pkgDir: "desk-research-skill",
+      name: "@example/desk-research-skill",
       kind: "skill",
       slugs: ["web-research"],
     });
@@ -860,27 +860,27 @@ describe("declared skill edge — ROLE selection", () => {
   async function writeArtifactWithBothRoles(over?: { deps?: unknown[] }) {
     await writeExtension({
       vendor: "cinatra-ai",
-      pkgDir: "blog-idea-artifact",
-      name: "@cinatra-ai/blog-idea-artifact",
+      pkgDir: "topic-idea-artifact",
+      name: "@example/topic-idea-artifact",
       kind: "artifact",
       dependencies:
         over?.deps ?? [
-          roledEdge("@cinatra-ai/blog-idea-authoring-skill", "authoring"),
-          roledEdge("@cinatra-ai/blog-idea-matcher-skill", "matcher"),
+          roledEdge("@example/topic-idea-authoring-skill", "authoring"),
+          roledEdge("@example/topic-idea-matcher-skill", "matcher"),
         ],
       slugs: [],
     });
     await writeExtension({
       vendor: "cinatra-ai",
-      pkgDir: "blog-idea-matcher-skill",
-      name: "@cinatra-ai/blog-idea-matcher-skill",
+      pkgDir: "topic-idea-matcher-skill",
+      name: "@example/topic-idea-matcher-skill",
       kind: "skill",
       slugs: ["blog-idea-matcher"],
     });
     await writeExtension({
       vendor: "cinatra-ai",
-      pkgDir: "blog-idea-authoring-skill",
-      name: "@cinatra-ai/blog-idea-authoring-skill",
+      pkgDir: "topic-idea-authoring-skill",
+      name: "@example/topic-idea-authoring-skill",
       kind: "skill",
       slugs: ["blog-idea-authoring"],
     });
@@ -889,20 +889,20 @@ describe("declared skill edge — ROLE selection", () => {
   it("resolves each role to ITS OWN provider on a consumer declaring both", async () => {
     await writeArtifactWithBothRoles();
     expect(
-      await resolveDeclaredSkillEdgeForPackage("@cinatra-ai/blog-idea-artifact", "matcher"),
+      await resolveDeclaredSkillEdgeForPackage("@example/topic-idea-artifact", "matcher"),
     ).toEqual(
       expect.objectContaining({
-        packageName: "@cinatra-ai/blog-idea-matcher-skill",
-        skillId: "@cinatra-ai/blog-idea-matcher-skill:blog-idea-matcher",
+        packageName: "@example/topic-idea-matcher-skill",
+        skillId: "@example/topic-idea-matcher-skill:blog-idea-matcher",
         slug: "blog-idea-matcher",
       }),
     );
     expect(
-      await resolveDeclaredSkillEdgeForPackage("@cinatra-ai/blog-idea-artifact", "authoring"),
+      await resolveDeclaredSkillEdgeForPackage("@example/topic-idea-artifact", "authoring"),
     ).toEqual(
       expect.objectContaining({
-        packageName: "@cinatra-ai/blog-idea-authoring-skill",
-        skillId: "@cinatra-ai/blog-idea-authoring-skill:blog-idea-authoring",
+        packageName: "@example/topic-idea-authoring-skill",
+        skillId: "@example/topic-idea-authoring-skill:blog-idea-authoring",
         slug: "blog-idea-authoring",
       }),
     );
@@ -910,10 +910,10 @@ describe("declared skill edge — ROLE selection", () => {
 
   it("a role the consumer does not declare resolves to null (no cross-role fallback)", async () => {
     await writeArtifactWithBothRoles({
-      deps: [roledEdge("@cinatra-ai/blog-idea-matcher-skill", "matcher")],
+      deps: [roledEdge("@example/topic-idea-matcher-skill", "matcher")],
     });
     expect(
-      await resolveDeclaredSkillEdgeForPackage("@cinatra-ai/blog-idea-artifact", "authoring"),
+      await resolveDeclaredSkillEdgeForPackage("@example/topic-idea-artifact", "authoring"),
     ).toBeNull();
   });
 
@@ -923,15 +923,15 @@ describe("declared skill edge — ROLE selection", () => {
     // "exactly one runtime skill edge" predicate, so the bridge would have
     // mounted the classifier prompt into the run.
     await writeArtifactWithBothRoles({
-      deps: [roledEdge("@cinatra-ai/blog-idea-matcher-skill", "matcher")],
+      deps: [roledEdge("@example/topic-idea-matcher-skill", "matcher")],
     });
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("blog-idea-artifact")).toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("topic-idea-artifact")).toBeNull();
   });
 
   it("the run-MOUNT surface still resolves a ROLE-LESS edge (wave-2 behaviour is untouched)", async () => {
     await writeRolelessConsumerAndProvider();
     expect(await resolveDeclaredSkillEdgeForExtensionDir("desk-research-agent")).toEqual(
-      expect.objectContaining({ skillId: "@cinatra-ai/web-research-skill:web-research" }),
+      expect.objectContaining({ skillId: "@example/desk-research-skill:web-research" }),
     );
   });
 
@@ -944,23 +944,23 @@ describe("declared skill edge — ROLE selection", () => {
 
   it("an UNKNOWN role string resolves for neither the mount surface nor a named role", async () => {
     await writeArtifactWithBothRoles({
-      deps: [roledEdge("@cinatra-ai/blog-idea-matcher-skill", "matchr")],
+      deps: [roledEdge("@example/topic-idea-matcher-skill", "matchr")],
     });
-    expect(await resolveDeclaredSkillEdgeForExtensionDir("blog-idea-artifact")).toBeNull();
+    expect(await resolveDeclaredSkillEdgeForExtensionDir("topic-idea-artifact")).toBeNull();
     expect(
-      await resolveDeclaredSkillEdgeForPackage("@cinatra-ai/blog-idea-artifact", "matcher"),
+      await resolveDeclaredSkillEdgeForPackage("@example/topic-idea-artifact", "matcher"),
     ).toBeNull();
   });
 
   it("TWO edges carrying the SAME role fail closed", async () => {
     await writeArtifactWithBothRoles({
       deps: [
-        roledEdge("@cinatra-ai/blog-idea-matcher-skill", "matcher"),
-        roledEdge("@cinatra-ai/blog-idea-authoring-skill", "matcher"),
+        roledEdge("@example/topic-idea-matcher-skill", "matcher"),
+        roledEdge("@example/topic-idea-authoring-skill", "matcher"),
       ],
     });
     expect(
-      await resolveDeclaredSkillEdgeForPackage("@cinatra-ai/blog-idea-artifact", "matcher"),
+      await resolveDeclaredSkillEdgeForPackage("@example/topic-idea-artifact", "matcher"),
     ).toBeNull();
   });
 
@@ -968,10 +968,10 @@ describe("declared skill edge — ROLE selection", () => {
     for (const edgeType of ["peer", "install-time"]) {
       await rm(path.join(tmpDir, "extensions"), { recursive: true, force: true });
       await writeArtifactWithBothRoles({
-        deps: [{ ...roledEdge("@cinatra-ai/blog-idea-matcher-skill", "matcher"), edgeType }],
+        deps: [{ ...roledEdge("@example/topic-idea-matcher-skill", "matcher"), edgeType }],
       });
       expect(
-        await resolveDeclaredSkillEdgeForPackage("@cinatra-ai/blog-idea-artifact", "matcher"),
+        await resolveDeclaredSkillEdgeForPackage("@example/topic-idea-artifact", "matcher"),
       ).toBeNull();
     }
   });
@@ -979,11 +979,11 @@ describe("declared skill edge — ROLE selection", () => {
   it("an OPTIONAL roled edge never resolves (required-only, same as wave 2)", async () => {
     await writeArtifactWithBothRoles({
       deps: [
-        { ...roledEdge("@cinatra-ai/blog-idea-matcher-skill", "matcher"), requirement: "optional" },
+        { ...roledEdge("@example/topic-idea-matcher-skill", "matcher"), requirement: "optional" },
       ],
     });
     expect(
-      await resolveDeclaredSkillEdgeForPackage("@cinatra-ai/blog-idea-artifact", "matcher"),
+      await resolveDeclaredSkillEdgeForPackage("@example/topic-idea-artifact", "matcher"),
     ).toBeNull();
   });
 
@@ -993,13 +993,13 @@ describe("declared skill edge — ROLE selection", () => {
       pkgDir: "chaining-skill",
       name: "@cinatra-ai/chaining-skill",
       kind: "skill",
-      dependencies: [roledEdge("@cinatra-ai/blog-idea-matcher-skill", "matcher")],
+      dependencies: [roledEdge("@example/topic-idea-matcher-skill", "matcher")],
       slugs: ["chaining"],
     });
     await writeExtension({
       vendor: "cinatra-ai",
-      pkgDir: "blog-idea-matcher-skill",
-      name: "@cinatra-ai/blog-idea-matcher-skill",
+      pkgDir: "topic-idea-matcher-skill",
+      name: "@example/topic-idea-matcher-skill",
       kind: "skill",
       slugs: ["blog-idea-matcher"],
     });
@@ -1011,15 +1011,15 @@ describe("declared skill edge — ROLE selection", () => {
   it("a tombstoned provider drops the roled resolution", async () => {
     await writeArtifactWithBothRoles();
     readEffectiveStatusMock.mockResolvedValue(
-      new Map([["@cinatra-ai/blog-idea-matcher-skill", "archived"]]),
+      new Map([["@example/topic-idea-matcher-skill", "archived"]]),
     );
     expect(
-      await resolveDeclaredSkillEdgeForPackage("@cinatra-ai/blog-idea-artifact", "matcher"),
+      await resolveDeclaredSkillEdgeForPackage("@example/topic-idea-artifact", "matcher"),
     ).toBeNull();
     // the OTHER role is unaffected
     expect(
-      await resolveDeclaredSkillEdgeForPackage("@cinatra-ai/blog-idea-artifact", "authoring"),
-    ).toEqual(expect.objectContaining({ packageName: "@cinatra-ai/blog-idea-authoring-skill" }));
+      await resolveDeclaredSkillEdgeForPackage("@example/topic-idea-artifact", "authoring"),
+    ).toEqual(expect.objectContaining({ packageName: "@example/topic-idea-authoring-skill" }));
   });
 
   it("an unknown consumer package name resolves to null", async () => {
@@ -1048,12 +1048,12 @@ describe("declared skill edge — ROLE selection", () => {
       await writeArtifactWithBothRoles();
       expect(
         await resolveDeclaredSkillEdgeForPackageWithReason(
-          "@cinatra-ai/blog-idea-artifact",
+          "@example/topic-idea-artifact",
           "matcher",
         ),
       ).toEqual({
         resolution: expect.objectContaining({
-          skillId: "@cinatra-ai/blog-idea-matcher-skill:blog-idea-matcher",
+          skillId: "@example/topic-idea-matcher-skill:blog-idea-matcher",
         }),
         reason: null,
       });
@@ -1076,11 +1076,11 @@ describe("declared skill edge — ROLE selection", () => {
 
     it("a role the consumer declares no edge for is the DECLARATION token, not a lookup token", async () => {
       await writeArtifactWithBothRoles({
-        deps: [roledEdge("@cinatra-ai/blog-idea-matcher-skill", "matcher")],
+        deps: [roledEdge("@example/topic-idea-matcher-skill", "matcher")],
       });
       expect(
         await resolveDeclaredSkillEdgeForPackageWithReason(
-          "@cinatra-ai/blog-idea-artifact",
+          "@example/topic-idea-artifact",
           "authoring",
         ),
       ).toEqual({ resolution: null, reason: "no-single-declared-edge-for-role" });
@@ -1092,13 +1092,13 @@ describe("declared skill edge — ROLE selection", () => {
         pkgDir: "chaining-skill",
         name: "@cinatra-ai/chaining-skill",
         kind: "skill",
-        dependencies: [roledEdge("@cinatra-ai/blog-idea-matcher-skill", "matcher")],
+        dependencies: [roledEdge("@example/topic-idea-matcher-skill", "matcher")],
         slugs: ["chaining"],
       });
       await writeExtension({
         vendor: "cinatra-ai",
-        pkgDir: "blog-idea-matcher-skill",
-        name: "@cinatra-ai/blog-idea-matcher-skill",
+        pkgDir: "topic-idea-matcher-skill",
+        name: "@example/topic-idea-matcher-skill",
         kind: "skill",
         slugs: ["blog-idea-matcher"],
       });
@@ -1110,11 +1110,11 @@ describe("declared skill edge — ROLE selection", () => {
     it("a tombstoned provider is a PROVIDER-side emptiness, never a missing declaration", async () => {
       await writeArtifactWithBothRoles();
       readEffectiveStatusMock.mockResolvedValue(
-        new Map([["@cinatra-ai/blog-idea-matcher-skill", "archived"]]),
+        new Map([["@example/topic-idea-matcher-skill", "archived"]]),
       );
       expect(
         await resolveDeclaredSkillEdgeForPackageWithReason(
-          "@cinatra-ai/blog-idea-artifact",
+          "@example/topic-idea-artifact",
           "matcher",
         ),
       ).toEqual({ resolution: null, reason: "provider-not-found-or-ambiguous" });
@@ -1531,8 +1531,8 @@ describe("buildSkillIdDisplayNames", () => {
   const ext = (over: Record<string, unknown> = {}) =>
     ({
       pkgDir: "/x",
-      pkgName: "@cinatra-ai/blog-post-matcher-skill",
-      pkgDirName: "blog-post-matcher-skill",
+      pkgName: "@example/field-note-matcher-skill",
+      pkgDirName: "field-note-matcher-skill",
       kind: "skill",
       displayName: "Blog Post Matcher Skill",
       dependencies: [],
@@ -1544,8 +1544,8 @@ describe("buildSkillIdDisplayNames", () => {
   it("maps every co-located slug's derived skill id to the declared title", () => {
     const map = buildSkillIdDisplayNames([ext({ slugs: ["blog-post-matcher", "second"] })]);
     expect([...map]).toEqual([
-      ["@cinatra-ai/blog-post-matcher-skill:blog-post-matcher", "Blog Post Matcher Skill"],
-      ["@cinatra-ai/blog-post-matcher-skill:second", "Blog Post Matcher Skill"],
+      ["@example/field-note-matcher-skill:blog-post-matcher", "Blog Post Matcher Skill"],
+      ["@example/field-note-matcher-skill:second", "Blog Post Matcher Skill"],
     ]);
   });
 
@@ -1578,14 +1578,14 @@ describe("buildSkillIdDisplayNames", () => {
       ext(),
     ]);
     expect(map.size).toBe(1);
-    expect(map.get("@cinatra-ai/blog-post-matcher-skill:blog-post-matcher")).toBe(
+    expect(map.get("@example/field-note-matcher-skill:blog-post-matcher")).toBe(
       "Blog Post Matcher Skill",
     );
   });
 
   it("first declaration wins on a colliding id — same rule the ownership map uses", () => {
     const map = buildSkillIdDisplayNames([ext(), ext({ displayName: "Second Declaration" })]);
-    expect(map.get("@cinatra-ai/blog-post-matcher-skill:blog-post-matcher")).toBe(
+    expect(map.get("@example/field-note-matcher-skill:blog-post-matcher")).toBe(
       "Blog Post Matcher Skill",
     );
   });

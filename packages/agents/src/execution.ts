@@ -30,7 +30,7 @@ import {
 } from "./lifecycle-coordinator";
 import type { AgentTemplateRecord, AgentRunRecord, AgentRunStatus } from "./store";
 import type { ResumeGateIdentity } from "./run-transition";
-import { isConversationStart, taskStateEndsExecutionLeg } from "./run-status";
+import { taskStateEndsExecutionLeg } from "./run-status";
 import {
   resolveWayflowUrl,
   describeWayflowDispatchError,
@@ -41,15 +41,14 @@ import { runSkillAutosaveOnRunCompletion } from "./skill-autosave";
 import { isTriggerReleased } from "./trigger-gate";
 // cinatra#2523, cinatra#6940: the setup-success hand-off asks, under the trigger
 // claim, whether the user has already answered "When should this run?".
-import { readRunTriggerByRunId, type TriggerRecord } from "./trigger-store";
+import type { TriggerRecord } from "./trigger-store";
 import { withTriggerClaim, TriggerClaimUnavailableError } from "./trigger-claim";
 // cinatra#2484: the declared-type guard rides the resolver module — same
 // import, no extra first-party module in the locked routes' reachable graph.
 import {
   resolveTemplateInputSchema,
-  openRunInputs,
-  isEmptyDeclaredValue,
-  conversationSetupForm,
+  assertValuesMatchDeclaredObjectTypes,
+  assertUnsatisfiableHiddenInputs,
 } from "./input-schema-resolver";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
@@ -193,8 +192,8 @@ import {
 // id) AND `packageVersion` (the resolved semver). `resolveVersionBeforeRun` sets
 // BOTH only for an explicit `requestedVersion` (a default resolution returns the
 // semver but NO snapshot id). EVERY OTHER run producer sets AT MOST ONE —
-// createAgentRunPendingInput, runFromRegistry, and the workflow / project /
-// host-content-editor dispatch paths all set `versionId`-ONLY (an inert
+// createAgentRunPendingInput, runFromRegistry, and the workflow / project
+// dispatch paths all set `versionId`-ONLY (an inert
 // latest-snapshot pin the worker has never honored); a default A2A resolution
 // sets `packageVersion`-ONLY. The A2A InProcessAgentExecutor is the SOLE
 // createAgentRun caller that sets `packageVersion`, and (S7) it now also threads
@@ -616,6 +615,7 @@ import {
 // generic schema form's own reading of the gate.
 import { pausedStepSchema, readSchemaFieldGateForm } from "./hitl-gate-submit";
 import { stepFiresRendererGate, reviewGateNodeSteps, stepForVerifiedPause, ARTIFACT_REVIEW_GATE_UNVERIFIED_TEXT, PAUSE_POLICY_UNREAD_TEXT, readPausePolicyWithRetry, readPausedStepChoice, readPausedStepDrawingHintFrom, HOST_TRANSPORT_KEYS, isContextSelectorInterruptPayload, placePauseByNode } from "./orchestrator-gate-predicate";
+import { readChoiceRows } from "@cinatra-ai/agent-ui-protocol/choice-translator";
 // cinatra#5630: a static import, not a second `import()` split point beside the lazy `./oas-compiler` one (whose static
 // closure already holds this module). That extra split point made the production Turbopack build emit two different
 // chunks to one output path (the same collision as #1507).
@@ -633,9 +633,10 @@ import {
   mintRunToken,
   CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY,
   refusedAnswerReason,
+  gateNodeClaimForm,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
-import { assertNoOpenPublishDecision, holdRunAtPublishGate } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, holdRunAtPublishGate, recordStopForHeldCalls, StopNotRecordedError } from "./publish-decision-actions";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -715,6 +716,7 @@ export function formatWayflowInterruptLog(
 // ---------------------------------------------------------------------------
 
 export const CINATRA_ENDNODE_OUTPUTS_SENTINEL = "__cinatra_endnode_outputs__";
+export const CINATRA_ENDNODE_OUTPUT_NAMES = "__cinatra_endnode_output_names__";
 
 type HistoryMessage = { role?: string; parts?: readonly unknown[] };
 
@@ -751,9 +753,11 @@ export function registerDefaultRoadPickupRunner(runner: DefaultRoadPickupRunner)
   globalThis.__cinatraDefaultRoadPickupRunner = runner;
 }
 
+type EndNodePart = { outputs: Record<string, unknown>; names: unknown };
+
 /**
- * Walk WayFlow `task.history` and return the EndNode output object the
- * Python loader stashed via the sentinel DataPart. Returns `null` when no
+ * Walk WayFlow `task.history` and return the EndNode output object and the
+ * declared output names the Python loader stashed via the sentinel DataPart. Returns `null` when no
  * sentinel is present (WayFlow image without sentinel support / non-completed task / agent
  * with no declared EndNode outputs).
  *
@@ -761,11 +765,9 @@ export function registerDefaultRoadPickupRunner(runner: DefaultRoadPickupRunner)
  * (defensive — shouldn't happen) the LAST one wins so the most-recent
  * EndNode outputs are surfaced.
  */
-export function extractCinatraEndNodeOutputs(
-  history: ReadonlyArray<HistoryMessage> | undefined,
-): Record<string, unknown> | null {
+export function readEndNodePart(history: ReadonlyArray<HistoryMessage> | undefined): EndNodePart | null {
   if (!history || history.length === 0) return null;
-  let found: Record<string, unknown> | null = null;
+  let found: EndNodePart | null = null;
   for (const message of history) {
     const parts = message?.parts as ReadonlyArray<{ kind?: string; data?: unknown }> | undefined;
     // Defensive hardening: guard against non-array parts shapes
@@ -777,7 +779,10 @@ export function extractCinatraEndNodeOutputs(
       if (!data || typeof data !== "object") continue;
       const candidate = data[CINATRA_ENDNODE_OUTPUTS_SENTINEL];
       if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
-        found = candidate as Record<string, unknown>;
+        found = {
+          outputs: candidate as Record<string, unknown>,
+          names: data[CINATRA_ENDNODE_OUTPUT_NAMES],
+        };
       }
     }
   }
@@ -829,6 +834,16 @@ export const CINATRA_GATE_NODE_CARRIER_PREFIX = "cinatra-gate-node-";
 
 type GateNodeHistoryMessage = HistoryMessage & { metadata?: unknown };
 
+const lastAgentMessage = (history: ReadonlyArray<GateNodeHistoryMessage>) =>
+  history.slice().reverse().find((m) => m?.role === "agent" || m?.role === "assistant");
+
+/** What stands under the claim's key on a message, unread and unchecked. */
+function rawGateNodeClaim(message: GateNodeHistoryMessage | undefined): unknown {
+  const metadata = message?.metadata;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
+  return (metadata as Record<string, unknown>)[CINATRA_GATE_NODE_METADATA_KEY];
+}
+
 /**
  * Read the pause claim from the LAST agent message of `history`. Answers
  * `{ node, attestation }` (both non-empty strings) or null for any other
@@ -838,13 +853,7 @@ export function extractCinatraGateNodeClaim(
   history: ReadonlyArray<GateNodeHistoryMessage> | undefined,
 ): { node: string; attestation: string } | null {
   if (!history || history.length === 0) return null;
-  const lastAgent = history
-    .slice()
-    .reverse()
-    .find((m) => m?.role === "agent" || m?.role === "assistant");
-  const metadata = lastAgent?.metadata;
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
-  const claim = (metadata as Record<string, unknown>)[CINATRA_GATE_NODE_METADATA_KEY];
+  const claim = rawGateNodeClaim(lastAgentMessage(history));
   if (!claim || typeof claim !== "object" || Array.isArray(claim)) return null;
   const { node, attestation } = claim as { node?: unknown; attestation?: unknown };
   if (typeof node !== "string" || node.length === 0) return null;
@@ -1083,7 +1092,12 @@ export type ProducedReviewRecovery = {
   withheld: WithheldTerminalWrite;
   /** The terminal step-results payload, when it fits (see the cap above). */
   stepResults?: unknown[];
+  /** cinatra#6469: the attempt whose end this is. The later try changes only a run that still runs under it. */
+  attempt?: OwingAttempt;
 };
+
+/** cinatra#6469: an execution attempt and, when an answer owed the end, the task the run took from that answer. */
+type OwingAttempt = { executionAttemptId: string | null; a2aTaskId?: string };
 
 export class ProducedReviewHoldUnpersistedError extends Error {
   readonly runId: string;
@@ -1157,6 +1171,14 @@ async function producedReviewHoldsRun(args: {
   where: string;
   /** cinatra#3745: the claimed resume leg the park belongs to (its CAS carries it). */
   resumeLeg?: ResumeGateIdentity;
+  /** cinatra#6469: the generation of the first dispatch the park belongs to (its CAS carries it). */
+  attemptGeneration?: number;
+  /** cinatra#6469: the attempt a later try of this park belongs to, when the park cannot be written now. */
+  attempt?: OwingAttempt;
+  /** cinatra#6469: the attempt a dispatch failure belongs to (its CAS carries it). Only a later try names it. */
+  runningAttempt?: string;
+  /** cinatra#6469: the wait a later try read, on a run that waits at the gate of its attempt. */
+  waitGeneration?: number;
   /** cinatra#5983: the park handles a sender's reply; its CAS carries the sender's token. */
   sendFence?: SendFence;
   /** How many recovery deliveries this run's withheld write has already taken.
@@ -1178,6 +1200,9 @@ async function producedReviewHoldsRun(args: {
         stepResults: args.stepResults,
         withheld: args.withheld,
         ...(args.resumeLeg ? { resumeLeg: args.resumeLeg } : {}),
+        ...(args.attemptGeneration !== undefined ? { attemptGeneration: args.attemptGeneration } : {}),
+        ...(args.runningAttempt !== undefined ? { runningAttempt: args.runningAttempt } : {}),
+        ...(args.waitGeneration !== undefined ? { waitGeneration: args.waitGeneration } : {}),
         ...(args.sendFence ? { sendFence: args.sendFence } : {}),
       },
       args.authority,
@@ -1265,16 +1290,16 @@ function markCutError(kept: string, totalBytes: number): string {
  * and the step results go whole, because they are the unbounded parts and the
  * run's row already holds them.
  */
-function boundedProducedReviewFallback(withheld: WithheldTerminalWrite): {
+function boundedProducedReviewFallback(withheld: WithheldTerminalWrite, of: Pick<ProducedReviewRecovery, "attempt">): {
   recovery: ProducedReviewRecovery;
   bytes: number;
 } {
-  const verdictOnly: ProducedReviewRecovery = { withheld: { status: withheld.status } };
+  const verdictOnly: ProducedReviewRecovery = { withheld: { status: withheld.status }, ...of };
   const error = withheld.error;
   if (error === undefined) {
     return { recovery: verdictOnly, bytes: producedReviewRecoveryBytes(verdictOnly) };
   }
-  const withError: ProducedReviewRecovery = { withheld: { status: withheld.status, error } };
+  const withError: ProducedReviewRecovery = { withheld: { status: withheld.status, error }, ...of };
   const withErrorBytes = producedReviewRecoveryBytes(withError);
   if (withErrorBytes <= PRODUCED_REVIEW_RECOVERY_PAYLOAD_MAX_BYTES) {
     return { recovery: withError, bytes: withErrorBytes };
@@ -1289,6 +1314,7 @@ function boundedProducedReviewFallback(withheld: WithheldTerminalWrite): {
         status: withheld.status,
         error: markCutError(sliceWholeCharacters(error, keep), totalErrorBytes),
       },
+      ...of,
     };
     const cutBytes = producedReviewRecoveryBytes(cut);
     if (cutBytes <= PRODUCED_REVIEW_RECOVERY_PAYLOAD_MAX_BYTES) {
@@ -1301,6 +1327,7 @@ function boundedProducedReviewFallback(withheld: WithheldTerminalWrite): {
   // omitted error is never silently indistinguishable from an absent one.
   const omitted: ProducedReviewRecovery = {
     withheld: { status: withheld.status, error: markCutError("", totalErrorBytes) },
+    ...of,
   };
   const omittedBytes = producedReviewRecoveryBytes(omitted);
   if (omittedBytes <= PRODUCED_REVIEW_RECOVERY_PAYLOAD_MAX_BYTES) {
@@ -1318,14 +1345,17 @@ function buildProducedReviewRecovery(
   runId: string,
   withheld: WithheldTerminalWrite,
   stepResults: readonly unknown[],
+  attempt: OwingAttempt | undefined,
 ): ProducedReviewRecovery {
+  const of = attempt ? { attempt } : {};
   const full: ProducedReviewRecovery = {
     withheld,
+    ...of,
     ...(stepResults.length > 0 ? { stepResults: [...stepResults] } : {}),
   };
   const size = producedReviewRecoveryBytes(full);
   if (size <= PRODUCED_REVIEW_RECOVERY_PAYLOAD_MAX_BYTES) return full;
-  const bounded = boundedProducedReviewFallback(withheld);
+  const bounded = boundedProducedReviewFallback(withheld, of);
   console.warn(
     `[produced-review-hold] run=${runId} terminal payload too large to carry on the re-delivery ` +
       `(${size} bytes) — the recovery carries the verdict in ${bounded.bytes} bytes and lands the ` +
@@ -1455,11 +1485,12 @@ async function unpersistedHoldSentinel(
   args: {
     withheld: WithheldTerminalWrite;
     stepResults: readonly unknown[];
+    attempt?: OwingAttempt;
     holdPark?: number;
     holdChain?: string;
   },
 ): Promise<ProducedReviewHoldUnpersistedError> {
-  const recovery = buildProducedReviewRecovery(runId, args.withheld, args.stepResults);
+  const recovery = buildProducedReviewRecovery(runId, args.withheld, args.stepResults, args.attempt);
   const park = args.holdPark ?? 0;
   const chain = args.holdChain ?? randomUUID();
   const outcome = await deliverProducedReviewRecovery({ runId, recovery, park, chain });
@@ -1486,7 +1517,7 @@ async function unpersistedHoldSentinel(
  */
 export async function recoverProducedReviewHold(args: {
   runId: string;
-  run: { orgId: string; status: AgentRunStatus };
+  run: Pick<AgentRunRecord, "orgId"> & Partial<Pick<AgentRunRecord, "a2aTaskId" | "executionAttemptId" | "pauseGeneration">> & { status: AgentRunStatus };
   recovery: ProducedReviewRecovery;
   authority: OrgWriteAuthority | undefined;
   /** Which delivery this is, so a hold that still cannot be recorded queues the
@@ -1496,7 +1527,19 @@ export async function recoverProducedReviewHold(args: {
   chain?: string;
 }): Promise<void> {
   const { runId, run, recovery, authority } = args;
-  const withheld = recovery.withheld;
+  const { withheld, attempt } = recovery;
+  // cinatra#6469: the end belongs to one attempt, and both writes below carry it. A run that waits is still at that end when
+  // it waits at the same task in the same attempt: a delivery put it back there (`releaseClaimedRun`).
+  const waits = run.status === "pending_approval" && attempt?.a2aTaskId !== undefined
+    && run.a2aTaskId === attempt.a2aTaskId && (run.executionAttemptId ?? null) === attempt.executionAttemptId;
+  if (attempt && run.status !== "running" && !waits) {
+    console.log(`[produced-review-hold] run=${runId} is ${run.status} now — the later try of its attempt has nothing to do`);
+    return;
+  }
+  const fence = !attempt ? {}
+    : waits ? { waitGeneration: run.pauseGeneration }
+    : attempt.a2aTaskId !== undefined ? { resumeLeg: { a2aTaskId: attempt.a2aTaskId, executionAttemptId: attempt.executionAttemptId } }
+    : { runningAttempt: attempt.executionAttemptId ?? "" };
   if (
     await producedReviewHoldsRun({
       runId,
@@ -1508,6 +1551,8 @@ export async function recoverProducedReviewHold(args: {
       stepResults: recovery.stepResults ?? [],
       withheld,
       authority,
+      attempt,
+      ...fence,
       where: "hold recovery",
       holdPark: args.park,
       holdChain: args.chain,
@@ -1536,6 +1581,7 @@ export async function recoverProducedReviewHold(args: {
       ...(withheld.status === "completed" && withheld.derivationOutbox
         ? { derivationOutbox: withheld.derivationOutbox }
         : {}),
+      ...fence,
     },
     authority,
   ).catch((e) => {
@@ -1602,6 +1648,35 @@ export async function recoverProducedReviewHold(args: {
 }
 
 /**
+ * Tells the run's log that the run failed. A run without this end shows as running on every later page load.
+ *
+ * cinatra#6469: on a first dispatch (`attemptGeneration`) a run that a retry has set back since is told nothing, also
+ * when this worker has just written the failure: a retry can start the run again before the announcement. The generation
+ * is read right before it. When it cannot be read, nothing is told: the run may belong to a new attempt. Never throws.
+ */
+async function announceFailedEnd(args: {
+  runId: string;
+  error: string;
+  attemptGeneration?: number;
+  /** The leg a resume claimed: a run that was stopped meanwhile, or runs under another attempt, has not failed here. */
+  resumeLeg?: ResumeGateIdentity;
+}): Promise<void> {
+  const { runId, error, attemptGeneration, resumeLeg } = args;
+  if (attemptGeneration !== undefined) {
+    const now = await readAgentRunById(runId).catch(() => null);
+    if (!now || (now.resetGeneration ?? 0) !== attemptGeneration) return;
+  } else if (resumeLeg) {
+    const now = await readAgentRunById(runId).catch(() => null);
+    if (now && (now.status === "stopped" || (now.executionAttemptId ?? null) !== resumeLeg.executionAttemptId)) return;
+  }
+  try {
+    await publishAgUiEvent(runId, { type: "RUN_ERROR", threadId: runId, runId, message: error, timestamp: Date.now() } as never);
+  } catch {
+    /* best effort, as every publish: the log changes nothing about the run's own row */
+  }
+}
+
+/**
  * Land a WayFlow DISPATCH failure — the transport never delivered the task, or
  * `handleWayflowTaskState` itself threw — asking the review question first.
  *
@@ -1611,14 +1686,21 @@ export async function recoverProducedReviewHold(args: {
  * run's does, and `failed` is just as terminal as `completed`. So this edge asks
  * the same question at the same moment as the others: a held run announces no
  * end, because it has not reached one.
+ *
+ * cinatra#6469: the failure belongs to the generation of the run that sent (`attemptGeneration`): both writes carry it.
+ * A run that a retry has set back since keeps its status, and its log is told nothing.
  */
 export async function failRunOnWayflowDispatchError(args: {
   runId: string;
   orgId: string;
   runError: string;
   authority: OrgWriteAuthority | undefined;
+  attemptGeneration?: number;
+  /** The attempt whose end this is: a later try of it names it. */
+  attempt?: OwingAttempt;
 }): Promise<void> {
-  const { runId, orgId, runError, authority } = args;
+  const { runId, orgId, runError, authority, attemptGeneration } = args;
+  const fence = attemptGeneration !== undefined ? { attemptGeneration } : {};
   if (
     await producedReviewHoldsRun({
       runId,
@@ -1627,37 +1709,22 @@ export async function failRunOnWayflowDispatchError(args: {
       stepResults: [],
       withheld: { status: "failed", error: runError },
       authority,
+      ...fence,
+      attempt: args.attempt,
       where: "wayflow dispatch",
     })
   ) {
     return;
   }
-  // Terminal-consistency for the durable AG-UI log (cinatra#809):
-  // RUN_STARTED was already published before sendTask, so a dispatch
-  // failure must also publish RUN_ERROR — otherwise the log ends on
-  // RUN_STARTED and every later page load replays the run into a phantom
-  // "running" state. Mirrors the handleWayflowTaskState failed branch
-  // (publish first, then transition). Best-effort like every publish —
-  // a Redis outage must not block the failed transition.
   try {
-    await Promise.resolve(
-      publishAgUiEvent(runId, {
-        type: "RUN_ERROR",
-        threadId: runId,
-        runId,
-        message: runError,
-        timestamp: Date.now(),
-      } as never),
-    ).catch(() => undefined);
-  } catch {
-    /* best-effort: an event log that throws synchronously must not block the transition */
+    await transitionRunStatus(runId, "running", "failed", { error: runError, ...fence }, authority);
+  } catch (e) {
+    if (!(e instanceof RunTransitionError && e.code === "stale_from_status")) throw e;
+    // The run left `running` meanwhile. A run at this generation (a stopped one) still gets the end of its log.
   }
-  await transitionRunStatus(runId, "running", "failed", { error: runError }, authority).catch(
-    (e) => {
-      if (e instanceof RunTransitionError && e.code === "stale_from_status") return;
-      throw e;
-    },
-  );
+  // Terminal-consistency for the durable AG-UI log (cinatra#809): RUN_STARTED was published before sendTask, so a
+  // failed dispatch publishes RUN_ERROR as well.
+  await announceFailedEnd({ runId, error: runError, ...fence });
 }
 
 export async function finalizeExternalA2ARun(args: {
@@ -2080,6 +2147,8 @@ export type HandleWayflowTaskStateArgs = {
   onSegmentReceiptNotStored?: () => void;
   /** cinatra#6074: called when the answer was not applied: the run no longer holds this sender's claim. */
   onAnswerNotApplied?: () => void;
+  /** cinatra#6469: called when the answer to a first dispatch was not applied: a retry has set the run back since it sent. */
+  onAnswerFromBeforeRetry?: () => void;
   /**
    * cinatra#1939 wave 2 (§2d) — the org-write authority grounding this handler's
    * internal transitions (→pending_approval / →failed / →completed). Each of the
@@ -2105,12 +2174,15 @@ export type HandleWayflowTaskStateArgs = {
   };
   /**
    * cinatra#3745: the gate a resume CLAIMED before it sent (its a2a task and
-   * execution attempt; the MCP resume passes it). The answer is then applied
+   * execution attempt; the MCP resume and the resume after a stop pass it). The answer is then applied
    * only while the run is still `running` at that claim (bindResumeLegToTask),
    * and every edge below carries the leg in its CAS (`resumeLeg`). Absent on
    * every other road.
    */
-  claimedGate?: ResumeGateIdentity;
+  claimedGate?: { a2aTaskId: string | null; executionAttemptId: string | null };
+  /** cinatra#6469: called each time the run took an answer that is bound to its attempt, with that attempt and the task it took.
+   *  A step whose review is waived takes the next answer inside this handling. */
+  onAnswerTaken?: (attempt: OwingAttempt) => void;
   /**
    * cinatra#6532: present ONLY on the worker's first dispatch (and the waiver's
    * own resume from it): the execution attempt that dispatch bound. A declared
@@ -2120,6 +2192,11 @@ export type HandleWayflowTaskStateArgs = {
    * step there stops at the ordinary human gate as before.
    */
   reviewWaiver?: { executionAttemptId: string };
+  /**
+   * cinatra#6469: present ONLY on the worker's first dispatch: the reset generation the run had when it sent. The answer
+   * is then applied only while no retry has set the run back (bindDispatchAnswer), and every edge below carries it.
+   */
+  attemptGeneration?: number;
 };
 
 /** The anchor version this build vouches for. Copy of
@@ -2293,7 +2370,7 @@ function lastAgentResponseText(
       )
       .map((p) => p.text)
       .join("");
-    if (text.length > 0) return text;
+    if (text.trim().length > 0) return text;
   }
   return "";
 }
@@ -2329,17 +2406,21 @@ function lastAgentResponseText(
  * claim of exactly the class this issue exists to remove. Same for the media
  * shape `{ transcript, kind }`: `kind` is a label, not the run's words.
  *
- * So the run's declaration speaks for the run only when, after dropping the
- * outputs it left empty, exactly ONE declared output carries anything at all
- * and that one is a string. Then it is the whole of what the run produced, and
- * it becomes the transcript row. Every other declaration — several outputs
- * carrying values, or a lone output that is structured data rather than words —
- * writes no receipt and keeps the honest step-results reading, the same guard
- * fix leg 1 wrote, unweakened.
+ * A single populated string is a candidate for the transcript. It takes
+ * precedence over closing words only when its key is the sole declared name.
+ * Otherwise runAnswerText uses it only if the final turn has no text.
  *
  * The value is returned with surrounding whitespace trimmed and nothing else
  * changed: no label is invented around it.
  */
+function isEmptyDeclaredValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value as object).length === 0;
+  return false;
+}
+
 export function declaredOutputsResponseText(
   endNodeOutputs: Record<string, unknown> | null,
 ): string {
@@ -2353,14 +2434,60 @@ export function declaredOutputsResponseText(
 }
 
 /**
+ * With the end node message removed, take the first non-blank answer:
+ * 1. The only populated text value if its key matches the sole declared name.
+ * 2. The last agent text after the last user message.
+ * 3. The only populated output if it is text, even when declarations are unknown.
+ * 4. Otherwise return "" and write no receipt.
+ *
+ * The runtime supplies the declared names because values can be left out.
+ * Closing words address the reader. Among several outputs, the only
+ * populated field may be an ID or a side note.
+ */
+export function runAnswerText(
+  history: ReadonlyArray<HistoryMessage> | undefined,
+  endNodeOutputs: Record<string, unknown> | null,
+  names: unknown,
+): string {
+  const declared = declaredOutputsResponseText(endNodeOutputs);
+  if (declared && endNodeOutputs && Array.isArray(names) && names.length === 1) {
+    const filled = Object.keys(endNodeOutputs).find((key) => !isEmptyDeclaredValue(endNodeOutputs[key]));
+    if (names[0] === filled) return declared;
+  }
+  return lastAgentResponseText(history) || declared;
+}
+
+/**
  * cinatra#5961: the handler of the worker's FIRST DISPATCH. `leg` is the number of the execution leg that dispatch
  * started (its `onLegStarted`). Besides that caller only `handleResumedLegTaskState` below uses
  * this function, for the resume roads that record; every other road calls `handleWayflowTaskState` itself and records nothing. When `leg` is present, the answer is final and the handler
  * RETURNS, this records that the leg ended (`recordExecutionLegEnded`); a throw records nothing.
+ * `attemptId` is the execution attempt the dispatch named to the runtime (cinatra#6469): a stop for held calls is signed for it.
  */
-export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; mayRecordEnd?: () => boolean }): Promise<void> {
+export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; attemptId?: string; mayRecordEnd?: () => boolean }): Promise<void> {
+  // cinatra#6469: the runtime says that the run stands at its stop for held calls. Only a first dispatch names the
+  // generation of its attempt; every other answer goes the way below. The outputs of the finished steps are not stored
+  // here yet, so the leg stays open, as behind any work that is not stored.
+  // The form of the claim decides alone: a task that says h1 on any message of its list or status is recorded as
+  // the stop or ends the run as failed, whatever its state and its other fields are; it is never an ordinary pause. Read is the claim of the last agent message, where the runtime puts it.
+  const { runId, run, fromStatus, task, authority, attemptGeneration } = args;
+  const told = task as { history?: unknown; status?: { message?: unknown } };
+  const history = Array.isArray(told.history) ? told.history as ReadonlyArray<GateNodeHistoryMessage> : [];
+  if (attemptGeneration !== undefined && [...history, told.status?.message as GateNodeHistoryMessage | undefined]
+    .some((message) => gateNodeClaimForm(rawGateNodeClaim(message)) === "h1")) {
+    const error = await recordStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, attemptId: args.attemptId, leg: args.leg ?? run.executionLeg ?? 0, authority });
+    if (error) await announceFailedEnd({ runId, error, attemptGeneration });
+    return;
+  }
   let receiptNotStored = false;
-  await handleWayflowTaskState({ ...args, onSegmentReceiptNotStored: () => { receiptNotStored = true; } });
+  let fromBeforeRetry = false;
+  await handleWayflowTaskState({
+    ...args,
+    onSegmentReceiptNotStored: () => { receiptNotStored = true; },
+    onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
+  });
+  // cinatra#6469: an answer from before a retry records nothing, the end of its leg included.
+  if (fromBeforeRetry) return;
   // cinatra#5961: work whose valid receipt could not be written cannot be claimed by its repair, so this leg did not
   // end with nothing: no end is recorded, and the repair stays open. A receipt that is not valid proves no work and
   // never will, so it does not keep the leg open.
@@ -2372,10 +2499,11 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   // still save a personal skill after this record; it is no produced work a repair claims. A throw records nothing:
   // an unrecordable hold queued a recovery that still owes the withheld write (and that recovery records nothing
   // either), and any other error leaves a write the caller's catch finishes.
-  // The write lands only while the run is still at that leg. `recordExecutionLegEnded` never throws.
+  // The write lands only while the run is still at that leg and no retry has set it back. `recordExecutionLegEnded` never throws.
   if (args.leg !== undefined && taskStateEndsExecutionLeg(args.task.status?.state)) {
     const { recordExecutionLegEnded } = await import("./run-transition");
-    await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg: args.leg }, args.authority);
+    await recordExecutionLegEnded({ runId: args.runId, orgId: args.run.orgId, leg: args.leg,
+      attemptGeneration: args.attemptGeneration ?? args.run.resetGeneration ?? 0 }, args.authority);
   }
 }
 
@@ -2412,7 +2540,7 @@ export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs
 }
 
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
-  const { runId, run, fromStatus, task, authority, pauseClaimToken, claimedGate } = args;
+  const { runId, run, fromStatus, task, authority, pauseClaimToken, claimedGate, attemptGeneration } = args;
   const taskState = task.status?.state;
 
   // cinatra#3745: the run's a2a_task_id is the gate identity a resume claim binds
@@ -2432,7 +2560,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   const sendFence: SendFence | undefined =
     pauseClaimToken !== undefined ? { token: pauseClaimToken, onLost: () => args.onAnswerNotApplied?.() } : undefined;
   const sendFenceArg = sendFence ? { sendFence } : {};
-  let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence } | undefined = sendFence ? { sendFence } : undefined;
+  let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence; attemptGeneration?: number } | undefined = sendFence ? { sendFence } : undefined;
+  // cinatra#6469: the attempt and the task the run was in when it took this answer, for the later try of an end that cannot be written now.
+  let attempt: { executionAttemptId: string | null; a2aTaskId: string } | undefined;
   if (claimedGate) {
     // A claimed resume leg: the answer is applied only while the run is still
     // `running` at the claimed gate in the claimed attempt. An answer that comes
@@ -2454,8 +2584,22 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       args.onAnswerNotApplied?.();
       return;
     }
-    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId }, ...sendFenceArg };
+    attempt = { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId };
+    legFence = { resumeLeg: attempt, ...sendFenceArg };
+  } else if (attemptGeneration !== undefined) {
+    // cinatra#6469: the answer to a first dispatch. The send can block for hours; meanwhile the run can fail and a retry
+    // can set it back and start it again. The answer of the time before that retry writes nothing at all.
+    const { bindDispatchAnswer } = await import("./run-transition");
+    const taken = await bindDispatchAnswer({ runId, orgId: run.orgId, attemptGeneration, taskId: task.id, contextId: task.contextId ?? null });
+    if (!taken) {
+      console.warn(`[wayflow] run=${runId} task=${task.id} state=${taskState} is not applied: a retry has set the run back since`);
+      args.onAnswerFromBeforeRetry?.();
+      return;
+    }
+    legFence = { attemptGeneration };
+    attempt = { a2aTaskId: task.id, executionAttemptId: taken.executionAttemptId };
   }
+  if (attempt) args.onAnswerTaken?.(attempt);
 
   // The handler's failure path (the `failed` branch below, and a pause that cannot be
   // placed). cinatra#3007 — `failed` is terminal too. A run that wrote an artifact
@@ -2472,21 +2616,15 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         withheld: { status: "failed", error },
         authority,
         resumeLeg: legFence?.resumeLeg,
+        attemptGeneration: legFence?.attemptGeneration,
+        attempt,
         ...sendFenceArg,
         where,
       })
     ) {
       return;
     }
-    await Promise.resolve(
-      publishAgUiEvent(runId, {
-        type: "RUN_ERROR",
-        threadId: runId,
-        runId,
-        message: error,
-        timestamp: Date.now(),
-      } as never),
-    ).catch(() => undefined);
+    await announceFailedEnd({ runId, error, attemptGeneration, resumeLeg: legFence?.resumeLeg });
     // Defense-in-depth same-status short-circuit (failed -> failed is also
     // not in LEGAL_TRANSITIONS, though no real call path should hit this).
     if (fromStatus === "failed") {
@@ -2545,8 +2683,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       await (sendFence ? writeFencedContextId(runId, task.contextId, sendFence) : updateAgentRunA2AContextId(runId, task.contextId))
         .catch(() => undefined);
     }
-  } else if (!claimedGate) {
-    // Without a claim, updateAgentRunA2ATaskId is an unconditional overwrite and
+  } else if (!claimedGate && attemptGeneration === undefined) {
+    // Without a claim or a bound dispatch (both have written the task above),
+    // updateAgentRunA2ATaskId is an unconditional overwrite and
     // retries the transient collision itself. From `running` (the worker's own
     // dispatch) it is awaited with no catch in every state, so at a pause a
     // failure shows no gate (cinatra#4245) and no later edge parks the run under
@@ -2873,25 +3012,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       pauseTemplate?.approvalPolicy?.steps,
       signedPauseNode !== null ? { node: signedPauseNode } : { stepNumber: wayflowStepNumber },
     );
-    // The choice's rows come ONLY from the gate's own message: the runtime
-    // renders a surfacing gate's inputs as its JSON message and signs the
-    // pausing node on it (docker/wayflow/agent_loader.py). Any other message,
-    // model text that looks alike included, gives no rows (the failed read).
-    // The template renders every falsy value as null: no rows.
-    const pauseChoiceRows: unknown = (() => {
-      if (!pauseChoice || historyText === undefined) return undefined;
-      if (signedPauseNode === null || signedPauseNode !== pauseChoice.gateNode) return undefined;
-      let gateMessage: unknown;
-      try {
-        gateMessage = JSON.parse(historyText);
-      } catch {
-        return undefined;
-      }
-      if (gateMessage === null || typeof gateMessage !== "object" || Array.isArray(gateMessage)) return undefined;
-      if (!Object.prototype.hasOwnProperty.call(gateMessage, pauseChoice.declaration.rowsFrom)) return undefined;
-      const value = (gateMessage as Record<string, unknown>)[pauseChoice.declaration.rowsFrom];
-      return value === null ? [] : value;
-    })();
+    const signedChoiceMessage = !!pauseChoice && signedPauseNode === pauseChoice.gateNode && historyText !== undefined;
     // ------------------------------------------------------------------------
     // cinatra#1796 (epic #1620 S13) — MARKED artifact-review gate: pin + route.
     //
@@ -3543,9 +3664,9 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           return;
         }
         if (pauseChoice) {
-          // cinatra#5666: a step that declares a choice also gets its surface,
-          // with the rows of the gate's own signed message (pauseChoiceRows).
-          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows: pauseChoiceRows });
+          const listed = readChoiceRows(signedChoiceMessage ? historyText : undefined, pauseChoice.declaration);
+          const rows = listed.state === "rows" ? listed.rows : listed.state === "empty" ? [] : undefined;
+          adapter.onInterrupt(artifact.schema, artifact.xRenderer, artifact.values, artifact.reviewTaskId, undefined, { declaration: pauseChoice.declaration, rows });
           return;
         }
         adapter.onInterrupt(
@@ -3565,6 +3686,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           reviewTaskId: artifact.reviewTaskId,
           xRenderer: artifact.xRenderer,
           inputSchema: artifact.schema,
+          ...(pauseChoice && signedChoiceMessage ? { signedChoiceNode: pauseChoice.gateNode } : {}),
           values: artifact.values,
           ...(artifact.fieldName ? { fieldName: artifact.fieldName } : {}),
         };
@@ -3618,6 +3740,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             withheld: { status: "failed", error },
             authority,
             resumeLeg: legFence?.resumeLeg,
+            attemptGeneration: legFence?.attemptGeneration,
+            attempt,
             ...sendFenceArg,
             where: "human gate",
           })
@@ -3664,7 +3788,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
   // and strip the sentinel from the working history so it cannot shadow
   // the real last-assistant text message (`lastAgentMessage` below) or
   // leak into the persisted `scrubbedHistory` payload.
-  const endNodeOutputs = extractCinatraEndNodeOutputs(rawHistory);
+  const endNodePart = readEndNodePart(rawHistory);
+  const endNodeOutputs = endNodePart?.outputs ?? null;
   // The pause claims (cinatra#3745) are recorded at their interrupts; the
   // stored history keeps its messages and drops only the claims.
   // cinatra#4264: the step snapshots live in agent_run_step_snapshots only.
@@ -3961,6 +4086,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
           : { status: "completed" },
       authority,
       resumeLeg: legFence?.resumeLeg,
+      attemptGeneration: legFence?.attemptGeneration,
+      attempt,
       ...sendFenceArg,
       where: "wayflow completed",
     })
@@ -3993,78 +4120,13 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     if (!failedTransitioned) return;
     // Mirror the WayFlow `failed` branch's operator-visible signal so the live
     // run panel shows the reason, not a spinner that silently stops.
-    await Promise.resolve(
-      publishAgUiEvent(runId, {
-        type: "RUN_ERROR",
-        threadId: runId,
-        runId,
-        message: error,
-        timestamp: Date.now(),
-      } as never),
-    ).catch(() => undefined);
+    await announceFailedEnd({ runId, error, attemptGeneration });
     return;
   }
 
-  // cinatra#3002 — THE RECEIPT.
-  //
-  // Everything above records the response somewhere a reader cannot look: the
-  // AG-UI text frames are ephemeral (nothing persists them for this path), and
-  // the `wayflow_response` step result is JSON no screen renders. The run page
-  // renders the run's TRANSCRIPT, and this path never wrote one — so a reader
-  // who arrived after the stream met a completion card naming a transcript that
-  // was never written. Persist the produced text as the run's own final
-  // transcript message, which is exactly the row the app-side writer would have
-  // written and exactly the row the page reads.
-  //
-  // PLACED HERE, past the materialization-honesty gate and immediately before
-  // the terminal-success transition, for two reasons that pull in opposite
-  // directions and meet exactly at this line:
-  //   * AFTER the #2486 gate, because that gate can route this same handling to
-  //     `failed`. A receipt written before it would leave a success-shaped
-  //     transcript row on a run that lands failed — the very class of lie this
-  //     issue closes, pointed the other way.
-  //   * BEFORE the transition, so the instant a reader can see `completed`, the
-  //     text the completion card names already exists.
-  // The re-entry guard above has already returned for a redelivered terminal
-  // state, so no second copy of the run's answer is written.
-  //
-  // FAIL-SOFT: a receipt that cannot be written must never fail a run that
-  // genuinely succeeded. Without it the card reads the absence honestly (see
-  // `resolveRunTerminalOutcome` — step results no longer stand in for a
-  // transcript) instead of pointing at nothing.
-  //
-  // AND IT IS WRITTEN FROM THE RUN'S HISTORY, not from the last message alone
-  // (fix leg 1). `finalText` is the last agent message's text and stays that,
-  // because the terminal output, the derivation capture and the text frames all
-  // mean "the run's last word". A run whose declared outputs travel as
-  // DataParts ends on a message with no text, and reading only that message
-  // left the very run the first proof round graded with zero transcript rows —
-  // the defect above, alive on the path that run took.
-  //
-  // AND THE RUN'S DECLARED OUTPUT IS READ WHEN THERE ARE NO WORDS AT ALL (fix
-  // leg 2). The second proof round measured a completed, text-answering runtime
-  // run with zero transcript rows: its answer travelled only as the EndNode
-  // output the sentinel carries, so neither `finalText` nor the backward scan
-  // could see it. `declaredOutputsResponseText` reads that declaration, and
-  // reads it only when the declaration is UNAMBIGUOUS: exactly one declared
-  // output carries anything, and it is a string. A flow that declares several
-  // things it produced has not produced one body of prose, and lifting a string
-  // out of that set would name the wrong thing as the run's answer and then let
-  // the card claim the transcript holds it (convergence finding).
-  //
-  // ORDER, and why it is this one. `finalText` still wins: the run's last word
-  // is what every other consumer on this path already means by the run's
-  // output, and a run that ends by speaking has said its answer. The DECLARED
-  // output comes next, ahead of the backward scan, because a declaration beats
-  // a heuristic: when a flow states what it produced, that statement is the
-  // run's answer, and the scan exists only to recover words from a run that
-  // declared nothing. A run with no words in any of the three — and a run whose
-  // declaration is ambiguous or structured — still writes no receipt, exactly as
-  // before, and keeps the honest step-results reading.
-  const finalResponseText =
-    finalText.length > 0
-      ? finalText
-      : declaredOutputsResponseText(endNodeOutputs) || lastAgentResponseText(history);
+  // Write after the materialization gate and before the terminal status.
+  // A failed receipt write must never fail the run.
+  const finalResponseText = runAnswerText(history, endNodeOutputs, endNodePart?.names);
   if (finalResponseText.length > 0) {
     try {
       await recordRunFinalResponseMessage({ runId, text: finalResponseText, ...sendFenceArg });
@@ -4220,7 +4282,28 @@ export async function assertOrchestratorReady(
 // BullMQ worker function
 // ---------------------------------------------------------------------------
 
-export { setupFieldIsAlreadyAnswered } from "./input-schema-resolver";
+/**
+ * cinatra#3582 — IS THIS REQUIRED FIELD ALREADY ANSWERED?
+ *
+ * The setup loop used to read KEY PRESENCE alone, so a run created with
+ * `brief: ""` had nothing pending: it never parked, never asked, and dispatched
+ * with an empty brief that failed at the agent's first step. Presence is not an
+ * answer — a blank value is the same silence an absent key is, read with the
+ * file's own `isEmptyDeclaredValue`.
+ *
+ * A field that declares a `default` IS answered, by that default: the run
+ * carries it and the loop must not ask (the same ruling the approval road takes
+ * in review-task-actions.ts, cinatra#3452).
+ */
+export function setupFieldIsAlreadyAnswered(
+  fieldSchema: Record<string, unknown>,
+  inputParams: Record<string, unknown>,
+  fieldName: string,
+): boolean {
+  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
+  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
+  return !isEmptyDeclaredValue(inputParams[fieldName]);
+}
 
 /**
  * Does the trigger a run holds when setup ends let the run start now? (cinatra#6940)
@@ -4280,6 +4363,8 @@ export async function runAgentBuilderExecutionJob(
   // run's writers record inside this frame carries it (producerAttemptForRun), never a later read of the run row.
   const next: McpRequestContext = {
     ...(prev ?? {}),
+    // The run is no call of the person in whose request its job was started (cinatra#7169).
+    ...(prev?.personOfCall ? { personOfCall: null } : {}),
     projectContext: { projectId: probeRun.projectId ?? null },
     runAttempt: { runId, resetGeneration: probeRun.resetGeneration ?? 0 },
   };
@@ -4432,7 +4517,7 @@ async function runAgentBuilderExecutionJobInner(
     }
     await recoverProducedReviewHold({
       runId,
-      run: { orgId: run.orgId, status: run.status as AgentRunStatus },
+      run: { ...run, status: run.status as AgentRunStatus },
       recovery: holdRecovery,
       authority: executionAuthority,
       park:
@@ -4787,8 +4872,14 @@ async function runAgentBuilderExecutionJobInner(
   }
 
   // ---------------------------------------------------------------------------
-  // A conversation reviews all visible inputs together before scheduling.
-  // Other starts keep their existing per-field or opted-in grouped setup.
+  // Setup Interrupt Loop — emit one INTERRUPT per required
+  // inputSchema field not already present in run.inputParams. The resume path
+  // re-enters this function, which re-reads inputParams and either emits the
+  // next INTERRUPT or falls through to the existing dispatch branches.
+  //
+  // Mirrors packages/agent-builder/src/agentic-execution.ts lines 381-507
+  // (HitlPauseSignal catch branch) — same primitive sequence, different
+  // provenance shape (kind: "setup_field" discriminator).
   //
   // CRITICAL ordering: this loop MUST run BEFORE the dispatch branches
   // (WayFlow / orchestrator) so that a run
@@ -4806,19 +4897,49 @@ async function runAgentBuilderExecutionJobInner(
   const properties = inputSchema.properties;
   const requiredFields = inputSchema.required;
 
-  const conversation = !segmentPlan && isConversationStart(run);
-  let pendingFields: string[] = [];
-  let needsSchedule = false;
+  // cinatra#2484 — DECLARED-TYPE gate on whatever is already in inputParams.
+  //
+  // The Setup form is only ONE door into inputParams. A run can also be created
+  // with inputs pre-supplied (the `agent_run` MCP tool, chat extraction, the
+  // API), and the pendingFields filter below tests key PRESENCE only — so a
+  // pre-supplied `{"idea": "a bare sentence"}` for an object-typed input is
+  // treated as "already answered", skips the gate entirely, and dispatches the
+  // type-violating value. That is the exact failure this issue is about, just
+  // through a different door: the run then dies downstream, far from the cause.
+  //
+  // Assert BEFORE the pending-field computation so a violating value fails loud
+  // here, naming the input, rather than becoming a mystery mid-run failure. The
+  // setup-resume path (review-task-actions) runs the same shared assertion on
+  // the way in, so both chokepoints agree.
+  //
+  // Land the run FAILED with the message rather than letting the throw escape.
+  // A bare throw here is swallowed by the job runner WITHOUT any run-status
+  // transition, leaving the run parked at "queued" forever — which is the exact
+  // silent-failure shape the artifact-materialization honesty fix removed, just
+  // relocated. Mirrors the pre-dispatch failure handling directly above.
   try {
+    // cinatra#4264 B1b: a segment run starts the segment, not the template's
+    // start node: its inputs are the note and the typed request only.
     if (!segmentPlan) {
-      pendingFields = await openRunInputs({
-        schema: inputSchema,
-        inputParams: run.inputParams as Record<string, unknown>,
+      assertValuesMatchDeclaredObjectTypes(
+        properties,
+        (run.inputParams ?? {}) as Record<string, unknown>,
+        "Run cannot start",
+      );
+      // cinatra#3003 — SATISFIABILITY gate, the sibling of the declared-type gate
+      // above. That one asks "is what we already hold the right shape?"; this one
+      // asks "can the inputs we do NOT hold ever arrive?". A hidden input with no
+      // `default`, absent from the required list and written by no product path,
+      // can not: the setup loop below filters hidden fields out of `pendingFields`,
+      // so the run falls straight through to dispatch and the runtime refuses it
+      // seconds after the tick, naming a field nobody was ever shown. Fail here
+      // instead, naming the agent and the input.
+      await assertUnsatisfiableHiddenInputs({
+        properties,
+        alreadySupplied: (run.inputParams ?? {}) as Record<string, unknown>,
         packageName: template.packageName ?? "<unknown agent>",
         packageVersion: template.packageVersion,
       });
-      // Only select the initial setup path here. The claim below rechecks the live row.
-      needsSchedule = conversation && (await readRunTriggerByRunId(runId)) === null;
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -4832,26 +4953,44 @@ async function runAgentBuilderExecutionJobInner(
   // pending_approval will not be "queued", so it exits before reaching this point.
   // The readReviewTasksByRunId guard is redundant once the review_tasks table is dropped.
 
-  // With a schedule already set, the form comes back only for a field that is still open.
-  const review = conversation
-    ? conversationSetupForm(
-        inputSchema,
-        run.inputParams as Record<string, unknown>,
-        pendingFields,
-        data.resumedFromSetup === true || !needsSchedule,
-      )
-    : null;
-  if (conversation) pendingFields = review?.schema.required ?? [];
+  // Threshold-based dispatch, gated on agent-level grouped opt-in.
+  //   length >= 2 AND agentOptsIntoGrouped → grouped INTERRUPT
+  //   length === 1 OR !agentOptsIntoGrouped → per-field INTERRUPT
+  //   length === 0 → fall through to dispatch
+  //
+  // Opt-in rule:
+  // An agent template opts into the grouped setup form by declaring
+  //   "x-renderer": "@cinatra-ai/agent-builder:grouped-setup-form"
+  // on at least one of its setup fields. Agents without this decoration keep
+  // per-field interrupts regardless of pending-field count — this prevents
+  // grouped setup from silently changing setup UX for every agent with ≥2 pending
+  // fields. (GROUPED_SETUP_FORM_RENDERER_ID is imported from ./agent-builder-ids
+  // — the single id authority — rather than re-declared locally.)
 
-  const agentOptsIntoGrouped = !conversation && pendingFields.some((fieldName) => {
+  const pendingFields = segmentPlan ? [] : requiredFields.filter((fieldName) => {
+    const fieldSchema = properties[fieldName] ?? {};
+    if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) return false;
+    if (
+      setupFieldIsAlreadyAnswered(
+        fieldSchema as Record<string, unknown>,
+        run.inputParams as Record<string, unknown>,
+        fieldName,
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const agentOptsIntoGrouped = pendingFields.some((fieldName) => {
     const fieldSchema = properties[fieldName] ?? {};
     return (fieldSchema as { "x-renderer"?: string })["x-renderer"]
       === GROUPED_SETUP_FORM_RENDERER_ID;
   });
 
-  if (!review && pendingFields.length === 0) {
+  if (pendingFields.length === 0) {
     // No pending setup fields — fall through to dispatch (existing behavior).
-  } else if (!review && (pendingFields.length === 1 || !agentOptsIntoGrouped)) {
+  } else if (pendingFields.length === 1 || !agentOptsIntoGrouped) {
     // PER-FIELD path — sequential setup behavior preserved.
     // Covers two cases:
     //   (1) Exactly one required field is pending (sequential UX only path)
@@ -4978,17 +5117,29 @@ async function runAgentBuilderExecutionJobInner(
     });
     return;
   } else {
-    // Outside conversations the opted-in form asks only for unanswered fields.
-    const groupedSchema = review?.schema ?? {
+    // GROUPED path — length >= 2 AND agent opts in.
+    const groupedProperties: Record<string, unknown> = {};
+    // Include all pending REQUIRED fields first.
+    for (const fieldName of pendingFields) {
+      groupedProperties[fieldName] = properties[fieldName];
+    }
+    // Include visible OPTIONAL fields (in properties, NOT in requiredFields, not x-hidden, not already in inputParams)
+    // so users can fill them in the same form (e.g. email-outreach's `senderName`).
+    const optionalFieldNames: string[] = [];
+    for (const [fieldName, fieldSchema] of Object.entries(properties)) {
+      if (requiredFields.includes(fieldName)) continue;
+      if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) continue;
+      if (Object.prototype.hasOwnProperty.call(run.inputParams, fieldName)) continue;
+      groupedProperties[fieldName] = fieldSchema;
+      optionalFieldNames.push(fieldName);
+    }
+
+    const groupedSchema = {
       type: "object" as const,
-      properties: Object.fromEntries([
-        ...pendingFields.map(name => [name, properties[name]]),
-        ...Object.entries(properties).filter(([name, field]) =>
-          !requiredFields.includes(name) && !field["x-hidden"] &&
-          !Object.prototype.hasOwnProperty.call(run.inputParams, name)),
-      ]),
+      properties: groupedProperties,
       required: pendingFields,
     };
+
     const xRenderer = GROUPED_SETUP_FORM_RENDERER_ID;
 
     // No DB rows — see the per-field branch above: the AG-UI INTERRUPT frame is
@@ -5018,12 +5169,9 @@ async function runAgentBuilderExecutionJobInner(
       buildArtifact: async () => {
         return {
           // cinatra#5951: the outer agent's inputs carry no drawing hint.
-          schema: withoutDrawingHint({
-            ...groupedSchema,
-            ...(needsSchedule ? { "x-needs-schedule": true } : {}),
-          }),
+          schema: withoutDrawingHint(groupedSchema as unknown as Record<string, unknown>),
           xRenderer,
-          values: review?.values ?? run.inputParams as Record<string, unknown>,
+          values: run.inputParams as Record<string, unknown>,
           reviewTaskId: syntheticId,
         };
       },
@@ -5112,14 +5260,20 @@ async function runAgentBuilderExecutionJobInner(
   // live) for the kernel's lease accounting. The trigger form's Continue then
   // dispatches it through a normal legal edge.
   //
+  // Deliberately keyed on `resumedFromSetup`, the flag the setup-approval resume
+  // sets on ITS re-enqueue and nothing else in the system sets: every other
+  // producer (chat, MCP `agent_run`, recurring clones, dev child preview,
+  // orchestrator children, the Run button) reaches this point without it and
+  // dispatches byte-identically.
+  //
   // THE ROW DECIDES, AND ONLY UNDER THE TRIGGER CLAIM (cinatra#6940). A schedule can
   // be set while the setup form is still open. The run is `pending_approval` then,
   // so nothing arms it, and skipping this hand-off because "a row exists" started
-  // the run at once. Only this read decides dispatch. A save writes its row last, so a read
+  // the run at once. No earlier read is asked: a save writes its row last, so a read
   // beside it can show a time that is already replaced. A save, a delete, a stop and
   // the schedule's own fire all decide under the same claim, so each comes wholly
   // before this hand-off, and the row it left decides, or wholly after it.
-  if (data.resumedFromSetup === true || needsSchedule) {
+  if (data.resumedFromSetup === true) {
     const setupEnd: { runGoesOn?: boolean } = {};
     try {
       await withTriggerClaim(runId, async (live) => {
@@ -5480,10 +5634,13 @@ async function runAgentBuilderExecutionJobInner(
     // cinatra#5961: the execution leg this dispatch starts, as the CAS returns it. Its end is
     // recorded once its answer is handled (see the column comment of agentRuns.executionLegEndedAt in ./schema.ts).
     let dispatchLeg: number | undefined;
+    const dispatchAttemptId = randomUUID();
+    // cinatra#6469: the attempt an end below belongs to. A run that was stopped and resumed before it took the answer is in a later one.
+    let owing: OwingAttempt = { executionAttemptId: dispatchAttemptId };
     try {
       await transitionRunStatus(runId, "queued", "running", {
         // cinatra#4150: the publish rows of the template object this dispatch runs (the pinned overlay included).
-        dispatch: { attemptId: randomUUID(), publishRows: JSON.stringify(template.publishRows ?? {}) },
+        dispatch: { attemptId: dispatchAttemptId, publishRows: JSON.stringify(template.publishRows ?? {}) },
         // cinatra#4762: only at the attempt this job's frame carries.
         attemptGeneration: run.resetGeneration ?? 0,
         onLegStarted: (leg) => { dispatchLeg = leg; },
@@ -5665,7 +5822,11 @@ async function runAgentBuilderExecutionJobInner(
       // fromStatus is the literal "running" — NOT run.status — because the
       // in-memory run object loaded at line 137 still has the stale "queued"
       // status (the DB row was just moved to "running" by the CAS at line 760).
-      await handleFirstDispatchTaskState({ runId, run, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
+      // `run` was read before the context above was made and before this attempt began, so both are named here (cinatra#6469).
+      // The answer to a pause need not name its context: what the runtime signed is then checked against the one that was
+      // sent. A stop for held calls has to name it, and is signed for this attempt.
+      await handleFirstDispatchTaskState({ runId, run: { ...run, a2aContextId: dispatchContextId }, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
+        attemptGeneration: run.resetGeneration ?? 0, attemptId: currentDispatchRun.executionAttemptId, onAnswerTaken: (taken) => { owing = taken; },
         reviewWaiver: { executionAttemptId: currentDispatchRun.executionAttemptId } });
     } catch (err) {
       // #562: a bare `TypeError: fetch failed` from the sendTask transport
@@ -5685,7 +5846,8 @@ async function runAgentBuilderExecutionJobInner(
       // no terminal status may be written for this run yet. Re-throwing keeps
       // the attempt a retryable failure instead of converting it into the
       // `failed` write the hold exists to prevent.
-      if (err instanceof ProducedReviewHoldUnpersistedError) throw err;
+      // cinatra#6469: the same for a stop for held calls of which neither the stop nor the end of the run could be written: the run still stands as its dispatch left it.
+      if (err instanceof ProducedReviewHoldUnpersistedError || err instanceof StopNotRecordedError) throw err;
       const runError = describeWayflowDispatchError(err, wayflowUrl, {
         // Read here (the single I/O point) and threaded in: the guidance
         // must match what THIS install recorded, not assume every install
@@ -5700,6 +5862,8 @@ async function runAgentBuilderExecutionJobInner(
         orgId: run.orgId,
         runError,
         authority: executionAuthority,
+        attemptGeneration: run.resetGeneration ?? 0,
+        attempt: owing,
       });
     }
     return;

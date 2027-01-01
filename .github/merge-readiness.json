@@ -90,6 +90,7 @@
         "package.json",
         "packages/agents/src/validate-agent-json.ts",
         "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/extensions/check/src/**",
         "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
         "docker/wayflow/**",
         "packages/agents/src/__tests__/__fixtures__/**",
@@ -170,6 +171,26 @@
       ],
       "skippable": false,
       "timeoutMinutes": 50
+    },
+    {
+      "context": "Chat-HITL real-DB tiers (lifecycle moment, extension tables)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": false,
+      "timeoutMinutes": 30
+    },
+    {
+      "context": "Chat-HITL real-DB tiers (object contract and the others)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": false,
+      "timeoutMinutes": 30
     },
     {
       "context": "context-resolve route response shape",
@@ -424,6 +445,7 @@
         "scripts/audit/connector-access-config-gate.mjs",
         "packages/extensions/check/**",
         "scripts/audit/extension-conformance-known-findings.json",
+        "scripts/audit/lifecycle-content-gate.recorded.json",
         "packages/sdk-extensions/src/host-context.ts",
         "packages/sdk-extensions/src/artifact-contract.ts",
         "packages/sdk-extensions/src/access-config.ts",
@@ -469,6 +491,7 @@
         "scripts/audit/connector-access-config-gate.mjs",
         "packages/extensions/check/**",
         "scripts/audit/extension-conformance-known-findings.json",
+        "scripts/audit/lifecycle-content-gate.recorded.json",
         "packages/sdk-extensions/src/host-context.ts",
         "packages/sdk-extensions/src/artifact-contract.ts",
         "packages/sdk-extensions/src/access-config.ts",
@@ -954,6 +977,7 @@
         "package.json",
         "packages/agents/src/validate-agent-json.ts",
         "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/extensions/check/src/**",
         "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
         "docker/wayflow/**",
         "packages/agents/src/__tests__/__fixtures__/**",
@@ -984,6 +1008,7 @@
         "package.json",
         "packages/agents/src/validate-agent-json.ts",
         "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/extensions/check/src/**",
         "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
         "docker/wayflow/**",
         "packages/agents/src/__tests__/__fixtures__/**",
@@ -1014,6 +1039,7 @@
         "package.json",
         "packages/agents/src/validate-agent-json.ts",
         "packages/agents/src/validate-oas-runtime-invariants.ts",
+        "packages/extensions/check/src/**",
         "packages/agents/src/__tests__/oas-runtime-invariants.test.ts",
         "docker/wayflow/**",
         "packages/agents/src/__tests__/__fixtures__/**",

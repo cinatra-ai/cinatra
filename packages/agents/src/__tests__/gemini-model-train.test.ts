@@ -30,10 +30,10 @@ afterAll(() => clearDeclarations());
 describe("Gemini development train (#1714)", () => {
   it("keeps the pinned connector and core declaration identical", () => {
     expect(BUILD_KNOWN_LLM_PROVIDER_DECLARATIONS.gemini).toEqual(connector.cinatra.llmProvider);
-    expect(ALLOWED_MODEL_IDS.gemini).toEqual(["gemini-3.5-flash"]);
+    expect(ALLOWED_MODEL_IDS.gemini).toEqual(["gemini-4-neon", "gemini-3.5-flash"]);
   });
 
-  it("accepts the pinned media agent and its bridge request on the same sole model", () => {
+  it("accepts the pinned media agent and its bridge request on the same model", () => {
     expect(validateOasAgentJson(transcript)).toEqual([]);
     const requirement = {
       preferredProvider: "gemini", preferredModel: "gemini-3.5-flash", capabilityRequired: "media_input",
@@ -48,12 +48,12 @@ describe("Gemini development train (#1714)", () => {
   });
 
   it.each(["gemini-1.5-pro", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.5-flash-lite"])(
-    "rejects a removed model (%s) with the supported replacement in the error", (model) => {
+    "rejects a removed model (%s) with the supported models in the error", (model) => {
       const retired = structuredClone(transcript);
       retired.metadata.cinatra.llm.preferredModel = model;
       const finding = scanOasForLlmMetadata(retired).find((item) => item.code === "OAS-LLM-002");
       expect(finding?.message).toContain(model);
-      expect(finding?.message).toContain("Allowed: gemini-3.5-flash");
+      expect(finding?.message).toContain("Allowed: gemini-4-neon, gemini-3.5-flash");
     },
   );
 });

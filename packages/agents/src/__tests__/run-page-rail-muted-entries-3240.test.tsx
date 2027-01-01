@@ -489,7 +489,7 @@ function readsTheSplitOnTheSharedRow(palette: Palette) {
 type PanelProps = import("../orchestrator-stepper-panel").OrchestratorStepperPanelProps;
 
 /** The renderer id of the spine step the run is parked on below. */
-const PARKED_RENDERER = "@cinatra-ai/email-recipient-selection-agent:output";
+const PARKED_RENDERER = "@example/guest-selection-agent:output";
 
 /** Three spine steps, so the live rail carries a passed row, the parked row and
  *  a row still to come -- the same three the page rail is read on above. */

@@ -33,7 +33,11 @@
 
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, waitFor } from "@testing-library/react";
+
+// The first mount loads lazy parts, which takes longer than the default second
+// on a busy machine.
+configure({ asyncUtilTimeout: 15_000 });
 
 // --- the modules the mounted page reaches that belong to the SERVER ----------
 // Replaced exactly as the other mounted-page suites in this directory replace
@@ -191,10 +195,16 @@ let openNetwork: { drainAll: () => Promise<void> } | null = null;
 
 function chatNetwork() {
   const saves: SavePost[] = [];
+  const turns: Array<{ threadId: string; messages: Array<{ content: string }> }> = [];
   const release: Array<(res: Response) => void> = [];
   const settled = new Set<number>();
   const fetchStub = vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url);
+    if (u === "/api/assistants/chat") {
+      init?.signal?.throwIfAborted(); // as the browser does
+      turns.push(JSON.parse(String(init?.body)));
+      return new Response("");
+    }
     if (u === "/api/assistants/threads" && init?.method === "POST") {
       saves.push(JSON.parse(String(init.body)) as SavePost);
       return new Promise<Response>((resolve) => release.push(resolve));
@@ -212,7 +222,7 @@ function chatNetwork() {
     });
   }
   const net = {
-    saves,
+    saves, turns,
     /** Settle the Nth issued save; `ok: false` is the silent best-effort failure. */
     settle(index: number, ok = true) {
       settled.add(index);
@@ -258,12 +268,20 @@ async function mountOn(threadId: string) {
 
 /** Edit the Nth user turn through the REAL affordance: pencil → draft → Send. */
 async function editUserTurn(view: ReturnType<typeof render>, index: number, text: string) {
+  await openEdit(view, index);
+  sendEdit(view, text);
+}
+
+async function openEdit(view: ReturnType<typeof render>, index: number) {
   const pencil = view.container.querySelectorAll('[title="Edit message"]')[index];
   expect(pencil, "the edit affordance is not on the mounted turn").toBeTruthy();
   fireEvent.click(pencil);
   await waitFor(() =>
     expect(view.container.querySelector("textarea"), "the edit draft field did not open").not.toBeNull(),
   );
+}
+
+function sendEdit(view: ReturnType<typeof render>, text: string) {
   fireEvent.change(view.container.querySelector("textarea") as HTMLTextAreaElement, {
     target: { value: text },
   });
@@ -298,6 +316,11 @@ async function revealAndEnd(drive: ParkedDrive, runId: string, content: string) 
   });
 }
 
+// The page and its message list, a lazy part, are loaded here: the first load is inside no wait and in no test's time
+// limit (cinatra#8802).
+await import("../chat-page");
+await import("../chat-messages-view");
+
 beforeEach(() => {
   drives.length = 0;
 });
@@ -307,6 +330,194 @@ afterEach(async () => {
   openNetwork = null;
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("the project where the chat started", () => {
+  const path = "/projects/grove/assistants/fern/helper";
+
+  beforeEach(() => window.history.replaceState(null, "", path));
+  afterEach(() => window.history.replaceState(null, "", "/chat"));
+
+  async function driveNextTurnForReal() {
+    const client = await import("../ag-ui-chat-client");
+    const real = await vi.importActual<typeof client>("../ag-ui-chat-client");
+    vi.mocked(client.driveAssistantChatTurn).mockImplementationOnce(real.driveAssistantChatTurn);
+  }
+
+  async function send(view: ReturnType<typeof render>, text: string) {
+    await driveNextTurnForReal();
+    sendComposerMessage(view, text);
+  }
+
+  it("names the project on the first save, sends the turn once that save landed, and leaves the project behind on New chat", async () => {
+    const net = chatNetwork();
+    const { ChatPage } = await import("../chat-page");
+    const view = render(<ChatPage initialProjectId="grove" userId="u-1" />);
+    await send(view, "first");
+    await waitFor(() => expect(view.getByText("Thinking")).toBeTruthy());
+    expect(net.saves).toHaveLength(1);
+    expect(net.saves[0]).toHaveProperty("projectId", "grove");
+    expect(net.turns).toHaveLength(0);
+    await net.settleAll();
+    await waitFor(() => expect(net.turns).toHaveLength(1));
+    expect(net.turns[0].threadId).toBe(net.saves[0].id);
+    await net.settleAll();
+    await send(view, "more");
+    await waitFor(() => expect(net.turns).toHaveLength(2));
+    await net.settleAll();
+    expect(net.turns[1].threadId).toBe(net.turns[0].threadId);
+    expect(net.saves.length).toBeGreaterThan(1);
+    for (const save of net.saves.slice(1)) expect(save).not.toHaveProperty("projectId");
+    expect(window.location.pathname).toMatch(/^\/chat\//);
+
+    act(() => { window.dispatchEvent(new CustomEvent("cinatra:chat:new")); });
+    await send(view, "second");
+    // Not opened in a project: its turn does not wait for the save.
+    await waitFor(() => expect(net.turns).toHaveLength(3));
+    await net.settleAll();
+    expect(net.turns[2].threadId).not.toBe(net.turns[0].threadId);
+    const next = net.saves.filter((save) => save.id === net.turns[2].threadId);
+    expect(next.length).toBeGreaterThan(0);
+    for (const save of next) expect(save).not.toHaveProperty("projectId");
+    for (const turn of net.turns) expect(turn).not.toHaveProperty("projectId");
+  });
+
+  it("shows the failure on the answer when no save lands, and the next message saves the chat in the project", async () => {
+    const net = chatNetwork();
+    const { ChatPage } = await import("../chat-page");
+    const view = render(<ChatPage initialProjectId="grove" userId="u-1" />);
+    const errors = () => [...view.container.querySelectorAll("[data-chat-error-card]")].map((card) => card.textContent);
+    const failAll = async () => {
+      for (let pass = 0; pass < 6; pass += 1) {
+        net.saves.forEach((_save, index) => net.settle(index, false));
+        await net.drain();
+      }
+    };
+    await send(view, "first");
+    await waitFor(() => expect(net.saves).toHaveLength(1));
+    await failAll();
+    await waitFor(() => expect(errors()).toEqual([expect.stringContaining("Chat request failed.")]));
+    await failAll();
+    expect(net.turns).toHaveLength(0);
+    const failed = net.saves.length;
+
+    await send(view, "more");
+    await waitFor(() => expect(net.saves.length).toBeGreaterThan(failed));
+    expect(net.turns).toHaveLength(0);
+    for (const save of net.saves) expect(save).toMatchObject({ id: net.saves[0].id, projectId: "grove" });
+    await net.settleAll();
+    await waitFor(() => expect(net.turns).toHaveLength(1));
+    expect(net.turns[0].threadId).toBe(net.saves[0].id);
+    await net.settleAll();
+    expect(errors()).toHaveLength(1);
+  });
+
+  describe("while the first save is open", () => {
+    const FIRST = "@fern @moss first";
+    /** A new chat with several participants whose turn waits for its first save. */
+    async function waiting(beforeTheTurn?: (view: ReturnType<typeof render>) => Promise<void>) {
+      const net = chatNetwork();
+      const { ChatPage } = await import("../chat-page");
+      const { resolveMessageRouting } = await import("../actions");
+      const { driveAssistantChatTurn } = await import("../ag-ui-chat-client");
+      let route!: () => void;
+      const routed = new Promise<void>((resolve) => { route = resolve; });
+      const answer = await resolveMessageRouting("", "", undefined);
+      vi.mocked(resolveMessageRouting).mockImplementationOnce(async () => { await routed; return answer; });
+      const view = render(<ChatPage initialProjectId="grove" userId="u-1" />);
+      const before = vi.mocked(driveAssistantChatTurn).mock.calls.length;
+      await send(view, FIRST);
+      await waitFor(() => expect(view.getByText(/first/)).toBeTruthy());
+      await beforeTheTurn?.(view);
+      route();
+      await waitFor(() => expect(vi.mocked(driveAssistantChatTurn).mock.calls).toHaveLength(before + 1));
+      await net.drain();
+      expect(net.saves).toHaveLength(1);
+      expect(net.turns).toHaveLength(0);
+      return { net, view, ChatPage };
+    }
+    const asked = (net: ReturnType<typeof chatNetwork>) => net.turns.map(({ messages }) => messages.at(-1)?.content);
+
+    it("sends the turn once the save lands, when nothing happened", async () => {
+      const { net } = await waiting();
+      await net.settleAll();
+      await waitFor(() => expect(asked(net)).toEqual([FIRST]));
+    });
+
+    // The pencil goes away while a turn runs, but a field that is open stays.
+    it.each([0, 5_200])("sends only the edited message when it is edited, and the save lands %s ms later", async (delay) => {
+      const { net, view } = await waiting((page) => openEdit(page, 0));
+      await driveNextTurnForReal();
+      sendEdit(view, "second");
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, delay)); });
+      await waitFor(async () => { await net.settleAll(); expect(asked(net)).toContain("second"); });
+      expect(net.turns.map(({ messages }) => messages.map(({ content }) => content))).toEqual([["second"]]);
+    });
+
+    it("sends no turn when another chat is opened in this page", async () => {
+      const { net } = await waiting();
+      act(() => selectThread(THREAD_ONE));
+      await net.settleAll();
+      expect(net.turns).toHaveLength(0);
+    });
+
+    it("sends no turn when another chat is opened in a page built after this one", async () => {
+      const { net, view, ChatPage } = await waiting();
+      view.unmount();
+      render(<ChatPage initialThreadId={THREAD_ONE} userId="u-1" />);
+      await net.settleAll();
+      expect(net.turns).toHaveLength(0);
+    });
+
+    it("sends no turn when another chat is opened and then this one again, in this page", async () => {
+      const { net } = await waiting();
+      act(() => selectThread(THREAD_ONE));
+      act(() => selectThread(net.saves[0].id));
+      await net.settleAll();
+      expect(net.turns).toHaveLength(0);
+    });
+
+    it("sends no turn when another chat is opened and then this one again, each in a page built anew", async () => {
+      const { net, view, ChatPage } = await waiting();
+      view.unmount();
+      render(<ChatPage initialThreadId={THREAD_ONE} userId="u-1" />).unmount();
+      render(<ChatPage initialThreadId={net.saves[0].id} userId="u-1" />);
+      await net.settleAll();
+      expect(net.turns).toHaveLength(0);
+    });
+
+    it("sends the turn when a page for the same chat is built after this one", async () => {
+      const { net, view, ChatPage } = await waiting();
+      view.unmount();
+      render(<ChatPage initialThreadId={net.saves[0].id} userId="u-1" />);
+      await net.settleAll();
+      await waitFor(() => expect(asked(net)).toEqual([FIRST]));
+    });
+
+    it("sends the turn when the page is left for one that is no chat", async () => {
+      const { net, view } = await waiting();
+      view.unmount();
+      await net.settleAll();
+      await waitFor(() => expect(asked(net)).toEqual([FIRST]));
+    });
+  });
+
+  it.each(["link", "list"])("omits the project for a chat opened by %s", async (via) => {
+    const net = chatNetwork();
+    const { ChatPage } = await import("../chat-page");
+    const view = render(
+      <ChatPage initialProjectId="grove" initialThreadId={via === "link" ? THREAD_ONE : undefined} userId="u-1" />,
+    );
+    if (via === "list") act(() => selectThread(THREAD_ONE));
+    await waitFor(() => expect(view.getByText("alpha question")).toBeTruthy());
+    await send(view, "again");
+    await waitFor(() => expect(net.turns).toHaveLength(1));
+    await net.settleAll();
+    expect(net.turns[0].threadId).toBe(THREAD_ONE);
+    expect(net.turns[0]).not.toHaveProperty("projectId");
+    expect(net.saves[0].id).toBe(THREAD_ONE);
+    for (const save of net.saves) expect(save).not.toHaveProperty("projectId");
+  });
 });
 
 describe("the page releases a turn's RUN only on a save that landed", () => {

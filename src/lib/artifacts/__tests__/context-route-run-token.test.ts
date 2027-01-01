@@ -12,6 +12,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
+const readRunStepToolPolicy = vi.fn();
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readRunStepToolPolicy: (...args: unknown[]) => readRunStepToolPolicy(...args),
+  RunStepToolPolicyRefusal: class extends Error {},
+}));
+
 const readAgentRunByTokenHash = vi.fn();
 const readAgentRunById = vi.fn();
 const readAgentRunByContextId = vi.fn();
@@ -42,10 +48,6 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: async () => [],
   readProjectGrantsForUser: async () => [],
 }));
-vi.mock("@cinatra-ai/mcp-server/obo-ceiling", () => ({
-  deriveOboCeilingChain: () => null,
-  oboCeilingContains: () => false,
-}));
 vi.mock("@/lib/authz/build-actor-context", () => ({
   buildActorContextFromPrimitive: () => ({ sub: "user-1", organizationId: "org-1" }),
 }));
@@ -55,7 +57,7 @@ vi.mock("../context-resolver", () => ({ resolveContextSlot: () => [] }));
 const { deriveContextRouteContext } = await import("../context-route-io");
 const { ContextRouteError } = await import("../context-route-support");
 
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 
 function req(headers: Record<string, string>): Request {
   return new Request("http://localhost/api/context-resolve", {
@@ -71,7 +73,7 @@ function fullRun(over: Record<string, unknown> = {}) {
     runBy: "user-1",
     templateId: "tmpl-1",
     projectId: null,
-    oboCeiling: null,
+    oboCeiling: [{ tier: "organization", id: "org-1" }],
     ...over,
   } as unknown as Parameters<typeof readAgentRunById.mockResolvedValue>[0];
 }
@@ -197,6 +199,31 @@ describe("deriveContextRouteContext — the run token is the ONLY identity (#119
     expect(res.servedBy).toBe("run_token");
     // The run was selected from the token — the id was NEVER read from the body.
     expect(readAgentRunById).toHaveBeenCalledWith("run-1");
+  });
+
+  it("propagates a database error reading the selected run's flow", async () => {
+    readAgentRunByTokenHash.mockResolvedValue(fullRun());
+    readAgentRunById.mockResolvedValue(fullRun());
+    const failure = new Error("database unavailable");
+    readRunStepToolPolicy.mockRejectedValueOnce(failure);
+    const error = await deriveContextRouteContext(
+      req({ "x-cinatra-run-token": "t" }),
+      leafBody({ parentPackageName: "@example/child" }),
+      "resolve",
+    ).catch((e: unknown) => e);
+    expect(error).toBe(failure);
+  });
+
+  it("resolves the run's person by the rule of the run's own source (cinatra#7745)", async () => {
+    readAgentRunByTokenHash.mockResolvedValue({ id: "run-1", orgId: "org-1", runBy: "user-1" });
+    readAgentRunById.mockResolvedValue(fullRun({ sourceType: "public_site_widget" }));
+    await deriveContextRouteContext(req({ "x-cinatra-run-token": "t" }), leafBody(), "resolve");
+    expect(resolveAgentRunMcpActor).toHaveBeenCalledWith({
+      runId: "run-1",
+      runBy: "user-1",
+      orgId: "org-1",
+      sourceType: "public_site_widget",
+    });
   });
 
   // --- #1193 RETIREMENT: the legacy serving channels are DELETED -------------

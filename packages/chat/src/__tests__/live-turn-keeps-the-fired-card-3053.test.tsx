@@ -73,7 +73,7 @@ const RUN_ID = "b6c2b0f4-52a3-4d7e-9c31-7a2b1f0e5d84";
 const SECOND_RUN_ID = "0f4c9a71-3e58-46b2-8d0a-91c7b2e46f3d";
 const CARD_REF = "sched-live-ref-3053";
 const SECOND_CARD_REF = "sched-live-ref-3053-second";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 
 // The transcript's §V card answers "nothing to draw", so this file measures the
 // schedule moment and the run's own next screen alone.
@@ -124,7 +124,6 @@ vi.mock("../inline-agent-run-card", () => ({
 import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
 import { reduceAgUiEvents } from "../renderer/ag-ui-reducer";
 import { projectConversationMessage } from "../ag-ui-chat-client";
-import { GROUPED_SETUP_FORM_RENDERER_ID } from "../../../agents/src/agent-builder-ids";
 import { describeStartedRun } from "@cinatra-ai/agents/run-status";
 import {
   installWidgetServiceStub,
@@ -146,7 +145,7 @@ import {
  * the part the platform writes then lands in the STORED turn, which this tab's
  * copy is not.
  */
-function dispatchEvents(runId: string, toolCallId: string, messageId: string, prefix = ""): AgUiEvent[] {
+function dispatchEvents(runId: string, toolCallId: string, messageId: string): AgUiEvent[] {
   const sentence = describeStartedRun({
     packageName: PACKAGE,
     runId,
@@ -158,26 +157,26 @@ function dispatchEvents(runId: string, toolCallId: string, messageId: string, pr
     { type: "TOOL_CALL_END", toolCallId },
     { type: "DATA_PART", data: { kind: "agent_run", toolCallId, runId } },
     { type: "TEXT_MESSAGE_START", messageId },
-    { type: "TEXT_MESSAGE_CONTENT", messageId, delta: prefix + sentence },
+    { type: "TEXT_MESSAGE_CONTENT", messageId, delta: sentence },
     { type: "TEXT_MESSAGE_END", messageId },
     { type: "RUN_FINISHED", threadId: "thread-live-3053", runId: `agui-${runId}` },
   ] as AgUiEvent[];
 }
 
 /** One streamed assistant turn, folded and projected by the shipped seam. */
-function streamedTurn(runId: string, id: string, prefix = ""): UiMessage {
+function streamedTurn(runId: string, id: string): UiMessage {
   return projectConversationMessage(
-    reduceAgUiEvents(dispatchEvents(runId, `call-${id}`, `msg-${id}`, prefix)),
+    reduceAgUiEvents(dispatchEvents(runId, `call-${id}`, `msg-${id}`)),
     { assistantId: id },
   );
 }
 
-function liveThread(runIds: readonly string[], prefix = ""): UiMessage[] {
+function liveThread(runIds: readonly string[]): UiMessage[] {
   const turns: UiMessage[] = [
-    { id: "u1", role: "user", content: "run the blog draft writer for me once, tonight at nine" },
+    { id: "u1", role: "user", content: "run the draft writer for me once, tonight at nine" },
   ];
   runIds.forEach((runId, i) => {
-    turns.push(streamedTurn(runId, `a${i + 1}`, prefix));
+    turns.push(streamedTurn(runId, `a${i + 1}`));
   });
   return turns;
 }
@@ -236,7 +235,7 @@ const RUN_PAST_SCHEDULE = {
 const PENDING_BODY = {
   phase: "proposal",
   version: 1,
-  agentName: "Blog Draft Writer",
+  agentName: "Draft Writer",
   schedule: { kind: "immediate" },
   durationCopy: null,
   canConfirm: true,
@@ -258,7 +257,7 @@ function firedBody(runId: string) {
   return {
     phase: "settled",
     version: 1,
-    agentName: "Blog Draft Writer",
+    agentName: "Draft Writer",
     runId,
     triggerType: "immediate",
     schedule: { kind: "immediate" },
@@ -301,7 +300,7 @@ const HITL_SCREEN = {
   screenRef: "hitl-live-3053",
   gate: {
     reviewTaskId: "review-live-3053",
-    xRenderer: "@cinatra-ai/blog-draft-writer-agent:idea-context",
+    xRenderer: "@example/draft-writer-agent:idea-context",
     inputSchema: {
       type: "object",
       properties: { idea: { type: "string", title: "Idea" } },
@@ -353,7 +352,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountOn(surface: "chat" | "widget", runIds: readonly string[] = [RUN_ID], prefix = "") {
+async function mountOn(surface: "chat" | "widget", runIds: readonly string[] = [RUN_ID]) {
   if (surface === "widget") {
     stub = installWidgetServiceStub({
       lifecycle: () => cardReading.current,
@@ -366,7 +365,7 @@ async function mountOn(surface: "chat" | "widget", runIds: readonly string[] = [
   } else {
     stub = installChatFetchStub();
   }
-  return mountSurface(surface, { messages: liveThread(runIds, prefix) });
+  return mountSurface(surface, { messages: liveThread(runIds) });
 }
 
 const CARD = '[data-lifecycle-card="trigger_schedule_proposal"]';
@@ -400,53 +399,15 @@ describe("the streamed turn under test really is the live road", () => {
 // THE MEASURED DEFECT
 // ---------------------------------------------------------------------------
 
-function setupScreen(runId: string) {
-  return {
-    ...HITL_SCREEN, runId, screenRef: `screen-${runId}`,
-    gate: {
-      ...HITL_SCREEN.gate, reviewTaskId: `setup-${runId}`,
-      xRenderer: GROUPED_SETUP_FORM_RENDERER_ID, fieldName: null,
-    },
-  };
-}
-
-it("keeps the names in dispatch order for two forms in one widget turn", async () => {
-  const messages = liveThread([RUN_ID]);
-  const second = streamedTurn(SECOND_RUN_ID, "a2");
-  messages[1]!.parts!.push(...second.parts!);
-  stub = installWidgetServiceStub({
-    runSeed: (id) => ({ ...RUN_WORKING, agentName: id === RUN_ID ? "Calendar" : "Draft" }),
-    hitlScreen: setupScreen,
-  });
-  const { container } = await mountSurface("widget", { messages });
-  await waitFor(() => {
-    const lines = Array.from(container.querySelectorAll("[data-embed-content]"), (node) => node.textContent?.trim());
-    expect(lines).toEqual(["Calendar needs your input.", "Draft needs your input."]);
-  });
-});
-
 describe.each(["chat", "widget"] as const)(
   "after the one-off fires, the LIVE conversation keeps its reading — %s",
   (surface) => {
-    it.each([
-      [null, "This agent"],
-      ["Content calendar", "Content calendar"],
-    ] as const)("replaces the dispatch line only for a setup form (%s)", async (agentName, subject) => {
-      runReading.current = { ...RUN_WORKING, agentName, agentPackageName: PACKAGE };
-      hitlReading.current = setupScreen(RUN_ID);
-      const { container } = await mountOn(surface);
-      await waitFor(() => expect(container.textContent).toContain(`${subject} needs your input.`));
-      expect(container.textContent).not.toContain("Dispatched");
-      expect(container.textContent).not.toContain("The run is queued and will start on its own.");
-    });
-
     it(
       "the settled card STAYS when the run moves on, with no reload",
       async () => {
         // The page that sent the turn. The run works, then parks at its
         // schedule, and the card reaches this open page off the run's own row.
-        const intro = 'I found "Calendar tips" on https://example.com and used its address.';
-        const { container } = await mountOn(surface, [RUN_ID], intro + "\n\n");
+        const { container } = await mountOn(surface);
         runReading.current = runAtSchedule(CARD_REF);
 
         await waitFor(
@@ -499,10 +460,6 @@ describe.each(["chat", "widget"] as const)(
           card.querySelectorAll('[data-action="confirm-schedule -> scheduled"]').length,
         ).toBe(0);
         expect(card.textContent).toContain("Run right after setup");
-        await waitFor(() => {
-          expect(container.querySelector("[data-schedule-standing-line]")?.textContent).toBe("The run started.");
-          expect(container.querySelector("[data-embed-content] p")?.textContent).toBe(intro);
-        });
         expect(container.querySelector(FALLBACK)).toBeNull();
       },
       45_000,
@@ -635,7 +592,8 @@ describe.each(["chat", "widget"] as const)(
   "the line above the fired reading follows the drawing — %s",
   (surface) => {
     it(
-      "reports an immediate start without a time or dispatch head",
+      'reads "It ran at the time you set. A one-time schedule is spent once it fires, ' +
+        'so the rows below are the record of it and cannot be changed."',
       async () => {
         const { container } = await mountOn(surface);
         runReading.current = runAtSchedule(CARD_REF);
@@ -661,8 +619,14 @@ describe.each(["chat", "widget"] as const)(
         await waitFor(
           () => {
             const text = container.textContent ?? "";
-            expect(text).toContain("The run started.");
-            expect(text).not.toContain("It ran at the time you set.");
+            if (
+              !text.includes(
+                "It ran at the time you set. A one-time schedule is spent once it fires, " +
+                  "so the rows below are the record of it and cannot be changed.",
+              )
+            ) {
+              throw new Error("the drawing's sentence is not over the fired reading");
+            }
           },
           { timeout: 20_000 },
         );
@@ -792,21 +756,10 @@ describe.each(["chat", "widget"] as const)(
         // a walk that fired the schedule before the answer landed would prove
         // nothing at all. TWO completed reads, because a read already in flight
         // when the row changed would carry the previous answer.
-        const later = {
-          ...firedBody(RUN_ID),
-          schedule: { kind: "scheduled", runAt: "2026-07-14T09:00", timezone: "UTC" },
-          triggerType: "scheduled",
-          scheduleCopy: "Once at 09:00",
-        };
-        cardReading.current = {
-          ...firedEnvelope(), firedOnce: false, body: { ...later, released: false, canSave: true },
-        };
-        window.dispatchEvent(new Event("focus"));
         const armedAt = runReads.current;
         runReading.current = runArmedAtSchedule(CARD_REF);
         await waitFor(
           () => {
-            expect(container.textContent).toContain("The schedule is confirmed.");
             if (runReads.current < armedAt + 2) {
               throw new Error("the surface never read the armed run");
             }
@@ -820,7 +773,7 @@ describe.each(["chat", "widget"] as const)(
         // THE INSTANT ARRIVES. The release job moves the run on and clears the
         // moment; nothing is reloaded and nothing is remounted.
         runReading.current = RUN_PAST_SCHEDULE;
-        cardReading.current = { ...firedEnvelope(), body: later };
+        cardReading.current = firedEnvelope();
 
         await waitFor(
           () => {

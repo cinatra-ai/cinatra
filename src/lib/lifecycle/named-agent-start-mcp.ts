@@ -68,7 +68,6 @@
 import "server-only";
 
 import { z } from "zod";
-import { proposedScheduleSchema, type ProposedSchedule } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 import type { McpRuntimeToolServer, McpToolMarkings } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import {
@@ -146,8 +145,6 @@ export const NAMED_AGENT_START_NO_AGENT_NAMED =
  */
 const PACKAGE_NAME_RE = /^@[a-z0-9][a-z0-9._-]*\/[a-z][a-z0-9._-]*$/;
 
-type NamedStartArgs = { packageName: string; inputParams: string; schedule?: ProposedSchedule };
-
 const inputSchema = z
   .object({
     /** The agent the person named, as its canonical scoped package name. */
@@ -164,8 +161,6 @@ const inputSchema = z
      * failures.
      */
     inputParams: z.string().max(20_000).optional(),
-    /** The time the person stated. It fills in the schedule card and arms nothing. */
-    schedule: proposedScheduleSchema.optional(),
   })
   .strict();
 
@@ -185,8 +180,6 @@ export const NAMED_AGENT_START_TOOL_DESCRIPTION =
   "(the canonical scoped form looks like '@cinatra-ai/<slug>'). " +
   "Pass the inputs they gave you in `inputParams` as a stringified JSON object; leave it out when they gave none. " +
   "It starts at most one run. " +
-  "The run shows its form with those inputs filled in, for the person to check, and then its schedule card. " +
-  "Put a later or repeating time they state in `schedule`; only their Confirm arms it. " +
   RUN_START_REPLY_RULE;
 
 type McpToolResult = {
@@ -309,7 +302,7 @@ export async function handleNamedAgentStart(
      */
     readonly invoke?: (
       actor: PrimitiveActorContext,
-      args: NamedStartArgs,
+      args: { packageName: string; inputParams: string },
     ) => Promise<unknown>;
   } = {},
 ): Promise<McpToolResult> {
@@ -345,11 +338,11 @@ export async function handleNamedAgentStart(
   const inputParams = parsed.data.inputParams ?? "{}";
   const invoke =
     deps.invoke ??
-    (async (a: PrimitiveActorContext, args: NamedStartArgs) => {
+    (async (a: PrimitiveActorContext, args: { packageName: string; inputParams: string }) => {
       const createHandlers = await loadAgentBuilderHandlers();
       const transport = createInProcessPrimitiveTransport(createHandlers());
       return invokePrimitive<
-        NamedStartArgs,
+        { packageName: string; inputParams: string },
         unknown
       >(transport, {
         primitiveName: "agent_run",
@@ -368,7 +361,7 @@ export async function handleNamedAgentStart(
     message?: string;
   } | null;
   try {
-    out = (await invoke(actor, { packageName, inputParams, ...(parsed.data.schedule ? { schedule: parsed.data.schedule } : {}) })) as typeof out;
+    out = (await invoke(actor, { packageName, inputParams })) as typeof out;
   } catch {
     // A THROW IS NOT A SENTENCE. `agent_run` answers its refusals as data; a
     // throw is a transport or store failure, and this surface may not invent a

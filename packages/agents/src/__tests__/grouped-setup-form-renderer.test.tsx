@@ -156,18 +156,7 @@ vi.mock("lucide-react", () => {
   };
 });
 
-vi.mock("../agent-hitl-screen-actions", () => ({ getAgentHitlScreenStateAction: vi.fn() }));
-vi.mock("../server-actions", () => ({ getFieldRendererContextForAgentBuilderAction: vi.fn() }));
-vi.mock("../hitl-actions", () => ({ approveReviewTask: vi.fn() }));
-const readRow = vi.hoisted(() => vi.fn());
-vi.mock("../store", () => ({ readLatestDurableHitlGateArtifact: readRow }));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ readLatestAgUiInterrupt: async () => null }));
-
-import { deriveRunHitlContext } from "../hitl-context";
-import type { AgentRunRecord } from "../store";
-import { AgentHitlScreenFields } from "../agent-hitl-screen-card";
-import { LifecycleCardSurfaceProvider, useLifecycleCardHost } from "../lifecycle-card-runtime";
-import { GROUPED_SETUP_FORM_RENDERER_ID, GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
+import { GroupedSetupFormRenderer } from "../grouped-setup-form-renderer";
 import { fieldRendererRegistry } from "../field-renderer-registry";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 
@@ -187,58 +176,6 @@ afterEach(() => {
 // Core composition
 // ============================================================================
 describe("GroupedSetupFormRenderer — core composition", () => {
-  it.each([
-    ["chat_thread", true, "Continue", "Continuing…"],
-    ["chat_thread", false, "Save & start run", "Starting…"],
-    ["run_card", false, "Save & start run", "Starting…"],
-  ] as const)("restores the form on %s from the durable gate (schedule follows %s)", async (surface, next, label, busy) => {
-    readRow.mockResolvedValue({
-      runId: "one",
-      reviewTaskId: "setup-one",
-      xRenderer: GROUPED_SETUP_FORM_RENDERER_ID,
-      inputSchema: {
-        type: "object",
-        properties: { topic: { type: "string", title: "Topic" } },
-        required: ["topic"],
-        ...(next ? { "x-needs-schedule": true } : {}),
-      },
-      values: { topic: "draft" },
-    });
-    const gate = await deriveRunHitlContext({ id: "one", status: "pending_approval" } as AgentRunRecord);
-    const onChange = vi.fn();
-    function RestoredFields() {
-      const host = useLifecycleCardHost();
-      if (!host || !gate) return null;
-      return (
-        <AgentHitlScreenFields
-          host={host}
-          runId="one"
-          gate={{ ...gate, fieldName: gate.fieldName ?? null }}
-          buffered={{}}
-          onBuffer={vi.fn()}
-          onSubmitField={async (payload) => onChange(payload)}
-          onSubmitBuffer={onChange}
-          rendererContext={BASE_CONTEXT}
-        />
-      );
-    }
-    render(
-      <LifecycleCardSurfaceProvider host={surface}>
-        <RestoredFields />
-      </LifecycleCardSurfaceProvider>,
-    );
-    const buttons = screen.queryAllByRole("button", { name: label });
-    expect(buttons, `the restored form offers ${label}`).toHaveLength(1);
-    const button = buttons[0]!;
-    const fields = screen.getAllByRole("textbox");
-    expect(fields).toHaveLength(1);
-    expect(Boolean(fields[0]!.closest(".max-w-xl"))).toBe(surface === "chat_thread");
-    expect(button.closest(".max-w-xl")).toBeNull();
-    fireEvent.click(button);
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ topic: "draft" }));
-    expect(button.textContent).toBe(busy);
-  });
-
   // The grouped renderer exposes one outer submit button and suppresses
   // per-field "Continue" buttons.
   it("renders the grouped form with all visible fields and a single Save & start run button", () => {
@@ -507,56 +444,4 @@ describe("GroupedSetupFormRenderer — specialized renderer grouped-mode coverag
       screen.getByRole("button", { name: /Save & start run/i }),
     ).toBeTruthy();
   });
-});
-
-describe("GroupedSetupFormRenderer — answers a person did not type", () => {
-  async function sent(
-    field: Record<string, unknown>,
-    value: Record<string, unknown>,
-    act: () => void = () => {},
-  ) {
-    const onChange = vi.fn<(answers: unknown) => Promise<void>>(async () => undefined);
-    render(
-      <GroupedSetupFormRenderer
-        fieldName="_grouped"
-        schema={{ type: "object", properties: { answer: { title: "Answer", ...field } }, required: ["answer"] }}
-        value={value}
-        onChange={onChange}
-        label=""
-        context={BASE_CONTEXT}
-        schemaOnly
-      />,
-    );
-    act();
-    fireEvent.click(screen.getByRole("button", { name: /Save & start run/i }));
-    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
-    return (onChange.mock.calls[0]![0] as { answer: unknown }).answer;
-  }
-  const type = (text: string) => () =>
-    void fireEvent.change(screen.getByLabelText(/^Answer/), { target: { value: text } });
-  const numbers = { type: "array", items: { type: "integer" } };
-
-  it("sends an untouched list as it was given -7454", async () => {
-    expect(await sent(numbers, { answer: [1, 2] })).toEqual([1, 2]);
-    cleanup();
-    expect(await sent({ type: "array", items: { type: "string" } }, { answer: ["one\ntwo", " three"] }))
-      .toEqual(["one\ntwo", " three"]);
-  });
-
-  it("sends an edited list of numbers as numbers -7454", async () => {
-    expect(await sent(numbers, { answer: [1, 2] }, type("1\n3"))).toEqual([1, 3]);
-  });
-
-  it("puts the default back into a cleared required field -7454", async () => {
-    expect(await sent({ type: "string", default: "weekly" }, { answer: "daily" }, type(""))).toBe("weekly");
-  });
-
-  it.each([[undefined, false], [true, true]])(
-    "sends an untouched required box as shown, default %s -7454",
-    async (preset, expected) => {
-      const field = preset === undefined ? { type: "boolean" } : { type: "boolean", default: preset };
-      expect(await sent(field, {}, () =>
-        expect(screen.getByRole("checkbox").getAttribute("aria-checked")).toBe(String(expected)))).toBe(expected);
-    },
-  );
 });

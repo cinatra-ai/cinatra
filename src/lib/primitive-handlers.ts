@@ -1,5 +1,4 @@
 import { createAgentsPrimitiveHandlers, createAgentBuilderPrimitiveHandlers } from "@cinatra-ai/agents/mcp-handlers";
-import { createBlogContentPrimitiveHandlers } from "@/lib/blog/mcp/handlers";
 // `objects_save` / `objects_classify` / `objects_update` etc. are reachable
 // through the /api/agents/passthrough route, but the route's `handlers[tool]`
 // lookup goes through this in-process registry. Without this import, the
@@ -51,7 +50,6 @@ export async function collectAllPrimitiveHandlers() {
       const { input } = (request ?? {}) as { input?: { query?: string; limit?: number } };
       return createExtensionsPrimitiveHandlers().extensions_search(input ?? {});
     },
-    ...createBlogContentPrimitiveHandlers(),
     // CRM account/contact/list primitive handlers were no-op stubs (the
     // retired entity-accounts / entity-contacts / lists packages); the CRM
     // surface is the crm_* facade. Spreads removed with the package deletion.

@@ -55,6 +55,7 @@ import {
   createAgentRun,
   createAgentRunPendingInput,
   readAgentRunById,
+  readAgentRunLaunchScopeAnchor,
   recordRunLifecycleMoment,
   transitionRunStatus,
   RunTransitionError,
@@ -65,7 +66,7 @@ import {
 import type { GuardedRunCompanionWrite } from "./org-write-run-seam";
 import type { AgentStartPermit } from "./agent-start-access";
 import { maybeHoldRunForRecommendation } from "./recommendation-hold";
-import { isConversationStart, type AgentRunStatus, type PauseEndMark } from "./run-status";
+import type { AgentRunStatus, PauseEndMark } from "./run-status";
 
 import { emitLifecycleMomentOpened } from "./lifecycle-part-outbox";
 
@@ -214,14 +215,6 @@ export const RUN_PRODUCERS: readonly RunProducer[] = Object.freeze([
     routed: true,
     tracking: null,
     what: "Confirm on a schedule stated in a conversation — the held schedule becomes a run with its schedule in one step",
-    startAccess: "asked",
-  },
-  {
-    key: "widget_content_edit",
-    module: "src/lib/host-content-editor-dispatch.ts",
-    routed: true,
-    tracking: null,
-    what: "the widget's content-edit run — a carrier the host drives inline, which keeps its blocking reply and its timeout",
     startAccess: "asked",
   },
   {
@@ -556,7 +549,6 @@ export type LaunchCreateInput = Omit<
 
 /** The pre-dispatch creator's own inputs, minus the presence claim. */
 export type LaunchPendingInput = {
-  statedSchedule?: CreateAgentRunInput["statedSchedule"];
   templateId: string;
   runBy: string | null;
   orgId: string;
@@ -648,12 +640,19 @@ export type LaunchInput = {
    * absence is the honest record, and nothing here infers a home from the org,
    * the project or the actor, because all three move.
    *
-   * Composed and recurring descendants INHERIT their parent's anchor by passing
-   * the parent's value here — a child of a team-scoped run belongs to that team
-   * however far down the chain it was born.
+   * Child runs inherit the stored anchor of their starting run.
+   * Recurring copies pass the original anchor here without a parent ID.
    */
   launchScopeAnchor?: unknown;
 };
+
+async function startPlaceOf(input: LaunchInput): Promise<unknown> {
+  const { create } = input;
+  const startingRunId =
+    create.kind === "full" ? (create.input.startedByRunId ?? create.input.parentRunId ?? null) : null;
+  if (startingRunId === null) return input.launchScopeAnchor ?? null;
+  return readAgentRunLaunchScopeAnchor(startingRunId, create.input.orgId);
+}
 
 /**
  * Create a run and decide the moments that apply at its start.
@@ -751,11 +750,7 @@ async function runTheLaunch(
     }
   }
 
-  // Copies and child launches never inherit a proposal from their source.
-  const child = create.kind === "full" && create.input.startedByRunId != null;
-  const statedSchedule = !child && isConversationStart({ launchProducer: input.producer, humanPresent })
-    ? create.input.statedSchedule ?? null
-    : null;
+  const launchScopeAnchor = await startPlaceOf(input);
   const run =
     create.kind === "pre_dispatch"
       ? await createAgentRunPendingInput(
@@ -771,8 +766,7 @@ async function runTheLaunch(
             // inventory key is the producer's own, and nothing here derives it
             // from the frame, the dispatch shape or the presence reading.
             launchProducer: input.producer,
-            statedSchedule,
-            launchScopeAnchor: input.launchScopeAnchor ?? null,
+            launchScopeAnchor,
           },
           authority,
         )
@@ -789,8 +783,7 @@ async function runTheLaunch(
             // inventory key is the producer's own, and nothing here derives it
             // from the frame, the dispatch shape or the presence reading.
             launchProducer: input.producer,
-            statedSchedule,
-            launchScopeAnchor: input.launchScopeAnchor ?? null,
+            launchScopeAnchor,
           },
           authority,
         );

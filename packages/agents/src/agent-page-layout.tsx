@@ -1,6 +1,5 @@
 "use client";
 
-import { AGENT_BODY_INSET_MAX_WIDTH } from "./agent-body-width";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
@@ -97,7 +96,7 @@ export function getAutoRunNumber(runName: string, templateName: string): number 
  * are NOT agent-frame widths, and neither is a bespoke arbitrary value.
  */
 export const AGENT_FRAME_MAX_WIDTH = "max-w-3xl";
-export { AGENT_BODY_INSET_MAX_WIDTH };
+export const AGENT_BODY_INSET_MAX_WIDTH = "max-w-xl";
 
 /**
  * The body role a panel DECLARES — Application Design — Agents §III: "The body

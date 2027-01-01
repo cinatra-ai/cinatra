@@ -27,6 +27,7 @@ import {
   verifyTriggerScheduleProposalTokenDetailed,
   type ProposalSchedule,
 } from "@/lib/trigger-schedule-proposal-token";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { readAgentTemplateById, readAgentTemplateByPackageName } from "./store";
 // THE SAME NARROW ALIAS `agent_run` applies to a package name, imported rather
 // than re-implemented so a proposal and a run resolve one name the same way.
@@ -61,9 +62,17 @@ export type ProposeScheduleInput = {
   schedule: ProposalSchedule;
 };
 
-/** Only needs_inputs can be relayed, after both access checks pass. */
+/**
+ * WHY a proposal was not made — for the SERVER's record only.
+ *
+ * The producer answers ONE fixed sentence to the model whatever happened (see
+ * its module header: a refusal that named what was refused would be a durable
+ * enumeration oracle in the transcript). That rule is unchanged. What was
+ * missing is that the SERVER could not tell those cases apart either, which is
+ * why the defect this reason exists for could not be read off a log at all: the
+ * caller logs the stage, the reader still reads the one sentence.
+ */
 export type ProposeRefusalReason =
-  | "needs_inputs"
   | "no_identity"
   /** ADJUST / RE-PROPOSE only: the prior ref did not verify for this reader. */
   | "ref_refused"
@@ -76,9 +85,23 @@ export type ProposeRefusalReason =
 
 export type ProposeScheduleResult =
   | { ok: true; token: string; expiresAt: number }
+  /** The assistant of the turn cannot start this agent; `sentence` says so. */
+  | { ok: false; reason: "assistant_refused"; sentence: string }
   | { ok: false; reason: ProposeRefusalReason };
 
-/** Check access before disclosing that a new proposal needs inputs. */
+/**
+ * Mint a proposal. WRITES NOTHING.
+ *
+ * The only checks here are the ones that would make the card a lie: the
+ * template has to exist and be in the caller's reach, and the schedule has to
+ * be one the scheduling step could have produced. Whether the reader may
+ * DISPATCH is re-resolved at render and again at Confirm — a proposal is a
+ * question, and a question the reader turns out not to be allowed to answer is
+ * a drawn card with a disabled floor (§IV `restricted`), not a refusal to draw.
+ *
+ * Returns `{ok:false}` with no reason: the caller is a model-facing tool whose
+ * every denial is one fixed sentence.
+ */
 export async function proposeTriggerSchedule(
   input: ProposeScheduleInput,
 ): Promise<ProposeScheduleResult> {
@@ -111,33 +134,22 @@ async function mintProposal(
   if (template.orgId && template.orgId !== input.orgId) {
     return { ok: false, reason: "cross_org" };
   }
-
-  if (lineageNonce === undefined) {
-    const { assertAgentStartAllowed } = await import("./agent-start-access");
-    const { assertAgentRunScopeAuthorized } = await import("./agent-run-serde");
-    try {
-      await assertAgentStartAllowed({
-        template, templateId: template.id, userId: input.userId, orgId: input.orgId,
-      });
-      await assertAgentRunScopeAuthorized({
-        stage: "create", templateId: template.id, runBy: input.userId, orgId: input.orgId,
-      });
-    } catch {
-      return { ok: false, reason: "unknown_agent" };
-    }
-  }
-  const { resolveTemplateInputSchema, runNeedsInputs } = await import("./input-schema-resolver");
-  if (await runNeedsInputs(await resolveTemplateInputSchema(template), template)) {
-    return { ok: false, reason: "needs_inputs" };
-  }
+  // An offer made in a chat asks for the assistant of the turn too, as a start
+  // does (cinatra#7915). A press on the card carries no turn and is not asked.
+  const { refuseAssistantAgentStart } = await import("@/lib/assistant-runtime/assistant-agent-start");
+  const refused = await refuseAssistantAgentStart(mcpRequestContextStorage.getStore(), template);
+  if (refused) return { ok: false, reason: "assistant_refused", sentence: refused.error };
 
   // A schedule with a past `runAt` would be refused at Confirm by the trigger
   // service's own future check; refusing it HERE instead means the assistant
   // re-reads the user's intent rather than drawing a card that cannot be
   // pressed.
   if (input.schedule.kind === "scheduled") {
-    const ms = naiveDatetimeToUtcMs(input.schedule.runAt, input.schedule.timezone);
-    if (Number.isNaN(ms) || ms <= Date.now()) return { ok: false, reason: "past_time" };
+    const { runAt, timezone } = input.schedule;
+    const ms = naiveDatetimeToUtcMs(runAt, timezone);
+    if (Number.isNaN(ms) || runAt.endsWith("Z") || ms <= Date.now()) {
+      return { ok: false, reason: "past_time" };
+    }
   }
 
   const minted = mintTriggerScheduleProposalToken(
@@ -163,7 +175,25 @@ async function mintProposal(
  * NOT collapsed, exactly as there — the bridge exists for the publish-time
  * rescope, not to make any scope mean any other.
  *
- * Both names go through the same access check in mintProposal.
+ * WHAT THIS DOOR CHECKS, AND WHAT IT DELIBERATELY DOES NOT.
+ *
+ * It checks exactly what the `templateId` door beside it checks and has always
+ * checked: the template exists, and it is not another organization's. It does
+ * NOT run the RUN-eligibility gate, and that is this module's design rather
+ * than an omission on this path — "whether the reader may DISPATCH is
+ * re-resolved at render and again at Confirm; a question the reader turns out
+ * not to be allowed to answer is a drawn card with a disabled floor, not a
+ * refusal to draw". Running that gate here would also pull the confirm and
+ * dispatch graph into the PROPOSE leaf, which is the one thing this file was
+ * split out to prevent and which the route-graph ratchet measures.
+ *
+ * SO THE DELTA A NAME ADDS is that the argument is guessable where a uuid is
+ * not: a caller can learn whether a package it can already name is installed in
+ * its OWN organization. That signal is not new to this surface — the widget's
+ * one start primitive takes the same canonical package name and relays the
+ * platform's own answer — and it stops at the org boundary above, which is why
+ * a foreign organization's package answers the same fixed sentence an
+ * uninstalled one does. Both are asserted against a real store.
  */
 async function resolveTemplateByPackageName(packageName: string) {
   const direct = await readAgentTemplateByPackageName(packageName);
@@ -309,32 +339,35 @@ export async function reproposeExpiredSchedule(
   );
 }
 
+/** A day with its time. A day alone is no time. */
+const ONE_OFF_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z?)$/;
+
 /**
- * Interpret a timezone-naive "YYYY-MM-DDTHH:MM" wall clock in an IANA zone.
+ * The instant of a one-off time. A text that ends in Z names it; any other is
+ * the wall clock "YYYY-MM-DDTHH:MM" in the given IANA zone.
  *
- * The same derivation `trigger-service.ts` uses, and it has to be: a proposal
- * validated here and armed there must agree on what "09:00 in Europe/Berlin"
- * is. `new Date(naive)` would read the string in the SERVER's zone (UTC), which
- * is the bug this exists to avoid.
+ * `trigger-service.ts` uses this function too: a proposal validated here and
+ * armed there must agree on what "09:00 in Europe/Berlin" is. `new Date(naive)`
+ * would read the string in the SERVER's zone (UTC), which is the bug this
+ * exists to avoid.
  *
- * KNOWN LIMIT, INHERITED DELIBERATELY (codex round-2 finding). The offset is
- * inferred at a single reference instant and not round-tripped, so the two DST
- * edge cases are imprecise: a wall clock inside a spring-forward GAP (a time
- * that does not exist) maps to a nearby real instant rather than being refused,
- * and a fall-back AMBIGUOUS time resolves to one of its two instants without an
- * explicit policy. This is the SHIPPED behaviour of the scheduling form, and
- * making the conversational path stricter would be worse, not better: the
- * proposal and the form would then disagree about what a confirmed schedule
- * means, which is the one thing §VI's "confirm what you see" cannot survive.
- * Closing it is a change to BOTH, on its own issue.
+ * A wall clock that a clock change leaves out names no instant: NaN, as for a day
+ * that is not in the calendar.
+ *
+ * KNOWN LIMIT. A wall clock that a clock change repeats is read with the offset in
+ * force at that clock time in UTC, and nobody is asked.
  */
-export function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
-  const padded = naive.length === 16 ? `${naive}:00` : naive;
-  const asUtcMs = new Date(`${padded}Z`).getTime();
-  if (Number.isNaN(asUtcMs)) return NaN;
-  let parts: Intl.DateTimeFormatPart[];
+export function naiveDatetimeToUtcMs(naive: unknown, timezone: string): number {
+  // A server action passes on whatever the request holds.
+  const read = typeof naive === "string" ? ONE_OFF_TIME.exec(naive) : null;
+  if (!read) return NaN;
+  const [text, day, zone] = read;
+  const asUtcMs = Date.parse(zone ? text : `${text}Z`);
+  // `Date` turns February 30 into March 1. A day that is not in the calendar is refused.
+  if (Number.isNaN(asUtcMs) || new Date(asUtcMs).toISOString().slice(0, 10) !== day) return NaN;
+  let format: Intl.DateTimeFormat;
   try {
-    parts = new Intl.DateTimeFormat("en-US", {
+    format = new Intl.DateTimeFormat("en-US", {
       timeZone: timezone,
       year: "numeric",
       month: "2-digit",
@@ -343,19 +376,27 @@ export function naiveDatetimeToUtcMs(naive: string, timezone: string): number {
       minute: "2-digit",
       second: "2-digit",
       hour12: false,
-    }).formatToParts(new Date(asUtcMs));
+    });
   } catch {
     // An unknown IANA zone. NaN, so both the propose check and the install
     // translation refuse rather than silently scheduling in UTC.
     return NaN;
   }
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-  const rawHour = get("hour");
-  const tzHour = rawHour === "24" ? "00" : rawHour;
-  const inTzMs = new Date(
-    `${get("year")}-${get("month")}-${get("day")}T${tzHour}:${get("minute")}:${get("second")}Z`,
-  ).getTime();
-  if (Number.isNaN(inTzMs)) return NaN;
-  return asUtcMs + (asUtcMs - inTzMs);
+  if (zone) return asUtcMs;
+  const offsetAt = (ms: number) => {
+    const second = Math.floor(ms / 1000) * 1000;
+    const parts = format.formatToParts(second);
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+    return Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second")) - second;
+  };
+  // Near a clock change the offset at the first guess is another one. The
+  // instant whose own offset gives this wall clock is the one that is meant.
+  const guessed = offsetAt(asUtcMs);
+  const first = asUtcMs - guessed;
+  const found = offsetAt(first);
+  const second = asUtcMs - found;
+  const instant = found !== guessed && offsetAt(second) === found ? second : first;
+  // A clock time that the change leaves out has no instant that reads back as it.
+  return instant + offsetAt(instant) === asUtcMs ? instant : NaN;
 }
 

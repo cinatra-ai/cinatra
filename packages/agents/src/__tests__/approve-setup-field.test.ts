@@ -76,7 +76,9 @@ const dbMock = vi.hoisted(() => {
       }),
     };
   };
-  return { state, baseTx: { update, execute: async () => ({ rows: [] }) } };
+  // cinatra#6469: the write reads the run again under its lock; the run waits where the approval was read for.
+  const select = () => ({ from: () => ({ where: () => ({ for: async () => [{ id: "locked-row", status: "pending_approval", a2aTaskId: null, pauseGeneration: 1 }] }) }) });
+  return { state, baseTx: { select, update, execute: async () => ({ rows: [] }) } };
 });
 // cinatra#2485 C: the install-scope run gate reads the agent_runs /
 // agent_templates rows straight from the DB (no live Postgres in this suite).
@@ -120,12 +122,16 @@ const storeMock = vi.hoisted(() => ({
   // (sendTask), not a TypeError from a missing mock.
   writeHitlPrompt: vi.fn(async () => undefined),
 }));
-vi.mock("../store", () => storeMock);
+vi.mock("../store", () => ({
+  ...storeMock,
+  readAgentRunById: async (id: string) => { const run = await storeMock.readAgentRunById(id); return run && { pauseGeneration: 1, ...run }; },
+}));
 
 // wayflow path mocks. The sourceType guard runs BEFORE resolveWayflowUrl /
 // sendTask, so these are stubbed only to avoid bare-import failures in tests
 // that do reach the wayflow branch.
-vi.mock("../wayflow-url", () => ({
+vi.mock("../wayflow-url", async (orig) => ({
+  ...(await orig<typeof import("../wayflow-url")>()),
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
 }));
@@ -722,23 +728,6 @@ describe("approveReviewTaskInternal — setup-* synthetic path", () => {
     ).rejects.toThrow(/fieldName "toString" is not present/);
     expect(dbWrites.find((w) => w.set?.inputParams !== undefined)).toBeUndefined();
     expect(bgJobs.enqueueBackgroundJob).not.toHaveBeenCalled();
-  });
-
-  it("removes a cleared optional answer from a conversation while merging edits", async () => {
-    storeMock.readAgentRunById.mockResolvedValue({
-      id: "run-clear", templateId: "template", status: "pending_approval",
-      launchProducer: "chat_or_widget_dispatch", humanPresent: true,
-      inputParams: { topic: "before", note: "old" },
-    });
-    storeMock.readAgentTemplateById.mockResolvedValue({
-      id: "template", inputSchema: { required: ["topic"], properties: { topic: {}, note: {} } },
-    });
-    await approveReviewTaskInternal("setup-run-clear", "actor-1", { topic: "after", note: "" });
-    const write = dbWrites.find(w => w.set?.inputParams !== undefined);
-    const chunks = (write!.set.inputParams as { queryChunks: unknown[] }).queryChunks;
-    expect(chunks).toContain("note");
-    expect(chunks).toContainEqual(expect.objectContaining({ value: [") - "] }));
-    expect((chunks[1] as { queryChunks: unknown[] }).queryChunks).toContain('{"topic":"after"}');
   });
 
   it("cinatra#3452: CLEARING an optional field that already carries an answer removes it", async () => {

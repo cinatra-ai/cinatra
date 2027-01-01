@@ -34,6 +34,14 @@ const STOCK = "scripts/design/baselines/stock-components.json";
 const UNSCOPED: Record<string, string> = {};
 
 /**
+ * A region class of the host. A rule below it gives one region of one screen
+ * its own treatment of each field in it (the dashed baseline of the
+ * subordinate fields), in each pack and with `!important`. It does not draw
+ * the component elsewhere, so it needs no pack scope.
+ */
+const REGIONS = [".lifecycle-fields-subordinate"];
+
+/**
  * The overlay layers of the host. The app chrome has layers above the stock
  * layer of an overlay, so the host gives each overlay its layer in each pack.
  * The layer order is not a look: such a rule holds a `z-index` and nothing
@@ -52,6 +60,7 @@ const LAYERS = [
   '[data-slot="alert-dialog-content"]',
   '[data-slot="sheet-overlay"]',
   '[data-slot="sheet-content"]',
+  '[data-slot="sidebar"][data-mobile="true"]',
 ];
 
 /**
@@ -63,6 +72,7 @@ const HEADER_BAND = [
   '[data-slot="alert-dialog-overlay"]:where([data-state])',
   '[data-slot="sheet-overlay"]:where([data-state])',
   '[data-slot="sheet-content"]:where([data-side="left"], [data-side="right"])',
+  '[data-slot="sidebar"][data-mobile="true"]:where([data-side="left"], [data-side="right"])',
 ];
 
 /**
@@ -156,6 +166,7 @@ describe("a host rule outside a layer on a component slot", () => {
   for (const selector of unlayeredSelectors(read(HOST))) {
     for (const part of parts(selector)) {
       if (part.includes('[data-theme="retro"]')) continue;
+      if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
       if (part === BANNER) continue;
       if (part.includes(PLACED)) continue;
       if (LAYERS.includes(part) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
@@ -171,7 +182,7 @@ describe("a host rule outside a layer on a component slot", () => {
 
   it("reads the host stylesheet and the slots of the components", () => {
     expect(owners.size).toBeGreaterThan(50);
-    expect(unlayeredSelectors(read(HOST)).length).toBeGreaterThan(40);
+    expect(unlayeredSelectors(read(HOST)).length).toBeGreaterThan(50);
   });
 
   it("names no pack: a retro rule on a slot is a HOST rule of the retro stylesheet (cinatra#5875)", () => {
@@ -186,6 +197,13 @@ describe("a host rule outside a layer on a component slot", () => {
       .filter(([slot]) => !(slot in UNSCOPED))
       .map(([slot, where]) => `${slot}: ${where[0]}`);
     expect(found, `${HOST} draws these slots in every pack`).toEqual([]);
+  });
+
+  it("each region class is the first part of a host rule", () => {
+    const all = unlayeredSelectors(read(HOST)).flatMap(parts);
+    for (const region of REGIONS) {
+      expect(all.some((part) => part.startsWith(`${region} `)), `no host rule starts with ${region}: remove the entry`).toBe(true);
+    }
   });
 
   it("holds no list entry for a stock component, and no entry without a rule", () => {

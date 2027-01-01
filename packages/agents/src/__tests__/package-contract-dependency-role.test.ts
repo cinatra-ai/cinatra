@@ -21,7 +21,7 @@ import { parseAgentPackageManifestForInstall } from "../verdaccio/package-contra
 const PKG = "@example/topic-idea-artifact";
 
 const MATCHER_EDGE = {
-  packageName: "@cinatra-ai/blog-idea-matcher-skill",
+  packageName: "@example/topic-idea-matcher-skill",
   kind: "skill",
   role: "matcher",
   edgeType: "runtime",
@@ -30,7 +30,7 @@ const MATCHER_EDGE = {
 } as const;
 
 const AUTHORING_EDGE = {
-  packageName: "@cinatra-ai/blog-idea-authoring-skill",
+  packageName: "@example/topic-idea-authoring-skill",
   kind: "skill",
   role: "authoring",
   edgeType: "runtime",

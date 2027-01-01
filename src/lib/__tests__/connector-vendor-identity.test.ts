@@ -18,18 +18,18 @@ vi.mock("server-only", () => ({}));
 // SDK roster. A third (the github/google one) declares NO vendor → null.
 vi.mock("@/lib/generated/extensions.server", () => ({
   STATIC_EXTENSION_MANIFEST: {
-    "@cinatra-ai/openai-connector": {
-      packageName: "@cinatra-ai/openai-connector",
+    "@cinatra-ai/text-model-connector": {
+      packageName: "@cinatra-ai/text-model-connector",
       scope: "cinatra-ai",
       vendor: { key: "openai", name: "OpenAI" },
     },
-    "@cinatra-ai/tailscale-connector": {
-      packageName: "@cinatra-ai/tailscale-connector",
+    "@cinatra-ai/private-net-connector": {
+      packageName: "@cinatra-ai/private-net-connector",
       scope: "cinatra-ai",
       vendor: { key: "acme-novel", name: "Acme Novel Vendor" },
     },
-    "@cinatra-ai/google-oauth-connector": {
-      packageName: "@cinatra-ai/google-oauth-connector",
+    "@cinatra-ai/account-login-connector": {
+      packageName: "@cinatra-ai/account-login-connector",
       scope: "cinatra-ai",
       // no `vendor` declared → connectorVendorIdentity returns null
     },
@@ -40,14 +40,14 @@ import { connectorVendorIdentity } from "@/lib/connectors-registry.server";
 
 describe("connectorVendorIdentity — host accepts the connector's manifest-declared vendor key", () => {
   it("reads a first-party connector's self-declared vendor identity from its manifest", () => {
-    const identity = connectorVendorIdentity("@cinatra-ai/openai-connector");
+    const identity = connectorVendorIdentity("@cinatra-ai/text-model-connector");
     expect(identity).not.toBeNull();
     expect(identity?.key).toBe("openai");
     expect(identity?.name).toBe("OpenAI");
   });
 
   it("accepts a NOVEL vendor key with no SDK roster (open marketplace)", () => {
-    const identity = connectorVendorIdentity("@cinatra-ai/tailscale-connector");
+    const identity = connectorVendorIdentity("@cinatra-ai/private-net-connector");
     expect(identity).not.toBeNull();
     // A key no first-party connector shipped is accepted verbatim — the SDK
     // enumerates no authoritative vendor list; the connector owns its identity.
@@ -56,7 +56,7 @@ describe("connectorVendorIdentity — host accepts the connector's manifest-decl
   });
 
   it("the branded key is read-compat — a plain string at runtime (=== round-trip)", () => {
-    const identity = connectorVendorIdentity("@cinatra-ai/openai-connector");
+    const identity = connectorVendorIdentity("@cinatra-ai/text-model-connector");
     // The ConnectorVendorKey brand is type-only: at runtime the value is the
     // identical string, so it flows into any string slot and compares ===.
     expect(typeof identity?.key).toBe("string");
@@ -66,7 +66,7 @@ describe("connectorVendorIdentity — host accepts the connector's manifest-decl
   });
 
   it("returns null for a connector that declares no vendor identity", () => {
-    expect(connectorVendorIdentity("@cinatra-ai/google-oauth-connector")).toBeNull();
+    expect(connectorVendorIdentity("@cinatra-ai/account-login-connector")).toBeNull();
   });
 
   it("returns null for a connector the static manifest does not cover", () => {

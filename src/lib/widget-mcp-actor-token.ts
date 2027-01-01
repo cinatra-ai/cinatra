@@ -119,6 +119,12 @@ export type WidgetMcpActor = {
    */
   turnRunId: string;
   /**
+   * The assistant that answers the turn (`asst`, cinatra#7915), as the server
+   * names it (`AssistantRuntimeConfig.assistant`). REQUIRED and FAIL-CLOSED: a
+   * token without it is refused.
+   */
+  assistant: string;
+  /**
    * Did the `cwu_` that authorized THIS turn carry the `lifecycle.read` grant
    * (cinatra#2577, epic #2564 S8d)? Minted as `lcr: true` ONLY when the route's
    * consumed user token already granted it; ABSENT otherwise, and the verifier
@@ -163,6 +169,8 @@ export type WidgetMcpActorTokenInput = {
   parentJti: string;
   /** The AG-UI run id of the turn this token is minted for (#2687). */
   turnRunId: string;
+  /** The assistant that answers the turn (cinatra#7915). */
+  assistant: string;
   /**
    * cinatra#2577 (S8d) — mint the `lcr` grant claim. The caller passes the
    * answer it already has (the consumed `cwu_`'s granted scopes); omitting it
@@ -187,6 +195,7 @@ type WidgetMcpActorTokenClaims = {
   jti: string; // per-turn nonce (audit handle)
   pjti: string; // the parent cwu_ token's jti — the revocation handle (#2687)
   run: string; // the minting turn's AG-UI run id — the turn seal (#2687)
+  asst: string; // the assistant that answers the turn — REQUIRED (#7915)
   /**
    * cinatra#2577 (S8d) — the `lifecycle.read` grant the authorizing `cwu_`
    * carried. OPTIONAL and only ever minted as the literal `true`; absent means
@@ -285,6 +294,7 @@ export function issueWidgetMcpActorToken(
     jti: input.jti,
     pjti: input.parentJti,
     run: input.turnRunId,
+    asst: input.assistant,
     // Minted ONLY when the grant is genuinely held — never `lcr: false`, so the
     // "no grant" token is byte-identical to a pre-S8d one and the absent claim
     // is the single fail-closed reading of it.
@@ -415,6 +425,7 @@ export function verifyWidgetMcpActorToken(input: {
     // that names no turn cannot be turn-bound by anybody downstream, so it never
     // resolves an actor at all rather than resolving one nothing can check.
     if (!isNonBlankString(payload.run)) return null;
+    if (!isNonBlankString(payload.asst)) return null;
     // Exact aud + iss binding to THIS request's canonical origin (passed by the
     // MCP transport). Membership-in-trusted-set is NOT enough: it would let a
     // token minted for the public funnel URL be replayed against localhost (or
@@ -456,6 +467,7 @@ export function verifyWidgetMcpActorToken(input: {
       jti: payload.jti,
       parentJti: payload.pjti,
       turnRunId: payload.run,
+      assistant: payload.asst,
       // The real tier, and ONLY on the exact literal: anything else — absent,
       // misspelled, a non-string, a truthy object — is `member`. The narrow
       // answer is the default, so nothing but a deliberate, correctly-signed

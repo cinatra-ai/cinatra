@@ -28,7 +28,6 @@ import { cleanup, configure, waitFor } from "@testing-library/react";
 
 configure({ asyncUtilTimeout: 15_000 });
 
-import { GROUPED_SETUP_FORM_RENDERER_ID } from "../../../agents/src/agent-builder-ids";
 import type { UiMessage } from "../types";
 import {
   RUN_START_SCHEDULE_WAIT_CLAUSE,
@@ -57,8 +56,8 @@ if (typeof globalThis.window !== "undefined" &&
 
 const RUN_ID = "2315b02a-cda3-488c-ad1f-a634dce702b6";
 const CARD_REF = "sched-run-ref-3044";
-const PACKAGE = "@cinatra-ai/blog-idea-generator-agent";
-const PROSE = 'I found the article "Calendar tips" on https://example.com and used its address.';
+const PACKAGE = "@example/letter-idea-agent";
+const PROSE = "Starting the blog idea generator for you now.";
 
 /** The exact sentence the pictures caught above the pending card. */
 const FROZEN_SENTENCE = describeStartedRun({
@@ -72,16 +71,8 @@ vi.mock("../../../agents/src/run-recommendation-actions", () => ({
   confirmRunRecommendationAction: async () => ({ ok: true, dispatched: true }),
   skipRunRecommendationAction: async () => ({ ok: true, dispatched: true }),
 }));
-let setupOpen = false;
 vi.mock("../../../agents/src/agent-hitl-screen-actions", () => ({
-  getAgentHitlScreenStateAction: async () => setupOpen ? {
-    state: "asking", runId: RUN_ID, screenRef: "setup-screen",
-    gate: {
-      reviewTaskId: `setup-${RUN_ID}`, xRenderer: GROUPED_SETUP_FORM_RENDERER_ID, fieldName: null,
-      inputSchema: { type: "object", properties: { idea: { type: "string", title: "Idea" } }, required: ["idea"] },
-      currentValues: {},
-    },
-  } : { state: "none" },
+  getAgentHitlScreenStateAction: async () => ({ state: "none" }),
 }));
 vi.mock("../../../agents/src/hitl-actions", () => ({
   approveReviewTask: vi.fn(async () => undefined),
@@ -144,8 +135,6 @@ const RUN_PAST_SCHEDULE = {
   lifecycleCard: null,
 };
 
-const RUN_FIRED = { ...RUN_PAST_SCHEDULE };
-
 const PENDING_BODY = {
   phase: "proposal",
   version: 1,
@@ -166,20 +155,6 @@ function scheduleEnvelope() {
       kind: "trigger_schedule_proposal",
       state: { state: "absent" },
       body: null,
-    };
-  }
-  if (runReading.current === RUN_ARMED || runReading.current === RUN_FIRED) {
-    const fired = runReading.current === RUN_FIRED;
-    return {
-      kind: "trigger_schedule_proposal",
-      state: { state: "settled" },
-      firedOnce: fired,
-      body: {
-        phase: "settled", version: 1, agentName: PENDING_BODY.agentName, runId: RUN_ID,
-        triggerType: "scheduled", scheduleCopy: "Once at 09:00", timezone: "UTC",
-        schedule: { kind: "scheduled", runAt: "2026-07-14T09:00", timezone: "UTC" },
-        gatedSteps: [], released: fired, arming: false, canSave: !fired, canCancel: false,
-      },
     };
   }
   return {
@@ -241,7 +216,6 @@ function installChatFetchStub() {
 }
 
 beforeEach(() => {
-  setupOpen = false;
   runReading.current = RUN_AT_SCHEDULE;
   widgetStub = null;
 });
@@ -298,15 +272,14 @@ describe.each(["chat", "widget"] as const)(
       expect(container.textContent).toContain(PROSE);
     }, 30_000);
 
-    it("reports confirmation when the armed schedule resolves after reload", async () => {
+    it("keeps saying it after ONE Confirm — an armed schedule has not started", async () => {
       runReading.current = RUN_ARMED;
       const { container } = await mountOn(surface, { carriesPart: true });
 
       await waitFor(() => {
-        expect(container.textContent).toContain("The schedule is confirmed.");
-        expect(container.textContent).toContain(PROSE);
-        expect(container.textContent).not.toContain(RUN_START_SCHEDULE_WAIT_CLAUSE);
-        expect(container.textContent).not.toContain("Dispatched");
+        if (!container.textContent?.includes(RUN_START_SCHEDULE_WAIT_CLAUSE)) {
+          throw new Error("the settled card's turn fell back to the started sentence");
+        }
       });
       expect(container.textContent).not.toContain(RUN_START_STARTED_CLAUSE);
     }, 30_000);
@@ -358,13 +331,13 @@ describe.each(["chat", "widget"] as const)(
  * correction that lived only inside the ordered list left the contradiction
  * standing. Measured here on the real render, not on the projection.
  */
-function flatDispatchTurn(carriesPart = true): UiMessage[] {
+function flatDispatchTurn(): UiMessage[] {
   return [
     { id: "u1", role: "user", content: "run the blog idea generator every weekday at 9" },
     {
       id: "a1",
       role: "assistant",
-      content: `${PROSE} ${FROZEN_SENTENCE}`,
+      content: `${PROSE}\n\n${FROZEN_SENTENCE}`,
       lifecycleParts: [
         {
           kind: "tool_call",
@@ -373,69 +346,14 @@ function flatDispatchTurn(carriesPart = true): UiMessage[] {
           status: "completed",
           runId: RUN_ID,
           result: JSON.stringify({ runId: RUN_ID, status: "queued" }),
-          views: carriesPart ? [{ viewType: "trigger_schedule_proposal", schemaVersion: 1, ref: CARD_REF }] : [],
+          views: [{ viewType: "trigger_schedule_proposal", schemaVersion: 1, ref: CARD_REF }],
         },
       ],
     } as unknown as UiMessage,
   ];
 }
 
-describe("saved schedule lines in ordered and flat turns", () => {
-  it.each(["ordered", "flat"])("replays the %s dispatch through setup, schedule and firing", async (layout) => {
-    const agentName = '*Plan* <b> "The schedule is confirmed." </b>';
-    setupOpen = true;
-    runReading.current = { ...RUN_PAST_SCHEDULE, agentName };
-    widgetStub = installChatFetchStub();
-    const slackMode = layout === "flat";
-    const messages = slackMode ? flatDispatchTurn(false) : dispatchTurn(false);
-    const original = JSON.stringify(messages);
-    const form = await mountSurface("chat", { messages, slackMode });
-    await waitFor(() => expect(form.container.textContent).toContain(`${agentName} needs your input.`));
-    expect(form.container.querySelector("[data-embed-content] p")?.textContent).toBe(PROSE);
-    expect(form.container.querySelector("[data-embed-content] :is(em, strong, b)")).toBeNull();
-    expect(JSON.stringify(messages)).toBe(original);
-    form.unmount();
-
-    setupOpen = false;
-    const saved = slackMode ? flatDispatchTurn() : dispatchTurn(true);
-    for (const [run, sentence] of [
-      [RUN_AT_SCHEDULE, RUN_START_SCHEDULE_WAIT_CLAUSE],
-      [RUN_ARMED, "The schedule is confirmed."],
-      [RUN_FIRED, "It ran at the time you set."],
-    ] as const) {
-      runReading.current = run;
-      const view = await mountSurface("chat", { messages: saved, slackMode });
-      await waitFor(() => {
-        expect(view.container.textContent).toContain(sentence);
-        expect(view.container.querySelector("[data-embed-content] p")?.textContent).toBe(PROSE);
-        expect(view.container.textContent).not.toContain("needs your input.");
-        expect(view.container.textContent).not.toContain("Dispatched");
-      });
-      view.unmount();
-    }
-  }, 45_000);
-
-  it.each(["ordered", "flat"])("puts the confirmation above a saved %s card", async (layout) => {
-    runReading.current = RUN_ARMED;
-    widgetStub = installChatFetchStub();
-    const flat = layout === "flat";
-    const messages = flat ? flatDispatchTurn() : dispatchTurn(true);
-    const setup = "This agent needs your input.";
-    if (flat) messages[1]!.content = `${PROSE}\n\n${setup}`;
-    else messages[1]!.parts!.splice(-1, 1, { kind: "text", content: setup });
-    const { container } = await mountSurface("chat", { messages, slackMode: flat });
-    await waitFor(() => {
-      expect(container.textContent).toContain("The schedule is confirmed.");
-      expect(container.textContent).not.toContain(setup);
-      expect(container.querySelector("[data-embed-content] p")?.textContent).toBe(PROSE);
-      const line = container.querySelector("[data-schedule-standing-line]");
-      expect(line?.textContent?.trim()).toBe("The schedule is confirmed.");
-      expect(line?.compareDocumentPosition(container.querySelector(CARD)!)).toBe(
-        window.Node.DOCUMENT_POSITION_FOLLOWING,
-      );
-    });
-  });
-
+describe("the turn whose prose is flat content beside the card — the Slack layout", () => {
   it("says the run WAITS, and never `started` or `queued`", async () => {
     runReading.current = RUN_AT_SCHEDULE;
     widgetStub = installChatFetchStub();

@@ -15,7 +15,7 @@ import {
   type FieldRendererProps,
 } from "./field-renderer-registry";
 import { jsonSchemaToZod } from "./json-schema-to-zod";
-import { isBlankSubValue, SchemaFieldRenderer, SchemaOnlyFloorRenderer } from "./schema-field-renderer";
+import { SchemaFieldRenderer } from "./schema-field-renderer";
 import { GROUPED_SETUP_FORM_RENDERER_ID } from "./agent-builder-ids";
 import { resolveFieldLabel } from "./humanize-field-name";
 
@@ -58,12 +58,10 @@ export const isGroupedSetupFormField: FieldRendererCondition = (_fieldName, sche
 // grouped form to re-render on every keystroke in any field.
 // ---------------------------------------------------------------------------
 
-export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnly?: boolean; conversationInset?: string }) {
+export function GroupedSetupFormRenderer(props: FieldRendererProps) {
   const { schema, value, onChange, disabled, context, aiSuggestions, mode } = props;
   // An answered form is read, not sent (cinatra#5988).
   const reading = mode === "view";
-  const conversation = props.conversationInset !== undefined;
-  const needsSchedule = schema["x-needs-schedule"] === true;
 
   const properties = (schema.properties ?? {}) as Record<string, Record<string, unknown>>;
   const required = ((schema.required ?? []) as string[]);
@@ -102,15 +100,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
   // run as child effects before this parent effect fires.
   useEffect(() => {
     const current = form.getValues();
-    const next: Record<string, unknown> = { ...current, ...((value ?? {}) as Record<string, unknown>) };
-    // A required box nobody touches is sent as it is shown, never as nothing.
-    if (!reading) {
-      for (const name of required) {
-        const field = properties[name];
-        if (field?.type === "boolean" && isBlankSubValue(next[name])) next[name] = field.default === true;
-      }
-    }
-    form.reset(next);
+    form.reset({ ...current, ...((value ?? {}) as Record<string, unknown>) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]); // form is stable across renders; including it would reset on every re-render
 
@@ -159,11 +149,6 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
     try {
       // 1. Flush buffered values from every sub-renderer into form state
       await Promise.all([...flushRegistry.current.values()].map((fn) => fn()));
-      // A required field left blank is answered by its declared default (cinatra#3452).
-      for (const name of required) {
-        const fallback = properties[name]?.default;
-        if (fallback !== undefined && isBlankSubValue(form.getValues(name))) form.setValue(name, fallback);
-      }
       // 2. Trigger Zod validation (now reads flushed values)
       const isValid = await form.trigger();
       if (!isValid) {
@@ -171,13 +156,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
         return;
       }
       // 3. Submit
-      const values = { ...form.getValues() };
-      // JSON drops undefined. Preserve an explicit clear of a prefilled control.
-      for (const name of ordered) {
-        if (values[name] === undefined && value && Object.prototype.hasOwnProperty.call(value, name)) {
-          values[name] = null;
-        }
-      }
+      const values = form.getValues();
       await onChange(values);
       succeeded = true;
     } catch (err) {
@@ -219,16 +198,16 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
                 ...context,
                 allFieldValues,   // read once per render via useWatch, not form.watch()
               };
-              const matched = props.schemaOnly ? null : fieldRendererRegistry.resolve(
+              const matched = fieldRendererRegistry.resolve(
                 fieldName,
                 subFieldSchema,
                 subContext,
               );
-              const SubRenderer = props.schemaOnly ? SchemaOnlyFloorRenderer : matched?.renderer ?? SchemaFieldRenderer;
+              const SubRenderer = matched?.renderer ?? SchemaFieldRenderer;
 
               return (
-                <div key={fieldName} className={props.conversationInset}>
-                  {!conversation && idx > 0 && <Separator className="mb-4" />}
+                <div key={fieldName}>
+                  {idx > 0 && <Separator className="mb-4" />}
                   <Controller
                     name={fieldName}
                     control={form.control}
@@ -265,9 +244,7 @@ export function GroupedSetupFormRenderer(props: FieldRendererProps & { schemaOnl
                 <Separator />
                 <div className="flex justify-end">
                   <Button type="submit" disabled={disabled || submitting} className="gap-1.5">
-                    {needsSchedule
-                      ? submitting ? "Continuing…" : "Continue"
-                      : submitting ? "Starting…" : "Save & start run"}
+                    {submitting ? "Starting…" : "Save & start run"}
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Button>
                 </div>

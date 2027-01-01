@@ -125,17 +125,17 @@ describe("cinatra#2398 — extension-registered catalog rows", () => {
   });
 
   it("makes the registered row PASS the (unmodified) global-visibility conjunct", async () => {
-    const bundled = await registerBundled("@cinatra-ai/web-research-skill:web-research", "@cinatra-ai/web-research-skill");
+    const bundled = await registerBundled("@example/desk-research-skill:web-research", "@example/desk-research-skill");
     expect(isGloballyVisibleCatalogRow(bundled)).toBe(true);
   });
 
   it("still REFUSES the same write without the extension flag — the user-authored shape", async () => {
     const custom = await upsertSkill({
       type: "workspace",
-      packageName: "@cinatra-ai/web-research-skill",
+      packageName: "@example/desk-research-skill",
       name: "web-research",
       content: "---\nname: x\n---\nbody",
-      skillId: "@cinatra-ai/web-research-skill:web-research",
+      skillId: "@example/desk-research-skill:web-research",
     });
     expect(custom.isCustom).toBe(true);
     expect(custom.source?.origin).toBe("custom");

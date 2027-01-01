@@ -270,10 +270,9 @@ export async function assignScopeSkill(
       });
       if (result.outcome === "cap_exceeded") return refuse("cap-exceeded");
       if (result.outcome === "assigned") {
-        // POST-COMMIT RECHECK, still under the lifecycle lock. The lock is
-        // process-local, so an uninstall in a sibling process can land between
-        // the revalidation and the commit; a skill that stopped being
-        // assignable must not keep a row. A recheck that throws counts as a
+        // POST-COMMIT RECHECK, still under the lifecycle lock. The lock covers every
+        // server on the database, but the operation goes on when its connection is
+        // lost; a skill that stopped being assignable must not keep a row. A recheck that throws counts as a
         // regression: the row was committed, so "could not confirm" is no yes.
         let regressed = false;
         try {

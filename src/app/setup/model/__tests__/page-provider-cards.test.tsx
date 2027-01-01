@@ -44,7 +44,7 @@ const aiReadyBox = { credentialFresh: false };
 
 vi.mock("@/lib/llm-provider-surfaces", () => ({
   getLlmProviderSurface: () => (surfaceState.installed ? {} : null),
-  getLlmProviderSurfacePackageName: () => null,
+  getLlmProviderSurfacePackageName: () => (surfaceState.installed ? "@example/model-connector" : null),
 }));
 vi.mock("@/lib/setup-readiness-saga", () => ({
   readAnthropicMcpMode: () => "native",

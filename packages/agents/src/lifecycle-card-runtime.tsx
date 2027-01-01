@@ -43,9 +43,11 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactElement,
   type ReactNode,
 } from "react";
+import Link from "next/link";
 
 import {
   parseLifecycleResolveEnvelope,
@@ -1266,6 +1268,48 @@ export function useLifecycleCardAuth(): LifecycleCardAuth | null {
   return useContext(LifecycleCardAuthContext);
 }
 
+/**
+ * LINK POLICY for the one conversation column (cinatra#2683, epic #2564 S8f).
+ *
+ * A link to an app page navigates IN PLACE on `/chat` and on the app's own
+ * pages. That is wrong in the widget: the same column and the same cards render
+ * inside `/embed/assistant`, an iframe on somebody else's site, where a
+ * same-tab navigation replaces the conversation with an app page inside a small
+ * panel. So the destination is unchanged and the TARGET adapts: there the page
+ * opens in a new tab, under the reader's own session.
+ *
+ * It keys off the host's own declaration, so the link policy cannot disagree
+ * with the credential policy. TRUE only where a valid broker credential says,
+ * positively, "this is the widget". The default is the opposite of the request
+ * guard's on purpose: a request sent with the wrong credential leaks, while a
+ * link's target defaulting to "new tab" would change first-party surfaces.
+ */
+export function useBrokerCredentialSurface(): boolean {
+  return useLifecycleCardAuth() !== null;
+}
+
+export type AppRouteLinkProps = Omit<ComponentProps<typeof Link>, "children"> & {
+  children: ReactNode;
+};
+
+/**
+ * A `next/link` to a FIRST-PARTY app route, with the host's link policy applied.
+ * Use it wherever the conversation column or one of its cards links into the
+ * app; a link that is already external keeps its own `target="_blank"`. It only
+ * ever widens a target: it never narrows one and never rewrites an address.
+ */
+export function AppRouteLink({ children, ...props }: AppRouteLinkProps) {
+  const brokered = useBrokerCredentialSurface();
+  return (
+    <Link
+      {...props}
+      {...(brokered ? { target: "_blank", rel: "noreferrer noopener" } : {})}
+    >
+      {children}
+    </Link>
+  );
+}
+
 /** The header the lifecycle routes select their widget branch on. */
 const WIDGET_USER_TOKEN_HEADER = "x-cinatra-widget-user-token";
 
@@ -1452,25 +1496,16 @@ export function useLifecycleCardFrame(): LifecycleCardFrame | null {
 // document, every document declares its palette the same way, and the widget is
 // simply the host where the declaration was never being read.
 
-/** The two palettes the app paints in. `light` is the app's `cinatra` palette. */
+/** The two palettes the app paints in. */
 export type LifecycleColorScheme = "light" | "dark";
 
 /** The root attribute that carries the resolved mode (cinatra#4727): the
  *  app's theme provider writes `data-mode="light|dark"` on the document root. */
 const MODE_ATTRIBUTE = "data-mode";
 
-/** The legacy class each palette is painted with — the `.cinatra` / `.dark`
- *  token blocks in the design package. Kept on the root in step with the mode
- *  until #4728 migrates those blocks; read here as the fallback for a root
- *  that declares a class and no mode. */
-const PALETTE_CLASS: Record<LifecycleColorScheme, string> = {
-  light: "cinatra",
-  dark: "dark",
-};
-
 /**
- * The palette a document root is painting: its `data-mode` first, its legacy
- * class list when no mode is declared.
+ * The palette a document root is painting: its `data-mode`, and nothing else
+ * (cinatra#7928).
  *
  * Pure, and the ONLY rule this mechanism has. The declaration on the root IS
  * the palette, whoever wrote it — the app's theme provider on every shipped
@@ -1481,14 +1516,11 @@ const PALETTE_CLASS: Record<LifecycleColorScheme, string> = {
  * it stood before this mechanism existed.
  */
 export function colorSchemeOfRoot(
-  root: { classList: DOMTokenList; getAttribute(name: string): string | null } | null | undefined,
+  root: { getAttribute(name: string): string | null } | null | undefined,
 ): LifecycleColorScheme | null {
   if (!root) return null;
   const mode = root.getAttribute(MODE_ATTRIBUTE);
-  if (mode === "dark" || mode === "light") return mode;
-  if (root.classList.contains(PALETTE_CLASS.dark)) return "dark";
-  if (root.classList.contains(PALETTE_CLASS.light)) return "light";
-  return null;
+  return mode === "dark" || mode === "light" ? mode : null;
 }
 
 function subscribeToHostPalette(onChange: () => void): () => void {
@@ -1498,7 +1530,7 @@ function subscribeToHostPalette(onChange: () => void): () => void {
   const observer = new MutationObserver(onChange);
   observer.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: [MODE_ATTRIBUTE, "class"],
+    attributeFilter: [MODE_ATTRIBUTE],
   });
   return () => observer.disconnect();
 }
@@ -1731,10 +1763,33 @@ export function useLifecycleCardResolve<K extends LifecycleDataPartViewType>(par
 // PASSIVE. A turn that provides no sink gets no report and the card behaves
 // exactly as it did before this seam existed.
 
-/** The resolved schedule state used for conversation prose. */
+/**
+ * The readings a schedule card's own body can settle into, for the questions
+ * the turn's sentence turns on.
+ *
+ * A THIRD VALUE (cinatra#3174 fix leg 3, criterion 4). Section VI gives the
+ * fired-recurring reading its own line above the card — "It is still recurring,
+ * so the rows below still take a change — it applies to the runs still to
+ * come." — and with two values that reading was reported as `other`, the same
+ * answer a schedule that has never run gives, so the turn drew the never-fired
+ * sentence over a schedule that had fired. The readings the turn has a sentence
+ * for are named; everything else is still `other`.
+ *
+ * AND A FOURTH (cinatra#3174 fix leg 8, criterion 4). Section VI's Cancel
+ * schedule "stops the recurring schedule and then leaves the rows no longer
+ * editable", and that reading gets its own sentence too — see
+ * `RUN_START_SCHEDULE_STOPPED_RECURRING_SENTENCE`. With three values a stopped
+ * schedule was still reported as `fired-recurring`, because the firing that
+ * elects that reading stays true after the stop, so the turn kept the
+ * still-recurring claim standing over a card that had just gone read-only.
+ *
+ * AND A FIFTH (cinatra#2853 fix leg 2). The readings that have not fired —
+ * first shown, configured and expired — are named too: section VI gives them
+ * one sentence of their own, see `RUN_START_SCHEDULE_PROPOSAL_SENTENCE`, so a
+ * card with a body that is neither stopped nor fired reports `never-fired`, and
+ * `other` is left to a card with no reading at all.
+ */
 export type ScheduleCardReading =
-  | "confirmed"
-  | "spent-immediate"
   | "spent-one-off"
   | "fired-recurring"
   | "stopped-recurring"

@@ -7,12 +7,13 @@
  *
  * The existing `validate-agent-json.ts` covers JSON Schema shape, llm-bridge
  * wiring, secrets, untrusted URLs, llm-provider policy. It does NOT enforce
- * pyagentspec's runtime invariants. This module fills that gap with five
+ * pyagentspec's runtime invariants. This module fills that gap with
  * deterministic scans, each producing `ReviewFinding[]` entries with a
  * stable code so failures point at a precise pattern operators can fix.
  *
- * All five scans are SEVERITY: BLOCKER — they describe runtime mount
- * failures, not stylistic concerns. Legacy patterns that are runtime-valid
+ * The scans of `scanOasForRuntimeInvariantFindings` are SEVERITY: BLOCKER — they describe runtime
+ * failures, not stylistic concerns; scripts/audit/extension-coupling-gates.md lists the
+ * few forms that they refuse and the runtime may take. Legacy patterns that are runtime-valid
  * (e.g. agents that declare `agent_run_id` directly everywhere instead of
  * the canonical `cinatra_run_id → agent_run_id` DFE bridge) are passed
  * without warning — this validator catches breakage, not style migration.
@@ -21,8 +22,10 @@
  *   OAS-RUNTIME-001 — ApiNode placeholder/inputs parity mismatch
  *   OAS-RUNTIME-002 — JS-style ternary placeholder in Jinja template
  *   OAS-RUNTIME-003 — integer literal default declared as `"type":"number"`
- *   OAS-RUNTIME-004 — `agent_run_id` propagation broken
- *   OAS-RUNTIME-005 — EndNode output has no upstream source
+ *   OAS-RUNTIME-004 — a call uses `agent_run_id` and does not get the run id
+ *                     from the start step
+ *   OAS-RUNTIME-005 — an input or output of an end step has no source, or an edge into it
+ *                     names no output of a step
  *   OAS-RUNTIME-006 — `/api/llm-bridge` ApiNode lacks `data.cinatra_llm` in source
  *   OAS-RUNTIME-007 — `/api/llm-bridge` ApiNode lacks `data.toolbox_ids` in source
  *   OAS-RUNTIME-008 — `A2AAgent` used for internal/in-process composition (agent_url
@@ -47,7 +50,7 @@
  *                     the same gate inlined as a subflow of an orchestrator)
  *                     cannot drift apart unnoticed.
  *                     It also refuses a review step whose targets the run
- *                     cannot supply (cinatra#4150, scanReviewStepTargets); that
+ *                     cannot supply (cinatra#4150, reviewTargetFindings); that
  *                     rule is also refused at install.
  *   OAS-RUNTIME-014 — a HIDDEN Flow input the run can never carry
  *                     (cinatra#3003). Two notions of "must be supplied" meet
@@ -57,8 +60,9 @@
  *                     `metadata.cinatra.required`. A package that declares an
  *                     input `metadata.cinatra.hidden` (no operator will EVER
  *                     be shown it) and gives it no `default` (the runtime
- *                     demands it anyway) contradicts itself: the only way out
- *                     is a platform supplier — the set in
+ *                     demands it anyway) contradicts itself: the only ways out
+ *                     are a platform supplier and a recorded caller that always
+ *                     gives the input, both listed in
  *                     `scripts/extensions/platform-supplied-flow-inputs.mjs`,
  *                     shared with the dispatcher that writes them. Without
  *                     one, the package installs, arms a schedule, fires, and
@@ -121,8 +125,9 @@
  *                     materialization edge (EndNode `outputs[].cinatra.artifact`
  *                     binding or an `artifact_materialize` passthrough ApiNode).
  *   OAS-RUNTIME-010 — a passthrough object/artifact WRITE node
- *                     (objects_save / objects_update / artifact_materialize)
- *                     consumes an input with no declared DataFlowEdge.
+ *                     (a tool of ARTIFACT_PARITY_WRITE_TOOLS)
+ *                     consumes an input with no declared DataFlowEdge in the
+ *                     flow that lists the node.
  *   OAS-RUNTIME-011 — `metadata.cinatra.riskClass:"read_only"` on a node that
  *                     invokes a write tool (silently ungates a side effect).
  *   OAS-RUNTIME-012 — prompt prose instructing a legacy persistence primitive
@@ -132,7 +137,7 @@
 
 import { Validator } from "@cfworker/json-schema";
 
-import { isLlmBridgeUrl, type ReviewFinding } from "./validate-agent-json";
+import type { ReviewFinding } from "./validate-agent-json";
 import {
   collectArtifactBindingsFromOasDocument,
   collectArtifactImageNodesFromOasDocument,
@@ -140,122 +145,95 @@ import {
   ARTIFACT_MATERIALIZE_TOOL,
   ARTIFACT_PAGE_CAPTURE_TOOL,
   isHostPassthroughUrl,
-  forEachNestedObject,
   NESTING_KEYS,
-  readArtifactReviewTargetsInput,
-  describeRefusedEnvironmentPlaceholders,
-  findRefusedEnvironmentPlaceholdersInDocument,
   componentRefId,
   readContextMarker,
   resolveHeldComponent,
 } from "./artifact-binding";
+import {
+  authoredCatchFindings,
+  CATCH_NODE_KINDS,
+  environmentPlaceholderFindings,
+  forEachRunStep,
+  isModelBridgeApiNode,
+  modelStepPlaceFindings,
+  OPTIONAL_RESERVED_PREFIX,
+} from "../../extensions/check/src/agent-flow.mjs";
 import { SIDE_EFFECT_PATTERNS } from "./trigger-infer-side-effects";
 import { mergeParentLeafCinatra, readPropertyNesting } from "./oas-compiler";
 import {
-  PLATFORM_SUPPLIED_FLOW_INPUTS,
   isExemptFromUnsatisfiableInputCheck,
-  isOnVisibleInputInstallBaseline,
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore — dependency-free .mjs data module (allowJs)
 } from "../../../scripts/extensions/platform-supplied-flow-inputs.mjs";
+import {
+  extractFlow,
+  inferPlaceholderSet,
+  isPlainObject,
+  iterFlowComponents,
+  listedCallsOf,
+} from "../../extensions/check/src/agent-flow-graph.mjs";
+import {
+  readStepToolDeclaration,
+  scanForCinatraLlmInSource,
+  scanForStepToolDeclarations,
+  scanForToolboxIdsInSource,
+  walkApiNodes,
+  walkBridgeApiNodes,
+} from "../../extensions/check/src/agent-flow-model-steps.mjs";
+import type { StepToolDeclaration } from "../../extensions/check/src/agent-flow-model-steps.mjs";
+import type { FlowComponent } from "../../extensions/check/src/agent-flow-graph.mjs";
+import { agentLabelOf, packageNameOf, resolveComponentRef, shortened, unsatisfiableHiddenInputFindings, visibleInputFindings } from "../../extensions/check/src/agent-flow-inputs.mjs";
+import { reviewTargetFindings } from "../../extensions/check/src/agent-flow-review.mjs";
+import {
+  scanAgentRunIdPropagation,
+  scanApiNodePlaceholderInputsParity,
+  scanEndNodeOutputSources,
+  scanForFloatPropertyIntegerDefault,
+  scanForJsTernaryPlaceholders,
+  inputGateMountFindings,
+} from "../../extensions/check/src/agent-flow-runtime.mjs";
+import { walkComponentObjects } from "../../extensions/check/src/agent-flow-graph.mjs";
+import { scanForInternalA2aAgentMisuse } from "../../extensions/check/src/agent-flow-structure.mjs";
+import { OPTIONAL_FAILURE_KINDS, OPTIONAL_REASON_MAX, readOptionalStepShape } from "../../extensions/check/src/agent-flow-optional.mjs";
 
-// pyagentspec's exact placeholder regex from
-// `pyagentspec/templating.TEMPLATE_PLACEHOLDER_REGEXP`. Filtered
-// placeholders (`{{ x | tojson }}`), dotted forms (`{{ obj.field }}`),
-// and JS-ternaries (`{{ x ? a : b }}`) are intentionally INVISIBLE — the
-// inferred placeholder set match must mirror pyagentspec exactly.
-const PLACEHOLDER_REGEX = /\{\{\s*(\w+)\s*\}\}/g;
-
-// `docker/wayflow/agent_loader.py::_substitute_placeholders` fills
-// `{{CINATRA_BASE_URL}}` BEFORE pyagentspec sees the OAS and refuses any other
-// `{{UPPER_CASE}}` name (cinatra#5062; OAS-RUNTIME-017 refuses those here).
-// Any all-caps identifier matching this regex is therefore not treated as a
-// flow input descriptor. Identifier syntax: starts with uppercase letter or
-// underscore; remaining chars are uppercase letters, digits, or underscore
-// (matches the regex in agent_loader.py).
-const ENV_VAR_PLACEHOLDER = /^[A-Z_][A-Z0-9_]*$/;
-
-// JS-style ternary inside Jinja `{{ ... }}` placeholders is broken twice:
-// (a) Jinja conditional syntax uses `if/else`, not `? :`; (b) the names
-// inside the ternary are invisible to the placeholder regex above.
-//
-// Detected with a linear single-pass scanner instead of a backtracking regex.
-// The previous form `/\{\{[^}]*\?[^}]*:[^}]*\}\}/g` has three adjacent
-// unbounded `[^}]*` groups and is polynomial (O(n^2)) on adversarial input such
-// as `"{{".repeat(n)` or `"{{" + "a?".repeat(n)`. This scanner runs over
-// untrusted, author-submitted agent OAS string values (via `walkStrings`), so
-// that blowup is a reachable ReDoS (js/polynomial-redos).
-//
-// `findJsTernaryPlaceholder` is behaviorally identical to the old regex
-// (verified by an 800k-case fuzz, including the exact matched substring): it
-// finds each `{{ ... }}` placeholder body (which, like `[^}]*`, may not contain
-// `}`) and reports the first whose body has a `?` followed later by a `:`.
-function findJsTernaryPlaceholder(text: string): string | null {
-  let i = 0;
-  const n = text.length;
-  while (i < n) {
-    const open = text.indexOf("{{", i);
-    if (open === -1) return null;
-    let j = open + 2;
-    while (j < n && text[j] !== "}") j++;
-    if (j + 1 < n && text[j] === "}" && text[j + 1] === "}") {
-      const inner = text.slice(open + 2, j);
-      const q = inner.indexOf("?");
-      if (q !== -1 && inner.indexOf(":", q + 1) !== -1) {
-        return text.slice(open, j + 2);
-      }
-      // Not a ternary placeholder; keep scanning for a `{{` start after this one.
-      i = open + 2;
-    } else {
-      // No `}}` close before the next `}` (or end of string). The span
-      // [open, j) contains no `}`, so no `{{` start within it can close either;
-      // jump past the scanned span to preserve linear time.
-      i = Math.max(j, open + 2);
-    }
-  }
-  return null;
-}
-
-// Strings sourced from these ApiNode fields produce pyagentspec's inferred
-// placeholder set. Mirrors `ApiNode._get_inferred_inputs()` in the upstream
-// implementation.
-const APINODE_PLACEHOLDER_SOURCES = [
-  "url",
-  "http_method",
-  "api_spec_uri",
-  "data",
-  "query_params",
-  "headers",
-] as const;
+export { CATCH_NODE_KINDS, forEachRunStep, isModelBridgeApiNode, OPTIONAL_RESERVED_PREFIX, readStepToolDeclaration };
+export type { StepToolDeclaration };
 
 // ---------------------------------------------------------------------------
 // Public entry — one scan per invariant; the wrapper that orchestrates them
 // and the integration into `validateOasAgentJson` live below.
 // ---------------------------------------------------------------------------
 
+/** Adds one by one: a document can hold more findings than a call takes arguments. */
+function addEach(findings: ReviewFinding[], found: ReviewFinding[]): void {
+  for (const finding of found) findings.push(finding);
+}
+
 export function scanOasForRuntimeInvariantFindings(
   parsed: Record<string, unknown>,
 ): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
-  findings.push(...scanForJsTernaryPlaceholders(parsed));
-  findings.push(...scanForFloatPropertyIntegerDefault(parsed));
-  findings.push(...scanForCinatraLlmInSource(parsed));
-  findings.push(...scanForToolboxIdsInSource(parsed));
-  findings.push(...scanForStepToolDeclarations(parsed));
-  findings.push(...scanForInternalA2aAgentMisuse(parsed));
-  findings.push(...scanInputMessageGateMountability(parsed));
-  findings.push(...scanReviewStepTargets(parsed));
-  findings.push(...scanModelStepsOutsideRunSteps(parsed));
-  findings.push(...scanEnvironmentPlaceholders(parsed, describeAgentForFindings(parsed)));
-  findings.push(...scanAuthoredCatchConstructs(parsed));
+  const add = (found: ReviewFinding[]) => addEach(findings, found);
+  add(scanForJsTernaryPlaceholders(parsed));
+  add(scanForFloatPropertyIntegerDefault(parsed));
+  add(scanForCinatraLlmInSource(parsed));
+  add(scanForToolboxIdsInSource(parsed));
+  add(scanForStepToolDeclarations(parsed));
+  add(scanForInternalA2aAgentMisuse(parsed));
+  add(inputGateMountFindings(parsed));
+  add(reviewTargetFindings(parsed));
+  add(modelStepPlaceFindings(parsed));
+  add(environmentPlaceholderFindings(parsed, agentLabelOf(parsed)));
+  add(authoredCatchFindings(parsed));
   // Placeholder/inputs parity + agent_run_id propagation + EndNode source
   // all walk the per-Flow graph, so we compose them per-Flow component.
   for (const flow of iterFlowComponents(parsed)) {
-    findings.push(...scanApiNodePlaceholderInputsParity(flow));
-    findings.push(...scanAgentRunIdPropagation(flow));
-    findings.push(...scanEndNodeOutputSources(flow));
+    add(scanApiNodePlaceholderInputsParity(flow));
+    add(scanAgentRunIdPropagation(flow));
+    add(scanEndNodeOutputSources(flow));
   }
-  findings.push(...scanOasForVisibleInputContractFindings(parsed));
+  add(scanOasForVisibleInputContractFindings(parsed));
   // OAS-RUNTIME-014 scans the START-CONVERSATION surface only — the TOP-LEVEL
   // Flow. That is the one input set the A2A start message has to satisfy. A
   // nested subflow's inputs are fed by its parent's DataFlowEdges, never by the
@@ -264,543 +242,15 @@ export function scanOasForRuntimeInvariantFindings(
   if (parsed.component_type === "Flow") {
     const rootFlow = extractFlow(parsed);
     if (rootFlow) {
-      findings.push(
-        ...scanUnsatisfiableFlowInputs(
-          rootFlow,
-          describeAgentForFindings(parsed),
-          resolvePackageName(parsed),
+      const packageName = packageNameOf(parsed);
+      add(
+        unsatisfiableHiddenInputFindings(rootFlow, agentLabelOf(parsed), (title) =>
+          isExemptFromUnsatisfiableInputCheck(packageName, title),
         ),
       );
     }
   }
   return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 1 — ApiNode placeholder/inputs parity (OAS-RUNTIME-001).
-// ---------------------------------------------------------------------------
-
-function scanApiNodePlaceholderInputsParity(
-  flow: FlowComponent,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  for (const node of flow.apiNodes) {
-    // Parity only applies when `inputs` is explicitly declared on the
-    // ApiNode. If absent, pyagentspec auto-infers every placeholder name
-    // as a string input — no parity check is meaningful.
-    if (!node.inputsExplicit) continue;
-    const inferredPlaceholders = inferPlaceholderSet(node.placeholderSourceText);
-    const declared = new Set(node.inputTitles);
-
-    const missing = setDiff(inferredPlaceholders, declared);
-    const extra = setDiff(declared, inferredPlaceholders);
-
-    if (missing.size > 0) {
-      findings.push({
-        code: "OAS-RUNTIME-001",
-        severity: "blocker",
-        message:
-          `ApiNode "${node.id}" references {{ ${[...missing].join(" }}, {{ ")} }} ` +
-          `via url/data/query_params/headers but does not declare ` +
-          `[${[...missing].map((t) => `"${t}"`).join(", ")}] in inputs[]. ` +
-          `pyagentspec will reject this at mount: ` +
-          `"received a property titled '<name>' but expected only properties with the titles: [...]". ` +
-          `Either add the missing input(s) to the ApiNode inputs[], or remove ` +
-          `the unmatched {{ ... }} placeholder(s) from the template body. ` +
-          `(Filtered placeholders like {{ x | tojson }} are invisible to ` +
-          `pyagentspec's regex — use a {# pyagentspec-input-hint: {{ name }} #} ` +
-          `comment sentinel to expose the names while preserving the filter; ` +
-          `see docs/developing-agents.md.)`,
-        location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
-        source: "deterministic",
-      });
-    }
-    if (extra.size > 0) {
-      findings.push({
-        code: "OAS-RUNTIME-001",
-        severity: "blocker",
-        message:
-          `ApiNode "${node.id}" declares ` +
-          `[${[...extra].map((t) => `"${t}"`).join(", ")}] in inputs[] but ` +
-          `the template body has no matching bare {{ name }} placeholder for ` +
-          `${[...extra].map((t) => `"${t}"`).join(" / ")}. pyagentspec will reject ` +
-          `this at mount: "ApiNode component received a property titled '<name>' " +
-          "but expected only properties with the titles: [...]". Either remove ` +
-          `the dead input(s) from inputs[], OR if the value is actually used ` +
-          `via a filter (e.g. {{ ${[...extra][0]} | tojson }}), add a ` +
-          `{# pyagentspec-input-hint: {{ ${[...extra][0]} }} #} comment sentinel ` +
-          `to the template body. (Comment sentinels are invisible at render time ` +
-          `but match pyagentspec's regex; see docs/developing-agents.md.)`,
-        location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
-        source: "deterministic",
-      });
-    }
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 2 — JS-ternary placeholders (OAS-RUNTIME-002).
-// ---------------------------------------------------------------------------
-
-function scanForJsTernaryPlaceholders(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  walkStrings(parsed, (text, path) => {
-    const match = findJsTernaryPlaceholder(text);
-    if (match !== null) {
-      findings.push({
-        code: "OAS-RUNTIME-002",
-        severity: "blocker",
-        message:
-          `Found JS-style ternary inside Jinja placeholder at ${path}: ` +
-          `"${match}". This is broken twice — (a) Jinja conditional ` +
-          `syntax uses {{ a if cond else b }}, not the JS \`? :\` form, ` +
-          `so rendering raises a TemplateSyntaxError at runtime; (b) the ` +
-          `names inside the ternary are invisible to pyagentspec's ` +
-          `placeholder regex, so inputs declared in inputs[] will look ` +
-          `"extra" and pyagentspec will reject the ApiNode at mount. ` +
-          `Rewrite as {{ ' Title: ' + title if title else '' }} and (if ` +
-          `the variable is still declared in inputs[]) add a ` +
-          `{# pyagentspec-input-hint: {{ name }} #} comment sentinel. See ` +
-          `docs/developing-agents.md.`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-  });
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 3 — FloatProperty integer-default mismatch (OAS-RUNTIME-003).
-// ---------------------------------------------------------------------------
-
-function scanForFloatPropertyIntegerDefault(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  walkPropertyDescriptors(parsed, (descriptor, path) => {
-    if (descriptor.type !== "number") return;
-    if (!("default" in descriptor)) return;
-    const d = descriptor.default;
-    if (typeof d !== "number") return;
-    if (!Number.isInteger(d)) return;
-    const title =
-      typeof descriptor.title === "string" ? descriptor.title : "<unknown>";
-    findings.push({
-      code: "OAS-RUNTIME-003",
-      severity: "blocker",
-      message:
-        `Property "${title}" at ${path} declares "type":"number" with an ` +
-        `integer literal default (${d}). pyagentspec maps "type":"number" ` +
-        `to FloatProperty, and constructing FloatProperty(default_value=${d}) ` +
-        `with an integer literal raises "Error when initializing: ` +
-        `FloatProperty(...)" at mount. Change "type":"integer" (preferred ` +
-        `when the field semantically holds a count), or supply a float ` +
-        `default (e.g. ${d}.0). Applies to inputs[], outputs[], EndNode ` +
-        `passthroughs, and ApiNode inputs/outputs equally — a single ` +
-        `missed location is enough to fail the mount. See docs/developing-agents.md.`,
-      location: path,
-      source: "deterministic",
-    });
-  });
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 6 — cinatra_llm in source for every /api/llm-bridge ApiNode
-// (OAS-RUNTIME-006).
-//
-// WayFlow's loader reads source OAS directly. The
-// compile-time `injectCinatraLlmIntoApiNodes` (oas-compiler.ts) only runs
-// during `agent_source_compile` / `agent_source_publish`. If the source
-// OAS lacks `data.cinatra_llm` on a `/api/llm-bridge` ApiNode, the
-// runtime body sent to the bridge has no provider hint → bridge falls
-// through to the OpenAI default route (`dispatch.kind === "passthrough"`).
-// That route depends on the Cinatra MCP tool list being reachable; when
-// the operator's MCP tunnel is down, the bridge returns HTTP 500 with
-// `424 Failed Dependency — Error retrieving tool list from MCP server`.
-//
-// Agents that need a specific provider/capability (e.g. media-transcript
-// → Gemini media_input) MUST declare `data.cinatra_llm` directly in
-// source. Generic OpenAI agents should too — declaring the provider in
-// source makes the dependency on MCP availability explicit and lets the
-// bridge skip the toolbox-resolution path for non-`cinatra-mcp` tools.
-//
-// Architectural rule: source OAS must be runtime-complete.
-// Compiler/publisher transforms can validate, normalize, or backfill for
-// publication, but cannot be the only place required runtime fields appear.
-// ---------------------------------------------------------------------------
-
-function scanForCinatraLlmInSource(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  // The rule only fires when the agent declares top-level
-  // `metadata.cinatra.llm` — that's the trigger for the compile-time
-  // `injectCinatraLlmIntoApiNodes` pass. Without top-level llm, the
-  // agent legitimately uses the bridge's passthrough OpenAI default,
-  // and there's nothing for compile-time to inject. The architectural
-  // rule bans "compile-time is the only place required runtime fields
-  // appear"; if there's no compile-time injection expected, the rule has
-  // nothing to enforce.
-  const topLevelLlm = (parsed.metadata as
-    | { cinatra?: { llm?: unknown } }
-    | undefined)?.cinatra?.llm;
-  if (!isPlainObject(topLevelLlm)) return [];
-
-  const findings: ReviewFinding[] = [];
-  walkBridgeApiNodes(parsed, (node, path) => {
-    const data = isPlainObject(node.data)
-      ? (node.data as Record<string, unknown>)
-      : null;
-    const hasCinatraLlm =
-      data !== null && isPlainObject(data.cinatra_llm);
-    if (hasCinatraLlm) return;
-    const id =
-      typeof node.id === "string" ? node.id : (node.name as string) ?? "<unknown>";
-    findings.push({
-      code: "OAS-RUNTIME-006",
-      severity: "blocker",
-      message:
-        `ApiNode "${id}" at ${path} targets /api/llm-bridge and the agent ` +
-        `declares top-level metadata.cinatra.llm, but the ApiNode does ` +
-        `not carry data.cinatra_llm in source. WayFlow loads source OAS ` +
-        `directly; the compile-time ` +
-        `injectCinatraLlmIntoApiNodes pass only runs during ` +
-        `agent_source_compile/publish and never reaches the runtime body. ` +
-        `Add data.cinatra_llm: { preferredProvider, preferredModel, ` +
-        `capabilityRequired? } to the ApiNode's data block matching the ` +
-        `top-level metadata.cinatra.llm declaration. See ` +
-        `packages/agents/src/__tests__/source-oas-cinatra-llm-injection.test.ts ` +
-        `for the contract.`,
-      location: path,
-      source: "deterministic",
-    });
-  });
-  return findings;
-}
-
-function walkBridgeApiNodes(
-  parsed: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, path: string) => void,
-): void {
-  walkApiNodes(parsed, (node, path) => {
-    const url = node.url;
-    if (typeof url === "string" && url.includes("/api/llm-bridge")) {
-      visit(node, path);
-    }
-  });
-}
-
-/** Every ApiNode of a flow document, nested subflows included, whatever its target. */
-function walkApiNodes(
-  parsed: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, path: string) => void,
-): void {
-  forEachRunStep(parsed, ({ node, path }) => {
-    if (node.component_type === "ApiNode") visit(node, path);
-  });
-}
-
-/** A component the run reads as a step: where it sits, its holder and its identity. */
-export type RunStep = {
-  node: Record<string, unknown>;
-  path: string;
-  /** The path of the holder the step sits in ($referenced_components, subflow, subflows), "$" for the root. */
-  holder: string;
-  /** The step's identity at run time: its `id`. Steps that share an id are one step to the run. */
-  id: string | null;
-};
-
-/**
- * cinatra#4897: the one traversal of the steps the run reads. The run decides
- * whether a step exists (hasApiNodeStep) and what tools it declares
- * (findStepToolDeclaration) over these components only, by their id; a model
- * step anywhere else is unknown to the run (step_tool_step_unknown).
- */
-export function forEachRunStep(document: unknown, visit: (step: RunStep) => void): void {
-  if (!isPlainObject(document)) return;
-  walkFlowComponents(document, (node, path, holder) =>
-    visit({ node, path, holder, id: typeof node.id === "string" && node.id !== "" ? node.id : null }),
-  );
-}
-
-/**
- * Every flow component of a flow document (an object with a string
- * `component_type`), nested subflows included. The walk follows only the
- * component links ($referenced_components, subflow, a ParallelFlowNode's
- * subflows), never a node's payload (data, metadata, inputs, outputs).
- */
-function walkFlowComponents(
-  parsed: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, path: string, holder: string) => void,
-): void {
-  function go(node: unknown, path: string, holder: string): void {
-    if (!isPlainObject(node)) return;
-    const o = node as Record<string, unknown>;
-    if (typeof o.component_type === "string") {
-      visit(o, path, holder);
-    }
-    const refs = o.$referenced_components;
-    if (isPlainObject(refs)) {
-      for (const [k, v] of Object.entries(refs as Record<string, unknown>)) {
-        go(v, `${path}.$referenced_components.${k}`, `${path}.$referenced_components`);
-      }
-    }
-    // Subflow on a FlowNode
-    const subflow = o.subflow;
-    if (isPlainObject(subflow)) {
-      go(subflow, `${path}.subflow`, `${path}.subflow`);
-    }
-    // Supported parallel flows may inline Flow objects instead of referencing
-    // them from $referenced_components. Keep their indexed paths in findings.
-    if (o.component_type === "ParallelFlowNode" && Array.isArray(o.subflows)) {
-      o.subflows.forEach((inlineFlow, index) => {
-        go(inlineFlow, `${path}.subflows[${index}]`, `${path}.subflows`);
-      });
-    }
-    // cinatra#6415: the runtime library's catch node holds the step it wraps under
-    // `flow` (the loader's wrapping of an optional step); the loader's own key list
-    // (_NESTING_KEYS) and NESTING_KEYS include it.
-    if (o.component_type === "PluginCatchExceptionNode" && isPlainObject(o.flow)) {
-      go(o.flow, `${path}.flow`, `${path}.flow`);
-    }
-  }
-  go(parsed, "$", "$");
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 16 — a model step in a holder the run does not read steps from
-// (OAS-RUNTIME-016, cinatra#4897). The run knows a step only through
-// forEachRunStep; a model-bridge ApiNode written anywhere else (an inline
-// `nodes` entry, an agent's tools, a tool's flow) has its calls refused at run
-// time with step_tool_step_unknown, or, when a read step carries the same id,
-// answered with that step's declaration. The search follows ONLY the keys
-// through which the specification nests components; a node's request payload
-// (data, body, config, headers, metadata, ...) is never entered, so an object
-// that merely looks like a step inside it is not one. It reports only a step the
-// graph can reach: from the root, through those keys and through `$component_ref`
-// into `$referenced_components` (every level of which is one registry). An entry
-// nothing reachable refers to is never instantiated, so it is not a step of any
-// run. Bounded work: one walk of the run's traversal, one walk of the nesting
-// keys and one walk of the references, each component once.
-// ---------------------------------------------------------------------------
-
-function scanModelStepsOutsideRunSteps(parsed: Record<string, unknown>): ReviewFinding[] {
-  const read = new Set<object>();
-  const readIds = new Map<string, string>();
-  forEachRunStep(parsed, ({ node, path, id }) => {
-    read.add(node);
-    if (id !== null && isModelBridgeApiNode(node) && !readIds.has(id)) readIds.set(id, path);
-  });
-
-  // One walk of the nesting keys: the registry (every `$referenced_components`
-  // entry of every level, by its name) and each model step the run does not read,
-  // with where it is written.
-  const registry = new Map<string, Record<string, unknown>[]>();
-  const unread: Array<{ node: Record<string, unknown>; path: string; holder: string }> = [];
-  forEachNestedObject(parsed, (value, path, holder, refName) => {
-    // A map of components: each entry sits in the map.
-    if (refName !== undefined) registry.set(refName, [...(registry.get(refName) ?? []), value]);
-    if (isModelBridgeApiNode(value) && !read.has(value)) unread.push({ node: value, path, holder });
-  });
-  if (unread.length === 0) return [];
-
-  // One walk of the references: from the root, through the nesting keys, and
-  // through a `$component_ref` into the registry. `$referenced_components` itself
-  // is not entered (an entry is reached only by a reference to it), and a payload
-  // key is never followed, so a reference written there reaches nothing. A
-  // component is visited once, which also ends a reference cycle.
-  const reached = new Set<object>();
-  function reach(value: unknown): void {
-    if (Array.isArray(value)) {
-      value.forEach(reach);
-      return;
-    }
-    if (!isPlainObject(value)) return;
-    const ref = value.$component_ref;
-    if (typeof ref === "string") {
-      for (const target of registry.get(ref) ?? []) reach(target);
-      return;
-    }
-    if (reached.has(value)) return;
-    reached.add(value);
-    for (const key of NESTING_KEYS) {
-      if (key !== "$referenced_components" && Object.prototype.hasOwnProperty.call(value, key)) reach(value[key]);
-    }
-  }
-  reach(parsed);
-
-  const findings: ReviewFinding[] = [];
-  for (const { node, path, holder } of unread) {
-    if (!reached.has(node)) continue;
-    const id = typeof node.id === "string" && node.id !== "" ? node.id : null;
-    const twin = id !== null ? readIds.get(id) : undefined;
-    findings.push({
-      code: "OAS-RUNTIME-016",
-      severity: "blocker",
-      message:
-        `Model step "${gateLabel(node)}" at ${path} sits in ${holder}, which the run ` +
-        `does not read steps from (the run reads steps only from $referenced_components, ` +
-        `a subflow and a ParallelFlowNode's subflows). ` +
-        (twin
-          ? `Its id is also carried by the step at ${twin}, so its calls would be answered with that step's declaration. `
-          : `Its calls are refused at run time (step_tool_step_unknown). `) +
-        `Move the step into $referenced_components and reference it with $component_ref.`,
-      location: path,
-      source: "deterministic",
-    });
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 7 — toolbox_ids in source for every /api/llm-bridge ApiNode
-// (OAS-RUNTIME-007). Same shape as OAS-RUNTIME-006 for cinatra_llm —
-// `propagateToolboxesIntoApiNodes` (oas-compiler.ts) runs only at
-// compile time, but WayFlow loads source. Without `data.toolbox_ids`
-// in source, the bridge defaults to `["cinatra-mcp"]` and the agent's
-// declared toolbox restriction (e.g. `["web_search"]`) is silently
-// lost — bridge then shapes the full ~130-primitive MCP suite into the
-// LLM call instead of the narrow set the author intended.
-//
-// Only fires when top-level `metadata.cinatra.toolboxes` is declared
-// (the trigger for compile-time propagation). Agents that don't declare
-// toolboxes are passthrough to the default and unaffected.
-// ---------------------------------------------------------------------------
-
-function scanForToolboxIdsInSource(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const topLevel = (parsed.metadata as
-    | { cinatra?: { toolboxes?: unknown } }
-    | undefined)?.cinatra?.toolboxes;
-  if (!Array.isArray(topLevel) || topLevel.length === 0) return [];
-  if (!topLevel.every((t) => typeof t === "string")) return [];
-
-  const findings: ReviewFinding[] = [];
-  walkBridgeApiNodes(parsed, (node, path) => {
-    const data = isPlainObject(node.data)
-      ? (node.data as Record<string, unknown>)
-      : null;
-    const hasToolboxIds =
-      data !== null && Array.isArray(data.toolbox_ids);
-    if (hasToolboxIds) return;
-    const id =
-      typeof node.id === "string" ? node.id : (node.name as string) ?? "<unknown>";
-    findings.push({
-      code: "OAS-RUNTIME-007",
-      severity: "blocker",
-      message:
-        `ApiNode "${id}" at ${path} targets /api/llm-bridge and the agent ` +
-        `declares top-level metadata.cinatra.toolboxes, but the ApiNode ` +
-        `does not carry data.toolbox_ids in source. WayFlow loads source ` +
-        `OAS directly; the compile-time ` +
-        `propagateToolboxesIntoApiNodes pass only runs during ` +
-        `agent_source_compile/publish and never reaches the runtime body. ` +
-        `Without source-side data.toolbox_ids, the bridge defaults to ` +
-        `["cinatra-mcp"] and your declared toolbox restriction is silently ` +
-        `lost. Add data.toolbox_ids: [...] to the ApiNode's data block ` +
-        `matching the top-level metadata.cinatra.toolboxes declaration.`,
-      location: path,
-      source: "deterministic",
-    });
-  });
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 15 — a model-bridge step's declared tool list (OAS-RUNTIME-015).
-//
-// A model-bridge ApiNode may carry `metadata.cinatra.tools`: the list of the
-// application's tools the step uses. The list is read by the step's id and
-// validated with the flow. Names are checked for their form only; which names
-// the application serves is decided where the tools are served. Since
-// cinatra#6459 the run's offer does not read the list: the step is offered every
-// tool, built-in tools and skills included. Two readers still read it: the
-// publish decision's binding of an action to its step
-// (run-action-decision-consumption.ts), and a model step inside an optional step
-// (findOptionalStepToolLimit), which the optional-step check admitted as
-// read-only on exactly its list.
-// ---------------------------------------------------------------------------
-
-export type StepToolDeclaration =
-  | { kind: "undeclared" }
-  | { kind: "declared"; tools: string[] }
-  | { kind: "invalid"; reason: string };
-
-// A model step is an ApiNode whose url PATH ends at the bridge route: the
-// predicate of the llm-bridge wiring scan in validate-agent-json, read on the url
-// without its query, fragment and trailing slash (WayFlow signs a step's call by
-// the url it requests, and the bridge answers it whatever follows the path).
-// `/api/llm-bridge?x=1`, `/api/llm-bridge#a` and `/api/llm-bridge/` are model
-// steps; an ordinary ApiNode such as `/api/llm-bridge/status` is not one.
-export function isModelBridgeApiNode(node: Record<string, unknown>): boolean {
-  return (
-    node.component_type === "ApiNode" &&
-    typeof node.url === "string" &&
-    isLlmBridgeUrl(urlPathOf(node.url))
-  );
-}
-
-/** The url up to its first `?` or `#`, without trailing slashes. Plain index work, no pattern. */
-function urlPathOf(url: string): string {
-  const query = url.indexOf("?");
-  const fragment = url.indexOf("#");
-  let end = url.length;
-  if (query !== -1) end = query;
-  if (fragment !== -1 && fragment < end) end = fragment;
-  while (end > 0 && url.charCodeAt(end - 1) === 47 /* "/" */) end -= 1;
-  return url.slice(0, end);
-}
-
-function carriesStepToolKey(node: Record<string, unknown>): boolean {
-  const metadata = node.metadata;
-  if (!isPlainObject(metadata)) return false;
-  const cinatra = metadata.cinatra;
-  if (!isPlainObject(cinatra)) return false;
-  return Object.prototype.hasOwnProperty.call(cinatra, "tools");
-}
-
-/**
- * Reads the tool list a node declares under `metadata.cinatra.tools`.
- * `undeclared`: the node carries no such key. `declared`: a list of distinct,
- * non-empty, lower-case names without whitespace, kept in written order (an
- * empty list declares no tools). `invalid`: anything else, with a short reason.
- */
-export function readStepToolDeclaration(node: unknown): StepToolDeclaration {
-  if (!isPlainObject(node) || !carriesStepToolKey(node)) {
-    return { kind: "undeclared" };
-  }
-  const value = ((node.metadata as Record<string, unknown>).cinatra as Record<
-    string,
-    unknown
-  >).tools;
-  if (!Array.isArray(value)) {
-    return { kind: "invalid", reason: "the value is not a list" };
-  }
-  const seen = new Set<string>();
-  for (const entry of value) {
-    if (typeof entry !== "string") {
-      return { kind: "invalid", reason: "an entry is not a text value" };
-    }
-    if (entry.trim() === "") {
-      return { kind: "invalid", reason: "an entry is empty or blank" };
-    }
-    if (/\s/.test(entry)) {
-      return { kind: "invalid", reason: `the entry "${entry}" contains whitespace` };
-    }
-    if (entry !== entry.toLowerCase()) {
-      return { kind: "invalid", reason: `the entry "${entry}" contains upper-case letters` };
-    }
-    if (seen.has(entry)) {
-      return { kind: "invalid", reason: `the entry "${entry}" is written more than once` };
-    }
-    seen.add(entry);
-  }
-  return { kind: "declared", tools: [...(value as string[])] };
 }
 
 /**
@@ -962,1151 +412,13 @@ export function findOptionalDeclarationOnPath(document: unknown, stepId: string)
   return { kind: "none" };
 }
 
-function scanForStepToolDeclarations(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  const idOf = (node: Record<string, unknown>): string =>
-    typeof node.id === "string" ? node.id : (node.name as string) ?? "<unknown>";
-
-  // (a) a model-bridge step whose declaration is not of the accepted form,
-  // and the ids the model-bridge steps carry.
-  const stepsById = new Map<string, Array<{ path: string; declares: boolean }>>();
-  walkBridgeApiNodes(parsed, (node, path) => {
-    const reading = readStepToolDeclaration(node);
-    if (reading.kind === "invalid") {
-      findings.push({
-        code: "OAS-RUNTIME-015",
-        severity: "blocker",
-        message:
-          `ApiNode "${idOf(node)}" at ${path} targets /api/llm-bridge and its ` +
-          `metadata.cinatra.tools declaration is not accepted: ${reading.reason}. ` +
-          `The form is metadata.cinatra.tools: a list of distinct lower-case ` +
-          `tool names of the application.`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-    if (typeof node.id === "string") {
-      const steps = stepsById.get(node.id) ?? [];
-      steps.push({ path, declares: reading.kind === "declared" });
-      stepsById.set(node.id, steps);
-    }
-  });
-
-  // (b) the key on a node that is not a model-bridge step. The top-level
-  // document is not a step and is left as it is read elsewhere.
-  function walkOtherNodes(node: unknown, path: string, isRoot: boolean): void {
-    if (!isPlainObject(node)) return;
-    if (!isRoot && !isModelBridgeApiNode(node) && carriesStepToolKey(node)) {
-      findings.push({
-        code: "OAS-RUNTIME-015",
-        severity: "blocker",
-        message:
-          `Node "${idOf(node)}" at ${path} carries metadata.cinatra.tools; the ` +
-          `key is read on model-bridge steps only (an ApiNode whose url targets ` +
-          `/api/llm-bridge). Declare the tools on the model-bridge step that uses them.`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-    const refs = node.$referenced_components;
-    if (isPlainObject(refs)) {
-      for (const [k, v] of Object.entries(refs)) {
-        walkOtherNodes(v, `${path}.$referenced_components.${k}`, false);
-      }
-    }
-    if (isPlainObject(node.subflow)) {
-      walkOtherNodes(node.subflow, `${path}.subflow`, false);
-    }
-    if (node.component_type === "ParallelFlowNode" && Array.isArray(node.subflows)) {
-      node.subflows.forEach((inlineFlow, index) => {
-        walkOtherNodes(inlineFlow, `${path}.subflows[${index}]`, false);
-      });
-    }
-    if (node.component_type === "PluginCatchExceptionNode" && isPlainObject(node.flow)) {
-      walkOtherNodes(node.flow, `${path}.flow`, false);
-    }
-  }
-  walkOtherNodes(parsed, "$", true);
-
-  // (c) model-bridge steps that share an id while one of them declares: a
-  // declaration is read by the step's id, so each such step needs its own.
-  for (const [id, steps] of stepsById) {
-    if (steps.length < 2 || !steps.some((s) => s.declares)) continue;
-    findings.push({
-      code: "OAS-RUNTIME-015",
-      severity: "blocker",
-      message:
-        `Model-bridge steps share the id "${id}" (${steps
-          .map((s) => s.path)
-          .join(", ")}) and at least one of them declares metadata.cinatra.tools. ` +
-        `A step's declaration is read by its id, so each model-bridge step that ` +
-        `declares tools carries an id of its own.`,
-      location: steps[0]!.path,
-      source: "deterministic",
-    });
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 8 — Internal A2AAgent misuse (OAS-RUNTIME-008).
-//
-// A2A is the cross-instance / external agent protocol. Using `A2AAgent` for
-// INTERNAL sub-agent composition inside the same WayFlow process is wrong
-// for two reasons:
-//   1. wayflowcore's AgentExecutionStep explicitly rejects typed `outputs`
-//      on AgentNodes wrapping A2AAgent ("Only Agent, ManagerWorkers and
-//      Swarm in AgentExecutionStep supports setting outputs ... A2AAgent ...
-//      set the outputs to None"). The topology cannot return typed findings
-//      to a parent flow.
-//   2. It's wasted indirection — HTTP round-trip + serialization + another
-//      deserialization for components already loaded in the same process.
-//
-// Canonical replacement patterns (use one):
-//   - `FlowNode` with a subflow that vendors the child's Flow content with
-//     prefixed node IDs (email-outreach-agent has working examples).
-//   - A deterministic MCP primitive that orchestrates the call (TypeScript
-//     handler that invokes child agents in-process and returns a structured
-//     result). Best when the parent is a thin orchestrator with no HITL
-//     surface of its own.
-//
-// Scope: blocker fires only when the A2AAgent's `agent_url` points back into
-// the same Cinatra instance (internal composition). External / cross-
-// instance A2A is the legitimate use case and is left untouched — the
-// scanner does NOT globally ban A2AAgent.
-//
-// Internal-URL signals (any one triggers the blocker):
-//   - `{{CINATRA_BASE_URL}}` template placeholder
-//   - `localhost`, `127.0.0.1`, `0.0.0.0`, `::1` host (IPv4 + IPv6 loopback)
-//   - `host.docker.internal` (docker-compose self-call)
-//   - the `/api/a2a/agents/...` route prefix (ANY host) — this is Cinatra's
-//     own internal A2A proxy route gated by CINATRA_BRIDGE_TOKEN; external
-//     A2A traffic NEVER reaches it (per https://docs.cinatra.ai/references/platform/cross-instance-collaboration/).
-//     A tunnel/public hostname pointing at this prefix
-//     is still same-instance internal composition.
-//   - relative URLs starting with `/api/a2a/agents/` (no scheme)
-//
-// External cross-instance A2A uses different route shapes (typically
-// `/api/a2a` at the root, not `/api/a2a/agents/<vendor>/<slug>`) — the
-// scanner does NOT touch those.
-// ---------------------------------------------------------------------------
-
-const INTERNAL_A2A_HOST_PATTERNS: RegExp[] = [
-  /\{\{\s*CINATRA_BASE_URL\s*\}\}/,
-  /https?:\/\/localhost(?::\d+)?(?:\/|$)/i,
-  /https?:\/\/127\.0\.0\.1(?::\d+)?(?:\/|$)/i,
-  /https?:\/\/0\.0\.0\.0(?::\d+)?(?:\/|$)/i,
-  /https?:\/\/\[::1\](?::\d+)?(?:\/|$)/i,
-  /https?:\/\/host\.docker\.internal(?::\d+)?(?:\/|$)/i,
-];
-
-const CINATRA_A2A_ROUTE_PREFIX = "/api/a2a/agents/";
-
-function isInternalA2aUrl(agentUrl: string): "internal" | "external" {
-  for (const pattern of INTERNAL_A2A_HOST_PATTERNS) {
-    if (pattern.test(agentUrl)) return "internal";
-  }
-  // The Cinatra A2A route prefix is internal-composition plumbing regardless
-  // of host. Per https://docs.cinatra.ai/references/platform/cross-instance-collaboration/, external A2A
-  // traffic uses `/api/a2a` (no `/agents/` segment) and `/api/a2a/agents/`
-  // is gated by CINATRA_BRIDGE_TOKEN — it's an internal WayFlow proxy.
-  // A tunnel/public-host URL targeting this prefix is the realistic
-  // failure mode the scanner is meant to stop. Treat as blocker.
-  if (agentUrl.includes(CINATRA_A2A_ROUTE_PREFIX)) return "internal";
-  return "external";
-}
-
-function scanForInternalA2aAgentMisuse(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-
-  // Walk every object/array position so inline A2AAgent declarations under
-  // AgentNode.agent, nodes[], subflow refs, etc. are caught — not just the
-  // canonical $referenced_components keying. The OAS author can place an
-  // A2AAgent anywhere in the tree; the scanner must follow.
-  function visit(node: unknown, path: string): void {
-    if (Array.isArray(node)) {
-      node.forEach((item, idx) => visit(item, `${path}[${idx}]`));
-      return;
-    }
-    if (!isPlainObject(node)) return;
-    const o = node as Record<string, unknown>;
-
-    if (o.component_type === "A2AAgent") {
-      const agentUrl = typeof o.agent_url === "string" ? o.agent_url : "";
-      const classification = isInternalA2aUrl(agentUrl);
-      const id =
-        typeof o.id === "string" ? o.id : (o.name as string) ?? "<unknown>";
-
-      if (classification === "internal") {
-        findings.push({
-          code: "OAS-RUNTIME-008",
-          severity: "blocker",
-          message:
-            `A2AAgent "${id}" at ${path} targets an internal URL (` +
-            `${agentUrl || "<empty agent_url>"}). A2A is the cross-instance/` +
-            `external protocol; internal sub-agent composition must use ` +
-            `FlowNode subflow inlining (the email-outreach-agent pattern) ` +
-            `or a deterministic MCP primitive. wayflowcore's ` +
-            `AgentExecutionStep explicitly rejects typed outputs on AgentNodes ` +
-            `wrapping A2AAgent, so this topology cannot return findings to a ` +
-            `parent flow. See packages/agents/src/validate-oas-runtime-invariants.ts ` +
-            `OAS-RUNTIME-008 ` +
-            `for the architectural rule.`,
-          location: path,
-          source: "deterministic",
-        });
-      }
-    }
-
-    // Recurse into every key/value (not just $referenced_components).
-    for (const [k, v] of Object.entries(o)) {
-      visit(v, `${path}.${k}`);
-    }
-  }
-
-  visit(parsed, "$");
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 13 — HITL gate mountability on the pinned runtime (OAS-RUNTIME-013).
-//
-// This mirrors, on the HOST side, exactly what the WayFlow loader shim
-// `_reconcile_input_message_gates` (docker/wayflow/agent_loader.py, cinatra#1830)
-// can and cannot repair, so an OAS that the container refuses to mount is
-// rejected at authoring/CI time instead of at boot.
-//
-// Every rule below is grounded in an observed pyagentspec==26.1.2 outcome
-// (see docker/wayflow/tests/test_gate_mount_both_paths.py, which asserts the
-// same cases against the real runtime):
-//
-//   declared `inputs`, plain unique identifier titles   → shim repairs, MOUNTS
-//   declared `inputs` + non-identifier title            → shim declines, REJECTED
-//   declared `inputs` + duplicate titles                → shim declines, REJECTED
-//   declared `inputs` + a TRUTHY message_template       → shim skips, REJECTED
-//   declared `inputs` + a FALSY message_template
-//     (null / false / 0 / "" / [] / {})                 → shim OVERWRITES it, MOUNTS
-//   declared `inputs` + a `message` (with or without a
-//     matching placeholder)                             → shim repairs, MOUNTS
-//   more than one declared output                       → REJECTED with or
-//     without declared inputs (the one-string-output rule); the shim cannot help
-//   an EMPTY declared `outputs` array                   → REJECTED ("expected a
-//     property titled `user_provided_input`"). An ABSENT `outputs` field is a
-//     different case: the runtime defaults it and MOUNTS, and the host compiler
-//     already rejects it (MISSING_INPUT_MESSAGE_OUTPUT), so it is not repeated here.
-//   a single output whose declared `type` is not
-//     "string"                                          → REJECTED ("Expected an
-//     output of type string, given `<type>` instead")
-//   `PluginInputMessageNode` authored directly          → the RUNTIME accepts it.
-//     This one rule is a HOST-contract rule rather than a mount rule: the host
-//     compiler pins the `InputMessageNode` literal, so an authored
-//     PluginInputMessageNode gate is invisible to it (no approval step, no
-//     renderer binding) — a silently ungated side effect.
-// ---------------------------------------------------------------------------
-
-/** Jinja identifier the loader shim is willing to fold into a synthesized
- *  `message_template` — byte-identical to `_GATE_INPUT_TITLE_RE` in
- *  `docker/wayflow/agent_loader.py`. */
-const GATE_INPUT_TITLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/** Python truthiness for a JSON value, because the loader shim's
- *  "already templated?" test is `bool(obj.get("message_template"))`. A falsy
- *  value there is OVERWRITTEN by the synthesized template (so the gate mounts);
- *  only a truthy one makes the shim skip the node. Mirroring JS truthiness
- *  instead would red `[]` / `{}`, which Python treats as falsy. */
-function isPythonTruthy(value: unknown): boolean {
-  if (value === undefined || value === null || value === false) return false;
-  if (value === 0 || value === "") return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (isPlainObject(value)) return Object.keys(value).length > 0;
-  return Boolean(value);
-}
-
-const HITL_GATE_DOC =
-  "See docs/internals/workflows/agent-run-hitl-prompt-primitives.md " +
-  '("Pinned-runtime contract for the gate node", cinatra#1830/#2140).';
-
-function scanInputMessageGateMountability(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  walkComponentObjects(parsed, (node, path) => {
-    const componentType = node["component_type"];
-
-    if (componentType === "PluginInputMessageNode") {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `Gate "${gateLabel(node)}" is authored as "PluginInputMessageNode". ` +
-          `Do not author the reconciled form directly: the host compiler ` +
-          `(packages/agents/src/oas-compiler.ts) pins ` +
-          `component_type === "InputMessageNode" to detect a HITL gate, so a ` +
-          `PluginInputMessageNode is invisible to it — the run gets no approval ` +
-          `step and no renderer binding even though the WayFlow runtime mounts ` +
-          `it happily (a SILENTLY ungated side effect). Author ` +
-          `"InputMessageNode" with declared inputs[] fed by a DataFlowEdge and ` +
-          `let the loader shim reconcile it at mount. ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-      return;
-    }
-
-    if (componentType !== "InputMessageNode") return;
-
-    // --- one-string-output rule -------------------------------------------
-    // Only an EXPLICIT `outputs` array is judged here. An absent field is
-    // defaulted by the runtime (it mounts) and is already rejected by the host
-    // compiler, so flagging it again would be a rule this scan cannot back with
-    // an observed mount failure.
-    const outputs = node["outputs"];
-    if (Array.isArray(outputs) && outputs.length > 1) {
-      const titles = outputs.map((o) =>
-        isPlainObject(o) && typeof o["title"] === "string" ? o["title"] : "<unnamed>",
-      );
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares ${outputs.length} ` +
-          `outputs [${titles.map((t) => `"${t}"`).join(", ")}]. A gate returns ` +
-          `EXACTLY ONE string output — the resume payload. pyagentspec rejects a ` +
-          `multi-output gate at mount ("received a property titled ` +
-          `\`${titles[1]}\`, but expected only properties with the titles: ` +
-          `['${titles[0]}']") and the loader shim cannot repair it. Extract the ` +
-          `extra fields from the single resume payload in a post-resume node. ` +
-          `${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-    } else if (Array.isArray(outputs) && outputs.length === 0) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares an EMPTY outputs[]. ` +
-          `A gate must declare exactly one string output (the resume payload); ` +
-          `pyagentspec rejects an output-less gate at mount ("expected a property ` +
-          `titled \`user_provided_input\`, but none of the passed properties have ` +
-          `this title: []"). ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-    } else if (Array.isArray(outputs) && outputs.length === 1) {
-      const only = outputs[0];
-      const declaredType = isPlainObject(only) ? only["type"] : undefined;
-      if (typeof declaredType === "string" && declaredType !== "string") {
-        findings.push({
-          code: "OAS-RUNTIME-013",
-          severity: "blocker",
-          message:
-            `InputMessageNode gate "${gateLabel(node)}" declares its single output ` +
-            `as "type":"${declaredType}". A gate output is the JSON-encoded resume ` +
-            `payload and must be a string; pyagentspec rejects any other type at ` +
-            `mount ("Expected an output of type string, given \`${declaredType}\` ` +
-            `instead"). Parse the payload in a post-resume node. ${HITL_GATE_DOC}`,
-          location: path,
-          source: "deterministic",
-        });
-      }
-    }
-
-    // --- declared-inputs reconcilability ----------------------------------
-    const inputs = node["inputs"];
-    if (!Array.isArray(inputs) || inputs.length === 0) return;
-
-    // An author-supplied `message_template` makes the shim treat the node as
-    // already reconciled and skip it — the declared `inputs` then survive into
-    // the runtime and the mount is rejected. Python truthiness, not JS: the shim
-    // OVERWRITES a falsy message_template (null/false/0/""/[]/{}) and the gate
-    // still mounts, so those must NOT be flagged.
-    if (isPythonTruthy(node["message_template"])) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares inputs[] AND an ` +
-          `author-supplied "message_template". The WayFlow loader shim skips a ` +
-          `gate that already carries a message_template, so the declared inputs ` +
-          `reach pyagentspec unreconciled and the mount is rejected ("received a ` +
-          `property titled \`<name>\`, but did not expect any properties"). Drop ` +
-          `the message_template and let the shim synthesize it. ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-      return;
-    }
-
-    const titles = inputs.map((i) =>
-      isPlainObject(i) && typeof i["title"] === "string" ? i["title"] : null,
-    );
-    const badTitles = titles.filter(
-      (t): t is string | null => t === null || !GATE_INPUT_TITLE_RE.test(t),
-    );
-    if (badTitles.length > 0) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares input title(s) ` +
-          `[${badTitles.map((t) => (t === null ? "<missing>" : `"${t}"`)).join(", ")}] ` +
-          `that are not plain Jinja identifiers (/${GATE_INPUT_TITLE_RE.source}/). ` +
-          `The WayFlow loader shim folds declared gate inputs into a synthesized ` +
-          `message_template and refuses to do so for a title it cannot safely ` +
-          `emit, so the gate stays an unreconciled InputMessageNode and ` +
-          `pyagentspec rejects it at mount ("received a property titled ` +
-          `\`<name>\`, but did not expect any properties"). Rename the input to a ` +
-          `plain identifier. ${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-      return;
-    }
-
-    const seen = new Set<string>();
-    const duplicates = new Set<string>();
-    for (const t of titles as string[]) {
-      if (seen.has(t)) duplicates.add(t);
-      seen.add(t);
-    }
-    if (duplicates.size > 0) {
-      findings.push({
-        code: "OAS-RUNTIME-013",
-        severity: "blocker",
-        message:
-          `InputMessageNode gate "${gateLabel(node)}" declares duplicate input ` +
-          `title(s) [${[...duplicates].map((t) => `"${t}"`).join(", ")}]. The ` +
-          `WayFlow loader shim declines to fold duplicate titles, and pyagentspec ` +
-          `rejects the gate at mount ("Found multiple instances of properties ` +
-          `(inputs or outputs) with the same title in a InputMessageNode"). ` +
-          `${HITL_GATE_DOC}`,
-        location: path,
-        source: "deterministic",
-      });
-    }
-  });
-  return findings;
-}
-
-// OAS-RUNTIME-013 (cinatra#4150): a review step marked for artifact review
-// (metadata.cinatra.artifactReview.targetsInput) must be an InputMessageNode
-// listed directly in the root flow, and its named targets input must be one the
-// run can supply. The traces:
-//   - The compiler sets the marker (artifactReviewTargetsInput) only in its
-//     InputMessageNode branch, over the steps it builds from the root flow's
-//     `nodes` (packages/agents/src/oas-compiler.ts); a marked node anywhere else
-//     never becomes a review step.
-//   - The run reads the targets from two places, in this order
-//     (resolveDeclaredReviewTargets, src/lib/artifacts/artifact-review-target.ts):
-//     the step's pause payload, then the run's start parameters. The pause
-//     payload carries the step's declared inputs only when it sets
-//     surfaceGateInputs: true (the compiler's surfaceGateInputKeys, cinatra#4457);
-//     the start parameters carry a start input, a name that both the root flow
-//     and its StartNode declare (as OAS-RUNTIME-004/005 read it).
-// Limits: this rule does not prove that a value actually arrives. A surfaced
-// input that nothing feeds, a producer that runs after the step, or a step the
-// run never reaches is not judged here (cinatra#4897).
-function scanReviewStepTargets(parsed: Record<string, unknown>): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  const refs = isPlainObject(parsed.$referenced_components) ? parsed.$referenced_components : {};
-  const rootSteps = new Set<object>();
-  for (const entry of Array.isArray(parsed.nodes) ? parsed.nodes : []) {
-    const key = resolveComponentRef(entry);
-    if (key !== null && isPlainObject(refs[key])) rootSteps.add(refs[key] as object);
-  }
-  const root = extractFlow(parsed);
-  const startInputs = new Set(
-    (root?.startNode?.inputTitles ?? []).filter((t) => root!.flowInputTitles.includes(t)),
-  );
-  walkFlowComponents(parsed, (node, path) => {
-    const target = readArtifactReviewTargetsInput(node);
-    if (target === undefined) return;
-    let why: string | null = null;
-    if (node.component_type !== "InputMessageNode" || !rootSteps.has(node)) {
-      why = "it is not an InputMessageNode listed in the root flow's nodes, so the compiler never makes it a review step";
-    } else if (!startInputs.has(target)) {
-      const cinatra = (node.metadata as { cinatra?: Record<string, unknown> }).cinatra ?? {};
-      const declared = Array.isArray(node.inputs) && node.inputs.some((i) => isPlainObject(i) && i.title === target);
-      if (cinatra.surfaceGateInputs !== true) {
-        why = `"${target}" is not a start input of the root flow and the step does not set metadata.cinatra.surfaceGateInputs: true`;
-      } else if (!declared) {
-        why = `"${target}" is not a start input of the root flow and not one of the step's declared inputs`;
-      }
-    }
-    if (why === null) return;
-    findings.push({
-      code: "OAS-RUNTIME-013",
-      severity: "blocker",
-      message:
-        `Review step "${gateLabel(node)}" names its targets input "${target}" ` +
-        `(metadata.cinatra.artifactReview.targetsInput), but ${why}. The run then ` +
-        `opens the review with no artifact. Make it a root-flow InputMessageNode and ` +
-        `either declare "${target}" as a start input (root flow and StartNode) or ` +
-        `declare it as a step input and set surfaceGateInputs: true.`,
-      location: path,
-      source: "deterministic",
-    });
-  });
-  return findings;
-}
-
-function gateLabel(node: Record<string, unknown>): string {
-  const id = node["id"];
-  if (typeof id === "string" && id.length > 0) return id;
-  const name = node["name"];
-  if (typeof name === "string" && name.length > 0) return name;
-  return "<unnamed>";
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 4 — agent_run_id propagation (OAS-RUNTIME-004).
-// ---------------------------------------------------------------------------
-
-function scanAgentRunIdPropagation(flow: FlowComponent): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  for (const node of flow.apiNodes) {
-    const placeholders = inferPlaceholderSet(node.placeholderSourceText);
-    if (!placeholders.has("agent_run_id")) continue;
-
-    // Two runtime-valid shapes:
-    //   (a) Canonical email-outreach pattern:
-    //       Flow.inputs has `cinatra_run_id`,
-    //       StartNode.inputs has `cinatra_run_id`,
-    //       a DFE maps start.cinatra_run_id → <node.id>.agent_run_id,
-    //       ApiNode.inputs declares `agent_run_id`.
-    //   (b) Legacy direct shape:
-    //       Flow.inputs has `agent_run_id`,
-    //       StartNode.inputs has `agent_run_id`,
-    //       a DFE maps start.agent_run_id → <node.id>.agent_run_id,
-    //       ApiNode.inputs declares `agent_run_id`.
-    // We accept either at runtime; both work with execution.ts cinatra_run_id
-    // injection because legacy agents are still mounted by the existing
-    // bridge wiring. This validator catches BROKEN propagation only.
-
-    // Step 1: if inputs[] is explicitly declared, agent_run_id must be in it.
-    // (When inputs[] is absent, pyagentspec auto-infers agent_run_id as a
-    // string input — no declaration is required.)
-    const apiInputs = new Set(node.inputTitles);
-    if (node.inputsExplicit && !apiInputs.has("agent_run_id")) {
-      findings.push({
-        code: "OAS-RUNTIME-004",
-        severity: "blocker",
-        message:
-          `ApiNode "${node.id}" references {{ agent_run_id }} in its template ` +
-          `body but does not declare "agent_run_id" in inputs[]. ` +
-          `pyagentspec will reject this at mount with the same "expected only ` +
-          `properties with the titles: [...]" error as a normal parity break ` +
-          `(OAS-RUNTIME-001). Add { "title": "agent_run_id", "type": "string" } ` +
-          `to the ApiNode inputs[], and ensure a DataFlowEdge sources it from ` +
-          `the StartNode (canonical pattern uses ` +
-          `start.cinatra_run_id → ${node.id}.agent_run_id; any bundled ` +
-          `flow agent's cinatra/oas.json shows the shape).`,
-        location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
-        source: "deterministic",
-      });
-      continue;
-    }
-
-    // Step 2: there must be a DFE feeding agent_run_id into this ApiNode —
-    // UNLESS the ApiNode's `agent_run_id` input has an explicit `default`
-    // value, in which case pyagentspec accepts a missing DFE and uses the
-    // default at runtime. (Many agents declare `"default": ""` defensively;
-    // this is runtime-valid and the canonical auditor-agent pattern.)
-    const hasInputDefault =
-      node.inputsExplicit && node.inputDefaults.has("agent_run_id");
-    if (hasInputDefault) continue;
-    const dfeInto = flow.dfes.filter(
-      (e) =>
-        e.destinationNodeRef === node.id && e.destinationInput === "agent_run_id",
-    );
-    if (dfeInto.length === 0) {
-      findings.push({
-        code: "OAS-RUNTIME-004",
-        severity: "blocker",
-        message:
-          `ApiNode "${node.id}" declares "agent_run_id" in inputs[] but no ` +
-          `DataFlowEdge feeds it. The Flow loader will reject this at mount ` +
-          `with "the flow requires the input descriptor ... because some step ` +
-          `requires it but that is not available in the StartStep". Add a ` +
-          `DataFlowEdge whose destination_node is "${node.id}" and ` +
-          `destination_input is "agent_run_id", sourcing it from the StartNode ` +
-          `output (either start.cinatra_run_id — canonical email-outreach ` +
-          `pattern — or start.agent_run_id — legacy variant).`,
-        location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
-        source: "deterministic",
-      });
-      continue;
-    }
-
-    // Step 3: the DFE source must be a real StartNode-declared input,
-    // either `cinatra_run_id` (canonical) or `agent_run_id` (legacy).
-    const startInputs = flow.startNode ? new Set(flow.startNode.inputTitles) : new Set<string>();
-    const flowInputs = new Set(flow.flowInputTitles);
-    let satisfied = false;
-    for (const e of dfeInto) {
-      if (e.sourceNodeRef !== flow.startNodeRef) continue;
-      const src = e.sourceOutput;
-      if (
-        (src === "cinatra_run_id" || src === "agent_run_id") &&
-        startInputs.has(src) &&
-        flowInputs.has(src)
-      ) {
-        satisfied = true;
-        break;
-      }
-    }
-    if (!satisfied) {
-      findings.push({
-        code: "OAS-RUNTIME-004",
-        severity: "blocker",
-        message:
-          `ApiNode "${node.id}" agent_run_id DataFlowEdge does not resolve to a ` +
-          `StartNode output backed by a matching Flow input. The DFE must source ` +
-          `from the StartNode (component_ref="${flow.startNodeRef}") with ` +
-          `source_output "cinatra_run_id" (canonical email-outreach pattern) or ` +
-          `"agent_run_id" (legacy variant), and that name must appear in BOTH ` +
-          `the Flow root inputs[] AND the StartNode inputs[]. ` +
-          `Flow inputs: [${[...flowInputs].join(", ")}]. ` +
-          `StartNode inputs: [${[...startInputs].join(", ")}].`,
-        location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
-        source: "deterministic",
-      });
-    }
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 5 — EndNode output sources (OAS-RUNTIME-005).
-// ---------------------------------------------------------------------------
-
-function scanEndNodeOutputSources(flow: FlowComponent): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  if (!flow.endNode) return findings;
-  const flowInputTitles = new Set(flow.flowInputTitles);
-  const startInputTitles = flow.startNode
-    ? new Set(flow.startNode.inputTitles)
-    : new Set<string>();
-
-  for (const output of flow.endNode.outputTitles) {
-    // (a) DFE feeds this output directly.
-    const dfeIntoEnd = flow.dfes.some(
-      (e) =>
-        e.destinationNodeRef === flow.endNodeRef &&
-        e.destinationInput === output,
-    );
-    if (dfeIntoEnd) continue;
-    // (b) Same-named Flow input that trickles through StartNode (start.X → end.X
-    // requires StartNode to declare it; the pyagentspec graph tolerates the
-    // missing explicit edge in many cases as the loader auto-binds names).
-    if (flowInputTitles.has(output) && startInputTitles.has(output)) continue;
-    findings.push({
-      code: "OAS-RUNTIME-005",
-      severity: "blocker",
-      message:
-        `EndNode declares output "${output}" but no DataFlowEdge sources it ` +
-        `and no same-named Flow input is available via the StartNode. ` +
-        `pyagentspec's Flow loader will reject this at mount with: ` +
-        `"the flow requires the input descriptor ... because some step requires ` +
-        `it but that is not available in the StartStep". Three fixes by ` +
-        `preference: (a) wire an explicit DataFlowEdge from the upstream node ` +
-        `that actually produces "${output}"; (b) declare "${output}" in Flow ` +
-        `inputs + StartNode inputs and add a DataFlowEdge start.${output} → ` +
-        `end.${output} for trivial pass-through; (c) if nothing produces the ` +
-        `value, drop "${output}" from the EndNode outputs[] AND Flow outputs[]. ` +
-        `See docs/developing-agents.md.`,
-      location: `$referenced_components.${flow.endNodeRef} (Flow "${flow.flowId}")`,
-      source: "deterministic",
-    });
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 14 — a declared Flow input the run can never carry
-// (OAS-RUNTIME-014, cinatra#3003).
-// ---------------------------------------------------------------------------
-
-/**
- * Name the offending package as `vendor/package@version`, read from the OAS's
- * own `metadata.cinatra`. Falls back to the Flow `id` (the package name by
- * convention) so a finding ALWAYS names something an operator can act on, even
- * for an OAS that omits the optional `packageVersion`.
- */
-function describeAgentForFindings(parsed: Record<string, unknown>): string {
-  const metadata = isPlainObject(parsed.metadata)
-    ? (parsed.metadata as Record<string, unknown>)
-    : {};
-  const cinatra = isPlainObject(metadata.cinatra)
-    ? (metadata.cinatra as Record<string, unknown>)
-    : {};
-  const name =
-    typeof cinatra.packageName === "string" && cinatra.packageName
-      ? cinatra.packageName
-      : typeof parsed.id === "string" && parsed.id
-        ? parsed.id
-        : "<unknown agent>";
-  const version =
-    typeof cinatra.packageVersion === "string" && cinatra.packageVersion
-      ? `@${cinatra.packageVersion}`
-      : "";
-  return `${name}${version}`;
-}
-
-/**
- * A HIDDEN input is satisfiable at dispatch through exactly three doors:
- *   (a) it declares a `default` — the runtime accepts a start message without
- *       it and substitutes the default;
- *   (b) the PLATFORM writes it unprompted — the shared set in
- *       `scripts/extensions/platform-supplied-flow-inputs.mjs`, which is the
- *       same constant `buildWayflowInitialMessagePayload` keys its writes off;
- *   (c) a KNOWN CALLER always pre-supplies it, recorded as a bounded
- *       per-(package, input) exemption in that same module.
- *
- * `metadata.cinatra.required` is deliberately NOT a door. Naming a hidden input
- * required does not get it collected — `execution.ts`'s `pendingFields` drops
- * every `x-hidden` field before it checks presence, and neither the `agent_run`
- * tool nor the published agent tools enforce a template's required list — so
- * honouring it here would silence the check without making the run satisfiable.
- *
- * A hidden input through none of these is dead on arrival: the package installs,
- * arms a schedule, the tick fires, a child run is created, and the runtime
- * refuses the conversation naming an input nobody was ever shown. Catch it
- * here, where the message can name the agent and the field.
- *
- * The FLOW's own `inputs` is the authoritative descriptor: pyagentspec starts
- * the conversation from it, so a default there — not on the StartNode copy the
- * host compiler reads — is what makes the runtime accept an omission.
- */
-function scanUnsatisfiableFlowInputs(
-  flow: FlowComponent,
-  agentLabel: string,
-  packageName: string,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  for (const title of flow.startHidden) {
-    if (!flow.flowInputTitles.includes(title)) continue;
-    if (flow.flowInputDefaults.has(title)) continue;
-    if (PLATFORM_SUPPLIED_FLOW_INPUTS.includes(title)) continue;
-    if (isExemptFromUnsatisfiableInputCheck(packageName, title)) continue;
-    findings.push({
-      code: "OAS-RUNTIME-014",
-      severity: "blocker",
-      message:
-        `${agentLabel}: hidden Flow input "${title}" can never be supplied ` +
-        `at run time. It is in the StartNode's metadata.cinatra.hidden (so no ` +
-        `operator is ever shown it), the Flow declares it with no "default" ` +
-        `(so the runtime demands it in the start message anyway), and it is ` +
-        `not one of the inputs the platform writes unprompted ` +
-        `(${PLATFORM_SUPPLIED_FLOW_INPUTS.join(", ")}). A run of this agent ` +
-        `arms, fires, reaches the runtime and is refused there with ` +
-        `\`Cannot start conversation because of missing inputs ` +
-        `"${title}"\`, before any model call. Fix with ONE of: (a) give the ` +
-        `Flow input a "default" — \`"default": ""\` is the shape every other ` +
-        `bundled runtime agent uses for its hidden inputs (mirror it onto the ` +
-        `StartNode descriptor, whose inputs and outputs pyagentspec requires to ` +
-        `stay equal); (b) drop it from the Flow inputs[] if nothing consumes ` +
-        `it; (c) if one specific caller always pre-supplies it on the run, ` +
-        `record that as a bounded exemption in ` +
-        `scripts/extensions/platform-supplied-flow-inputs.mjs. Naming it in ` +
-        `metadata.cinatra.required does NOT work: the setup loop drops every ` +
-        `hidden field whether or not it is required. See ` +
-        `docs/developing-agents.md.`,
-      location: `inputs[] "${title}" (Flow "${flow.flowId}")`,
-      source: "deterministic",
-    });
-  }
-  return findings;
-}
-
-/**
- * Titles of the input descriptors that declare an explicit `default`.
- *
- * `"default" in input` — not a truthiness test. `"default": ""` is the
- * canonical hidden-input declaration across the bundled runtime agent set, and
- * a falsy-but-present default satisfies the runtime exactly like any other.
- */
-function extractDefaultedTitles(rawInputs: unknown): Set<string> {
-  if (!Array.isArray(rawInputs)) return new Set();
-  return new Set(
-    rawInputs
-      .filter(isPlainObject)
-      .filter((i) => "default" in i)
-      .map((i) => i.title)
-      .filter((t): t is string => typeof t === "string"),
-  );
-}
-
-/** The bare package name, for the per-(package, input) exemption lookup. */
-function resolvePackageName(parsed: Record<string, unknown>): string {
-  const metadata = isPlainObject(parsed.metadata)
-    ? (parsed.metadata as Record<string, unknown>)
-    : {};
-  const cinatra = isPlainObject(metadata.cinatra)
-    ? (metadata.cinatra as Record<string, unknown>)
-    : {};
-  if (typeof cinatra.packageName === "string" && cinatra.packageName) {
-    return cinatra.packageName;
-  }
-  return typeof parsed.id === "string" ? parsed.id : "";
-}
-
-/**
- * One list out of the StartNode's `metadata.cinatra` — `required` (the APP's
- * list, the only fields the setup loop collects; `oas-compiler.ts` step 7
- * copies it verbatim into the compiled `inputSchema.required`) or `hidden`
- * (the fields marked `x-hidden` and never rendered).
- */
-function extractStartStringList(
-  rawStartNode: unknown,
-  key: "required" | "hidden",
-): string[] {
-  if (!isPlainObject(rawStartNode)) return [];
-  const metadata = (rawStartNode as Record<string, unknown>).metadata;
-  if (!isPlainObject(metadata)) return [];
-  const cinatra = (metadata as Record<string, unknown>).cinatra;
-  if (!isPlainObject(cinatra)) return [];
-  const list = (cinatra as Record<string, unknown>)[key];
-  if (!Array.isArray(list)) return [];
-  return list.filter((t): t is string => typeof t === "string");
-}
-
-// ---------------------------------------------------------------------------
-// Graph extraction — builds a normalized view of one Flow component
-// (the top-level Flow, plus any subflows nested under $referenced_components).
-// ---------------------------------------------------------------------------
-
-interface FlowComponent {
-  flowId: string;
-  flowInputTitles: string[];
-  /**
-   * Titles of the Flow inputs that declare an explicit `default`. The RUNTIME
-   * accepts a start message without these; every other declared input must
-   * arrive in the message or `start_conversation` refuses (OAS-RUNTIME-014).
-   */
-  flowInputDefaults: Set<string>;
-  startNodeRef: string;
-  startNode: { inputTitles: string[] } | null;
-  /**
-   * The StartNode's `metadata.cinatra.required` — the APP's list, the only
-   * fields the setup loop collects (`oas-compiler.ts` step 7 copies it into the
-   * compiled `inputSchema.required`). Empty when the node declares none.
-   */
-  startRequired: string[];
-  /**
-   * The StartNode's `metadata.cinatra.hidden` — the fields the compiler marks
-   * `x-hidden` and the setup form never renders (`oas-compiler.ts` step 7).
-   */
-  startHidden: string[];
-  endNodeRef: string;
-  endNode: { outputTitles: string[] } | null;
-  apiNodes: Array<{
-    id: string;
-    inputTitles: string[];
-    inputDefaults: Map<string, unknown>;
-    inputsExplicit: boolean;
-    placeholderSourceText: string;
-    /** ApiNode `url` (null when absent/non-string) — passthrough-route detection. */
-    url: string | null;
-    /** Literal `data.tool` selection (null when absent/non-string/templated). */
-    tool: string | null;
-  }>;
-  dfes: Array<{
-    sourceNodeRef: string;
-    sourceOutput: string;
-    destinationNodeRef: string;
-    destinationInput: string;
-  }>;
-}
-
-function* iterFlowComponents(
-  parsed: Record<string, unknown>,
-): Generator<FlowComponent, void, unknown> {
-  // Recursive subflow traversal. Walk the tree of Flow components rooted
-  // at `parsed`, yielding every Flow at every depth.
-  // A `visited` set protects against `$referenced_components` cycles
-  // (`$component_ref` can in principle point at a Flow that already
-  // appeared higher in the tree).
-  const visited = new Set<object>();
-  yield* walkFlows(parsed, visited);
-}
-
-function* walkFlows(
-  node: unknown,
-  visited: Set<object>,
-): Generator<FlowComponent, void, unknown> {
-  if (!isPlainObject(node)) return;
-  if (visited.has(node)) return;
-  visited.add(node);
-
-  if (node.component_type === "Flow") {
-    const flow = extractFlow(node as Record<string, unknown>);
-    if (flow) yield flow;
-  }
-
-  // Descend into $referenced_components (where nested Flow components +
-  // their own subflows live).
-  const refs = (node as Record<string, unknown>).$referenced_components;
-  if (isPlainObject(refs)) {
-    for (const value of Object.values(refs)) {
-      yield* walkFlows(value, visited);
-    }
-  }
-
-  // pyagentspec also allows a FlowNode component to embed a subflow
-  // directly under a `subflow` field. Descend into that branch too —
-  // catches nested-FlowNode cases that don't live under
-  // $referenced_components.
-  const subflow = (node as Record<string, unknown>).subflow;
-  if (isPlainObject(subflow)) {
-    yield* walkFlows(subflow, visited);
-  }
-}
-
-function extractFlow(
-  raw: Record<string, unknown>,
-): FlowComponent | null {
-  const flowId =
-    typeof raw.id === "string" ? raw.id : (raw.name as string) ?? "<unknown>";
-  const flowInputs = Array.isArray(raw.inputs) ? raw.inputs : [];
-  const flowInputTitles = flowInputs
-    .filter(isPlainObject)
-    .map((i) => i.title as string)
-    .filter((t): t is string => typeof t === "string");
-  const flowInputDefaults = extractDefaultedTitles(raw.inputs);
-
-  const startNodeRef = resolveComponentRef(raw.start_node) ?? "start";
-  const endNodes = listEndNodes(raw);
-  const endNodeRef = endNodes[0]?.id ?? "end";
-
-  const refs = isPlainObject(raw.$referenced_components)
-    ? (raw.$referenced_components as Record<string, unknown>)
-    : {};
-
-  const startNode = isPlainObject(refs[startNodeRef])
-    ? extractIoNode(refs[startNodeRef] as Record<string, unknown>)
-    : null;
-  const startRequired = extractStartStringList(refs[startNodeRef], "required");
-  const startHidden = extractStartStringList(refs[startNodeRef], "hidden");
-  const endNode = endNodes[0] ?? null;
-
-  const apiNodes: FlowComponent["apiNodes"] = [];
-  for (const [id, value] of Object.entries(refs)) {
-    if (!isPlainObject(value)) continue;
-    if ((value as Record<string, unknown>).component_type !== "ApiNode") continue;
-    const apiNode = value as Record<string, unknown>;
-    // pyagentspec auto-infers placeholder names as string-typed inputs when
-    // the `inputs` field is ABSENT from the OAS. Parity (OAS-RUNTIME-001)
-    // applies only when `inputs` is explicitly declared as an array — even
-    // an empty `inputs: []` is an explicit assertion. See email-outreach
-    // context_setup for the canonical "no inputs[]" reference.
-    const inputsField = apiNode.inputs;
-    const inputsExplicit = Array.isArray(inputsField);
-    const inputTitles: string[] = [];
-    const inputDefaults = new Map<string, unknown>();
-    if (inputsExplicit) {
-      for (const raw of inputsField as unknown[]) {
-        if (!isPlainObject(raw)) continue;
-        const desc = raw as Record<string, unknown>;
-        if (typeof desc.title !== "string") continue;
-        inputTitles.push(desc.title);
-        if ("default" in desc) inputDefaults.set(desc.title, desc.default);
-      }
-    }
-    const url = typeof apiNode.url === "string" ? apiNode.url : null;
-    const dataBlock = isPlainObject(apiNode.data) ? apiNode.data : null;
-    const tool =
-      dataBlock !== null && typeof dataBlock.tool === "string" ? dataBlock.tool : null;
-    apiNodes.push({
-      id,
-      inputTitles,
-      inputDefaults,
-      inputsExplicit,
-      placeholderSourceText: serializeApiNodePlaceholderSources(apiNode),
-      url,
-      tool,
-    });
-  }
-
-  const dfesRaw = Array.isArray(raw.data_flow_connections)
-    ? raw.data_flow_connections
-    : [];
-  const dfes = dfesRaw
-    .filter(isPlainObject)
-    .filter(
-      (e) => (e as Record<string, unknown>).component_type === "DataFlowEdge",
-    )
-    .map((e) => {
-      const o = e as Record<string, unknown>;
-      return {
-        sourceNodeRef: resolveComponentRef(o.source_node) ?? "<unknown>",
-        sourceOutput: typeof o.source_output === "string" ? o.source_output : "",
-        destinationNodeRef:
-          resolveComponentRef(o.destination_node) ?? "<unknown>",
-        destinationInput:
-          typeof o.destination_input === "string" ? o.destination_input : "",
-      };
-    });
-
-  return {
-    flowId,
-    flowInputTitles,
-    flowInputDefaults,
-    startNodeRef,
-    startNode,
-    startRequired,
-    startHidden,
-    endNodeRef,
-    endNode: endNode
-      ? { outputTitles: endNode.outputs.map((o) => o.title) }
-      : null,
-    apiNodes,
-    dfes,
-  };
-}
-
-function extractIoNode(
-  raw: Record<string, unknown>,
-): { inputTitles: string[] } | null {
-  const inputs = Array.isArray(raw.inputs) ? raw.inputs : [];
-  const inputTitles = inputs
-    .filter(isPlainObject)
-    .map((i) => i.title as string)
-    .filter((t): t is string => typeof t === "string");
-  return { inputTitles };
-}
-
-function listEndNodes(
-  raw: Record<string, unknown>,
-): Array<{ id: string; outputs: Array<{ title: string }> }> {
-  const refs = isPlainObject(raw.$referenced_components)
-    ? (raw.$referenced_components as Record<string, unknown>)
-    : {};
-  const result: Array<{ id: string; outputs: Array<{ title: string }> }> = [];
-  for (const [id, value] of Object.entries(refs)) {
-    if (!isPlainObject(value)) continue;
-    const v = value as Record<string, unknown>;
-    if (v.component_type !== "EndNode") continue;
-    const outputs = Array.isArray(v.outputs) ? v.outputs : [];
-    const outputTitles = outputs
-      .filter(isPlainObject)
-      .map((o) => (o as Record<string, unknown>).title)
-      .filter((t): t is string => typeof t === "string")
-      .map((t) => ({ title: t }));
-    result.push({ id, outputs: outputTitles });
-  }
-  return result;
-}
-
-function serializeApiNodePlaceholderSources(
-  apiNode: Record<string, unknown>,
-): string {
-  const parts: string[] = [];
-  for (const key of APINODE_PLACEHOLDER_SOURCES) {
-    const value = apiNode[key];
-    if (value === undefined) continue;
-    // Serialize JSON so nested fields like `data.user` and `headers["X-Foo"]`
-    // contribute their string values. pyagentspec walks the same nested
-    // structures; JSON.stringify gives a stable text representation that
-    // catches every placeholder regardless of nesting depth.
-    parts.push(JSON.stringify(value));
-  }
-  return parts.join("\n");
-}
-
-// ---------------------------------------------------------------------------
-// Utilities.
-// ---------------------------------------------------------------------------
-
-function inferPlaceholderSet(text: string): Set<string> {
-  const result = new Set<string>();
-  PLACEHOLDER_REGEX.lastIndex = 0;
-  let m: RegExpExecArray | null;
-  while ((m = PLACEHOLDER_REGEX.exec(text)) !== null) {
-    const name = m[1];
-    if (!name) continue;
-    // Env-var placeholders (`{{CINATRA_BASE_URL}}`, `{{SOME_ENV}}`) are
-    // substituted by agent_loader.py BEFORE pyagentspec sees the OAS,
-    // so they must NOT be treated as flow input descriptors.
-    if (ENV_VAR_PLACEHOLDER.test(name)) continue;
-    result.add(name);
-  }
-  return result;
-}
-
-function setDiff<T>(a: Set<T>, b: Set<T>): Set<T> {
-  const out = new Set<T>();
-  for (const x of a) if (!b.has(x)) out.add(x);
-  return out;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    Object.getPrototypeOf(value) === Object.prototype
-  );
-}
-
-function resolveComponentRef(value: unknown): string | null {
-  if (!isPlainObject(value)) return null;
-  const ref = (value as Record<string, unknown>)["$component_ref"];
-  return typeof ref === "string" ? ref : null;
-}
-
-function walkStrings(
-  obj: unknown,
-  visit: (text: string, path: string) => void,
-  path = "$",
-): void {
-  if (typeof obj === "string") {
-    visit(obj, path);
-  } else if (Array.isArray(obj)) {
-    for (let i = 0; i < obj.length; i++) {
-      walkStrings(obj[i], visit, `${path}[${i}]`);
-    }
-  } else if (isPlainObject(obj)) {
-    for (const [k, v] of Object.entries(obj)) {
-      walkStrings(v, visit, `${path}.${k}`);
-    }
-  }
-}
-
-function walkPropertyDescriptors(
-  obj: unknown,
-  visit: (descriptor: { type?: unknown; default?: unknown; title?: unknown }, path: string) => void,
-  path = "$",
-): void {
-  if (isPlainObject(obj)) {
-    const o = obj as Record<string, unknown>;
-    // Recognize "property descriptor" by the shape `{ title: string,
-    // type: string }` — same pattern pyagentspec uses.
-    if (typeof o.title === "string" && typeof o.type === "string") {
-      visit(o as { type: unknown; default?: unknown; title?: unknown }, path);
-    }
-    for (const [k, v] of Object.entries(o)) {
-      walkPropertyDescriptors(v, visit, `${path}.${k}`);
-    }
-  } else if (Array.isArray(obj)) {
-    for (let i = 0; i < obj.length; i++) {
-      walkPropertyDescriptors(obj[i], visit, `${path}[${i}]`);
-    }
-  }
-}
-
 // ===========================================================================
 // ADVISORY artifact-parity scanner (cinatra#924) — OAS-RUNTIME-009..012.
 //
 // SEPARATE from `scanOasForRuntimeInvariantFindings`: this export is wired ONLY
 // into `/api/oas-lint/scan-all` and emits WARNING-severity findings only, so it
 // can never hard-gate a publish (scan-all re-stamps findings to the
-// blocker-authorized `agent-lint-policy` source — a blocker here WOULD block, so
+// blocker-authorized `rule-check` source — a blocker here WOULD block, so
 // warnings-only is a hard invariant of this surface). It reuses the #923 binding
 // grammar as the SINGLE recognition source (no duplicate parser).
 // ===========================================================================
@@ -2228,19 +540,20 @@ export function scanOasForArtifactParityFindings(
 
   // OAS-RUNTIME-010 — passthrough write nodes must have declared dataflow deps.
   for (const flow of iterFlowComponents(parsed)) {
-    findings.push(...scanPassthroughWriteDataflow(flow));
+    addEach(findings, scanPassthroughWriteDataflow(flow));
   }
 
   // OAS-RUNTIME-011 (riskClass mislabel) + OAS-RUNTIME-012 (legacy prose) walk
   // the whole component tree — a node can carry metadata.cinatra.riskClass at any
   // depth, and prose can live in any prompt field.
-  findings.push(...scanRiskClassMislabels(parsed));
-  findings.push(...scanLegacyPersistenceProse(parsed));
+  addEach(findings, scanRiskClassMislabels(parsed));
+  addEach(findings, scanLegacyPersistenceProse(parsed));
 
   // OAS-RUNTIME-013 — a step that saves a type the agent neither declares nor
   // depends on (enabler 0.16 of `PLAN: Agents Lifecycle (C)`).
-  findings.push(
-    ...scanOasForUndeclaredTypeSaves(parsed, {
+  addEach(
+    findings,
+    scanOasForUndeclaredTypeSaves(parsed, {
       produces,
       dependsOn: opts?.dependsOn ?? null,
       resolveTypeOwner: opts?.resolveTypeOwner ?? null,
@@ -2251,42 +564,58 @@ export function scanOasForArtifactParityFindings(
 }
 
 // OAS-RUNTIME-010 — every passthrough object/artifact write node feeds each of
-// its consumed inputs from a declared DataFlowEdge (or an input default). Mirrors
-// the DFE-into checks of OAS-RUNTIME-004/005. WARNING-only.
+// its consumed inputs from a declared DataFlowEdge (or an input default). A step gets
+// its values from the edges of the flow that lists it, so it is judged there, as by
+// OAS-RUNTIME-004. WARNING-only.
 function scanPassthroughWriteDataflow(flow: FlowComponent): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
-  for (const node of flow.apiNodes) {
-    if (!isHostPassthroughUrl(node.url)) continue;
-    if (node.tool === null || !ARTIFACT_PARITY_WRITE_TOOLS.has(node.tool)) continue;
-    // Parity only meaningful when inputs[] is explicitly declared; an absent
-    // inputs[] means pyagentspec auto-infers, and there is no declared input to
-    // require an edge for.
-    if (!node.inputsExplicit) continue;
-    const placeholders = inferPlaceholderSet(node.placeholderSourceText);
-    for (const input of node.inputTitles) {
-      // Only inputs actually consumed as a bare {{ name }} flow variable in the
-      // node body require a sourcing edge; a defaulted input is self-satisfying.
-      if (!placeholders.has(input)) continue;
-      if (node.inputDefaults.has(input)) continue;
-      const hasDfe = flow.dfes.some(
-        (e) => e.destinationNodeRef === node.id && e.destinationInput === input,
-      );
-      if (hasDfe) continue;
+  const own = new Set(flow.apiNodes);
+  const fed = new Map<string, Set<string>>();
+  for (const edge of flow.dfes) {
+    const inputs = fed.get(edge.destinationNodeRef) ?? new Set();
+    fed.set(edge.destinationNodeRef, inputs.add(edge.destinationInput));
+  }
+  for (const node of listedCallsOf(flow)) {
+    const id = shortened(node.id);
+    for (const title of consumedWriteInputsOf(node)) {
+      if (fed.get(node.id)?.has(title)) continue;
+      const input = shortened(title);
       findings.push({
         code: "OAS-RUNTIME-010",
         severity: "warning",
         message:
-          `Passthrough write node "${node.id}" (tool "${node.tool}") consumes input ` +
+          `Passthrough write node "${id}" (tool "${node.tool}") consumes input ` +
           `"${input}" but no DataFlowEdge sources it and it has no default. A persistence ` +
           `write should have a declared dataflow dependency edge for every input it writes ` +
           `from, so the run's provenance graph is complete. Add a DataFlowEdge whose ` +
-          `destination_node is "${node.id}" and destination_input is "${input}".`,
-        location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
+          `destination_node is "${id}" and destination_input is "${input}".`,
+        location: `$referenced_components.${id} (Flow "${flow.flowId}")`,
         source: "deterministic",
       });
+      // Many flows can list one step that stands with a flow around them. Each names the
+      // first of its inputs only, so the report grows with the document.
+      if (!own.has(node)) break;
     }
   }
   return findings;
+}
+
+const consumedWriteInputs = new WeakMap<FlowComponent["apiNodes"][number], string[]>();
+
+/**
+ * The inputs of a passthrough write step that need an edge: those it declares and uses as
+ * a bare `{{ name }}`, without a default. None for any other step, and none for a step
+ * without `inputs`, whose inputs pyagentspec infers. Many flows can list one step, so
+ * each is read once.
+ */
+function consumedWriteInputsOf(node: FlowComponent["apiNodes"][number]): string[] {
+  const read = consumedWriteInputs.get(node);
+  if (read) return read;
+  const writes = isHostPassthroughUrl(node.url) && node.tool !== null && ARTIFACT_PARITY_WRITE_TOOLS.has(node.tool);
+  const placeholders = writes && node.inputsExplicit ? inferPlaceholderSet(node.placeholderSourceText) : new Set<string>();
+  const inputs = [...new Set(node.inputTitles)].filter((title) => placeholders.has(title) && !node.inputDefaults.has(title));
+  consumedWriteInputs.set(node, inputs);
+  return inputs;
 }
 
 // OAS-RUNTIME-011 — a node labeled read_only that invokes a write tool. The
@@ -2356,30 +685,6 @@ function scanLegacyPersistenceProse(
   return findings;
 }
 
-/**
- * Visit every plain-object node in the tree (component-shaped or not), with its
- * `$`-rooted path. Used by the riskClass scan, which must find riskClass on a
- * node at any depth. Cycle-safe via a visited set (`$component_ref` graphs can
- * in principle revisit an object).
- */
-function walkComponentObjects(
-  root: Record<string, unknown>,
-  visit: (node: Record<string, unknown>, path: string) => void,
-): void {
-  const seen = new Set<object>();
-  function go(value: unknown, path: string): void {
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) go(value[i], `${path}[${i}]`);
-      return;
-    }
-    if (!isPlainObject(value)) return;
-    if (seen.has(value)) return;
-    seen.add(value);
-    visit(value, path);
-    for (const [k, v] of Object.entries(value)) go(v, `${path}.${k}`);
-  }
-  go(root, "$");
-}
 
 /**
  * Visit every string-valued property with its immediate KEY and `$`-rooted path.
@@ -2526,31 +831,14 @@ export function scanOasForUndeclaredTypeSaves(
 
 /**
  * cinatra#3759: a root Flow input not collected by setup needs a declared
- * default. Installers pass their actual package identity; OAS metadata cannot
- * impersonate one of the bounded legacy package/input pairs.
+ * default. The rule stands in the package of the shared check. A finding names
+ * the package that installs; without one it names the agent of the document.
  */
 export function scanOasForVisibleInputContractFindings(
   parsed: Record<string, unknown>,
-  packageName = resolvePackageName(parsed),
+  packageName = packageNameOf(parsed),
 ): ReviewFinding[] {
-  if (parsed.component_type !== "Flow") return [];
-  const flow = extractFlow(parsed);
-  if (!flow) return [];
-  const findings: ReviewFinding[] = [];
-  const agentLabel = packageName || describeAgentForFindings(parsed);
-  for (const title of flow.flowInputTitles) {
-    if (flow.startHidden.includes(title) || flow.startRequired.includes(title)) continue;
-    if (flow.flowInputDefaults.has(title) || PLATFORM_SUPPLIED_FLOW_INPUTS.includes(title)) continue;
-    if (isOnVisibleInputInstallBaseline(packageName, title)) continue;
-    findings.push({
-      code: "visible_input_setup_omission",
-      severity: "blocker",
-      message: `${agentLabel}: visible Flow input "${title}" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`,
-      location: `inputs[] "${title}" (Flow "${flow.flowId}")`,
-      source: "deterministic",
-    });
-  }
-  return findings;
+  return visibleInputFindings(parsed, packageName || agentLabelOf(parsed));
 }
 
 /**
@@ -2562,77 +850,20 @@ export function scanOasForVisibleInputContractFindings(
  * (visible_input_setup_omission), or that the flow service would refuse to load
  * (OAS-RUNTIME-017, cinatra#5062), would otherwise install and fail later. A
  * review step the compiler would not make one, or whose targets the run cannot
- * supply (scanReviewStepTargets, cinatra#4150), would install and lose its
+ * supply (reviewTargetFindings, cinatra#4150), would install and lose its
  * review without a message. A rule that must refuse an install joins this list;
  * every other rule stays with the review and the lint.
  */
 export function scanOasForInstallFindings(
   parsed: Record<string, unknown>,
-  packageName = resolvePackageName(parsed),
+  packageName = packageNameOf(parsed),
 ): ReviewFinding[] {
   return [
     ...scanOasForVisibleInputContractFindings(parsed, packageName),
-    ...scanReviewStepTargets(parsed),
-    ...scanModelStepsOutsideRunSteps(parsed),
-    ...scanEnvironmentPlaceholders(parsed, packageName || describeAgentForFindings(parsed)),
-    ...scanAuthoredCatchConstructs(parsed),
-  ];
-}
-
-/** cinatra#6415: the prefix of the ids and keys the loader's wrapping of an optional step uses. */
-export const OPTIONAL_RESERVED_PREFIX = "cinatra_optional_";
-/** cinatra#6415: the runtime library's catch nodes; only the loader writes one. */
-export const CATCH_NODE_KINDS: ReadonlySet<string> = new Set(["PluginCatchExceptionNode", "CatchExceptionNode"]);
-
-/**
- * OAS-RUNTIME-018 (cinatra#6415): a catch node, or an id or a
- * `$referenced_components` key with the reserved prefix, anywhere the nesting
- * keys reach. One finding per component, naming where it is written.
- */
-function scanAuthoredCatchConstructs(parsed: Record<string, unknown>): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  forEachNestedObject(parsed, (value, path, _holder, refName) => {
-    const kind = value.component_type;
-    const id = value.id;
-    const reserved = [refName, typeof id === "string" ? id : undefined].some(
-      (name) => name !== undefined && name.startsWith(OPTIONAL_RESERVED_PREFIX),
-    );
-    const catchNode = typeof kind === "string" && CATCH_NODE_KINDS.has(kind);
-    if (!reserved && !catchNode) return;
-    findings.push({
-      code: "OAS-RUNTIME-018",
-      severity: "blocker",
-      message: catchNode
-        ? `The component at ${path} is a catch node of the runtime library; a flow does not write one. ` +
-          `To let a step fail without stopping the run, declare metadata.cinatra.optional on that step.`
-        : `The component at ${path} uses the reserved prefix "${OPTIONAL_RESERVED_PREFIX}" in its id or name; ` +
-          `rename it.`,
-      location: path,
-      source: "deterministic",
-    });
-  });
-  return findings;
-}
-
-/**
- * OAS-RUNTIME-017 (cinatra#5062): an environment placeholder other than
- * `{{CINATRA_BASE_URL}}`, anywhere in the document (keys included). One finding
- * names the flow and every refused name; no environment value is read.
- */
-function scanEnvironmentPlaceholders(
-  parsed: Record<string, unknown>,
-  flowLabel: string,
-): ReviewFinding[] {
-  const names = findRefusedEnvironmentPlaceholdersInDocument(parsed);
-  if (names.length === 0) return [];
-  return [
-    {
-      code: "OAS-RUNTIME-017",
-      severity: "blocker",
-      message: describeRefusedEnvironmentPlaceholders(flowLabel, names),
-      location: "$",
-      source: "deterministic",
-    },
+    ...reviewTargetFindings(parsed),
+    ...modelStepPlaceFindings(parsed),
+    ...environmentPlaceholderFindings(parsed, packageName || agentLabelOf(parsed)),
+    ...authoredCatchFindings(parsed),
   ];
 }
 
@@ -2685,15 +916,11 @@ function scanEnvironmentPlaceholders(
  *   OPTIONAL_NOT_READ_ONLY - fail closed, what cannot be proven to only read: the
  *                            node does not declare riskClass "read_only"; a node
  *                            inside it declares another risk class; an agent or a
- *                            tool step (its work is not in this flow); a model step
- *                            without a valid tool list, or listing a tool that
- *                            reads as a write or is not classified as a read by
- *                            core's inventory (the built-in web search counts as a
- *                            read: BUILTIN_READ_TOOLS); a passthrough step whose tool
- *                            cannot be read, reads as a write or is not classified as
- *                            a read by the passthrough route; either step with a tool
- *                            whose registration states that it acts outward, whatever
- *                            its classification says; any other call that is not a GET;
+ *                            tool step (its work is not in this flow); a
+ *                            passthrough tool that cannot be read, reads as a
+ *                            write, lacks a read classification or declares an
+ *                            outward action; a non-GET call outside these routes
+ *                            and the exact model bridge route.
  *   OPTIONAL_WAITS         - a node inside it asks a person (an input message; an
  *                            AgentNode whose values, as the compile merges them,
  *                            ask for approval or hand its questions to a child; a
@@ -2703,12 +930,14 @@ function scanEnvironmentPlaceholders(
  *                            edge in its flow;
  *   OPTIONAL_DEFAULTS      - an output a data edge reads has no default, a default
  *                            names an output the step does not have, or a default
- *                            does not validate against its output's schema.
+ *                            does not validate against its output's schema;
+ *   OPTIONAL_STEP_ID       - a call has an id that is optional in one place and
+ *                            ordinary in another. A run knows a step by its id
+ *                            alone. The loader refuses the same pair.
  */
 
-export const OPTIONAL_FAILURE_KINDS = ["could_not_run", "reported_failure"] as const;
 export type OptionalFailureKind = (typeof OPTIONAL_FAILURE_KINDS)[number];
-export const OPTIONAL_REASON_MAX = 200;
+export { OPTIONAL_FAILURE_KINDS, OPTIONAL_REASON_MAX };
 
 /** The declaration as the compiled step carries it. */
 export type CompiledOptionalStep = {
@@ -2761,19 +990,12 @@ export function declaresOptionalStep(document: unknown): boolean {
 }
 
 /**
- * What the optional-step rules read about the tools a step names: the action
- * core's authorization inventory classifies each tool with
- * (src/lib/authz/inventory-augment.ts): a model step's tool by its MCP
- * classification, a passthrough step's tool by the passthrough route's
- * classification. A tool without a classification has no action. And the names of
- * the tools whose own registration states that they act outward (cinatra#6473,
- * `readOutwardToolNames` in src/lib/extension-self-mcp.ts): such a tool is refused
- * whatever its classification says. `null` when the registrations could not be
- * read: then no named tool is proven to only read, and each is refused.
+ * Passthrough tools need a read classification from the route and no
+ * outward declaration at registration (cinatra#6473). A null outward set
+ * means registrations could not be read, so no passthrough tool qualifies.
  */
 export type OptionalStepToolReadings = {
   outwardToolNames: ReadonlySet<string> | null;
-  modelToolAction: (tool: string) => string | undefined;
   passthroughToolAction: (tool: string) => string | undefined;
 };
 
@@ -2788,7 +1010,7 @@ export type OptionalStepToolReadings = {
  */
 export async function readOptionalStepToolReadingsFor(document: unknown): Promise<OptionalStepToolReadings | undefined> {
   if (!declaresOptionalStep(document)) return undefined;
-  const { lookupPrimitiveClassification, PASSTHROUGH_TOOL_CLASSIFICATIONS } = await import("@/lib/authz/inventory-augment");
+  const { PASSTHROUGH_TOOL_CLASSIFICATIONS } = await import("@/lib/authz/inventory-augment");
   const outwardToolNames = await import("@/lib/extension-self-mcp").then((m) => m.readOutwardToolNames()).catch(() => null);
   const declaredReads = new Set<string>();
   const unclassified = [...passthroughToolsOf(document)].filter((tool) =>
@@ -2801,7 +1023,6 @@ export async function readOptionalStepToolReadingsFor(document: unknown): Promis
   }
   return {
     outwardToolNames,
-    modelToolAction: (tool) => lookupPrimitiveClassification(tool)?.action ?? (BUILTIN_READ_TOOLS.has(tool) ? "read" : undefined),
     passthroughToolAction: (tool) =>
       Object.hasOwn(PASSTHROUGH_TOOL_CLASSIFICATIONS, tool)
         ? PASSTHROUGH_TOOL_CLASSIFICATIONS[tool]?.action
@@ -2830,21 +1051,10 @@ function passthroughToolsOf(document: unknown): Set<string> {
 
 /** The actions of a tool that only reads. */
 const READ_ACTIONS: ReadonlySet<string> = new Set(["read", "list"]);
-/**
- * The built-in tool kinds a model step may name (STEP_BUILTIN_TOOL_TYPES, packages/llm/src/index.ts) that only read.
- * Core's inventory classifies primitives of the tool server, not these (cinatra#6415): the provider's web search reads
- * pages and writes nothing, so it is read as a read, after the inventory. The others (shell, container_skills and
- * sandbox_execution) run code or touch files and stay unclassified, so an optional step cannot name them.
- */
-const BUILTIN_READ_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
-/**
- * Why a tool that is classified as a read is refused for what its registration states, or null (cinatra#6473). Only a
- * model step can name a built-in kind (`builtin`), which needs no registration; a tool registered under that name is
- * judged by its registration on either step.
- */
-function outwardRefusal(tool: string, readings: OptionalStepToolReadings, builtin = false): string | null {
+
+/** Why the tool's outward status rules it out of an optional step, or null if it does not. */
+function outwardRefusal(tool: string, readings: OptionalStepToolReadings): string | null {
   if (readings.outwardToolNames === null) {
-    if (builtin) return null;
     return "names a tool, and what the tools' registrations state could not be read, so it cannot be proven to only read";
   }
   return readings.outwardToolNames.has(tool)
@@ -2868,37 +1078,6 @@ export const OPTIONAL_STEP_INNER_KINDS: ReadonlySet<string> = new Set([
 const LLM_BRIDGE_WRITTEN_URL = "{{CINATRA_BASE_URL}}/api/llm-bridge";
 
 /** The exact shape, or the reason it is not. */
-function readShape(value: unknown): { ok: true; value: CompiledOptionalStep } | { ok: false; reason: string } {
-  if (!isObj(value)) return { ok: false, reason: "is not an object" };
-  for (const key of Object.keys(value)) {
-    if (key !== "tolerates" && key !== "defaults" && key !== "reason") return { ok: false, reason: "holds a key other than tolerates, defaults and reason" };
-  }
-  const tolerates = value.tolerates;
-  if (!Array.isArray(tolerates) || tolerates.length === 0) return { ok: false, reason: "has no list tolerates" };
-  const kinds: OptionalFailureKind[] = [];
-  for (const kind of tolerates) {
-    if (!(OPTIONAL_FAILURE_KINDS as readonly unknown[]).includes(kind)) return { ok: false, reason: "lists in tolerates a value other than could_not_run and reported_failure" };
-    if (kinds.includes(kind as OptionalFailureKind)) return { ok: false, reason: "lists a kind in tolerates twice" };
-    kinds.push(kind as OptionalFailureKind);
-  }
-  if (!kinds.includes("could_not_run")) return { ok: false, reason: "does not list could_not_run in tolerates" };
-  if (!isObj(value.defaults)) return { ok: false, reason: "has no object defaults" };
-  if (hasOwnKey(value, "reason")) {
-    const reason = value.reason;
-    if (typeof reason !== "string" || reason.trim() === "" || reason.length > OPTIONAL_REASON_MAX) {
-      return { ok: false, reason: `has a reason that is not a text of 1 to ${OPTIONAL_REASON_MAX} characters` };
-    }
-  }
-  return {
-    ok: true,
-    value: {
-      tolerates: OPTIONAL_FAILURE_KINDS.filter((k) => kinds.includes(k)),
-      defaults: { ...(value.defaults as Obj) },
-      ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
-    },
-  };
-}
-
 type Placement = { flow: Obj; key: string; scopes: readonly Obj[]; root: boolean };
 
 /** The flows a node holds: a `subflow` (FlowNode, MapNode), a ParallelFlowNode's `subflows`, a catch node's `flow`. */
@@ -2962,9 +1141,10 @@ export function readStepDataEdges(document: unknown): StepDataEdge[] {
 /**
  * The node and every component inside it (through the nesting keys; a reference,
  * `{ "$component_ref": id }` or a bare id, resolved in the scopes), each with the
- * scopes its own references resolve in.
+ * scopes its own references resolve in. A component of `without` is left out
+ * with everything only it holds.
  */
-function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: boolean }): Array<{ comp: Obj; scopes: readonly Obj[] }> {
+function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: boolean }, without?: ReadonlySet<Obj>): Array<{ comp: Obj; scopes: readonly Obj[] }> {
   const out: Array<{ comp: Obj; scopes: readonly Obj[] }> = [];
   const seen = new Set<Obj>();
   const visit = (value: unknown, inScopes: readonly Obj[]): void => {
@@ -2981,7 +1161,7 @@ function subtreeOf(node: Obj, scopes: readonly Obj[], unresolved?: { found: bool
       else if (unresolved) unresolved.found = true;
       return;
     }
-    if (!isObj(value) || seen.has(value)) return;
+    if (!isObj(value) || seen.has(value) || without?.has(value)) return;
     seen.add(value);
     const own = value.$referenced_components;
     const inner = isObj(own) ? [own, ...inScopes] : inScopes;
@@ -3083,25 +1263,10 @@ function judge(node: Obj, at: Placement, readings: OptionalStepToolReadings | un
       return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a component of a kind an optional step cannot hold`;
     }
     if (kind !== "ApiNode") continue;
+    // Only the exact bridge route enforces read-only application tools at run time.
+    if (comp.url === LLM_BRIDGE_WRITTEN_URL) continue;
     if (readings === undefined) {
       return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a call, and core's tool readings were not given to this check`;
-    }
-    // A model step is the bridge route in its one exact form; a url that merely ends with the bridge path is any
-    // other call, which only reads when it is a GET.
-    if (comp.url === LLM_BRIDGE_WRITTEN_URL) {
-      const reading = readStepToolDeclaration(comp);
-      if (reading.kind !== "declared") {
-        return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} is a model step that declares no valid tool list (metadata.cinatra.tools); without one it gets the whole toolbox, so an optional model step lists its tools (an empty list is fine)`;
-      }
-      for (const tool of reading.tools) {
-        const action = readings.modelToolAction(tool);
-        if (namesAWrite(tool) || action === undefined || !READ_ACTIONS.has(action)) {
-          return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} names a tool that core does not classify as a read; an optional step only reads`;
-        }
-        const outward = outwardRefusal(tool, readings, BUILTIN_READ_TOOLS.has(tool));
-        if (outward !== null) return `OPTIONAL_NOT_READ_ONLY: ${inside(comp)} ${outward}`;
-      }
-      continue;
     }
     if (isHostPassthroughUrl(comp.url)) {
       const data = isObj(comp.data) ? comp.data : null;
@@ -3163,36 +1328,31 @@ function collectOptionalDeclarations(document: Obj): Array<{ node: Obj; label: s
   return declared;
 }
 
-/**
- * cinatra#6459: the tool list the run keeps enforcing for a model step that lies
- * inside a step declaring `metadata.cinatra.optional` (that step itself
- * included), found the way checkOptionalSteps reads it. That check admits such a
- * model step only on its tool list (an empty list included) and only when every
- * name on it reads, so the run offers and admits the step only the listed tools.
- * Every other model step's list is not read: `undeclared`, the default offer.
- * Fail closed: a model step with this id inside an optional step that has no
- * valid list counts as the empty list, and several such steps give the names
- * common to all of them.
- */
-export function findOptionalStepToolLimit(document: unknown, stepId: string): StepToolDeclaration {
-  if (!isObj(document) || typeof stepId !== "string" || stepId === "" || !declaresOptionalStep(document)) {
-    return { kind: "undeclared" };
+/** The calls the flow uses outside every optional step: each step id with the flow that lists it. */
+function ordinaryCalls(document: Obj, optional: ReadonlySet<Obj>, placed: Map<Obj, Placement[]>): Map<string, string> {
+  const used = subtreeOf(document, [], undefined, optional).map(({ comp }) => comp);
+  const flows = new Set(used);
+  const calls = new Map<string, string>();
+  for (const comp of used) {
+    if (comp.component_type !== "ApiNode" || typeof comp.id !== "string" || calls.has(comp.id)) continue;
+    calls.set(comp.id, quoteId(placed.get(comp)?.find((at) => flows.has(at.flow))?.flow.id));
   }
-  const lists: string[][] = [];
+  return calls;
+}
+
+/** Whether a model step is an optional step or inside one. The compile gives an id one answer (OPTIONAL_STEP_ID). */
+export function isModelStepInsideOptionalStep(document: unknown, stepId: string): boolean {
+  if (!isObj(document) || typeof stepId !== "string" || !stepId || !declaresOptionalStep(document)) return false;
   const placed = placeNodes(document);
   for (const { node } of collectOptionalDeclarations(document)) {
     const places = placed.get(node) ?? [];
     for (const scopes of places.length > 0 ? places.map((at) => at.scopes) : [[]]) {
       for (const { comp } of subtreeOf(node, scopes)) {
-        if (comp.id !== stepId || !isModelBridgeApiNode(comp)) continue;
-        const reading = readStepToolDeclaration(comp);
-        lists.push(reading.kind === "declared" ? reading.tools : []);
+        if (comp.id === stepId && isModelBridgeApiNode(comp)) return true;
       }
     }
   }
-  if (lists.length === 0) return { kind: "undeclared" };
-  const [first, ...rest] = lists;
-  return { kind: "declared", tools: first!.filter((name) => rest.every((list) => list.includes(name))) };
+  return false;
 }
 
 /**
@@ -3212,9 +1372,11 @@ export function checkOptionalSteps(
     return { ok: false, error: "OPTIONAL_MISPLACED: the flow root declares metadata.cinatra.optional; declare it on the step that may fail" };
   }
   const placed = placeNodes(document);
-  for (const { node, label } of collectOptionalDeclarations(document)) {
+  const declarations = collectOptionalDeclarations(document);
+  const ordinary = ordinaryCalls(document, new Set(declarations.map(({ node }) => node)), placed);
+  for (const { node, label } of declarations) {
     const who = `node ${quoteId(typeof node.id === "string" ? node.id : label)}`;
-    const shape = readShape(cinatraOf(node)!.optional);
+    const shape = readOptionalStepShape(cinatraOf(node)!.optional);
     if (!shape.ok) return { ok: false, error: `OPTIONAL_MALFORMED: ${who} declares metadata.cinatra.optional that ${shape.reason}` };
     const places = placed.get(node) ?? [];
     if (places.length === 0) {
@@ -3226,6 +1388,12 @@ export function checkOptionalSteps(
     for (const at of places) {
       const error = judge(node, at, readings, shape.value.defaults);
       if (error) return { ok: false, error };
+      for (const { comp } of subtreeOf(node, at.scopes)) {
+        const other = comp.component_type === "ApiNode" && typeof comp.id === "string" ? ordinary.get(comp.id) : undefined;
+        if (other === undefined) continue;
+        const place = comp === node ? `flow ${quoteId(at.flow.id)}` : `node ${quoteId(at.key)}`;
+        return { ok: false, error: `OPTIONAL_STEP_ID: step ${quoteId(comp.id)} is optional in ${place} and ordinary in flow ${other}; a run knows a step by its id alone, so give each of the two its own id` };
+      }
       if (at.root) steps.set(at.key, shape.value);
     }
   }
@@ -3239,6 +1407,9 @@ export function checkOptionalSteps(
  */
 export const OPTIONAL_COULD_NOT_RUN_EXCEPTION = "OptionalStepCouldNotRun";
 export const OPTIONAL_REPORTED_FAILURE_EXCEPTION = "StepDeclaredFailureError";
+/** cinatra#6469: the id prefix of the waiting step the loader puts behind each AI step. MUST equal
+ *  WAITING_STEP_ID_PREFIX in docker/wayflow/waiting_calls.py; an authored id with it never mounts. */
+export const WAITING_STEP_ID_PREFIX = "cinatra_waiting_calls__";
 const EXCEPTION_OF_KIND: Readonly<Record<OptionalFailureKind, string>> = {
   could_not_run: OPTIONAL_COULD_NOT_RUN_EXCEPTION,
   reported_failure: OPTIONAL_REPORTED_FAILURE_EXCEPTION,
@@ -3293,12 +1464,14 @@ function innermostOptionalStepOfFailure(
       const flow = value.flow;
       const flowRefs = isObj(flow.$referenced_components) ? flow.$referenced_components : null;
       const flowScopes = flowRefs ? [flowRefs, ...inner] : inner;
-      // The wrapped step: the one node of the wrapper's flow that is not its own start or end.
+      // The wrapped step: the one node of the wrapper's flow that is not its own start or end, nor the waiting step
+      // the loader puts behind a wrapped AI step (cinatra#6469).
       const wrapped = (Array.isArray(flow.nodes) ? flow.nodes : [])
         .map((entry) => ({ key: componentRefId(entry), node: resolveHeldComponent(entry, flowScopes) }))
-        .filter((e) => e.node && e.node.component_type !== "StartNode" && e.node.component_type !== "EndNode");
+        .filter((e) => e.node && e.node.component_type !== "StartNode" && e.node.component_type !== "EndNode" &&
+          !(typeof e.node.id === "string" && e.node.id.startsWith(WAITING_STEP_ID_PREFIX)));
       const only = wrapped.length === 1 ? wrapped[0]! : null;
-      const declared = only?.node ? readShape(cinatraOf(only.node)?.optional) : null;
+      const declared = only?.node ? readOptionalStepShape(cinatraOf(only.node)?.optional) : null;
       if (only && only.key !== null && declared?.ok && declared.value.tolerates.includes(kind)) {
         const held = subtreeOf(flow, inner);
         if (held.some(({ comp }) => comp.component_type === "ApiNode" && comp.id === stepId)) {

@@ -53,10 +53,8 @@ const ORG = "org_w3_reachability";
 // rung below has to name each of them or the step is asserted for the kinds
 // someone happened to list and merely assumed for the rest. Each row names the
 // pack, the object type a row of the kind carries (read off the registry, never
-// guessed), and a form the pack accepts. The CMS snapshot pack was the
-// eleventh; it no longer declares an object type (its page half moved to the
-// website pack, cinatra#4366), so its display is reached by representation and
-// is measured in its own describe below.
+// guessed), and a form the pack accepts. The page snapshot pack, once the
+// eleventh, left the build (cinatra#9088).
 const KINDS = [
   // the two new displays
   ["screenshot-artifact", "@cinatra-ai/screenshot-artifact:screenshot", "image/png"],
@@ -72,7 +70,7 @@ const KINDS = [
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ],
   ["zip-artifact", "@cinatra-ai/zip-artifact:artifact", "application/zip"],
-  // the three moved onto the content channel
+  // the kinds moved onto the content channel
   ["json-artifact", "@cinatra-ai/json-artifact:artifact", "application/json"],
   ["text-artifact", "@cinatra-ai/text-artifact:artifact", "text/csv"],
 ] as const;
@@ -224,41 +222,16 @@ describe("a display is reachable only through a type some package registers (#30
   });
 });
 
-// THE CMS SNAPSHOT DISPLAY AFTER THE PAGE HALF LEFT (cinatra#4366). The pack
-// dropped its `cms-page` type, its list row and the `application/json` page
-// form; what stays is the reviewed-fields display. A pack that declares no type
-// registers no semantic renderer, so the display is reached through the
-// org-scoped representation provider for the fields form, and its detail entry
-// moved to props version 5. Each fact is read off the registry or the
-// generated map, never assumed.
-describe("the CMS snapshot display is reached by its fields form, not by a type (#4366)", () => {
-  const CMS = "@cinatra-ai/cms-snapshot-artifact";
-  const CMS_FIELDS = "application/vnd.cinatra.cms-fields+json";
-
-  afterEach(() => {
-    objectTypeRegistry.removeByPackage(CMS);
-    semanticRendererRegistry.removeByPackage(CMS);
-    matcherManifestRegistry.removeByPackage(CMS);
-  });
-
-  it("the pack registers no object type and no semantic renderer", () => {
-    expect(registerArtifactExtensionDir(resolve(REPO_ROOT, "extensions/cinatra-ai/cms-snapshot-artifact"))).toBe(false);
-    expect(objectTypeRegistry.getTypesForPackage(CMS)).toEqual([]);
-    expect(objectTypeRegistry.getRegisteringPackage(CMS + ":cms-page")).toBeNull();
-    expect(semanticRendererRegistry.listByPackage(CMS)).toEqual([]);
-  });
-
-  it("its detail entry is props version 5 over the fields form only", () => {
-    const detail = GENERATED_ARTIFACT_RENDERERS[CMS + "::detail"];
-    expect(detail?.propsApiVersion).toBe(5);
-    expect(detail?.representations).toEqual([CMS_FIELDS]);
-  });
-
-  it("its preview stays props version 2 over the fields form only, and it ships no list row", () => {
-    const preview = GENERATED_ARTIFACT_RENDERERS[CMS + "::preview"];
-    expect(preview?.propsApiVersion).toBe(2);
-    expect(preview?.representations).toEqual([CMS_FIELDS]);
-    expect(Object.hasOwn(GENERATED_ARTIFACT_RENDERERS, CMS + "::listRow")).toBe(false);
+// THE RETIRED PAGE SNAPSHOT DISPLAY HAS LEFT THE BUILD (cinatra#9088). Its pack
+// declared no object type any more (cinatra#4366) and drew only the fields form
+// of the page snapshot type core once registered for older rows. The type and the
+// pack left together.
+describe("the retired page snapshot display has left the build (#9088)", () => {
+  it("the generated map carries no renderer entry of the pack", () => {
+    const entries = Object.keys(GENERATED_ARTIFACT_RENDERERS).filter((key) =>
+      key.startsWith("@cinatra-ai/cms-snapshot-artifact::"),
+    );
+    expect(entries).toEqual([]);
   });
 });
 

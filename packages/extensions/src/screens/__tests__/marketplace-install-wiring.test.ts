@@ -77,6 +77,10 @@ describe("marketplace screen wiring", () => {
     expect(SCREEN).toMatch(/installAction: installExtensionPackageFormAction/);
     expect(SCREEN).toMatch(/<InstallPanelScopeProvider/);
   });
+
+  it("gives the install window the admin-gated detail reader, for the vendor's terms and privacy line", () => {
+    expect(SCREEN).toMatch(/loadDetail: getPublicMarketplaceDetailAction,/);
+  });
 });
 
 describe("the pre-install access popup is gone for good (cinatra#2374)", () => {

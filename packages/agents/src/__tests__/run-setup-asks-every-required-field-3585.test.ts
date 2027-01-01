@@ -67,6 +67,13 @@ const H = vi.hoisted(() => ({
   seq: 0,
 }));
 
+// cinatra#4150: every resume road reads the run's newest publish decision. This suite is about another question, so no
+// publish decision holds its run.
+vi.mock("../publish-decision-store", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  readLatestDecisionForRun: async () => null,
+}));
+
 vi.mock("@/lib/background-jobs", () => ({
   BACKGROUND_JOB_NAMES: { AGENT_BUILDER_EXECUTION: "agent-builder-execution" },
   enqueueBackgroundJob: vi.fn(
@@ -202,48 +209,21 @@ vi.mock("../trigger-claim", async (orig) => ({
   withTriggerClaim: async (_runId: string, body: (live: unknown) => Promise<unknown>) =>
     body(await triggerStoreMock.readRunTriggerByRunId()),
 }));
-vi.mock("@/lib/org-write/dispatch-freeze", () => ({
-  readOrgArchivedAtForDispatch: async () => false,
-}));
-vi.mock("../lifecycle-coordinator", () => ({
-  onAgentHitl: async () => undefined,
-  stateRunScheduleMoment: async () => undefined,
-}));
-vi.mock("@/lib/agents-store", () => ({ getAssignedSkillIdsForAgent: async () => [] }));
-vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSelectedSkillRevisions: () => [] }));
-vi.mock("@/lib/agent-run-skills-used", () => ({ snapshotSkillsAtRunStart: async () => undefined }));
-vi.mock("../recommendation-interception", async (orig) => ({
-  ...(await orig<typeof import("../recommendation-interception")>()),
-  autoApplyHeadlessRecommendation: async () => undefined,
-}));
 vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
 vi.mock("../skill-autosave", () => ({
   runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),
 }));
-vi.mock("../wayflow-url", () => ({
+vi.mock("../wayflow-url", async (orig) => ({
+  ...(await orig<typeof import("../wayflow-url")>()),
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
   WAYFLOW_A2A_TIMEOUT_MS: 60_000,
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
   describeWayflowDispatchError: vi.fn((e: unknown) => String(e)),
   AGENT_RUN_TIMEOUT_MAX_SECONDS: 86_400,
 }));
-// Before conversation review, a complete form went straight to dispatch.
-// Keep that path local too, so the missing park is what the test reports.
-vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => ({
-  ...(await orig<typeof import("@cinatra-ai/agent-ui-protocol/server")>()),
-  publishAgUiEvent: async () => undefined,
-  publishA2UiEvent: async () => undefined,
-}));
-vi.mock("../run-produced-review-hold", () => ({
-  holdRunForProducedReview: async () => ({ held: false, reason: "no-produced-output" }),
-}));
 vi.mock("@cinatra-ai/a2a", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
-  return {
-    ...actual,
-    rememberLatestWayflowGateTask: vi.fn(async () => undefined),
-    createExternalA2AClient: async () => { throw new Error("unexpected dispatch during setup"); },
-  };
+  return { ...actual, rememberLatestWayflowGateTask: vi.fn(async () => undefined) };
 });
 // The setup resume grounds its guarded write on the resuming principal via
 // resolveOrgRoleForUser; stub that membership read so the session mint succeeds.
@@ -500,15 +480,4 @@ describe("cinatra#3585 — the run asks for every required start field", () => {
     // left exactly where the refused write found it.
     expect(H.row!.status).toBe("queued");
   });
-});
-
-it("reviews a complete conversation once and then waits for Confirm", async () => {
-  seed({ label: "inputs", required: ["topic"], properties: { topic: { type: "string" } } });
-  Object.assign(H.row!, { launchProducer: "chat_or_widget_dispatch", inputParams: { topic: "given" } });
-  await runAgentBuilderExecutionJob({ runId: RUN_ID }, "first");
-  expect(H.parks).toEqual(["grouped setup (1 required fields: topic)"]);
-  await approveReviewTaskInternal(`setup-${RUN_ID}`, "user-3585", { topic: "given" });
-  await drainQueue();
-  expect(H.parks).toHaveLength(1);
-  expect(H.row!.status).toBe("pending_trigger");
 });

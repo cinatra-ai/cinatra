@@ -408,26 +408,11 @@ function setOwnSubValue(obj: Record<string, unknown>, key: string, value: unknow
 }
 
 /** A sub-value that is absent, blank, or an empty list counts as "not given". */
-export function isBlankSubValue(value: unknown): boolean {
+function isBlankSubValue(value: unknown): boolean {
   if (value === undefined || value === null) return true;
   if (typeof value === "string") return value.trim() === "";
   if (Array.isArray(value)) return value.length === 0;
   return false;
-}
-
-const listText = (value: unknown[]) => value.map((v) => String(v)).join("\n");
-
-/**
- * What a list's box answers: the list it was filled with while its text is
- * untouched, else one entry per line, as numbers where the list holds numbers.
- * An entry that is no number stays text, so the schema check refuses it.
- */
-function listAnswer(text: string, given: unknown, schema: Record<string, unknown>): unknown[] {
-  if (Array.isArray(given) && given.length > 0 && text === listText(given)) return given;
-  const entries = text.split("\n").map((s) => s.trim()).filter(Boolean);
-  const kind = (schema.items as { type?: unknown } | undefined)?.type;
-  if (kind !== "number" && kind !== "integer") return entries;
-  return entries.map((entry) => (Number.isFinite(Number(entry)) ? Number(entry) : entry));
 }
 
 /**
@@ -566,7 +551,7 @@ export function SchemaFieldRenderer(props: Props) {
   const [localValue, setLocalValue] = useState<string>(() => {
     if (typeof value === "string") return value;
     if (typeof value === "number") return String(value);
-    if (Array.isArray(value)) return listText(value);
+    if (Array.isArray(value)) return value.map((v) => String(v)).join("\n");
     return "";
   });
 
@@ -588,7 +573,7 @@ export function SchemaFieldRenderer(props: Props) {
   useEffect(() => {
     if (typeof value === "string") setLocalValue(value);
     else if (typeof value === "number") setLocalValue(String(value));
-    else if (Array.isArray(value)) setLocalValue(listText(value));
+    else if (Array.isArray(value)) setLocalValue(value.map((v) => String(v)).join("\n"));
     else if (typeof value === "boolean") setStagedChecked(value);
   }, [value]);
 
@@ -610,15 +595,13 @@ export function SchemaFieldRenderer(props: Props) {
         : undefined;
     if (typeof suggested === "string") setLocalValue(suggested);
     else if (typeof suggested === "number") setLocalValue(String(suggested));
-    else if (Array.isArray(suggested)) setLocalValue(listText(suggested));
+    else if (Array.isArray(suggested)) setLocalValue(suggested.map((v) => String(v)).join("\n"));
   }
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   // Refs so flush callback always reads latest value without re-registering
-  const valueRef = useRef(value);
-  useEffect(() => { valueRef.current = value; }, [value]);
   const localValueRef = useRef(localValue);
   useEffect(() => { localValueRef.current = localValue; }, [localValue]);
   const onChangeRef = useRef(onChange);
@@ -655,7 +638,7 @@ export function SchemaFieldRenderer(props: Props) {
         const read = numberFlushValue(v, t, onGateRef.current);
         if (read.emit) onChangeRef.current(read.value);
       } else if (t === "array") {
-        onChangeRef.current(listAnswer(v, valueRef.current, schema));
+        onChangeRef.current(v.split("\n").map((s) => s.trim()).filter(Boolean));
       } else {
         onChangeRef.current(v);
       }
@@ -668,8 +651,6 @@ export function SchemaFieldRenderer(props: Props) {
   // no parent asked.
   const onDraftChangeRef = useRef(onDraftChange);
   useEffect(() => { onDraftChangeRef.current = onDraftChange; }, [onDraftChange]);
-  const schemaRef = useRef(schema);
-  useEffect(() => { schemaRef.current = schema; }, [schema]);
   const draftKind = (() => {
     const t = (schema as { type?: string }).type;
     const enumVals = (schema as { enum?: unknown[] }).enum;
@@ -681,7 +662,7 @@ export function SchemaFieldRenderer(props: Props) {
   useEffect(() => {
     const report = onDraftChangeRef.current;
     if (!report || draftKind === null) return;
-    if (draftKind === "list") report(listAnswer(localValue, valueRef.current, schemaRef.current));
+    if (draftKind === "list") report(localValue.split("\n").map((s) => s.trim()).filter(Boolean));
     else if (draftKind === "number") report(localValue === "" ? undefined : localValue);
     else report(localValue);
   }, [localValue, draftKind]);
@@ -730,7 +711,7 @@ export function SchemaFieldRenderer(props: Props) {
         : { kind: "unsendable" };
     }
     if (draftKind === "list") {
-      return { kind: "words", words: JSON.stringify(listAnswer(localValue, value, schema)) };
+      return { kind: "words", words: JSON.stringify(localValue.split("\n").map((s) => s.trim()).filter(Boolean)) };
     }
     const min = (schema as { minLength?: unknown }).minLength;
     const tooShort = typeof min === "number" && Number.isInteger(min) && localValue.trim().length < min;
@@ -989,7 +970,7 @@ export function SchemaFieldRenderer(props: Props) {
         {submitError ? <p className="text-xs text-destructive">{submitError}</p> : null}
         {!hideSubmit && (
           <GateControlFloor>
-            <Button className="gap-1.5" disabled={disabled || submitting || blankBarsSubmit} onClick={() => void handleSubmit(listAnswer(localValue, value, schema))}>
+            <Button className="gap-1.5" disabled={disabled || submitting || blankBarsSubmit} onClick={() => void handleSubmit(localValue.split("\n").map((s) => s.trim()).filter(Boolean))}>
               {submitting ? "Submitting…" : "Continue"}
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
@@ -1408,12 +1389,13 @@ function StructuredObjectField(props: ObjectFieldProps) {
           (n): n is string => typeof n === "string",
         ))
       : [];
-    return declared.filter((n) => visible.includes(n));
+    // In the order the schema declares its fields, not in that of the `required` list.
+    return visible.filter((n) => declared.includes(n));
   }, [schema, visible]);
 
   const ordered = useMemo(
     () => [
-      ...subRequired.filter((n) => visible.includes(n)),
+      ...subRequired,
       ...visible.filter((n) => !subRequired.includes(n)),
     ],
     [visible, subRequired],

@@ -33,7 +33,6 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const storeMock = vi.hoisted(() => ({
   readAgentRunById: vi.fn(),
-  writeDurableHitlGateArtifact: vi.fn(async () => undefined),
   readAgentTemplateById: vi.fn(),
   readAgentTemplates: vi.fn(async () => []),
   readAgentTemplateVersionBySemver: vi.fn(async () => null),
@@ -74,24 +73,6 @@ vi.mock("../agent-run-serde", async (orig) => ({
   assertAgentRunScopeAuthorized: vi.fn(async () => undefined),
   assertAgentRunDispatchAuthorized: vi.fn(async () => undefined),
 }));
-vi.mock("@/lib/org-write/dispatch-freeze", () => ({
-  readOrgArchivedAtForDispatch: async () => false,
-}));
-vi.mock("../lifecycle-coordinator", () => ({
-  onAgentHitl: async () => undefined,
-  stateRunScheduleMoment: async () => undefined,
-}));
-
-// Keep the real adapters and park verification. Read back only what this run emitted.
-const publish = vi.hoisted(() => vi.fn(async (_id: string, _event: { type: string }) => undefined));
-vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => ({
-  ...(await orig<typeof import("@cinatra-ai/agent-ui-protocol/server")>()),
-  publishAgUiEvent: publish,
-  publishA2UiEvent: async () => undefined,
-  readLatestAgUiInterrupt: async (runId: string) =>
-    publish.mock.calls.findLast(([id, event]) => id === runId && event.type === "INTERRUPT")?.[1] ?? null,
-}));
-
 vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }));
 vi.mock("../skill-autosave", () => ({
   runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),
@@ -278,44 +259,7 @@ describe("execution.ts — setup-success hand-off (cinatra#2523)", () => {
     expect(edges()).not.toContain("queued->failed");
   });
 
-  it("takes a conversation with no fields straight to the schedule step", async () => {
-    storeMock.readAgentRunById.mockResolvedValue(makeRun({ launchProducer: "chat_or_widget_dispatch" }));
-    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ inputSchema: {} }));
-    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "first");
-    expect(edges()).toEqual(["queued->pending_trigger"]);
-  });
-
-  it.each(["immediate", "scheduled", "recurring"])("skips setup on a confirmed %s run", async triggerType => {
-    storeMock.readAgentRunById.mockResolvedValue(makeRun({ launchProducer: "chat_or_widget_dispatch" }));
-    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ sourceType: "external", agentUrl: null }));
-    triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType, enabled: true });
-    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "fire");
-    expect(edges()).toEqual(["queued->failed"]); // reached dispatch with no URL
-  });
-
-  it("still asks for an open required field when a schedule was set before the form was shown", async () => {
-    storeMock.readAgentRunById.mockResolvedValue(makeRun({ launchProducer: "chat_or_widget_dispatch", inputParams: {} }));
-    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({
-      sourceType: "external", agentUrl: null,
-      inputSchema: { required: ["topic"], properties: { topic: { type: "string" } } },
-    }));
-    triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType: "scheduled", enabled: true });
-    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "early");
-    expect(edges()).toEqual(["queued->pending_approval"]);
-    expect(storeMock.writeDurableHitlGateArtifact).toHaveBeenCalledWith(
-      expect.objectContaining({ runId: RUN_ID, inputSchema: expect.objectContaining({ required: ["topic"] }) }),
-    );
-  });
-
-  it.each(["recurring_trigger_tick", "chat_or_widget_dispatch"])("dispatches a headless %s without review", async launchProducer => {
-    storeMock.readAgentRunById.mockResolvedValue(makeRun({ launchProducer, humanPresent: false }));
-    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ sourceType: "external", agentUrl: null }));
-    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "copy");
-    expect(edges()).toEqual(["queued->failed"]);
-    expect(triggerStoreMock.readRunTriggerByRunId).not.toHaveBeenCalled();
-  });
-
-  it("leaves a non-conversation start without a resume flag untouched", async () => {
+  it("leaves every non-setup producer untouched — no flag, no hand-off", async () => {
     storeMock.readAgentRunById.mockResolvedValue(makeRun());
     storeMock.readAgentTemplateById.mockResolvedValue(
       makeTemplate({ sourceType: "external", agentUrl: null }),

@@ -53,6 +53,9 @@ const REGEX_PRECEDER_KEYWORDS = new Set([
   "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "case", "do", "else", "yield", "await", "throw",
 ]);
 
+/** How much of the end of the text so far stays at hand for `isRegexPosition`. */
+const KEPT_END = 4096;
+
 function isRegexPosition(out) {
   // Find the last non-whitespace character emitted so far.
   let i = out.length - 1;
@@ -75,6 +78,9 @@ function isRegexPosition(out) {
  * Single pass, lexical-context aware.
  */
 export function stripComments(src) {
+  // The text so far is `done` and then `out`. Only its end decides what a `/` is, so `out` stays
+  // short: to look at the end of a text that grows costs a copy of the whole text each time.
+  let done = "";
   let out = "";
   let i = 0;
   const n = src.length;
@@ -133,6 +139,15 @@ export function stripComments(src) {
         i++;
         stack.push("tpl");
         continue;
+      }
+      if (c === "/" && out.length > 2 * KEPT_END) {
+        // From the first sign there that is part of no name, and only where that holds more than blanks.
+        const end = out.slice(-KEPT_END);
+        const from = end.search(/[^\w$]/);
+        if (from >= 0 && /\S/.test(end.slice(from))) {
+          done += out.slice(0, from - KEPT_END);
+          out = end.slice(from);
+        }
       }
       if (c === "/" && isRegexPosition(out)) {
         // Regex literal — copy verbatim through the unescaped closing `/`,
@@ -202,5 +217,5 @@ export function stripComments(src) {
     i++;
   }
 
-  return out;
+  return done + out;
 }
