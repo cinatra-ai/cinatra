@@ -1573,13 +1573,16 @@ function beginsItsLine(text: string, drawnTo: number, offset: number): boolean {
     : /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?$/.test(line);
   if (!opens) return false;
   let fence = "";
+  let column = 0;
   let quoted = false; // an open quote block goes on until a blank line or a fence
   for (const before of earlier) {
-    const mark = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}(?=[^`\n]*$)|~{3,})([^\n]*)$/.exec(before);
+    const mark = /^(\s*(?:(?:[-*+]|\d+[.)])\s+)?)(`{3,}(?=[^`\n]*$)|~{3,})([^\n]*)$/.exec(before);
     if (fence) {
-      if (mark && mark[1]!.startsWith(fence) && !mark[2]!.trim()) fence = "";
+      // A closing fence has no list marker and stands at most three spaces deeper than the opening one.
+      if (mark && !mark[1]!.trim() && mark[1]!.length <= column + 3 && mark[2]!.startsWith(fence) && !mark[3]!.trim()) fence = "";
     } else if (mark) {
-      fence = mark[1]!;
+      fence = mark[2]!;
+      column = mark[1]!.length;
       quoted = false;
     } else if (before.trim() === "") {
       quoted = false;

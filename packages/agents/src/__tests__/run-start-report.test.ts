@@ -512,6 +512,8 @@ describe("drawRunStartSentence", () => {
     ["a longer fence around a shorter one", "````\n```\n" + sentence + "\n```\n````"],
     ["a fence that opens on a list marker", "- ```\n  " + sentence + "\n  ```"],
     ["a fence with CRLF", "```\r\n" + sentence + "\r\n```"],
+    ["a fence with a list-marked fence inside it", "```\n- ```\n" + sentence + "\n```"],
+    ["a fence with a deeply indented fence inside it", "```\n    ```\n" + sentence + "\n```"],
   ])("keeps %s as written", (_case, quoted) => {
     expect(drawRunStartSentence(quoted)).toBe(quoted);
     expect(drawRunStartSentence(quoted, { plain: true })).toBe(quoted);

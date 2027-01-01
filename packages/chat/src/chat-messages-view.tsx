@@ -1594,7 +1594,9 @@ function OrderedPartsSection({
       }
       if (runStandingLine !== null) return runStandingLine;
       return parts
-        .flatMap((part) => (part.kind === "text" ? [shownPart(part.content, { plain: true })] : []))
+        .flatMap((part, idx) => (part.kind === "text"
+          ? [shownPart(part.content, { plain: true, streaming: !!trimContent && idx === parts.length - 1 })]
+          : []))
         .filter((text) => text.trim() !== "")
         .join("\n\n");
     });
@@ -2579,7 +2581,7 @@ function FlatAssistantContent({
     reportShownProse(() =>
       firstStandingLine(scheduleSentences?.standingReadings ?? [])
         ?? firstStandingLine(scheduleSentences?.carriedStandingReadings ?? [])
-        ?? shownRunText(message.content, turnRuns, { plain: true }),
+        ?? shownRunText(message.content, turnRuns, { plain: true, streaming }),
     );
     return () => reportShownProse(null);
   });
@@ -2785,7 +2787,8 @@ export function ChatMessagesView({
   // drew it, so both copy buttons copy what a person reads.
   const proseReaders = useRef(new Map<string, () => string>());
   const shownMessageText = (message: UiMessage) =>
-    proseReaders.current.get(message.id)?.() ?? drawRunStartSentence(message.content, { plain: true });
+    proseReaders.current.get(message.id)?.()
+      ?? drawRunStartSentence(message.content, { plain: true, streaming: isStreaming(message.id) });
   // cinatra#2020 S5 (PR-4): bump the confirmation-cards refresh whenever a
   // turn carried a parked destructive call (stable §2.1 prefix). BEST-EFFORT
   // over the text surfaces this view holds (assistant text + tool-part

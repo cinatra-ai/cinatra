@@ -901,6 +901,7 @@ test("a chat dispatch holds, draws its card in the transcript, is decided there,
   const transcript = (await page.locator(CONVERSATION_LIST).innerText()).trim();
   expect(transcript, "the held turn states the run's condition").toContain(HELD_TURN_PAUSED_TEXT);
   expect(transcript, "and never claims the agent is running").not.toContain(HELD_TURN_RUNNING_TEXT);
+  expect(transcript, "nor says in the drawn line that it has started").not.toContain("has started.");
 
   records.push(
     await recordCapture(page, {

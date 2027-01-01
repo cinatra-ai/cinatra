@@ -434,3 +434,33 @@ describe("a copied answer says what the screen says about the run (cinatra#7546)
     expect(copiedBy(container, "Copy response")).toEqual([`${PROSE}\n\n${line}`]);
   }, 30_000);
 });
+
+describe("a copy taken while the line arrives carries no identifier (cinatra#7546)", () => {
+  const head = `Dispatched \`${PACKAGE}\` (runId: \`${RUN_ID.slice(0, 4)}`;
+  /** The turn as it stands while the start line is still arriving. */
+  const arriving = (turn: UiMessage[]): UiMessage[] =>
+    turn.map((message) => {
+      if (message.role !== "assistant") return message;
+      const parts = message.parts?.map((part, at) =>
+        at === message.parts!.length - 1 && part.kind === "text" ? { ...part, content: head } : part,
+      );
+      return (parts ? { ...message, parts } : { ...message, content: `${PROSE}\n\n${head}` }) as UiMessage;
+    });
+
+  it.each([
+    ["flat turn", () => flatDispatchTurn()],
+    ["turn drawn part by part", () => dispatchTurn(false)],
+  ])("%s", async (_case, turn) => {
+    runReading.current = RUN_PAST_SCHEDULE;
+    widgetStub = installChatFetchStub();
+    const { container } = await mountSurface("chat", {
+      messages: arriving(turn()),
+      slackMode: true,
+      streamingIds: ["a1"],
+    });
+    await waitFor(() => {
+      if (!container.textContent?.includes(PROSE)) throw new Error("the turn is not drawn");
+    });
+    expect(copiedBy(container, "Copy message").map((text) => text.trim())).toEqual([PROSE]);
+  }, 30_000);
+});
