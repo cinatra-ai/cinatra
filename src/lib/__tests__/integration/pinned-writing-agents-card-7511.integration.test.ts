@@ -755,10 +755,9 @@ it("sends a passthrough step its written input, knows what arrives, and changes 
     { ...sent, whole: JSON.stringify({ changed: { page: values.body } }) },
     { ...sent, road: "changed-value" },
   ]);
-  expect(heldByItem(written, values, [{ input: "title" }] as PublishRowsMap[string]))
-    .toBe(JSON.stringify({ cinatraCall: { body: values.body } }));
-  expect(heldByItem(written, values, [{ input: "title" }, { input: "body" }] as PublishRowsMap[string]))
-    .toBeUndefined();
+  const row = (input: string) => ({ input, label: input });
+  expect(heldByItem(written, values, [row("title")])).toBe(JSON.stringify({ cinatraCall: { body: values.body } }));
+  expect(heldByItem(written, values, [row("title"), row("body")])).toBeUndefined();
   expect(filledByHost({ outward: { subject: { artifactId: "item", representationRevisionId: "revision" },
     bind: { fromRow: { count: { input: "total" } }, revisionText: "text" } } },
   { total: 8 }, { item: "a", revision: "a-1" }, { artifactId: "a", representationRevisionId: "a-1" }, "words"))
