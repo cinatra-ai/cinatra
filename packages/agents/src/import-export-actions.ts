@@ -13,7 +13,8 @@
 //                     never read as literal fields.
 //   - manifest.json : { version: 1, ... } — importAgentTemplateCore rejects
 //                     any other version.
-//   - package.json  : optional sibling carrying packageName/packageVersion +
+//   - package.json  : sibling carrying the `@vendor/slug` package name (an
+//                     archive without one is refused) and the version,
 //                     cinatra.agentDependencies (and the SPDX `license` field
 //                     consumed by detectSpdxLicense).
 //   - LICENSE / LICENSE.md / COPYING / .spdx : optional license sidecars,

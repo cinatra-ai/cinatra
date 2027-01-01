@@ -25,7 +25,6 @@ export {
   createShareBinding,
   readShareBindingsForEntry,
   updateShareBinding,
-  createAgentFork,
   readForksByEntry,
   readForkedTemplates,
   readTemplatesWithActivity,
@@ -70,7 +69,6 @@ export type {
   ShareBindingRecord,
   CreateShareBindingInput,
   AgentForkRecord,
-  CreateAgentForkInput,
   AgentRunMessageRecord,
   AgentRunMessageBody,
   CreateAgentRunMessageInput,
@@ -238,7 +236,6 @@ export type {
 export { compileWorkflow } from "./compiler";
 export {
   approveReviewTask,
-  forkRegistryEntry,
   runFromRegistry,
   updateBindingPermission,
   addShareBinding,
