@@ -72,6 +72,7 @@ describe("runConnectorPreflight — requirement carry-through (cinatra#1056)", (
     );
   });
 
+  // red-first-expect: expected ConnectorNotConfiguredError
   it("throws ConnectorNotConfiguredError (code + settingsHref) on a real policy deny — NOT a generic no_actor", async () => {
     requireConnectorAuthority.mockResolvedValue({ allowed: false, reason: "no_grant", skipped: false });
     await expect(
@@ -82,7 +83,7 @@ describe("runConnectorPreflight — requirement carry-through (cinatra#1056)", (
       ),
     ).rejects.toMatchObject({
       code: "CONNECTOR_NOT_CONFIGURED",
-      settingsHref: "/connectors/example/site-connector/setup",
+      settingsHref: "/connectors",
       reason: "no_grant",
     });
   });

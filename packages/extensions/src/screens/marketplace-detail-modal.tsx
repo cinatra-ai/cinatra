@@ -68,7 +68,7 @@ import {
 } from "@/lib/marketplace-detail-view";
 import { getPublicMarketplaceDetailAction } from "@/lib/marketplace-detail-actions";
 import { isRedirectError } from "./is-redirect-error";
-import { licenseLinkParts } from "../license-entry";
+import { licenseLinkParts } from "../../check/src/license-entry.mjs";
 import { VendorTextLink } from "./vendor-text-link";
 import { MarketplaceModalByline } from "./marketplace-modal-byline";
 import { safeManifestLogoSrc, type MarketplaceCardData } from "./marketplace-card-model";

@@ -1,6 +1,6 @@
 import { Package, Settings, Upload } from "lucide-react";
 import Link from "next/link";
-import { requireAdminSession } from "@/lib/auth-session";
+import { getActorContext, requireAdminSession } from "@/lib/auth-session";
 // "More details" opens the §V detail modal in place (cinatra#948 reopen, §VI
 // L902) — the full-page marketplace route is no longer this page's target, so
 // an installed-but-unlisted or unscoped package can never dead-end on a 404
@@ -188,7 +188,7 @@ export async function RegistryCatalogScreen({
           ]
         : [],
     ),
-    { userId: session.user?.id ?? null },
+    { userId: session.user?.id ?? null, actor: await getActorContext().catch(() => undefined) },
   ).catch((err: unknown) => {
     console.warn(
       "[registry-catalog] could not resolve post-install configuration needs (affordance omitted):",

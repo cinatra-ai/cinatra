@@ -9,8 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
-import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
-import { AGENT_FLOW_RULES } from "../../../packages/extensions/check/src/conformance-rules.mjs";
+import { builtInRules, checkExtensionFiles, RULES_BY_PART } from "../../../packages/extensions/check/src/index.mjs";
 import { MODEL_SETTINGS_CODES, modelSettingsFindings } from "../../../packages/extensions/check/src/agent-flow-structure.mjs";
 import { validateOasAgentJson } from "../../../packages/agents/src/validate-agent-json";
 import { LLM_CAPABILITIES, LLM_PROVIDERS, OasCinatraLlmSchema } from "../../../packages/agents/src/llm-provider-policy";
@@ -54,13 +53,14 @@ const optional = (value, id = "read") => ({ [id]: node("ApiNode", id, { url: "{{
 const INSTANCE = "{{CINATRA_BASE_URL}}/api/a2a/agents/example/one";
 const FORM = { tolerates: ["could_not_run"], defaults: {} };
 
-function filesOf(oas) {
+/** The files of a made-up agent package with this flow, and with these fields of `cinatra` in its manifest besides. */
+function filesOf(oas, stated = {}) {
   const manifest = JSON.parse(readFileSync(join(GOOD_AGENT, "package.json"), "utf8"));
-  return { "package.json": JSON.stringify({ ...manifest, name: "@example-org/made-up-agent" }), "README.md": readFileSync(join(GOOD_AGENT, "README.md"), "utf8"), "cinatra/oas.json": JSON.stringify(oas) };
+  return { "package.json": JSON.stringify({ ...manifest, name: "@example-org/made-up-agent", cinatra: { ...manifest.cinatra, ...stated } }), "README.md": readFileSync(join(GOOD_AGENT, "README.md"), "utf8"), "cinatra/oas.json": JSON.stringify(oas) };
 }
-const ofFlow = (findings) => findings.filter((f) => Object.values(AGENT_FLOW_RULES).includes(f.rule));
+const ofFlow = (findings) => findings.filter((f) => RULES_BY_PART.agentFlow.includes(f.rule));
 /** The findings in a list of files, with the names of the providers that the application gives, as at the import of an agent file. */
-const fromList = (oas, rules = { ...builtInRules(), llmProviders: [...LLM_PROVIDERS] }) => checkExtensionFiles(Object.entries(filesOf(oas)).map(([path, text]) => ({ path, bytes: Buffer.from(text) })), { rules }).findings;
+const fromList = (oas, rules = { ...builtInRules(), llmProviders: [...LLM_PROVIDERS] }, stated) => checkExtensionFiles(Object.entries(filesOf(oas, stated)).map(([path, text]) => ({ path, bytes: Buffer.from(text) })), { rules }).findings;
 function fromGate(oas) {
   const at = mkdtempSync(join(root, "package-"));
   for (const [rel, text] of Object.entries(filesOf(oas))) {
@@ -158,13 +158,12 @@ describe("the form of the model settings", () => {
 
 /** Each part with rules of its own that stays in the application, and the reason. */
 const STAYS = {
-  validateOasFlowStructural: "It is written with the library zod, which the package of the check may not load.",
   checkOptionalSteps: "Whether an optional step only reads depends on what the tools of the instance do. The form of the declaration is read by the package.",
   scanOasForLiteralSecrets: "The search for passwords and keys stays until the one rule on them for every extension is there (cinatra#7703).",
   scanOasForLlmMetadata: "The models a provider allows, and whether its connector declares media input, are known from the connectors that are active in the instance. The form of the settings is read by the package.",
 };
-/** What the validator calls besides. Each puts the findings of others together, writes one as a text, or looks up a record. */
-const WITHOUT_RULES = ["addEach", "formatFindingAsError", "isExemptFromUnsatisfiableInputCheck", "scanOasForRuntimeInvariantFindings", "scanOasForVisibleInputContractFindings"];
+/** What the validator calls besides. Each puts the findings of others together, hands on those of the package, writes one as a text, or looks up a record. */
+const WITHOUT_RULES = ["addEach", "formatFindingAsError", "isExemptFromUnsatisfiableInputCheck", "scanOasForRuntimeInvariantFindings", "scanOasForVisibleInputContractFindings", "validateOasFlowStructural"];
 
 /** The functions that a file declares, and the file from which each imported name comes. */
 function readFile(rel) {
@@ -178,7 +177,7 @@ function readFile(rel) {
   }
   return { functions, imported };
 }
-const FILES = Object.fromEntries(["./validate-agent-json", "./validate-oas-runtime-invariants"].map((name) => [name, readFile(join("packages/agents/src", `${name}.ts`))]));
+const FILES = Object.fromEntries(["./validate-agent-json", "./validate-oas-runtime-invariants", "./oas-compiler"].map((name) => [name, readFile(join("packages/agents/src", `${name}.ts`))]));
 
 /** The functions of the application that a function calls, at any depth, and those of the package. A part in STAYS is not entered. */
 function partsOf(name, from, parts = { app: new Set(), package: new Set() }) {
@@ -204,7 +203,7 @@ describe("the parts of the validator that stay in the application", () => {
     const parts = partsOf("validateOasAgentJson", "./validate-agent-json");
     expect([...parts.app].sort()).toEqual([...Object.keys(STAYS), ...WITHOUT_RULES].sort());
     for (const reason of Object.values(STAYS)) expect(reason).toMatch(/^.{40,}\.$/);
-    for (const rule of ["flowStructureErrors", "scanOasForLlmBridgeWiring", "scanForInternalA2aAgentMisuse", "scanForCinatraLlmInSource", "reviewTargetFindings", "visibleInputFindings", "scanEndNodeOutputSources", "modelStepPlaceFindings"]) {
+    for (const rule of ["flowShapeErrors", "flowStructureErrors", "scanOasForLlmBridgeWiring", "scanForInternalA2aAgentMisuse", "scanForCinatraLlmInSource", "reviewTargetFindings", "visibleInputFindings", "scanEndNodeOutputSources", "modelStepPlaceFindings"]) {
       expect(parts.package).toContain(rule);
     }
   });
@@ -217,14 +216,14 @@ describe("the parts of the validator that stay in the application", () => {
     afterAll(() => clear());
 
     it.each([
-      ["validateOasFlowStructural", { ...flow(), agentspec_version: 26 }, /agentspec_version/],
       ["checkOptionalSteps", flow(optional(FORM)), /^OPTIONAL_NOT_READ_ONLY: /],
       ["scanOasForLiteralSecrets", flow({ call: node("ApiNode", "call", { url: "{{CINATRA_BASE_URL}}/api/example", data: { note: `gho_${"a1".repeat(12)}` } }) }), /^literal_credential_detected /],
-      ["scanOasForLlmMetadata, a model that the provider does not allow", llm({ preferredProvider: "openai", preferredModel: "another-model" }), /^OAS-LLM-002 /],
-      ["scanOasForLlmMetadata, a provider without media input", llm({ preferredProvider: "openai", capabilityRequired: "media_input" }), new RegExp(`^${CODE.mediaInput} `)],
-    ])("refuse what the check does not name: %s", (_, oas, refusal) => {
+      ["scanOasForLlmMetadata, a model that the provider does not allow", llm({ preferredProvider: "openai", preferredModel: "another-model" }), /^OAS-LLM-002 /, { llmRequirements: [{ preferredProvider: "openai" }] }],
+      ["scanOasForLlmMetadata, a provider without media input", llm({ preferredProvider: "openai", capabilityRequired: "media_input" }), new RegExp(`^${CODE.mediaInput} `), { llmRequirements: [{ preferredProvider: "openai", capabilityRequired: "media_input" }] }],
+    ])("refuse what the check does not name: %s", (_, oas, refusal, stated) => {
       expect(validateOasAgentJson(oas).filter((text) => refusal.test(text))).toHaveLength(1);
-      expect(ofFlow(fromList(oas)).map((f) => f.detail)).toEqual([]);
+      // No finding of any rule. The manifest states the need for a model, so that the rules which compare the two say nothing.
+      expect(fromList(oas, undefined, stated).map((f) => [f.rule, f.detail])).toEqual([]);
     });
   });
 });
