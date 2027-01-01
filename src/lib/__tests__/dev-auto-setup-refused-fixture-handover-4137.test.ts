@@ -20,6 +20,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+// red-first-expect: Cannot find package '@/lib/test-support/connector-servers-in-memory'
 import { savedEarlier } from "@/lib/test-support/connector-servers-in-memory";
 
 const h = vi.hoisted(() => {

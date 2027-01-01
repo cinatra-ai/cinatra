@@ -21,6 +21,7 @@
 // key.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// red-first-expect: Cannot find package '@/lib/test-support/connector-servers-in-memory'
 import { answerForConnectorServers, connectionForCall, savedEarlier } from "@/lib/test-support/connector-servers-in-memory";
 
 vi.mock("server-only", () => ({}));

@@ -546,8 +546,10 @@ describe.skipIf(!DB_URL)("the saved connections of a connector", () => {
     expect(service().getServerById(held.id)).toBeNull();
     expect(getExternalMcpServerByIdFresh(held.id)).toBeNull();
     const changed = { ...held, serverUrl: "https://elsewhere.example.test", enabled: false };
-    expect(() => upsertExternalMcpServer(changed)).toThrow("registered with its saved connection");
+    expect(() => upsertExternalMcpServer(changed)).toThrow("was saved for a connector");
     expect(() => upsertExternalMcpServer({ ...changed, scope: "global" })).toThrow("was saved for a connector");
+    // Without a record of the host no list would show it, so it is not written either.
+    expect(() => upsertExternalMcpServer({ ...changed, id: "new", nangoConnectionId: null })).toThrow("was saved for a connector");
     const witness = { scope: held.scope, userId: held.userId };
     expect(() => updateExternalMcpServerGuarded(changed, witness)).toThrow();
     expect(() => deleteExternalMcpServerGuarded(held.id, witness)).toThrow();

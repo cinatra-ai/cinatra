@@ -24,6 +24,7 @@
 // them by identity only.
 
 import type { ExternalMcpServerRecord } from "@/lib/external-mcp-registry";
+// red-first-expect: Cannot find package '@/lib/test-support/connector-servers-in-memory'
 import { savedEarlier } from "@/lib/test-support/connector-servers-in-memory";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

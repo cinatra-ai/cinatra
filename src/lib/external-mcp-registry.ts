@@ -378,14 +378,20 @@ const identityTable = () => `"${q(postgresSchema)}"."nango_connection"`;
 const serverTable = () => `"${q(postgresSchema)}"."external_mcp_servers"`;
 
 /**
- * Is a registration, or the connection `connectionId`, one that a connector saved
- * (cinatra#7174)? Its record names the package of the connector; the record of a
- * server from the MCP Servers page names the host, whose namespace no extension can
- * have. A registration says it too, by its scope: the record goes when the person who
- * saved the connection is deleted, and only `saveConnectorServer` writes `org`.
+ * Is a registration one that a connector saved (cinatra#7174)? Its record names the
+ * package of the connector; the record of an ordinary server names the host, whose
+ * namespace no extension can have. The record goes when the person who saved the
+ * connection is deleted, so a server of an organization without a record of the host
+ * counts as a connector's too.
  */
-const isOfConnector = (connectionId?: string) =>
-  `${connectionId ? "" : `(${serverTable()}.scope = 'org' OR `}EXISTS (SELECT 1 FROM ${identityTable()} owned WHERE owned.connector_key = 'externalMcp' AND owned.connection_id = ${connectionId ?? `${serverTable()}.nango_connection_id`} AND owned.connector_package_id NOT LIKE '@cinatra-ai/host:%')${connectionId ? "" : ")"}`;
+const isOfConnector = (
+  scope = `${serverTable()}.scope`,
+  connectionId = `${serverTable()}.nango_connection_id`,
+) => {
+  const recordOf = (host: "LIKE" | "NOT LIKE") =>
+    `EXISTS (SELECT 1 FROM ${identityTable()} owned WHERE owned.connector_key = 'externalMcp' AND owned.connection_id = ${connectionId} AND owned.connector_package_id ${host} '@cinatra-ai/host:%')`;
+  return `(${recordOf("NOT LIKE")} OR (${scope} = 'org' AND NOT ${recordOf("LIKE")}))`;
+};
 
 /**
  * The registered servers, without the ones that a connector saved: those are
@@ -883,10 +889,6 @@ export function resolveInjectedMcpServerUrl(
 }
 
 export function upsertExternalMcpServer(input: ExternalMcpServerUpsertInput): void {
-  // No list shows a server of this scope, and no write by its id reaches it (`isOfConnector`).
-  if (input.scope === "org") {
-    throw new Error("A server of an organization is registered with its saved connection, not by its id.");
-  }
   assertNotManagedConnectorEndpoint(input.serverUrl);
   ensurePostgresSchema();
   const [written] = runPostgresQueriesSync({
@@ -895,7 +897,7 @@ export function upsertExternalMcpServer(input: ExternalMcpServerUpsertInput): vo
       {
         text: `INSERT INTO "${q(postgresSchema)}"."external_mcp_servers" (id, label, server_url, nango_connection_id, scope, org_id, user_id, enabled, allowed_tools, allowed_catalog_tools, transport, created_at, updated_at)
                SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now()
-                WHERE NOT ${isOfConnector("$4")}
+                WHERE NOT ${isOfConnector("$5", "$4")}
                ON CONFLICT (id) DO UPDATE SET
                  label = EXCLUDED.label,
                  server_url = EXCLUDED.server_url,

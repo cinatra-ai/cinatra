@@ -150,14 +150,7 @@ async function register(keyed: boolean, sharing: Sharing, over: Partial<Registra
     nangoConnectionId: keyed ? connectionId : null, scope: "global", orgId: null, userId: null,
     enabled: true, allowedTools: null, allowedCatalogTools: ["find"], ...over,
   };
-  // Only a connector's save writes a server of an organization, so the row is placed here.
-  const ofOrganization = server.scope === "org";
-  upsertExternalMcpServer(ofOrganization ? { ...server, scope: "global", orgId: null } : server);
-  if (ofOrganization) {
-    const table = `"${SCHEMA}".external_mcp_servers`;
-    await db.query(`UPDATE ${table} SET scope = 'org', org_id = $2 WHERE id = $1`, [id, server.orgId]);
-    onTestFinished(async () => { await db.query(`DELETE FROM ${table} WHERE id = $1`, [id]); });
-  }
+  upsertExternalMcpServer(server);
   return { server, connectionId, recordId: record?.id, key: keyed ? key : null };
 }
 
@@ -619,9 +612,7 @@ describe.skipIf(!DB_URL)("the proxy route uses a registered server for the perso
   const isListed = (over?: Partial<Registration>) => (over?.scope ?? "global") === "global" && over?.enabled !== false;
 
   it.each(forEachOffer(cases))("a server %s: %3$s", async (_way, offer, _name, keyed, sharing, who, reason, over, session) => {
-    // A server of an organization is a connector's: only the connector offers it, no list and no name does.
-    const isOffered = over?.scope !== "org" && (offer !== findInList || isListed(over));
-    const refused = isOffered ? reason : "not listed";
+    const refused = offer === findInList && !isListed(over) ? "not listed" : reason;
     const { server, recordId, key } = await register(keyed, sharing, { ...DIRECT, ...over });
     onTestFinished(() => deleteExternalMcpServer(server.id));
     const read = vi.spyOn(h.keys, "get");
