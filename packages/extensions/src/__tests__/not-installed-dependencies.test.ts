@@ -92,6 +92,15 @@ describe("readNotInstalledDependencies", () => {
     });
   });
 
+  it.each(["https://someone:made-up-token@git.example/repo.git", "/srv/made-up/store", "../made-up", "@acme/wish\nmade up"])(
+    "says that nobody could look when the name of a missing dependency is no package name: %j",
+    async (name) => {
+      expect(await read(manifestOf(edge(name, "runtime", "optional"), edge("@acme/wish", "runtime", "optional")))).toEqual({
+        dependenciesNotRead: `The optional and peer dependencies of ${ROOT} could not be compared with what is installed.`,
+      });
+    },
+  );
+
   it("answers an empty list when all are installed, and when none is declared", async () => {
     install("own", ORG_A);
     expect(await read(manifestOf(peer("own")))).toEqual({ notInstalledDependencies: [] });

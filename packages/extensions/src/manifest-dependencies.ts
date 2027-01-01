@@ -391,13 +391,15 @@ export type NotInstalledDependencies = {
   notInstalledDependencies?: Array<
     Pick<ExtensionDependency, "packageName" | "edgeType" | "requirement"> & {
       kind: string | null;
-      /** The version or range the package asks for. Absent for a Git reference and any other text, which can hold a credential. */
+      /** The version or range the package asks for. Absent for a Git reference and any other text. */
       version?: string;
     }
   >;
   /** It could not be told what is missing; given in place of the list, never beside it. */
   dependenciesNotRead?: string;
 };
+
+const NPM_PACKAGE_NAME_RE = /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
 
 /**
  * The optional and the peer dependencies of a package that are not installed. An
@@ -410,6 +412,7 @@ export type NotInstalledDependencies = {
  * LIMIT: an agent that a workspace package can use can also stand in an organization
  * (`resolveMemberRowOwnership`), where this does not look. When such an agent, or
  * a dependency of no stated kind, is not found, the answer is `dependenciesNotRead`.
+ * So it is when the name of a missing dependency is no package name.
  */
 export async function readNotInstalledDependencies(
   packageName: string,
@@ -430,6 +433,8 @@ export async function readNotInstalledDependencies(
     const installed = makeScopedManifestLookup([...rows.values()].flat(), anchor.organizationId);
     const missing = edges.filter((edge) => !installed(edge.packageName));
     if (anchor.ownerLevel === "workspace" && missing.some((edge) => (edge.kind ?? "agent") === "agent")) return notRead;
+    // Name and version are text of the package, which can be an address with a credential or a path.
+    if (missing.some((edge) => !NPM_PACKAGE_NAME_RE.test(edge.packageName))) throw new Error("the name of a dependency is no package name");
     const { isValidVersionRange } = await import("@cinatra-ai/registries");
     const versionOf = (edge: ExtensionDependency) => {
       const version = versionConstraintToRange(edge.versionConstraint);
