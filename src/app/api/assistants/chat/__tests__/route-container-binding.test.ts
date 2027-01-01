@@ -23,7 +23,7 @@ const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
 const bindThreadContainerIfUnbound = vi.fn();
 const appendAssistantTurn = vi.fn();
-const updateAssistantTurn = vi.fn();
+const endAnswer = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
 const expireRunStream = vi.fn();
@@ -83,6 +83,7 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: () => false,
 }));
+vi.mock("@/lib/assistant-answer-store", () => ({ endAnswer: (...a: unknown[]) => endAnswer(...a) }));
 vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   // The real rule of which assistant a chat belongs to.
   CINATRA_SELECTOR: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).CINATRA_SELECTOR,
@@ -96,7 +97,6 @@ vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   // about the container binding.
   freezeAssistantThreadAssignmentScopeIfAbsent: () => false,
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
-  updateAssistantTurn: (...a: unknown[]) => updateAssistantTurn(...a),
   touchAssistantThread: (id: string) => touchAssistantThread(id),
 }));
 // The REAL container gate, with only its two data sources injected.
@@ -183,6 +183,7 @@ beforeEach(() => {
   createAssistantThread.mockImplementation((input: Record<string, unknown>) => input);
   bindThreadContainerIfUnbound.mockReturnValue({ kind: "bound" });
   appendAssistantTurn.mockImplementation((i: Record<string, unknown>) => ({ id: "turn-1", ...i }));
+  endAnswer.mockResolvedValue(true);
   xaddRunEvent.mockResolvedValue("1-0");
   expireRunStream.mockResolvedValue(undefined);
   readVisibleRegistry.mockResolvedValue([
@@ -326,6 +327,7 @@ describe("the MIRROR-WON ordering (the field's normal one)", () => {
     const res = await run(turn);
     expect(res.status).toBe(200);
     expect(appendAssistantTurn).toHaveBeenCalled();
+    expect(endAnswer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: "completed" }));
   });
 
   it("an ALREADY-BOUND thread is left in the home it has — a later turn is a producer change, never a re-homing", async () => {

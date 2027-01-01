@@ -57,6 +57,16 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
     ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database refuses a text late", "", ""],
     ["is done", "", ""], ["19 s", "", ""], ["1 s", `no row completed Hi, row error, log ${FAILED}, expire`, `${FAILED}, closed`],
   ]],
+  // The data is refused, or its size: so it will be again.
+  ...["22P02", "22P05", "54000"].map((code): (typeof CASES)[number] => [`the database says ${code} to the text`, [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], [`the database says ${code} once`, "", ""],
+    ["is done", `no row completed Hi, row error, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]]),
+  // Anything else can go away.
+  ...["57P01", "40P01", "23503"].map((code): (typeof CASES)[number] => [`the database says ${code} to the text`, [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], [`the database says ${code} once`, "", ""],
+    ["is done", "no row completed Hi", ""], ["2 s", "row completed Hi, log end, expire", "end, closed"],
+  ]]),
   ["the database cannot be reached for three seconds", [
     ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database is away", "", ""],
     ["is done", "no row completed Hi", ""], ["2 s", "no row completed Hi", ""], ["the database is back", "", ""],
@@ -94,6 +104,11 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
     ["the log is slow", "", ""], ["asks", "", ""], ["says A", "", ""], ["is done", "", ""],
     ["6 s", "log begin", "begin"], ["6 s", "log (text", ""], ["6 s", "log A", "A"],
     ["6 s", "log text), row completed A", ""], ["6 s", "log end, expire", "end, closed"],
+  ]],
+  ["the process stands still while the log takes its time, and that does not count", [
+    ["asks", "log begin", "begin"], ["the log takes 10.5 s once", "", ""], ["says A", "", ""], ["9 s", "", ""],
+    ["the process stands still for 10 s", "", ""], ["1 s", "", ""], ["1 s", "log A", "A"],
+    ["is done", "row completed A, log end, expire", "end, closed"],
   ]],
   ["the log refuses a word, and the assistant does not listen", [
     ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses", "", ""],
@@ -221,6 +236,9 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
   const readings = new Set<AbortSignal>();
   const page = new AbortController();
   const does = { append: "takes", reads: "well", expires: true, rows: "takes" };
+  const clock = performance.now.bind(performance);
+  let stoodStill = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock() + stoodStill);
   let server: string[] = [];
   let gets: string[] = [];
   let woken: Array<() => void> = [];
@@ -238,6 +256,10 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     if (does.append === "silent" || (does.append === "silent at the end" && end) || (does.append === "silent at an error" && error)) await new Promise(() => {});
     if (does.append === "slow") await wait(6_000);
     if (does.append === "late") await wait(12_000);
+    if (does.append === "late once") {
+      does.append = "takes";
+      await wait(10_500);
+    }
     if (does.append === "refuses" || (does.append === "refuses the end" && end) || (does.append === "refuses an error" && error)) {
       server.push(`no log ${name(event)}`);
       throw new Error("redis away");
@@ -292,6 +314,12 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
       // Only a database that replies gives the error a code.
       throw Object.assign(new Error("the database did not take it"), refused ? { code: "22P05" } : {});
     }
+    if (/^\w{5}$/.test(does.rows) && does.rows !== "takes") {
+      const code = does.rows;
+      does.rows = "takes";
+      server.push(`no row ${end}`);
+      throw Object.assign(new Error("the database did not take it"), { code });
+    }
     server.push(`row ${end}`);
     if (does.rows === "takes, and its reply is lost") {
       does.rows = "takes";
@@ -343,6 +371,8 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     "the log is silent": mode({ append: "silent" }),
     "the log is slow": mode({ append: "slow" }),
     "the log takes 12 s": mode({ append: "late" }),
+    "the log takes 10.5 s once": mode({ append: "late once" }),
+    "the process stands still for 10 s": () => { stoodStill += 10_000; },
     "the log refuses the end": mode({ append: "refuses the end" }),
     "the log is silent at the end": mode({ append: "silent at the end" }),
     "the log refuses an error": mode({ append: "refuses an error" }),
@@ -365,7 +395,9 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
   for (const step of steps) {
     const [, words] = /^says (\w+)$/.exec(step) ?? [];
     const [, seconds] = /^(\d+) s$/.exec(step) ?? [];
+    const [, code] = /^the database says (\w+) once$/.exec(step) ?? [];
     if (words) send("text", { content: words });
+    else if (code) does.rows = code;
     else if (seconds) await vi.advanceTimersByTimeAsync(Number(seconds) * 1_000);
     else await fixed[step]!();
     // What needs no time happens now. The fake clock runs an immediate one millisecond later.
@@ -382,27 +414,79 @@ describe("an answer and its end (cinatra#7964)", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
   afterEach(() => {
-    vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it.each(CASES)("%s", async (_name, steps) => {
     expect(await play(steps.map(([step]) => step))).toEqual(steps);
   });
 
+  it("names one conversation, one run and one turn to everybody", async () => {
+    store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
+    log.expireRunStream.mockResolvedValue(undefined);
+    log.xaddRunEvent.mockReset().mockResolvedValue("1-0");
+    // The row is gone, so the run says an error for the end.
+    answers.endAnswer.mockReset().mockResolvedValue(false);
+    reading.subscribeToAgUiEventsWithId.mockReset().mockImplementation(async function* () { await new Promise(() => {}); });
+    let turn: unknown;
+    const page = new AbortController();
+    const response = await ask(async (send, _signal, identity) => { turn = identity; send("done", {}); }, page.signal);
+    await vi.advanceTimersByTimeAsync(1);
+    page.abort();
+    const runId = response.headers.get("X-Cinatra-Run-Id");
+    expect(runId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(turn).toEqual({ turnId: "turn-1", runId });
+    expect(answers.endAnswer.mock.calls).toEqual([[{ runId, status: "completed" }]]);
+    expect(log.xaddRunEvent.mock.calls.map(([run, { type, threadId, runId: named }]) => [run, type, threadId, named])).toEqual([
+      [runId, "RUN_STARTED", "t-1", runId], [runId, "RUN_ERROR", "t-1", runId],
+    ]);
+  });
+
+  it("says every 15 seconds that the response is alive, and nothing runs on after its end", async () => {
+    store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
+    log.expireRunStream.mockResolvedValue(undefined);
+    log.xaddRunEvent.mockReset().mockResolvedValue("1-0");
+    answers.endAnswer.mockReset().mockResolvedValue(true);
+    reading.subscribeToAgUiEventsWithId.mockReset().mockImplementation(async function* () { await new Promise(() => {}); });
+    let returns = (): void => {};
+    const response = await ask(() => new Promise<void>((resolve) => { returns = resolve; }));
+    const heard: string[] = [];
+    const body = response.body!.getReader();
+    const read = (async () => {
+      for (let part = await body.read(); !part.done; part = await body.read()) heard.push(new TextDecoder().decode(part.value));
+    })();
+    const found: number[] = [];
+    for (const seconds of [14, 1, 14, 1]) {
+      await vi.advanceTimersByTimeAsync(seconds * 1_000);
+      found.push(heard.length);
+    }
+    returns();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await read;
+    expect(found).toEqual([0, 1, 1, 2]);
+    expect(heard).toEqual(Array(2).fill(": keepalive\n\n"));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   // One slow query blocks the whole process, also for the answers that it has nothing to do with.
-  it("takes no reply for missing that came while the process stood still", async () => {
+  it.each([9, 10.5, 30])("loses no event when the process stands still for %s seconds", async (seconds) => {
     vi.useRealTimers();
-    const later = globalThis.setTimeout;
+    // Everything is a hundred times faster here.
+    const [later, every, now] = [globalThis.setTimeout, globalThis.setInterval, performance.now.bind(performance)];
     vi.spyOn(globalThis, "setTimeout").mockImplementation(((go: () => void, ms = 0) => later(go, ms / 100)) as typeof setTimeout);
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((go: () => void, ms = 0) => every(go, ms / 100)) as typeof setInterval);
+    vi.spyOn(performance, "now").mockImplementation(() => now() * 100);
     store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
     answers.endAnswer.mockReset().mockResolvedValue(true);
     log.expireRunStream.mockResolvedValue(undefined);
+    // The log is asked twice for one event. The first reply comes from outside of the process
+    // while it stands still, and only then can the process ask the second time.
+    const asksTheLog = () => access("package.json");
     log.xaddRunEvent.mockReset().mockResolvedValue("2-0").mockImplementationOnce(() => new Promise((resolve) => {
       setImmediate(() => {
-        // The reply comes from outside of the process while it stands still. The limit is 100 ms here.
-        void access("package.json").then(() => resolve("1-0"));
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+        void asksTheLog().then(asksTheLog).then(() => resolve("1-0"));
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 10);
       });
     }));
     reading.subscribeToAgUiEventsWithId.mockImplementation(async function* () {});

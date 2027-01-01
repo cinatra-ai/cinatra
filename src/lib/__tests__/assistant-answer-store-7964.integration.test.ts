@@ -47,9 +47,10 @@ describe.skipIf(!RUN)("the end of an answer", () => {
     (await db.query(`SELECT status, content->>'content' AS text FROM ${TURNS} WHERE run_id = $1`, [runId])).rows[0] ?? "no row";
 
   /** Each end that is given, one after the other: what the caller hears, and the row after it. */
-  it.each<[string, { deleted?: boolean }, End[], Array<[heard: boolean | string, row: unknown]>]>([
+  it.each<[string, { deleted?: boolean; stored?: End["content"] }, End[], Array<[heard: boolean | string, row: unknown]>]>([
     ["one end", {}, [DONE], [[true, { status: "completed", text: "All" }]]],
     ["an end without a text", {}, [NO_TEXT], [[true, { status: "error", text: null }]]],
+    ["an end without a text, of an answer that has one", { stored: text("Old") }, [NO_TEXT], [[true, { status: "error", text: "Old" }]]],
     ["the same end again, for a reply that was lost", {}, [DONE, DONE, HALF],
       [[true, { status: "completed", text: "All" }], [true, { status: "completed", text: "All" }], [false, { status: "completed", text: "All" }]]],
     ["another end after the first one", {}, [HALF, DONE, { status: "error", content: text("More") }],
@@ -57,12 +58,13 @@ describe.skipIf(!RUN)("the end of an answer", () => {
     ["a text that Postgres refuses, and then the state alone", {}, [REFUSED, NO_TEXT],
       [["22P05", { status: "running", text: null }], [true, { status: "error", text: null }]]],
     ["an answer whose conversation was deleted", { deleted: true }, [DONE, NO_TEXT], [[false, "no row"], [false, "no row"]]],
-  ])("is written once, and its caller hears whether the row has it: %s", async (_name, { deleted }, ends, expected) => {
+  ])("is written once, and its caller hears whether the row has it: %s", async (_name, { deleted, stored }, ends, expected) => {
     const [threadId, runId, otherRun] = [randomUUID(), randomUUID(), randomUUID()];
     await db.query(`INSERT INTO ${THREADS} (id, owner_user_id) VALUES ($1, 'u-1')`, [threadId]);
     for (const id of [runId, otherRun]) {
       await db.query(`INSERT INTO ${TURNS} (id, thread_id, run_id, role, status) VALUES ($1, $2, $3, 'assistant', 'running')`, [randomUUID(), threadId, id]);
     }
+    if (stored) await db.query(`UPDATE ${TURNS} SET content = $2 WHERE run_id = $1`, [runId, stored]);
     if (deleted) await db.query(`DELETE FROM ${THREADS} WHERE id = $1`, [threadId]);
     const found: Array<[boolean | string, unknown]> = [];
     for (const end of ends) {
