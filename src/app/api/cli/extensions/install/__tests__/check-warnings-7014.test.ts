@@ -39,11 +39,13 @@ const ROOT = "@example-org/planner-agent";
 const CONNECTOR = "@example-org/mail-connector";
 const OTHER = "@example-org/note-skill";
 const SKILL = "@example-org/tool-skill";
-const edge = (packageName: string, kind: string, edgeType: string, requirement: string) => ({ packageName, kind, edgeType, requirement, versionConstraint: { kind: "exact", version: "1.2.3" } });
+/** The version of a package here: the one asked for has its own. */
+const versionOf = (name: string) => (name === ROOT ? "1.2.3" : "2.0.1");
+const edge = (packageName: string, kind: string, edgeType: string, requirement: string) => ({ packageName, kind, edgeType, requirement, versionConstraint: { kind: "exact", version: versionOf(packageName) } });
 /** The manifest of a package of the check's own tests that has no finding, under another name. */
 const manifest = (name: string, kind: string, dependencies: unknown[] = []) => {
   const good = JSON.parse(readFileSync(join(process.cwd(), `packages/extensions/check/test-packages/${kind}-good/package.json`), "utf8"));
-  return { ...good, name, version: "1.2.3", cinatra: { ...good.cinatra, dependencies } };
+  return { ...good, name, version: versionOf(name), cinatra: { ...good.cinatra, dependencies } };
 };
 const needs = (...dependencies: unknown[]) => void (seams.manifests[ROOT] = manifest(ROOT, "agent", dependencies));
 
@@ -72,7 +74,7 @@ beforeEach(() => {
     withPackageInstallLock: (_name: string, run: () => unknown) => run(),
     plan: (input: Parameters<typeof planDependencyInstall>[0]) =>
       planDependencyInstall(input, {
-        fetchSummary: async (name) => ({ resolvedVersion: "1.2.3", kind: seams.manifests[name]!.cinatra.kind, manifest: seams.manifests[name] }) as never,
+        fetchSummary: async (name) => ({ resolvedVersion: versionOf(name), kind: seams.manifests[name]!.cinatra.kind, manifest: seams.manifests[name] }) as never,
         parseEdges: (manifest, name) => parseManifestDependencyEdges(manifest, { packageName: name }).edges,
         isAutoInstallableEdge,
         readInstalledRows: async () => [],
@@ -130,7 +132,7 @@ describe("the dependencies an install does not bring", () => {
     needs(edge(CONNECTOR, "connector", "peer", "required"), edge("@example-org/wish", "skill", "runtime", "optional"), edge(SKILL, "skill", "runtime", "required"));
     seams.rows = [{ id: "row-1", packageName: CONNECTOR, status: "active", isDefault: true, ownerLevel: "organization", organizationId: "org-1" }];
     const body = await answer();
-    expect(body.notInstalledDependencies).toEqual([{ packageName: "@example-org/wish", kind: "skill", edgeType: "runtime", requirement: "optional", version: "1.2.3" }]);
+    expect(body.notInstalledDependencies).toEqual([{ packageName: "@example-org/wish", kind: "skill", edgeType: "runtime", requirement: "optional", version: "2.0.1" }]);
     expect(seams.reads).toEqual([`${ROOT}@1.2.3`]);
     expect(installed).toEqual([SKILL, ROOT]);
   });

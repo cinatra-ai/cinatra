@@ -152,7 +152,7 @@ describe("the answer about the packages installed with it", () => {
 
 describe("the answer of extensions_install", () => {
   const actor: Actor = { actorType: "model", userId: "user-1", source: "agent", orgId: "org-a" };
-  const call = () => createExtensionsPrimitiveHandlers().extensions_install({ packageName: ROOT, packageVersion: "1.2.0" }, actor);
+  const call = () => createExtensionsPrimitiveHandlers().extensions_install({ packageName: ROOT, packageVersion: "latest" }, actor);
   const edge = (packageName: string, edgeType = "peer") => ({ packageName, kind: "connector", edgeType, requirement: "required", versionConstraint: { kind: "exact", version: "1.0.0" } });
 
   // A package of the check's own tests that has no finding, as a connector that starts without a rebuild.

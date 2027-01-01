@@ -145,9 +145,9 @@ describe("the answer of extensions_install", () => {
   const CHECK = { state: "could-not-run", sentence: "The check could not run." };
   const actor: Actor = { actorType: "model", userId: "user-1", source: "agent", orgId: "org-a" };
   const call = (caller: Actor = actor) =>
-    createExtensionsPrimitiveHandlers().extensions_install({ packageName: ROOT, packageVersion: "1.2.0" }, caller);
-  const manifest = manifestOf(peer("own"), peer("platform"), edge("@acme/wish", "runtime", "optional"));
-  const listed = (name: string, edgeType: string, requirement: string) => ({ packageName: `@acme/${name}`, kind: "connector", edgeType, requirement, version: "^1.0.0" });
+    createExtensionsPrimitiveHandlers().extensions_install({ packageName: ROOT, packageVersion: "latest" }, caller);
+  const manifest = manifestOf(peer("own"), peer("platform"), edge("@acme/wish", "runtime", "optional", { versionConstraint: { kind: "semver-range", range: "^2.0.0" } }));
+  const listed = (name: string, edgeType: string, requirement: string) => ({ packageName: `@acme/${name}`, kind: "connector", edgeType, requirement, version: name === "wish" ? "^2.0.0" : "^1.0.0" });
 
   beforeEach(() => {
     registry.resolved.mockReset().mockResolvedValue({ kind: "connector", resolvedVersion: "1.2.0", manifest });

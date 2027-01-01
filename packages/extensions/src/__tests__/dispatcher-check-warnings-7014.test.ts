@@ -52,7 +52,8 @@ beforeEach(() => {
   state.stored = {};
   activate.mockReset().mockImplementation(async (name: string, _org: string | null, version: string) => {
     state.stored[name] = version;
-    return { finalized: true, activated: true, checkWarnings: check };
+    // Only a connector has a module that is started.
+    return { finalized: true, activated: name.endsWith("-connector"), checkWarnings: check };
   });
 });
 
