@@ -316,14 +316,6 @@ export default defineConfig({
         root,
         "packages/agent-ui-protocol/src/index.ts",
       ),
-      "@/lib/blog/mcp/handlers": path.join(
-        root,
-        "src/lib/blog/mcp/handlers.ts",
-      ),
-      "@/lib/blog/integration/register-object-types": path.join(
-        root,
-        "src/lib/blog/integration/register-object-types.ts",
-      ),
       // Use the src DIRECTORY (not index.ts) so FLAT subpath imports resolve via
       // vite's natural extension resolution — same pattern + reason as
       // @cinatra-ai/objects / @cinatra-ai/skills above. Flat subpaths such as
