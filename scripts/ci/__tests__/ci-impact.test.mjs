@@ -75,7 +75,7 @@ test("workflow gates consume impact and design receives every widening input", (
 
 test("the required aggregate refuses failures, cancellations, accidental skips and missing decisions", async () => {
   const { prerequisiteFailures } = await import("../ci-result-gate.mjs");
-  const jobs = ["image", "test", "skills-unit", "a2a-unit", "execution-plane-unit", "package-unit-suites", "hosted-mcp-wire-gate", "chat-hitl-held-turn-e2e", "steps-browser"];
+  const jobs = ["image", "test", "skills-unit", "a2a-unit", "execution-plane-unit", "package-unit-suites", "hosted-mcp-wire-gate", "chat-hitl-held-turn-e2e", "chat-hitl-db-tiers-moment", "chat-hitl-db-tiers-object", "steps-browser"];
   const needs = (decision, result) => ({ detect: { result: "success", outputs: { skip: decision, skip_feedback: decision, skip_runtime: decision, skip_image: decision, skip_steps_browser: decision } }, ...Object.fromEntries(jobs.map((j) => [j, { result }])) });
   assert.deepEqual(prerequisiteFailures(needs("false", "success")), []);
   assert.deepEqual(prerequisiteFailures(needs("true", "skipped")), []);
@@ -163,7 +163,8 @@ function evaluate(expression, needs, cancelled = false) {
 }
 const cancellableJobs = ["rbac-authz-unit", "schema-migration-gate", "archive-acceptance-gate",
   "perpetual-core", "perpetual-core-gates", "perpetual-core-root-suite-1", "perpetual-core-root-suite-2",
-  "perpetual-extension-suites", "e2e-rbac", "chat-hitl-held-turn-e2e", "image"];
+  "perpetual-extension-suites", "e2e-rbac", "chat-hitl-held-turn-e2e",
+  "chat-hitl-db-tiers-moment", "chat-hitl-db-tiers-object", "image"];
 const detected = (result, skip = "false") => ({ detect: { result, outputs: { skip, skip_runtime: skip, skip_image: skip } } });
 
 test("execution jobs stop after cancellation but still admit failed detection for a red guard", () => {
@@ -179,7 +180,8 @@ test("execution jobs stop after cancellation but still admit failed detection fo
           assert.equal(evaluate(expression, needs), true, `${job}: prerequisite ${result}`);
         } else {
           assert.equal(evaluate(expression, needs),
-            ["rbac-authz-unit", "e2e-rbac", "chat-hitl-held-turn-e2e"].includes(job),
+            ["rbac-authz-unit", "e2e-rbac", "chat-hitl-held-turn-e2e",
+              "chat-hitl-db-tiers-moment", "chat-hitl-db-tiers-object"].includes(job),
             `${job}: preserve the declared docs-only stub or intentional skip`);
         }
       }
@@ -235,7 +237,8 @@ test("the archive guard accepts a unit job only when detect switched it off, as 
 test("both short fan-ins still report selected failed or cancelled dependencies as red", async () => {
   const { prerequisiteFailures } = await import("../ci-result-gate.mjs");
   const required = ["image", "test", "skills-unit", "a2a-unit", "execution-plane-unit",
-    "package-unit-suites", "hosted-mcp-wire-gate", "chat-hitl-held-turn-e2e", "steps-browser"];
+    "package-unit-suites", "hosted-mcp-wire-gate", "chat-hitl-held-turn-e2e",
+    "chat-hitl-db-tiers-moment", "chat-hitl-db-tiers-object", "steps-browser"];
   const build = buildJob("build");
   assert.match(build, /run: node scripts\/ci\/ci-result-gate\.mjs/);
   const loops = buildJob("perpetual-loops-invariants");
@@ -306,7 +309,8 @@ jobs:
 test("required cancellation-only contexts reject skipped and cancelled even when build is green", async () => {
   const { evaluateReadiness } = await import("../merge-readiness.mjs");
   const inventory = JSON.parse(readFileSync(new URL("../../../.github/merge-readiness.json", import.meta.url)));
-  const required = ["Chat-HITL held-turn dev-runtime e2e", "RBAC authz unit tests", "RBAC browser e2e"];
+  const required = ["Chat-HITL held-turn dev-runtime e2e", "RBAC authz unit tests", "RBAC browser e2e",
+    "Chat-HITL real-DB tiers (lifecycle moment, extension tables)", "Chat-HITL real-DB tiers (object contract and the others)"];
   const green = inventory.expected.map((entry) => ({
     name: entry.context, app: entry.app, workflow: entry.workflow,
     workflowResolved: true, status: "completed", conclusion: "success",
@@ -420,5 +424,53 @@ test("counted queue evidence switches every skip output on except the image's; w
   for (const key of skips) assert.equal(reused[key], key === "skip_image" ? false : true, key);
   for (const value of ["true", "TRUE", 1, undefined]) {
     assert.equal(withQueueReuse(plan, { tested_in_group: value }).skip, false, String(value));
+  }
+});
+
+// cinatra#3874: the real-database tiers that ran as steps of the held-turn job
+// have jobs of their own. Each stays a step of a job that the `build` fan-in
+// needs and whose failure the result gate refuses, so that none of them can
+// leave the merge gate unnoticed.
+const HELD_TURN_DB_TIERS = [
+  "test:lifecycle-moment", "test:lent-action-grant", "test:named-agent-start", "test:run-window",
+  "test:screen-fill", "test:server-owned-answer", "test:lifecycle-c-w3", "test:lifecycle-c-w2",
+  "test:extension-tables", "test:lifecycle-c-w4", "test:run-folder", "test:lifecycle-c-w8",
+  "test:widget-schedule-grant", "test:typed-schedule-adjust", "test:email-fanout-history",
+];
+
+test("each real-database tier runs outside the browser job, in a job the build fan-in needs", async () => {
+  const { prerequisiteFailures } = await import("../ci-result-gate.mjs");
+  const workflow = readFileSync(new URL("../../../.github/workflows/build-image.yml", import.meta.url), "utf8");
+  const jobIds = [...workflow.slice(workflow.indexOf("\njobs:\n")).matchAll(/^  ([A-Za-z0-9_-]+):\s*$/gm)]
+    .map((match) => match[1]);
+  const fanIn = buildJob("build").match(/^    needs: \[([^\]]+)\]$/m)[1].split(",").map((id) => id.trim());
+  // One entry per step; a comment line starts with `#` and matches none of the reads below.
+  const steps = jobIds.flatMap((job) => buildJob(job).split(/^(?=      - )/m).slice(1).map((text) => ({ job, text })));
+
+  // A step named `real-DB tier` cannot sit in the browser job or beside the
+  // fan-in. The one job outside it is an expected check of its own.
+  const named = steps.filter((step) => /^      - name: .*real-DB tier/m.test(step.text));
+  assert.ok(named.length >= HELD_TURN_DB_TIERS.length, "no real-DB tier step was read");
+  assert.deepEqual(named.filter((step) => step.job === "chat-hitl-held-turn-e2e").map((step) => step.job), [],
+    "the browser job runs a real-DB tier");
+  assert.deepEqual(named.filter((step) => step.job !== "extension-lifecycle-db-tests" && !fanIn.includes(step.job))
+    .map((step) => step.job), [], "a real-DB tier runs in a job the build fan-in does not need");
+
+  const needs = (failed) => ({
+    detect: { result: "success", outputs: { skip: "false", skip_feedback: "false", skip_runtime: "false", skip_image: "false", skip_steps_browser: "false" } },
+    ...Object.fromEntries(fanIn.filter((id) => id !== "detect").map((id) => [id, { result: id === failed ? "failure" : "success" }])),
+  });
+  for (const tier of HELD_TURN_DB_TIERS) {
+    const runs = steps.filter((step) => step.text.split("\n").includes(`        run: pnpm ${tier}`));
+    assert.equal(runs.length, 1, `${tier} must be run by exactly one step`);
+    const [{ job, text }] = runs;
+    assert.notEqual(job, "chat-hitl-held-turn-e2e", `${tier} is still in the browser job`);
+    assert.ok(fanIn.includes(job), `the build fan-in does not need ${job}, which runs ${tier}`);
+    assert.ok(prerequisiteFailures(needs(job)).some((failure) => failure.startsWith(`${job}:`)),
+      `the result gate does not refuse a failed ${job}, which runs ${tier}`);
+    assert.match(text, /^        if: \$\{\{ !cancelled\(\) && needs\.detect\.outputs\.skip_runtime != 'true' \}\}$/m, tier);
+    assert.match(text, /^        shell: bash$/m, tier);
+    // One worker: the files of a tier share one schema.
+    assert.match(buildJob(job), /^      VITEST_MAX_WORKERS: "1"$/m, job);
   }
 });

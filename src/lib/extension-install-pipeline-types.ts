@@ -13,7 +13,6 @@
 // (`@/lib/extension-install-pipeline`) is byte-for-byte unchanged.
 // ---------------------------------------------------------------------------
 
-import type { InstallCheckWarnings } from "@/lib/extension-kind-role-install-gate";
 import type { ExtensionDependency } from "@cinatra-ai/extensions/canonical-types";
 import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import type { OwnershipGrantInstallHooks } from "@/lib/extension-capability-ownership-grants";
@@ -184,7 +183,7 @@ export type InstallPipelineDeps = {
    * Install-op journal hooks (the saga's idempotency + the anchor's `finalized`
    * trust gate run over these). The default factory wires the journal store.
    */
-  beginInstallOp: (input: { installOpId: string; packageName: string; orgId: string | null; digest?: string | null }) => Promise<void>;
+  beginInstallOp: (input: { installOpId: string; packageName: string; orgId: string | null; digest?: string | null; /** cinatra#7137 */ category?: unknown }) => Promise<void>;
   advanceInstallOpPhase: (input: { installOpId: string; phase: "materialized" | "granted" | "preflighted" | "finalized" | "failed" | "rolled_back" | "superseded"; digest?: string | null }) => Promise<void>;
   /**
    * FINALIZE the install op — the SUPERSESSION seam (cinatra#158). Unlike a plain
@@ -450,10 +449,6 @@ export type InstallPipelineResult = {
   /** Always true once this function returns (the install committed + finalized).
    *  A failure before finalize throws — it never returns `installed:false`. */
   installed: true;
-  /** What the common check found beyond the refusals (cinatra#7013). It does not decide
-   *  whether a package installs. The server log has it, and the
-   *  answer of the install what `installCheckAnswer` makes of it (cinatra#7014); no screen yet. */
-  checkWarnings: InstallCheckWarnings;
   /** Whether the POST-COMMIT in-process activation registered the package this
    *  call (false when no activator is wired, the anchor refused it, or activation
    *  threw — all NON-FATAL, the boot loader is the durable path). */

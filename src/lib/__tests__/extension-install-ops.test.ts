@@ -34,7 +34,7 @@ function makeFakeDeps(): { deps: InstallOpsDeps; rows: () => Array<Record<string
       // begin: INSERT ... ON CONFLICT (install_op_id) DO UPDATE ... WHERE phase NOT IN (terminal).
       // cinatra#1040 S3: the INSERT now carries the version column ($6; the
       // column default '0.0.0' is passed explicitly by the store).
-      const [install_op_id, package_name, org_id, phase, digest, version] = v as unknown[];
+      const [install_op_id, package_name, org_id, phase, digest, version, category] = v as unknown[];
       const existing = store.find((r) => r.install_op_id === install_op_id);
       if (existing) {
         // TERMINAL-PRESERVING: the conflict WHERE skips a terminal row (no RETURNING
@@ -44,9 +44,18 @@ function makeFakeDeps(): { deps: InstallOpsDeps; rows: () => Array<Record<string
         Object.assign(existing, { phase, digest: digest ?? null, updated_at: `t${seq++}` });
         return [existing] as T[];
       }
-      const row = { install_op_id, package_name, org_id, phase, digest: digest ?? null, version: version ?? "0.0.0", started_at: `t${seq}`, updated_at: `t${seq++}` };
+      const row = { install_op_id, package_name, org_id, phase, digest: digest ?? null, version: version ?? "0.0.0", started_at: `t${seq}`, updated_at: `t${seq++}`,
+        category: category ? (JSON.parse(category as string) as unknown) : null };
       store.push(row);
       return [row] as T[];
+    }
+    if (/^\s*SELECT category/.test(text)) {
+      // readInstallCategory (cinatra#7137): by the two columns the statement names, the newest row first.
+      const named = /WHERE (\w+) = \$1 AND (\w+) = \$2/.exec(text);
+      const column = (r: object, name: string) => (r as Record<string, unknown>)[name];
+      const rows = store.filter((r) => named !== null && column(r, named[1]) === v[0] && column(r, named[2]) === v[1]);
+      if (/ORDER BY updated_at DESC/.test(text)) rows.sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at)));
+      return rows as T[];
     }
     if (/^\s*SELECT/.test(text) && /WHERE install_op_id = \$1 LIMIT 1/.test(text)) {
       // finalize self-read: SELECT ... WHERE install_op_id = $1.
@@ -347,5 +356,25 @@ describe("extension-install-ops — version namespaces (#1040 S3)", () => {
     await finalizeInstallOp("o", deps);
     expect((await readInstallOpForVersion(PKG, null, "2.0.0", deps))?.installOpId).toBe("g");
     expect((await readInstallOpForVersion(PKG, "org1", "2.0.0", deps))?.installOpId).toBe("o");
+  });
+});
+
+// cinatra#7137: the category belongs to the version, so the journal keeps it beside the digest.
+describe("the category of a journaled version", () => {
+  it("is written beside the digest and read by it, whatever organization journaled it", async () => {
+    const { deps, rows } = makeFakeDeps();
+    const op = (name: string, is: string) => ({ installOpId: `op-${name}`, packageName: "@made-up/a", orgId: "org-1", digest: `digest-${name}`, category: { is } });
+    await beginInstallOp(op("first", "parcel"), deps);
+    expect(rows()[0].category).toEqual({ is: "parcel" });
+    await beginInstallOp(op("second", "night-mail"), deps);
+    await finalizeInstallOp("op-second", deps);
+    const { readInstallCategory } = await import("@/lib/extension-install-ops");
+    expect(await readInstallCategory("@made-up/a", "digest-first", deps)).toEqual({ is: "parcel" });
+    expect(await readInstallCategory("@made-up/a", "digest-second", deps)).toEqual({ is: "night-mail" });
+    expect(await readInstallCategory("@made-up/a", "digest-unknown", deps)).toBeNull();
+    expect(await readInstallCategory("@made-up/b", "digest-first", deps)).toBeNull();
+    // The same bytes journaled again: the newest row counts.
+    await beginInstallOp({ ...op("first", "night-mail"), installOpId: "op-again" }, deps);
+    expect(await readInstallCategory("@made-up/a", "digest-first", deps)).toEqual({ is: "night-mail" });
   });
 });

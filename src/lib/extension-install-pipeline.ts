@@ -29,7 +29,7 @@ import {
 import {
   enforceSkillPackagingGateInertly,
 } from "@/lib/skill-packaging-install-gate";
-import { enforceKindRoleRulesInertly } from "@/lib/extension-kind-role-install-gate";
+import { categoryOfPackage, enforceKindRoleRulesInertly } from "@/lib/extension-kind-role-install-gate";
 import { acquireRegistryPackage } from "@/lib/extension-registry-package";
 import { computeRequestedPortsHash } from "@/lib/extension-host-port-grants";
 // cinatra#3204 D1/D2 — the supplied road: the leaf provenance grammar and the
@@ -629,9 +629,9 @@ async function runInstallPipelineCore(
 
   // KIND ROLE RULES (cinatra#5304) — the role rules CI runs for every extension
   // repository, over this package; same inert window and GC contract.
-  const checkWarnings = await enforceKindRoleRulesInertly(deps, {
+  await enforceKindRoleRulesInertly(deps, {
     storeDir: mat.storeDir,
-    packageName: input.packageName, packageVersion: resolvedVersion, contentHash: mat.contentHash,
+    packageName: input.packageName, contentHash: mat.contentHash, orgId: input.orgId,
     isLiveDigest: materializedDirIsLive,
     // cinatra#3828: judged by the kind the product treats the package as.
     ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),
@@ -923,7 +923,8 @@ async function runInstallPipelineCore(
     // after the pre-finalize gate above has PROVEN the new digest activatable (for
     // a superseding update), so a failed update never resets the previous install's
     // `finalized` journal row. For a fresh install the gate was a no-op.
-    await deps.beginInstallOp?.({ installOpId, packageName: input.packageName, orgId: input.orgId, digest: mat.digest });
+    // cinatra#7137: the category belongs to the version, so it is journaled with the digest.
+    await deps.beginInstallOp?.({ installOpId, packageName: input.packageName, orgId: input.orgId, digest: mat.digest, category: await categoryOfPackage(mat.storeDir, input.expectedKind) });
 
     // Record the requested grant + auto-approve AFTER the gate proved the new
     // digest activatable, so a failed update never resets/re-approves the previous
@@ -1502,7 +1503,7 @@ async function runInstallPipelineCore(
     assistantDeclaration,
     requestedPorts,
     grantStatus,
-    installed: true, checkWarnings,
+    installed: true,
     activated,
     ...(rolledBack ? { rolledBack: true, rollbackComplete } : {}),
     ...(activationReason ? { reason: activationReason } : {}),

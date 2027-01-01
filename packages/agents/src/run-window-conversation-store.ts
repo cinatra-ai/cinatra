@@ -123,6 +123,12 @@ export type RunWindowMessage = {
    */
   attachments: readonly RunWindowAttachment[] | null;
   /**
+   * The artifact ids among `attachments` that the writer of the message could
+   * read when it was written (cinatra#7570). A later turn hands the assistant no
+   * other file of this message. `null` or absent: none.
+   */
+  writerReadableFiles?: readonly string[] | null;
+  /**
    * WHO PLACED THE FILL on this row, when this row is one (cinatra#2934, the
    * armed-schedule change road).
    *
@@ -198,6 +204,7 @@ type RunWindowMessageBody = {
   replyToSequence?: number | null;
   fill?: RunWindowFill | null;
   attachments?: readonly RunWindowAttachment[] | null;
+  writerReadableFiles?: readonly string[] | null;
   messageId?: string | null;
   placedBy?: string | null;
   savedPlacement?: RunWindowSavedPlacement | null;
@@ -235,6 +242,8 @@ export async function appendRunWindowMessage(input: {
   fill?: RunWindowFill | null;
   /** The files attached beside a person's message. */
   attachments?: readonly RunWindowAttachment[] | null;
+  /** Which of those files the writer could read when writing (cinatra#7570). */
+  writerReadableFiles?: readonly string[] | null;
   /** The turn this row belongs to (cinatra#2934). */
   messageId?: string | null;
   /** Who placed the fill, when this row is one (cinatra#2934). */
@@ -260,6 +269,9 @@ export async function appendRunWindowMessage(input: {
     ...(input.fill ? { fill: input.fill } : {}),
     ...(input.attachments && input.attachments.length > 0
       ? { attachments: input.attachments }
+      : {}),
+    ...(input.writerReadableFiles && input.writerReadableFiles.length > 0
+      ? { writerReadableFiles: input.writerReadableFiles }
       : {}),
     ...(input.messageId ? { messageId: input.messageId } : {}),
     ...(input.placedBy ? { placedBy: input.placedBy } : {}),
@@ -304,6 +316,7 @@ export async function appendRunWindowMessage(input: {
       replyToSequence: body.replyToSequence ?? null,
       fill: body.fill ?? null,
       attachments: body.attachments ?? null,
+      writerReadableFiles: body.writerReadableFiles ?? null,
       messageId: body.messageId ?? null,
       placedBy: body.placedBy ?? null,
       savedPlacement: body.savedPlacement ?? null,
@@ -360,6 +373,9 @@ export async function readRunWindowMessages(
         typeof body.replyToSequence === "number" ? body.replyToSequence : null,
       fill: readFillBody(body.fill),
       attachments: readAttachmentsBody(body.attachments),
+      writerReadableFiles: Array.isArray(body.writerReadableFiles)
+        ? body.writerReadableFiles.filter((id): id is string => typeof id === "string")
+        : null,
       messageId: typeof body.messageId === "string" && body.messageId.length > 0
         ? body.messageId
         : null,

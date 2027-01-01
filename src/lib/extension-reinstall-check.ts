@@ -14,14 +14,14 @@ import { acquireRegistryPackage } from "@/lib/extension-registry-package";
  * installation would throw for a refused package, before anything of the installed one is removed.
  * The files go to a folder of their own, which is removed again before `reinstall` starts.
  */
-export async function withPackageReadBeforeReinstall<T>(input: { packageName: string; version: string; kind: string }, reinstall: () => Promise<T>): Promise<T> {
-  const { packageName, version, kind } = input;
+export async function withPackageReadBeforeReinstall<T>(input: { packageName: string; version: string; kind: string; orgId: string | null }, reinstall: () => Promise<T>): Promise<T> {
+  const { packageName, version, kind, orgId } = input;
   const expectedKind = isExtensionStoreKind(kind) ? kind : undefined;
   const storeRoot = await mkdtemp(path.join(tmpdir(), "cinatra-reinstall-"));
   const removeFolder = () => rm(storeRoot, { recursive: true, force: true }).catch(() => undefined);
   try {
-    const { mat, resolvedVersion } = await acquireRegistryPackage({ packageName, version, storeRoot, expectedKind }, await makeDefaultInstallPipelineDeps());
-    const read = { storeDir: mat.storeDir, contentHash: mat.contentHash, packageName, packageVersion: resolvedVersion, expectedKind };
+    const { mat } = await acquireRegistryPackage({ packageName, version, storeRoot, expectedKind }, await makeDefaultInstallPipelineDeps());
+    const read = { storeDir: mat.storeDir, contentHash: mat.contentHash, packageName, expectedKind, orgId };
     return await withPackageRead(read, async () => {
       await removeFolder();
       return reinstall();

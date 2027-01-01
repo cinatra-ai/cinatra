@@ -60,7 +60,6 @@
       "@cinatra-ai/brand-voice-matcher-skill": "https://github.com/cinatra-ai/brand-voice-matcher-skill.git",
       "@cinatra-ai/chart-artifact": "https://github.com/cinatra-ai/chart-artifact.git",
       "@cinatra-ai/chat-assistant-core-skill": "https://github.com/cinatra-ai/chat-assistant-core-skill.git",
-      "@cinatra-ai/cms-snapshot-artifact": "https://github.com/cinatra-ai/cms-snapshot-artifact.git",
       "@cinatra-ai/code-reviewer-agent": "https://github.com/cinatra-ai/code-reviewer-agent.git",
       "@cinatra-ai/company-discovery-agent": "https://github.com/cinatra-ai/company-discovery-agent.git",
       "@cinatra-ai/company-research-skill": "https://github.com/cinatra-ai/company-research-skill.git",

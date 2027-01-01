@@ -55,7 +55,6 @@ export const HOST_CONNECTOR_SERVICE_CAPABILITIES = {
   mcpSelfClient: "@cinatra-ai/host:mcp-self-client",
   instanceIdentity: "@cinatra-ai/host:instance-identity",
   emailRouting: "@cinatra-ai/host:email-routing",
-  blogRouting: "@cinatra-ai/host:blog-routing",
   objectsIntegration: "@cinatra-ai/host:objects-integration",
   extensionActionGuard: "@cinatra-ai/host:extension-action-guard",
   // --- transport-DI inversion services (cinatra#151 Stage 3) ---------------
@@ -1168,16 +1167,6 @@ export type HostEmailRoutingService = {
 };
 
 /**
- * Host-side blog facade impls. The host publishes only `projectStore`;
- * `materializeBlogImage` is optional because the host publishes none
- * (cinatra#4529) and nothing reads it.
- */
-export type HostBlogRoutingService = {
-  materializeBlogImage?: (...args: never[]) => unknown;
-  projectStore: unknown;
-};
-
-/**
  * A post-save hook for the Nango connection-save route. A connector registers
  * one under the `nango-connection-saved` capability from its `register(ctx)`;
  * the host route runs every hook whose `connectorKey`/`scope` match the saved
@@ -1240,9 +1229,8 @@ export const CRM_PROVIDER_CAPABILITY = "crm-provider";
 export const PM_PROVIDER_CAPABILITY = "pm-provider";
 
 /** The blog-provider capability id concrete blog site connectors register
- *  under. The host binds the SDK blog provider slot to this capability
- *  (src/lib/register-blog-providers.ts), and the blog facade reads its site
- *  connectors from it — same shape as crm-provider and pm-provider. */
+ *  under, through `ctx.capabilities`. The blog facade reads its site connectors
+ *  from it. */
 export const BLOG_PROVIDER_CAPABILITY = "blog-provider";
 
 /** The pm-work-store capability id concrete PM work-item STORE providers register
@@ -1324,34 +1312,6 @@ export type DevTunnelStatusProvider = {
   getFunnelUrlPreview(): string | null;
 };
 
-/** Blog project summary the host's project store exposes to the blog facade. */
-export type HostBlogProjectSummary = {
-  id: string;
-  name: string;
-  companyUrl: string;
-  createdAt: string;
-  updatedAt: string;
-};
-
-/**
- * The host-side blog project store the host injects behind
- * `HOST_CONNECTOR_SERVICE_CAPABILITIES.blogRouting` (`projectStore`).
- * Structurally identical to the blog facade's own `BlogProjectStore` interface
- * — kept as an SDK type so HOST code never type-imports the facade package
- * (type imports count toward the required-extensions cover gate).
- */
-export type HostBlogProjectStore = {
-  listProjects(): Promise<HostBlogProjectSummary[]>;
-  getProject(projectId: string): Promise<HostBlogProjectSummary | null>;
-  updatePostImageArtifactRefs(input: {
-    projectId: string;
-    postId: string;
-    imageArtifactId?: string;
-    imageRepresentationRevisionId?: string;
-    imagePrompt?: string;
-  }): Promise<void>;
-};
-
 /** Input/result of the blog facade's image materialization (structural). */
 export type BlogImageMaterializeInputShape = {
   imageBase64: string;
@@ -1379,12 +1339,9 @@ export type WordPressContentConverterOutputShape = {
 };
 
 /**
- * The blog facade surface the blog-connector registers for HOST consumers
- * (src/lib/blog/*): draft-payload build, plus two members the host no longer
- * calls — image materialization (cinatra#4529) and the legacy WP
- * content-converter lookup (cinatra#4862). Those two are optional, and the host
- * accepts a provider that has only `buildDraftPayload`. Absence degrades the
- * host's blog features per call.
+ * The blog facade surface the blog-connector registers: draft-payload build,
+ * plus two optional members it no longer publishes — image materialization
+ * (cinatra#4529) and the legacy WP content-converter lookup (cinatra#4862).
  */
 export const BLOG_SYSTEM_CAPABILITY = "blog-system";
 export type BlogSystemProvider = {
@@ -1585,6 +1542,25 @@ export type LlmProviderSurface = {
     organizationId?: string;
     replace?: boolean;
   }): Promise<"stored" | "replaced" | "kept">;
+
+  /**
+   * STORED SETTINGS (ABI 2.31.0, cinatra#5114). OPTIONAL: what the connector
+   * has stored for its connection, for a page that shows it. The answer never
+   * carries the key, and the key need not be readable for it.
+   *
+   * `keyStored` says whether a key is stored. A key that cannot be read counts,
+   * and so does one that the connector holds elsewhere for its calls. A setting
+   * that is not stored is left out, or given with the connector's default.
+   */
+  readStoredSettings?(): Promise<{
+    keyStored: boolean;
+    projectId?: string;
+    organizationId?: string;
+    defaultModel?: string;
+    serviceTier?: string;
+    availableModels?: string[];
+    lastValidatedAt?: string;
+  }>;
 };
 
 /**

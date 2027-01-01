@@ -73,23 +73,17 @@ import "server-only";
 // holds a whole repository, the manifest rules judge every file in it. That
 // includes the agent definition and assistant declaration even when the
 // `files` field or an ignore file would exclude them from a published package.
-// Exceeding a file list limit triggers a warning and does not block installation.
+// A file list beyond the limits of the check does not block an installation.
 // The rules use the SDK constants the check reads (`manifestRuleValues`).
 //
 // ONE ENTRY (cinatra#7013): every rule above runs through `packageFindings` of the
 // check package. This file calls no rule by itself but the one about sign-in
 // methods, whose list is the application's own. What a finding does here is a
-// setting: RULES_THAT_ONLY_WARN_AT_INSTALL below names each rule that refuses
-// nothing, with its reason, and an advisory finding never refuses. A package that
-// nothing refuses is read a second time with every rule (`readPackage`), in the same thread:
-// what that finds is returned as warnings, is written to the server log at once
-// (`logCheckWarning` below) and stops no installation. The rules about a finished package (`finished`) judge
-// no repository and no uploaded archive: those can hold the sources. Not in that
-// entry yet (a next stage): the import rules (`imports.*` but the sharing panels
-// and the host peers), the host ports a server entry uses (`ctx.*`), the published
-// file list (`packlist.*`), the text rules (`hygiene.*`, `fs-ban.*`, `env-ban.*`),
-// the rules on the review and publish steps of a flow and the connector border's
-// source rule.
+// setting: RULES_THAT_REFUSE_NO_INSTALL below names each rule that refuses
+// nothing, with its reason, and an advisory finding never refuses. An installation
+// says nothing about what those rules would find: the check in the repository of the
+// extension and the one at a submission to the marketplace report it. A part of the
+// check is not run here when every rule of it is in that list.
 //
 // THE EFFECTIVE KIND (cinatra#3828): the rules judge the package by the kind
 // the product will treat it as, not only by the manifest. The store places a
@@ -111,10 +105,11 @@ import "server-only";
 
 import { socialProviders } from "better-auth/social-providers";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { Worker } from "node:worker_threads";
 
 import {
-  builtInRules,
   FILE_LIST_RULES,
   MORE_ROLE_RULES,
   RULES_BY_PART,
@@ -122,7 +117,8 @@ import {
 } from "../../packages/extensions/check/src/index.mjs";
 import { HEAP_LIMIT_MB, OUT_OF_MEMORY, RUN_TIME_LIMIT_MS, superviseThread } from "../../packages/extensions/check/src/supervise.mjs";
 import { AGENT_DEFINITION_FILE, HOST_PASSTHROUGH_URL } from "@cinatra-ai/agents/artifact-binding";
-import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION, CONNECTOR_ACCESS_SCOPES, PROTECTED_CONNECTOR_SLUGS } from "@cinatra-ai/sdk-extensions/access-config";
+import { categoryTakenProblem } from "@cinatra-ai/extensions/dependency-closure";
+import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
   ARTIFACT_ALLOWED_CINATRA_KEYS,
@@ -207,8 +203,7 @@ export function unknownSignInMethodFindings(signInMethods: unknown): KindRoleFin
 /**
  * The rules that refuse no install, each group with its reason. This is the one
  * list of them: a rule that is not here refuses, unless its finding is a warning
- * by itself. Their findings are returned and logged as warnings of a package that these
- * rules do not refuse (`checkPackageAtInstall`); those of the file limits are logged for a refused one too.
+ * by itself. An installation drops their findings.
  *
  * The manifest rules among them ask a question that an installed package answers
  * otherwise. The store folder holds the unpacked tarball, or every file a
@@ -218,7 +213,7 @@ export function unknownSignInMethodFindings(signInMethods: unknown): KindRoleFin
  * folder counts as shipped there, so it says that `cinatra/oas.json` is no regular
  * file and no assistant is declared.
  */
-export const RULES_THAT_ONLY_WARN_AT_INSTALL: ReadonlyArray<{ rules: readonly string[]; reason: string }> = [
+export const RULES_THAT_REFUSE_NO_INSTALL: ReadonlyArray<{ rules: readonly string[]; reason: string }> = [
   {
     rules: [
       "manifest.logo-out-of-scope",
@@ -252,21 +247,16 @@ export const RULES_THAT_ONLY_WARN_AT_INSTALL: ReadonlyArray<{ rules: readonly st
   { rules: ["border.connector-requests-artifact-writing-port"], reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
   { rules: RULES_BY_PART.hostPeerImport, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
   { rules: RULES_BY_PART.agentFlow, reason: "The check gives them as warnings only. The installation compiles the flow itself and refuses there what it cannot run." },
-  { rules: FILE_LIST_RULES, reason: "An installation has no limit of its own for the list of files; a list beyond the limits is logged." },
+  { rules: RULES_BY_PART.source, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). A built start file also holds the code of its libraries." },
+  { rules: RULES_BY_PART.connectorSource, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). The recorded uses of the known connectors are not at hand." },
+  { rules: RULES_BY_PART.publishedFiles, reason: "What npm publishes is a matter of publishing. An installed package runs with a file too many." },
+  { rules: RULES_BY_PART.publishedText, reason: "What a public repository must not name is a matter of publishing. An installed package runs with it." },
+  { rules: RULES_BY_PART.flowSteps, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). The recorded exceptions of the known agents are not at hand." },
+  { rules: RULES_BY_PART.importedNames, reason: "No installation has refused a package for the capitals of a name in an import so far (cinatra#7013). The rule itself refuses for the other names that it reads." },
+  { rules: FILE_LIST_RULES, reason: "An installation has no limit of its own for the list of files." },
 ];
 
-const WARNS_ONLY: ReadonlySet<string> = new Set(RULES_THAT_ONLY_WARN_AT_INSTALL.flatMap(({ rules }) => rules));
-const FILE_LIMITS: ReadonlySet<string> = new Set(FILE_LIST_RULES);
-const NOT_RUN_AT_INSTALL: ReadonlySet<string> = new Set([...WARNS_ONLY].filter((rule) => !FILE_LIMITS.has(rule)));
-
-/** Every value that a rule compares with: also those that only the rules read which refuse no install. */
-const allRuleValues = () => ({ ...builtInRules(), ...manifestRuleValues(), connectorAccessScopes: [...CONNECTOR_ACCESS_SCOPES], protectedConnectorSlugs: PROTECTED_CONNECTOR_SLUGS });
-
-/** One thing the check says about a package that installs. `message` can quote a file of the package. */
-export type InstallCheckWarning = { rule: string; severity: "warning"; file?: string; line?: number; message: string; fix: string };
-
-/** The warnings of the check. The other two states say that the look was not finished: they are no package without warnings. */
-export type InstallCheckWarnings = { state: "checked"; warnings: InstallCheckWarning[] } | { state: "could-not-run" } | { state: "stopped-after-20-seconds" };
+const NOT_RUN_AT_INSTALL: ReadonlySet<string> = new Set(RULES_THAT_REFUSE_NO_INSTALL.flatMap(({ rules }) => rules));
 
 /**
  * Starts the thread that reads a package. It stands by itself, with the address written out: only so does
@@ -277,77 +267,53 @@ function startReading(workerData: object): Worker {
   return new Worker(new URL("./extension-install-check-worker.mjs", import.meta.url), { workerData, resourceLimits: { maxOldGenerationSizeMb: HEAP_LIMIT_MB } });
 }
 
-type PackageToRead = { storeDir: string; packageName: string; packageVersion?: string; expectedKind?: string; wholeTree?: boolean; /** The hash of its content in the store. */ contentHash?: string };
-type Failure = Place & { kind: string; message: string; code?: string };
-type Part = { limit: string; name?: string; version?: string } | { loaded: true } | { failure: Failure } | { refusals: KindRoleFinding[]; files: string[]; signInMethods?: unknown };
+type PackageToRead = { storeDir: string; packageName: string; expectedKind?: string; wholeTree?: boolean; /** The hash of its content in the store. */ contentHash?: string; /** The organization it is installed for; none means everybody. */ orgId?: string | null };
+type Failure = { kind: string; message: string; code?: string };
+/** What the thread answers: the findings that refuse the package, or why it could not be read. */
+type Reading = { refusals: KindRoleFinding[]; signInMethods?: unknown } | { failure: Failure };
 
 /** The failure of the thread as an error of this one, with the class that its callers ask for. */
-function asError({ kind, message, code, file }: Failure): Error {
+function asError({ kind, message, code }: Failure): Error {
   const error = kind === "scanner" ? new ScannerError(message) : kind === "range" ? new RangeError(message) : new Error(message);
-  return Object.assign(error, { ...(code === undefined ? {} : { code }), ...(file === undefined ? {} : { file }) });
+  return Object.assign(error, code === undefined ? {} : { code });
 }
 
-/** Why a thread gave no answer, in one of three fixed words: no text of the package and none of an error. */
-const causeOf = (reason: string, loaded: boolean) => (reason.startsWith(OUT_OF_MEMORY) ? "out of memory" : loaded ? "failed" : "did not load");
-
 /**
- * Reads the package in one thread, which is ended after 20 seconds whatever it does: first the rules
- * that refuse, then, with `warnings`, every rule. The answer has the findings that refuse the package, or
- * what the second reading said of a package that they do not refuse.
+ * The findings that refuse the package. It is read in one thread, which is ended after 20 seconds
+ * whatever it does.
  *
- * It throws what the refusing reading threw, and `PackageNotReadError` where that reading did not end: a
- * package that was not read is not installed. What happens to the second reading is an answer and is not
- * thrown, so the installation goes on.
- *
- * Every install road gets its warnings here, and they are in the server log when this ends. A line
- * says what the check found, not that the package is there: a later step can still refuse it.
+ * It throws what the reading threw, and `PackageNotReadError` where the reading did not end: a
+ * package that was not read is not installed.
  */
-async function readPackage(input: PackageToRead, warnings: boolean): Promise<{ refusals: KindRoleFinding[]; warnings?: InstallCheckWarnings }> {
-  const checked: CheckedPackage = { name: input.packageName, version: input.packageVersion, files: new Set() };
-  let read: { refusals: KindRoleFinding[] } | { failure: Failure } | undefined;
+async function readPackage(input: PackageToRead): Promise<KindRoleFinding[]> {
   let loaded = false;
   const workerData = {
     storeDir: input.storeDir,
     expectedKind: input.expectedKind,
     wholeTree: input.wholeTree === true,
-    warnings,
-    refusingRules: manifestRuleValues(),
-    allRules: allRuleValues(),
+    rules: manifestRuleValues(),
     notRunAtInstall: NOT_RUN_AT_INSTALL,
-    warnsOnly: WARNS_ONLY,
     definitionFile: AGENT_DEFINITION_FILE,
     passthroughUrl: HOST_PASSTHROUGH_URL,
   };
   const answer = await superviseThread(() => () => startReading(workerData), {
     timeoutMs: RUN_TIME_LIMIT_MS,
-    onPart: (part: Part) => {
-      if ("limit" in part) return logCheckWarning({ ...part, files: new Set() } as CheckedPackage, { rule: part.limit });
-      loaded = true;
-      if ("failure" in part) read = part;
-      if (!("files" in part)) return;
-      checked.files = new Set(part.files);
-      read = { refusals: [...part.refusals, ...unknownSignInMethodFindings(part.signInMethods)] };
-    },
+    onPart: () => void (loaded = true),
   });
-  const stopped = answer.state === "stopped-after-20-seconds";
-  const cause = answer.state === "could-not-run" ? causeOf(answer.reason, loaded) : "failed";
-  if (read === undefined) {
-    throw new PackageNotReadError(input.packageName, `the check of its files ${stopped ? "did not end within 20 seconds" : cause === "out of memory" ? "ran out of memory" : cause}.`);
+  if (answer.state !== "checked") {
+    const why =
+      answer.state === "stopped-after-20-seconds"
+        ? "did not end within 20 seconds"
+        : answer.reason.startsWith(OUT_OF_MEMORY)
+          ? "ran out of memory"
+          : loaded
+            ? "failed"
+            : "did not load";
+    throw new PackageNotReadError(input.packageName, `the check of its files ${why}.`);
   }
-  if ("failure" in read) throw asError(read.failure);
-  if (read.refusals.length > 0 || !warnings) return { refusals: read.refusals };
-  if (stopped) {
-    write(checked, "stopped after 20 seconds; this is no clean result");
-    return { refusals: [], warnings: { state: "stopped-after-20-seconds" } };
-  }
-  if (!Array.isArray(answer.findings)) {
-    logCheckNotRun(checked, cause, answer.findings?.failedAt);
-    return { refusals: [], warnings: { state: "could-not-run" } };
-  }
-  const found = answer.findings.map((finding: object) => ({ ...finding, severity: "warning" }) as InstallCheckWarning);
-  // The reading that refuses has logged the limits of the file list already.
-  for (const warning of found) if (!FILE_LIMITS.has(warning.rule)) logCheckWarning(checked, warning);
-  return { refusals: [], warnings: { state: "checked", warnings: found } };
+  const reading = answer.findings as Reading;
+  if ("failure" in reading) throw asError(reading.failure);
+  return [...reading.refusals, ...unknownSignInMethodFindings(reading.signInMethods)];
 }
 
 /**
@@ -356,10 +322,10 @@ async function readPackage(input: PackageToRead, warnings: boolean): Promise<{ r
  * skill-packaging verdict, which runs just before, refuses such a package.
  */
 export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string, wholeTree = false): Promise<KindRoleFinding[]> {
-  return (await readPackage({ storeDir, packageName: "the package", expectedKind, wholeTree }, false)).refusals;
+  return readPackage({ storeDir, packageName: "the package", expectedKind, wholeTree });
 }
 
-type EarlierReading = { contentHash: string; expectedKind?: string; warnings: InstallCheckWarnings };
+type EarlierReading = { contentHash: string; expectedKind?: string };
 // On globalThis: the server can hold this file more than once, and the installation runs in another copy than the action.
 const GLOBAL = globalThis as { __cinatraEarlierPackageReading?: AsyncLocalStorage<EarlierReading> };
 const earlierReading = (GLOBAL.__cinatraEarlierPackageReading ??= new AsyncLocalStorage());
@@ -369,21 +335,51 @@ const earlierReading = (GLOBAL.__cinatraEarlierPackageReading ??= new AsyncLocal
  * `work` does not read it again: a second reading could be stopped where the first was not.
  */
 export async function withPackageRead<T>(input: PackageToRead & { contentHash: string }, work: () => Promise<T>): Promise<T> {
-  const warnings = await checkPackageAtInstall(input);
-  return earlierReading.run({ contentHash: input.contentHash, expectedKind: input.expectedKind, warnings }, work);
+  await checkPackageAtInstall(input);
+  return earlierReading.run({ contentHash: input.contentHash, expectedKind: input.expectedKind }, work);
+}
+
+const refusalOf = (packageName: string, findings: KindRoleFinding[]) =>
+  new KindRoleRuleError(`refusing to install ${packageName}:\n${findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n")}`, findings);
+
+/** Refuses the package for its content. Content that an earlier reading did not refuse is not read again. */
+async function readContentAtInstall(input: PackageToRead): Promise<void> {
+  const earlier = earlierReading.getStore();
+  if (earlier && !input.wholeTree && earlier.contentHash === input.contentHash && earlier.expectedKind === input.expectedKind) return;
+  const refusals = await readPackage(input);
+  if (refusals.length > 0) throw refusalOf(input.packageName, refusals);
 }
 
 /**
- * Refuses the package on a kind role finding, and where it could not be read. Deletes nothing.
- * Answers with what every rule of the check finds in a package that is not refused.
+ * What the connector package at `storeDir` says about its category (`cinatra.category`), `null` where it
+ * says nothing or is no connector (cinatra#7137). The kind is the one it is installed as, else its own.
  */
-export async function checkPackageAtInstall(input: PackageToRead): Promise<InstallCheckWarnings> {
-  const earlier = earlierReading.getStore();
-  if (earlier && !input.wholeTree && earlier.contentHash === input.contentHash && earlier.expectedKind === input.expectedKind) return earlier.warnings;
-  const { refusals, warnings } = await readPackage(input, true);
-  if (warnings) return warnings;
-  const detail = refusals.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
-  throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, refusals);
+export async function categoryOfPackage(storeDir: string, expectedKind?: string): Promise<unknown> {
+  let text: string;
+  try {
+    text = await readFile(path.join(storeDir, "package.json"), "utf8");
+  } catch (err) {
+    // The store refuses a package without the file. Any other failure to read it is not "no category".
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return null;
+  }
+  const { cinatra } = JSON.parse(text) as { cinatra?: { kind?: unknown; category?: unknown } };
+  return (expectedKind ?? cinatra?.kind) === "connector" ? (cinatra?.category ?? null) : null;
+}
+
+/**
+ * Refuses the package on a kind role finding, where it could not be read, and where its category has
+ * another category connector (cinatra#7137). Deletes nothing.
+ */
+export async function checkPackageAtInstall(input: PackageToRead): Promise<void> {
+  await readContentAtInstall(input);
+  // It depends on what is installed now, so no earlier reading of the package answers it.
+  const detail = await categoryTakenProblem({
+    packageName: input.packageName,
+    organizationId: input.orgId ?? null,
+    category: await categoryOfPackage(input.storeDir, input.expectedKind),
+  });
+  if (detail) throw refusalOf(input.packageName, [{ rule: "category.one-connector", file: "package.json", detail }]);
 }
 
 /**
@@ -392,9 +388,9 @@ export async function checkPackageAtInstall(input: PackageToRead): Promise<Insta
 export async function enforceKindRoleRulesInertly(
   deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
   input: PackageToRead & { isLiveDigest: () => boolean },
-): Promise<InstallCheckWarnings> {
+): Promise<void> {
   try {
-    return await checkPackageAtInstall(input);
+    await checkPackageAtInstall(input);
   } catch (refusal) {
     if (deps.gcStoreDir && !input.isLiveDigest()) {
       try {
@@ -405,56 +401,4 @@ export async function enforceKindRoleRulesInertly(
     }
     throw refusal;
   }
-}
-
-// ---------------------------------------------------------------------------
-// What the extension check found, in the server log (cinatra#7013). Every install road comes
-// here through `readPackage`. A package that these rules refuse has no line, but for
-// the limits of the file list, which the reading that refuses writes.
-// A line holds the name and the version of the package, the id of the rule and the path of a
-// file of the package with its line. The sentence of a rule can quote a file, so no line holds
-// it: it is in the result of the installation. The other text of a package is written only in
-// the form of what it stands for, so that a package cannot write a line of its own.
-
-// npm takes a name of at most 214 characters and a version of at most 256.
-const PACKAGE_NAME = /^(?=.{1,214}$)(?:@[a-z0-9~-][\w.~-]*\/)?[a-z0-9~-][\w.~-]*$/i;
-const PACKAGE_VERSION = /^[\w.+-]{1,256}$/; // One word: a repository or an archive can have a version that is not in the form of npm.
-const RULE_ID = /^[a-z0-9-]+\.[a-z0-9-]+$/;
-
-/** The package a line is about. `files` are the paths of its files, as far as they are known. */
-type CheckedPackage = { name: unknown; version: unknown; files: ReadonlySet<string> };
-type Place = { file?: unknown; line?: unknown };
-
-const inForm = (value: unknown, form: RegExp, otherwise: string) => (typeof value === "string" && form.test(value) ? value : otherwise);
-
-/** The path and the line where the path is one of a file of the package, with each control character written out; else nothing. */
-function placeIn(files: ReadonlySet<string>, { file, line }: Place): string {
-  if (typeof file !== "string" || !files.has(file)) return "";
-  const shown = file.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
-  return Number.isSafeInteger(line) ? `${shown}:${line}` : shown;
-}
-
-function write({ name, version }: CheckedPackage, text: string): void {
-  try {
-    console.warn(`[extension-check] ${inForm(name, PACKAGE_NAME, "unknown package")}@${inForm(version, PACKAGE_VERSION, "unknown version")}: ${text}`);
-  } catch {
-    /* A log that fails stops no installation, and there is no other place to say it. */
-  }
-}
-
-/** One line for one warning. Two warnings that give the same line are two lines. */
-function logCheckWarning(checked: CheckedPackage, warning: Place & { rule: string }): void {
-  const place = placeIn(checked.files, warning);
-  write(checked, `warning [${inForm(warning.rule, RULE_ID, "unknown rule")}]${place && ` ${place}`}`);
-}
-
-/** The line for a look for warnings that was not finished, with why in a fixed word. `failure` is what the thread said of the place, if anything. */
-function logCheckNotRun(checked: CheckedPackage, cause: string, failure: unknown): void {
-  let place = "";
-  try {
-    place = placeIn(checked.files, failure as Place);
-  } catch {
-    /* Nothing can be read of it: the line stands without a place. */
-  }
-  write(checked, `could not run (${cause})${place && ` at ${place}`}; this is no clean result`);
 }

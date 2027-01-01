@@ -274,8 +274,8 @@ function makeRuntime(): HostRuntimePort {
 
 // The reserved provider-identity namespace for HOST-published services. Only
 // host-trusted DIRECT callers of `registerCapabilityProvider`
-// (`register-host-connector-services` / `register-email-providers` /
-// `register-blog-providers`) may claim it — never an extension via the
+// (`register-host-connector-services` / `register-email-providers`) may claim
+// it — never an extension via the
 // `ctx.capabilities` port. The exact `@cinatra-ai/host` package and any
 // `@cinatra-ai/host:<service>` id are both reserved.
 const HOST_RESERVED_PROVIDER_NAMESPACE = "@cinatra-ai/host";

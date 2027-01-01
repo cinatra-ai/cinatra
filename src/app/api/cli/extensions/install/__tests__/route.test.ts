@@ -32,7 +32,6 @@ import { planDependencyInstall } from "@/lib/extension-dependency-plan";
 import type { installExtensionWithDependencies, InstallBatchSagaDeps } from "@/lib/extension-install-batch";
 
 // Imported per call, so that without the route each test fails for that reason.
-// red-first-expect: Cannot find module '/src/app/api/cli/extensions/install/route'
 const POST = async (request: Request): Promise<Response> => (await import("../route")).POST(request);
 
 const PACKAGE = "@example-org/planner-agent";

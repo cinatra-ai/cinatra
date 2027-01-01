@@ -850,7 +850,8 @@ function assertResumeLegEdge(
 export async function bindResumeLegToTask(input: {
   runId: string;
   orgId: string;
-  claimed: ResumeGateIdentity;
+  /** The gate's task; null for a run that was stopped before it had one. */
+  claimed: { a2aTaskId: string | null; executionAttemptId: string | null };
   taskId: string;
   contextId?: string | null;
   sendFence?: SendFence;
@@ -858,21 +859,22 @@ export async function bindResumeLegToTask(input: {
   const { runId, claimed } = input;
   const bound = await bindAnswerTask(input, [
     eq(agentRuns.status, "running"),
-    eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
+    claimed.a2aTaskId === null ? isNull(agentRuns.a2aTaskId) : eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
     claimed.executionAttemptId === null
       ? isNull(agentRuns.executionAttemptId)
       : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
     ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
   ]);
   if (!bound && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
-  return bound;
+  return bound !== null;
 }
 
 /**
  * Binds the answer of a first dispatch to the generation of the run that sent it (cinatra#6469): the run takes the
- * answer's task (and context) only while no retry has set it back since. `false`: a retry did, and nothing was written.
+ * answer's task (and context) only while no retry has set it back since.
  * The generation is the whole condition: a stopped run keeps the task of its answer, and a stopped run that was resumed
- * goes on in the same conversation, whose first answer still belongs to it. A database error is thrown.
+ * goes on in the same conversation, whose first answer still belongs to it. So the run can be in a later attempt than the
+ * one that sent: returned is the attempt it is in, or null when nothing was written. A database error is thrown.
  */
 export async function bindDispatchAnswer(input: {
   runId: string;
@@ -880,7 +882,7 @@ export async function bindDispatchAnswer(input: {
   attemptGeneration: number;
   taskId: string;
   contextId?: string | null;
-}): Promise<boolean> {
+}): Promise<{ executionAttemptId: string | null } | null> {
   return bindAnswerTask(input, [eq(agentRuns.resetGeneration, input.attemptGeneration)]);
 }
 
@@ -888,7 +890,7 @@ export async function bindDispatchAnswer(input: {
 async function bindAnswerTask(
   input: { runId: string; orgId: string; taskId: string; contextId?: string | null },
   conditions: SQL[],
-): Promise<boolean> {
+): Promise<{ executionAttemptId: string | null } | null> {
   const { runId, orgId, taskId } = input;
   if (!runId || !taskId) throw new Error("bindAnswerTask: runId and taskId are required");
   const MAX_ATTEMPTS = 3;
@@ -898,8 +900,8 @@ async function bindAnswerTask(
         .update(agentRuns)
         .set({ a2aTaskId: taskId, ...(input.contextId ? { a2aContextId: input.contextId } : {}) })
         .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), ...conditions))
-        .returning({ id: agentRuns.id });
-      return rows.length === 1;
+        .returning({ executionAttemptId: agentRuns.executionAttemptId });
+      return rows[0] ?? null;
     } catch (err) {
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).
       const msg = err instanceof Error ? err.message : String(err);

@@ -1,7 +1,7 @@
 // cinatra#7704: what the check says of an agent that only declares an assistant is what
 // each installation road does with it. The intake of an upload and of a repository and the
 // build of an agent from its flow run as they are. The gate of an installation passes the
-// package with the warning, so the refusal stays where it was.
+// package and says nothing of it, so the refusal stays where it was.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,13 +71,10 @@ describe("an agent that declares an assistant and holds no flow", () => {
     expect(said(FILES)).toContain(RULE);
   });
 
-  it("passes the gate of an installation, which gives the warning", async () => {
+  // red-first-expect: to be undefined
+  it("passes the gate of an installation, which says nothing of it", async () => {
     let removed = 0;
-    const answer = await enforceKindRoleRulesInertly({ gcStoreDir: async () => void (removed += 1) }, { storeDir: folderOf(FILES), packageName: NAME, isLiveDigest: () => false, expectedKind: "agent" });
+    expect(await enforceKindRoleRulesInertly({ gcStoreDir: async () => void (removed += 1) }, { storeDir: folderOf(FILES), packageName: NAME, isLiveDigest: () => false, expectedKind: "agent" })).toBeUndefined();
     expect(removed).toBe(0);
-    const warnings = answer.state === "checked" ? answer.warnings : [];
-    expect(warnings.filter((warning) => warning.rule === RULE)).toEqual([
-      { rule: RULE, severity: "warning", file: "cinatra/oas.json", message: expect.stringContaining("cannot be installed: the package holds no cinatra/oas.json."), fix: expect.stringContaining("cinatra/oas.json") },
-    ]);
   });
 });
