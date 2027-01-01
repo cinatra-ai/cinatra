@@ -1220,8 +1220,6 @@ describe("the values a bound outward call takes from the released decision (cina
     expect(consumptions()).toEqual([]);
   });
 
-  // cinatra#4860, per-item single use: a call whose arguments the host filled from the decision (`perItem`) uses up the
-  // pair (decision, item). One released decision that drew N items lets exactly one such call per drawn item through.
   it("fills the address and the subject of each card's call from the list row of that card", async () => {
     const { boundRunActionRowValues } = await loadModule();
     const fromRow = { to: { input: "recipients", field: "email", key: "artifactId" },
@@ -1244,6 +1242,8 @@ describe("the values a bound outward call takes from the released decision (cina
       { to: "two@example.test", subject: "Two", fromEmail: "from@example.test" }]);
   });
 
+  // cinatra#4860, per-item single use: a call whose arguments the host filled from the decision (`perItem`) uses up the
+  // pair (decision, item). One released decision that drew N items lets exactly one such call per drawn item through.
   describe("one bound call per drawn item (cinatra#4860)", () => {
     const boundAction = { ...action, toolName: BOUND_TOOL };
     const itemInput = (over: Record<string, unknown> = {}) => ({ ...input({ proof: boundProof(), action: boundAction }),

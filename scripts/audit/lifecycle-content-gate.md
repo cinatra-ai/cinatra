@@ -298,7 +298,7 @@ removed. The part is empty today.
 Under `pairs` stand two review steps, or two publish steps, that one run passes and
 that are not two parts of one item. An entry names the `pack`, the `file`, the
 `first` and the `second` step as the check prints them, an `issue` and a `reason`.
-The same rules hold as for `returns`. There are two today.
+The same rules hold as for `returns`. There are four today.
 
 Under `withoutItem` stand the publish steps that show no item. An entry names the
 `pack`, the `file`, the `step` by its name in `$referenced_components`, an `issue` and
