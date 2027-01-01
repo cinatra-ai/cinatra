@@ -335,7 +335,7 @@ export async function preflightWayflowAgent(
       // Reload didn't help (or itself failed). Surface the actual reason so
       // the operator knows whether to rebuild the container, check env vars,
       // or accept that the agent's tarball is missing cinatra/oas.json.
-      const reloadDiagnostic = _formatReloadDiagnostic(reloadAttempt);
+      const reloadDiagnostic = _formatReloadDiagnostic(reloadAttempt, packageName);
       // The runtime IS up (it answered with a 404, not a connection
       // failure) — the agent just isn't mounted on it. So the rebuild
       // fallback rebuilds and force-recreates the wayflow container rather
@@ -372,8 +372,12 @@ export async function preflightWayflowAgent(
   }
 }
 
-function _formatReloadDiagnostic(result: ReloadResult): string {
+function _formatReloadDiagnostic(result: ReloadResult, packageName: string): string {
   if (result.ok) {
+    // The runtime's own refusal of this agent says what to change in it.
+    const label = packageName.startsWith("@") ? packageName.slice(1) : packageName;
+    const refused = result.report.failed.find((entry) => entry.label === label);
+    if (refused) return `the runtime refused to mount it: ${withoutServerPaths(refused.error)}`;
     return `reload succeeded but the agent is still not mounted (likely tarball-missing-oas or parse-failure on the runtime)`;
   }
   switch (result.reason) {
