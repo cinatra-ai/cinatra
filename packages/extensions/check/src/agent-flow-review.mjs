@@ -4,7 +4,7 @@
 // nothing else.
 
 import { gateLabel, walkFlowComponents } from "./agent-flow.mjs";
-import { resolveComponentRef } from "./agent-flow-inputs.mjs";
+import { stepNameOf } from "./agent-flow-inputs.mjs";
 
 /**
  * @param {unknown} value
@@ -61,12 +61,12 @@ export function reviewTargetFindings(document) {
   /** @type {Set<unknown>} */
   const rootSteps = new Set();
   for (const entry of Array.isArray(document.nodes) ? document.nodes : []) {
-    const key = resolveComponentRef(entry);
+    const key = stepNameOf(entry);
     if (key !== null) rootSteps.add(components[key]);
   }
-  const startNode = components[resolveComponentRef(document.start_node) ?? "start"];
-  const flowTitles = titlesOf(document.inputs);
-  const startInputs = new Set(titlesOf(isPlainObject(startNode) ? startNode.inputs : undefined).filter((title) => flowTitles.includes(title)));
+  const startNode = components[stepNameOf(document.start_node) ?? "start"];
+  const flowTitles = new Set(titlesOf(document.inputs));
+  const startInputs = new Set(titlesOf(isPlainObject(startNode) ? startNode.inputs : undefined).filter((title) => flowTitles.has(title)));
   walkFlowComponents(document, (node, path) => {
     const target = readArtifactReviewTargetsInput(node);
     if (target === undefined) return;
