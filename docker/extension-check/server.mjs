@@ -1,13 +1,17 @@
 // The shared extension check as an HTTP service (cinatra#3828).
 //
 //   POST /check    the body is one package tarball, with its length declared. The
-//                  answer is { state, version, findings }; without `findings`
-//                  when the state is not "checked".
+//                  answer is { state, version, findings, hints }; without `findings`
+//                  and `hints` when the state is not "checked".
 //   GET  /version  { number, digest } of the check.
 //
 // Beside the common check, a step of the service finds an import of a library or
 // file that the package does not contain (imports.mjs). It needs a writable
 // temporary folder.
+//
+// `hints` are for the person who approves an extension (hints.mjs): at most 100 and at most
+// 100,000 bytes, with `hintsLeftOut` for the number of the others. Without `hints` they could
+// not be read.
 //
 // One run at a time: while one is read or checked, a second POST /check with an
 // acceptable length is answered 503. The run has its own limits (run-check.mjs). A request that does not
@@ -27,7 +31,7 @@
 // file of this folder at their common root, where both find the libraries.
 //
 // Logged: the port at the start, the state of a run that could not check, an answer
-// of a run that could not be sent, and for a failed request the class of the error
+// of a run that could not be sent, the state of hints that could not be read, and for a failed request the class of the error
 // and its code. No message of an error: it can quote a file of
 // a package, and that file can hold a key.
 
@@ -36,7 +40,7 @@ import { createServer } from "node:http";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { rulesVersion } from "../../packages/extensions/check/src/version.mjs";
-import { checkPackage } from "./imports.mjs";
+import { checkWithHints } from "./hints.mjs";
 
 export const BODY_LIMIT_BYTES = 16 * 1024 * 1024;
 export const REQUEST_TIME_LIMIT_MS = 30_000;
@@ -49,6 +53,9 @@ export const IDLE_TIME_LIMIT_MS = 60_000;
 // The caller reads less than 1 MiB and lists 500 findings.
 export const ANSWER_FINDINGS_LIMIT = 500;
 export const ANSWER_FINDINGS_BYTES = 900_000;
+export const ANSWER_HINTS_LIMIT = 100;
+// Beside the findings, the answer stays below what the caller reads.
+export const ANSWER_HINTS_BYTES = 100_000;
 
 const CHECK = fileURLToPath(new URL("../../packages/extensions/check/", import.meta.url));
 
@@ -102,8 +109,22 @@ function bounded(findings) {
   }];
 }
 
+/** The hints of a run in their order, up to the two limits, and how many are left out; nothing where there are none to read. */
+function boundedHints(hints) {
+  if (hints === undefined) return {};
+  // The two brackets of the list, and one comma fewer than there are hints.
+  let bytes = 1;
+  let kept = 0;
+  for (const hint of hints) {
+    bytes += Buffer.byteLength(JSON.stringify(hint)) + 1;
+    if (kept === ANSWER_HINTS_LIMIT || bytes > ANSWER_HINTS_BYTES) break;
+    kept += 1;
+  }
+  return kept === hints.length ? { hints } : { hints: hints.slice(0, kept), hintsLeftOut: hints.length - kept };
+}
+
 /** The server, not yet listening. A test gives `run`, `log` or the times. */
-export function createCheckServer({ run = checkPackage, log = console.error, requestTimeMs = REQUEST_TIME_LIMIT_MS, checkEveryMs = TIMEOUT_CHECK_MS, idleTimeMs = IDLE_TIME_LIMIT_MS } = {}) {
+export function createCheckServer({ run = checkWithHints, log = console.error, requestTimeMs = REQUEST_TIME_LIMIT_MS, checkEveryMs = TIMEOUT_CHECK_MS, idleTimeMs = IDLE_TIME_LIMIT_MS } = {}) {
   const version = versionOfCheck();
   let busy = false;
   const times = { requestTimeout: requestTimeMs, headersTimeout: requestTimeMs, connectionsCheckingInterval: checkEveryMs };
@@ -140,7 +161,7 @@ export function createCheckServer({ run = checkPackage, log = console.error, req
       if (result.state !== "checked") log(`The run answered ${result.state}.`);
       // So where the client ended its side: Node then ends the connection by itself.
       if (!request.socket.writable) log("The answer could not be sent: the connection had closed.");
-      send(200, { state: result.state, version, ...(result.state === "checked" ? { findings: bounded(result.findings) } : {}) });
+      send(200, { state: result.state, version, ...(result.state === "checked" ? { findings: bounded(result.findings), ...boundedHints(result.hints) } : {}) });
     } catch (error) {
       // A request that was torn down before it arrived whole has no one left to answer.
       if (request.destroyed && !request.complete) return;
