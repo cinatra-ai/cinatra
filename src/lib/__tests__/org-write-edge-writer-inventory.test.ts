@@ -317,8 +317,14 @@ describe("newly registered stores — writer-set lockstep", () => {
   });
 
   it("assistant-thread-store: exactly the raw-DML executors are registered", () => {
+    // red-first-expect: to deeply equal
+    const helpers = privateDmlHelpers("src/lib/assistant-thread-store.ts");
+    // Pinned, as in widget-user-auth above. cinatra#7877: the conditional container bind,
+    // which the creation seam runs by itself and the save of a chat in its own transaction.
+    expect(helpers, "the module's private DML helpers").toEqual(["threadContainerBindQuery"]);
+    const callsDmlHelper = (body: string) => helpers.some((h) => new RegExp(`\\b${h}\\(`).test(body));
     const detected = exportedSegments("src/lib/assistant-thread-store.ts")
-      .filter((s) => RAW_VERBS.test(s.body))
+      .filter((s) => RAW_VERBS.test(s.body) || callsDmlHelper(s.body))
       .map((s) => s.name)
       .sort();
     expect(detected).toEqual([
@@ -328,6 +334,8 @@ describe("newly registered stores — writer-set lockstep", () => {
       "bindAssistantThread",
       // cinatra#2650 — the creation-seam container bind (registered below).
       "bindThreadContainerIfUnbound",
+      // cinatra#7877: the same bind as a statement for the save of a chat (registered).
+      "buildThreadHomeQuery",
       "createAssistantThread",
       "ensureThreadSlug",
       // cinatra#2815 S3: the set-once assignment-scope freeze (registered).

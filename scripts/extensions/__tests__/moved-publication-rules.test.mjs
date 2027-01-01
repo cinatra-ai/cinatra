@@ -90,6 +90,48 @@ it("reads an address between the signs of a text, and not as a part of a word or
   }
 });
 
+it("takes four numbers with a part over 255 for a version number, not an address (cinatra#8725)", async () => {
+  const { checkHygiene } = await rules();
+  const refused = (parts) => checkHygiene(() => `version ${parts.join(".")} of it`, ["README.md"]).length > 0;
+  const numbers = Array.from({ length: 1000 }, (_, n) => n);
+  for (const start of [[10], [172, 16], [192, 168], [100, 64]]) {
+    for (let at = start.length; at < 4; at += 1) {
+      const address = (n) => [...start, 1, 1, 1].slice(0, 4).map((part, index) => (index === at ? n : part));
+      expect(numbers.filter((n) => refused(address(n))), `${start} part ${at}`).toEqual(numbers.slice(0, 256));
+    }
+  }
+  for (const parts of [[10, "001", "099", "007"], [192, 168, "010", "000"]]) expect(refused(parts), parts.join(".")).toBe(true);
+});
+
+it("takes four numbers inside a longer dotted number for no address (cinatra#8725)", async () => {
+  const { checkHygiene } = await rules();
+  const refused = (text) => checkHygiene(() => text, ["README.md"]).map((f) => f.rule);
+  for (const name of [[10, 0, 0, 1], [172, 16, 0, 1], [192, 168, 0, 1], [100, 64, 0, 1]].map((parts) => parts.join("."))) {
+    // A dot and a digit before or after: a version of five parts, an object identifier.
+    for (const text of [`1.${name}`, `version 2.${name}`, `1.3.6.1.4.1.${name}`, `${name}.1`, `${name}.0.0`, `oid ${name}.5.`, `\\n1.${name}`, `%2F${name}.7`]) {
+      expect(refused(text), text).toEqual([]);
+    }
+    // A dot with no digit beside it ends the address.
+    for (const text of [`${name}.`, `.${name}`, `...${name}...`, `${name}.example.com`, `host.${name}`, `${name}..${name}`, `step 3. ${name}`, `${name}. 5 more`]) {
+      expect(refused(text), text).toEqual(["hygiene.internal-hostname-reference"]);
+    }
+  }
+});
+
+it("takes a private name behind a longer owner name for another repository (cinatra#8725)", async () => {
+  const { checkHygiene } = await rules();
+  const refused = (text) => checkHygiene(() => text, ["README.md"]).map((f) => f.rule);
+  for (const slug of PRIVATE_ORG_REPO_SLUGS) {
+    const longer = [`x${slug}`, `X${slug}`, `9${slug}`, `x-${slug}`, `9-${slug}`, `other-${slug}`, `https://github.com/my-${slug}/issues`,
+      `@other-${slug}`, `\\nother-${slug}`, `%2Fother-${slug}`, `\\u003cx${slug}`];
+    for (const text of longer) expect(refused(text), text).toEqual([]);
+    const own = [slug, `https://github.com/${slug}`, `git@github.com:${slug}.git`, `@${slug}`, `"${slug}"`, `(${slug})`, `repo: ${slug}`,
+      `_${slug}`, `.${slug}`, `-${slug}`, `- ${slug}`, `--${slug}`, `x_${slug}`, `x--${slug}`,
+      ...["\\b", "\\f", "\\n", "\\r", "\\t", "\\v", "\\0", "\\x2F", "\\x0a", "\\u002F", "\\u003C", "\\u003c", "%2F", "%2f", "%20"].flatMap((escape) => [`${escape}${slug}`, `${escape}-${slug}`])];
+    for (const text of own) expect(refused(text), text).toEqual(["hygiene.private-repo-reference"]);
+  }
+});
+
 it("holds only the recorded connector finding and marks an unused entry stale", async () => {
   const { applyConnectorKnownFindingsFloor, staleKnownFinding } = await rules();
   const pkg = { name: "plum", cinatra: { kind: "connector" } };
@@ -356,7 +398,6 @@ it.each([
       ["dot suffix", `${slug}.pages`],
       ["git", `${slug}.git`],
       ["git pages", `${slug}.git.pages`],
-      ["longer organization", `other${slug}`],
     ].map(([label, text]) => hygiene(`slug ${index} ${label}`, text));
   }),
   hygiene("internal domain", host),

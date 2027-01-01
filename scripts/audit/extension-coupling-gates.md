@@ -479,29 +479,24 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      step rule, which at install reads only the agent's definition file, the one
      flow the compiler reads.
      All of these run through one function of the check package,
-     `packageFindings`, which `checkExtensionFiles` calls too (cinatra#7013).
-     The rules that refuse no install stand in one list,
-     `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, each with its reason.
-     Both readings of a package run in one thread
+     `packageFindings`, which the gate (`runConformanceGate`) and the check of a
+     submission (`checkExtensionFiles`) call too (cinatra#7013). A rule added there
+     runs in the gate and at a submission; an installation runs only the parts that
+     hold a rule that refuses it. What a road does not refuse or does not report
+     stands in one list for each, with the reason of each group: the installation
+     has `RULES_THAT_REFUSE_NO_INSTALL` in that file, the gate
+     `RULES_LEFT_OUT_IN_A_REPOSITORY`, and a submission
+     `RULES_LEFT_OUT_AT_A_SUBMISSION` in `packages/extensions/check/src/index.mjs`.
+     The rule on unknown sign-in methods is the application's own, because only the
+     application has the list of them: the installation adds it beside that function.
+     An installation says nothing about what the rules in its list would find: that is
+     the matter of the check in the repository of the extension and of the one at a
+     submission to the marketplace.
+     The reading of a package runs in one thread
      (`src/lib/extension-install-check-worker.mjs`) that is ended after 20 seconds
-     and has 512 MB. The first one runs the rules that refuse. When it is not at its
-     end by then, or the thread fails before, the installation is refused with one
-     sentence: a package that was not read is not installed. A package that nothing
-     refuses is read again there with every rule; the rules
-     about a finished package judge no repository and no uploaded archive. What
-     that finds is returned as warnings (`checkWarnings`). A second reading that fails,
-     and one that would open more than 4 MiB of files, are returned as
-     `could-not-run`; one that is stopped is returned as
-     `stopped-after-20-seconds`. None of these answers stops an installation. When that
-     reading ends, the server log has one line for each warning, with the package
-     name and version, the rule id and, where the warning names a file of the
-     package, that file (a warning about the limits of the file list has none, and
-     is written for a refused package too), one for `could-not-run`, with why
-     (`out of memory` or `failed`) and the file or the folder it stopped at where the
-     failure says it, and one for a reading that was stopped. A line says what the
-     check found: it stands also when a later step refuses the package. The sentence of
-     a rule, which can quote a file of the package, is only in the result. No screen shows
-     `checkWarnings` yet.
+     and has 512 MB. When it is not at its end by then, or the thread fails before,
+     the installation is refused with one sentence: a package that was not read is
+     not installed.
      Installations run one at a time (`withGlobalExtensionLifecycleLock`), so they have
      one such thread together. Reinstall reads the new package before it removes the
      installed one (`src/lib/extension-reinstall-check.ts`), and the installation that
@@ -730,9 +725,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`agent-flow-structure.mjs`) reads the `agent_url` of each A2AAgent and the `url`
      of each MCPToolBox in the `$referenced_components` at the top: a text that is not
      empty and starts neither with `{{CINATRA_BASE_URL}}` nor with `/` is named.
-     `flow.model-step-without-agent-id` (the same file) reads each ApiNode there whose
-     `url` ends with `/api/llm-bridge`: one of `data`, `body` and `config` has to be an
-     object with a text `agent_id` that is not empty. `flow.input-step-form`
+     `flow.model-step-without-agent-id` (the same file) reads each ApiNode whose
+     `url` ends with `/api/llm-bridge`, in the `$referenced_components` at the top and in
+     those of each flow inside the flow (the `subflow` of a step, the `subflows` of a
+     ParallelFlowNode, at any depth; `walkFlowComponents`): one of `data`, `body` and
+     `config` has to be an object with a text `agent_id` that is not empty. A step written
+     in place in `nodes` is not read by this rule; `flow.model-step-not-read` names it.
+     `flow.input-step-form`
      (OAS-RUNTIME-013, its input step part, `agent-flow-runtime.mjs`) reads each object
      of the document with the `component_type` InputMessageNode or
      PluginInputMessageNode, at any depth. An InputMessageNode has one output, an
@@ -745,13 +744,31 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      the package in `OAS_RUNTIME_014_EXEMPTIONS`, by the package name that the document
      states. The gate, the installation and the
      import of an archive give that record to the check; a run of the package by itself
-     does not have it and warns. Not read: an address or a model step in a flow below the
-     root or written in place, an address in another field, as in the transport of a
+     does not have it and warns. Not read: an address in a flow below the
+     root or written in place, a model step written in place, an address in another
+     field, as in the transport of a
      toolbox, and a model step whose `url` has something behind the path; an
      InputMessageNode without a list of outputs; a start step written in place; outside
      an input step, an entry of a list of inputs or outputs that is no object. They warn
      for some flows that the flow service may take: a component that no step uses, and an
      object in the data of a step that has the form of an input step.
+     Three more (cinatra#7021) end the list. `flow.model-settings-form`
+     (`agent-flow-structure.mjs`) reads `metadata.cinatra.llm` of the root: an object
+     with `preferredProvider` (one of the SDK's `LLM_PROVIDERS` where the caller gives them,
+     as the gate and the import of an agent file do; else only its form is judged, a name of
+     1 to 64 characters in lowercase kebab case), `preferredModel` (a text
+     that is not empty) and `capabilityRequired` (one of its `LLM_CAPABILITIES`), and no
+     other field; a model, and the capability `media_input`, need a provider beside them.
+     `flow.agent-called-over-a2a` (OAS-RUNTIME-008, the same file) reads each object of
+     the document with the `component_type` A2AAgent, at any depth: an `agent_url` with
+     `{{CINATRA_BASE_URL}}`, with a host of the machine itself or with the path
+     `/api/a2a/agents/` is named. `flow.optional-step-form` (`agent-flow-optional.mjs`)
+     reads `metadata.cinatra.optional` of each component below the root. Not read:
+     `cinatra_llm` in the data of a step; whether the provider offers the model and has
+     media input; where an optional step may stand, its defaults beside its outputs, and
+     whether it only reads. They warn for an object in the data of a step that has the
+     form of such an A2AAgent. What of the validator stays in the application, and
+     why, is named in `scripts/extensions/__tests__/agent-flow-parts-in-the-app.test.mjs`.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item`, `flow.publish-item-not-sent`,
@@ -2037,7 +2054,7 @@ when the installation learns the form (cinatra#1876).
 which slot of the agent satisfies a slot of an agent it embeds. An installation refuses a
 line that does not fit (`checkParentSatisfiedContextSlots`, called by
 `src/lib/extension-install-pipeline.ts`); the check calls the same function and says
-`manifest.context-slot-fit` for each conflict. The gate of an installation only warns of
+`manifest.context-slot-fit` for each conflict. The gate of an installation says nothing of
 it, because the pipeline refuses it itself. The import of an agent file does not run this
 gate. The lines of a package with a wrong slot list are not judged: the list has its own
 finding.
@@ -2168,7 +2185,8 @@ Seven rules read the source text of an extension package:
 `imports.non-sdk-first-party`, `ctx-ports.undocumented-access`,
 `fs-ban.direct-filesystem-access` and `env-ban.direct-process-env-access`. They
 stand in `packages/extensions/check/src/source-rules.mjs`. The gate
-`scripts/extensions/conformance-gate.mjs` asks them; an installation does not.
+`scripts/extensions/conformance-gate.mjs` refuses what they find; an installation
+warns of it, and a submission does not report it (cinatra#7013).
 
 They are patterns over a text, not a reading of the code. The gate takes the
 comments out of the text first (`scripts/audit/lib/strip-comments.mjs`, with its
@@ -2177,17 +2195,17 @@ not match is not read.
 
 **What they read**
 
-- **An import** (`IMPORT_PATTERNS`), with a module name in quotes:
-  `import <names> from "…"` with a blank before the names, before `from` and
-  after it; `import "…"` with a blank; `export <names> from "…"` with a blank
-  before the names and after `from`; `require("…")`; `import("…")`. Names are
+- **An import** (`extractImportSpecifiers`), with a module name in quotes:
+  `import <names> from "…"`; `import "…"`; `export <names> from "…"`;
+  `require("…")`; `import("…")`. A blank stands only where JavaScript needs
+  one: `import{a}from"…"` is read too. Names are
   letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks.
 - **The file system** (`FS_IMPORT_RE`): `fs` or `fs/promises`, with or without
-  `node:`, in quotes after `from` and a blank, in `require(` or in `import(`.
+  `node:`, in quotes after `from`, in `require(` or in `import(`.
 - **The environment:** the text `process.env`.
 - **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
   each file it exports from with `export * from "./…"` or
-  `export { … } from "./…"` (`LOCAL_REEXPORT_RE`), one step.
+  `export { … } from "./…"` (`localReExports`), one step.
 - **The start file:** the file that the loader takes (`declaredServerEntry`):
   the target of the `exports` key that `cinatra.serverEntry` names, from a map of
   conditions the value of `import`, else `default`, else `require`; without that
@@ -2213,9 +2231,7 @@ not match is not read.
 
 **Not read today; the next change of these rules reads them**
 
-- A form without the blank that the language does not need:
-  `import{a}from"@/lib/a"`, `import"@/a"`, `export{x}from"./boot"`,
-  `export*from"./boot"`; and one with a blank the pattern does not know:
+- A form with a blank the pattern does not know:
   `require ("…")`, `ctx .name`, a line break before `.name` or `.env`.
 - For the four import rules, a name with `$` or a letter outside `a` to `z`, or
   in quotes, between `import` or `export` and `from`.
@@ -2543,8 +2559,12 @@ was empty when the check landed.
   commit; the `cinatra/oas.json` of each pack whose pinned `package.json` says
   `cinatra.kind` "agent"; in it, the tools each step names, through the step
   tools check's reader (`namedTools`: the tool list of each model step and the
-  `data.tool` of each passthrough step); for each step that names a tool of the
-  set, the run's own reader `findPublishingAncestor` (the top-level node that
+  `data.tool` of each passthrough step); a model step without a tool list gets
+  the whole toolbox, and it names a tool of the set when the tool's exact name
+  stands in a text of its `data.system` or `data.user`, with no letter, digit
+  or underscore directly before or after it, also in a sentence that tells the
+  model not to call it (such a step declares its tool list, cinatra#7458); for
+  each step that names a tool of the set, the run's own reader `findPublishingAncestor` (the top-level node that
   holds the step must declare `publishes: true` on a node of an action kind),
   and `metadata.cinatra.publishes` and `metadata.cinatra.riskClass` of the
   step's own ApiNodes. A step that names such a tool also fails when its own
@@ -2563,8 +2583,9 @@ was empty when the check landed.
   time; no pinned manifest carries it and the generated authorization
   inventory carries no outward mark, so the connectors' tools are judged by
   the connector stage below, not here. Not read: a
-  model step without a tool list (it gets the whole toolbox), the step's
-  toolbox, the inner name of `extension_tool`, a tool name that cannot be read
+  write that the prompt of a model step without a tool list asks for without
+  naming the tool, or whose tool name comes from an input at run time or from a
+  skill delivered to the step, the step's toolbox, the inner name of `extension_tool`, a tool name that cannot be read
   (the step tools check's finding), a connector's `passthroughStep`
   declaration (at run time such a step must be the publishing node itself),
   the flags of the nodes between a nested step and its top-level node (the key
@@ -2649,9 +2670,12 @@ landed.
   connector's write tools); a tool leaves that list by stating `outward`, and
   falls under this check from then on. A tool that states `outward: "none"` and
   acts outward passes (a deliberate false statement; the review of the
-  connector covers it). Not read here, as in the first stage: a model step
-  without a tool list (the four pinned agents that write into the CRM name their
-  tools in their prompt text and declare no list on those steps), the step's
+  connector covers it). As in the first stage, a model step without a tool list
+  names the tools that its written prompt names (cinatra#7458; the four pinned
+  agents that write into the CRM name their tools so, and those tools state
+  nothing today). Not read here, as in the first stage: a write that such a
+  prompt asks for without naming the tool, or whose tool name comes from an
+  input at run time or from a skill delivered to the step, the step's
   toolbox, the inner
   name of `extension_tool`, a connector's `passthroughStep` declaration, the
   flags of nodes between a nested step and its top-level node, a child agent's
@@ -3025,7 +3049,8 @@ form. Both lists may only shrink.
     They are the steps of the pinned agents that read one approved item. No query
     and no template is parsed. An agent that changes one of them is named (see
     below); its new step is added to that file when it gives the address of the
-    approved item.
+    approved item, and an entry that no agent writes any more fails (see "The
+    list of steps is kept").
 - **Two ways through steps.** The row may also take the output of one of these
   steps, with no other step between. Both are named in the same file and read in
   this one form:
@@ -3038,6 +3063,14 @@ form. Both lists may only shrink.
     character for character, and an empty list `toolbox_ids` in its `data`. Its one
     data edge is the text of the read into the listed input, and the row takes the
     listed output. A publishing step is none.
+- **The list of steps is kept.** Each entry of
+  `card-content-row-gate.steps.json`, of every kind, is matched by a step of a
+  pinned agent with a review, recognised as above; no row has to take what the
+  step gives. An entry that no step matches fails: an agent that changed the
+  words of a step leaves its entry behind, and the check would no longer read
+  that way. An entry may say `unused` with the reason; it then passes without a
+  match and fails once a step matches it. While a pinned pack is not checked out,
+  an unmatched entry is named and not judged.
 - **What is a finding.** Such a row. The agent removes it. Only the edges from the
   read to the row prove it.
 - **Named and not judged.** Two kinds of a text or list row are listed on the run as
@@ -3510,7 +3543,7 @@ SANCTIONED inversion-of-control paths, each with its own guard:
   regime-aware emission (system-only universe ⇒ zero guarded loaders).
 - **The capability registry**: connectors/agents self-register surfaces from
   their `serverEntry` `register(ctx)` (nango-system, llm-provider-surface,
-  email-sender-identities, appointment-schedules, transport
+  appointment-schedules, transport
   deps, …); the host publishes per-concern `@cinatra-ai/host:*` services
   (`register-host-connector-services.ts` — names NO extension package) and
   resolves extension surfaces at call time with established fail-loud or

@@ -378,6 +378,11 @@ export function readSkillCatalogFromDatabase() {
   return data;
 }
 
+/** Every stored skill row as it is now, past the cache: also one that a writer left without moving the generation token. */
+export function readStoredSkillRowsFromDatabase() {
+  return readSkillCatalogRowsFencedInternal().data.skills;
+}
+
 /**
  * Use UPSERT + targeted-DELETE instead of DELETE-ALL + INSERT.
  *
@@ -465,6 +470,46 @@ export function replaceSkillCatalogInDatabase(input: {
     // upserted (kept, never deleted), so the composite active-revision FK is
     // satisfied within this same transaction.
     ...buildSkillLifecycleRevisionQueries(postgresSchema, input.lifecycleWrites ?? []),
+  ]);
+  kickAnthropicSkillReconcileDrain();
+}
+
+/**
+ * Changes the text, and the description when one is given, of ONE stored skill,
+ * with the digest its source names, the time of the change and its current
+ * revision. It writes no other skill or package row and nothing else of this one,
+ * whatever a writer that does not move the generation token left there.
+ * Same lock, guards, token and reconcile request as a write of the whole catalog;
+ * the consent projection depends on neither text nor description.
+ *
+ * The file contents are stored before any row is locked: contents, then the
+ * catalog row, then the head row. `captureSkillBundleFromDisk` takes those it
+ * needs in the same order.
+ */
+export function updateSkillTextInDatabase(input: {
+  skillId: string;
+  content: string;
+  description?: string;
+  digest: string;
+  rowGuard: Array<{ text: string; values?: unknown[] }>;
+  lifecycleWrite: SkillLifecycleRevisionWrite;
+}) {
+  const { skillId, content, description, digest, lifecycleWrite: { revisionId, bundleFiles } } = input;
+  // All but the last query, which moves the head. The revision write below repeats them without effect.
+  const contents = bundleFiles ? buildRevisionBundleQueries(postgresSchema, { revisionId, skillId, files: bundleFiles }).slice(0, -1) : [];
+  runTransactionalBatch([
+    buildSkillUploadConsentLockQuery(postgresSchema),
+    ...contents,
+    ...input.rowGuard,
+    buildBumpSkillCatalogGenerationQuery(postgresSchema),
+    {
+      text: `UPDATE "${postgresSchema.replaceAll('"', '""')}"."skills"
+        SET payload = (jsonb_set(payload::jsonb, '{source,revision,value}', to_jsonb($2::text)) || $3::jsonb)::text
+        WHERE id = $1`,
+      values: [skillId, digest, JSON.stringify({ content, description, updatedAt: new Date().toISOString() })],
+    },
+    buildInsertReconcileOutboxQuery(postgresSchema, "catalog-write"),
+    ...buildSkillLifecycleRevisionQueries(postgresSchema, [input.lifecycleWrite]),
   ]);
   kickAnthropicSkillReconcileDrain();
 }
@@ -1118,7 +1163,7 @@ export function upsertChatThreadInDatabase(
     // distinguishes explicit null from "unspecified"; set-once SQL keeps it.
     assistantMirrorOrgId?: string | null;
     actorUserId?: string | null; creatorTeamIds?: readonly string[] | null; // TRANSPORT-VERIFIED acting writer, never a payload field — read by ONE statement: the self-harm-only truncation tombstone (src/lib/assistant-turn-supersede.ts). Null authorizes none. cinatra#2815 S3: creatorTeamIds is the team membership the calling route resolved for this person under this thread's organization; it reaches the mirror's creation-time scope freeze and nothing else, and it rides this line because this module is at its file-size ceiling.
-    stands?: { text: string; values: unknown[] }; // SQL condition: while it holds, the save may mark and add assistants (cinatra#7877)
+    stands?: { text: string; values: unknown[] }; home?: { text: string; values: unknown[] }; // cinatra#7877, SQL: `stands`, while it holds, the save may mark and add assistants; `home` gives the chat its assistant, in the transaction of the save
   },
 ) {
   ensurePostgresSchema();
@@ -1173,7 +1218,7 @@ export function upsertChatThreadInDatabase(
             ? (options.assistantMirrorOrgId ?? null)
             : null,
         actorUserId: options?.actorUserId ?? null, creatorTeamIds: options?.creatorTeamIds ?? null, stands: options?.stands,
-      }),
+      }), ...(options?.home ? [options.home] : []),
     ],
   });
 

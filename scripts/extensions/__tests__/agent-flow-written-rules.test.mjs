@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { RULES_BY_PART, builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { inputGateMountFindings } from "../../../packages/extensions/check/src/agent-flow-runtime.mjs";
 import { runExtensionCheck } from "../../../packages/extensions/check/src/run-check.mjs";
 import * as gateRules from "../lib/conformance-rules.mjs";
@@ -108,6 +108,9 @@ const hidingFirst = { ...hiding(TOPIC), start_node: ref("first"), nodes: ["first
 const OTHER = [ADDRESS, `${COMPONENTS}.other.agent_url`, "untrusted agent_url on A2AAgent other: "];
 const BOX = [ADDRESS, `${COMPONENTS}.box.url`, "untrusted url on MCPToolBox box: "];
 const WRITE = [AGENT_ID, `${COMPONENTS}.write`, "ApiNode write targets /api/llm-bridge but data/body/config lacks agent_id"];
+/** The same of the step `write` in the flow inside the flow. */
+const INSIDE = `${COMPONENTS}.inner.subflow.${COMPONENTS}`;
+const WRITE_INSIDE = [AGENT_ID, `${INSIDE}.write`, WRITE[2]];
 const step = (words, place = ASK_PLACE) => [INPUT_STEP, place, words];
 const hidden = (title) => [HIDDEN, `inputs[] "${title}" (Flow "made-up-agent")`, `hidden Flow input "${title}" can never be supplied`];
 /** What is written, the flow, and its warnings. */
@@ -121,6 +124,10 @@ const FAULTS = [
   ["a model step with a number as agent_id", call({ data: { agent_id: 1 } }), [WRITE]],
   ["a model step with its data in one text", call({ data: '{"agent_id":"made-up-agent"}' }), [WRITE]],
   ["an address outside and a model step without agent_id, both behind a component that is null", flow({ components: { gone: null, box: node("MCPToolBox", "box", { url: "http://example.com/mcp" }), write: call({})[COMPONENTS].write } }), [BOX, WRITE]],
+  ["a model step without agent_id in a flow inside the flow", flow({ steps: inside(call({})) }), [WRITE_INSIDE]],
+  ["a model step without agent_id two flows deep", flow({ steps: { outer: node("FlowNode", "outer", { subflow: { ...flow({ steps: inside(call({ data: {} })) }), id: "middle" } }) } }), [[AGENT_ID, `${COMPONENTS}.outer.subflow.${INSIDE}.write`, WRITE[2]]]],
+  ["a model step without agent_id in a flow of a parallel step", flow({ steps: { both: node("ParallelFlowNode", "both", { subflows: [{ ...flow(), id: "first" }, { ...call({}), id: "second" }] }) } }), [[AGENT_ID, `${COMPONENTS}.both.subflows[1].${COMPONENTS}.write`, WRITE[2]]]],
+  ["a model step without agent_id at the top and one of the same id in a flow inside the flow", flow({ steps: { ...inside(call({})), write: call({})[COMPONENTS].write } }), [WRITE_INSIDE, WRITE]],
   ["an input step in the form that the loader writes", ask({}, "PluginInputMessageNode"), [step('is authored as "PluginInputMessageNode"')]],
   ["an input step with two outputs", ask({ outputs: [text("reply"), text("note")] }), [step('declares 2 outputs ["reply", "note"]')]],
   ["an input step with an empty list of outputs", ask({ outputs: [] }), [step("declares an EMPTY outputs[]")]],
@@ -155,6 +162,8 @@ const SOUND = [
   ["a model step with agent_id in its data", call({ data: { agent_id: "made-up-agent" } })],
   ["a model step with agent_id in its body", call({ body: { agent_id: "made-up-agent" } })],
   ["a model step with agent_id in its config", call({ config: { agent_id: "made-up-agent" } })],
+  ["a model step with agent_id in a flow inside the flow", flow({ steps: inside(call({ data: { agent_id: "made-up-agent" } })) })],
+  ["a model step that is only a value in the data of a step inside the flow", flow({ steps: inside(call({ data: { agent_id: "made-up-agent", subflow: { [COMPONENTS]: { example: { ...call({})[COMPONENTS].write, id: "example", name: "example" } } } } })) })],
   ["a step that asks the bridge for its state", call({ url: "{{CINATRA_BASE_URL}}/api/llm-bridge/status" })],
   ["an input step with one output", ask({})],
   ["an input step without a list of outputs", ask({ outputs: undefined })],
@@ -173,7 +182,6 @@ const SOUND = [
 ];
 
 describe("what is refused only where an agent is written is a warning of the check", () => {
-  // red-first-expect: expected [] to deeply equal
   it.each(FAULTS)("with its place, in a list of files and in the gate: %s", (_, oas, expected) => {
     const listed = ofGroups(fromList(oas));
     expect(places(listed)).toEqual(expected.map(([rule, place]) => [rule, place]));
@@ -182,7 +190,6 @@ describe("what is refused only where an agent is written is a warning of the che
     expect(ofGroups(fromGate(oas))).toEqual(listed);
   });
 
-  // red-first-expect: expected [] to deeply equal
   it.each(FAULTS)("with the sentence of the refusal, and the scans of an installation stay silent: %s", (_, oas, expected) => {
     const listed = ofGroups(fromList(oas));
     expect(listed.map((f) => f.rule)).toEqual(expected.map(([rule]) => rule));
@@ -204,7 +211,6 @@ describe("what is refused only where an agent is written is a warning of the che
   it("the validation of a written agent reads on behind a component that is null", () => {
     const { [COMPONENTS]: sound, ...rest } = box("http://example.com/mcp");
     const read = () => validateOasAgentJson({ ...rest, [COMPONENTS]: { gone: null, ...sound } });
-    // red-first-expect: Cannot read properties of
     expect(read).not.toThrow();
     expect(read().filter((sentence) => sentence.startsWith("untrusted_external_url at ")).length).toBe(1);
   });
@@ -214,7 +220,6 @@ describe("an address outside that holds a key", () => {
   it.each([["a toolbox", box, "box.url"], ["an agent", agent, "other.agent_url"]])("is not repeated in the warning, nor in the refusal of the same rule where an agent is written: %s", (_, at, place) => {
     const oas = at("https://someone:a-key@example.com/mcp?token=another-key");
     const warnings = ofGroups(fromList(oas));
-    // red-first-expect: to deeply equal
     expect(places(warnings)).toEqual([[ADDRESS, `${COMPONENTS}.${place}`]]);
     const said = validateOasAgentJson(oas).filter((sentence) => sentence.startsWith("untrusted_external_url "));
     expect(said.length).toBe(1);
@@ -229,13 +234,11 @@ describe("the hidden inputs that a known caller fills", () => {
   const written = (packageName, title = FILLED) => hiding(text(title), undefined, undefined, { metadata: { cinatra: { packageName, type: "leaf" } } });
 
   it("are the same in the gate as where an agent is written", () => {
-    // red-first-expect: to deeply equal
     expect(gateRules.HIDDEN_INPUTS_FILLED_BY_CALLERS).toEqual(OAS_RUNTIME_014_EXEMPTIONS);
   });
 
   it("give no warning for the agent and the input that are recorded, and one for each other", () => {
     expect(ofGroups(fromGate(written(NAMED), NAMED))).toEqual([]);
-    // red-first-expect: to deeply equal
     expect(places(ofGroups(fromGate(written(NAME))))).toEqual([[HIDDEN, FILLED_PLACE]]);
     expect(places(ofGroups(fromGate(written(NAMED, "topic"), NAMED)))).toEqual([[HIDDEN, TOPIC_PLACE]]);
   });
@@ -246,7 +249,6 @@ describe("the hidden inputs that a known caller fills", () => {
       const oas = written(stated);
       return [places(ofGroups(fromList(oas, manifest, rules))), validateOasAgentJson(oas).filter((sentence) => sentence.startsWith("OAS-RUNTIME-014 ")).map((sentence) => sentence.split(" can never")[0])];
     };
-    // red-first-expect: to deeply equal
     expect([both(NAME, NAMED), both(NAMED, NAME)]).toEqual([
       [[[HIDDEN, FILLED_PLACE]], [`OAS-RUNTIME-014 at ${FILLED_PLACE}: ${NAME}: hidden Flow input "${FILLED}"`]],
       [[], []],
@@ -256,24 +258,18 @@ describe("the hidden inputs that a known caller fills", () => {
     expect(ofGroups(fromList(versioned))[0].detail).toContain(`: ${NAME}@0.1.0: hidden Flow input`);
   });
 
-  it("give no warning in the reading of an installation either", () => {
-    const warned = (name) => {
-      const data = {
-        storeDir: folderOf(written(name), name), expectedKind: "agent", wholeTree: false, warnings: true,
-        refusingRules: builtInRules(), allRules: builtInRules(), notRunAtInstall: new Set(), warnsOnly: new Set(),
+  it("are no matter of an installation, which answers with refusals alone", () => {
+    const read = (name) =>
+      readInstalledPackage({
+        storeDir: folderOf(written(name), name), expectedKind: "agent", wholeTree: false,
+        rules: builtInRules(), notRunAtInstall: new Set(Object.values(RULES_BY_PART).flat()),
         definitionFile: "cinatra/oas.json", passthroughUrl: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
-      };
-      return readInstalledPackage(data, (part) => expect(part).toMatchObject({ refusals: [] }));
-    };
-    // red-first-expect: to deeply equal
-    expect([warned(NAME), warned(NAMED)]).toEqual([[{
-      rule: HIDDEN, severity: "warning", file: "cinatra/oas.json", fix: expect.stringMatching(/^In cinatra\/oas\.json, /),
-      message: expect.stringContaining(`The application refuses this flow when an agent is written or changed there (OAS-RUNTIME-014): ${NAME}: hidden Flow input "${FILLED}" can never be supplied`),
-    }], []]);
+      });
+    // red-first-expect: tell is not a function
+    expect([read(NAME), read(NAMED)]).toEqual([{ refusals: [] }, { refusals: [] }]);
   });
 
   it("are not known to a check that is given no list, which warns, and are all known to one that is", () => {
-    // red-first-expect: to deeply equal
     expect(places(ofGroups(fromList(written(NAMED), NAMED)))).toEqual([[HIDDEN, FILLED_PLACE]]);
     const rules = { ...builtInRules(), hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS };
     for (const [name, titles] of Object.entries(OAS_RUNTIME_014_EXEMPTIONS)) {
@@ -295,7 +291,6 @@ describe("a step that is named by its bare id", () => {
   // The check only gives no wrong warning on the inputs of such a start step. The compiler does
   // not take the form: it refuses a root start_node and root nodes that are plain strings.
   it("gives neither warning on inputs that the start step has and requires", () => {
-    // red-first-expect: to deeply equal
     expect([only([VISIBLE])(fromList(named("first"))), only([REVIEW])(fromList(named("first", review)))]).toEqual([[], []]);
     expect([only([VISIBLE])(fromList(named(ref("first")))), only([REVIEW])(fromList(named(ref("first"), review)))]).toEqual([[], []]);
   });
@@ -331,7 +326,6 @@ describe("the end steps of a flow", () => {
 
   it("are all read: each needs its sources", () => {
     expect(outputs(two([DONE, STOPPED]))).toEqual([]);
-    // red-first-expect: to deeply equal
     expect(outputs(two([DONE]))).toEqual([[at("stopped"), "reason"]]);
     expect(outputs(two([STOPPED]))).toEqual([[at("done"), "answer"]]);
     expect(outputs(two([]))).toEqual([[at("done"), "answer"], [at("stopped"), "reason"]]);
@@ -339,7 +333,6 @@ describe("the end steps of a flow", () => {
 
   it("an edge into one gives nothing to the other, also for an output of the same name", () => {
     const same = flow({ steps: { make, ...end("done", "answer"), ...end("stopped", "answer") }, edges: [DONE] });
-    // red-first-expect: to deeply equal
     expect(outputs(same)).toEqual([[at("stopped"), "answer"]]);
     const fromGone = { ...same, data_flow_connections: [DONE, edge("make", "gone", "stopped", "answer")] };
     expect(outputs(fromGone)).toEqual([[at("stopped"), "answer"]]);
@@ -350,7 +343,6 @@ describe("the end steps of a flow", () => {
 
   it("are all read in a flow inside the flow, also one that stands with the flow around", () => {
     const sub = two([DONE]);
-    // red-first-expect: to deeply equal
     expect(outputs(flow({ steps: inside(sub) }))).toEqual([[at("stopped", "sub"), "reason"]]);
     const { stopped, ...own } = sub[COMPONENTS];
     expect(outputs(flow({ steps: inside({ ...sub, [COMPONENTS]: own }), components: { stopped } }))).toEqual([[at("stopped", "sub"), "reason"]]);
@@ -359,7 +351,6 @@ describe("the end steps of a flow", () => {
   it("are those that the flow lists, else all of its own", () => {
     expect(outputs(flow({ components: end("unused", "reason") }))).toEqual([]);
     expect(outputs(two([DONE], { nodes: ["start", "make", "done"].map(ref) }))).toEqual([]);
-    // red-first-expect: to deeply equal
     expect(outputs(two([DONE], { nodes: undefined }))).toEqual([[at("stopped"), "reason"]]);
     expect(outputs(two([DONE], { nodes: [ref("start"), ref("make")] }))).toEqual([[at("stopped"), "reason"]]);
   });
@@ -367,7 +358,6 @@ describe("the end steps of a flow", () => {
   it("of its own are all read, and each names all its outputs; of those that stand with a flow around, 20 are, and each names one", () => {
     const names = Array.from({ length: 25 }, (_, i) => `e${i}`);
     const ends = Object.fromEntries(names.map((id) => [id, node("EndNode", id, { outputs: [text("first"), text("second")] })]));
-    // red-first-expect: to deeply equal
     expect(outputs(flow({ steps: ends }))).toEqual(names.flatMap((id) => [[at(id), "first"], [at(id), "second"]]));
     const listing = { ...flow(), nodes: ["start", ...names].map(ref) };
     expect(outputs(flow({ steps: inside(listing), components: ends }))).toEqual(names.slice(0, 20).map((id) => [at(id, "sub"), "first"]));
@@ -378,14 +368,12 @@ describe("the end steps of a flow", () => {
     const around = two([DONE, STOPPED]);
     const holding = (more) => ({ ...around, [COMPONENTS]: { ...around[COMPONENTS], ...inside({ ...sub, ...more }) } });
     expect(outputs(holding({}))).toEqual([]);
-    // red-first-expect: to deeply equal
     expect(outputs(holding({ nodes: ["start", "end", "done"].map(ref) }))).toEqual([[at("done", "sub"), "answer"]]);
   });
 
   it("take a value from a step whose id the flow lists, also by a step written in place", () => {
     const withNodes = (...nodes) => two([DONE, STOPPED], { nodes: [...["start", "done", "stopped"].map(ref), ...nodes] });
     expect(outputs(withNodes(make))).toEqual([]);
-    // red-first-expect: to deeply equal
     expect(outputs(withNodes())).toEqual([[at("done"), "answer"], [at("stopped"), "reason"]]);
   });
 
@@ -393,7 +381,6 @@ describe("the end steps of a flow", () => {
     const names = Array.from({ length: 25 }, (_, i) => `e${i}`);
     const entries = names.map((id) => [id, node("EndNode", id, { outputs: [text("first")] })]);
     const sub = { ...flow({ components: Object.fromEntries(entries.slice(0, 5)) }), nodes: ["start", ...names].map(ref) };
-    // red-first-expect: to deeply equal
     expect(outputs(flow({ steps: inside(sub), components: Object.fromEntries(entries.slice(5)) }))).toEqual(names.map((id) => [at(id, "sub"), "first"]));
   });
 });
@@ -412,13 +399,11 @@ describe("a step that saves, and its inputs without a source (OAS-RUNTIME-010)",
     expect(said(flow({ inputs, steps: { save } }))).toEqual([["note", at()], ["tone", at()]]);
     expect(said(flow({ inputs, steps: { save }, nodes: undefined }))).toEqual([["note", at()], ["tone", at()]]);
     expect(said(flow({ inputs, steps: { save: { ...save, inputs: [text("note"), text("note"), text("tone")] } } }))).toEqual([["note", at()], ["tone", at()]]);
-    // red-first-expect: to deeply equal
     expect(said(flow({ inputs, components: { save } }))).toEqual([]);
   });
 
   it("stands with the flow around the one that lists it", () => {
     const sub = (edges) => flow({ steps: inside({ ...flow({ inputs, edges }), nodes: ["start", "save", "end"].map(ref) }), components: { save } });
-    // red-first-expect: to deeply equal
     expect(said(sub([NOTE, TONE]))).toEqual([]);
     expect(said(sub([NOTE]))).toEqual([["tone", at("sub")]]);
     // A step that the flow writes in place is not the one around it with the same id.
@@ -459,7 +444,6 @@ describe("a large flow", () => {
     const calls = Object.fromEntries(many(250, (i) => [`c${i}`, node("ApiNode", `c${i}`, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge" })]));
     const asks = Object.fromEntries(many(103, (i) => [`a${i}`, node("InputMessageNode", `a${i}`, { outputs: [], metadata: { cinatra: { artifactReview: { targetsInput: "gone" } } } })]));
     const found = fromList(flow({ steps: asks, components: calls }));
-    // red-first-expect: to deeply equal
     expect(report(found, AGENT_ID)).toEqual([...many(100, (i) => `${COMPONENTS}.c${i}`), `${REFUSED} (llm_bridge_missing_agent_id): 150 more of these faults are not listed`]);
     expect(report(found, INPUT_STEP)).toEqual([...many(100, (i) => `$.${COMPONENTS}.a${i}`), `${REFUSED} (OAS-RUNTIME-013): 3 more of these faults are not listed`]);
     expect(report(found, REVIEW)).toEqual([...many(100, (i) => `$.${COMPONENTS}.a${i}`), "An installation refuses this flow (OAS-RUNTIME-013): 3 more of these faults are not listed"]);
@@ -471,13 +455,11 @@ describe("a large flow", () => {
     expect(report(fromList(of(100)), ADDRESS)).toEqual(all(100));
     const written = validateOasAgentJson(of(101)).filter((sentence) => sentence.startsWith("untrusted_external_url at "));
     expect(written.map((sentence) => sentence.split(" ")[2].slice(0, -1))).toEqual(all(101));
-    // red-first-expect: to deeply equal
     expect(report(fromList(of(101)), ADDRESS)).toEqual([...all(100), `${REFUSED} (untrusted_external_url): 1 more of these faults are not listed`]);
   });
 
   it("has the first hundred steps in the report whose data is a text with the sign of a template", () => {
     const steps = Object.fromEntries(many(102, (i) => [`c${i}`, node("ApiNode", `c${i}`, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: "{{ all }}" })]));
-    // red-first-expect: to deeply equal
     expect(report(fromList(flow({ steps })), "flow.model-step-data-as-text")).toEqual([...many(100, (i) => expect.stringMatching(new RegExp(`\\.c${i}\\.data$`))), "2 more places with data written as such a text are not listed"]);
   });
 
@@ -485,7 +467,6 @@ describe("a large flow", () => {
     const LONG = "x".repeat(20_000);
     const found = fromList(flow({ components: { [LONG]: node("ApiNode", "write", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge" }) } })).filter((f) => f.rule === AGENT_ID);
     const sentence = `ApiNode ${LONG}`.slice(0, 4_000);
-    // red-first-expect: to deeply equal
     expect(found.map((f) => [f.item, f.detail])).toEqual([[`${`${COMPONENTS}.${LONG}`.slice(0, 1_000)}…`, `${REFUSED} (llm_bridge_missing_agent_id): ${sentence}…`]]);
     const [asText] = fromList(flow({ steps: { [LONG]: node("ApiNode", "write", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: "{{ all }}" }) } })).filter((f) => f.rule === "flow.model-step-data-as-text");
     expect([asText.item.length, asText.detail.length < 2_000]).toEqual([1_001, true]);
@@ -507,7 +488,6 @@ describe("a large flow", () => {
     let found;
     expect(took(() => (found = only([REVIEW])(fromList(oas))))).toBeLessThan(15_000);
     // The step "sound" asks for an input of the start step.
-    // red-first-expect: to deeply equal
     expect(found.map((f) => [f.item, f.detail])).toEqual([[ASK_PLACE, expect.stringContaining('Review step "ask" names its targets input "gone" (metadata.cinatra.artifactReview.targetsInput), but "gone" is not a start input of the root flow')]]);
   }, 60_000);
 
@@ -517,7 +497,6 @@ describe("a large flow", () => {
     const flows = Object.fromEntries(many(4_000, (i) => [`f${i}`, { component_type: "Flow", id: `f${i}`, nodes: [ref("save")] }]));
     let found;
     expect(took(() => (found = scanOasForArtifactParityFindings(flow({ components: { save, ...flows } })).filter((f) => f.code === "OAS-RUNTIME-010")))).toBeLessThan(10_000);
-    // red-first-expect: to deeply equal
     expect(found.map((f) => [f.location, inputOf(f.message)])).toEqual(many(4_000, (i) => [`${COMPONENTS}.save (Flow "f${i}")`, "x0"]));
   }, 60_000);
 
@@ -526,7 +505,6 @@ describe("a large flow", () => {
     const flows = Object.fromEntries(many(30_000, (i) => [`f${i}`, { component_type: "Flow", id: `f${i}`, nodes: [ref("save")], data_flow_connections: [edge("start", "note", "save", "note")] }]));
     let found;
     expect(took(() => (found = scanOasForArtifactParityFindings(flow({ components: { save, ...flows } })).filter((f) => f.code === "OAS-RUNTIME-010")))).toBeLessThan(10_000);
-    // red-first-expect: to deeply equal
     expect(found.map((f) => [f.location, inputOf(f.message)])).toEqual(many(30_000, (i) => [`${COMPONENTS}.save (Flow "f${i}")`, "tone"]));
   }, 60_000);
 
@@ -536,7 +514,6 @@ describe("a large flow", () => {
     let found;
     expect(took(() => (found = scanOasForRuntimeInvariantFindings(flow({ components: { ...ends, ...flows } })).filter((f) => f.code === "OAS-RUNTIME-005")))).toBeLessThan(10_000);
     // Each flow names the first output of each of the first 20 end steps.
-    // red-first-expect: to deeply equal
     expect(found.map((f) => [f.location, outputOf(f.message)])).toEqual(many(1_000, (i) => many(20, (j) => [`${COMPONENTS}.e${j} (Flow "f${i}")`, "x0"])).flat());
   }, 60_000);
 
@@ -550,7 +527,6 @@ describe("a large flow", () => {
     const oas = flow({ components: { begin: node("StartNode", "begin", { inputs: names }), open, ...ends, ...flows } });
     let found;
     expect(took(() => (found = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code === "OAS-RUNTIME-005")))).toBeLessThan(15_000);
-    // red-first-expect: to deeply equal
     expect(found.map((f) => [f.location, outputOf(f.message)])).toEqual(many(1_000, (i) => [`${COMPONENTS}.open (Flow "f${i}")`, "other"]));
   }, 60_000);
 
@@ -559,7 +535,6 @@ describe("a large flow", () => {
     const gates = { ...flow(), metadata: { [LONG]: many(500, (i) => node("InputMessageNode", `a${i}`, { outputs: [] })) } };
     const steps = inputGateMountFindings(gates);
     expect(steps.map((f) => /\ba\d+\b/.exec(f.message)?.[0])).toEqual(many(500, (i) => `a${i}`));
-    // red-first-expect: to be less than
     expect(Math.max(...steps.map((f) => JSON.stringify(f).length))).toBeLessThan(4_000);
     const inputs = many(500, (i) => text(`x${i}`));
     const oas = flow({ inputs, start: { inputs, metadata: { cinatra: { hidden: inputs.map((one) => one.title) } } }, metadata: { cinatra: { packageName: LONG, type: "leaf" } } });

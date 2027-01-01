@@ -2249,8 +2249,8 @@ importers:
         version: 4.4.3
     devDependencies:
       '@a2ui/web_core':
-        specifier: 0.18.0
-        version: 0.18.0
+        specifier: 0.19.1
+        version: 0.19.1
       '@ag-ui/core':
         specifier: 0.0.58
         version: 0.0.58
@@ -2988,8 +2988,8 @@ packages:
       express:
         optional: true
 
-  '@a2ui/web_core@0.18.0':
-    resolution: {integrity: sha512-XI8RDE73v3y2PrIlJBbpwWEoi2tlqgrlsJpK0vt/OkK3YTnymerp42N/N47sXLU9S1nDWO/m02UK8npnr91ibQ==}
+  '@a2ui/web_core@0.19.1':
+    resolution: {integrity: sha512-f538frGzqOH/XguRu6B53mCZqCPlpQoZcFXtah5bREuqfrDj1Ezzrbq1cMBiMHAvgPI2YUH0SqiWS2BbT4DYAw==}
 
   '@ag-ui/core@0.0.58':
     resolution: {integrity: sha512-XgGb7YmhV+yMBaEmlrpsd5S+nUxq0JgSegss2t4gIFR1j7w3w0ibtKfRgcQHWeMvwZxcT5S28VEEarqtgxYYHw==}
@@ -12127,7 +12127,7 @@ snapshots:
     optionalDependencies:
       express: 5.2.1
 
-  '@a2ui/web_core@0.18.0':
+  '@a2ui/web_core@0.19.1':
     dependencies:
       '@lit/context': 1.1.6
       '@preact/signals-core': 1.14.3

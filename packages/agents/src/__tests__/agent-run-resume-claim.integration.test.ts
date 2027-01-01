@@ -277,6 +277,32 @@ describe.skipIf(!HAS_DB)("cinatra#4245 change B — resume and stop under the pa
     expect(sendTask).toHaveBeenCalledTimes(1);
   });
 
+  /** The run finished, and waits for the review of its output with the end it is owed. It has the task of its last question. */
+  const parked = async () => {
+    const id = await seed();
+    await pool(`UPDATE ${RUNS} SET status = 'running' WHERE id=$1`, [id]);
+    const { encodeProducedReviewPark } = await import("../run-produced-review-hold");
+    await store.transitionRunStatus(id, "running", "pending_approval", { producedReviewPark: encodeProducedReviewPark({ status: "completed" }) }, SESSION);
+    return id;
+  };
+  const whole = async (id: string) => (await pool(`SELECT * FROM ${RUNS} WHERE id=$1`, [id])).rows[0];
+  it.each<[string, (id: string) => Promise<unknown>, error: string]>([
+    ["the resume tool", resume, "Run moved on from the pause this resume read; nothing was sent."],
+    ["an answer to the question it asked last", async (id) => {
+      const { approveReviewTaskInternal } = await import("../review-task-actions");
+      const { a2a_task_id: task } = await whole(id);
+      return approveReviewTaskInternal(`wayflow-${task}`, "user-a", { approvalNote: "go on" }, undefined, undefined, actor as never).then(() => ({}), (e: { code?: string }) => ({ error: e.code }));
+    }, "gate_not_pending"],
+  ])("a run that waits for the review of its output is not resumed by %s: nothing is sent, and its end stays", async (_name, answer, error) => {
+    const id = await parked();
+    const stood = await whole(id);
+    const answered = await answer(id);
+    expect(sendTask).not.toHaveBeenCalled();
+    expect(answered).toEqual({ error });
+    expect(await whole(id)).toEqual(stood);
+    expect(await excludedFlags(id)).toEqual([]);
+  });
+
   it("B2: a step that fails and a release that fails: the error names both and the expiry", async () => {
     const id = await seed();
     mint.mockRejectedValueOnce(new Error("no carrier"));

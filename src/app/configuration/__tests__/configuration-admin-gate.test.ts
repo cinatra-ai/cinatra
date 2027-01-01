@@ -3,7 +3,7 @@
  *
  * The epic's rule in one line: **every route under `/configuration` requires the
  * platform-admin session.** This file is the enumerated fixture that holds it —
- * all 35 page routes and all 6 route-handler methods, named one by one.
+ * all 35 page routes and all 12 route-handler methods, named one by one.
  *
  * Two properties are asserted together, and the pairing is the point:
  *
@@ -224,7 +224,7 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
 };
 
 /**
- * The 6 route-handler methods. Handlers bypass BOTH the segment layout and the
+ * The 12 route-handler methods. Handlers bypass BOTH the segment layout and the
  * page gates, so each denies in its own body — and it denies the way its caller
  * can act on: a `fetch()` caller gets JSON, a browser form POST gets a 303 to
  * the sign-in / not-authorized page.
@@ -239,6 +239,27 @@ type HandlerEntry = {
 };
 
 const ROUTE_HANDLERS: Record<string, HandlerEntry> = {
+  // marketplace#519: the match here only says that the gate is in the file. Each
+  // handler's refusals are proven by behaviour, in
+  // src/lib/__tests__/marketplace-connection.test.ts.
+  "marketplace/connect/route.ts": {
+    routeFile: "src/app/configuration/marketplace/connect/route.ts",
+    methods: ["GET", "POST", "DELETE"],
+    gateFile: "src/app/configuration/marketplace/connect/route.ts",
+    denials: [/isPlatformAdmin\(session\)/],
+  },
+  "marketplace/connect/refresh/route.ts": {
+    routeFile: "src/app/configuration/marketplace/connect/refresh/route.ts",
+    methods: ["GET", "POST"],
+    gateFile: "src/app/configuration/marketplace/connect/refresh/route.ts",
+    denials: [/isPlatformAdmin\(session\)/],
+  },
+  "marketplace/connect/callback/route.ts": {
+    routeFile: "src/app/configuration/marketplace/connect/callback/route.ts",
+    methods: ["GET"],
+    gateFile: "src/app/configuration/marketplace/connect/callback/route.ts",
+    denials: [/isPlatformAdmin\(session\)/],
+  },
   "mcp/connectivity-check/route.ts": {
     routeFile: "src/app/configuration/mcp/connectivity-check/route.ts",
     methods: ["POST"],
@@ -329,13 +350,13 @@ describe("cinatra#2700 — the /configuration route table is complete", () => {
     expect(discovered.handlers.sort()).toEqual(Object.keys(ROUTE_HANDLERS).sort());
   });
 
-  it("covers the 35 page routes and the 6 handler methods of the table", () => {
+  it("covers the 35 page routes and the 12 handler methods of the table", () => {
     expect(Object.keys(PAGE_ROUTES)).toHaveLength(35);
     const methodCount = Object.values(ROUTE_HANDLERS).reduce(
       (total, handler) => total + handler.methods.length,
       0,
     );
-    expect(methodCount).toBe(6);
+    expect(methodCount).toBe(12);
   });
 });
 
@@ -503,7 +524,7 @@ describe("cinatra#2700 — the action sweep: every /configuration server action 
   });
 });
 
-describe("cinatra#2700 — the MCP route handlers keep their own denials (handlers bypass layouts)", () => {
+describe("cinatra#2700 — the route handlers keep their own denials (handlers bypass layouts)", () => {
   for (const [route, handler] of Object.entries(ROUTE_HANDLERS)) {
     it(`${route} (${handler.methods.join(", ")}) denies in its own body`, () => {
       const routeSource = read(handler.routeFile);

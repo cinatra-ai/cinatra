@@ -1,3 +1,4 @@
+// red-first-expect: Cannot read properties of undefined
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createExtensionsPrimitiveHandlers } from "../mcp/handlers";
 import type { Actor } from "@cinatra-ai/extension-types";
@@ -72,7 +73,6 @@ const installBatchMock = vi.fn(async () => ({
   rootVersion: "",
   installed: [],
   alreadyInstalled: [],
-  checks: [{ packageName: "@cinatra/my-agent", check: { state: "could-not-run", sentence: "The check could not run." } }],
   batchId: null,
 }));
 vi.mock("@/lib/extension-install-batch", () => ({
@@ -216,8 +216,6 @@ describe("extensions MCP tool handlers", () => {
       success: true,
       packageName: "@cinatra/my-agent",
       packageVersion: "2.0.0",
-      checkWarnings: { state: "could-not-run", sentence: "The check could not run." },
-      notInstalledDependencies: [],
     });
   });
 
@@ -247,8 +245,6 @@ describe("extensions MCP tool handlers", () => {
       success: true,
       packageName: "@cinatra/my-agent",
       packageVersion: "3.4.5",
-      checkWarnings: { state: "could-not-run", sentence: "The check could not run." },
-      notInstalledDependencies: [],
     });
   });
 
