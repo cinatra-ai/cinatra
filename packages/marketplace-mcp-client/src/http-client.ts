@@ -59,6 +59,7 @@ import type {
   MarketplaceExtensionSubmissionListAdminInput,
   MarketplaceExtensionSubmissionListAdminOutput,
   MarketplaceExtensionSubmissionListSelfOutput,
+  MarketplaceRefusedAttempt,
   MarketplaceExtensionSubmissionPromotionRetryInput,
   MarketplaceExtensionSubmissionPromotionRetryOutput,
   MarketplaceExtensionSubmissionRejectInput,
@@ -69,8 +70,6 @@ import type {
   MarketplaceExtensionSubmitForReviewOutput,
   MarketplaceInstanceAttachSelfInput,
   MarketplaceInstanceAttachSelfOutput,
-  MarketplacePackageSyncFromRegistryInput,
-  MarketplacePackageSyncFromRegistryOutput,
   MarketplaceVendorApplicationApplyInput,
   MarketplaceVendorApplicationApplyOutput,
   MarketplaceVendorApplicationApproveInput,
@@ -598,6 +597,30 @@ export function classifyMarketplaceFailure(err: unknown): MarketplaceFailureOrig
 }
 
 /**
+ * The vendor's list with each refused attempt cut to what was sent and when;
+ * the marketplace's words about the refusal go no further than here. A list of
+ * attempts that is none stays one that is none.
+ */
+function withoutRefusalReasons(
+  answer: MarketplaceExtensionSubmissionListSelfOutput,
+): MarketplaceExtensionSubmissionListSelfOutput {
+  const attempts: unknown = (answer as { attempts?: unknown } | null | undefined)?.attempts;
+  if (attempts === undefined) return answer;
+  return {
+    ...answer,
+    attempts: (Array.isArray(attempts)
+      ? attempts.map((attempt: Partial<MarketplaceRefusedAttempt> | null) => ({
+          namespace: attempt?.namespace,
+          extension_name: attempt?.extension_name,
+          version: attempt?.version,
+          status: attempt?.status,
+          submitted_at: attempt?.submitted_at,
+        }))
+      : null) as MarketplaceRefusedAttempt[],
+  };
+}
+
+/**
  * Connect, call one tool, parse the result, close. Prefers `structuredContent`
  * (clean JSON) and falls back to the first text content parsed as JSON — the
  * same envelope handling as the Drupal MCP client.
@@ -892,7 +915,7 @@ function mapExtensionGetWire(
     longDescription: wire.long_description ?? wire.longDescription ?? null,
     readmeMarkdown: wire.readme_markdown ?? wire.readmeMarkdown ?? null,
     marketplaceAssets: wire.marketplace_assets ?? wire.marketplaceAssets ?? [],
-    license: wire.license ?? null,
+    license: normDetailString(wire.license),
     versionHistory,
     sdkAbiRange: wire.sdk_abi_range ?? wire.sdkAbiRange ?? null,
     bannerUrl: wire.banner_url ?? wire.bannerUrl ?? null,
@@ -1177,12 +1200,6 @@ export function createHttpMarketplaceMcpClient(
 
     vendorApply: (input: MarketplaceVendorApplyInput) =>
       callMarketplaceTool<MarketplaceVendorApplyOutput>("vendor_apply", input as unknown as Record<string, unknown>, opts),
-    packageSyncFromRegistry: (input: MarketplacePackageSyncFromRegistryInput) =>
-      callMarketplaceTool<MarketplacePackageSyncFromRegistryOutput>(
-        "registry_sync_package",
-        input as unknown as Record<string, unknown>,
-        opts,
-      ),
 
     vendorRegisterSelf: (input: MarketplaceVendorRegisterSelfInput) =>
       callMarketplaceTool<MarketplaceVendorRegisterSelfOutput>(
@@ -1211,11 +1228,13 @@ export function createHttpMarketplaceMcpClient(
         input as unknown as Record<string, unknown>,
         opts,
       ),
-    extensionSubmissionListSelf: (input) =>
-      callMarketplaceTool<MarketplaceExtensionSubmissionListSelfOutput>(
-        "extension_submission_list_self",
-        input ?? {},
-        opts,
+    extensionSubmissionListSelf: async (input) =>
+      withoutRefusalReasons(
+        await callMarketplaceTool<MarketplaceExtensionSubmissionListSelfOutput>(
+          "extension_submission_list_self",
+          input ?? {},
+          opts,
+        ),
       ),
     extensionSubmissionListAdmin: (input: MarketplaceExtensionSubmissionListAdminInput = {}) =>
       callMarketplaceTool<MarketplaceExtensionSubmissionListAdminOutput>(

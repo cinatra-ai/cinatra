@@ -72,9 +72,9 @@ export interface MarketplaceDetailView {
   packageName: string;
   displayName: string;
   kindLabel: string;
-  /** Commerce label ("Open source" / "Free" / a price), or null. */
+  /** Price line ("Free, Open Source" / "Free" / a price), or null. */
   cost: string | null;
-  /** SPDX id when open-source, else null. */
+  /** The licence as the publisher declared it, or null. */
   license: string | null;
   latestVersion: string | null;
   freshnessAt: string | null;

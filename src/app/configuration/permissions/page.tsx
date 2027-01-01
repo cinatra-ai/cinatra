@@ -394,7 +394,7 @@ function PermissionChips({
           right.state === "granted"
             ? "border-success/30 bg-success/10 text-success"
             : right.state === "partial"
-              ? "border-warning/35 bg-warning/10 text-warning-foreground"
+              ? "border-warning/35 bg-warning/10 text-foreground"
               : "border-destructive/20 bg-destructive/5 text-destructive/60";
         return (
           <Tooltip key={right.key}>
@@ -548,7 +548,7 @@ function RolesTab(props: {
         <div className="mb-4 space-y-1">
           <h2 className="text-xl font-semibold tracking-normal text-foreground">Role Permissions</h2>
           <p className="max-w-[64ch] text-sm leading-[1.55] text-pretty text-muted-foreground">
-            Green chips are granted, amber chips are partial, and red chips are not granted. This matrix shows business actions; CRUD appears where it maps cleanly, while run, install, approval, visibility, and audit rights stay explicit.
+            Green chips are granted, red chips are not granted, and all others are partial. This matrix shows business actions; CRUD appears where it maps cleanly, while run, install, approval, visibility, and audit rights stay explicit.
           </p>
         </div>
         <div className="overflow-x-auto md:overflow-x-visible">

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 
 import { enforceKindRoleRulesInertly, readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
+import { captureOutput } from "./helpers/captured-output";
 
 // Every way to start a process records its name and starts nothing.
 const processes = vi.hoisted(() => [] as string[]);
@@ -36,10 +37,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     const isFile = !String(target).endsWith(folder);
     return Promise.resolve({ size: 0, isFile: () => isFile, isDirectory: () => !isFile });
   }) as typeof real.lstat;
-  const readdir = ((target: string, options: unknown) => {
+  const readdir = ((target: string, options?: { withFileTypes?: boolean }) => {
     const count = [...madeUpFolders].find(([end]) => String(target).endsWith(end))?.[1];
     if (count === undefined) return (real.readdir as (...args: unknown[]) => unknown)(target, options);
-    return Promise.resolve(Array.from({ length: count }, (_, i) => ({ name: `${i}.txt` })));
+    return Promise.resolve(Array.from({ length: count }, (_, i) => (options?.withFileTypes ? { name: `${i}.txt` } : `${i}.txt`)));
   }) as typeof real.readdir;
   return { ...real, lstat, readdir, default: { ...real, lstat, readdir } };
 });
@@ -119,7 +120,7 @@ describe("install road: no process (cinatra#7010)", () => {
   it("does not start the dry-run pack for the logo rule", async () => {
     const runs = fakeNpm(["package.json"]);
     const pkg = { name: "@example-org/made-up-skill", version: "1.0.0", files: ["src"], cinatra: { kind: "skill", logo: "./assets/logo.svg" } };
-    const dir = storeDir({ "package.json": JSON.stringify(pkg), "assets/logo.svg": "<svg/>", "src/setup-page.tsx": "export default null;" });
+    const dir = storeDir({ "package.json": JSON.stringify(pkg), "assets/logo.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>', "src/setup-page.tsx": "export default null;" });
 
     expect(await rulesAtInstall(dir)).toEqual(["roles.setup-page-file-outside-connector"]);
     expect(runs()).toBe(0);
@@ -156,17 +157,18 @@ describe("install road: no process (cinatra#7010)", () => {
     expect(processes).toEqual([]);
   });
 
+  // red-first-expect: expected [ Array(1) ] to deeply equal
   it("warns about a file list beyond the limits, refuses nothing and prints no file name", async () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const output = captureOutput();
     try {
-      await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", isLiveDigest: () => false });
-      const lines = warn.mock.calls.map((call) => call.join(" "));
-      expect(lines).toEqual([
-        `[kind-role-rules] ${dir}: [files.unsafe-path] Use a relative path with nonempty parts separated by forward slashes, no "." or ".." parts, no leading drive letter, and no backslashes or control characters.`,
-      ]);
+      const checked = await enforceKindRoleRulesInertly({}, { storeDir: dir, packageName: "@example-org/made-up-agent", packageVersion: "1.0.0", isLiveDigest: () => false });
+      // No part of the name, whatever wrote it. Only then the line that is expected.
+      expect(output.all()).not.toMatch(/notes|success/);
+      expect(output.lines().filter((line) => line.includes("[files."))).toEqual(["[extension-check] @example-org/made-up-agent@1.0.0: warning [files.unsafe-path]"]);
+      expect(checked).toMatchObject({ state: "checked", warnings: expect.arrayContaining([expect.objectContaining({ rule: "files.unsafe-path" })]) });
     } finally {
-      warn.mockRestore();
+      output.restore();
     }
   });
 
@@ -178,12 +180,41 @@ describe("install road: no process (cinatra#7010)", () => {
   });
 });
 
+describe("a name that differs from an expected one only in capitals (cinatra#7010)", () => {
+  const assistant = JSON.stringify({
+    formatVersion: 1,
+    assistant: { abiVersion: 1, displayName: "Made up", preferredTag: "made-up", persona: "Helps.", skillBundle: ["made-up"], launch: { kind: "local" }, delivery: { kind: "host-runtime" } },
+  });
+
+  it.each([
+    ["cinatra/OAS.json", "cinatra/oas.json"],
+    ["cinatra/Agent.json", "cinatra/agent.json"],
+  ])("refuses an agent with a valid assistant beside %s", async (spelled, exact) => {
+    const files = { "package.json": JSON.stringify(agent()), "cinatra/config.json": assistant };
+    const gate = (storeFiles: Record<string, string>, wholeTree: boolean) =>
+      enforceKindRoleRulesInertly({}, { storeDir: storeDir(storeFiles), packageName: "@example-org/made-up-agent", isLiveDigest: () => false, wholeTree });
+    for (const wholeTree of [false, true]) {
+      await expect(gate({ ...files, [spelled]: "{}" }, wholeTree)).rejects.toThrow(`[manifest.file-name-case] ${spelled}: "${spelled}" differs only in capitals from "${exact}"`);
+      // red-first-expect: expected undefined to match object
+      await expect(gate(files, wholeTree)).resolves.toMatchObject({ state: "checked" });
+    }
+  });
+
+  it("names the spelling of a server entry beside the unresolved one, and judges no README and no license file", async () => {
+    const pkg = { ...connector, license: "SEE LICENSE IN Terms.md", cinatra: { ...connector.cinatra, serverEntry: "./src/register.ts" } };
+    const files = { "package.json": JSON.stringify(pkg), "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }), "Readme.md": "", "TERMS.md": "" };
+    expect(await rulesAtInstall(storeDir({ ...files, "src/Register.ts": "" }))).toEqual(["manifest.file-name-case", "manifest.server-entry-unresolved"]);
+    expect(await rulesAtInstall(storeDir({ ...files, "src/register.ts": "" }))).toEqual([]);
+  });
+});
+
 describe("the listing of the store folder", () => {
-  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}" };
+  const files = { "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "cinatra/config.json": "{}", "src/setup-page.tsx": "" };
 
   it.each([
     ["a failed read of a listed entry", "cinatra/config.json", "EIO"],
     ["a listed entry that is gone", "cinatra/config.json", "ENOENT"],
+    // The page is in the folder: the gate reads the entries that a folder lists and looks for no other path.
     ["a failed look for a setup page", "setup-page.tsx", "EACCES"],
   ])("refuses the install on %s", async (_, path, code) => {
     lstatFailures.set(path, code);

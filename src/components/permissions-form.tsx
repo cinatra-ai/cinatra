@@ -134,7 +134,7 @@ export type PermissionsFormProps = {
 
 export function defaultRedirectFor(resourceKind: PermissionsFormResourceKind): string {
   if (resourceKind === "skill_package" || resourceKind === "skill") return "/skills";
-  if (resourceKind === "agent_template") return "/configuration/extensions";
+  if (resourceKind === "agent_template") return "/configuration/extensions/installations";
   return "/agents";
 }
 

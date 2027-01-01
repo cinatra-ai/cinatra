@@ -3,8 +3,8 @@
  * connection-service setup provider (SDK S2), after the same administrator rule
  * the page asks, and then returns the operator to the wizard.
  */
-// red-first-expect: Cannot find module '/src/app/setup/secrets/actions'
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { SETUP_FLASH_TOASTS } from "../../setup-flash";
 
 const requireActorContext = vi.fn();
 const isOrgAdmin = vi.fn();
@@ -64,6 +64,33 @@ describe("saveConnectionServiceSetupAction", () => {
     await expect(saveConnectionServiceSetupAction(form())).rejects.toThrow(
       "No installed connector provides the connection service setup.",
     );
+  });
+
+  it.each([
+    ["secret-key-rejected", "connection-service-key-refused",
+      "The connection service did not accept this secret key. Nothing was changed. Check the key, then try again."],
+    ["unreachable", "connection-service-unreachable",
+      "The connection service could not be reached. Nothing was changed. Check that it is running and that the server URL is right, then try again."],
+    ["service-unavailable", "connection-service-failed",
+      "The connection service answered with an error. Nothing was changed. Check the server URL and the logs of the service, then try again."],
+  ])("stays on the step and says why, when the provider refuses with %s", async (code, shown, message) => {
+    save.mockRejectedValue(Object.assign(new Error("a text that is not shown"), { code }));
+    const { saveConnectionServiceSetupAction } = await import("../actions");
+    const end = await saveConnectionServiceSetupAction(form()).catch((reason: unknown) => String(reason));
+    expect(end).toBe(`Error: NEXT_REDIRECT:/setup/secrets?stay=1&error=${shown}`);
+    expect(SETUP_FLASH_TOASTS.filter((toast) => toast.value === shown)).toStrictEqual([
+      { param: "error", value: shown, message, variant: "error" },
+    ]);
+  });
+
+  // red-first-pin: leaves an error without such a code as it is
+  it("leaves an error without such a code as it is", async () => {
+    const { saveConnectionServiceSetupAction } = await import("../actions");
+    for (const code of ["constructor", "ECONNREFUSED", 401, undefined]) {
+      const failure = Object.assign(new Error("something else"), { code });
+      save.mockRejectedValue(failure);
+      await expect(saveConnectionServiceSetupAction(form())).rejects.toBe(failure);
+    }
   });
 
   it("does not redirect when the provider refuses the save", async () => {

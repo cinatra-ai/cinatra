@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { OrchestrateStreamInput } from "../types";
 import {
@@ -89,30 +89,18 @@ describe("scripted-test-provider", () => {
     expect(captured.errors).toHaveLength(0);
   });
 
-  it("emits a wordpress_content_editor_run tool result with postId on an edit-intent prompt", async () => {
-    const { input, captured } = makeInput(
-      "Current WordPress context:\n- instanceId: wp-prod\n- postId: 42\n",
-      "Please rewrite the title to be punchier.",
-    );
-    await runScriptedStream(input);
-    expect(captured.toolResults).toHaveLength(1);
-    expect(captured.toolResults[0].name).toBe("wordpress_content_editor_run");
-    const parsed = JSON.parse(captured.toolResults[0].result);
-    expect(parsed.postId).toBe("42");
-    expect(Array.isArray(parsed.changes)).toBe(true);
-    expect(parsed.changes[0]).toMatchObject({ field: "title" });
-  });
-
-  it("emits a drupal_content_editor_run tool result with nodeId for Drupal context", async () => {
-    const { input, captured } = makeInput(
-      "Current Drupal context:\n- instanceId: drupal-prod\n- nodeId: 7\n",
-      "Add a short summary.",
-    );
-    await runScriptedStream(input);
-    expect(captured.toolResults).toHaveLength(1);
-    expect(captured.toolResults[0].name).toBe("drupal_content_editor_run");
-    const parsed = JSON.parse(captured.toolResults[0].result);
-    expect(parsed.nodeId).toBe("7");
+  // The two sentences the CMS browser tests send.
+  it.each([
+    ["Current WordPress context:\n- postId: 42\n", "Please rewrite the title to be punchier."],
+    ["Current Drupal context:\n- nodeId: 7\n", "Please add a short summary."],
+  ])("answers the edit request in text and composes no tool call (%s)", async (system, prompt) => {
+    const { input, captured } = makeInput(system, prompt);
+    const onToolCall = vi.fn();
+    await runScriptedStream({ ...input, onToolCall });
+    expect(captured.errors).toEqual([]);
+    expect(captured.text).toContain(UAT_SENTINEL);
+    expect(onToolCall).not.toHaveBeenCalled();
+    expect(captured.toolResults).toEqual([]);
   });
 });
 
@@ -135,41 +123,34 @@ describe("runScriptedWidgetAssistantTurn (unified /api/assistants/chat widget se
     return { sink, captured };
   }
 
-  it("streams a sentinel-bearing WordPress reply with NO tool call on a plain prompt", async () => {
+  it("streams a sentinel-bearing reply with NO tool call on a plain prompt", async () => {
     const { sink, captured } = makeSink();
     await runScriptedWidgetAssistantTurn({ ...sink, instructions: "Hello, what can you do here?" });
     expect(captured.text).toContain(UAT_SENTINEL);
-    expect(captured.text).toContain("WordPress");
+    expect(captured.text).toContain(sink.assistantHandle);
     expect(captured.toolCalls).toHaveLength(0);
     expect(captured.toolResults).toHaveLength(0);
   });
 
-  it("emits a wordpress_content_editor_run tool_call BEFORE its tool_result on an edit intent (widget content-edit key)", async () => {
+  // Each edit request the browser tests send, with and without the real dispatcher.
+  it.each([
+    { handle: "wordpress", prompt: "Please rewrite the title to be punchier.", dispatcher: true },
+    { handle: "wordpress", prompt: "Please rewrite the title to be punchier.", dispatcher: false },
+    { handle: "drupal", prompt: "Please add a short summary.", dispatcher: true },
+    { handle: "drupal", prompt: "Please add a short summary.", dispatcher: false },
+  ])("composes no tool call for '$prompt', dispatcher given: $dispatcher", async ({ handle, prompt, dispatcher }) => {
     const { sink, captured } = makeSink();
-    await runScriptedWidgetAssistantTurn({ ...sink, instructions: "Please rewrite the title to be punchier." });
+    const callSelfMcpTool = vi.fn(async () => JSON.stringify({ refs: [] }));
+    await runScriptedWidgetAssistantTurn({
+      ...sink,
+      assistantHandle: handle,
+      instructions: prompt,
+      ...(dispatcher ? { callSelfMcpTool } : {}),
+    });
     expect(captured.text).toContain(UAT_SENTINEL);
-    expect(captured.toolCalls).toHaveLength(1);
-    expect(captured.toolCalls[0].name).toBe("wordpress_content_editor_run");
-    expect(captured.toolCalls[0].name).toMatch(/_content_editor_run$/);
-    expect(captured.toolResults).toHaveLength(1);
-    // The tool_call and tool_result share one id, and the call precedes the result.
-    expect(captured.toolResults[0].id).toBe(captured.toolCalls[0].id);
-    expect(captured.order.indexOf("tool_call")).toBeLessThan(captured.order.indexOf("tool_result"));
-    // Text streams before the tool call (so the widget renders the reply, then keys the edit).
-    expect(captured.order.indexOf("text")).toBeLessThan(captured.order.indexOf("tool_call"));
-    const parsed = JSON.parse(captured.toolResults[0].result);
-    expect(Array.isArray(parsed.changes)).toBe(true);
-    expect(parsed.changes[0]).toMatchObject({ field: "title" });
-    expect("postId" in parsed).toBe(true);
-  });
-
-  it("selects the Drupal tool + nodeId key from the bound assistant handle", async () => {
-    const { sink, captured } = makeSink();
-    await runScriptedWidgetAssistantTurn({ ...sink, assistantHandle: "Drupal", instructions: "Add a short summary." });
-    expect(captured.text).toContain("Drupal");
-    expect(captured.toolCalls[0].name).toBe("drupal_content_editor_run");
-    const parsed = JSON.parse(captured.toolResults[0].result);
-    expect("nodeId" in parsed).toBe(true);
+    expect(callSelfMcpTool).not.toHaveBeenCalled();
+    expect(captured.toolCalls).toEqual([]);
+    expect(captured.toolResults).toEqual([]);
   });
 });
 

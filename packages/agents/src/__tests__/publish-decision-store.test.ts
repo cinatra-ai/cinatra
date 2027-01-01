@@ -1140,6 +1140,12 @@ describe("round 20: a decision belongs to one reset generation of its run", () =
 describe("round 19: the park copies its node's rows from the dispatched plan", () => {
   const MAP = JSON.stringify({ publish: [{ label: "Title", input: "title" }], other: [{ label: "X", input: "x" }] });
 
+  // red-first-pin: a node id that names a constructor declares nothing in the recorded map
+  it("a node id that names a constructor declares nothing in the recorded map", async () => {
+    answers.select = async () => [{ rows: MAP }];
+    expect(await readDispatchedPublishRows("run-1", "constructor")).toEqual([]);
+  });
+
   it("answers the node's rows of the recorded map, [] for a node it declares none for, and null when none is recorded", async () => {
     answers.select = async () => [{ rows: MAP }];
     expect(await readDispatchedPublishRows("run-1", "publish")).toEqual([{ label: "Title", input: "title" }]);
@@ -1202,7 +1208,7 @@ describe("cinatra#5983: the first publishing call's time", () => {
 describe("cinatra#6042: the released decision a resume names", () => {
   const read = async (row: Record<string, unknown> | null) => {
     const store = await import("../publish-decision-store");
-    answers.select = async () => (row === null ? [] : [{ id: "d1", callsInFlight: null, firstCallAt: null, ...row }]);
+    answers.select = async () => (row === null ? [] : [{ id: "d1", callsInFlight: null, firstCallAt: null, heldCallsLeg: null, ...row }]);
     return store.readUnusedReleasedDecisionId("run-1");
   };
 
@@ -1230,7 +1236,7 @@ describe("cinatra#6042: the released decision a resume names", () => {
     await read(null);
     const [mine, myOrder] = [rendered(calls.where.at(-1)), calls.orderByArgs.at(-1)!.map((t) => rendered(t).sql)];
     expect(myOrder).toEqual(checkOrder);
-    // The same conditions but the step's: the run, and the run's current attempt.
+    // The run, and the run's current attempt; the call check also names the step and leaves out stops for held calls.
     expect(mine.params).toEqual(["run-1"]);
     const attempt = check.sql.slice(check.sql.indexOf("coalesce("));
     expect(mine.sql).toContain(attempt);

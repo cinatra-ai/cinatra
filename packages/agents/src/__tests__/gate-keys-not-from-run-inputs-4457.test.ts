@@ -163,10 +163,10 @@ import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 
 const TEST_AUTHORITY = { orgId: "org-1", can: () => true };
 
-const SCHEMA_RENDERER = "@cinatra-ai/list-curator-agent:scrape-schema";
+const SCHEMA_RENDERER = "@example/list-keeper-agent:scrape-schema";
 // The renderer a gate resolves to when the host cannot pin it to one step.
 const FALLBACK_RENDERER = SCHEMA_FIELD_FALLBACK_RENDERER_ID;
-const LIST_RENDERER = "@cinatra-ai/list-curator-agent:list-review";
+const LIST_RENDERER = "@example/list-keeper-agent:list-review";
 const GATE_SCHEMA = { type: "object" };
 // The gate's schema as the host emits it: the step's own schema plus the
 // drawing hint key, null for a step without a hint (cinatra#5951).

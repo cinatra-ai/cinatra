@@ -20,7 +20,8 @@ import Link from "next/link";
 
 import { ArrowRight } from "lucide-react";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -66,18 +67,18 @@ export default async function SetupSecretKeyPage({ searchParams }: SetupSecretKe
       </div>
 
       {secretsKeyOk ? (
-        <Alert>
+        <StatusAlert>
           <AlertTitle>Encryption key detected</AlertTitle>
           <AlertDescription>CINATRA_ENCRYPTION_KEY is set.</AlertDescription>
-        </Alert>
+        </StatusAlert>
       ) : (
-        <Alert variant="destructive">
+        <StatusAlert tone="destructive">
           <AlertTitle>CINATRA_ENCRYPTION_KEY is not set</AlertTitle>
           <AlertDescription>
             This page will advance automatically once the environment variable is set and the server
             has restarted.
           </AlertDescription>
-        </Alert>
+        </StatusAlert>
       )}
 
       {/* cinatra#2483 review — same treatment as the Name page (cinatra#2477):

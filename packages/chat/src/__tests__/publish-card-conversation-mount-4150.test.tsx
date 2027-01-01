@@ -452,6 +452,32 @@ describe("the publish card on the conversation hosts (cinatra#4150)", () => {
     },
   );
 
+  // cinatra#7954: once the person answered, the run's box shows how the run goes on and ends, below the closed card,
+  // also in a turn whose skills question was answered.
+  it.each((["chat", "widget"] as const).flatMap((surface) => (["approved", "declined"] as const).map((state) => [surface, state] as const)))(
+    "%s: after the publish card reads %s the run's box stands visible under it",
+    async (surface, state) => {
+      const answer = { ...PENDING, state, deciderName: "Ana", reason: null };
+      holdStateMock.mockImplementation(async () => CONFIRMED);
+      publishStateMock.mockImplementation(async () => answer);
+      stub = installWidgetServiceStub({ publishDecision: () => answer, recommendationHold: () => CONFIRMED });
+      const mounted = await mountSurface(surface, { messages: lifecycleHeldTranscript() });
+      await act(async () => {
+        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
+        await Promise.resolve();
+      });
+      const root = mounted.container.querySelector<HTMLElement>(`[data-parity-surface="${surface}"]`)!;
+      const card = root.querySelector(CARD)!;
+      const panel = root.querySelector(`[data-inline-run-card="${HELD_RUN_ID}"]`)!;
+      expect(card.getAttribute("data-lifecycle-card-state")).toBe(state);
+      // red-first-expect: The run's box is hidden after the person answered
+      expect(panel.closest("[hidden]"), "The run's box is hidden after the person answered").toBeNull();
+      expect(panel.closest("[data-inline-run-panel-stood-down]")).toBeNull();
+      expect(card.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    },
+  );
+
   it("/chat reads through the session action and never the broker", async () => {
     await mountArm("chat", true);
     expect(publishStateMock).toHaveBeenCalled();

@@ -29,7 +29,7 @@ describe("SDK artifact contract admits objectTypes / objectTypeId (cinatra#1846)
       accepts: { file: { mimeTypes: ["application/pdf"] } },
       objectTypes: [
         {
-          type: "@cinatra-ai/pdf-artifact:pdf",
+          type: "@example/paged-file-artifact:pdf",
           claim: "dedicated",
           dispositions: {
             projection: "artifact-safe",
@@ -58,9 +58,9 @@ describe("SDK artifact contract admits objectTypes / objectTypeId (cinatra#1846)
 
   it("a fresh-literal SemanticArtifactRef WITH objectTypeId typechecks", () => {
     const ref: SemanticArtifactRef = {
-      extension: "@cinatra-ai/pdf-artifact",
-      objectTypeId: "@cinatra-ai/pdf-artifact:pdf",
+      extension: "@example/paged-file-artifact",
+      objectTypeId: "@example/paged-file-artifact:pdf",
     };
-    expect(ref.objectTypeId).toBe("@cinatra-ai/pdf-artifact:pdf");
+    expect(ref.objectTypeId).toBe("@example/paged-file-artifact:pdf");
   });
 });

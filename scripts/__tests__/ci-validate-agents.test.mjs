@@ -11,7 +11,7 @@ import { describe, it, expect } from "vitest";
 import { classifyAgentDefinition, validateOasDefinition } from "../ci-validate-agents.mjs";
 import { compileOasAgentJson, validateOasFlowStructural } from "../../packages/agents/src/oas-compiler";
 
-const PKG = "@cinatra-ai/cinatra-assistant";
+const PKG = "@example/helper-assistant";
 
 /** A well-formed assistant declaration (mirrors the real cinatra-assistant
  *  cinatra/config.json; matches the pinned validateAssistantConfig schema). */

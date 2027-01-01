@@ -256,8 +256,10 @@ function chatNetwork() {
 async function mountOnOriginThread(threadId: string = THREAD_A) {
   const { ChatPage } = await import("../chat-page");
   const view = render(<ChatPage initialThreadId={threadId} userId="u-1" />);
+  // The first test of this file loads the whole page: on a busy machine that takes more than the usual second.
   await waitFor(() =>
     expect(view.container.querySelector("[data-conversation-list]")).not.toBeNull(),
+    { timeout: 10_000 },
   );
   await waitFor(() => expect(view.getByText("alpha question")).toBeTruthy());
   return view;
@@ -287,6 +289,9 @@ function selectThread(threadId: string) {
     new CustomEvent("cinatra:chat:select", { detail: { threadId } }),
   );
 }
+
+// The message list is a lazy part of the column: loaded here, its first load is inside no wait (cinatra#8802).
+await import("../chat-messages-view");
 
 beforeEach(() => {
   driveCalls.length = 0;

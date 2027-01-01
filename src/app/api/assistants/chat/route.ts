@@ -60,7 +60,7 @@ import { randomUUID } from "node:crypto";
 //   1. COOKIE SESSION (default, byte-identical to before): same posture as
 //      POST /api/chat; the caller-supplied threadId is authorized against the
 //      PERSISTED ownership axes — never against request-body claims (the exact
-//      POST /api/chat/save matrix): personal → owner-or-admin; team →
+//      POST /api/chat/save matrix): personal → its owner alone; team →
 //      member-of-owning-org-or-admin; legacy unowned → allowed; absent →
 //      claimed for the caller.
 //
@@ -112,6 +112,9 @@ const SHORT_LIVED_TOKEN_PREFIX = "cit_";
  */
 const LLM_PROVIDER_UNAVAILABLE_CODE = "llm-provider-unavailable";
 
+/** What a website widget is told about a chat it may not use, as on its save and its read. */
+const WIDGET_REFUSAL = { status: 404, error: "Not found" };
+
 const attachmentRefSchema = z
   .object({
     artifactId: z.string().min(1),
@@ -140,7 +143,7 @@ const chatMessageSchema = z
   .strict();
 
 const assistantChatBodySchema = z.object({
-  threadId: z.string().min(1).max(200),
+  threadId: z.string().max(200).regex(/\S/),
   messages: z.array(chatMessageSchema),
   // OPTIONAL assistant selector (cinatra#1823, epic #1037 P4.1): the mention
   // handle of the registered assistant to drive this turn (e.g. "wordpress",
@@ -470,9 +473,9 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
   // Thread binding. The widget user is the caller, in its own org, and — since
   // cinatra#2674 (convergence round 0, finding 5) — with its REAL admin standing. The
   // `isAdmin: false` that stood here was the last of the widget floors: it would
-  // have refused a platform admin a thread they can continue in the app, which is
-  // an under-grant and therefore still a divergence. `authorizeThreadForTurn`'s
-  // persisted-ownership matrix is otherwise byte-identical.
+  // have refused a platform admin a team thread they can continue in the app,
+  // which is an under-grant and therefore still a divergence. A personal thread
+  // is its owner's alone on both branches.
   const authz = authorizeThreadForTurn({
     threadId: parsed.data.threadId,
     callerId: widgetPrincipal.userId,
@@ -480,7 +483,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     sessionOrgId: widgetPrincipal.orgId,
   });
   if (!authz.ok) {
-    return Response.json({ error: authz.error }, { status: authz.status, headers: corsHeaders });
+    return Response.json({ error: WIDGET_REFUSAL.error }, { status: WIDGET_REFUSAL.status, headers: corsHeaders });
   }
 
   // cinatra#2094 F10 — see the cookie-session branch below for the full note. The
@@ -661,6 +664,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     // a widget platform admin losing it where an in-app one would not is the
     // same under-grant, in a place that is even harder to notice.
     isAdmin: widgetPrincipal.platformRole === "platform_admin",
+    refusal: WIDGET_REFUSAL,
     runProducer,
     // The turn's PRODUCER — the server-verified principal this branch already
     // resolved (cinatra#2823 round 3), recorded on the turn row so a recovered

@@ -37,9 +37,15 @@ const state = {
   floorReadDenied: false,
 };
 const ROW = { runId: "run-1", decisionId: "dec-1", input: "proposedPages" };
+/** The revisions the row stands for now, as the card's ref names them. */
+const versionsNow = () => {
+  expect(publishItemVersionsKey, "the key of the shown revisions exists").toBeTypeOf("function");
+  return publishItemVersionsKey(state.targets);
+};
 
 // Registered before the tests rather than hoisted, so a tree without this module fails its tests, not the file.
-beforeAll(() => vi.doMock("@cinatra-ai/agents/publish-decision-island-subject", () => ({
+beforeAll(() => vi.doMock("@cinatra-ai/agents/publish-decision-island-subject", async (original) => ({
+  ...(await original<object>()),
   readPublishDecisionIslandRows: async ({ runId }: { runId: string; who: Who }) =>
     state.readable && runId === ROW.runId ? { decisionId: state.newestDecisionId, inputs: ["summary", ROW.input] } : null,
   readPublishDecisionIslandSubject: async (input: { runId: string; decisionId: string; input: string; who: Who }) =>
@@ -168,7 +174,7 @@ vi.mock("@cinatra-ai/agents/review-gate-states", () => ({
   ReviewGateLoading: () => createElement("div", null, "island-panel-loading"),
 }));
 
-import { encodePublishDecisionIslandRef, publishDecisionIslandSubjectKey } from "@/lib/lifecycle/lifecycle-card-ref";
+import { encodePublishDecisionIslandRef, publishDecisionIslandSubjectKey, publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 import { mintReviewIslandByteCapability, reviewIslandByteUrl } from "@/lib/lifecycle/review-island-byte-capability";
 // The page and the byte route load inside each test, so a tree without the publish row fails the test that needs it
 // rather than the whole file.
@@ -196,7 +202,7 @@ function streams(node: ReactNode): Streamed[] {
 const STREAMED_PROPS = ["framed", "orgId", "prepared"];
 
 async function paint(): Promise<{ bytes: Record<string, unknown>; props: string[] }> {
-  const ref = encodePublishDecisionIslandRef(ROW)!;
+  const ref = encodePublishDecisionIslandRef({ ...ROW, versions: versionsNow() })!;
   const el = (await (await loadPage())({ searchParams: Promise.resolve({ ref, ic: "sealed-credential" }) })) as ReactElement;
   const [one] = streams(el);
   expect(one, "the island drew no target").toBeDefined();
@@ -221,7 +227,7 @@ beforeEach(() => {
     actorCtx: ACTOR,
     runId: ROW.runId,
     reviewTaskId: publishDecisionIslandSubjectKey(ROW),
-    publishDecision: { decisionId: ROW.decisionId, input: ROW.input },
+    publishDecision: { decisionId: ROW.decisionId, input: ROW.input, versions: versionsNow() },
     principal: PRINCIPAL,
   });
 });

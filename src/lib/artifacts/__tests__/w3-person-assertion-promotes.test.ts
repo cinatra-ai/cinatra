@@ -30,13 +30,13 @@ import { isPersonsOwnAssertion } from "@/lib/artifacts/typed-promotion-store";
 import { planTypedPromotion, type PromotableRow } from "../typed-promotion";
 
 const OWN_TYPE = {
-  typeId: "@cinatra-ai/screenshot-artifact:screenshot",
+  typeId: "@example/page-capture-artifact:screenshot",
   acceptsMimes: ["image/png", "image/jpeg", "image/webp"],
 };
 
 function row(over: Partial<PromotableRow> = {}): PromotableRow {
   return {
-    objectType: "@cinatra-ai/image-artifact:image",
+    objectType: "@example/picture-artifact:image",
     data: { title: "library-screenshot.png" },
     version: 3,
     latestRevision: {
@@ -60,8 +60,8 @@ describe("the person's own assertion is an authority of its own", () => {
     });
     expect(plan).toMatchObject({
       ok: true,
-      fromType: "@cinatra-ai/image-artifact:image",
-      toType: "@cinatra-ai/screenshot-artifact:screenshot",
+      fromType: "@example/picture-artifact:image",
+      toType: "@example/page-capture-artifact:screenshot",
       sharedResourceId: "res_9f10",
       expectedVersion: 3,
     });
@@ -164,7 +164,7 @@ describe("the matcher road is unchanged where the person asserted nothing", () =
 // somebody else's assertion as their authority and append the revision.
 describe("the person's own assertion is the ACTING person's (#3091 fix leg 2)", () => {
   const alice = {
-    extension: "@cinatra-ai/screenshot-artifact",
+    extension: "@example/page-capture-artifact",
     assertedBy: "user" as const,
     assertionBasis: "classic" as const,
     assertedByPrincipal: "principal_alice",
@@ -173,7 +173,7 @@ describe("the person's own assertion is the ACTING person's (#3091 fix leg 2)", 
   it("counts the acting person's own classic assertion", () => {
     expect(
       isPersonsOwnAssertion(alice, {
-        extension: "@cinatra-ai/screenshot-artifact",
+        extension: "@example/page-capture-artifact",
         principal: "principal_alice",
       }),
     ).toBe(true);
@@ -182,7 +182,7 @@ describe("the person's own assertion is the ACTING person's (#3091 fix leg 2)", 
   it("does not let a second person spend the first person's assertion", () => {
     expect(
       isPersonsOwnAssertion(alice, {
-        extension: "@cinatra-ai/screenshot-artifact",
+        extension: "@example/page-capture-artifact",
         principal: "principal_bob",
       }),
     ).toBe(false);
@@ -191,7 +191,7 @@ describe("the person's own assertion is the ACTING person's (#3091 fix leg 2)", 
   it("is not satisfied by an assertion on another extension", () => {
     expect(
       isPersonsOwnAssertion(alice, {
-        extension: "@cinatra-ai/pdf-artifact",
+        extension: "@example/paged-file-artifact",
         principal: "principal_alice",
       }),
     ).toBe(false);

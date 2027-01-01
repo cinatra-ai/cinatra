@@ -19,8 +19,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 const ARTIFACT_ID = "obj_3700";
 const ORG_ID = "org_3700";
-const FROM_TYPE = "@cinatra-ai/markdown-artifact:markdown";
-const TO_TYPE = "@cinatra-ai/blog-idea-artifact:blog-idea";
+const FROM_TYPE = "@example/plain-note-artifact:markdown";
+const TO_TYPE = "@example/topic-idea-artifact:blog-idea";
 
 const mocks = vi.hoisted(() => ({
   batches: [] as Array<Array<{ text: string; values?: unknown[] }>>,
@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => ({
             rows: [
               {
                 id: "obj_3700",
-                type: "@cinatra-ai/markdown-artifact:markdown",
+                type: "@example/plain-note-artifact:markdown",
                 data: { body: "# idea" },
                 org_id: "org_3700",
                 version: 7,

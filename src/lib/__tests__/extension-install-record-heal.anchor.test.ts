@@ -27,8 +27,8 @@ import {
   type InstallRecordHealDeps,
 } from "@/lib/extension-install-anchor";
 
-const PKG = "@cinatra-ai/blog-post-artifact";
-const DIR = "/extensions/cinatra-ai/blog-post-artifact";
+const PKG = "@example/field-note-artifact";
+const DIR = "/extensions/example/field-note-artifact";
 
 const MANIFEST = JSON.stringify({
   name: PKG,

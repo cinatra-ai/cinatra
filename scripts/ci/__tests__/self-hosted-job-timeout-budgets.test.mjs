@@ -89,7 +89,6 @@ const STILL_UNSIZED = {
   "extension-head-canary.yml": ["head-canary"],
   "extension-readme-gate.yml": ["tests"],
   "org-write-boundary-gate.yml": ["org-write-boundary-gate"],
-  "release-prep-vendored-bundles.yml": ["pack-bundle"],
   "renovate-lockfile-repair.yml": ["repair"],
   "skill-match-eval.yml": ["live-eval"],
   "skill-packaging-gate.yml": ["tests"],

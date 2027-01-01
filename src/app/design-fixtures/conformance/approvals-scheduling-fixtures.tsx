@@ -48,7 +48,8 @@ import {
   EmptyHeader,
   EmptyTitle,
 } from "@/components/ui/empty";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { MarketplaceNotConnectedGroup } from "./marketplace-not-connected-group";
 
 // Outcome → the real StatusPill status that visualises it (the manifest outcome
@@ -98,10 +99,10 @@ function SurfaceSection({
 function ErrorVariant({ surfaceId }: { surfaceId: string }) {
   return (
     <div data-surface-id={surfaceId} data-variant="error">
-      <Alert variant="destructive">
+      <StatusAlert tone="destructive">
         <AlertTitle>This section could not be loaded.</AlertTitle>
         <AlertDescription>Try again in a moment.</AlertDescription>
-      </Alert>
+      </StatusAlert>
     </div>
   );
 }
@@ -288,7 +289,7 @@ function ApprovalsMarketplaceStatesFixture() {
         {reloaded ? (
           <MarketplaceNotConnectedGroup connectHref="/configuration/environment?tab=registries" />
         ) : (
-          <Alert variant="destructive">
+          <StatusAlert tone="destructive">
             <AlertTitle>Marketplace state could not be loaded.</AlertTitle>
             <AlertDescription className="flex flex-col items-start gap-2">
               The registry connectivity check failed.
@@ -296,7 +297,7 @@ function ApprovalsMarketplaceStatesFixture() {
                 Try again
               </Button>
             </AlertDescription>
-          </Alert>
+          </StatusAlert>
         )}
       </div>
 
@@ -340,10 +341,10 @@ function SchedulingStepFixture() {
       </div>
 
       <div data-surface-id="scheduling-step" data-variant="error">
-        <Alert variant="destructive">
+        <StatusAlert tone="destructive">
           <AlertTitle>Schedule is required</AlertTitle>
           <AlertDescription>Pick a date and time before scheduling.</AlertDescription>
-        </Alert>
+        </StatusAlert>
       </div>
 
       <div data-surface-id="scheduling-step" data-variant="loading">

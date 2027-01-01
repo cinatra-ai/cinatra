@@ -92,11 +92,11 @@ const SUPPLIED_REPOSITORY_SHA = "58b073bc7a2a4ac9626b07e41ecee5e3218d87a2";
 
 const suppliedRepositoryRef = {
   registryUrl: "supplied:package",
-  packageName: "@cinatra-ai/web-research-skill",
+  packageName: "@example/desk-research-skill",
   version: "0.1.0",
   provenance: {
     type: "github" as const,
-    repo: "cinatra-ai/web-research-skill",
+    repo: "example/desk-research-skill",
     ref: "main",
     resolvedSha: SUPPLIED_REPOSITORY_SHA,
     contentDigest: "a".repeat(64),
@@ -110,7 +110,7 @@ const suppliedRepositoryRef = {
  */
 const configuredRepositoryRef = {
   registryUrl: "",
-  packageName: "cinatra-ai/web-research-skill",
+  packageName: "example/desk-research-skill",
 };
 
 describe("a SUPPLIED repository package is projected from the FINALIZED store payload", () => {
@@ -126,7 +126,7 @@ describe("a SUPPLIED repository package is projected from the FINALIZED store pa
     // The kind's own observable: the package, its version and the anchor's
     // organization scope — the payload the catalog is registered against.
     expect(verdaccioMock).toHaveBeenCalledWith({
-      packageName: "@cinatra-ai/web-research-skill",
+      packageName: "@example/desk-research-skill",
       packageVersion: "0.1.0",
       orgId: null,
     });
@@ -138,7 +138,7 @@ describe("a SUPPLIED repository package is projected from the FINALIZED store pa
 
     expect(githubMock).not.toHaveBeenCalled();
     expect(verdaccioMock).toHaveBeenCalledWith(
-      expect.objectContaining({ packageName: "@cinatra-ai/web-research-skill" }),
+      expect.objectContaining({ packageName: "@example/desk-research-skill" }),
     );
   });
 
@@ -146,7 +146,7 @@ describe("a SUPPLIED repository package is projected from the FINALIZED store pa
     const handler = createSkillExtensionHandler();
     await handler.install(configuredRepositoryRef as never, actor as never);
 
-    expect(githubMock).toHaveBeenCalledWith("cinatra-ai/web-research-skill");
+    expect(githubMock).toHaveBeenCalledWith("example/desk-research-skill");
     expect(verdaccioMock).not.toHaveBeenCalled();
   });
 });

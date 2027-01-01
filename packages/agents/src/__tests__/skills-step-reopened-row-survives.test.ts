@@ -105,7 +105,7 @@ beforeEach(() => {
     inputParams: {},
     runBy: "reader-1",
   });
-  readAgentTemplateById.mockResolvedValue({ id: "tpl-1", packageName: "@cinatra-ai/author-agent" });
+  readAgentTemplateById.mockResolvedValue({ id: "tpl-1", packageName: "@example/flow-author-agent" });
   readRecommendationParkForRun.mockResolvedValue({ id: "park-1", status: "parked" });
   // BOTH skills are still this reader's own entitled candidates — the viewer
   // intersection is untouched by every case below.

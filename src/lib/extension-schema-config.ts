@@ -100,9 +100,10 @@ export type CopyableCredentialField = {
  * label (label-inference was found not merge-safe). When a named action declares
  * `role`, the host renders it as the canonical affordance instead of a generic
  * labelled button:
- *   - `connect`    → the indigo-primary Connect button (plug leadingIcon).
+ *   - `connect`    → the indigo-primary Connect button (plug leadingIcon); once
+ *     connected, beside a Disconnect, it is Save (disk leadingIcon).
  *   - `disconnect` → the destructive red Disconnect button (unplug leadingIcon),
- *     disabled until the connector is connected, whose confirmation is the
+ *     drawn only while the connector is connected, whose confirmation is the
  *     renderer-owned neutral AlertDialog (NOT a bare prompt).
  * The two render SIDE BY SIDE as one connection-actions row. `role` is pure UI
  * metadata: it never grants authority — the host action endpoint owns
