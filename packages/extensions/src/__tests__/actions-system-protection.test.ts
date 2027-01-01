@@ -91,6 +91,8 @@ const lifecycleLock = vi.hoisted(() => vi.fn(async (run: () => Promise<unknown>)
   try { return await run(); } finally { turn.held = false; }
 }));
 vi.mock("@cinatra-ai/agents/materialize-agent-package", () => ({ withGlobalExtensionLifecycleLock: lifecycleLock }));
+// The reading of the new package before the uninstall (src/lib/__tests__/extension-reinstall-reading-7013.test.ts has the real one).
+vi.mock("@/lib/extension-reinstall-check", () => ({ withPackageReadBeforeReinstall: (_read: unknown, reinstall: () => Promise<unknown>) => reinstall() }));
 
 import {
   uninstallExtensionPackage,
