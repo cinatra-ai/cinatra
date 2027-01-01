@@ -148,11 +148,11 @@ for (const decision of DECISIONS) {
     await reviewed.click();
     const card = page.locator('[data-lifecycle-card="publish_decision"]');
     await expect(card).toBeVisible({ timeout: 300_000 });
+    // The card draws its controls after it has read the decision, and Allow stays disabled until its items are shown.
+    await expect(card.locator('[data-action="approve-publish -> released"]')).toBeEnabled({ timeout: 300_000 });
     // The site is unchanged while the card waits for its answer.
     expect(site.read(entryId)).toEqual(before);
-    const answer = card.locator(`[data-action="${decision.action}"]`);
-    await expect(answer).toBeEnabled({ timeout: 120_000 });
-    await answer.click();
+    await card.locator(`[data-action="${decision.action}"]`).click();
 
     const status = await waitForRunCompletion(page.request, runId, { timeoutMs: 600_000 });
     const entry = site.read(entryId);
@@ -169,11 +169,13 @@ for (const decision of DECISIONS) {
     // What a visitor of the site gets, without any sign-in: a published entry under its heading, and no draft.
     const visitor = await browser.newPage();
     try {
-      const shown = await visitor.goto(new URL(site.publicPath(entryId), SITE_URL).toString());
+      // The path stands below the site's address, which may have a path of its own.
+      const shown = await visitor.goto(new URL(site.publicPath(entryId), `${SITE_URL.replace(/\/+$/, "")}/`).toString());
       if (before.published) {
         expect(shown?.status()).toBe(200);
-        // The heading of a WordPress post in a block theme and in a classic theme.
-        await expect(visitor.locator(".wp-block-post-title, .entry-title").first()).toHaveText(decision.saved ? after : before.title);
+        // The visible heading of a WordPress post in a block theme and in a classic theme: a hidden element has no role.
+        const heading = visitor.locator(".wp-block-post-title, .entry-title").and(visitor.getByRole("heading")).first();
+        await expect(heading).toHaveText(decision.saved ? after : before.title);
       } else {
         expect([403, 404]).toContain(shown?.status());
       }

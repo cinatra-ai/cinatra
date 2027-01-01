@@ -46,7 +46,7 @@ function wordpress(container: string): TestSite {
       };
       return { title: row.post_title, body: row.post_content, published: row.post_status === "publish" };
     },
-    publicPath: (id) => `/?p=${id}`,
+    publicPath: (id) => `?p=${id}`,
   };
 }
 
@@ -74,7 +74,7 @@ function drupal(container: string): TestSite {
       const [title, body, published] = JSON.parse(out) as [string, string, boolean];
       return { title, body, published };
     },
-    publicPath: (id) => `/node/${id}`,
+    publicPath: (id) => `node/${id}`,
   };
 }
 
