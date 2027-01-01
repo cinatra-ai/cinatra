@@ -119,8 +119,8 @@ export interface ExtensionDetail extends ExtensionCard {
   versionHistory: Array<{ version: string; releasedAt: string; state: PackageVersionState }>;
   /**
    * The extension's declared host/SDK ABI range (`cinatra.sdkAbiRange`), surfaced
-   * so the app can derive the in-instance 3-state compatibility verdict for a
-   * NOT-installed listing without a registry read. OPTIONAL/null when the
+   * and copied into the details view; the catalog cards derive their
+   * compatibility verdict from the catalog's own range. OPTIONAL/null when the
    * extension declares none (verdict "unknown", never "compatible"). The
    * http-client mapper defaults it to null so legacy fixtures stay valid.
    */

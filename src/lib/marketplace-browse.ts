@@ -271,7 +271,7 @@ function toDetailView(
     // NOTE: detail.bannerUrl is deliberately NOT projected — the §V drawing
     // has no banner surface in the modal (the hosted-banner idea came from a
     // wrong reopen premise on #739); it stays an unused wire field until the
-    // design ever specs one. The full-page route header keeps its own path.
+    // design ever specs one.
     //
     // §V "Compatible up to" + Changelog tab + Dependencies section
     // (cinatra#989). The storefront detail endpoint does not serve these

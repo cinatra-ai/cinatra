@@ -433,8 +433,7 @@ describe("loadPublicMarketplaceDetail", () => {
   it("never projects a banner: a wire bannerUrl does not reach the client-safe view (the §V modal has no banner surface)", async () => {
     // Owner-flagged invention guard (PR #995 review): the §V drawing has no
     // banner / coloured ground in the modal. `bannerUrl` stays an unused wire
-    // field (the full-page route header keeps its own path); the modal's
-    // client-safe projection must not carry it at all.
+    // field; the modal's client-safe projection must not carry it at all.
     publicDetailMock.mockResolvedValue({
       packageName: "@vendor/weather-agent",
       name: "@vendor/weather-agent",
