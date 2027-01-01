@@ -524,7 +524,7 @@ describe("drawRunStartSentence", () => {
     ["list items", `- ${sentence}\n2. ${sentence}`, `- ${line}\n2. ${line}`],
     ["a line after a closed fence", "```\ncode\n```\n" + sentence, "```\ncode\n```\n" + line],
     ["a line after a closed quote block", `> quoted\n\n${sentence}`, `> quoted\n\n${line}`],
-    ["a line after a fence that holds a quote mark", "```\n> prompt\n```\n" + sentence, "```\n> prompt\n```\n" + line],
+    ["a line after a fence with a quote mark in it", "```\n> prompt\n```\n" + sentence, "```\n> prompt\n```\n" + line],
     ["a line after inline code of three backticks", "```npm i``` installs it.\n" + sentence, "```npm i``` installs it.\n" + line],
     ["the line of the sentence before it", `${sentence} ${sentence}`, `${line} ${line}`],
   ])("draws the sentence that begins %s", (_case, text, drawn) => {
