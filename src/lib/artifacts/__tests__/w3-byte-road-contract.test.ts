@@ -14,8 +14,8 @@
 //
 // THE PARTITION IS THE WAVE'S OWN. Six media kinds — audio, video, image, pdf,
 // document, zip — read their bytes through the byte capability, and each stamps
-// the attribute. The three text-class kinds — json, cms-snapshot, text — are the
-// browser fetchers this wave "moved onto the content channel": they receive
+// the attribute. The text-class kinds — json and text — are the browser
+// fetchers this wave "moved onto the content channel": they receive
 // their content host-served, reach for no byte address, and so have no road to
 // name. They mark the props version they negotiated instead.
 //
@@ -52,8 +52,8 @@ const BYTE_ROAD_KINDS = [
   "zip-artifact",
 ] as const;
 
-/** The three the wave moved onto the content channel. */
-const CONTENT_CHANNEL_KINDS = ["json-artifact", "cms-snapshot-artifact", "text-artifact"] as const;
+/** The kinds the wave moved onto the content channel. */
+const CONTENT_CHANNEL_KINDS = ["json-artifact", "text-artifact"] as const;
 
 /** The file MIMEs a pack's own manifest accepts. */
 function acceptedMimes(slug: string): string[] {
@@ -91,6 +91,15 @@ describe("the byte road's own attribute (#3091)", () => {
     }
   });
 
+  it("reads no pack for the retired page snapshot kind: neither lock pins one (#9088)", () => {
+    for (const lock of ["cinatra-dev-extensions.lock.json", "cinatra-required-extensions.lock.json"]) {
+      const { packages } = JSON.parse(readFileSync(resolve(REPO_ROOT, lock), "utf8")) as {
+        packages: Array<{ packageName: string }>;
+      };
+      expect(packages.map((p) => p.packageName), lock).not.toContain("@cinatra-ai/cms-snapshot-artifact");
+    }
+  });
+
   it.each(CONTENT_CHANNEL_KINDS)(
     "%s stamps no byte road — it reaches for no byte address at all",
     (slug) => {
@@ -107,7 +116,7 @@ describe("the byte road's own attribute (#3091)", () => {
   // 2). A proof round photographs a csv page and finds no byte-road stamp on it,
   // and the reading is only answerable if the partition says WHY: csv is not a
   // kind of its own here. The text type accepts it, so a csv row is a text row,
-  // and the text display is one of the three this wave moved onto the content
+  // and the text display is one of those this wave moved onto the content
   // channel — an absent stamp on a csv page is the contract, not a gap.
   it("puts the comma-separated rows on the content channel, because the text type is what accepts them", () => {
     const pkgPath = resolve(REPO_ROOT, "extensions/cinatra-ai/text-artifact/package.json");
