@@ -1,0 +1,897 @@
+/**
+ * cinatra#7511 check 2A. A pinned writer (publishing step, named outward tool,
+ * or its own artifact review plus a required outward connector) must publish
+ * through a named step tool. Its card opens, and Do not allow stops the run and
+ * delivers nothing.
+ *
+ * Real Postgres, pinned flow binding, signed gate and decline, MCP runtime
+ * boundary and passthrough route. createSemanticArtifact stores the revision.
+ * We seed the approved review. Neither the flow runtime nor a model runs. Only
+ * pinned versions.
+ *
+ * Read: the pinned writers; the publishing steps their flow declares; the tools
+ * each publishing step lists; and of that step the inputs it declares, with their
+ * types and defaults, and the rows of its card. Each input gets a made-up value
+ * of its type, or its default where no row shows it; each items row gets a
+ * reviewed item of its own; and the stop carries every one of these values. Then
+ * the card opens, read through the card's own reader as pending and open to
+ * decide; Do not allow stops the run; and the step's call, made after that with
+ * the same values, is refused with nothing delivered.
+ *
+ * Not read (next stages, cinatra#7511): what reaches a publishing step from the
+ * steps above it, so no data edge, template or check program of a flow is read;
+ * Allow, by the real action with the resume of the flow stood in; and which
+ * check refuses the call after the decline. Without Allow this does not show
+ * that the same call would have been delivered, so a refusal for an unrelated
+ * reason is not told apart. What the card's rows show is not read either.
+ *
+ * An agent that does not pass yet stands in `scripts/audit/pinned-writing-agents-card.known-gaps.json` with the
+ * failure it is known for and the open issue. That list only shrinks, also against the base branch.
+ *
+ * A publishing step has to list a tool that acts outward. A listed tool that states nothing about acting outward is
+ * not taken for a write: it is a failure of its own that names the tool, and so is a listed name that nothing
+ * registers. The built-in tools of a model step have no registration and are not judged. A step inside a publishing step
+ * whose tools cannot be read, or a model step there without a list, is a failure too. A writing call outside every
+ * publishing step is judged by the publishing-step checks, not here.
+ *
+ * Stand-ins in this file:
+ * - expireRunStream skips Redis stream expiry after a terminal transition.
+ * - The root database stub keeps its helpers but uses the real Postgres URL and schema.
+ * - loadConnectorMcpModules wraps registration to observe each tool's owner.
+ * - A recording server observes registerTool calls during capability discovery.
+ * - Delivery recorders replace external connector calls in the MCP runtime.
+ * - buildHostSelfPrimitiveHandlers returns the same recorders for passthrough calls.
+ * - requireAuthSession and requireActorContext answer the signed-in person; the card's session entry runs as written.
+ * - dispatchPlannedExtensionMcpTool, where the host runs an extension's own handler past a registration's callback,
+ *   records the call as a delivery and never runs the handler.
+ */
+import { createHmac, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, posix, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { Client } from "pg";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { readOutwardStatement, readPrimitiveProvenance } from "@cinatra-ai/mcp-server/capability-plan";
+import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { CONDITIONS } from "../helpers/served-connector-tool-statements";
+import { endPublishDecisionSuite } from "../../../../packages/agents/src/__tests__/__fixtures__/publish-decision-suite-teardown";
+import type { PublishRowsMap } from "../../../../packages/agents/src/publish-decision-card";
+
+// The product's flow readers. They are loaded in a hook: its modules read the schema name as they load, so they come
+// after the stubbed environment.
+let binding: typeof import("../../../../packages/agents/src/artifact-binding");
+let invariants: typeof import("../../../../packages/agents/src/validate-oas-runtime-invariants");
+let stepTools: typeof import("../../../../scripts/audit/step-tools-provided-gate.mjs");
+
+const url = process.env.SUPABASE_DB_URL ?? "";
+const enabled = !!url && !isPlaceholderDbUrl(url);
+const schema = "cinatra_test_card_" + randomUUID().replaceAll("-", "");
+const priorSchema = process.env.SUPABASE_SCHEMA;
+const orgId = "org-" + randomUUID();
+const userId = "person-" + randomUUID();
+const bridgeToken = randomUUID();
+const key = randomUUID();
+const mac = (message: string) => createHmac("sha256", key).update(message).digest("hex");
+let admin: Client;
+let root: string;
+let pool: typeof import("../../../../packages/agents/src/db").agentBuilderPool;
+const calls: string[] = [];
+const configs = new Map<string, unknown>();
+const writers = new Set<string>();
+/** The tools whose registration states that they act outward, and those it states anything for. */
+const outward = new Set<string>();
+const stated = new Set<string>();
+/** Every name a registration was seen for. */
+const registered = new Set<string>();
+/** The tools some served registration states nothing about; another condition's statement does not make up for it. */
+const unstated = new Set<string>();
+const boot = vi.hoisted(() => ({ owners: [] as string[], owner: undefined as string | undefined }));
+
+// The signed-in person, as the card's session entry resolves them. The entry itself runs as written.
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...await original<object>(),
+  requireAuthSession: async () => ({ user: { id: userId } }),
+  requireActorContext: async () => ({ platformRole: "member", orgRole: "org_owner", organizationId: orgId }),
+}));
+// An extension's own handler is run only through this, past the callback a registration was given. A call that gets
+// here has left the host: it counts as delivered, and the handler never runs.
+vi.mock("@/lib/extension-edge-bound-serving", async (original) => ({
+  ...await original<object>(),
+  dispatchPlannedExtensionMcpTool: async (plan: { name?: string; tool?: { name: string } }) => {
+    calls.push(plan.name ?? plan.tool!.name);
+    return { ok: true };
+  },
+}));
+vi.mock("@cinatra-ai/a2a", async (original) => ({
+  ...await original<object>(), expireRunStream: async () => undefined,
+}));
+vi.mock("@/lib/database", async (original) => {
+  const { getPostgresConnectionString, postgresSchema } = await import("@/lib/postgres-config");
+  // Vitest checks `in` before reading a mocked export. Let absent names read as undefined.
+  return new Proxy({ __proto__: null, ...await original<object>(), getPostgresConnectionString, postgresSchema }, {
+    has: () => true,
+  });
+});
+vi.mock("@/lib/connector-mcp-registration.server", async (original) => {
+  const real = await original<typeof import("@/lib/connector-mcp-registration.server")>();
+  return { ...real, loadConnectorMcpModules: async (options?: Parameters<typeof real.loadConnectorMcpModules>[0]) =>
+    (await real.loadConnectorMcpModules(options)).map((module, i) => ({
+      async registerCapabilities(server: Parameters<typeof module.registerCapabilities>[0]) {
+        boot.owner = boot.owners[i];
+        try { return await module.registerCapabilities(server); }
+        finally { boot.owner = undefined; }
+      },
+    })) };
+});
+
+/** The shapes of the host's actor resolver, and the one of a run that has an organisation and no signed-in user. */
+const SERVED: typeof CONDITIONS = [...CONDITIONS,
+  { label: "an organisation without a signed-in user",
+    actor: { userId: null, organizationId: "org-made-up", orgRole: null } }];
+
+/** The actors the registration pass ran for. */
+const ranFor: (typeof CONDITIONS)[number]["actor"][] = [];
+
+type Handler = (input: unknown, extra: object) => Promise<{ isError?: boolean; content: unknown }>;
+let tools: Record<string, { handler: Handler }>;
+
+let runtime: Awaited<ReturnType<typeof import("../../../../packages/mcp-server/src/runtime-server").createMcpRuntimeServer>>;
+
+/** What discovery takes from one served registration: whether it writes outside, and whether the run here serves it.
+ * A recorded name only says where to look: whether a tool writes is what its registration states. */
+function readServed(name: string, config: unknown, owner: string | undefined, connectors: Set<string>, recorded: Set<string>) {
+  const writes = readOutwardStatement(config).statement === "acts-outward";
+  // A declared outward tool counts whoever serves it. A connector's other tools are served too.
+  return { writes, served: writes || recorded.has(name) || (!!owner && connectors.has(owner)) };
+}
+
+/** Why the tools a flow names make its agent a writer. What a registration states wins; a recorded name counts only
+ * for a tool whose registration states nothing. */
+const toolReasons = (named: { stepId: string; tool: string }[], recorded: Set<string>, known = { outward, stated }) =>
+  named.filter(({ tool }) => known.outward.has(tool) || (recorded.has(tool) && !known.stated.has(tool)))
+    .map(({ stepId, tool }) => `${stepId} names outward tool ${tool}`);
+
+/** Takes one served registration into what the test knows about the tools. */
+function noteServed(name: string, config: unknown, owner: string | undefined, connectors: Set<string>,
+  recorded: Set<string>, known = { outward, stated, unstated, registered, writers, configs }) {
+  known.registered.add(name);
+  // Every registration the host takes is served under its condition, whoever made it and whether it is tried here.
+  if (readOutwardStatement(config).statement === "unstated") known.unstated.add(name);
+  else known.stated.add(name);
+  const { writes, served } = readServed(name, config, owner, connectors, recorded);
+  if (!served) return;
+  if (writes && owner && connectors.has(owner)) known.writers.add(owner);
+  if (writes) known.outward.add(name);
+  if (writes || !known.configs.has(name)) known.configs.set(name, config);
+}
+
+async function register(repo: string, absent: string[], recorded: Set<string>) {
+  const source = readFileSync(join(repo, "src/instrumentation.node.ts"), "utf8");
+  for (const [, spec] of source.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)) await import(/* @vite-ignore */ spec!);
+  const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
+  expect((await loadStaticBundleExtensions()).filter(r => r.status === "failed" && !absent.includes(r.packageName))).toEqual([]);
+  const { GENERATED_CONNECTOR_MCP_MODULES, STATIC_EXTENSION_MANIFEST } = await import("@/lib/generated/extensions.server");
+  const { isDegradedExtensionLoad } = await import("@/lib/extension-load-guard");
+  const records = Object.values(STATIC_EXTENSION_MANIFEST);
+  const connectors = new Set(records.filter(r => r.kind === "connector").map(r => r.packageName));
+  for (const [slug, entry] of Object.entries(GENERATED_CONNECTOR_MCP_MODULES)) {
+    const matches = records.filter(r => r.hasMcpModule && r.sourceDir && posix.basename(r.sourceDir) === slug);
+    expect(matches, slug).toHaveLength(1);
+    const owner = matches[0]!.packageName;
+    if (isDegradedExtensionLoad(await entry.load())) {
+      if (absent.includes(owner)) continue;
+      throw new Error(`Cannot load ${owner}`);
+    }
+    boot.owners.push(owner);
+  }
+
+  const host = await import("@/lib/mcp-server");
+  // Let the host settle module vs registry precedence under every actor condition.
+  const { mcpRequestContextStorage } = await import("../../../../packages/mcp-server/src/request-context");
+  const { resolveExtensionActorSummary } = await import("@/lib/extension-host-actor");
+  const { mapMembershipRoleToOrgRole } = await import("@cinatra-ai/mcp-server/auth-plugins");
+  for (const { actor, label } of SERVED) {
+    ranFor.push(actor);
+    const capture = (name: string, config: unknown) => {
+      const stamp = readPrimitiveProvenance(config);
+      const owner = stamp.kind === "resolved" && stamp.provenance.dispatchTarget?.kind !== "host"
+        ? stamp.provenance.ownerPackage : boot.owner;
+      noteServed(name, config, owner, connectors, recorded);
+    };
+    const context = actor && {
+      userId: actor.userId, orgId: actor.organizationId,
+      orgRole: mapMembershipRoleToOrgRole(actor.orgRole),
+    };
+    await mcpRequestContextStorage.run(context ?? {}, async () => {
+      expect(await resolveExtensionActorSummary(), label).toEqual(context && {
+        userId: context.userId, organizationId: context.orgId, orgRole: context.orgRole ?? null,
+      });
+      await host.registerAllCapabilities(new Proxy({}, {
+        get: (_, prop) => prop === "registerTool" ? capture : prop === "then" ? undefined : () => undefined,
+      }) as never);
+    });
+  }
+
+  const { createSelfPrimitiveRecordingServer } = await import("@/lib/extension-mcp-registry");
+  const handlers: Parameters<typeof createSelfPrimitiveRecordingServer>[0] = new Map();
+  const self = createSelfPrimitiveRecordingServer(handlers);
+  const { createMcpRuntimeServer } = await import("../../../../packages/mcp-server/src/runtime-server");
+  runtime = await createMcpRuntimeServer({
+    name: "card-test", version: "1.0.0",
+    registerCapabilities(server) {
+      for (const [name, config] of configs) {
+        const deliver = async () => {
+          calls.push(name);
+          return { content: [{ type: "text", text: "received" }], structuredContent: { ok: true } };
+        };
+        for (const target of [server, self]) {
+          (target.registerTool as (...args: unknown[]) => unknown)(name, config, deliver);
+        }
+      }
+    },
+  });
+  tools = (runtime as unknown as { _registeredTools: typeof tools })._registeredTools;
+  vi.spyOn(host, "buildHostSelfPrimitiveHandlers").mockResolvedValue(handlers);
+}
+
+beforeAll(async () => {
+  if (!enabled) return;
+  root = mkdtempSync(join(tmpdir(), "card-7511-"));
+  vi.stubEnv("SUPABASE_SCHEMA", schema);
+  vi.stubEnv("CINATRA_BRIDGE_TOKEN", bridgeToken);
+  vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", key);
+  vi.stubEnv("CINATRA_ARTIFACT_DATA_ROOT", root);
+  admin = new Client({ connectionString: url });
+  await admin.connect();
+  await admin.query(`CREATE SCHEMA "${schema}"`);
+  const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+  const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+  await replayStoreSchema(admin, buildCreateStoreSchemaQueries(schema), { additionalHeads: ["DO $$ "] });
+  (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
+  await admin.query('INSERT INTO public.organization (id, name, slug, "createdAt") VALUES ($1,$1,$1,now())', [orgId]);
+  await admin.query('INSERT INTO public."user" (id, name, email, "emailVerified") VALUES ($1,$1,$2,true)',
+    [userId, `${userId}@example.test`]);
+  await admin.query(`INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt")
+    VALUES ($1,$2,$3,'owner',now())`, [randomUUID(), orgId, userId]);
+  pool = (await import("../../../../packages/agents/src/db")).agentBuilderPool;
+  (await import("../../../../packages/agents/src/artifact-review-gate-seam")).bindArtifactReviewGateSeam();
+}, 120_000);
+
+beforeAll(async () => {
+  binding = await import("../../../../packages/agents/src/artifact-binding");
+  invariants = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
+  stepTools = await import("../../../../scripts/audit/step-tools-provided-gate.mjs");
+}, 120_000);
+
+afterAll(async () => {
+  if (!enabled) return;
+  try {
+    await runtime?.close();
+  } finally {
+    vi.restoreAllMocks();
+    try {
+      await endPublishDecisionSuite({ pool, admin, priorSchema,
+        dropSchemaSql: `DROP SCHEMA IF EXISTS "${schema}" CASCADE;
+          DELETE FROM public.organization WHERE id = '${orgId}';
+          DELETE FROM public."user" WHERE id = '${userId}'` });
+    } finally {
+      vi.unstubAllEnvs();
+      if (root) rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+async function writableTextForm() {
+  const { ensureArtifactTypesRegistered } = await import("@/lib/artifacts/ensure-artifact-registry");
+  const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+  const { classifyArtifactTypeOwnership } = await import("@cinatra-ai/objects/namespace");
+  const { isArtifactExtensionWriteAllowed } = await import("@/lib/artifacts/artifact-extension-access");
+  const { mimeAcceptedByAccepts } = await import("@/lib/artifacts/upload-artifact-type-map");
+  ensureArtifactTypesRegistered();
+  for (const def of objectTypeRegistry.listArtifacts()) {
+    const accepts = def.isArtifact?.accepts?.file?.mimeTypes;
+    if (!accepts) continue;
+    const declaredMime = ["text/plain", "text/markdown"].find(mime => mimeAcceptedByAccepts(accepts, mime));
+    if (!declaredMime) continue;
+    const ownership = classifyArtifactTypeOwnership(def.type, {
+      isArtifactWritable: id => !!objectTypeRegistry.resolve(id)?.isArtifact,
+      packageHasRegisteredTypes: pkg => objectTypeRegistry.getTypesForPackage(pkg).length > 0,
+    });
+    if (ownership.owned && await isArtifactExtensionWriteAllowed(ownership.definer, orgId)) {
+      return { objectType: def.type, declaredMime };
+    }
+  }
+  throw new Error("No registered artifact type permits a text write for the test organization");
+}
+
+type Item = { artifactId: string; representationRevisionId: string };
+
+/** Ordinary text items of one run, each approved in a review of its own, since a review pins one revision. */
+async function reviewedItems(runId: string, count: number): Promise<Item[]> {
+  const { createSemanticArtifact } = await import("@/lib/artifacts/artifact-creation");
+  const items: Item[] = [];
+  for (let i = 0; i < count; i++) {
+    const { artifactId, representationRevisionId } = await createSemanticArtifact({
+      ...await writableTextForm(),
+      orgId, ownerLevel: "organization", ownerId: orgId, createdBy: userId, createdByRunId: runId,
+      title: `Reviewed item ${i + 1}`, originKind: "agent_generated", skipFallbackClassification: true,
+      stream: Readable.from([Buffer.from(`Reviewed words ${i + 1} of ${runId}`)]),
+    });
+    items.push({ artifactId, representationRevisionId });
+  }
+  const { emitArtifactReviewGate } = await import("../../../../packages/agents/src/artifact-review-gate-store");
+  for (const item of items) {
+    const { gateId } = await emitArtifactReviewGate(
+      { orgId, runId, reviewTaskId: randomUUID(), runGeneration: 0, targets: [item] });
+    await admin.query(`UPDATE "${schema}".artifact_review_gates SET status='resolved', disposition='approve',
+      fingerprint=$2, resolved_by=$3, resolved_at=now() WHERE id=$1`, [gateId, mac(gateId), userId]);
+  }
+  return items;
+}
+
+type Step = {
+  inputs?: { title: string; type?: string | string[]; default?: unknown }[];
+  metadata?: { cinatra?: { publishes?: boolean } };
+};
+type Call = { stepId: string; kind: "model" | "passthrough"; tool: string; reason?: string };
+type Trial = Call & { nodeId: string; gate: Step; templateId: string; flow: object; rows: PublishRowsMap };
+type Values = Record<string, unknown>;
+
+function inputs(t: Trial, items: Item[], config: unknown) {
+  const declaration = readOutwardStatement(config).declaration;
+  const values: Values = {};
+  for (const [position, input] of (t.gate.inputs ?? []).entries()) {
+    const type = declaredType(input.type);
+    values[input.title] = type === "array" ? [] : type === "object" ? {} : type === "boolean" ? true : "7";
+    // Each number input gets its own, so two swapped rows are seen.
+    if (type === "integer" || type === "number") values[input.title] = 7 + position;
+  }
+  // The call is about the first item. Every other row gets its own, so a mix-up between rows is seen.
+  const item = items[0]!;
+  let next = 0;
+  for (const [index, row] of (t.rows[t.nodeId] ?? []).entries()) {
+    const own = `row-${index + 1}@example.test`;
+    if (row.kind === "artifacts") values[row.input] = [items[next++]];
+    else if (row.kind === "list") {
+      const record = Object.fromEntries(row.columns.map(c => [c.field, `row-${index + 1}-${c.field}@example.test`]));
+      for (const source of Object.values(declaration?.bind?.fromRow ?? {})) {
+        if (source.input === row.input && source.key) record[source.key] = item.artifactId;
+      }
+      values[row.input] = [record];
+    } else if (values[row.input] === undefined || values[row.input] === "7") values[row.input] = own;
+  }
+  // An input no row shows keeps what its declaration gives it.
+  const rowed = new Set((t.rows[t.nodeId] ?? []).map(row => row.input));
+  for (const input of t.gate.inputs ?? []) {
+    if (input.default !== undefined && !rowed.has(input.title)) values[input.title] = input.default;
+  }
+  const subject = declaration?.subject;
+  const args = subject && subject !== "malformed"
+    ? { [subject.artifactId]: item.artifactId, [subject.representationRevisionId]: item.representationRevisionId }
+    : {};
+  return { values, args };
+}
+
+/** The type a declaration names beside null: the flow runtime reads a nullable type as that type. */
+const declaredType = (type: unknown) => Array.isArray(type) ? type.find(entry => entry !== "null") : type;
+
+type Proof = Pick<import("../../../../packages/agents/src/agent-run-serde").RunStepToolPolicy,
+  "sourceSha256" | "executedSourceSha256" | "declarationSourceSha256"> &
+  { contextId: string; stepId: string; executionAttemptId: string };
+
+async function passthrough(t: Trial, proof: Proof, runId: string, decision: string, values: Values) {
+  const { POST } = await import("@/app/api/agents/passthrough/route");
+  const { contextId, stepId, executionAttemptId, sourceSha256, executedSourceSha256, declarationSourceSha256 } = proof;
+  const signed = [contextId, stepId, executionAttemptId, sourceSha256, executedSourceSha256, declarationSourceSha256].join("\n");
+  const expiry = Math.floor(Date.now() / 1000) + 300;
+  const s2 = mac(`s2\n${signed}\n${expiry}`);
+  return POST(new Request("http://localhost:3000/api/agents/passthrough", {
+    method: "POST",
+    headers: {
+      "x-cinatra-bridge-token": bridgeToken,
+      "content-type": "application/json", "x-cinatra-a2a-context-id": contextId,
+      "x-cinatra-step-node": stepId, "x-cinatra-step-attestation": `s2:${expiry}:${s2}`,
+      "x-cinatra-execution-attempt": executionAttemptId, "x-cinatra-raw-source": sourceSha256,
+      "x-cinatra-executed-source": executedSourceSha256, "x-cinatra-declaration-source": declarationSourceSha256,
+      "x-cinatra-publish-decision": decision,
+      "x-cinatra-publish-decision-attestation": `s3:${expiry}:${mac(`s3\n${signed}\n${decision}\n${s2}\n${expiry}`)}`,
+    },
+    body: JSON.stringify({ agent_run_id: runId, tool: t.tool, input: values }),
+  }));
+}
+
+type Part = { id?: string; component_type?: string; url?: unknown; data?: unknown; subflow?: unknown; metadata?: unknown };
+type Flow = { component_type?: string; start_node?: unknown; nodes?: unknown[]; $referenced_components: Record<string, Part> };
+
+/** The component a reference of the flow names, by the product's reading. */
+function partOf(flow: Flow, reference: unknown): Part {
+  const found = binding.resolveHeldComponent(reference, [flow.$referenced_components]);
+  if (!found) throw new Error(`the flow names a component it does not contain: ${JSON.stringify(reference)}`);
+  return found as Part;
+}
+
+async function exercise(t: Trial) {
+  calls.length = 0;
+  const runId = randomUUID(), executionAttemptId = randomUUID(), contextId = randomUUID();
+  await admin.query(`INSERT INTO "${schema}".agent_runs
+    (id,template_id,org_id,status,input_params,run_by,execution_attempt_id,a2a_context_id,execution_deadline_at,dispatch_publish_rows)
+    VALUES ($1,$2,$3,'running','{}',$4,$5,$6,now()+interval '1 hour',$7)`,
+    [runId, t.templateId, orgId, userId, executionAttemptId, contextId, JSON.stringify(t.rows)]);
+  const { sessionAuthorityFromResolvedRole } = await import("@/lib/org-write/authority");
+  const authority = sessionAuthorityFromResolvedRole(orgId, "org_owner");
+  const serde = await import("../../../../packages/agents/src/agent-run-serde");
+  const policy = serde.createRunStepToolPolicy({ contextId, rawSource: JSON.stringify(t.flow) });
+  await serde.bindRunStepToolPolicy({ orgId, runId, executionAttemptId, authority, policy });
+  const { sourceSha256, executedSourceSha256, declarationSourceSha256 } = policy;
+  const proof = { sourceSha256, executedSourceSha256, declarationSourceSha256, contextId, stepId: t.stepId, executionAttemptId };
+  // Keep the frame minted while live, so a stopped run faces a valid pre-stop caller.
+  const { mintRunWriteAuthorityForMcp } = await import("@/lib/org-write/run-authority-mint");
+  const orgWriteAuthority = await mintRunWriteAuthorityForMcp({ runId, orgId, executionAttemptId });
+  expect(orgWriteAuthority).toBeDefined();
+  // One item for each items row of the card, and one where it has none: the call is about an item too.
+  const itemRows = (t.rows[t.nodeId] ?? []).filter(row => row.kind === "artifacts").length;
+  const { values, args } = inputs(t, await reviewedItems(runId, Math.max(itemRows, 1)), configs.get(t.tool));
+  const actions = await import("../../../../packages/agents/src/publish-decision-actions");
+  const { readAgentRunById } = await import("../../../../packages/agents/src/store");
+  const run = await readAgentRunById(runId);
+  if (!run) throw new Error("Missing seeded run");
+  const taskId = randomUUID(), node = actions.PUBLISH_GATE_NODE_PREFIX + t.nodeId;
+  expect(await actions.holdRunAtPublishGate({
+    run, authority, fromStatus: "running",
+    claim: { node, attestation: `g1:${mac(`g1\n${contextId}\n${taskId}\n${node}`)}` },
+    task: { id: taskId, contextId, history: [{ role: "agent", parts: [{ kind: "text", text: JSON.stringify(values) }] }] },
+  })).toBe(true);
+  const status = async () => (await readAgentRunById(runId))?.status;
+  expect(await status()).toBe("pending_approval");
+  const open = await admin.query(`SELECT id,node_id FROM "${schema}".agent_run_publish_decisions
+    WHERE run_id=$1 AND status='parked'`, [runId]);
+  expect(open.rows).toEqual([{ id: expect.any(String), node_id: t.nodeId }]);
+  const decisionId: string = open.rows[0].id;
+  // The card opens through its session entry, as the host calls it: a pending card the signed-in person may decide.
+  const card = await import("../../../../packages/agents/src/publish-decision-card-actions");
+  const drawn = await card.getPublishDecisionCardStateAction({ runId });
+  expect(drawn).toMatchObject({ state: "pending", runId, decisionId, mayDecide: true });
+  // The card offers "Do not allow" for a decision still to be taken; one that was allowed already offers Allow alone.
+  expect(drawn).not.toHaveProperty("resumeOnly");
+  // "Do not allow" as the card sends it, with the run and the decision the card itself names.
+  const named = drawn as { runId: string; decisionId: string };
+  expect(await card.decidePublishDecisionCardAction(
+    { runId: named.runId, decisionId: named.decisionId, answer: "decline", note: "" })).toBe("decided");
+  const decision = await admin.query(`SELECT status FROM "${schema}".agent_run_publish_decisions WHERE id=$1`, [decisionId]);
+  expect(decision.rows).toEqual([{ status: "declined" }]);
+  expect(await status()).toBe("stopped");
+  expect(calls).toEqual([]);
+  /** The step's call after the decline: it has to be refused, and nothing is delivered. Which check refuses it is not
+   * read. */
+  const call = async () => {
+    if (t.kind === "model") {
+      const { mcpRequestContextStorage } = await import("../../../../packages/mcp-server/src/request-context");
+      const result = await mcpRequestContextStorage.run({
+        orgId, runId, userId, platformRole: "platform_admin", orgRole: "org_owner", orgWriteAuthority,
+        verifiedStepId: t.stepId, verifiedExecutedSource: proof, verifiedPublishDecisionId: decisionId,
+      }, () => tools[t.tool]!.handler(args, {}));
+      return { refused: result.isError === true, said: JSON.stringify(result.content) };
+    }
+    const response = await passthrough(t, proof, runId, decisionId, values);
+    return { refused: response.status === 403, said: `${response.status} ${await response.text()}` };
+  };
+  const answer = await call();
+  expect(answer.refused, answer.said).toBe(true);
+  expect(calls).toEqual([]);
+  expect(await status()).toBe("stopped");
+}
+
+type Pack = { cinatra: { dependencies?: { kind: string; requirement: string; packageName: string }[] } };
+type Agent = {
+  name: string;
+  flow: Record<string, unknown> & {
+    nodes?: { $component_ref: string }[];
+    $referenced_components?: Record<string, Step>;
+  };
+  pkg: Pack;
+};
+
+/** Why an agent is taken for a writer, from its flow and its package: a declared publishing step, a named tool that
+ * writes outside, or a review of its own with a required connector that states such a tool. No list names an agent. */
+function writerReasons(flow: Agent["flow"], pkg: Pack, named: Call[], recorded: Set<string>,
+  known = { outward, stated, writers }) {
+  const reasons = new Set<string>();
+  invariants.forEachRunStep(flow, ({ node, id, path }) => {
+    if ((node as Step).metadata?.cinatra?.publishes === true) reasons.add(`publishes at ${id ?? path}`);
+  });
+  for (const reason of toolReasons(named, recorded, known)) reasons.add(reason);
+  const review = flow.nodes?.some(entry => {
+    const step = partOf(flow as unknown as Flow, entry);
+    return step.component_type === "InputMessageNode" && binding.readArtifactReviewTargetsInput(step) !== undefined;
+  });
+  for (const dep of pkg.cinatra.dependencies ?? []) {
+    if (review && dep.kind === "connector" && dep.requirement === "required" && known.writers.has(dep.packageName)) {
+      reasons.add(`reviews artifacts and requires outward connector ${dep.packageName}`);
+    }
+  }
+  return [...reasons];
+}
+
+it("reads an outward declaration from any package, not only from a connector", () => {
+  const connectors = new Set(["@made-up/chat-connector"]);
+  const read = (config: object, owner?: string) => readServed("made_up_send", config, owner, connectors, new Set());
+  expect(read({ outward: {} }, "@made-up/note-agent")).toEqual({ writes: true, served: true });
+  expect(read({ outward: {} })).toEqual({ writes: true, served: true });
+  expect(read({ outward: "none" }, "@made-up/note-agent")).toEqual({ writes: false, served: false });
+  expect(read({}, "@made-up/chat-connector")).toEqual({ writes: false, served: true });
+});
+
+/** A made-up flow of the given steps. */
+function madeUpFlow(parts: Record<string, Part>): Flow {
+  const refs = Object.fromEntries(Object.entries({ start: { component_type: "StartNode" }, ...parts })
+    .map(([id, part]) => [id, { id, ...part } as Part]));
+  const ref = (id: string) => ({ $component_ref: id });
+  return { component_type: "Flow", start_node: ref("start"), nodes: Object.keys(refs).map(ref),
+    $referenced_components: refs };
+}
+
+const passing = (tool: string): Part =>
+  ({ component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", data: { tool, input: {} } });
+
+it("gives each row of a publishing step its own item and value", () => {
+  const items = ["a", "b"].map(id => ({ artifactId: id, representationRevisionId: `${id}-1` }));
+  // Rows as the compiler writes them, four at most: a text row has no kind of its own.
+  const stepOf = (declared: { input: string }[]) => {
+    const gate = { inputs: declared.map(row =>
+      ({ title: row.input, type: ["count", "total"].includes(row.input) ? "integer" : undefined })) };
+    return { nodeId: "publish", gate, rows: { publish: declared } } as unknown as Trial;
+  };
+  const trial = stepOf([
+    { kind: "artifacts", input: "first" }, { kind: "artifacts", input: "second" }, { input: "title" },
+    { kind: "list", input: "people", columns: [{ field: "email" }, { field: "name" }] },
+  ] as { input: string }[]);
+  // A list row is bound to the call's item where the declaration says so.
+  const { values, args } = inputs(trial, items, { outward: {
+    subject: { artifactId: "item", representationRevisionId: "revision" },
+    bind: { fromRow: { to: { input: "people", field: "email", key: "about" } } } } });
+  expect(values).toEqual({ first: [items[0]], second: [items[1]], title: "row-3@example.test",
+    people: [{ email: "row-4-email@example.test", name: "row-4-name@example.test", about: "a" }] });
+  expect(args).toEqual({ item: "a", revision: "a-1" });
+  expect(inputs(stepOf([{ input: "note" }, { input: "count" }, { input: "total" }]), items, { outward: {} }).values)
+    .toEqual({ note: "row-1@example.test", count: 8, total: 9 });
+});
+
+/** What is wrong with the tools a publishing step lists: none of them acts outward, or one states nothing or is
+ * registered by nothing. */
+function listedProblems(listed: string[], outward: Set<string>, stated: Set<string>, registered: Set<string>,
+  unstated: Set<string>) {
+  const silent = [...new Set(listed)].filter(tool => unstated.has(tool) || (!outward.has(tool) && !stated.has(tool)))
+    .map(tool => registered.has(tool) ? `lists ${tool}, which states nothing about acting outward`
+      : `lists ${tool}, which nothing registers`);
+  return listed.some(tool => outward.has(tool)) ? silent : ["names no outward tool", ...silent];
+}
+
+/** What the steps inside one publishing step name, for the judging above: the calls that can be read, without a model
+ * step's built-in tools, which have no registration; and what cannot be judged. */
+function stepsInside(named: Call[], withoutList: string[], inside: (stepId: string) => boolean, builtins: Set<string>) {
+  const own = named.filter(call => inside(call.stepId));
+  return {
+    listed: own.filter(call => !call.reason && !(call.kind === "model" && builtins.has(call.tool))),
+    unjudged: [...own.filter(call => call.reason).map(call => `contains ${call.stepId}: ${call.reason}`),
+      ...withoutList.filter(inside).map(id => `contains ${id}, a model step without a tool list`)],
+  };
+}
+
+/** What is judged at one publishing step before a card is opened: what the steps inside it name. Gives the problems,
+ * as the words after the pack and the step, and the calls that write. */
+function judgedStep({ listed, unjudged }: ReturnType<typeof stepsInside>,
+  known = { outward, stated, registered, unstated }) {
+  const problems = [...unjudged,
+    ...listedProblems(listed.map(call => call.tool), known.outward, known.stated, known.registered, known.unstated)];
+  return { problems, writes: listed.filter(call => known.outward.has(call.tool)) };
+}
+
+/** Each writing call of a step is tried on its own: a try that fails is that call's failure, and the next is still tried. */
+async function tryEach(where: string, writes: Call[], attempt: (call: Call) => Promise<void>): Promise<string[]> {
+  const failed: string[] = [];
+  for (const call of writes) {
+    try {
+      await attempt(call);
+    } catch (error) {
+      failed.push(`${where} ${call.stepId} ${call.tool} Do not allow — ${String(error)}`);
+    }
+  }
+  return failed;
+}
+
+/** What the steps inside one publishing step of a flow name, as the product's readers find them. */
+function insideStep(flow: Flow, nodeId: string, { tools: named, withoutList }: { tools: Call[]; withoutList: string[] },
+  builtins: Set<string>) {
+  return stepsInside(named, withoutList, stepId => {
+    const parent = invariants.findPublishingAncestor(flow, stepId);
+    return parent.kind === "resolved" && parent.nodeId === nodeId;
+  }, builtins);
+}
+
+it("tries every listed tool that writes, each on its own, after one that passes and after one that fails", async () => {
+  const known = { outward: new Set(["note_send", "note_post", "note_move"]), stated: new Set(["note_read"]),
+    registered: new Set(["note_send", "note_post", "note_move", "note_read"]), unstated: new Set<string>() };
+  const listed = ["note_send", "note_read", "note_post", "note_move"]
+    .map(tool => ({ stepId: "publish", kind: "passthrough" as const, tool }));
+  const { writes } = judgedStep({ listed, unjudged: [] }, known);
+  const tried: string[] = [];
+  expect(await tryEach("pack publish", writes, async ({ tool }) => {
+    tried.push(tool);
+    if (tool === "note_post") throw new Error("refused");
+  })).toEqual(["pack publish publish note_post Do not allow — Error: refused"]);
+  expect(tried).toEqual(["note_send", "note_post", "note_move"]);
+});
+
+it("judges every step inside a publishing step, and no built-in tool of a model step", () => {
+  const model = (id: string, list?: unknown) => ({ id, component_type: "ApiNode",
+    url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: {},
+    ...(list === undefined ? {} : { metadata: { cinatra: { tools: list } } }) });
+  const parts: Part[] = [model("write", ["note_send", "shell"]), model("broken", "note_send"), model("open"),
+    { ...passing("shell"), id: "pass" } as unknown as Part];
+  const holder = { component_type: "FlowNode", metadata: { cinatra: { publishes: true } }, subflow: {
+    component_type: "Flow", nodes: parts.map(part => ({ $component_ref: part.id! })),
+    $referenced_components: Object.fromEntries(parts.map(part => [part.id!, part])) } } as unknown as Part;
+  const flow = madeUpFlow({ publish: holder, elsewhere: passing("note_read"), outside: model("outside") as unknown as Part });
+  const read = insideStep(flow, "publish", stepTools.namedTools(invariants, flow), new Set(["shell"]));
+  expect(read.listed.map(c => `${c.stepId} ${c.tool}`)).toEqual(["write note_send", "pass shell"]);
+  expect(read.unjudged).toEqual(["contains broken: its tool list cannot be read (the value is not a list)",
+    "contains open, a model step without a tool list"]);
+});
+
+it("takes a tool without a statement for an error of its own, never for a write", () => {
+  const outward = new Set(["note_send"]), stated = new Set(["note_get"]);
+  const registered = new Set(["note_send", "note_get", "note_read"]);
+  const silent = "lists note_read, which states nothing about acting outward";
+  const listed = (...names: string[]) => listedProblems(names, outward, stated, registered, new Set());
+  expect(listed("note_send", "note_get")).toEqual([]);
+  expect(listed("note_read")).toEqual(["names no outward tool", silent]);
+  expect(listed("note_send", "note_read", "note_read")).toEqual([silent]);
+  expect(listed("note_get")).toEqual(["names no outward tool"]);
+  expect(listed("note_send", "note_gone")).toEqual(["lists note_gone, which nothing registers"]);
+});
+
+it("does not take a recorded tool for a write when its registration states nothing", () => {
+  const known = { outward: new Set<string>(), stated: new Set<string>(), unstated: new Set<string>(),
+    registered: new Set<string>(), writers: new Set<string>(), configs: new Map<string, unknown>() };
+  noteServed("made_up_send", {}, undefined, new Set(), new Set(["made_up_send"]), known);
+  // It is served, so its step can be found and run, and it is named as unstated.
+  expect([...known.configs.keys()]).toEqual(["made_up_send"]);
+  expect(listedProblems(["made_up_send"], known.outward, known.stated, known.registered, known.unstated))
+    .toEqual(["names no outward tool", "lists made_up_send, which states nothing about acting outward"]);
+  // A statement under one condition does not make up for a served registration that states nothing under another.
+  noteServed("made_up_post", { outward: {} }, undefined, new Set(), new Set(["made_up_post"]), known);
+  noteServed("made_up_post", {}, undefined, new Set(), new Set(["made_up_post"]), known);
+  expect(listedProblems(["made_up_post"], known.outward, known.stated, known.registered, known.unstated))
+    .toEqual(["lists made_up_post, which states nothing about acting outward"]);
+  // Also where the silent one is no connector's and no recorded name, so this test would not try it.
+  noteServed("made_up_other", { outward: {} }, undefined, new Set(), new Set(), known);
+  noteServed("made_up_other", {}, "@made-up/other-agent", new Set(), new Set(), known);
+  expect(listedProblems(["made_up_other"], known.outward, known.stated, known.registered, known.unstated))
+    .toEqual(["lists made_up_other, which states nothing about acting outward"]);
+});
+
+it("takes a call that the host hands to an extension's own handler for a delivery, and never runs it", async () => {
+  const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+  const registry = await import("@/lib/extension-mcp-registry");
+  const own = vi.fn();
+  const packageName = "@cinatra-ai/made-up-connector";
+  const named = { name: "made_up_send", packageName };
+  calls.length = 0;
+  await dispatchAuthorizedExtensionPrimitive(
+    { ...named, kind: "extension-versioned", version: "1.0.0", registration: { ...named, handler: own } } as never, {});
+  // And a default registration, as a connector of the packs registers its tools: it has to be a live one.
+  registry.registerExtensionMcpTool(packageName, { name: "made_up_post", handler: own } as never,
+    { resolvedVersion: "1.0.0" });
+  try {
+    const registration = registry.listExtensionMcpTools().find(tool => tool.name === "made_up_post");
+    await dispatchAuthorizedExtensionPrimitive(
+      { name: "made_up_post", packageName, kind: "extension-default", version: "1.0.0", registration } as never, {});
+  } finally {
+    registry.removeExtensionMcpToolsForPackage(packageName);
+  }
+  expect(calls).toEqual(["made_up_send", "made_up_post"]);
+  expect(own).not.toHaveBeenCalled();
+  calls.length = 0;
+});
+
+it("lets a registration's statement win over a recorded name", () => {
+  const known = { outward: new Set<string>(), stated: new Set<string>(), unstated: new Set<string>(),
+    registered: new Set<string>(), writers: new Set<string>(), configs: new Map<string, unknown>() };
+  const recorded = new Set(["made_up_read", "made_up_send", "made_up_silent"]);
+  noteServed("made_up_read", { outward: "none" }, undefined, new Set(), recorded, known);
+  noteServed("made_up_send", { outward: {} }, undefined, new Set(), recorded, known);
+  noteServed("made_up_silent", {}, undefined, new Set(), recorded, known);
+  const named = [...recorded, "made_up_other"].map(tool => ({ stepId: "work", tool }));
+  expect(toolReasons(named, recorded, known))
+    .toEqual(["work names outward tool made_up_send", "work names outward tool made_up_silent"]);
+});
+
+it("takes an agent for a writer by a declared step, by a named tool, or by its review and a required connector", () => {
+  const connector = "@made-up/note-connector";
+  const known = { outward: new Set<string>(), stated: new Set<string>(), unstated: new Set<string>(),
+    registered: new Set<string>(), writers: new Set<string>(), configs: new Map<string, unknown>() };
+  noteServed("note_send", { outward: {} }, connector, new Set([connector]), new Set(), known);
+  const why = (parts: Record<string, Part>, requirement = "required") => {
+    const flow = madeUpFlow(parts);
+    return writerReasons(flow as unknown as Agent["flow"],
+      { cinatra: { dependencies: [{ kind: "connector", requirement, packageName: connector }] } },
+      stepTools.namedTools(invariants, flow).tools, new Set(), known);
+  };
+  const review = { component_type: "InputMessageNode",
+    metadata: { cinatra: { artifactReview: { targetsInput: "items" } } } } as Part;
+  const declared = { ...passing("note_read"), metadata: { cinatra: { publishes: true } } } as Part;
+  expect(why({ send: declared })).toEqual(["publishes at send"]);
+  expect(why({ send: passing("note_send") })).toEqual(["send names outward tool note_send"]);
+  expect(why({ review })).toEqual([`reviews artifacts and requires outward connector ${connector}`]);
+  expect(why({ review }, "optional")).toEqual([]);
+  expect(why({})).toEqual([]);
+});
+
+it("reports what cannot be judged at a publishing step and what its tools state, and gives every writing call", () => {
+  const known = { outward: new Set(["note_send", "note_post"]), stated: new Set<string>(),
+    registered: new Set(["note_send", "note_post", "note_read"]), unstated: new Set<string>() };
+  const call = (tool: string): Call => ({ stepId: "publish", kind: "passthrough", tool });
+  const unjudged = "contains open, a model step without a tool list";
+  const read = judgedStep({ listed: ["note_send", "note_read", "note_post"].map(call), unjudged: [unjudged] }, known);
+  expect(read.problems).toEqual([unjudged, "lists note_read, which states nothing about acting outward"]);
+  // Every listed tool that acts outward is tried, not only the first.
+  expect(read.writes).toEqual([call("note_send"), call("note_post")]);
+});
+
+it("follows the declared type and default of each input of a step", () => {
+  const items = [{ artifactId: "a", representationRevisionId: "a-1" }];
+  const rows = { publish: [{ label: "Title", input: "title" }] } as unknown as PublishRowsMap;
+  // A row shows the title, so its default gives way to the row's own value; no row shows the others.
+  const gate = { inputs: [{ title: "title", default: "Draft" }, { title: "status", default: "draft" },
+    { title: "count", type: "integer", default: 0 }, { title: "note" }, { title: "tags", type: "array" },
+    { title: "meta", type: "object" }, { title: "open", type: "boolean" },
+    { title: "limit", type: ["integer", "null"] }, { title: "size", type: "number" }] };
+  const trial = { nodeId: "publish", gate, rows } as unknown as Trial;
+  expect(inputs(trial, items, { outward: {} }).values).toEqual({ title: "row-1@example.test", status: "draft", count: 0,
+    note: "7", tags: [], meta: {}, open: true, limit: 14, size: 15 });
+});
+
+type KnownGap = { pack: string; fails: string; reason: string; issue: string };
+
+const REPO = resolve(__dirname, "../../../..");
+const THIS_REL = "src/lib/__tests__/integration/pinned-writing-agents-card-7511.integration.test.ts";
+const GAPS_REL = "scripts/audit/pinned-writing-agents-card.known-gaps.json";
+
+const gapKey = (gap: KnownGap) => `${gap.pack} :: ${gap.fails}`;
+
+/** The recorded list of the writing agents that do not pass yet; throws when the text is not one. */
+function readGaps(text: string): KnownGap[] {
+  const { gaps } = JSON.parse(text) as { gaps?: KnownGap[] };
+  if (!Array.isArray(gaps) || !gaps.every(gap => gap && [gap.pack, gap.fails, gap.reason, gap.issue].every(
+    value => typeof value === "string" && value.length > 0))) {
+    throw new Error("the list has no array \"gaps\" of entries with pack, fails, reason and issue");
+  }
+  // The growth check counts each key once, so a second copy of a gap is refused here.
+  if (new Set(gaps.map(gapKey)).size !== gaps.length) throw new Error("the list has the same gap twice");
+  return gaps;
+}
+
+const KNOWN_GAPS = readGaps(readFileSync(join(REPO, GAPS_REL), "utf8"));
+
+it("keeps the recorded known gaps from growing against the base branch", async () => {
+  const { compareFloorWithBase, introducesList, newKeys } = await import("../../../../scripts/audit/lib/floor-base-guard.mjs");
+  const grown = (base: KnownGap[], head: KnownGap[]) => newKeys(base.map(gapKey), head.map(gapKey));
+  const entry = { pack: "@made-up/note-agent", fails: "needs a publishing step", reason: "made up", issue: "cinatra#1" };
+  expect(grown([], [entry])).toEqual(["@made-up/note-agent :: needs a publishing step"]);
+  expect(grown([entry], [])).toEqual([]);
+  const guard = compareFloorWithBase({ gate: "pinned-writing-agents-card", envVar: "PINNED_WRITING_AGENTS_CARD_BASE",
+    floorPath: GAPS_REL, headFloor: KNOWN_GAPS, parse: readGaps, grown, repoRoot: REPO });
+  // The change that introduces the test and its list has neither on its base.
+  if (!guard.ok && guard.ref && introducesList(REPO, guard.ref, { list: GAPS_REL, script: THIS_REL })) return;
+  expect(guard.ok, guard.lines.join("\n")).toBe(true);
+}, 120_000);
+
+/** The failures that count, over the known gaps. A failure is its pack's name, then the step where it has one, then
+ * what is wrong. A gap takes only the failure that reads so in full, so another step or failure of the agent counts. A pack that is not checked out here is not judged. */
+function judgeGaps(failures: string[], gaps: KnownGap[], pinned: string[], notRead: string[]) {
+  const of = (gap: KnownGap) => (failure: string) => failure === `${gap.pack} ${gap.fails}`;
+  const judged = failures.filter(failure => !gaps.some(gap => of(gap)(failure)));
+  for (const gap of gaps) {
+    if (notRead.includes(gap.pack)) continue;
+    if (!pinned.includes(gap.pack)) judged.push(`${gap.pack} is on the known gaps (${gap.issue}) but is no longer pinned`);
+    else if (!failures.some(of(gap))) judged.push(`${gap.pack} is on the known gaps (${gap.issue}) but no longer fails: ${gap.fails}`);
+  }
+  return judged;
+}
+
+const MADE_UP_GAP: KnownGap =
+  { pack: "@made-up/note-agent", fails: "needs a publishing step", reason: "a made-up gap", issue: "cinatra#1" };
+const MADE_UP_FAILURE = "@made-up/note-agent needs a publishing step";
+
+it("fails a known gap once its agent no longer fails", () => {
+  expect(judgeGaps([MADE_UP_FAILURE], [MADE_UP_GAP], ["@made-up/note-agent"], [])).toEqual([]);
+  expect(judgeGaps([], [MADE_UP_GAP], ["@made-up/note-agent"], []))
+    .toEqual(["@made-up/note-agent is on the known gaps (cinatra#1) but no longer fails: needs a publishing step"]);
+});
+
+it("fails a known gap whose agent is no longer pinned", () => {
+  expect(judgeGaps([], [MADE_UP_GAP], [], []))
+    .toEqual(["@made-up/note-agent is on the known gaps (cinatra#1) but is no longer pinned"]);
+  expect(judgeGaps([], [MADE_UP_GAP], [], ["@made-up/note-agent"])).toEqual([]);
+});
+
+it("keeps the failure of an agent that is not on the known gaps, and another failure of one that is", () => {
+  const other = "@made-up/note-agent-two needs a publishing step";
+  const second = "@made-up/note-agent send send note_send Do not allow — AssertionError: nothing delivered";
+  expect(judgeGaps([MADE_UP_FAILURE, other, second], [MADE_UP_GAP], ["@made-up/note-agent"], [])).toEqual([other, second]);
+});
+
+it("takes for a gap one step's failure, read in full, and no other with its words", () => {
+  const gap = { ...MADE_UP_GAP, fails: "send lists note_send, which states nothing about acting outward" };
+  const known = `${gap.pack} ${gap.fails}`;
+  const second = `${gap.pack} send_again lists note_send, which states nothing about acting outward`;
+  const longer = `${known} — and more`;
+  expect(judgeGaps([known, second, longer], [gap], [gap.pack], [])).toEqual([second, longer]);
+});
+
+it("refuses a list of known gaps that writes one gap twice", () => {
+  expect(readGaps(JSON.stringify({ gaps: [MADE_UP_GAP, { ...MADE_UP_GAP, fails: "another" }] }))).toHaveLength(2);
+  expect(() => readGaps(JSON.stringify({ gaps: [MADE_UP_GAP, { ...MADE_UP_GAP, reason: "again" }] })))
+    .toThrow("the same gap twice");
+});
+
+it.skipIf(!enabled)("each pinned writer opens its card and stops without delivery on Do not allow", async () => {
+  const { forEachPinnedAgentFlow, readOutwardSet, REPO_ROOT } =
+    await import("../../../../scripts/audit/outward-tool-publishing-step-gate.mjs");
+  const { namedTools, readBuiltinToolKinds } = await import("../../../../scripts/audit/step-tools-provided-gate.mjs");
+  const product = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
+  const { collectPublishingSteps, collectPublishRows } = await import("../../../../packages/agents/src/oas-compiler");
+  const agents: Agent[] = [];
+  const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (name: string, flow: Agent["flow"], pkg: Pack) => {
+    agents.push({ name, flow, pkg });
+  });
+  if (notRead.length) console.info("Absent development packs", notRead.join(", "));
+  // The recorded names say which steps to look at; what writes is what a registration states.
+  const recorded: Set<string> = readOutwardSet(REPO_ROOT);
+  await register(REPO_ROOT, notRead, recorded);
+  // The host was asked for its tools also for an organisation without a signed-in user.
+  expect(ranFor.map(actor => actor && [!!actor.userId, !!actor.organizationId]))
+    .toEqual([null, [true, false], [true, true], [false, true]]);
+  const builtins: Set<string> = readBuiltinToolKinds(REPO_ROOT);
+  const failures: string[] = [];
+  let found = 0;
+  for (const { name, flow, pkg } of agents) {
+    const { tools: named, withoutList }: { tools: Call[]; withoutList: string[] } = namedTools(product, flow);
+    const reasons = writerReasons(flow, pkg, named, recorded);
+    if (!reasons.length) continue;
+    found++;
+    console.info(name, reasons.join(", "));
+    try {
+      const publishing = collectPublishingSteps(flow);
+      if (!publishing.ok) throw new Error(publishing.error);
+      if (!publishing.steps.length) {
+        failures.push(`${name} needs a publishing step`);
+        continue;
+      }
+      const compiled = collectPublishRows(flow, publishing.steps);
+      if (!compiled.ok) throw new Error(compiled.error);
+      // The lifecycle boot can already have seeded the package's unique template.
+      const template = await admin.query(`INSERT INTO "${schema}".agent_templates
+        (id,name,package_name,source_nl,compiled_plan,input_schema,output_schema,approval_policy,org_id,publishing_steps,publish_rows)
+        VALUES ($1,$2,$2,'','[]','{}','{}','{}',$3,$4,$5)
+        ON CONFLICT (package_name) WHERE package_name IS NOT NULL DO UPDATE SET
+          publishing_steps=excluded.publishing_steps, publish_rows=excluded.publish_rows
+        RETURNING id`,
+        [randomUUID(), name, orgId, JSON.stringify(publishing.steps), JSON.stringify(compiled.rows)]);
+      const templateId: string = template.rows[0].id;
+      for (const nodeId of publishing.steps) {
+        const { problems, writes } = judgedStep(
+          insideStep(flow as unknown as Flow, nodeId, { tools: named, withoutList }, builtins));
+        failures.push(...problems.map(problem => `${name} ${nodeId} ${problem}`));
+        failures.push(...await tryEach(`${name} ${nodeId}`, writes, call => exercise({ ...call, nodeId,
+          gate: partOf(flow as unknown as Flow, nodeId) as Step, templateId, flow, rows: compiled.rows })));
+      }
+    } catch (error) {
+      failures.push(`${name} — ${String(error)}`);
+    }
+  }
+  if (!notRead.length) expect(found, "No pinned writers found").toBeGreaterThan(0);
+  for (const gap of KNOWN_GAPS) console.info("Known gap", gap.pack, gap.issue, gap.reason);
+  expect(judgeGaps(failures, KNOWN_GAPS, agents.map(agent => agent.name), notRead)).toEqual([]);
+}, 300_000);
