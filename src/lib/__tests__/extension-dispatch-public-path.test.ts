@@ -411,9 +411,9 @@ describe("public dispatch — connector model-B reachable / bundled-react requir
     extensionRegistry.register(createConnectorExtensionHandler({ resolveUiSurface: async () => "schema-config" }));
     wireRealActivateHook(() => ({ activateInProcess: async () => ({ activated: true }) }));
 
-    await expect(
-      extensionRegistry.install("connector", ref("@v/schema-connector"), orgActor),
-    ).resolves.toEqual({ state: "not-checked", sentence: expect.any(String) });
+    expect(
+      await extensionRegistry.install("connector", ref("@v/schema-connector"), orgActor),
+    ).toEqual({ state: "not-checked", sentence: expect.any(String) });
     expect(rows.filter((r) => r.packageName === "@v/schema-connector")[0].source?.integrity).toBe("sha512-real");
   });
 
