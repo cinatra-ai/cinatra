@@ -28,6 +28,11 @@ vi.mock("../../../packages/extensions/src/handler-bootstrap", () => ({}));
 // The other installed connectors.
 const others = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[], own: [] as Record<string, unknown>[] }));
 vi.mock("../../../packages/extensions/src/canonical-store", () => ({ readInstalledExtensionsByPackageName: async () => others.own, listInstalledExtensions: async () => others.rows }));
+// What the image says a built-in connector of the made-up name states.
+vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/generated/extensions.server")>()),
+  GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: { "@example-org/made-up-connector": { category: { is: "parcel", label: "Parcel", needsProvider: false } } },
+}));
 vi.mock("../../../packages/extensions/src/utils", () => ({ resolveExtensionPackageForLifecycle: async () => ({ resolvedVersion: "0.2.0", typeId: "connector" }) }));
 vi.mock("@/lib/auth-session", () => ({ requireAdminSession: async () => ({ user: { id: "admin-1" }, session: {} }) }));
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
@@ -147,12 +152,13 @@ it("leaves the installed version when another connector has the category the new
 
 // red-first-expect: to deeply equal { installed: '0.1.0'
 it.each([
-  ["the default record", true],
-  ["a further version", false],
-])("removes nothing where %s, archived, has a category another connector has", async (_what, isDefault) => {
+  ["the default record, archived,", "archived", true],
+  ["a further version, archived,", "archived", false],
+  ["the live record, which the removal would archive,", "active", true],
+])("removes nothing where %s has a category another connector has", async (_what, status, isDefault) => {
   const category = { is: "parcel", label: "Parcel", needsProvider: false };
   const record = { packageName: NAME, kind: "connector", organizationId: null, source: { type: "verdaccio" }, connectorConnectionDeclaration: { category } };
-  others.own = [{ ...record, id: "mine", status: "archived", ownerLevel: "platform", isDefault }];
+  others.own = [{ ...record, id: "mine", status, ownerLevel: "platform", isDefault }];
   others.rows = [{ ...record, id: "theirs", packageName: "@example-org/other-connector", status: "active" }];
   serve(await pack());
   const answer = await reinstall();
@@ -161,17 +167,23 @@ it.each([
 });
 
 // red-first-expect: to deeply equal { installed: '0.1.0'
-it("asks an archived record of a taken category only where the removal keeps it", async () => {
+it("asks a record of a taken category only where the removal keeps it", async () => {
   const category = { is: "parcel", label: "Parcel", needsProvider: false };
   const record = { packageName: NAME, kind: "connector", organizationId: null, source: { type: "verdaccio" }, connectorConnectionDeclaration: { category } };
-  others.own = [{ ...record, id: "mine", status: "archived", ownerLevel: "platform", isDefault: true }];
+  const mine = { ...record, id: "mine", status: "archived", ownerLevel: "platform", isDefault: true };
+  others.own = [mine];
   others.rows = [{ ...record, id: "theirs", packageName: "@example-org/other-connector", status: "active" }];
   serve(await pack());
   const refused = await reinstall();
   expect({ installed, removals: registry.uninstall.mock.calls.length }).toEqual({ installed: "0.1.0", removals: 0 });
   expect(refused.error).toContain("is already the category connector for Parcel");
-  // This removal deletes the records, so none of them comes back.
+  // This removal deletes the records; a built-in record stays all the same.
   registry.uninstallKeepsRecords.mockResolvedValue(false);
+  others.own = [{ ...mine, source: { type: "bundled" } }];
+  expect((await reinstall()).error).toContain("is already the category connector for Parcel");
+  expect(registry.uninstall).not.toHaveBeenCalled();
+  // Nothing of a deleted record comes back.
+  others.own = [mine];
   expect(await reinstall()).toEqual({ success: true });
   expect({ installed, removals: registry.uninstall.mock.calls.length }).toEqual({ installed: "0.2.0", removals: 1 });
 });

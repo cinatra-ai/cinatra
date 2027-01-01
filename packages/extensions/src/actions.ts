@@ -775,10 +775,10 @@ export async function reinstallLatestExtensionPackage(
     const priorRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
     // The organization the install below records it for.
     const orgId = priorRowAnchor ? priorRowAnchor.organizationId : (actor.orgId ?? null);
-    // cinatra#7137: an archived record of a taken category would refuse the installation below,
-    // after the removal: where the removal keeps the record, it is asked first.
-    const { assertArchivedRecordsCanComeBack } = await import("./connector-category");
-    await assertArchivedRecordsCanComeBack(packageName, orgId, () =>
+    // cinatra#7137: a record of a taken category that stays through the removal would refuse the
+    // installation below, after the removal: it is asked first.
+    const { assertKeptRecordsCanComeBack } = await import("./connector-category");
+    await assertKeptRecordsCanComeBack(packageName, orgId, () =>
       extensionRegistry.uninstallKeepsRecords({ registryUrl: "", packageName, version: latestVersion }, actor),
     );
     // The new package is fetched and checked before the uninstall: a refused one leaves the installed version.
