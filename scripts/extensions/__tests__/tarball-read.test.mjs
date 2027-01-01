@@ -6,7 +6,7 @@ import { gzipSync } from "node:zlib";
 import { Header, Parser, Pax } from "tar";
 import { describe, expect, it, vi } from "vitest";
 import { FILE_LIST_LIMITS as limits, PATH_PARTS_LIMIT } from "../../../packages/extensions/check/src/list-limits.mjs";
-import { readPackageTarball, TarballError } from "../../../packages/extensions/check/src/read-tarball.mjs";
+import { hides, readPackageTarball, TarballError } from "../../../packages/extensions/check/src/read-tarball.mjs";
 
 const block = 512;
 const end = Buffer.alloc(2 * block);
@@ -449,5 +449,33 @@ describe("reading a package tarball", () => {
 
   it("refuses folders alone", async () => {
     await refuses(archive(folder("package/")), "no-files");
+  });
+});
+
+describe("a line break behind the end of a text", () => {
+  it.each([
+    ["LF", "a\0b\nc", true],
+    ["CR right behind the NUL", "a\0\r", true],
+    ["U+2028", "a\0\u2028", true],
+    ["U+2029 behind a second NUL", "a\0\0\u2029c", true],
+    ["before the NUL", "a\n\u2028\0b", false],
+    ["no NUL", "a\nb", false],
+    ["another character of the same start", "a\0\u2026", false],
+  ])("is seen or not: %s", (_case, text, expected) => {
+    const bytes = Buffer.from(text);
+    expect(hides(bytes, 0, bytes.length)).toBe(expected);
+  });
+
+  it("is not looked for outside the field", () => {
+    expect(hides(Buffer.from("\0a\n"), 0, 2)).toBe(false);
+    expect(hides(Buffer.from("\0\u2028"), 0, 3)).toBe(false);
+    expect(hides(Buffer.from("\0a\n"), 1, 3)).toBe(false);
+  });
+
+  // A search that starts again at each NUL takes minutes here.
+  it("is looked for in one pass over five million NULs", () => {
+    const start = performance.now();
+    expect(hides(Buffer.alloc(5_000_000), 0, 5_000_000)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 });

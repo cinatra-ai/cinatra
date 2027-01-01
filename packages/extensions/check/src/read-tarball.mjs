@@ -22,8 +22,6 @@ const SIZE_FIELD = /^([0-7]{10,11})[ \0]+$/;
 // What zlib says of compressed data it cannot read.
 const DATA_ERRORS = ["Z_DATA_ERROR", "Z_BUF_ERROR", "Z_NEED_DICT"];
 export const POSIX_MAGIC = "ustar\x0000";
-// A line break (LF, CR, U+2028 or U+2029) behind the NUL that ends a text.
-const LINE_BREAK_BEHIND_NUL = /\0[^]*(?:[\n\r]|\xe2\x80[\xa8\xa9])/;
 
 /**
  * Whether the checksum of `block` holds and its numbers can be read. The library
@@ -67,7 +65,21 @@ export function hidesInName(block) {
 /** Whether the field of the link name holds a name, or a line break behind its NUL. */
 export const hasLinkName = (block) => block[157] !== 0 || hides(block, 157, 257);
 
-const hides = (block, from, to) => LINE_BREAK_BEHIND_NUL.test(block.toString("latin1", from, to));
+/**
+ * Whether a line break (LF, CR, U+2028 or U+2029) stands behind the first NUL of the
+ * bytes from `from` to `to`. Each byte is read once.
+ */
+export function hides(bytes, from, to) {
+  let ended = false;
+  for (let at = from; at < to; at++) {
+    const byte = bytes[at];
+    if (byte === 0) ended = true;
+    if (!ended) continue;
+    if (byte === 0x0a || byte === 0x0d) return true;
+    if (byte === 0xe2 && at + 2 < to && bytes[at + 1] === 0x80 && (bytes[at + 2] === 0xa8 || bytes[at + 2] === 0xa9)) return true;
+  }
+  return false;
+}
 
 function broken(path) {
   return new TarballError("invalid-archive", "The gzip tar archive is damaged or incomplete.", path);
