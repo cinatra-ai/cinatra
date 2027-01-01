@@ -730,9 +730,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`agent-flow-structure.mjs`) reads the `agent_url` of each A2AAgent and the `url`
      of each MCPToolBox in the `$referenced_components` at the top: a text that is not
      empty and starts neither with `{{CINATRA_BASE_URL}}` nor with `/` is named.
-     `flow.model-step-without-agent-id` (the same file) reads each ApiNode there whose
-     `url` ends with `/api/llm-bridge`: one of `data`, `body` and `config` has to be an
-     object with a text `agent_id` that is not empty. `flow.input-step-form`
+     `flow.model-step-without-agent-id` (the same file) reads each ApiNode whose
+     `url` ends with `/api/llm-bridge`, in the `$referenced_components` at the top and in
+     those of each flow inside the flow (the `subflow` of a step, the `subflows` of a
+     ParallelFlowNode, at any depth; `walkFlowComponents`): one of `data`, `body` and
+     `config` has to be an object with a text `agent_id` that is not empty. A step written
+     in place in `nodes` is not read by this rule; `flow.model-step-not-read` names it.
+     `flow.input-step-form`
      (OAS-RUNTIME-013, its input step part, `agent-flow-runtime.mjs`) reads each object
      of the document with the `component_type` InputMessageNode or
      PluginInputMessageNode, at any depth. An InputMessageNode has one output, an
