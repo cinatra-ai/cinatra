@@ -199,6 +199,8 @@ export async function findUnevenPart(bytes: Uint8Array): Promise<string | null> 
           const records = evenRecords(text);
           if (!records) return "an extended header with two readings";
           if (type !== "g") given = records.size;
+          // In a global header it holds for every entry behind it, not for the next one alone.
+          else if (records.link) return STRAY_LINK_NAME;
           link ||= records.link === true;
         } else if (!evenName(text.toString("utf8")) || canBreak(text, 0, text.length)) {
           return "a long name with two readings";
