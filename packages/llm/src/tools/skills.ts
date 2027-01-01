@@ -996,7 +996,8 @@ export async function buildSkillTools(input: {
   for (const skill of mountableSkills) {
     if (skill.sourcePath && !existsSync(skill.sourcePath)) {
       throw new Error(
-        `Skill file missing at ${skill.sourcePath}. Re-create or update this skill to restore it.`,
+        `Skill file missing at ${skill.sourcePath}, so the skill cannot be used now. An administrator of the server can put the file back at this path. ` +
+          "For a skill that comes with a skill or artifact extension, a restart of the application also writes the file again, with the text of the extension, if the extension still has its own copy of it.",
       );
     }
   }

@@ -136,7 +136,13 @@ export function packCheckout(root, name, sha) {
   if (!existsSync(join(dir, ".git"))) throw new ScannerError(notCheckout);
   const top = gitIn(dir, ["rev-parse", "--show-toplevel"], `${rel}: git rev-parse failed`).trim();
   if (attempt(() => realpathSync(top), () => top) !== realpathSync(dir)) throw new ScannerError(notCheckout);
-  gitIn(dir, ["cat-file", "-e", `${sha}^{commit}`], `${rel} does not contain the pinned commit ${sha}`);
+  attempt(
+    () => gitIn(dir, ["cat-file", "-e", `${sha}^{commit}`], "git"),
+    (e) => {
+      const head = attempt(() => gitIn(dir, ["rev-parse", "HEAD"], "git").trim(), () => "no commit");
+      throw new ScannerError(`${rel} does not contain the pinned commit ${sha} of ${name}; the checkout is at ${head} (${e.message})`);
+    },
+  );
   return { dir, rel };
 }
 
@@ -150,9 +156,25 @@ export function packFiles(dir, sha, label) {
   });
 }
 
+/** The text of a regular file of the pinned commit. */
+function readPinnedText(dir, sha, entry, label) {
+  if (!entry || !BLOB_MODES.has(entry.mode)) throw new ScannerError(`${label} is ${entry ? `not a regular file (mode ${entry.mode})` : "missing"} at the pinned commit ${sha}`);
+  return gitIn(dir, ["cat-file", "blob", `${sha}:${entry.rel}`], `cannot read ${label} at the pinned commit ${sha}`);
+}
+
 /** A regular file of the pinned commit, parsed as JSON. */
 export function readPinnedJson(dir, sha, entry, label) {
-  if (!entry || !BLOB_MODES.has(entry.mode)) throw new ScannerError(`${label} is ${entry ? `not a regular file (mode ${entry.mode})` : "missing"} at the pinned commit ${sha}`);
-  const text = gitIn(dir, ["cat-file", "blob", `${sha}:${entry.rel}`], `cannot read ${label} at the pinned commit ${sha}`);
+  const text = readPinnedText(dir, sha, entry, label);
   return attempt(() => JSON.parse(text), fail(`${label} at the pinned commit is not JSON`));
+}
+
+/** One pinned pack as its pinned commit holds it: its manifest, its regular files and a reader of their text. */
+export function readPinnedPack(root, { name, sha }) {
+  const { dir, rel } = packCheckout(root, name, sha);
+  const entries = new Map(packFiles(dir, sha, rel).map((entry) => [entry.rel, entry]));
+  return {
+    pkg: readPinnedJson(dir, sha, entries.get("package.json"), `${rel}/package.json`),
+    files: [...entries.values()].filter((entry) => !entry.link).map((entry) => entry.rel),
+    readText: (file) => readPinnedText(dir, sha, entries.get(file), `${rel}/${file}`),
+  };
 }

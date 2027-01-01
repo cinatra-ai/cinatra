@@ -190,10 +190,14 @@ export async function recordOwnRegistryPublish(input: {
  * the approval of a proposal run before their record. The deterministic review
  * of cinatra/oas.json, the sibling-file credential scan, and the license
  * detection, which must find a license that needs no acknowledgement (as the
- * approval road requires; nothing here acknowledges a copyleft license). Null
- * when all pass, else the refusal; a check that cannot run refuses.
+ * approval road requires), or a copyleft license that the publisher
+ * acknowledged in this call. Null when all pass, else the refusal; a check that
+ * cannot run refuses.
  */
-export async function ownRegistryRecordRefusal(packageDir: string): Promise<{ code: string; error: string } | null> {
+export async function ownRegistryRecordRefusal(
+  packageDir: string,
+  { licenseAcknowledged = false }: { licenseAcknowledged?: boolean } = {},
+): Promise<{ code: string; error: string } | null> {
   const oas = JSON.parse(await readFile(join(packageDir, "cinatra", "oas.json"), "utf8")) as Record<string, unknown>;
   const review = runDeterministicReview(oas);
   if (review.blockers.length > 0) {
@@ -212,7 +216,7 @@ export async function ownRegistryRecordRefusal(packageDir: string): Promise<{ co
   }
   const { detectSpdxLicense } = await import("@cinatra-ai/extensions/license-detection");
   const license = await detectSpdxLicense(packageDir);
-  if (license.tier === "reject" || license.tier === "copyleft") {
+  if (license.tier === "reject" || (license.tier === "copyleft" && !licenseAcknowledged)) {
     const why = license.tier === "reject" ? license.message : undefined;
     return { code: "license_refused", error: why ?? "package.json#license must name a license that needs no copyleft acknowledgement (for example MIT)." };
   }

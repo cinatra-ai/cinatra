@@ -48,7 +48,8 @@ import { join, relative, dirname, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildInventory, readDeclaredExtensionUniverse, assertDeclarationShapes } from "./inventory.mjs";
 import { GENERATED_MANIFEST_FILES } from "./generated-manifest-files.mjs";
-import { CONNECTOR_DESCRIPTORS } from "../../packages/connectors-catalog/src/descriptors.mjs";
+import { builtInConnectorDescriptors } from "./lib/built-in-connectors.mjs";
+import { BUILT_IN_CONNECTOR_DESCRIPTORS_KEY, CONNECTOR_DESCRIPTORS } from "../../packages/connectors-catalog/src/descriptors.mjs";
 import {
   validateFieldRendererDeclarations,
   mergeFieldRendererBindings,
@@ -1518,6 +1519,20 @@ export async function buildManifest() {
   });
   records.sort((a, b) => a.packageName.localeCompare(b.packageName));
 
+  // FAIL-CLOSED (cinatra#7137): a category has one category connector.
+  const categoryConnectors = new Map();
+  for (const r of records) {
+    const is = r.connectorConnectionDeclaration?.category?.is;
+    if (is === undefined) continue;
+    const first = categoryConnectors.get(is);
+    if (first) {
+      throw new Error(
+        `[extension-manifest] ${first} and ${r.packageName} both say that they are the category connector for "${is}" (cinatra.category.is), and a category has only one. Take the field out of one of them.`,
+      );
+    }
+    categoryConnectors.set(is, r.packageName);
+  }
+
   const connectorSetupPages = records
     .filter((r) => r.kind === "connector" && r.hasSetupPage)
     .map((r) => ({ slug: r.packageName.split("/")[1], packageName: r.packageName, resolution: r.resolution }))
@@ -2260,7 +2275,8 @@ function guardImportFor(body) {
     : "";
 }
 
-function emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules) {  const script = "scripts/extensions/generate-extension-manifest.mjs";
+export function emitServer(records, connectorEntryModules, connectorMcpModules, connectorPrimitiveHandlers, externalMcpToolboxes, widgetStreamAgents, chatWidgetModules, devSetupModules) {
+  const script = "scripts/extensions/generate-extension-manifest.mjs";
   const body = records
     .map(
       (r) =>
@@ -2413,6 +2429,7 @@ function emitServer(records, connectorEntryModules, connectorMcpModules, connect
       .map((r) => `  ${JSON.stringify(r.packageName)}: ${JSON.stringify(r.pairedBrand)},\n`)
       .join("") +
     `};\n\n` +
+    `(globalThis as Record<symbol, unknown>)[Symbol.for(${JSON.stringify(BUILT_IN_CONNECTOR_DESCRIPTORS_KEY)})] = ${JSON.stringify(builtInConnectorDescriptors(records))};\n\n` +
     `// Every loader-map entry below carries the generator-owned presence\n` +
     `// classification: resolution "required" (cinatra.systemExtensions member —\n` +
     `// unguarded import, absence fails loudly) | "guardedOptional" (loader\n` +

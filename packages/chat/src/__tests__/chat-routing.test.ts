@@ -8,7 +8,7 @@ import {
   countMentions,
   shouldEnterSlackModeOnSend,
   applyExternalMentionsToMessages,
-  applyHostRuntimeMentionToMessages,
+  attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
 } from "../chat-routing";
@@ -46,20 +46,31 @@ describe("countMentions / shouldEnterSlackModeOnSend", () => {
 });
 
 describe("mention transforms", () => {
-  it("attaches mentions + pending mentionState to the sent user message only", () => {
+  it("attaches the mentions to the sent user message only, and no delivery mark", () => {
     const other: UiMessage = { id: "a0", role: "assistant", content: "prev" };
+    // red-first-expect: to be undefined
     const m = mention();
     const next = applyExternalMentionsToMessages([other, userMsg()], "u1", [m]);
     expect(next[0]).toBe(other);
     expect(next[1].mentions).toEqual([m]);
-    expect(next[1].mentionState).toEqual({ "au-1": "pending" });
+    expect(next[1].mentionState).toBeUndefined();
   });
 
-  it("attaches the host-runtime assistant mention without mentionState", () => {
-    const m = mention({ handle: "openai" });
-    const next = applyHostRuntimeMentionToMessages([userMsg()], "u1", m);
-    expect(next[0].mentions).toEqual([m]);
-    expect(next[0].mentionState).toBeUndefined();
+  it("writes who sent the message for an outside assistant, and not for one that answers in the chat: a later save would ask that one again once it answers from outside", () => {
+    // red-first-expect: to deeply equal
+    const m = mention();
+    const routed = [{ externalMentions: [m] }, { hostRuntimeMention: m }, { hostRuntimeMention: m, answersForChat: "au-1" }].map((names) =>
+      attachRoutingMentionsToMessage([userMsg()], "u1", { shouldCallLlm: true, askedBy: "bea", ...names })[0]);
+    expect(routed.map((message) => [message.mentions, message.askedBy])).toEqual([[[m], { "au-1": "bea" }], [[m], undefined], [[m], undefined]]);
+  });
+
+  it("writes the outside assistants and the one that answers in the chat together", () => {
+    // red-first-expect: to deeply equal
+    const [message] = attachRoutingMentionsToMessage([userMsg()], "u1", {
+      shouldCallLlm: true, askedBy: "bea", externalMentions: [mention({ handle: "outside" })], hostRuntimeMention: mention({ handle: "inside", assistantUserId: "au-2" }),
+    });
+    expect(message.mentions?.map((m) => m.handle)).toEqual(["outside", "inside"]);
+    expect(message.askedBy).toEqual({ "au-1": "bea" });
   });
 
   it("collects only non-empty assistantUserIds", () => {

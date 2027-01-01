@@ -24,6 +24,12 @@ import { buildAssignmentScopeSnapshot } from "../../../packages/agents/src/assig
 const AGENT = "@cinatra-ai/cinatra-assistant";
 const THREAD = "thread_abc";
 const ORG = "org_1";
+const PERSON = { userId: "user_1", platformRole: "member" } as const;
+/** The person can read the project of the snapshot below. */
+const readGrants = (async () => ({
+  projectGrants: [{ projectId: "proj_1", effectiveRole: "read", accessSource: "user" }],
+  teamIds: [],
+})) as never;
 
 const SNAPSHOT = buildAssignmentScopeSnapshot({
   orgId: ORG,
@@ -58,9 +64,10 @@ describe("the assistant's scope comes from the THREAD's immutable snapshot", () 
   it("hands the thread's frozen payload and its organization to the shared tier", async () => {
     const { seen, resolveTier } = tierSpy(["assigned-1"]);
     const out = await resolveAssistantAssignedSkillIds(
-      { agentId: AGENT, sessionId: THREAD },
+      { agentId: AGENT, sessionId: THREAD, ...PERSON },
       {
         readThreadScope: () => ({ snapshot: SNAPSHOT, orgId: ORG }),
+        readGrants,
         resolveTier,
       },
     );
@@ -74,7 +81,7 @@ describe("the assistant's scope comes from the THREAD's immutable snapshot", () 
     const asked: string[] = [];
     const { resolveTier } = tierSpy();
     await resolveAssistantAssignedSkillIds(
-      { agentId: AGENT, sessionId: THREAD },
+      { agentId: AGENT, sessionId: THREAD, ...PERSON },
       {
         readThreadScope: (threadId) => {
           asked.push(threadId);
@@ -89,7 +96,7 @@ describe("the assistant's scope comes from the THREAD's immutable snapshot", () 
   it("a session that names no thread (a per-turn binding) carries NO scope", async () => {
     const { seen, resolveTier } = tierSpy();
     await resolveAssistantAssignedSkillIds(
-      { agentId: AGENT, sessionId: "assistant-turn:1234" },
+      { agentId: AGENT, sessionId: "assistant-turn:1234", ...PERSON },
       { readThreadScope: () => null, resolveTier },
     );
     expect(seen[0].runScope).toEqual({ snapshot: undefined, durableOrgId: null });
@@ -98,7 +105,7 @@ describe("the assistant's scope comes from the THREAD's immutable snapshot", () 
   it("a thread row with no snapshot still floors on the thread's own organization", async () => {
     const { seen, resolveTier } = tierSpy();
     await resolveAssistantAssignedSkillIds(
-      { agentId: AGENT, sessionId: THREAD },
+      { agentId: AGENT, sessionId: THREAD, ...PERSON },
       { readThreadScope: () => ({ snapshot: null, orgId: ORG }), resolveTier },
     );
     expect(seen[0].runScope).toEqual({ snapshot: undefined, durableOrgId: ORG });
@@ -109,7 +116,7 @@ describe("the assistant's package is taken as it is", () => {
   it("hands the tier the package as resolved, with no lookup among the installed agents", async () => {
     let resolution: unknown;
     await resolveAssistantAssignedSkillIds(
-      { agentId: AGENT, sessionId: THREAD },
+      { agentId: AGENT, sessionId: THREAD, ...PERSON },
       {
         readThreadScope: () => null,
         resolveTier: (async (agentId: string, _population: unknown, deps: { resolveAgentPackage?: (id: string) => Promise<unknown> }) => {
@@ -128,24 +135,41 @@ describe("fail-closed, never fatal", () => {
     const { resolveTier } = tierSpy(["x"]);
     expect(
       await resolveAssistantAssignedSkillIds(
-        { agentId: "", sessionId: THREAD },
+        { agentId: "", sessionId: THREAD, ...PERSON },
         { readThreadScope: read, resolveTier },
       ),
     ).toEqual([]);
     expect(
       await resolveAssistantAssignedSkillIds(
-        { agentId: AGENT, sessionId: "  " },
+        { agentId: AGENT, sessionId: "  ", ...PERSON },
         { readThreadScope: read, resolveTier },
       ),
     ).toEqual([]);
     expect(read).not.toHaveBeenCalled();
   });
 
-  it("the tier's own degraded arm surfaces as the empty set, not as a throw", async () => {
+  it("grants that cannot be read leave out the project and keep the other scopes", async () => {
+    const { seen, resolveTier } = tierSpy(["assigned-1"]);
     const out = await resolveAssistantAssignedSkillIds(
-      { agentId: AGENT, sessionId: THREAD },
+      { agentId: AGENT, sessionId: THREAD, ...PERSON },
       {
         readThreadScope: () => ({ snapshot: SNAPSHOT, orgId: ORG }),
+        readGrants: async () => {
+          throw new Error("no answer");
+        },
+        resolveTier,
+      },
+    );
+    expect(out).toEqual(["assigned-1"]);
+    expect(seen[0].runScope).toEqual({ snapshot: { ...SNAPSHOT, projectId: undefined }, durableOrgId: ORG });
+  });
+
+  it("the tier's own degraded arm surfaces as the empty set, not as a throw", async () => {
+    const out = await resolveAssistantAssignedSkillIds(
+      { agentId: AGENT, sessionId: THREAD, ...PERSON },
+      {
+        readThreadScope: () => ({ snapshot: SNAPSHOT, orgId: ORG }),
+        readGrants,
         resolveTier: (async () => ({
           skillIds: [],
           agentPackageName: AGENT,

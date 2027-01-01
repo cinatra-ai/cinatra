@@ -731,7 +731,8 @@ describe("syncCinatraDevExtensions — a devExtensions entry naming a skillFolde
     writeFileSync(path.join(src, repoName, "README.md"), "# skills\n");
     writeFileSync(path.join(folder, "SKILL.md"), "---\nname: sample-guide\n---\nGuide.\n");
     const file = path.join(work, "upstream.tgz");
-    tar.c({ gzip: true, cwd: src, file, sync: true, portable: true }, [repoName]);
+    // red-first-expect: createSync is not a function
+    tar.createSync({ gzip: true, cwd: src, file, portable: true }, [repoName]);
     return { gz: readFileSync(file), treeSha256: computeTreeSha256FromDir(folder) };
   }
 

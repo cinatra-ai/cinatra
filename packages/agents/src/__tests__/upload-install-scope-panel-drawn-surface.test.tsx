@@ -1,3 +1,4 @@
+// red-first-expect: Unable to find an element by: [data-testid="upload-install-scope"]
 // red-first-expect: Element type is invalid
 // @vitest-environment jsdom
 /**
@@ -86,7 +87,7 @@ const actions = vi.hoisted(() => ({
   installSuppliedArchiveAction: vi.fn(),
   readSuppliedUploadConsentPromptAction: vi.fn(async () => null),
 }));
-vi.mock("../supplied-install-actions", () => actions);
+vi.mock("../supplied-install-server-actions", () => actions);
 
 const toastState = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), warning: vi.fn() }));
 vi.mock("@/lib/cinatra-toast", () => ({ toast: toastState }));

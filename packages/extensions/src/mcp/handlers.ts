@@ -6,7 +6,7 @@ import {
 } from "../utils";
 import { assertPackageVisible } from "../package-visibility";
 import { resolveInstallRowAnchor } from "../canonical-types";
-import { readNotInstalledDependencies, type NotInstalledDependencies } from "../manifest-dependencies";
+import { installChecks, readNotInstalledDependencies, type InstallChecks, type NotInstalledDependencies, type PackageCheck } from "../manifest-dependencies";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { getEffectiveViewerScope } from "@/lib/marketplace-credentials";
@@ -130,7 +130,7 @@ function surfaceContractViolation(
  * (NOT a key on the handlers object) so it never surfaces as an MCP tool.
  */
 type ExtensionsInstallResult =
-  | ({ success: true; packageName: string; packageVersion: string } & NotInstalledDependencies)
+  | ({ success: true; packageName: string; packageVersion: string } & InstallChecks & NotInstalledDependencies)
   | {
       success: false;
       requiresRebuild: true;
@@ -173,6 +173,7 @@ async function extensionsInstallBody(
   // (The BATCH entry derives member typeIds itself — one packument read per
   // member.)
   const dispatchVersion = resolution.resolvedVersion ?? input.packageVersion;
+  let checks: PackageCheck[];
   try {
     // DEPENDENCY-BATCH entry (#180): missing required runtime/install-time
     // dependencies install DEPENDENCIES-FIRST (persisted ledger,
@@ -181,11 +182,11 @@ async function extensionsInstallBody(
     const { installExtensionWithDependencies } = await import(
       "@/lib/extension-install-batch"
     );
-    await installExtensionWithDependencies({
+    ({ checks } = await installExtensionWithDependencies({
       packageName: input.packageName,
       version: dispatchVersion,
       actor,
-    });
+    }));
   } catch (err) {
     // Connector model-B / hot-install: a `requires-rebuild` outcome is a
     // structured refusal (host rebuild needed; the batch already compensated
@@ -203,6 +204,7 @@ async function extensionsInstallBody(
     success: true,
     packageName: input.packageName,
     packageVersion: dispatchVersion,
+    ...installChecks(input.packageName, checks),
     ...(await readNotInstalledDependencies(
       input.packageName,
       async () => {

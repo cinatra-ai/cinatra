@@ -6,7 +6,7 @@
     "apiVersion": "cinatra.ai/v1",
     "kind": "connector",
     "sdkAbiRange": "^2",
-    "uiSurface": "bundled-react",
+    "serverEntry": "./register.mjs",
     "settingsOwner": "installation"
   }
 }

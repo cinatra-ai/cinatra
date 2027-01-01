@@ -45,6 +45,9 @@
 //
 //        exact-container id → unbound id → exact-container slug → unbound slug
 //
+//      A miss of an unbound lookup asks its exact-container twin once more:
+//      another request can have bound the thread in between (cinatra#9008).
+//
 //      Unbound-id sits BEFORE the slug lookup so #2589's id-precedence rule is
 //      preserved for unbound rows too; unbound-slug sits LAST so an EXPLICIT
 //      binding always beats the implicit alias. The unbound deps take NO
@@ -53,7 +56,7 @@
 //      production dep, enforces the implicit-default gate. The production dep
 //      additionally performs a BEST-EFFORT, idempotent repair that makes the
 //      implicit binding explicit; resolution NEVER depends on that write
-//      succeeding (see assistant-thread-store.ts's implicit-default section).
+//      succeeding (see `repairImplicitDefaultThreadBinding` in assistant-thread-snapshot.ts).
 //
 // The guard LOGIC is dependency-injected (registry read / instance auth / thread
 // lookup are the DATA sources), so the whole decision is unit-testable without a
@@ -218,30 +221,32 @@ export async function resolveChatRoute(
       route.instance == null &&
       canonicalPackageName.toLowerCase() === DEFAULT_ASSISTANT_PACKAGE.toLowerCase();
 
-    threadId = await deps.resolveThreadIdById(
-      canonicalPackageName,
-      route.instance ?? null,
-      route.titleSlug,
-    );
+    const { titleSlug } = route;
+    const byIdInContainer = () =>
+      deps.resolveThreadIdById(canonicalPackageName, route.instance ?? null, titleSlug);
+    const bySlugInContainer = () =>
+      deps.resolveThreadIdBySlug(canonicalPackageName, route.instance ?? null, titleSlug);
+
+    // Between a miss in the container and the miss of its unbound twin, another request
+    // for the same chat can record the default assistant on it: the chat was then still
+    // unbound for the first and is already bound for the second. So the container is
+    // asked once more after the twin (cinatra#9008).
+    threadId = await byIdInContainer();
     if (!threadId && implicitDefaultRoute) {
       // An UNBOUND thread the actor OWNS, addressed by its id. BEFORE the slug
       // lookup so #2589's id-precedence rule survives intact: a (legacy)
       // UUID-shaped title_slug in this container must never shadow the thread
       // whose actual id that segment is.
-      threadId = (await deps.resolveUnboundThreadIdById?.(route.titleSlug)) ?? null;
+      threadId = (await deps.resolveUnboundThreadIdById?.(titleSlug)) ?? (await byIdInContainer());
     }
     if (!threadId) {
       // No thread owns this segment as its id — fall back to a title-slug match.
-      threadId = await deps.resolveThreadIdBySlug(
-        canonicalPackageName,
-        route.instance ?? null,
-        route.titleSlug,
-      );
+      threadId = await bySlugInContainer();
     }
     if (!threadId && implicitDefaultRoute) {
       // LAST: an UNBOUND thread the actor OWNS, addressed by its title_slug.
       // Last by design — an EXPLICIT binding always beats the implicit alias.
-      threadId = (await deps.resolveUnboundThreadIdBySlug?.(route.titleSlug)) ?? null;
+      threadId = (await deps.resolveUnboundThreadIdBySlug?.(titleSlug)) ?? (await bySlugInContainer());
     }
     if (!threadId) return NOT_FOUND; // no such thread in this container → 404-hide
   }
@@ -409,8 +414,8 @@ async function resolveThreadIdBySlugForContainer(
   instanceId: string | null,
   titleSlug: string,
 ): Promise<string | null> {
-  const { getAssistantThreadBySlug } = await import("@/lib/assistant-thread-store");
-  return getAssistantThreadBySlug(packageName, instanceId, titleSlug)?.id ?? null;
+  const { getAssistantThreadBySlug } = await import("@/lib/assistant-thread-snapshot");
+  return (await getAssistantThreadBySlug(packageName, instanceId, titleSlug))?.id ?? null;
 }
 
 /** Container-scoped thread id → thread id (cinatra#2562's pre-slug fallback). */
@@ -419,8 +424,8 @@ async function resolveThreadIdByIdForContainer(
   instanceId: string | null,
   threadId: string,
 ): Promise<string | null> {
-  const { getAssistantThreadByIdInContainer } = await import("@/lib/assistant-thread-store");
-  return getAssistantThreadByIdInContainer(packageName, instanceId, threadId)?.id ?? null;
+  const { getAssistantThreadByIdInContainer } = await import("@/lib/assistant-thread-snapshot");
+  return (await getAssistantThreadByIdInContainer(packageName, instanceId, threadId))?.id ?? null;
 }
 
 /** The CURRENT actor for an implicit-default unbound lookup (cinatra#2642):
@@ -451,11 +456,11 @@ async function resolveUnboundThreadIdByIdForCurrentActor(
   const actor = await currentUnboundThreadActor();
   if (!actor) return null;
   const { getOwnedUnboundAssistantThreadById, repairImplicitDefaultThreadBinding } = await import(
-    "@/lib/assistant-thread-store"
+    "@/lib/assistant-thread-snapshot"
   );
-  const thread = getOwnedUnboundAssistantThreadById(threadId, actor);
+  const thread = await getOwnedUnboundAssistantThreadById(threadId, actor);
   if (!thread) return null;
-  repairImplicitDefaultThreadBinding(thread.id, actor);
+  await repairImplicitDefaultThreadBinding(thread.id, actor);
   return thread.id;
 }
 
@@ -466,11 +471,11 @@ async function resolveUnboundThreadIdBySlugForCurrentActor(
   const actor = await currentUnboundThreadActor();
   if (!actor) return null;
   const { getOwnedUnboundAssistantThreadBySlug, repairImplicitDefaultThreadBinding } = await import(
-    "@/lib/assistant-thread-store"
+    "@/lib/assistant-thread-snapshot"
   );
-  const thread = getOwnedUnboundAssistantThreadBySlug(titleSlug, actor);
+  const thread = await getOwnedUnboundAssistantThreadBySlug(titleSlug, actor);
   if (!thread) return null;
-  repairImplicitDefaultThreadBinding(thread.id, actor);
+  await repairImplicitDefaultThreadBinding(thread.id, actor);
   return thread.id;
 }
 
@@ -514,7 +519,7 @@ export async function readChatThreadNameForCurrentActor(threadId: string): Promi
     const actorUserId = session?.user?.id ?? "";
     if (!session || !actorUserId) return unavailable;
     const { readAssistantThreadPayloadForActor } = await import("@/lib/assistant-thread-read");
-    const payload = readAssistantThreadPayloadForActor({
+    const payload = await readAssistantThreadPayloadForActor({
       threadId,
       actorUserId,
       isPlatformAdmin: isPlatformAdmin(session),
@@ -548,7 +553,7 @@ export async function chatThreadOpenedFor(
 ): Promise<string | null> {
   const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
   const { getOwnedUnboundAssistantThreadById, getOwnedUnboundAssistantThreadBySlug } = await import(
-    "@/lib/assistant-thread-store"
+    "@/lib/assistant-thread-snapshot"
   );
   const resolution = await resolveChatRoute(path.split("/").slice(2), {
     readVisibleRegistry: async () =>
@@ -561,9 +566,9 @@ export async function chatThreadOpenedFor(
     resolveThreadIdBySlug: resolveThreadIdBySlugForContainer,
     resolveThreadIdById: resolveThreadIdByIdForContainer,
     resolveUnboundThreadIdById: async (threadId) =>
-      getOwnedUnboundAssistantThreadById(threadId, actor)?.id ?? null,
+      (await getOwnedUnboundAssistantThreadById(threadId, actor))?.id ?? null,
     resolveUnboundThreadIdBySlug: async (titleSlug) =>
-      getOwnedUnboundAssistantThreadBySlug(titleSlug, actor)?.id ?? null,
+      (await getOwnedUnboundAssistantThreadBySlug(titleSlug, actor))?.id ?? null,
   });
   return resolution.kind === "resolved" ? resolution.threadId : null;
 }

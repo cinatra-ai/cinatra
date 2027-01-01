@@ -105,7 +105,7 @@ const FROM_TEMPLATE = {
     ownerId: "org-1", agentDependencies: null, origin: null, createdAt: new Date(), updatedAt: new Date(),
   },
   version: { id: "ver-test", templateId: "tpl-test", versionNumber: 1, contentHash: "abc", snapshot: {}, createdAt: new Date() },
-  semver: VERSION, title: "Made up", riskLevel: "low", toolAccess: [], hasApprovalGates: false,
+  semver: VERSION, license: "MIT", title: "Made up", riskLevel: "low", toolAccess: [], hasApprovalGates: false,
 } as unknown as BuildAgentPackageInput;
 
 describe("an agent published from its template", () => {

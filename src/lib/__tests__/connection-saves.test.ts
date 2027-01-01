@@ -2,6 +2,9 @@
 // pinned extensions loaded. Three claims: a key of the connect flow can be saved by the requests that the screens
 // send, with a connection that has only the fields of one kind of credential; such a save leaves the saved
 // connections of the other keys as they were; and a key that does not exist is refused and stores nothing.
+// Three more are about the save handlers that the connectors register: core registers none, and each of them takes
+// the shared save of a key of its own; it is handed that save as it was asked for; and a refused key asks neither the
+// connection service, nor any other address, nor a handler.
 // A key of the connect flow is one with `usesConnectUI` in the connection service's own definitions; the save
 // request refuses every other one, whatever a screen says. One of them that the request answers as it does a key
 // that does not exist is left out: its connector saves in a way of its own. No key of the table below
@@ -10,12 +13,17 @@
 // the services that a save asks about the account. An address that none of them has gets their 404.
 // In the run with only the required extensions on disk, the keys of the connectors that are there are judged;
 // everywhere else a missing one fails the test, or skips it where the extensions are not required.
+// red-first-pin: has save handlers of connectors only, and each takes a shared save of a key that its own package alone declares
+// red-first-pin: hands a handler the save as it was asked for, once
+// red-first-pin: asks nothing of a service or of a handler for a refused key
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NangoConnectionMaterializer, NangoConnectionMaterializerInput } from "@cinatra-ai/sdk-extensions";
+import { NANGO_CONNECTION_MATERIALIZER_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { POLICY_VERSION } from "@/lib/authz/actor-context";
 import { readStoredConnectionRecords } from "@/lib/connection-use-gate";
 import type { requireNangoSystem as RequireSystem } from "@/lib/nango-system";
@@ -107,6 +115,7 @@ const credentials = {
   BASIC: { type: "BASIC", username: "probe", password: "probe-password" },
   OAUTH2: { type: "OAUTH2", access_token: token, expires_at: "2099-01-01T00:00:00.000Z", raw: { access_token: token, token_type: "Bearer" } },
   API_KEY: { type: "API_KEY", apiKey: "probe-key" },
+  TWO_STEP: { type: "TWO_STEP", token, expires_at: "2099-01-01T00:00:00.000Z", raw: { access_token: token }, client_id: "probe", client_secret: "probe" },
 };
 type Kind = keyof typeof credentials;
 const kinds = Object.keys(credentials) as Kind[];
@@ -116,29 +125,39 @@ let kind: Kind = "BASIC";
 let provider = "";
 /**
  * The keys that the connect flow saves today, each with its provider key, the kind of credential that its connection
- * has, and the service that answers with a profile of the account. Written out here, because the connection service,
+ * has, the name that the connection service has for the service behind it, and the one that answers with a profile of the account. Written out here, because the connection service,
  * whose definitions and answers would say the same, is what this test judges. One key of today is not in the table:
  * it is saved as a later one would be, with the kind that works and under the provider key of those definitions.
+ * `handled` names the scopes in which a save goes through a save handler today; in the other one it does not.
  */
-const savedToday: Record<string, { providerConfigKey: string; kind: Kind; account?: "google" | "linkedIn" }> = {
-  apollo: { providerConfigKey: "cinatra-apollo", kind: "API_KEY" },
-  github: { providerConfigKey: "cinatra-github", kind: "OAUTH2" },
-  gmail: { providerConfigKey: "cinatra-gmail", kind: "OAUTH2", account: "google" },
-  googleCalendar: { providerConfigKey: "cinatra-google-calendar", kind: "OAUTH2", account: "google" },
-  googleOAuth: { providerConfigKey: "cinatra-google-oauth", kind: "OAUTH2", account: "google" },
-  linkedin: { providerConfigKey: "cinatra-linkedin", kind: "OAUTH2", account: "linkedIn" },
-  openai: { providerConfigKey: "cinatra-openai", kind: "API_KEY" },
-  wordpress: { providerConfigKey: "cinatra-wordpress", kind: "BASIC" },
-  youtube: { providerConfigKey: "cinatra-youtube", kind: "OAUTH2", account: "google" },
+const savedToday: Record<string, { providerConfigKey: string; kind: Kind; provider: string; account?: "google" | "linkedIn"; handled?: Array<"app" | "user"> }> = {
+  apollo: { providerConfigKey: "cinatra-apollo", kind: "API_KEY", provider: "apollo" },
+  github: { providerConfigKey: "cinatra-github", kind: "OAUTH2", provider: "github" },
+  gmail: { providerConfigKey: "cinatra-gmail", kind: "OAUTH2", provider: "google-mail", account: "google" },
+  googleCalendar: { providerConfigKey: "cinatra-google-calendar", kind: "OAUTH2", provider: "google-calendar", account: "google" },
+  googleOAuth: { providerConfigKey: "cinatra-google-oauth", kind: "OAUTH2", provider: "google", account: "google" },
+  linkedin: { providerConfigKey: "cinatra-linkedin", kind: "OAUTH2", provider: "linkedin", account: "linkedIn", handled: ["app"] },
+  openai: { providerConfigKey: "cinatra-openai", kind: "API_KEY", provider: "openai" },
+  wordpress: { providerConfigKey: "cinatra-wordpress", kind: "BASIC", provider: "private-api-basic", handled: ["app", "user"] },
+  youtube: { providerConfigKey: "cinatra-youtube", kind: "OAUTH2", provider: "youtube", account: "google" },
 };
-/** Whose account the connection is that the connection service has now. */
-const account = () => Object.values(savedToday).find((saved) => saved.providerConfigKey === provider)?.account;
+/** The kind of credential of a key, and every kind for one that is not in the table. */
+const kindsOf = (key: string) => (savedToday[key] ? [savedToday[key].kind] : kinds);
+/** The key of the connection that the connection service has now, when it is one of the table. */
+const savedNow = () => Object.values(savedToday).find((saved) => saved.providerConfigKey === provider);
+/** Whose account that connection is. */
+const account = () => savedNow()?.account;
 
 const noKey = "no-such-key";
+/** Whether the person who saves manages the connectors. */
+let isManager = true;
 /** The id of the connection that the connection service has now. */
 let connectionId = "saved-connection";
 const secretKey = "probe-secret";
-const siteUrl = "https://site.example";
+/** The person who saves. No stand-in gives this id for anything but that person. */
+const person = "person-who-saves";
+/** The address of a site that does not stand at the root of its host. */
+const siteUrl = "https://site.example/blog";
 type Connected = { connectorKey: string; providerConfigKey: string; connectionId: string };
 /** What each screen sends when a connection was made, field by field, and the scope it is saved in. */
 const screens = {
@@ -151,15 +170,40 @@ const screens = {
 } as const;
 type Screen = keyof typeof screens;
 const screensOf = (key: string): Screen[] => (key === "wordpress" ? ["siteCard"] : ["card", "button"]);
+type Body = Connected & { scope?: "app" | "user"; siteUrl?: string };
+/** What these screens send, and the same for a personal connection where none of them does. */
+const bodiesOf = (from: Screen[], made: Connected): Body[] => {
+  const bodies: Body[] = from.map((screen) => screens[screen].body(made));
+  return bodies.some(({ scope }) => scope === "user") ? bodies : [...bodies, { ...bodies[0]!, scope: "user" }];
+};
 const root = join(__dirname, "../../..");
 const pinned: Array<{ name: string; sha: string }> = pinnedPacks(root);
 const missing = pinnedExtensionsNotOnDisk(root, pinned.map((pack) => pack.name));
 const requiredOnly = requiredOnlyTree();
 const incomplete = missing.length > 0 && !requiredOnly;
 
+/** Every request that was sent, to the connection service or to another address. */
+const requests: string[] = [];
+type HandlerCall = { packageName: string; input: NangoConnectionMaterializerInput; handled: boolean };
+/** Every call of a save handler. */
+const handlerCalls: HandlerCall[] = [];
+/** Whether the made-up handlers take a save. */
+let madeUpHandlersTake = false;
+
+/** For which key and in which scope the connect flow made the connection that the connection service has now. */
+let madeFor: { connectorKey: string; scope: "app" | "user" } = { connectorKey: "", scope: "app" };
+/** What the connect flow tells the connection service of who connects: for the workspace nobody in person. */
+const connectedBy = () => {
+  const tags = { connector_key: madeFor.connectorKey, app: "cinatra", scope: madeFor.scope };
+  return madeFor.scope === "user"
+    ? { end_user: { id: `cinatra-user:${person}`, display_name: "Probe", email: "probe@example.org", tags: null, organization: null }, tags: { ...tags, user_id: person } }
+    : { end_user: { id: "cinatra-local-user", display_name: "Cinatra User", email: null, tags: null, organization: null }, tags };
+};
+
 /** The connection service: the connection, and what the account's own service says of it through the proxy. */
 const service = createServer((request, response) => {
   const { pathname, searchParams } = new URL(request.url!, "http://localhost");
+  requests.push(`${request.method} ${pathname}`);
   const answer = (status: number, body: unknown) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(body));
@@ -171,9 +215,9 @@ const service = createServer((request, response) => {
   if (pathname === `/connections/${connectionId}` && searchParams.get("provider_config_key") === provider) {
     const at = "2026-01-01T00:00:00.000Z";
     return answer(200, {
-      id: 1, connection_id: connectionId, provider_config_key: provider, provider: "probe",
-      connection_config: {}, metadata: null, errors: [], tags: {}, created_at: at, updated_at: at, last_fetched_at: at,
-      end_user: { id: "probe", display_name: "Probe", email: "probe@example.org", tags: null, organization: null },
+      id: 1, connection_id: connectionId, provider_config_key: provider, provider: savedNow()?.provider ?? provider.replace(/^cinatra-|-oauth$/g, ""),
+      connection_config: {}, metadata: null, errors: [], created_at: at, updated_at: at, last_fetched_at: at,
+      ...connectedBy(),
       credentials: credentials[kind],
     });
   }
@@ -214,6 +258,12 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
   /** The keys of `savedToday` whose connector is there. */
   const due: string[] = [];
   let logs = "";
+  /** The packages that had a save handler before the extensions were loaded, and those that had one afterwards. */
+  let handlersOfCore: string[] = [];
+  let handlersOfConnectors: string[] = [];
+  /** The keys that the save refuses, each with the provider key of its definition. */
+  const refusedKeys: Array<{ key: string; providerConfigKey: string }> = [{ key: noKey, providerConfigKey: noKey }];
+  let declarersOf: (key: string) => Promise<string[]>;
 
   beforeAll(async () => {
     if (!requiredOnly) expect(missing, "Missing pinned extensions").toEqual([]);
@@ -229,33 +279,56 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       const request = new Request(...asked);
       if (request.url.startsWith(`${serverUrl}/`)) return send(request);
       const { origin, pathname, searchParams } = new URL(request.url);
+      requests.push(`${request.method} ${origin}${pathname}`);
       let address = origin + pathname;
-      if (origin === siteUrl) {
+      const atSite = `${address}/`.startsWith(`${siteUrl}/`);
+      if (atSite) {
         // The WordPress site, and only it, takes a road of its own below /wp-json or as the query `rest_route`.
-        const road = /^\/(index\.php)?$/.test(pathname) ? searchParams.get("rest_route") : /^\/wp-json(\/.*)$/.exec(pathname)?.[1];
-        address = `${origin}/wp-json${road ?? ""}`;
+        const below = address.slice(siteUrl.length);
+        const road = /^(\/(index\.php)?)?$/.test(below) ? searchParams.get("rest_route") : /^\/wp-json(\/.*)$/.exec(below)?.[1];
+        address = `${siteUrl}/wp-json${road ?? ""}`;
       }
       const [authorization, body, status = 200] = (request.method === "GET" && outside.get(address)) || [];
       if (!authorization) return Response.json({ message: "Not found" }, { status: 404 });
       // LinkedIn does not know the token of another service's account.
-      const own = origin === siteUrl || account() === "linkedIn";
+      const own = atSite || account() === "linkedIn";
       return own && request.headers.get("authorization") === authorization
         ? Response.json(body, { status })
         : Response.json({ message: "Unauthorized" }, { status: 401 });
     });
     // The signed-in user who saves, with an active organization.
     vi.spyOn(await import("@/lib/auth-session"), "getActorContext").mockResolvedValue(
-      { principalType: "HumanUser", principalId: "probe", organizationId: "probe-organization", authSource: "ui", policyVersion: POLICY_VERSION });
+      { principalType: "HumanUser", principalId: person, organizationId: "probe-organization", authSource: "ui", policyVersion: POLICY_VERSION });
 
     // Core's own registrations, as the server's start imports them, and then the extensions.
     const start = readFileSync(join(root, "src/instrumentation.node.ts"), "utf8");
     const modules = [...start.matchAll(/^import\s+"(@\/lib\/register-[^"]+)";/gm)].map(([, name]) => name!);
     expect(modules).toContain("@/lib/register-host-connector-services");
     for (const name of modules) await import(/* @vite-ignore */ name);
+    const { registerCapabilityProvider, resolveCapabilityProviders } = await import("@/lib/extension-capabilities-registry");
+    const handlers = () => resolveCapabilityProviders(NANGO_CONNECTION_MATERIALIZER_CAPABILITY);
+    handlersOfCore = handlers().map(({ packageName }) => packageName);
     const { loadStaticBundleExtensions } = await import("@/lib/static-bundle-loader");
     const loaded = await loadStaticBundleExtensions();
     expect(loaded.filter((result) => result.status === "failed")).toEqual([]);
     const registered = new Set(loaded.filter((result) => result.status === "registered").map((result) => result.packageName));
+
+    handlersOfConnectors = handlers().map(({ packageName }) => packageName);
+    /** Registers the handler of a package again, inside a frame that books each call. The object itself stays as it is. */
+    const book = (packageName: string, impl: NangoConnectionMaterializer) =>
+      registerCapabilityProvider(NANGO_CONNECTION_MATERIALIZER_CAPABILITY, {
+        packageName,
+        impl: {
+          materialize: async (input: NangoConnectionMaterializerInput) => {
+            const call = { packageName, input: { ...input }, handled: false };
+            handlerCalls.push(call);
+            const answer = await impl.materialize(input);
+            call.handled = answer?.handled;
+            return answer;
+          },
+        },
+      });
+    for (const { packageName, impl } of handlers()) book(packageName, impl as NangoConnectionMaterializer);
 
     // The pinned manifests stand in for the install records. No connection has an owner yet.
     const { readConnectionKeyDeclarers, setConnectionOwnershipReaders } = await import("@/lib/extension-capabilities-registry");
@@ -264,13 +337,16 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       .map(({ pack, cinatra }) => ({ kind: "connector", status: "active", packageName: pack.name, connectorConnectionDeclaration: cinatra }));
     // One more connector owns the key that does not exist, so that the save request itself answers for it.
     records.push({ kind: "connector", status: "active", packageName: "no-such-connector", connectorConnectionDeclaration: { connectionKeys: [noKey] } });
-    setConnectionOwnershipReaders({ listConnectorRecords: async () => records, readConnectionIdentity: async () => null });
+    setConnectionOwnershipReaders({ listConnectorRecords: async () => records, readConnectionIdentity: async () => null, mayManageConnector: async () => isManager });
 
     const { requireNangoSystem } = await import("@/lib/nango-system");
     system = requireNangoSystem();
     for (const key of Object.keys(savedToday)) if (!requiredOnly || (await readConnectionKeyDeclarers(key)).length > 0) due.push(key);
     for (const { key, providerConfigKey, usesConnectUI } of Object.values(system.connectorDefinitions)) {
-      if (!usesConnectUI) continue;
+      if (!usesConnectUI) {
+        refusedKeys.push({ key, providerConfigKey });
+        continue;
+      }
       const owners = await readConnectionKeyDeclarers(key);
       // With only the required extensions on disk, the connector of a key may not be there.
       if (requiredOnly && owners.length === 0) continue;
@@ -279,16 +355,27 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       expect(owners.filter((owner) => !registered.has(owner)), `Connectors of ${key} that were not loaded`).toEqual([]);
       flowKeys.push({ key, providerConfigKey: savedToday[key]?.providerConfigKey ?? providerConfigKey });
     }
+    declarersOf = readConnectionKeyDeclarers;
+    // Where the owner of a key has no handler, a made-up one stands in, so that a question to it shows. It takes a save
+    // only in the test of the refused keys; in every other one a save that needs it fails, as it does without a handler.
+    for (const { key } of [...refusedKeys, ...flowKeys]) {
+      for (const owner of await readConnectionKeyDeclarers(key)) {
+        if (!handlers().some(({ packageName }) => packageName === owner)) book(owner, { materialize: async () => ({ handled: madeUpHandlersTake }) });
+      }
+    }
   }, 300_000);
 
   // A save starts with an empty table, and with nothing of an earlier one in the cache.
   const empty = () => {
     table.rows.clear();
     table.changes.length = 0;
+    requests.length = 0;
+    handlerCalls.length = 0;
     globalThis.__cinatraConnectorConfigCache?.clear();
   };
   beforeEach(() => {
     connectionId = "saved-connection";
+    madeUpHandlersTake = false;
     empty();
   });
 
@@ -300,17 +387,20 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
     if (logs) rmSync(logs, { recursive: true, force: true });
   });
 
-  const save = (screen: Screen, connectorKey: string, providerConfigKey: string) => {
+  const save = (screen: Screen, connectorKey: string, providerConfigKey: string) =>
+    send(screens[screen].body({ connectorKey, providerConfigKey, connectionId }), providerConfigKey);
+  const send = (body: Body, providerConfigKey: string) => {
     provider = providerConfigKey;
+    madeFor = { connectorKey: body.connectorKey, scope: body.scope ?? "app" };
     return system.handleNangoConnectionSaveRequest(
       new Request("https://app.example/api/nango/connections/save", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(screens[screen].body({ connectorKey, providerConfigKey, connectionId })),
+        body: JSON.stringify(body),
       }),
-      { userId: "probe" },
+      { userId: person },
     );
   };
 
@@ -320,7 +410,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
   const attempt = async (screen: Screen, key: string, providerConfigKey: string) => {
     const answers: string[] = [];
     let done = false;
-    for (kind of savedToday[key] ? [savedToday[key].kind] : kinds) {
+    for (kind of kindsOf(key)) {
       empty();
       const answer = await save(screen, key, providerConfigKey);
       answers.push(JSON.stringify(answer));
@@ -351,7 +441,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       judged.push(key);
       for (const { screen, answers, saved } of given) {
         const { scope } = screens[screen];
-        const user = scope === "user" ? { userId: "probe" } : {};
+        const user = scope === "user" ? { userId: person } : {};
         expect.soft(saved, `${key} ${screen}: ${answers.join(" ")}`).toEqual(
           [expect.objectContaining({ connectorKey: key, connectionId, providerConfigKey, scope, ...user })]);
       }
@@ -386,6 +476,90 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
       }
     }
   }, 120_000);
+
+  it("has save handlers of connectors only, and each takes a shared save of a key that its own package alone declares", async () => {
+    expect(handlersOfCore, "Save handlers that core registers").toEqual([]);
+    const taking = new Set<string>();
+    for (const { key, providerConfigKey } of flowKeys) {
+      for (kind of kindsOf(key)) {
+        empty();
+        await save(screensOf(key)[0]!, key, providerConfigKey);
+        for (const { packageName, handled } of handlerCalls) {
+          expect(await declarersOf(key), key).toEqual([packageName]);
+          if (handled) taking.add(packageName);
+        }
+      }
+    }
+    // One that is never asked, as a second one for the same key, takes no save.
+    expect([...taking].sort()).toEqual([...handlersOfConnectors].sort());
+  }, 120_000);
+
+  it("hands a handler the save as it was asked for, once", async () => {
+    for (const { key, providerConfigKey } of flowKeys) {
+      const owner = (await declarersOf(key)).join(" and ");
+      // A key that is not in the table is saved with each kind of credential, for the first one that works may not be its own.
+      for (const body of bodiesOf(screensOf(key), { connectorKey: key, providerConfigKey, connectionId })) {
+        const { scope = "app" } = body;
+        for (kind of kindsOf(key)) {
+          empty();
+          const answer = await send(body, providerConfigKey);
+          // The owner's handler, which took the save unless the save failed.
+          const call = { packageName: owner, input: { ...body, scope, ...(scope === "user" ? { userId: person } : {}) }, handled: succeeded(answer) };
+          // A key without a handler today may get one later, so there one call is fine too. Two never are.
+          const handled = savedToday[key]?.handled;
+          const none = handled ? !handled.includes(scope) : handlerCalls.length === 0;
+          expect(handlerCalls, `${key} ${scope}: ${JSON.stringify(answer)}`).toEqual(none ? [] : [call]);
+          // What was asked is booked: a save that was let through has asked for its connection.
+          if (succeeded(answer)) expect(requests, `${key} ${scope}`).toContain(`GET /connections/${connectionId}`);
+          if (savedToday[key]) expect(succeeded(answer), `${key} ${scope}: ${JSON.stringify(answer)}`).toBe(true);
+        }
+      }
+    }
+  }, 120_000);
+
+  it("asks nothing of a service or of a handler for a refused key", async () => {
+    madeUpHandlersTake = true;
+    // Each refused key with its own provider key, the one that does not exist also with that of a connector, and each
+    // key of the connect flow with the provider key of the next one.
+    const refused = [
+      ...refusedKeys,
+      ...flowKeys.slice(0, 1).map(({ providerConfigKey }) => ({ key: noKey, providerConfigKey })),
+      ...(flowKeys.length > 1 ? flowKeys.map(({ key }, at) => ({ key, providerConfigKey: flowKeys[(at + 1) % flowKeys.length]!.providerConfigKey })) : []),
+    ];
+    for (const { key, providerConfigKey } of refused) {
+      const made = { connectorKey: key, providerConfigKey, connectionId };
+      // The bodies of all screens, for a refused key has none of its own.
+      for (const sent of [...bodiesOf(["card", "button"], made), ...bodiesOf(["siteCard"], made)]) {
+        for (kind of kinds) {
+          empty();
+          const { status = 200, body } = await send(sent, providerConfigKey);
+          expect([status >= 400, body.success === true], `${JSON.stringify(sent)}: ${JSON.stringify(body)}`).toEqual([true, false]);
+          expect({ requests, handlerCalls, changes: table.changes }, JSON.stringify(sent)).toEqual({ requests: [], handlerCalls: [], changes: [] });
+        }
+      }
+    }
+  }, 120_000);
+
+  it("the one connection of the installation is replaced by a manager only", async ({ skip }) => {
+    const key = "github";
+    skip(requiredOnly && !due.includes(key), "With only the required extensions on disk, its connector is not there.");
+    const { providerConfigKey } = savedToday[key]!;
+    kind = savedToday[key]!.kind;
+    const ids = async () => ((await readStoredConnectionRecords())?.[key] as { connectionId: string }[]).map((saved) => saved.connectionId);
+    try {
+      // A manager saves it for the workspace, and then as a connection of their own.
+      for (const [screen, manager, id, status, after] of [
+        ["card", true, "first", 200, "first"], ["button", false, "second", 409, "first"],
+        ["button", true, "third", 200, "third"], ["button", false, "fourth", 409, "third"], ["card", false, "fourth", 409, "third"],
+      ] as const) {
+        isManager = manager;
+        connectionId = id;
+        expect([(await save(screen, key, providerConfigKey)).status ?? 200, await ids()]).toEqual([status, [after]]);
+      }
+    } finally {
+      isManager = true;
+    }
+  });
 
   const refusals = (["card", "button"] as const).flatMap((screen) => kinds.map((given) => [screen, given] as const));
   it.each(refusals)("is refused for a key that does not exist, and stores nothing (%s, %s)", async (screen, given) => {

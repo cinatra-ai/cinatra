@@ -169,7 +169,7 @@ describe("perpetual-system-loops-gate — runGate against the real repo (live sm
         "GRAPHITI_PROJECTION_REPAIR",
         "ARTIFACT_PROVIDER_CACHE_EVICT",
         "AUDIT_RETENTION_ENFORCE",
-        "LITELLM_PRICING_SYNC",
+        "MODEL_PRICE_LIST_SYNC",
       ]),
     );
   });

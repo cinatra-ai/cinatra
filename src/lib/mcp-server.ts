@@ -36,7 +36,6 @@ import { createScheduleProposalMcpModule } from "@/lib/lifecycle/schedule-propos
 import { createConnectorInventoryMcpModule } from "@/lib/connector-inventory-mcp";
 import { createAssistantMcpModule } from "@/lib/assistant-mcp";
 import { createProjectsModule } from "@cinatra-ai/projects/module";
-import { createBlogContentModule } from "@/lib/blog/integration/module";
 import { createDashboardsModule } from "@cinatra-ai/dashboards/module";
 // Vanilla drizzle-cube/mcp tools (discover, validate, load) are mounted under
 // /api/mcp with the existing Better Auth / OAuth gate.
@@ -111,7 +110,7 @@ const RESERVED_HOST_TOOL_NAMES = ["system_screen_lookup"];
 // they resolve from the generated extension manifest (loadConnectorMcpModules)
 // so no specific connector package is named on this registration path. The
 // split preserves the long-standing registration order: the connector block
-// registers between the blog-content module and the permissions module,
+// registers between the pre-connector modules and the permissions module,
 // exactly where the hand-curated list used to sit.
 const preConnectorPlatformModules = [
   createArtifactsModule(),
@@ -124,7 +123,6 @@ const preConnectorPlatformModules = [
   // source, so this module adds exactly one tool and no decide primitive.
   createMemoryPromotionModule(),
   createProjectsModule(),
-  createBlogContentModule(),
   // cinatra#2723 — `connector_inventory_list`, the platform's own read-only
   // "which connectors are live for this caller?" primitive. Deliberately in the
   // PRE-connector block: platform inventory is a HOST capability, not any one

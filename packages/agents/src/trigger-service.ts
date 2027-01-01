@@ -24,7 +24,9 @@ import {
   type TriggerType,
   type TriggerRecord,
 } from "./trigger-store";
-import { agentStartRefusalSentence, agentStartUnreadableSentence } from "./auth-policy";
+import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { agentStartRefusalSentence, agentStartUnreadableSentence, type ActorRoleHints } from "./auth-policy";
+import { readReadableRuns } from "./readable-run-ids";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
 import { naiveDatetimeToUtcMs } from "./trigger-schedule-propose";
 import { readInstallIntent } from "./trigger-schedule-proposal-store";
@@ -79,8 +81,7 @@ const isScopeDenial = (err: unknown): err is { reason: string } =>
 // Plane code. Both functions are fail-open — the trigger lifecycle is
 // authoritative for the LOCAL schedule and never throws on a PM outage.
 // trigger-service.ts is server-only and compiles inside the host bundle, so
-// "@/lib/*" resolves at runtime (the same indirection
-// external-mcp-caller.ts uses for host-resolved outbound integration).
+// "@/lib/*" resolves at runtime.
 import {
   syncRunTriggerPmTask,
   deleteRunTriggerPmTask,
@@ -161,7 +162,7 @@ const ARMING_SNAPSHOT_RUN_STATUSES: ReadonlySet<string> = new Set([
  * - `userId` MUST be present for any non-public operation. The service
  *   refuses requests with empty userId (defense in depth: even if a
  *   handler somehow forwards an empty actor, the service still rejects).
- * - `role === "admin"` enables ownership bypass for read/cancel paths
+ * - `role === "admin"` enables ownership bypass for cancel paths
  *   (operations support). For setRunTrigger this is a no-op — admins
  *   there is no override: plan (A) §7.2 as amended 2026-08-25 withdrew Run now
  *   from every surface (cinatra#2972).
@@ -968,30 +969,23 @@ export async function setRunTriggerForActor(
 // getRunTriggerForActor — read a run's trigger config on behalf of `actor`.
 // ---------------------------------------------------------------------------
 /**
- * Read a run's trigger config on behalf of `actor`.
+ * Whoever may read the run may read its schedule: the same reading as the list of schedules, for one
+ * run (cinatra#7957). Changing the schedule is another question (`isOwnerOrAdmin`).
  *
- * Enforces ownership FIRST (read parent agent_run, verify owner) BEFORE
- * returning trigger metadata. Prevents information disclosure of scheduled
- * times / cron expressions / releasedAt from non-owners and keeps trigger
- * metadata behind the same ownership check.
- *
- * Same code path is used by server actions and MCP handlers — direct calls
- * to readRunTriggerByRunId from the MCP layer would bypass this check.
+ * One statement gives the trigger and the access it is decided on. A caller can tell three answers apart: no trigger
+ * (`null`), a run that no longer exists ("run not found") and a run the caller may not read
+ * ("forbidden").
  */
 export async function getRunTriggerForActor(
-  actor: TriggerActorContext,
+  actor: PrimitiveActorContext,
   runId: string,
+  roles: ActorRoleHints | undefined,
 ): Promise<GetTriggerForActorResult> {
   if (!actor.userId) return { ok: false, error: "unauthorized" };
 
-  const run = await readAgentRunById(runId);
-  if (!run) return { ok: false, error: "run not found" };
-  if (!isOwnerOrAdmin(actor, run.runBy ?? null)) {
-    return { ok: false, error: "forbidden" };
-  }
-
-  const trigger = await readRunTriggerByRunId(runId);
-  return { ok: true, trigger };
+  const { items, hidden, schedules } = await readReadableRuns({ runId }, { actor, op: "read", roles }, { limit: 1, offset: 0 });
+  if (items.length === 0) return { ok: false, error: hidden.length > 0 ? "forbidden" : "run not found" };
+  return { ok: true, trigger: schedules.get(runId) ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -1355,6 +1349,43 @@ export function scheduleIsOver(
     trigger.releasedAt !== null &&
     TERMINAL_RUN_STATUSES.has(runStatus ?? "")
   );
+}
+
+/** What a list says about a schedule: it will start a run, it is switched off, or it starts nothing any more. */
+export type RunScheduleState = "active" | "paused" | "ended";
+
+/**
+ * The state of a schedule and the next time it starts a run (cinatra#7957). A cancelled schedule
+ * has ended, and so has a one-time start that was made or whose run ended before it. A repeated
+ * schedule starts copies, so the status of the run that holds it does not end it. Only an active
+ * schedule has a next time; an overdue one-time start, not made yet, stays active and has none.
+ */
+export async function readRunScheduleState(
+  trigger: TriggerRecord,
+  runStatus: string,
+): Promise<{ state: RunScheduleState; nextRunAt: Date | null }> {
+  const recurring = trigger.triggerType === "recurring";
+  if (trigger.stoppedAt || (!recurring && (trigger.releasedAt || TERMINAL_RUN_STATUSES.has(runStatus)))) {
+    return { state: "ended", nextRunAt: null };
+  }
+  if (!trigger.enabled) return { state: "paused", nextRunAt: null };
+  if (!recurring) {
+    const ahead = trigger.scheduledAt !== null && trigger.scheduledAt.getTime() > Date.now();
+    return { state: "active", nextRunAt: ahead ? trigger.scheduledAt : null };
+  }
+  return { state: "active", nextRunAt: await nextRecurrence(trigger) };
+}
+
+/** Null when the stored repetition cannot be read: one such row must not fail a whole list. */
+async function nextRecurrence({ cronExpression, timezone }: TriggerRecord): Promise<Date | null> {
+  if (!cronExpression) return null;
+  try {
+    const parser = resolveCronParser((await import("cron-parser")) as unknown as CronParserModule);
+    const next = parser?.parse(cronExpression, { tz: timezone }).next() as { getTime(): number } | undefined;
+    return next ? new Date(next.getTime()) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function deleteRunTriggerForActor(

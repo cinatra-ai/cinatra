@@ -44,7 +44,7 @@ export type CostSummaryRow = {
 export type CostByProviderRow = {
   provider: string;
   /**
-   * Which producer the rows came from — "llm", "apollo", "graphiti",
+   * Which producer the rows came from — "llm", "graphiti" or
    * "service" (cinatra#2582). Carried so the breakdown can say what a row COUNTS: a
    * graphiti row counts episodes handed to the knowledge-graph indexer, each of
    * which fans out to an unknown number of provider requests, and its cost is
@@ -663,7 +663,7 @@ export async function upsertModelPricingRows(rows: Array<{
 
   const pairKey = (provider: unknown, modelName: unknown) => JSON.stringify([provider, modelName]);
 
-  // Deduplicate by (provider, modelName) — last occurrence wins (LiteLLM can have dupes)
+  // Deduplicate by (provider, modelName) — last occurrence wins (a price list can have dupes)
   // Sorted, so two refreshes at the same time lock the rows in one order.
   const deduped = [...new Map(rows.map((r) => [pairKey(r.provider, r.modelName), r]))]
     .sort(([a], [b]) => (a < b ? -1 : 1))

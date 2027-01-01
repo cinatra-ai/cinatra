@@ -6,7 +6,7 @@ setup:
 
 # Demo install (cinatra#1238): a strict SUPERSET of `make setup` — development
 # runtime + the demo install profile. Brings up the bundled app profiles
-# (wordpress, drupal, twenty) and the development services the connectors declare
+# (wordpress, drupal) and the development services the connectors declare
 # (`cinatra.devServices`, scripts/dev-services.mjs), forces the sample seed, and
 # activates the demo dev-fixtures + the lazy monolithic ACME seed (fires at boot
 # once the first human admin registers). Equivalent to
