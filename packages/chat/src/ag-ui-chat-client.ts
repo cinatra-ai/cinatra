@@ -458,22 +458,25 @@ export async function streamAssistantTurn(
       credentials,
       signal: options.signal,
     });
-    const log = resume.body;
-    if (!resume.ok || !log) throw new Error("Chat request failed.");
+    if (!resume.ok || !resume.body) throw new Error("Chat request failed.");
     let fresh = initialConversationState();
-    fresh = await foldSseBody(log, fresh, (event, next) => {
-      // The log keeps about its last 1000 events, and each piece of text is one. So a long
-      // answer has lost its start there, and its words with it. What the page shows stays.
-      if (next.runId === null && next.status !== "error") {
-        last ??= next;
-        throw new Error(GENERIC_TURN_REJECTION);
-      }
+    let held = null as AgUiEvent | null;
+    fresh = await foldSseBody(resume.body, fresh, (event, next) => {
       fresh = next;
-      emit(event, next);
-    }).catch((err) => {
-      void log.cancel().catch(() => {});
-      throw err;
+      // The log keeps about its last 1000 events, and each piece of text is one. So a long
+      // answer has lost its start there, and words with it. What the page shows stays until
+      // the log is read: only an error, a card or a run in it takes that place.
+      held = next.runId === null && next.status !== "error" ? event : null;
+      if (held) last ??= initialConversationState();
+      else emit(event, next);
     });
+    if (held) {
+      const { parts } = fresh.message;
+      const card = turnCarriesLifecycleItems({ dataParts: fresh.dataParts, parts })
+        || parts.some((part) => part.kind === "tool_call" && part.views?.length);
+      if (!card) throw new Error(GENERIC_TURN_REJECTION);
+      emit(held, fresh);
+    }
     return fresh;
   };
 
