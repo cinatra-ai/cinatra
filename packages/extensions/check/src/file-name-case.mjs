@@ -68,6 +68,7 @@ import {
   serverEntryImports,
 } from "./conformance-rules.mjs";
 import { namedLicenseFile } from "./license-declaration.mjs";
+import { LICENSE_HEADER_FILES } from "./license-entry.mjs";
 
 /** The file of a skill as core looks it up, in any capitals. */
 const SKILL_FILE_RE = /^skills\/[^/]+\/skill\.md$/i;
@@ -87,6 +88,11 @@ function expectedFiles(pkg, present, { isPublished, readme, license }) {
   // The import of an agent file never reads the old field "licenses", so a file only it names is not looked up.
   const licenseFile = license ? namedLicenseFile(kind === "agent" ? { license: pkg.license } : pkg) : null;
   if (licenseFile !== null) names.push([licenseFile, "the license file"]);
+  // Where package.json names no license, the import of an agent file opens these by their exact names:
+  // a system that ignores capitals gives it a file written otherwise.
+  if (license && kind === "agent" && [undefined, null, ""].includes(pkg.license)) {
+    for (const name of LICENSE_HEADER_FILES) names.push([name, "a license file"]);
+  }
   const logo = pkg?.cinatra?.logo;
   if (typeof logo === "string" && lower(logo.trim().slice(-4)) === ".svg") {
     // A path outside the package names none of its files.

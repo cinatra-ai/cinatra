@@ -2006,7 +2006,11 @@ older license rules let through: longer than 255 bytes, `UNLICENSED` or
 is empty or `null` counts as not there, so such a header answers every finding about the
 entry); `manifest.license-file-missing` where
 the text the entry points at is not a file the import reads. For an agent, a file that only
-the old field names is neither read nor looked up under `manifest.file-name-case`. A package
+the old field names is neither read nor looked up under `manifest.file-name-case`. Where the
+`license` of an agent is absent, `null` or empty, a file that differs only in capitals from
+`LICENSE`, `LICENSE.md`, `COPYING` or `.spdx` is a `manifest.file-name-case` finding: the
+import opens these by their exact names, and a system that ignores capitals gives it the
+other file. A package
 of another kind is judged as before, because no install road judges its entry. A package
 without any license field is reported by the check also where the import would take an SPDX
 header. A license file that the import opens and cannot read refuses the import; a run of the

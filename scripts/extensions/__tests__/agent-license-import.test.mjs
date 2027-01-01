@@ -28,6 +28,15 @@ describe("the license of an agent", () => {
     expect(found.map((f) => f.detail)).toEqual([expect.stringContaining(`The import of an agent file refuses this package. ${says}`)]);
   });
 
+  // Where package.json names no license, the import opens a license file by its exact name, and a
+  // system that ignores capitals gives it a file written otherwise.
+  it.each(["license", "License.md", "Copying", ".SPDX"])("reports %s, whose capitals the import cannot rely on", (name) => {
+    const more = { [name]: "SPDX-License-Identifier: MIT\n" };
+    expect(said("agent", { license: null }, more)).toEqual(["manifest.file-name-case", "manifest.license-missing"]);
+    expect(said("agent", { license: "MIT" }, more)).toEqual([]);
+    expect(said("connector", { license: null }, more)).toEqual(["manifest.license-missing"]);
+  });
+
   it("says why the import refuses it, and how to correct it, in a submission", async () => {
     const found = (await findingsOf({ files: filesOf("agent", { license: "A".repeat(256) }, {}) })).filter((f) => RULES.includes(f.rule));
     expect(found).toEqual([

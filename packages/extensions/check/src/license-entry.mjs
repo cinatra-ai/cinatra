@@ -337,7 +337,7 @@ function classify(raw) {
 }
 
 /** The files read for a header, in this order; the first that has one decides. */
-const LICENSE_HEADER_FILES = Object.freeze(["LICENSE", "LICENSE.md", "COPYING", ".spdx"]);
+export const LICENSE_HEADER_FILES = Object.freeze(["LICENSE", "LICENSE.md", "COPYING", ".spdx"]);
 
 /** How much of such a file is read. */
 const LICENSE_HEADER_READ = 10 * 1024;
