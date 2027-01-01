@@ -224,6 +224,9 @@ export function versionIdentitySchemaQueries(schemaName: string): { text: string
     // be admitted — defeating the single-anchor invariant. The '0.0.0' floor
     // preserves it and matches the installed_extension floor.
     { text: `ALTER TABLE "${q}"."extension_install_ops" ADD COLUMN IF NOT EXISTS version text NOT NULL DEFAULT '0.0.0'` },
+    // cinatra#7137: the `cinatra.category` of the journaled version, written beside its digest. An empty
+    // column means that the version states no category.
+    { text: `ALTER TABLE "${q}"."extension_install_ops" ADD COLUMN IF NOT EXISTS category jsonb` },
     { text: `DROP INDEX IF EXISTS "${q}".extension_install_ops_one_finalized` },
     { text: `DROP INDEX IF EXISTS "${q}".extension_install_ops_one_finalized_global` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS extension_install_ops_one_finalized_v

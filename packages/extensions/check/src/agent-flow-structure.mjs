@@ -5,7 +5,7 @@
 // refuse by it (packages/agents/src/validate-agent-json.ts), and the check of a
 // file list and the CI gate give the same as warnings (cinatra#7021).
 
-import { isLlmBridgeUrl, isPlainObject } from "./agent-flow.mjs";
+import { isLlmBridgeUrl, isPlainObject, walkFlowComponents } from "./agent-flow.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 
@@ -376,27 +376,28 @@ function hasAgentIdField(container) {
 /**
  * Flag ApiNodes that target /api/llm-bridge without an agent_id in body, data,
  * or config. The bridge cannot resolve the
- * calling agent's compiled toolboxes without an agent_id.
+ * calling agent's compiled toolboxes without an agent_id. The steps of a flow
+ * inside the flow are read too, by the walk that the run uses for its steps
+ * (walkFlowComponents).
  * @param {Record<string, unknown>} parsed
  * @returns {FlowFinding[]}
  */
 export function scanOasForLlmBridgeWiring(parsed) {
   /** @type {FlowFinding[]} */
   const findings = [];
-  for (const [id, comp] of componentsOf(parsed)) {
-    if (!isPlainObject(comp) || comp.component_type !== "ApiNode") continue;
-    if (!isLlmBridgeUrl(comp.url)) continue;
-    const hasInBody = hasAgentIdField(comp.body);
-    const hasInData = hasAgentIdField(comp.data);
-    const hasInConfig = hasAgentIdField(comp.config);
-    if (hasInBody || hasInData || hasInConfig) continue;
+  walkFlowComponents(parsed, (comp, path, holder) => {
+    if (comp.component_type !== "ApiNode" || !isLlmBridgeUrl(comp.url)) return;
+    if (hasAgentIdField(comp.body) || hasAgentIdField(comp.data) || hasAgentIdField(comp.config)) return;
+    // The place without the "$." of the root, as for a step at the top.
+    const location = path.replace(/^\$\./, "");
+    const id = holder.endsWith(".$referenced_components") ? path.slice(holder.length + 1) : location;
     findings.push({
       code: "llm_bridge_missing_agent_id",
       severity: "blocker",
       message: `ApiNode ${id} targets /api/llm-bridge but data/body/config lacks agent_id; the bridge cannot resolve the calling agent's compiled toolboxes`,
-      location: `$referenced_components.${id}`,
+      location,
       source: "deterministic",
     });
-  }
+  });
   return findings;
 }
