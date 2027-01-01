@@ -414,6 +414,16 @@ describe("skills_installed_upsert — an edit changes one installation", () => {
     });
   });
 
+  it("keeps an installation as it is when a run saves the skill", async () => {
+    await edit({ installation: { id: "own", organizationId: "A" }, entry: { name: "Guide" }, administers: true });
+    editInstalledSkill.mockClear();
+    const answer = await createSkillsPrimitiveHandlers().skills_installed_upsert({
+      input: { skillId: "@x/guide:main", content: "new" }, actor: { userId: "person", source: "ui", orgId: "A", oboCeiling: {} },
+    } as never);
+    expect(answer).toEqual({ error: expect.stringContaining("a run can change only a personal skill") });
+    expect(editInstalledSkill).not.toHaveBeenCalled();
+  });
+
   it("says that the skill is not installed when only another organization has it", async () => {
     expect(await edit({ installation: null, entry: undefined, administers: true }))
       .toEqual({ error: expect.stringContaining("The skill Guide is not installed for this organization.") });

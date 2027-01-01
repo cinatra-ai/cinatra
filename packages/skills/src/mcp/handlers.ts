@@ -1243,8 +1243,10 @@ export function createSkillsPrimitiveHandlers(options?: { metadataOnly?: boolean
       }
 
       // An edit changes the installation that applies to this person and no other, so
-      // this person has to administer that one. A person's own skill has no installation.
-      if (!existing.ownerUserId) {
+      // this person has to administer that one. A person's own skill has no installation,
+      // and a run changes no other skill: its save is refused below.
+      const inRun = isCallOfRun(request.actor as PrimitiveActorContext | undefined);
+      if (!existing.ownerUserId && !inRun) {
         const { installation, entry, administers } = await installationToEdit(existing, {
           orgId: actorCtx.organizationId ?? null,
           orgRole: actorCtx.orgRole,
@@ -1265,7 +1267,6 @@ export function createSkillsPrimitiveHandlers(options?: { metadataOnly?: boolean
 
       // What this person is told about a skill after the check above is what this person may read then.
       const read: ReadSkill = (id, then) => readInstalledSkillAs(request.actor, id, then);
-      const inRun = isCallOfRun(request.actor as PrimitiveActorContext | undefined);
       try {
         const guards = inRun ? [...rowGuard, ...(await guardSaveOfRun(existing))] : rowGuard;
         const saved = await editStoredSkill({ stored: existing, content, description, read, rowGuard: guards });
