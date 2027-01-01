@@ -99,7 +99,7 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
 
 // Where the common check cannot read the package, no search for keys has run over it, and where it found a key or a
 // password, a name that the step would quote can repeat it: nothing more of the package is quoted.
-const quotesNoMore = ({ rule }) => rule === "check.package-unreadable" || rule === "secrets.key-in-package" || rule.startsWith("archive.");
+export const quotesNoMore = ({ rule }) => rule === "check.package-unreadable" || rule === "secrets.key-in-package" || rule.startsWith("archive.");
 
 /**
  * As `runExtensionCheck` for a tarball, with the findings of the import step beside those of the common check.

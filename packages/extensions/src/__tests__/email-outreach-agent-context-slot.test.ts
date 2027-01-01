@@ -1,11 +1,10 @@
 /**
- * Pins the contextSlots contract on the email-outreach-agent OAS.
+ * Pins the contextSlots contract of the email outreach.
  *
- * The contextSlot is declared additively alongside the existing
- * `offeringCompanyWebsite` input. That input should be stripped only
- * once the agent's OAS carries the explicit `context-agent` FlowNode
- * and the FlowNode's `contextRefs` output is data-flow-wired into the
- * consuming node, replacing the existing field.
+ * The outreach takes the drafting agent's copy as it is, so the
+ * `offeringContext` slot is declared on the embedded drafting flow, and the
+ * outreach's root flow declares none. The `offeringCompanyWebsite` input
+ * stays beside the slot.
  *
  *   pnpm --filter @cinatra-ai/extensions exec vitest run \
  *     src/__tests__/email-outreach-agent-context-slot.test.ts
@@ -24,19 +23,26 @@ function loadOas(): unknown {
   return JSON.parse(readFileSync(OAS_PATH, "utf-8"));
 }
 
+/** The drafting agent's flow as the outreach embeds it. */
+function loadDraftingCopy(): unknown {
+  return (loadOas() as { $referenced_components: Record<string, unknown> }).$referenced_components[
+    "email-drafting-subflow"
+  ];
+}
+
 describe("email-outreach-agent contextSlot declaration", () => {
-  it("OAS declares exactly one contextSlot", () => {
-    const slots = readAgentContextSlotsFromOas(loadOas());
-    expect(slots).toHaveLength(1);
+  it("the embedded drafting flow declares exactly one contextSlot, the root flow none", () => {
+    expect(readAgentContextSlotsFromOas(loadDraftingCopy())).toHaveLength(1);
+    expect(readAgentContextSlotsFromOas(loadOas())).toHaveLength(0);
   });
 
   it("slotId is 'offeringContext'", () => {
-    const [slot] = readAgentContextSlotsFromOas(loadOas());
+    const [slot] = readAgentContextSlotsFromOas(loadDraftingCopy());
     expect(slot.slotId).toBe("offeringContext");
   });
 
   it("acceptedArtifactExtensions are exactly ICP + strategy + product-portfolio", () => {
-    const [slot] = readAgentContextSlotsFromOas(loadOas());
+    const [slot] = readAgentContextSlotsFromOas(loadDraftingCopy());
     expect(slot.acceptedArtifactExtensions).toEqual([
       "@cinatra-ai/marketing-icp-artifact",
       "@cinatra-ai/marketing-strategy-artifact",
@@ -45,27 +51,27 @@ describe("email-outreach-agent contextSlot declaration", () => {
   });
 
   it("resolutionMode is 'accumulate' (LLM sees all matching refs narrow→broad)", () => {
-    const [slot] = readAgentContextSlotsFromOas(loadOas());
+    const [slot] = readAgentContextSlotsFromOas(loadDraftingCopy());
     expect(slot.resolutionMode).toBe("accumulate");
   });
 
   it("selectionMode is 'interactive' (HITL pick from candidates)", () => {
-    const [slot] = readAgentContextSlotsFromOas(loadOas());
+    const [slot] = readAgentContextSlotsFromOas(loadDraftingCopy());
     expect(slot.selectionMode).toBe("interactive");
   });
 
   it("minItems is 0 (slot is optional — outreach runs without context if no match)", () => {
-    const [slot] = readAgentContextSlotsFromOas(loadOas());
+    const [slot] = readAgentContextSlotsFromOas(loadDraftingCopy());
     expect(slot.minItems).toBe(0);
   });
 
   it("maxItems is 5 (cap on accumulate-mode refs the LLM sees)", () => {
-    const [slot] = readAgentContextSlotsFromOas(loadOas());
+    const [slot] = readAgentContextSlotsFromOas(loadDraftingCopy());
     expect(slot.maxItems).toBe(5);
   });
 
   it("readableOnly is true", () => {
-    const [slot] = readAgentContextSlotsFromOas(loadOas());
+    const [slot] = readAgentContextSlotsFromOas(loadDraftingCopy());
     expect(slot.readableOnly).toBe(true);
   });
 });
