@@ -59,7 +59,11 @@ import {
   type SkillPackagingViolation,
 } from "../../scripts/audit/_lib/skill-packaging-verdict.mjs";
 
+// Where the skills of a package stand: read with the extension check and core's CI.
+import { FOLDERS_WITHOUT_SKILLS, groupPackageBundles } from "../../packages/extensions/check/src/skill-folders.mjs";
+
 export type { SkillPackagingViolation };
+export { groupPackageBundles };
 
 /** The packaging signals read off a materialized package. */
 export type SkillPackagingSignals = {
@@ -79,16 +83,6 @@ export class SkillPackagingConstraintError extends Error {
   }
 }
 
-const SKIP_DIR_NAMES = new Set([
-  "node_modules",
-  ".git",
-  "dist",
-  "build",
-  ".next",
-  "coverage",
-  ".turbo",
-]);
-
 /** Walk a materialized package, returning POSIX package-relative file paths. */
 async function walkPackageFiles(root: string): Promise<{ path: string; byteLength: number }[]> {
   const out: { path: string; byteLength: number }[] = [];
@@ -103,7 +97,7 @@ async function walkPackageFiles(root: string): Promise<{ path: string; byteLengt
       const full = path.join(dir, e.name);
       if (e.isSymbolicLink()) continue; // never follow a link out of the package
       if (e.isDirectory()) {
-        if (SKIP_DIR_NAMES.has(e.name)) continue;
+        if (FOLDERS_WITHOUT_SKILLS.includes(e.name)) continue;
         await walk(full);
         continue;
       }
@@ -119,35 +113,6 @@ async function walkPackageFiles(root: string): Promise<{ path: string; byteLengt
   }
   await walk(root);
   return out;
-}
-
-/**
- * Group a package's files into skill bundles + strays. The canonical authoring
- * layout is `skills/<name>/SKILL.md`; a router at any other depth is a stray
- * (it is not a bundle root the packager would ever upload).
- */
-export function groupPackageBundles(files: string[]): {
-  bundles: { relDir: string; dirName: string; routerRel: string }[];
-  strays: string[];
-} {
-  const routers = files.filter(
-    (f) => f === SKILL_ROUTER_FILENAME || f.endsWith(`/${SKILL_ROUTER_FILENAME}`),
-  );
-  const bundles: { relDir: string; dirName: string; routerRel: string }[] = [];
-  const strays: string[] = [];
-  for (const router of routers) {
-    const dir =
-      router === SKILL_ROUTER_FILENAME
-        ? ""
-        : router.slice(0, -(SKILL_ROUTER_FILENAME.length + 1));
-    const segments = dir === "" ? [] : dir.split("/");
-    if (segments.length !== 2 || segments[0] !== "skills") {
-      strays.push(router);
-      continue;
-    }
-    bundles.push({ relDir: dir, dirName: segments[1], routerRel: router });
-  }
-  return { bundles, strays };
 }
 
 type PolicyDocuments = {

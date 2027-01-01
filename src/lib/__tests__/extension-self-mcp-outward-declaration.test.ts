@@ -43,6 +43,7 @@ vi.mock("@/lib/mcp-server", () => ({
         "example_plain_tool",
         { handler: (input: unknown) => ({ structuredContent: input }), planned: planned("example_plain_tool", null) },
       ],
+      ["example_unresolved_tool", { handler: () => ({}), planned: { ...planned("example_unresolved_tool", { subject: null }), identityFailure: "unresolved" } }],
     ]),
 }));
 
@@ -57,7 +58,7 @@ vi.mock("@/lib/authz/mcp-boundary", () => ({
   enforceMcpBoundary: hoisted.boundary,
 }));
 
-import { callHostPrimitive, __resetHostSelfPrimitiveHandlers } from "@/lib/extension-self-mcp";
+import { callHostPrimitive, readRunToolStatements, __resetHostSelfPrimitiveHandlers } from "@/lib/extension-self-mcp";
 
 beforeEach(() => {
   hoisted.boundary.mockClear();
@@ -93,5 +94,16 @@ describe("the in-process self-invocation hands the boundary the planned outward 
     const request = hoisted.boundary.mock.calls[0]?.[0];
     expect(request?.primitiveName).toBe("example_plain_tool");
     expect(request?.declaresOutward).not.toBe(true);
+  });
+});
+
+describe("what a tool's registration states for a run (cinatra#7468)", () => {
+  it("answers the outward declaration as planned, and nothing for a tool that is not served to the run", async () => {
+    expect(readRunToolStatements, "the reading exists").toBeTypeOf("function");
+    expect(await readRunToolStatements("example_outward_tool", "run-1")).toMatchObject({ declaredOutward: { subject: null } });
+    expect(await readRunToolStatements("example_plain_tool", "run-1")).toMatchObject({ declaredOutward: null });
+    expect(await readRunToolStatements("example_unresolved_tool", "run-1")).toBeNull();
+    expect(await readRunToolStatements("example_missing_tool", "run-1")).toBeNull();
+    expect(hoisted.boundary).not.toHaveBeenCalled();
   });
 });

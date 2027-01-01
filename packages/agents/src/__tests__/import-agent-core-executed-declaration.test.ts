@@ -28,7 +28,7 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
-const PKG = "@cinatra-ai/blog-idea-generator-agent";
+const PKG = "@example/topic-finder-agent";
 
 /** The fan-out declaration the fixture compile returns (the shape the real
  * blog-idea-generator agent declares: one member-mode fan-out binding). */

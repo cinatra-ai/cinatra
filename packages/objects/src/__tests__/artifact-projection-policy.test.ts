@@ -68,18 +68,18 @@ describe("projectArtifactSafe projection policy", () => {
       },
       {
         eligibleExtensions: [
-          "@cinatra-ai/screenshot-artifact",
-          "@cinatra-ai/dashboard-artifact",
+          "@example/page-capture-artifact",
+          "@example/status-board-artifact",
         ],
-        primaryExtension: "@cinatra-ai/dashboard-artifact",
+        primaryExtension: "@example/status-board-artifact",
       },
     );
     expect(out).not.toBeNull();
     expect(out).toMatchObject({
-      primaryExtension: "@cinatra-ai/dashboard-artifact",
+      primaryExtension: "@example/status-board-artifact",
       eligibleExtensions: [
-        "@cinatra-ai/screenshot-artifact",
-        "@cinatra-ai/dashboard-artifact",
+        "@example/page-capture-artifact",
+        "@example/status-board-artifact",
       ],
     });
   });

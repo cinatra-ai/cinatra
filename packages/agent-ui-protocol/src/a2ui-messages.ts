@@ -284,6 +284,30 @@ export function readA2UiFrame(value: unknown, runId: string): A2UiFrame | null {
   return { kind, surfaceId, message: value };
 }
 
+/**
+ * The bounds of a surface; one past any of them cannot be shown. The surface reader refuses such a surface, and the
+ * choice surface's builder offers no rows past them.
+ */
+export const A2UI_SURFACE_BOUNDS = {
+  frames: 64,
+  /** Distinct component ids of the surface, and components of one message. */
+  components: 256,
+  /** Children of one Column, options of one ChoicePicker, keys of one action context, picks of one selection. */
+  items: 200,
+  /** The deepest component (the root is at 0) and the deepest data value (the model is at 0). */
+  depth: 16,
+  /** Values (objects, arrays and leaves) of one data model. */
+  dataValues: 5000,
+  /** Characters of a drawn text and of a data model string. */
+  textLength: 2000,
+  /** Characters of an id, an option value, a pick, an action name or a context key. */
+  idLength: 128,
+  /** Characters of a binding path. */
+  pathLength: 256,
+  /** Checks of one input: each value is judged against at most this many. */
+  checks: 8,
+} as const;
+
 // ---------------------------------------------------------------------------
 // The byte bound of one serialised A2UI frame (cinatra#5680). A parsed value
 // cannot be bounded by its size, so the bound sits on the serialised text,

@@ -103,7 +103,7 @@ vi.mock("@cinatra-ai/skills", async () => {
 import { getAssignedSkillIdsForAgent } from "../agents-store";
 import { readCustomSkillAssignmentsForAgent } from "@/lib/database";
 
-const AGENT = "@cinatra-ai/email-recipient-selection-agent";
+const AGENT = "@example/guest-selection-agent";
 
 type OwnerType = "user" | "team" | "project" | "organization" | "workspace";
 function assignment(skillId: string, ownerType: OwnerType, ownerId: string) {

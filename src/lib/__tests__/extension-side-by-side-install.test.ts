@@ -3,6 +3,9 @@
 // health), the row-bound + version-scoped pipeline wiring, the shared-state
 // discipline overrides (grants/ownership/migrations), placeholder rollback,
 // idempotence, and the version-scoped teardown.
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // ---- module mocks (the installer resolves everything dynamically) ----------
@@ -234,6 +237,26 @@ describe("installExtensionVersionSideBySide — mutation-free preflight", () => 
 });
 
 describe("installExtensionVersionSideBySide — pipeline wiring", () => {
+  it("answers with what the extension check found (cinatra#7014)", async () => {
+    // The real check over the files of this version, which declares no license.
+    const { enforceKindRoleRulesInertly } = await import("@/lib/extension-kind-role-install-gate");
+    const storeDir = mkdtempSync(join(tmpdir(), "side-by-side-"));
+    try {
+      const good = join(__dirname, "../../../packages/extensions/check/test-packages/skill-good");
+      cpSync(good, storeDir, { recursive: true });
+      const { license: _license, ...manifest } = JSON.parse(readFileSync(join(good, "package.json"), "utf8"));
+      writeFileSync(join(storeDir, "package.json"), JSON.stringify({ ...manifest, name: PKG, version: INPUT.version }));
+      pipelineImpl = async () => ({ storeDir, checkWarnings: await enforceKindRoleRulesInertly({}, { storeDir, packageName: PKG, packageVersion: INPUT.version, isLiveDigest: () => false, expectedKind: INPUT.typeId, wholeTree: true }) });
+      expect((await installExtensionVersionSideBySide(INPUT)).checkWarnings).toMatchObject({
+        state: "checked",
+        total: 1,
+        warnings: [{ rule: "manifest.license-missing", file: "package.json", sentence: expect.stringMatching(/^Set license in package\.json/) }],
+      });
+    } finally {
+      rmSync(storeDir, { recursive: true, force: true });
+    }
+  });
+
   it("creates a NON-DEFAULT placeholder row at the pin and runs the pipeline row-bound + version-scoped, with the current-mirror OFF and activation inert", async () => {
     const res = await installExtensionVersionSideBySide(INPUT);
     // Placeholder: isDefault false, version = pin.

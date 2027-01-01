@@ -183,13 +183,19 @@ export function getAddedLineNumbers(file, base, renameMap) {
   }
   const added = new Set();
   let newLine = 0;
+  // The two header lines `--- a/<file>` and `+++ b/<file>` are told from content by
+  // their place: they stand before the first `@@` line of a file. After it each line
+  // of content has its own sign in front, so one that begins with `++` reads `+++`.
+  let inHunk = false;
   for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) inHunk = false;
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (hunk) {
       newLine = parseInt(hunk[1], 10);
+      inHunk = true;
       continue;
     }
-    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (!inHunk) continue;
     if (line.startsWith("+")) {
       added.add(newLine);
       newLine += 1;

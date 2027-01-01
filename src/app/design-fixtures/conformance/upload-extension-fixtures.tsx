@@ -75,6 +75,7 @@ function harnessInstall(
       packageName: UPLOAD_CONFORMANCE_PREVIEW.packageName,
       version: UPLOAD_CONFORMANCE_PREVIEW.version,
       observable: { label: "See it in the agents list", href: "" },
+      checkWarnings: { state: "not-checked", sentence: "" },
       warnings: [],
     };
   };

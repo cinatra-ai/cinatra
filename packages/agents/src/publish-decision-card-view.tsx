@@ -45,7 +45,6 @@ import {
   PUBLISH_DECISION_CARD_NONE,
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
   publishRowKind,
-  parsePublishDecisionCardState,
   parsePublishDecisionDecideOutcome,
   type PublishDecisionCardAnswer,
   type PublishDecisionCardArtifactsRow,
@@ -55,6 +54,7 @@ import {
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
 } from "./publish-decision-card";
+import { parsePublishDecisionCardState } from "./publish-decision-card-transport";
 import { decidePublishDecisionCardAction, getPublishDecisionCardStateAction } from "./publish-decision-card-actions";
 import { ReviewTargetFrame, reviewTargetIslandSrc } from "./review-gate-card";
 import { runStatusIsTerminal } from "./run-surface-status";
@@ -62,13 +62,15 @@ import { runStatusIsTerminal } from "./run-surface-status";
 /** The re-read cadence while the host's run has not finished: the run surfaces' own tick (5 s). */
 export const PUBLISH_DECISION_CARD_POLL_MS = 5000;
 
-/** A decide door answers: the decision landed, the request was no longer open, or the send failed. */
+/** A decide door answers: the decision landed, the request closed, the card must read again, or the send failed. */
 export type PublishDecisionDecide = (input: {
   runId: string;
   /** The decision the card shows: the answer lands on that decision only. */
   decisionId: string;
   answer: PublishDecisionCardAnswer;
   note: string;
+  /** cinatra#7468: on an Allow, the refs of the items rows the card showed: the answer lands on those revisions only. */
+  shown?: string[];
 }) => Promise<PublishDecisionDecideOutcome>;
 
 /** The BROKER ANSWER (cinatra#4758), for a host that proves itself with its own credential: a POST of the run, the
@@ -82,7 +84,8 @@ async function decidePublishDecisionThroughBroker(
       fetch(LIFECYCLE_PUBLISH_DECISION_DECIDE_PATH, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...auth.headers() },
-        body: JSON.stringify({ runId: input.runId, decisionId: input.decisionId, answer: input.answer, note: input.note }),
+        body: JSON.stringify({ runId: input.runId, decisionId: input.decisionId, answer: input.answer, note: input.note,
+          ...(input.shown ? { shown: input.shown } : {}) }),
         credentials: auth.credentials,
       });
     const response = await sendAcrossRenewal(auth, send);
@@ -148,19 +151,21 @@ export function usePublishDecisionCardState(params: {
   wireRef?: string | null;
   runStatus?: string | null;
   onRead?: () => void;
+  /** Called when each read of a run ends, also one that a follow-up read replaces at once. */
+  onEnded?: (runId: string) => void;
 }): PublishDecisionCardState | null {
-  const { runId, auth, reloadToken, onRead } = params;
+  const { runId, auth, reloadToken, onRead, onEnded } = params;
   const wireRef = params.wireRef ?? null;
   const runStatus = params.runStatus ?? null;
   const ended = runStatus !== null && runStatusIsTerminal(runStatus);
   const [resolved, setResolved] = useState<{ runId: string; state: PublishDecisionCardState } | null>(null);
-  const latest = useRef({ runId, auth, onRead });
+  const latest = useRef({ runId, auth, onRead, onEnded });
   const flight = useRef<{ runId: string; abort: AbortController } | null>(null);
   const dirty = useRef(false);
   // Declared first, so every effect below reads this render's run, credential and callback.
   useEffect(() => {
-    latest.current = { runId, auth, onRead };
-  }, [runId, auth, onRead]);
+    latest.current = { runId, auth, onRead, onEnded };
+  }, [runId, auth, onRead, onEnded]);
   // Built once: it reads only refs, so every caller (the identity, the signals, the tick, a landed read) asks the same
   // single-flight door.
   const [request] = useState(() => {
@@ -183,6 +188,7 @@ export function usePublishDecisionCardState(params: {
         flight.current = null;
         // A read that could not be completed is a FAILURE, not a state: the last authorized answer stands.
         if (state !== null) setResolved({ runId: id, state });
+        latest.current.onEnded?.(id);
         if (dirty.current) ask();
         else latest.current.onRead?.();
       })();
@@ -234,6 +240,8 @@ export type PublishDecisionCardRead = {
   state: PublishDecisionCardState | null;
   refreshing: boolean;
   reload: (showLoading?: boolean) => void;
+  /** No read of this run has ended yet, neither with an answer nor with a failure. */
+  firstReadPending?: boolean;
 };
 
 /** The ONE read behind a publish card: `usePublishDecisionCardState` with its reload and its loading reading. An empty
@@ -247,6 +255,7 @@ export function usePublishDecisionCardRead(params: {
 }): PublishDecisionCardRead {
   const [reloadToken, setReloadToken] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
+  const [endedRunId, setEndedRunId] = useState<string | null>(null);
   // Loading ends when the re-read ENDS, landed or failed: a failed re-read keeps the last answer on screen (IV.1).
   const state = usePublishDecisionCardState({
     runId: params.runId,
@@ -255,12 +264,14 @@ export function usePublishDecisionCardRead(params: {
     wireRef: params.wireRef,
     runStatus: params.runStatus,
     onRead: () => setRefreshing(false),
+    onEnded: setEndedRunId,
   });
   const reload = useCallback((showLoading = false) => {
     if (showLoading) setRefreshing(true);
     setReloadToken((n) => n + 1);
   }, []);
-  return { state, refreshing, reload };
+  const firstReadPending = params.runId !== "" && endedRunId !== params.runId;
+  return { state, refreshing, reload, firstReadPending };
 }
 
 /** The publish gate is OPEN for this read only when the read positively answered `pending` for a run that has not
@@ -303,6 +314,12 @@ type ItemsReading = "loading" | "shown" | "refused" | "empty" | "failed";
 type ItemsReadingSink = (key: string, reading: ItemsReading | null) => void;
 
 const ALLOW_WAITS = "Allow waits until the items are shown.";
+
+/** The key one row reports its items reading under. An artifacts row's key names its ref, so a new ref starts unread. */
+function readingKeyOf(row: PublishDecisionCardRow, i: number): string {
+  const ref = publishRowKind(row) === "artifacts" ? (row as PublishDecisionCardArtifactsRow).ref : null;
+  return ref === null ? `${i}-${row.label}` : `${i}-${row.label}-${ref}`;
+}
 
 /** One read-only row (cinatra#4150 W4): its label over its value, as the design draws it (XV.1). Each kind carries its own
  * conformance anchor on the row (publish-row-text, publish-row-list, publish-row-items; an artifacts row that could not be
@@ -512,8 +529,16 @@ function ArtifactsRow({
   // THE CARD'S ALLOW WAITS FOR THESE ITEMS (cinatra#5203): the row tells the card what its panel stands at. A row with no
   // address draws no panel, so it reads "refused" whatever a panel it drew before had reported.
   const refused = row.ref === null || src === null;
-  const [frameState, setFrameState] = useState<"loading" | "loaded" | "timed-out" | "empty">("loading");
-  if (refused && frameState !== "loading") setFrameState("loading");
+  // cinatra#7468: a reading belongs to the ref it was read on. A new ref (the items changed) is loading until its own
+  // frame reports, so Allow never stands on what an earlier ref showed.
+  const [frameRead, setFrameRead] = useState<{ ref: string | null; state: "loading" | "loaded" | "timed-out" | "empty" }>(
+    () => ({ ref: row.ref, state: "loading" }));
+  if (refused && frameRead.state !== "loading") setFrameRead({ ref: row.ref, state: "loading" });
+  const frameState = frameRead.ref === row.ref ? frameRead.state : "loading";
+  const onLoadState = useCallback(
+    (state: "loading" | "loaded" | "timed-out" | "empty") => setFrameRead({ ref: row.ref, state }),
+    [row.ref],
+  );
   const reading: ItemsReading = refused
     ? "refused"
     : frameState === "loaded"
@@ -542,12 +567,13 @@ function ArtifactsRow({
       <dt className={KICK}>{row.label}</dt>
       <dd className="mt-1 min-w-0 max-w-full" data-publish-row-kind="artifacts">
         <ReviewTargetFrame
-          headers={null}
+          headers={row.headers}
+          onePanel
           islandSrc={src}
           islandCredentialed={reviewIslandAddressCredential(held.islandSrc, row.ref) !== null}
           onRetryResolve={retry}
           onSettledEmpty={onSettledEmpty}
-          onLoadState={setFrameState}
+          onLoadState={onLoadState}
         />
       </dd>
     </div>
@@ -562,7 +588,7 @@ function settledMarker(state: PublishDecisionCardState): ReactElement | null {
   const ended = "The run ended, and nothing outside Cinatra changed.";
   const line =
     state.state === "approved"
-      ? `${by("Approved", state.deciderName)} The run goes on to the agent's own step that makes the change.`
+      ? `${by("Approved", state.deciderName)} ${state.runEnded ? ended : "The run goes on to the agent's own step that makes the change."}`
       : state.state === "declined"
         ? `${by("Declined", state.deciderName)} ${ended}${state.reason ? ` Reason: \u201c${state.reason}\u201d` : ""}`
         : `No one decided before this request expired. ${ended}`;
@@ -592,6 +618,7 @@ export function PublishDecisionCard({
   decide,
   wireRef,
   read,
+  awaitingFirstRead,
 }: {
   runId: string;
   decide?: PublishDecisionDecide;
@@ -600,6 +627,8 @@ export function PublishDecisionCard({
   /** A read the HOST already resolved (`usePublishDecisionCardRead`). Given, the card reads nothing itself and draws
    * exactly that state, so the host's other decisions and this card stand on one answer. */
   read?: PublishDecisionCardRead;
+  /** The host holds its own surface back until the first read ends: the card draws its loading reading meanwhile. */
+  awaitingFirstRead?: boolean;
 }): ReactElement | null {
   const host = useLifecycleCardHost();
   const auth = useLifecycleCardAuth();
@@ -648,14 +677,15 @@ export function PublishDecisionCard({
   const noLongerOpen = local.noLongerOpen && ownsLocal;
 
   // No host declaration, no authorized answer yet, or no open decision: NO DOM at all.
-  if (host === null || state === null || state.state === "none") return null;
+  if (host === null || (state === null && !awaitingFirstRead)) return null;
+  if (state !== null && state.state === "none") return null;
 
   // ALLOW WAITS FOR THE ITEMS (cinatra#5203, XV.1). On an open decision a person may decide on, Allow is live only when
   // every items row has drawn all its items; a row that has not reported yet counts as still loading. A row with no
   // address, a panel that stayed empty and a panel that did not load also say why. Do not allow is never held.
   const itemsKeys =
-    state.state === "pending" && state.mayDecide
-      ? state.rows.flatMap((row, i) => (publishRowKind(row) === "artifacts" ? [`${i}-${row.label}`] : []))
+    state?.state === "pending" && state.mayDecide
+      ? state.rows.flatMap((row, i) => (publishRowKind(row) === "artifacts" ? [readingKeyOf(row, i)] : []))
       : [];
   const itemsReads = itemsKeys.map((key) => itemsReadings[key] ?? "loading");
   const itemsWait = itemsReads.some((reading) => reading !== "shown");
@@ -667,13 +697,21 @@ export function PublishDecisionCard({
       : "publish-allow-waits-failed";
 
   const send = async (answer: "approve" | "decline") => {
-    if (!decide || sending || state.state !== "pending") return;
+    if (!decide || sending || state?.state !== "pending") return;
     if (answer === "approve" && itemsWait) return;
     const decisionId = state.decisionId;
     const phase = shownResumeOnly;
     onDecision(decisionId, { sending: true, failed: false }, phase);
     const sentNote = answer === "decline" ? note : "";
-    const outcome = await decide({ runId: state.runId, decisionId, answer, note: sentNote }).catch(() => "failed" as const);
+    // cinatra#7468: Allow is live only when every items row has drawn its ref, so these are the refs the person saw.
+    const shown = answer === "approve"
+      ? state.rows.flatMap((row) => {
+        const ref = publishRowKind(row) === "artifacts" ? (row as PublishDecisionCardArtifactsRow).ref : null;
+        return ref === null ? [] : [ref];
+      })
+      : [];
+    const outcome = await decide({ runId: state.runId, decisionId, answer, note: sentNote, ...(shown.length ? { shown } : {}) })
+      .catch(() => "failed" as const);
     // A reply for a decision the card no longer shows is dropped: it never speaks for the decision drawn now. It still
     // ends the send it belongs to, so when a read that briefly drew no decision draws the same decision again its
     // controls are live (onDecision changes nothing when the card holds another decision).
@@ -681,19 +719,19 @@ export function PublishDecisionCard({
       onDecision(decisionId, { sending: false }, phase);
       return;
     }
-    // A late answer is never sent again: the request is no longer open, and the reader is told so. An answer that did
-    // not land is told too: the request stays open, and the reader may answer again.
+    // A reread shows the loading card so the items mount again.
     onDecision(decisionId, { sending: false, noLongerOpen: outcome === "not_open", failed: outcome === "failed" }, phase);
     if (outcome === "decided") reload();
+    if (outcome === "reread") reload(true);
   };
-  const pending = state.state === "pending";
-  const restricted = pending && !state.mayDecide;
-  const resumeOnly = pending && state.resumeOnly === true;
+  const pending = state?.state === "pending";
+  const restricted = state?.state === "pending" && !state.mayDecide;
+  const resumeOnly = state?.state === "pending" && state.resumeOnly === true;
   const disabled = restricted || !decide || sending;
-  const cardState = refreshing ? "loading" : noLongerOpen ? "no_longer_open" : restricted ? "restricted" : state.state;
+  const cardState = refreshing || state === null ? "loading" : noLongerOpen ? "no_longer_open" : restricted ? "restricted" : state.state;
 
   let body: ReactElement;
-  if (refreshing) {
+  if (refreshing || state === null) {
     // IV.1 loading: the frame and placeholder lines, no control. Each IV.1 state the card draws carries its spec anchor.
     body = (
       <div className={`${FRAME} grid gap-2 p-3.5`} aria-busy="true" data-conformance-id="publish-state-loading">
@@ -732,7 +770,7 @@ export function PublishDecisionCard({
         {state.rows.length > 0 ? (
           <dl className="grid grid-cols-[minmax(0,1fr)] gap-2 px-3.5 py-3">
             {state.rows.map((row, i) => (
-              <PublishRow key={`${i}-${row.label}`} readingKey={`${i}-${row.label}`} onReading={reportReading} row={row} onRetry={reload} />
+              <PublishRow key={`${i}-${row.label}`} readingKey={readingKeyOf(row, i)} onReading={reportReading} row={row} onRetry={reload} />
             ))}
           </dl>
         ) : null}

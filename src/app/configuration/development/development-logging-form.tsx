@@ -1,17 +1,12 @@
 "use client";
 
 import { useNotify } from "@/context/notification-context";
-import { saveDevelopmentLoggingAction, clearDevelopmentLogEntriesAction } from "@/app/campaigns/actions";
-import { DevelopmentLoggingSettingsPanel } from "@/components/development-logging-settings-panel";
+import { clearDevelopmentLogEntriesAction } from "@/app/campaigns/actions";
+import { saveDevelopmentLoggingAction } from "@/app/configuration/telemetry/actions";
+import { DevelopmentLoggingSettingsPanel, type DevelopmentLoggingRow } from "@/components/development-logging-settings-panel";
 
 type DevelopmentLoggingFormProps = {
-  providers: Array<{
-    id: "openai" | "anthropic" | "apollo" | "gemini" | "wordpress" | "linkedin" | "mcpServer" | "mcpClient";
-    label: string;
-    description: string;
-    enabled: boolean;
-    directory: string;
-  }>;
+  providers: DevelopmentLoggingRow[];
 };
 
 export function DevelopmentLoggingForm({ providers }: DevelopmentLoggingFormProps) {

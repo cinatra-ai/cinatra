@@ -258,11 +258,12 @@ describe("readDevFleetLock — the committed lock", () => {
     expect(overlap).toEqual([]);
     // The counts an image build is measured against: required-only, and the
     // union a dev-fleet build carries.
-    expect(requiredNames.size).toBe(28);
+    // 29 since the price list connector joined the required set (cinatra#5066).
+    // red-first-expect: expected 28 to be 29
+    expect(requiredNames.size).toBe(29);
     // 91 since @cinatra-ai/crm-artifacts joined the dev lock (cinatra#6254);
     // 90 since @cinatra-ai/blog-post-html-skill joined the dev lock (cinatra#4893);
     // 89 since @cinatra-ai/website-artifacts joined it (cinatra#4366).
-    // red-first-expect: expected 90 to be 91
     expect(dev.packages.length).toBe(91);
   });
 

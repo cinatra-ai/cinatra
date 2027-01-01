@@ -40,7 +40,7 @@ function framedIsland() {
   const source = parent.contentWindow!;
   Object.defineProperty(window, "parent", { configurable: true, value: source });
   const mounted = render(
-    <div className={islandBodyClassName("light")} data-island-color-scheme="light" style={{ colorScheme: "light" }}>
+    <div className={islandBodyClassName("light")} data-mode="light" data-island-color-scheme="light" style={{ colorScheme: "light" }}>
       <p data-testid="work">The existing review target</p>
       <IslandHeightReporter />
     </div>,
@@ -56,9 +56,11 @@ describe("the already drawn island follows only its own parent", () => {
   it("updates all four palette readings immediately, without replacing the work", () => {
     const { wrapper, send } = framedIsland();
     const work = wrapper.querySelector("[data-testid='work']");
+    // The palette is the attribute alone: after each switch neither palette class is there (cinatra#7928).
+    const paletteClasses = () => ["dark", "cinatra"].filter((name) => wrapper.classList.contains(name));
     send(message("dark"));
-    expect(wrapper.classList.contains("dark")).toBe(true);
-    expect(wrapper.classList.contains("cinatra")).toBe(false);
+    expect(wrapper.dataset.mode).toBe("dark");
+    expect(paletteClasses()).toEqual([]);
     expect(wrapper.classList.contains("overflow-x-auto")).toBe(true);
     expect(wrapper.dataset.islandColorScheme).toBe("dark");
     expect(wrapper.style.colorScheme).toBe("dark");
@@ -67,8 +69,8 @@ describe("the already drawn island follows only its own parent", () => {
     expect(work?.textContent).toBe("The existing review target");
 
     send(message("light"));
-    expect(wrapper.classList.contains("cinatra")).toBe(true);
-    expect(wrapper.classList.contains("dark")).toBe(false);
+    expect(wrapper.dataset.mode).toBe("light");
+    expect(paletteClasses()).toEqual([]);
     expect(wrapper.dataset.islandColorScheme).toBe("light");
     expect(wrapper.style.colorScheme).toBe("light");
     expect(document.documentElement.style.colorScheme).toBe("light");

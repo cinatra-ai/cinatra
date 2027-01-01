@@ -61,7 +61,7 @@ import { setExtensionInstallOpPhaseReader } from "../install-op-phase-hook";
 
 const lockedRow: InstalledExtension = {
   id: "ext-1",
-  packageName: "@cinatra-ai/security-reviewer-agent",
+  packageName: "@example/flow-safety-check-agent",
   ownerLevel: "platform",
   ownerId: null,
   organizationId: null,
@@ -70,7 +70,7 @@ const lockedRow: InstalledExtension = {
   source: {
     type: "verdaccio",
     registryUrl: "http://localhost:4873",
-    packageName: "@cinatra-ai/security-reviewer-agent",
+    packageName: "@example/flow-safety-check-agent",
     version: "1.0.0",
     integrity: "sha512-x",
   },
@@ -449,7 +449,7 @@ describe("installExtensionManifest", () => {
   // required-in-prod → locked at the lowest write point.
   const requiredInProdRow = {
     id: "ext-req",
-    packageName: "@cinatra-ai/security-reviewer-agent",
+    packageName: "@example/flow-safety-check-agent",
     ownerLevel: "platform" as const,
     ownerId: null,
     organizationId: null,
@@ -457,7 +457,7 @@ describe("installExtensionManifest", () => {
     source: {
       type: "verdaccio" as const,
       registryUrl: "http://localhost:4873",
-      packageName: "@cinatra-ai/security-reviewer-agent",
+      packageName: "@example/flow-safety-check-agent",
       version: "1.0.0",
       integrity: "sha512-x",
     },
@@ -486,7 +486,7 @@ describe("installExtensionManifest", () => {
       expect(out.status).toBe("active");
       expect(warn).toHaveBeenCalledWith(
         expect.stringContaining(
-          "ADVISORY: required-in-prod package @cinatra-ai/security-reviewer-agent installed unlocked in dev mode",
+          "ADVISORY: required-in-prod package @example/flow-safety-check-agent installed unlocked in dev mode",
         ),
       );
       warn.mockRestore();
@@ -829,7 +829,7 @@ const placeholderRow: InstalledExtension = {
   source: {
     type: "verdaccio",
     registryUrl: "http://localhost:4873",
-    packageName: "@cinatra-ai/security-reviewer-agent",
+    packageName: "@example/flow-safety-check-agent",
     version: "1.0.0",
     integrity: "dispatcher-install",
   },

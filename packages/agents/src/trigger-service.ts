@@ -24,8 +24,12 @@ import {
   type TriggerType,
   type TriggerRecord,
 } from "./trigger-store";
-import { agentStartRefusalSentence } from "./auth-policy";
+import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
+import { agentStartRefusalSentence, type ActorRoleHints } from "./auth-policy";
+import { readReadableRuns } from "./readable-run-ids";
 import { scheduleTrigger, cancelTriggerSchedule } from "./trigger-schedule";
+import { naiveDatetimeToUtcMs } from "./trigger-schedule-propose";
+import { readInstallIntent } from "./trigger-schedule-proposal-store";
 import { newScheduleId } from "./trigger-job-id";
 // Run-start recommendation hold (cinatra#2067 C3 / #2148 finding 3) — the
 // immediate-trigger transition is a run-START dispatch and must consult the same
@@ -77,8 +81,7 @@ const isScopeDenial = (err: unknown): err is { reason: string } =>
 // Plane code. Both functions are fail-open — the trigger lifecycle is
 // authoritative for the LOCAL schedule and never throws on a PM outage.
 // trigger-service.ts is server-only and compiles inside the host bundle, so
-// "@/lib/*" resolves at runtime (the same indirection
-// external-mcp-caller.ts uses for host-resolved outbound integration).
+// "@/lib/*" resolves at runtime.
 import {
   syncRunTriggerPmTask,
   deleteRunTriggerPmTask,
@@ -159,7 +162,7 @@ const ARMING_SNAPSHOT_RUN_STATUSES: ReadonlySet<string> = new Set([
  * - `userId` MUST be present for any non-public operation. The service
  *   refuses requests with empty userId (defense in depth: even if a
  *   handler somehow forwards an empty actor, the service still rejects).
- * - `role === "admin"` enables ownership bypass for read/cancel paths
+ * - `role === "admin"` enables ownership bypass for cancel paths
  *   (operations support). For setRunTrigger this is a no-op — admins
  *   there is no override: plan (A) §7.2 as amended 2026-08-25 withdrew Run now
  *   from every surface (cinatra#2972).
@@ -246,46 +249,6 @@ function resolveCronParser(mod: CronParserModule): CronParser | null {
     }
   }
   return null;
-}
-
-/** MCP supplies a UTC instant. The UI supplies a wall time in the selected timezone. */
-function scheduledAtToUtcMs(value: string, timezone: string): number {
-  if (value.endsWith("Z")) return Date.parse(value);
-  // Normalise to full seconds precision.
-  const padded = value.length === 16 ? value + ":00" : value;
-  // Treat the string as UTC to get a reference epoch.
-  const asUtcMs = new Date(padded + "Z").getTime();
-  if (Number.isNaN(asUtcMs)) return NaN;
-  // Re-format that reference epoch in the target timezone to find its
-  // wall-clock representation there.
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(new Date(asUtcMs));
-  const get = (type: string) => parts.find((p) => p.type === type)!.value;
-  const tzYear = get("year");
-  const tzMonth = get("month");
-  const tzDay = get("day");
-  const rawHour = get("hour");
-  // hour12: false can return "24" for midnight — normalise to "00".
-  const tzHour = rawHour === "24" ? "00" : rawHour;
-  const tzMinute = get("minute");
-  const tzSecond = get("second");
-  // Treat the reformatted parts as UTC to get the timezone's interpretation
-  // of the reference epoch.
-  const inTzMs = new Date(
-    `${tzYear}-${tzMonth}-${tzDay}T${tzHour}:${tzMinute}:${tzSecond}Z`,
-  ).getTime();
-  // The offset is the difference; adding it back converts the naive input
-  // (interpreted as that timezone) to a true UTC epoch.
-  const offsetMs = asUtcMs - inTzMs;
-  return asUtcMs + offsetMs;
 }
 
 function isOwnerOrAdmin(
@@ -583,6 +546,30 @@ async function refusalByRun(
   return "This run has already started, so a time can't start it. Start a new run to schedule it.";
 }
 
+/**
+ * Did this one-off miss its start (cinatra#6981)? The release job refuses a start while a
+ * required connection is missing: the time has passed, nothing released the schedule, and
+ * a time can still start its run. Such a schedule takes a new time, but not while it is
+ * still being installed: the installer writes the row again with the time it was given.
+ */
+export async function missedItsStart(
+  trigger: TriggerRecord | null,
+  /** The guard's answer, where the caller has it: the time can pass between two questions. */
+  refusal: string | null = saveScheduleGuardRefusal(trigger),
+): Promise<boolean> {
+  if (!trigger?.scheduledAt || refusal !== SAVE_SCHEDULE_REFUSALS.firedOneOff) return false;
+  const install = await readInstallIntent(trigger.runId);
+  if (install && install.status !== "done" && install.status !== "failed") return false;
+  const run = await readAgentRunById(trigger.runId);
+  return run !== null && (await refusalByRun("scheduled", trigger, run)) === null;
+}
+
+/** What **Save changes** is refused with: the guard's answer, unless the one-off missed its start. */
+async function saveScheduleRefusal(trigger: TriggerRecord | null): Promise<string | null> {
+  const refusal = saveScheduleGuardRefusal(trigger);
+  return (await missedItsStart(trigger, refusal)) ? null : refusal;
+}
+
 type AskedRun = NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
 
 /** A one-off that has fired takes no change; the same immediate arm asked again is none. */
@@ -758,18 +745,17 @@ export async function setRunTriggerForActor(
   }
   const tz = args.timezone ?? "UTC";
 
+  const scheduledAt = args.scheduledAt == null || args.scheduledAt === ""
+    ? null
+    : new Date(naiveDatetimeToUtcMs(args.scheduledAt, tz));
+  if (scheduledAt && Number.isNaN(scheduledAt.getTime())) {
+    return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
+  }
   if (args.triggerType === "scheduled") {
-    if (!args.scheduledAt) {
-      return {
-        ok: false,
-        error: "scheduledAt is required for scheduled triggers",
-      };
+    if (!scheduledAt) {
+      return { ok: false, error: "scheduledAt is required for scheduled triggers" };
     }
-    const ts = scheduledAtToUtcMs(args.scheduledAt, tz);
-    if (Number.isNaN(ts)) {
-      return { ok: false, error: "scheduledAt is not a valid ISO datetime" };
-    }
-    const refusedByTime = timeRefusal(ts);
+    const refusedByTime = timeRefusal(scheduledAt.getTime());
     if (refusedByTime) return { ok: false, error: refusedByTime };
   }
 
@@ -913,15 +899,15 @@ export async function setRunTriggerForActor(
         const refusedNow =
           firedOneOffRefusal(args, existing) ??
           (await refusalByRun(args.triggerType, existing, runNow)) ??
-          (args.triggerType === "scheduled" && args.scheduledAt
-            ? timeRefusal(scheduledAtToUtcMs(args.scheduledAt, tz))
+          (args.triggerType === "scheduled" && scheduledAt
+            ? timeRefusal(scheduledAt.getTime())
             : null);
         if (refusedNow) return { ok: false, error: refusedNow };
 
         const next: CreateOrUpdateTriggerInput = {
           runId: args.runId,
           triggerType: args.triggerType,
-          scheduledAt: args.scheduledAt ? new Date(scheduledAtToUtcMs(args.scheduledAt, tz)) : null,
+          scheduledAt,
           cronExpression: args.cronExpression ?? null,
           timezone: tz,
           enabled: args.enabled ?? true,
@@ -955,9 +941,7 @@ export async function setRunTriggerForActor(
   await syncRunTriggerPmTask({
     runId: args.runId,
     triggerType: args.triggerType,
-    scheduledAt: args.scheduledAt
-      ? new Date(scheduledAtToUtcMs(args.scheduledAt, tz)).toISOString()
-      : null,
+    scheduledAt: scheduledAt?.toISOString() ?? null,
     cronExpression: args.cronExpression ?? null,
     timezone: tz,
     enabled: args.enabled ?? true,
@@ -982,30 +966,23 @@ export async function setRunTriggerForActor(
 // getRunTriggerForActor — read a run's trigger config on behalf of `actor`.
 // ---------------------------------------------------------------------------
 /**
- * Read a run's trigger config on behalf of `actor`.
+ * Whoever may read the run may read its schedule: the same reading as the list of schedules, for one
+ * run (cinatra#7957). Changing the schedule is another question (`isOwnerOrAdmin`).
  *
- * Enforces ownership FIRST (read parent agent_run, verify owner) BEFORE
- * returning trigger metadata. Prevents information disclosure of scheduled
- * times / cron expressions / releasedAt from non-owners and keeps trigger
- * metadata behind the same ownership check.
- *
- * Same code path is used by server actions and MCP handlers — direct calls
- * to readRunTriggerByRunId from the MCP layer would bypass this check.
+ * One statement gives the trigger and the access it is decided on. A caller can tell three answers apart: no trigger
+ * (`null`), a run that no longer exists ("run not found") and a run the caller may not read
+ * ("forbidden").
  */
 export async function getRunTriggerForActor(
-  actor: TriggerActorContext,
+  actor: PrimitiveActorContext,
   runId: string,
+  roles: ActorRoleHints | undefined,
 ): Promise<GetTriggerForActorResult> {
   if (!actor.userId) return { ok: false, error: "unauthorized" };
 
-  const run = await readAgentRunById(runId);
-  if (!run) return { ok: false, error: "run not found" };
-  if (!isOwnerOrAdmin(actor, run.runBy ?? null)) {
-    return { ok: false, error: "forbidden" };
-  }
-
-  const trigger = await readRunTriggerByRunId(runId);
-  return { ok: true, trigger };
+  const { items, hidden, schedules } = await readReadableRuns({ runId }, { actor, op: "read", roles }, { limit: 1, offset: 0 });
+  if (items.length === 0) return { ok: false, error: hidden.length > 0 ? "forbidden" : "run not found" };
+  return { ok: true, trigger: schedules.get(runId) ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -1342,8 +1319,9 @@ async function removeUnnamedJob(runId: string, job: Parameters<typeof cancelTrig
  *     has FIRED, on a run that has reached a terminal status.
  *
  * BOTH HALVES OF THE SECOND CLAUSE ARE NEEDED. The fired stamp alone would also
- * refuse the ordinary tidy-up of a run dispatched a moment ago and still going —
- * **Run right after setup** stamps `releasedAt` the instant it arms. The
+ * refuse the tidy-up of an immediate start that is still going — **Run right
+ * after setup** stamps `releasedAt` the instant it arms. (A one-off set for a
+ * time keeps its row while its run goes on: the remove function sees to that.) The
  * terminal status alone would refuse clearing a schedule that never fired at
  * all, which is not an ending, only a run that ended some other way.
  *
@@ -1370,6 +1348,43 @@ export function scheduleIsOver(
   );
 }
 
+/** What a list says about a schedule: it will start a run, it is switched off, or it starts nothing any more. */
+export type RunScheduleState = "active" | "paused" | "ended";
+
+/**
+ * The state of a schedule and the next time it starts a run (cinatra#7957). A cancelled schedule
+ * has ended, and so has a one-time start that was made or whose run ended before it. A repeated
+ * schedule starts copies, so the status of the run that holds it does not end it. Only an active
+ * schedule has a next time; an overdue one-time start, not made yet, stays active and has none.
+ */
+export async function readRunScheduleState(
+  trigger: TriggerRecord,
+  runStatus: string,
+): Promise<{ state: RunScheduleState; nextRunAt: Date | null }> {
+  const recurring = trigger.triggerType === "recurring";
+  if (trigger.stoppedAt || (!recurring && (trigger.releasedAt || TERMINAL_RUN_STATUSES.has(runStatus)))) {
+    return { state: "ended", nextRunAt: null };
+  }
+  if (!trigger.enabled) return { state: "paused", nextRunAt: null };
+  if (!recurring) {
+    const ahead = trigger.scheduledAt !== null && trigger.scheduledAt.getTime() > Date.now();
+    return { state: "active", nextRunAt: ahead ? trigger.scheduledAt : null };
+  }
+  return { state: "active", nextRunAt: await nextRecurrence(trigger) };
+}
+
+/** Null when the stored repetition cannot be read: one such row must not fail a whole list. */
+async function nextRecurrence({ cronExpression, timezone }: TriggerRecord): Promise<Date | null> {
+  if (!cronExpression) return null;
+  try {
+    const parser = resolveCronParser((await import("cron-parser")) as unknown as CronParserModule);
+    const next = parser?.parse(cronExpression, { tz: timezone }).next() as { getTime(): number } | undefined;
+    return next ? new Date(next.getTime()) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function deleteRunTriggerForActor(
   actor: TriggerActorContext,
   args: { runId: string },
@@ -1394,14 +1409,27 @@ export async function deleteRunTriggerForActor(
       if (!trigger) return { deleted: null };
       // THE RUN'S STATUS IS READ AT THE SERIALIZATION POINT, not before it.
       // Half of `scheduleIsOver` is the RUN's own outcome, and the read above
-      // happened before this call queued for the claim: a released one-off that
-      // was still running then can have finished while this delete waited, and
+      // happened before this call queued for the claim: a released immediate start
+      // that was still running then can have finished while this delete waited, and
       // deciding on that stale status would remove the very ending this refusal
       // exists to keep. A run that has vanished under us keeps the status the
       // authorization was taken on.
       const live = await readAgentRunById(args.runId);
       if (scheduleIsOver(trigger, live?.status ?? run.status)) {
         return { refusal: SAVE_SCHEDULE_REFUSALS.overCannotRemove };
+      }
+      // A one-off its time let go keeps its row while the run goes on: the row is what says
+      // that nobody was there to start it (cinatra#7169). A run still armed is stopped first, and a
+      // stop that meets a resume on its way (a live send) is refused the same way.
+      if (trigger.triggerType === "scheduled" && trigger.releasedAt) {
+        try {
+          await transitionRunStatus(args.runId, "armed", "stopped", undefined, authority);
+        } catch (err) {
+          if (err instanceof RunTransitionError && (err.code === "stale_from_status" || err.code === "pause_resume_in_flight")) {
+            return { refusal: SAVE_SCHEDULE_REFUSALS.startedCannotRemove };
+          }
+          throw err;
+        }
       }
       try {
         await cancelTriggerSchedule({
@@ -1426,8 +1454,9 @@ export async function deleteRunTriggerForActor(
       // the stop is decided and written entirely within it and the arm's
       // compare-and-set can only find the run before or after this whole stop,
       // never halfway through it.
+      // A released one-off had its stop above.
       if (
-        trigger.triggerType === "scheduled" ||
+        (trigger.triggerType === "scheduled" && !trigger.releasedAt) ||
         trigger.triggerType === "recurring"
       ) {
         try {
@@ -1754,7 +1783,8 @@ function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null 
   if (trigger.triggerType !== "recurring" && trigger.releasedAt) {
     return SAVE_SCHEDULE_REFUSALS.released;
   }
-  // A one-off whose moment has passed has fired (or is firing).
+  // A one-off whose moment has passed has fired (or is firing), unless it missed
+  // its start: `missedItsStart` is asked beside this guard (cinatra#6981).
   if (
     trigger.triggerType === "scheduled" &&
     (!trigger.scheduledAt || trigger.scheduledAt.getTime() <= Date.now())
@@ -1777,7 +1807,9 @@ function saveScheduleGuardRefusal(trigger: TriggerRecord | null): string | null 
  * table test rather than by two functions agreeing on purpose.
  *
  * `null` means "this schedule can still be changed" — the same reading
- * `canSaveInstalled` returns `true` for.
+ * `canSaveInstalled` returns `true` for. A one-off that missed its start
+ * (`missedItsStart`) can be changed as well; its card offers the save, so nobody
+ * asks here why it is withheld.
  */
 export function saveScheduleRefusalFor(input: {
   readonly trigger: TriggerRecord | null;
@@ -1957,7 +1989,7 @@ export async function updateRunTriggerScheduleForActor(
   // way to a refusal. This read is a SNAPSHOT: the authoritative re-ask happens
   // inside the setter, against the row the cancel and the upsert act on.
   const existing = await readRunTriggerByRunId(args.runId);
-  const guardRefusal = saveScheduleGuardRefusal(existing);
+  const guardRefusal = await saveScheduleRefusal(existing);
   if (guardRefusal) return { ok: false, error: guardRefusal };
   if (args.schedule.kind === "immediate") {
     return { ok: false, error: SAVE_SCHEDULE_REFUSALS.immediate };
@@ -1966,7 +1998,7 @@ export async function updateRunTriggerScheduleForActor(
   // The guard above is asked again on the row the setter acts on (cinatra#2788): a release
   // between the snapshot and the write is refused rather than overwritten.
   const strictness: SetTriggerReplaceStrictness = {
-    reverify: saveScheduleGuardRefusal,
+    reverify: saveScheduleRefusal,
   };
 
   const result =

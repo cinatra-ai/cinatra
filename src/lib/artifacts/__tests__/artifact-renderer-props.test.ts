@@ -46,14 +46,14 @@ type _HostSdkExact = AssertTrue<Equals<ArtifactRendererProps, SdkArtifactRendere
 
 const identity: EffectiveIdentity = {
   kind: "extension",
-  extension: "@cinatra-ai/contract-artifact",
+  extension: "@example/agreement-artifact",
 };
 
 const artifact: ArtifactSummary = {
   artifactId: "art_1",
   latestRepresentationRevisionId: "rev_1",
-  objectType: "@cinatra-ai/contract-artifact:artifact",
-  artifactType: "@cinatra-ai/contract-artifact:artifact",
+  objectType: "@example/agreement-artifact:artifact",
+  artifactType: "@example/agreement-artifact:artifact",
   title: "Q3 contract",
   mime: "application/pdf",
   size: 1234,
@@ -65,8 +65,8 @@ const artifact: ArtifactSummary = {
   organizationId: "org_1",
   projectId: null,
   visibility: "organization",
-  eligibleExtensions: ["@cinatra-ai/contract-artifact"],
-  primaryExtension: "@cinatra-ai/contract-artifact",
+  eligibleExtensions: ["@example/agreement-artifact"],
+  primaryExtension: "@example/agreement-artifact",
   effectiveIdentity: identity,
   presentationIdentity: identity,
   presentationSuggestions: [],
@@ -87,7 +87,7 @@ describe("buildArtifactRendererProps", () => {
     expect(props.artifact).toMatchObject({
       id: "art_1",
       title: "Q3 contract",
-      objectType: "@cinatra-ai/contract-artifact:artifact",
+      objectType: "@example/agreement-artifact:artifact",
       mime: "application/pdf",
       size: 1234,
       sourceUrl: "https://example.com/source",
@@ -99,7 +99,7 @@ describe("buildArtifactRendererProps", () => {
     });
     expect(props.identity).toEqual({
       kind: "extension",
-      extension: "@cinatra-ai/contract-artifact",
+      extension: "@example/agreement-artifact",
     });
     expect(props.actions).toEqual({
       download: "/api/artifacts/art_1/versions/rev_1/content",

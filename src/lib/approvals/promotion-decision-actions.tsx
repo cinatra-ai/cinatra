@@ -46,7 +46,7 @@ export function PromotionDecisionActions({
   return (
     <div className="flex flex-col items-end gap-1.5">
       {rejecting ? (
-        <form action={formAction} className="flex items-center gap-2">
+        <form action={formAction} className="flex flex-wrap items-center justify-end gap-2">
           <Input type="hidden" name="sourceId" value={sourceId} />
           <Input type="hidden" name="rowId" value={rowId} />
           <Input type="hidden" name="action" value="reject" />
