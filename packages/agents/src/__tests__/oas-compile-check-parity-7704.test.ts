@@ -61,7 +61,7 @@ describe("the shape of a flow", () => {
     expect(validateOasFlowStructural(document as Record<string, unknown>)).toEqual(messages);
   });
 
-  it("has its refusals from the function of the check", () => {
+  it("has a function of the check that lists its refusals", () => {
     expect(compileShapeRefusals).toBeTypeOf("function");
   });
 

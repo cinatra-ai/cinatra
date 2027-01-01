@@ -599,8 +599,8 @@ export function quoteNodeId(id) {
 export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 
 /** True when a step's `url` calls the host's passthrough route: the exact string, compared whole. The publish check,
- *  the artifact collectors and the runtime lint all read a step through this one function. */
-/** @param {unknown} url */
+ *  the artifact collectors and the runtime lint all read a step through this one function.
+ *  @param {unknown} url */
 export function isHostPassthroughUrl(url) {
   return url === HOST_PASSTHROUGH_URL;
 }
@@ -650,8 +650,9 @@ export function isOtherPassthroughUrlForm(url) {
   return resolved.replace(/;[^/]*/g, "").replace(/\/{2,}/g, "/").includes(PASSTHROUGH_SEGMENT);
 }
 
-/** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk). */
-/** @param {unknown} document @returns {string[]} */
+/** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk).
+ *  @param {unknown} document
+ *  @returns {string[]} */
 export function findOtherPassthroughUrlForms(document) {
   /** @type {Set<string>} */
   const ids = new Set();
@@ -680,10 +681,8 @@ function findTriggerWaitNode(doc) {
   return found;
 }
 
-/**
- * The refusals of the compile about the steps of a flow without `flowShapeErrors`,
- * each the message of the installation or null. The compiler asks them in this order.
- */
+// The refusals of the compile about the steps of a flow without `flowShapeErrors`,
+// each the message of the installation or null. The compiler asks them in this order.
 
 /** @param {unknown} document @param {string} packageName @returns {string | null} */
 export function passthroughFormRefusal(document, packageName) {

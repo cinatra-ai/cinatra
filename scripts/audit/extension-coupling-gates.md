@@ -618,8 +618,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      the SDK's constant imported by name. Any other form of the call, and everything else, passes. The lists with their reasons and the limits stand at the rule. It runs
      in CI and at the installation; no pinned package breaks it.
    - The agent flow rules (cinatra#7020, `agentFlowFindings`): what an
-     installation refuses in `cinatra/oas.json` of a package of kind `agent`,
-     as warnings. `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
+     installation refuses in `cinatra/oas.json` of a package of kind `agent`.
+     `flow.environment-placeholder` (OAS-RUNTIME-017) reads the
      text and the parsed document; `flow.catch-node-or-reserved-name`
      (OAS-RUNTIME-018) reads every component; `flow.model-step-not-read`
      (OAS-RUNTIME-016) reads where a model step stands; `flow.visible-input-not-asked`
