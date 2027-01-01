@@ -20,6 +20,7 @@ import {
   updateAgentRunInputParams,
   setAgentRunTokenHash,
   writeDurableHitlGateArtifact,
+  readDraftsToFile,
 } from "./store";
 // cinatra#3002 — the run's transcript receipt (the writer this path skipped).
 import { recordRunFinalResponseMessage } from "./run-final-response-receipt";
@@ -3706,8 +3707,14 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       // The durable fallback for this gate (cinatra#2748). The seam calls it only
       // after the read-back verified the frame, so the row mirrors a gate a human
       // really was shown. The event log expires; this row does not.
-      persistArtifact: (artifact) => {
+      persistArtifact: async (artifact) => {
+        // cinatra#6472: the draft the run holds at this pause. Without it the person's answer files nothing.
+        const draftsToFile = await (async () => readDraftsToFile(runId, run.orgId))().catch((err: unknown) => {
+          console.warn("[wayflow] the draft of a paused run could not be read", { runId }, err instanceof Error ? err.name : "error");
+          return undefined;
+        });
         const row = {
+          ...(draftsToFile ? { draftsToFile } : {}),
           runId,
           reviewTaskId: artifact.reviewTaskId,
           xRenderer: artifact.xRenderer,
