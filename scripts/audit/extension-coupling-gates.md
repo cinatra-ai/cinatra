@@ -481,38 +481,22 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      All of these run through one function of the check package,
      `packageFindings`, which the gate (`runConformanceGate`) and the check of a
      submission (`checkExtensionFiles`) call too (cinatra#7013). A rule added there
-     runs on all three roads. What a road does not refuse or does not report
+     runs in the gate and at a submission; an installation runs only the parts that
+     hold a rule that refuses it. What a road does not refuse or does not report
      stands in one list for each, with the reason of each group: the installation
-     has `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, the gate
+     has `RULES_THAT_REFUSE_NO_INSTALL` in that file, the gate
      `RULES_LEFT_OUT_IN_A_REPOSITORY`, and a submission
      `RULES_LEFT_OUT_AT_A_SUBMISSION` in `packages/extensions/check/src/index.mjs`.
      The rule on unknown sign-in methods is the application's own, because only the
      application has the list of them: the installation adds it beside that function.
-     The warnings about what npm publishes, about published text and about the source
-     text read no library in a `node_modules` folder; of a repository or an uploaded
-     archive they read only what the names in `files` of package.json publish (no
-     `.npmignore` is read there; the rule on ports follows the start file also where it is not published), and the
-     search of the text takes each of these that is not binary.
-     Both readings of a package run in one thread
+     An installation says nothing about what the rules in its list would find: that is
+     the matter of the check in the repository of the extension and of the one at a
+     submission to the marketplace.
+     The reading of a package runs in one thread
      (`src/lib/extension-install-check-worker.mjs`) that is ended after 20 seconds
-     and has 512 MB. The first one runs the rules that refuse. When it is not at its
-     end by then, or the thread fails before, the installation is refused with one
-     sentence: a package that was not read is not installed. A package that nothing
-     refuses is read again there with every rule; the rules
-     about a finished package judge no repository and no uploaded archive. What
-     that finds is returned as warnings (`checkWarnings`). A second reading that fails,
-     and one that would open more than 4 MiB of files, are returned as
-     `could-not-run`; one that is stopped is returned as
-     `stopped-after-20-seconds`. None of these answers stops an installation. When that
-     reading ends, the server log has one line for each warning, with the package
-     name and version, the rule id and, where the warning names a file of the
-     package, that file (a warning about the limits of the file list has none, and
-     is written for a refused package too), one for `could-not-run`, with why
-     (`out of memory` or `failed`) and the file or the folder it stopped at where the
-     failure says it, and one for a reading that was stopped. A line says what the
-     check found: it stands also when a later step refuses the package. The sentence of
-     a rule, which can quote a file of the package, is only in the result. No screen shows
-     `checkWarnings` yet.
+     and has 512 MB. When it is not at its end by then, or the thread fails before,
+     the installation is refused with one sentence: a package that was not read is
+     not installed.
      Installations run one at a time (`withGlobalExtensionLifecycleLock`), so they have
      one such thread together. Reinstall reads the new package before it removes the
      installed one (`src/lib/extension-reinstall-check.ts`), and the installation that
@@ -2070,7 +2054,7 @@ when the installation learns the form (cinatra#1876).
 which slot of the agent satisfies a slot of an agent it embeds. An installation refuses a
 line that does not fit (`checkParentSatisfiedContextSlots`, called by
 `src/lib/extension-install-pipeline.ts`); the check calls the same function and says
-`manifest.context-slot-fit` for each conflict. The gate of an installation only warns of
+`manifest.context-slot-fit` for each conflict. The gate of an installation says nothing of
 it, because the pipeline refuses it itself. The import of an agent file does not run this
 gate. The lines of a package with a wrong slot list are not judged: the list has its own
 finding.
