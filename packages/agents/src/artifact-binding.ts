@@ -83,6 +83,7 @@ import {
   NESTING_KEYS,
   readFlowControlTopology,
 } from "../../extensions/check/src/agent-flow.mjs";
+import { HOLDING_KEYS, isFlowDefinition, isFlowKind } from "../../extensions/check/src/context-slots.mjs";
 import { readArtifactMaterializeForm } from "./artifact-materialize-list-form";
 
 // The list form's grammar (cinatra#5276) reaches the host through this
@@ -892,6 +893,191 @@ export function resolveHeldComponent(value: unknown, scopes: readonly Record<str
   const id = componentRefId(value);
   const held = id !== null ? scopes.find((s) => Object.prototype.hasOwnProperty.call(s, id))?.[id] : isPlainObject(value) && !("$component_ref" in value) ? value : undefined;
   return isPlainObject(held) ? held : null;
+}
+
+/** One object of a flow with the scopes its own references resolve in. */
+export type WalkedComponent = {
+  component: Record<string, unknown>;
+  scopes: readonly Record<string, unknown>[];
+  /** The nearest component id, for a message. */
+  owner: string;
+  /** It is a reference that resolves nowhere. */
+  unresolved: boolean;
+};
+
+/** The keys under which a component holds another one: the loader's own list. */
+const HOLDS: ReadonlySet<string> = new Set(HOLDING_KEYS);
+
+/** A held value with each bare id in it (through lists) written as a reference object. */
+function asReferences(held: unknown): unknown {
+  if (typeof held === "string") return { $component_ref: held };
+  return Array.isArray(held) ? held.map(asReferences) : held;
+}
+
+/** A component's scopes: its own `$referenced_components` before those around it. */
+function scopesOf(component: Record<string, unknown>, around: readonly Record<string, unknown>[]): readonly Record<string, unknown>[] {
+  const own = component.$referenced_components;
+  return isPlainObject(own) ? [own, ...around] : around;
+}
+
+/**
+ * Where an object of the walk stands: a component, the map of a component's
+ * `$referenced_components`, or data: anything below another key (a step's
+ * payload), and whatever a reference written there leads to.
+ */
+type Place = "component" | "definitions" | "payload";
+
+/**
+ * Every object under `value`, each once, with the scopes its references resolve
+ * in, as the compile resolves them: the nearest enclosing
+ * `$referenced_components` first, then `outer`. A reference is followed in
+ * either form: a reference object, or a bare id that a component writes under
+ * one of the keys that hold components. A string in a step's payload stays a
+ * string, also below a reference written there. Everything a component holds
+ * is read first, so an object that data refers to as well is read as the
+ * component it is. `value` is a component.
+ * The publishing-route check and the rewrite-step check read a flow through
+ * this one walk. The first reads every object. With `heldOnly` only what a
+ * component holds is read, its `$referenced_components` and those keys, so
+ * nothing in a step's payload is read or followed.
+ */
+export function* walkComponents(value: unknown, outer: readonly Record<string, unknown>[], owner: string, heldOnly = false): Generator<WalkedComponent> {
+  const seen = new Set<object>();
+  type Entry = [unknown, readonly Record<string, unknown>[], string, Place];
+  const components: Entry[] = [[value, outer, owner, "component"]];
+  const data: Entry[] = [];
+  while (components.length > 0 || data.length > 0) {
+    const [next, around, held, place] = components.pop() ?? data.pop()!;
+    if (!next || typeof next !== "object" || seen.has(next)) continue;
+    seen.add(next);
+    if (Array.isArray(next)) {
+      for (const item of next) (place === "payload" ? data : components).push([item, around, held, place]);
+      continue;
+    }
+    const component = next as Record<string, unknown>;
+    const scopes = scopesOf(component, around);
+    const who = typeof component.component_type === "string" && typeof component.id === "string" ? component.id : held;
+    const refers = Object.prototype.hasOwnProperty.call(component, "$component_ref");
+    let target: unknown;
+    if (refers) {
+      const ref = component.$component_ref;
+      const scope = typeof ref === "string" ? scopes.find((s) => Object.prototype.hasOwnProperty.call(s, ref)) : undefined;
+      target = scope ? scope[ref as string] : undefined;
+    }
+    yield { component, scopes, owner: who, unresolved: refers && (!target || typeof target !== "object") };
+    if (target && typeof target === "object") {
+      if (place === "payload") data.push([target, scopes, who, "payload"]);
+      else components.push([target, scopes, who, "component"]);
+    }
+    for (const [key, child] of Object.entries(component)) {
+      if (place === "definitions") components.push([child, scopes, who, "component"]);
+      else if (place === "component" && HOLDS.has(key)) components.push([asReferences(child), scopes, who, "component"]);
+      else if (place === "component" && key === "$referenced_components") components.push([child, scopes, who, "definitions"]);
+      else if (!heldOnly) data.push([child, scopes, who, "payload"]);
+    }
+  }
+}
+
+const LLM_BRIDGE_PATH = "/api/llm-bridge";
+
+/**
+ * Accepts:
+ *   - "/api/llm-bridge"                       (exact relative form)
+ *   - "{{CINATRA_BASE_URL}}/api/llm-bridge"   (template literal, the authored
+ *                                              shape in the OAS files)
+ *   - any absolute URL ending in "/api/llm-bridge"
+ *
+ * The `-stream` variant is not supported because that route does not exist.
+ */
+export function targetsLlmBridge(url: unknown): boolean {
+  if (typeof url !== "string") return false;
+  if (url === LLM_BRIDGE_PATH) return true;
+  if (url.endsWith(`{{CINATRA_BASE_URL}}${LLM_BRIDGE_PATH}`)) return true;
+  return url.endsWith(LLM_BRIDGE_PATH);
+}
+
+const FILING_TOOLS: ReadonlySet<unknown> = new Set([ARTIFACT_MATERIALIZE_TOOL, ARTIFACT_IMAGE_TOOL, ARTIFACT_PAGE_CAPTURE_TOOL]);
+
+/**
+ * cinatra#7341 — `metadata.cinatra.rewriteStep` on a filing step names the model
+ * step that wrote the item it files. Checked here: the declaring step files an
+ * item, and the name is one existing model step that neither publishes nor asks
+ * a person. Not checked here (the next stage): that the named step's output
+ * reaches the filed text, and that no publishing step lies between; the rerun
+ * checks the steps it takes before it runs them.
+ */
+export function checkRewriteSteps(
+  document: Record<string, unknown>,
+  registry: Record<string, unknown> = {},
+): { ok: true } | { ok: false; error: string } {
+  type Component = Record<string, unknown>;
+  const flagsOf = (component: Component | null): Component =>
+    isPlainObject(component?.metadata) && isPlainObject(component.metadata.cinatra) ? component.metadata.cinatra : {};
+  // Every node some flow lists, with the scopes its references resolve in, and every component that declares.
+  const steps = new Map<Component, readonly Component[]>();
+  const declaring = new Set<Component>();
+  let unread = false;
+  const note = (component: Component | null) => {
+    if (component && Object.prototype.hasOwnProperty.call(flagsOf(component), "rewriteStep")) declaring.add(component);
+  };
+  for (const { component, scopes, unresolved } of walkComponents(document, [registry], "flow", true)) {
+    if (unresolved) unread = true;
+    note(component);
+    // A flow as the loader reads it: by its kind, or by its shape when it has none.
+    const isFlow = isFlowKind(component) || (component.component_type == null && isFlowDefinition(component));
+    if (!isFlow || !Array.isArray(component.nodes)) continue;
+    for (const entry of component.nodes) {
+      // An entry is a node in place or a reference to one, in either form.
+      const node = resolveHeldComponent(entry, scopes);
+      if (!node) unread = true;
+      else if (!steps.has(node)) steps.set(node, scopesOf(node, scopes));
+    }
+  }
+  const agentOf = (node: Component, scopes: readonly Component[]) =>
+    node.component_type === "AgentNode" ? resolveHeldComponent(node.agent, scopes) : null;
+  for (const [node, scopes] of steps) {
+    const agent = agentOf(node, scopes);
+    if (node.component_type === "AgentNode" && !agent) unread = true;
+    note(node);
+    note(agent);
+  }
+
+  for (const component of declaring) {
+    const refuse = (why: string) => ({
+      ok: false as const, error: `REWRITE_STEP_INVALID: ${why} (node ${JSON.stringify(component.id ?? "")})`,
+    });
+    if (unread) return refuse("graph cannot be read whole");
+    let data = component.data;
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch {
+        return refuse("invalid filing data");
+      }
+    }
+    if (!steps.has(component) || component.component_type !== "ApiNode" || !isHostPassthroughUrl(component.url) || !isPlainObject(data)) {
+      return refuse("rewriteStep requires a filing step");
+    }
+    if (!FILING_TOOLS.has(data.tool)) return refuse("rewriteStep requires a filing tool");
+    const name = flagsOf(component).rewriteStep;
+    if (typeof name !== "string" || !name.trim()) return refuse("rewriteStep must be a non-empty string");
+    const named = [...steps].filter(([node]) => node.id === name);
+    if (named.length !== 1) return refuse(named.length ? "ambiguous rewriteStep" : "unknown rewriteStep");
+    const [writer, scopes] = named[0]!;
+    const kind = writer.component_type;
+    if (kind !== "LlmNode" && kind !== "AgentNode" && !(kind === "ApiNode" && targetsLlmBridge(writer.url))) {
+      return refuse("rewriteStep must name a model step");
+    }
+    const own = flagsOf(writer);
+    const leaf = flagsOf(agentOf(writer, scopes));
+    if (own.publishes === true || leaf.publishes === true) return refuse("rewriteStep publishes");
+    // As the compile merges them (mergeParentLeafCinatra): the step's own value over its agent's.
+    if (kind === "AgentNode" && ((own.requiresApproval ?? leaf.requiresApproval) === true ||
+        (own.hitlOwnedBy ?? leaf.hitlOwnedBy) === "childAgent")) {
+      return refuse("rewriteStep asks for human input");
+    }
+  }
+  return { ok: true };
 }
 
 /** The marker this one object carries, or null. A marker names its slot: a

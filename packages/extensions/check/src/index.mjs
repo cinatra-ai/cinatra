@@ -143,7 +143,7 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * | | `connectorWork`, `agentFlow` | the application runs or reads these files where they are installed; the gate adds `src/` and the start file, from which a build makes what is published |
  * | every file given, for most of them without `node_modules` | `files.*`, names, setup page, `license`, `finished` | they judge the files as they are given |
  * | | manifest, manifest shape, `readme`, `hostPeerImport`, ports | they look for a file that the manifest or another file names |
- * | | UI packages, sharing panels, roles, `flowSteps` | the gate refuses these in a file that is not published too |
+ * | | UI packages, sharing panels, roles, `flowSteps` | the gate refuses these in a file that is not published too; the model rule among the roles reads `src/` and what is published |
  *
  * A file that a rule cannot read is thrown to the caller, never passed.
  *
@@ -163,6 +163,8 @@ export function packageFindings(tree, pkg, options = {}) {
   const installed = files.published ?? tree.paths;
   const isInstalled = new Set(installed);
   const readText = (rel) => tree.readText(rel);
+  // cinatra#8725: with npm's list the model rule takes it and the start file for what is published, not the names in `files`.
+  const modelShips = files.published ? (rel) => isInstalled.has(rel) || rel === declaredServerEntry(pkg)?.rel : undefined;
   // `<path>/` for each exact setup page path that is a folder.
   const setupFolders = () => SETUP_PAGE_FILES.filter((p) => all.some((rel) => rel.startsWith(`${p}/`))).map((p) => `${p}/`);
   const used = (part) => RULES_BY_PART[part].some((rule) => !unusedRules.has(rule));
@@ -199,7 +201,7 @@ export function packageFindings(tree, pkg, options = {}) {
     ...ifUsed("hostPeerImport", () => hostPeerValueImportFindings(pkg, regular, readText)),
     ...ifUsed("sdkCopy", () => sdkCopyFindings(pkg, installed, tree.paths)),
     ...sharingPanelsImportFindings(pkg, code, readText, SHARING_PANELS_SPECIFIERS),
-    ...checkMoreRoleRules(pkg, code, readText, stepReading, PINNED_MODEL_FACTS),
+    ...checkMoreRoleRules(pkg, code, readText, stepReading, PINNED_MODEL_FACTS, modelShips),
     ...programFileInAgentFindings(pkg, (typeof shipped === "function" ? shipped() : shipped).map((entry) => (typeof entry === "string" ? { rel: entry, link: false } : entry))),
     ...ifUsed("agentFlow", () => agentFlowFindings(pkg, regular.filter((rel) => isInstalled.has(rel)), readText, rules)),
     ...ifUsed("source", () => [...importFindings(pkg, source, readCode, rules), ...contextPortFindings(followed, pkg, readCode, rules), ...fsAndEnvFindings(pkg, source, readCode, allowed)]),
