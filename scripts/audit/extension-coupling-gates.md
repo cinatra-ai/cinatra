@@ -760,8 +760,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `inputs` of the flow, or is `cinatra_run_id` or `agent_run_id`, or is recorded for
      the package in `OAS_RUNTIME_014_EXEMPTIONS`, by the package name that the document
      states. The gate, the installation and the
-     import of an archive give that record to the check; a run of the package by itself
-     does not have it and reports the input. Not read: an address in a flow below the
+     import of an archive give that record to the check; a run of the package by itself, the
+     check of a submission among them, does not have it and gives the input as a warning. Not read: an address in a flow below the
      root or written in place, a model step written in place, an address in another
      field, as in the transport of a
      toolbox, and a model step whose `url` has something behind the path; an

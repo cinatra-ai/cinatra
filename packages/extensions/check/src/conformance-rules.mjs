@@ -2201,6 +2201,7 @@ function firstOfEach(findings) {
  * @param {any} [rules] the values the rules compare with; the written ones by default.
  *   `hiddenInputsFilledByCallers`, the hidden inputs that a known caller gives an agent, by the
  *   package name that its document states, is not written in: a caller that has core's list adds it.
+ *   Without the list `flow.hidden-input-not-supplied` is a warning.
  */
 export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) {
   if (kindOf(pkg) !== "agent") return [];
@@ -2277,7 +2278,16 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     if (texts.length > LISTED_FLOW_FAULTS) {
       unread.push(finding(LLM_NEED_RULES.dataAsText, rel, `${texts.length - LISTED_FLOW_FAULTS} more places with data written as such a text are not listed`));
     }
-    return [...compile, ...refused, ...unread, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
+    // Core's record of the hidden inputs that a known caller fills names single packages, so it is handed over
+    // and not written in. Without it a recorded input cannot be told from a missing one, and the rule warns
+    // (cinatra#7019), as the rules on review and publish steps do without their recorded exceptions.
+    const recordAtHand = rules.hiddenInputsFilledByCallers !== undefined;
+    const judged = refused.map((f) =>
+      recordAtHand || f.rule !== AGENT_FLOW_RULES["OAS-RUNTIME-014"]
+        ? f
+        : { ...f, detail: `${f.detail} This is a warning, because core's record of the inputs that a known caller fills is not at hand here.`, severity: "advisory" },
+    );
+    return [...compile, ...judged, ...unread, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
 }
 
