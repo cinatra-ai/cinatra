@@ -427,7 +427,7 @@ export function bindArtifactReviewPorts(ctx: {
     // would be a sealed capability over nothing.
     //
     // AND THE ISLAND ROAD ONLY WHERE THE ROAD RUNS. The minter answers `null`
-    // for a form that is not on the byte road — the three browser
+    // for a form that is not on the byte road — the browser
     // fetchers' forms among them — and such a revision keeps the session
     // addresses it always had rather than gaining a sealed capability to its
     // full bytes beside its capped content projection.

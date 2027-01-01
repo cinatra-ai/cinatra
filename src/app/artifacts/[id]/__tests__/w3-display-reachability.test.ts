@@ -70,7 +70,7 @@ const KINDS = [
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ],
   ["zip-artifact", "@cinatra-ai/zip-artifact:artifact", "application/zip"],
-  // the three moved onto the content channel
+  // the kinds moved onto the content channel
   ["json-artifact", "@cinatra-ai/json-artifact:artifact", "application/json"],
   ["text-artifact", "@cinatra-ai/text-artifact:artifact", "text/csv"],
 ] as const;

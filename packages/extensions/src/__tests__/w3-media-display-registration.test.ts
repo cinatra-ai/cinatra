@@ -1,7 +1,7 @@
 // The two new media displays' registration in this application (cinatra#3091,
 // W3 of #3087).
 //
-// Wave 3 gives the host half of the byte road its display half: eleven display
+// Wave 3 gives the host half of the byte road its display half: ten display
 // packages move to their merged heads, and two of them — the screenshot kind
 // and the slide-deck kind — ship a `ui.renderers` block for the FIRST time.
 // Each package lives in its own repository and carries its own suites; what
