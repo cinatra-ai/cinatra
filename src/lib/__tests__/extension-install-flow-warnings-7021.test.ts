@@ -1,5 +1,5 @@
-// cinatra#7021: an agent whose flow the flow service would not load installs, and the
-// result of the installation holds the warning. The installer runs as in production over
+// cinatra#7021: an agent whose flow the application refuses where an agent is written
+// installs, and the result of the installation holds the warning. The installer runs as in production over
 // one tarball: the real store unpacks and verifies it, and the readers of the pipeline
 // read the files. Replaced are the registry, the database, the trust policy (the package
 // is not signed), the activation and the removal. The flow compiles too.
@@ -83,7 +83,7 @@ async function install(oas: Json) {
   return result.checkWarnings;
 }
 
-describe("an agent whose flow the flow service would not load", () => {
+describe("an agent whose flow the application refuses where an agent is written", () => {
   // red-first-expect: to deeply equal { state
   it.each<[string, Json, string, string]>([
     ["an input of a step that no placeholder uses", flow({ call: { inputs: [text("agent_run_id"), text("note")] } }), "flow.step-inputs-not-as-used", "OAS-RUNTIME-001"],
@@ -103,7 +103,7 @@ describe("an agent whose flow the flow service would not load", () => {
     ] });
   });
 
-  it("installs without a warning when the flow loads", async () => {
+  it("installs without a warning when its flow breaks no rule", async () => {
     expect(await install(flow())).toEqual({ state: "checked", warnings: [] });
   });
 });

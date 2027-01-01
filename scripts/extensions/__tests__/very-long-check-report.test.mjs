@@ -37,7 +37,7 @@ function packageWith(count) {
   writeFileSync(join(at, "package.json"), JSON.stringify({ ...pkg, cinatra: { ...pkg.cinatra, requestedHostPorts: ["plum"] } }));
   const good = flowWith();
   const cinatra = { ...good.metadata?.cinatra, llm: { provider: "openai", model: "a-model" } };
-  const oas = flowWith(calls(count, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge" }), { metadata: { ...good.metadata, cinatra } });
+  const oas = flowWith(calls(count, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: { agent_id: "made-up-agent" } }), { metadata: { ...good.metadata, cinatra } });
   writeFileSync(join(at, "cinatra/oas.json"), JSON.stringify(oas));
   return at;
 }
