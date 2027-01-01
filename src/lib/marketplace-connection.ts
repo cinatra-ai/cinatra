@@ -10,18 +10,11 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import {
   compareAndSwapMetadataValueFromDatabase,
   readRawMetadataStringFromDatabase,
-  writeMetadataValueToDatabase,
+  writeMetadataValueIfAbsentToDatabase,
+  writeMetadataValueIfGuardTokenHeldToDatabase,
 } from "@/lib/database";
 import { MARKETPLACE_CALLBACK_PATH } from "@cinatra-ai/errors";
-import {
-  ensureInstanceId,
-  MARKETPLACE_CONNECTION_KEY_AAD,
-  readMarketplaceConnection,
-  updateMarketplaceConnection,
-  type MarketplaceConnection,
-  type MarketplaceConnectionDetails,
-  type MarketplaceConnectionKey,
-} from "@/lib/instance-identity-store";
+import { ensureInstanceId } from "@/lib/instance-identity-store";
 import { decryptSecret, encryptSecret } from "@/lib/instance-secrets";
 import {
   activateConnection,
@@ -31,12 +24,86 @@ import {
   readConnection,
   requestConnection,
   type MarketplaceAnswer,
+  type MarketplaceConnectionDetails,
 } from "@/lib/marketplace-connection-client";
 
+/**
+ * The connection, in a metadata row of its own. Writing the instance record
+ * never touches it, and nothing here writes it into that record.
+ */
+const CONNECTION_KEY = "marketplace_connection";
+const KEY_AAD = "marketplace.connection.key";
 /** The one started request: a new start replaces it. */
 const REQUEST_KEY = "marketplace_connection_request";
 const REQUEST_AAD = "marketplace.connection.request";
 const REQUEST_MS = 10 * 60_000;
+/** Held by the one operation that changes the connection, in any server process. */
+const LEASE_KEY = "marketplace_connection_lease";
+/** Longer than an operation takes; a process that died frees it after this. */
+const LEASE_MS = 2 * 60_000;
+
+/** One key of a connection, encrypted, with the id the marketplace gave it. */
+type ConnectionKey = { connectionId: string; keyCiphertext: string; keyIv: string; keyAlgo: "aes-256-gcm" };
+
+type Connection = {
+  active: (ConnectionKey & MarketplaceConnectionDetails) | null;
+  /** Stored, not yet known to be activated. */
+  pending: ConnectionKey | null;
+  /** Keys that are no longer used and still have to be ended. */
+  replaced: ConnectionKey[];
+};
+
+function readStored(): Connection | null {
+  const raw = readRawMetadataStringFromDatabase(CONNECTION_KEY);
+  return raw === null ? null : (JSON.parse(raw) as Connection | null);
+}
+
+class LeaseLost extends Error {}
+
+type Lease = {
+  /** Writes only while the lease is still this operation's own. */
+  write: (key: string, value: unknown) => void;
+  assertHeld: () => void;
+};
+
+const holderOf = (raw: string | null) =>
+  raw === null ? null : (JSON.parse(raw) as { token?: string | null; until?: number } | null);
+
+/**
+ * Runs one changing operation at a time. `busy` answers at once when another
+ * one runs, and when this one's lease ran out and was taken over.
+ */
+async function alone<T>(operation: (lease: Lease) => Promise<T>, busy: () => T): Promise<T> {
+  const mine = { token: randomUUID(), until: Date.now() + LEASE_MS };
+  if (!takeLease(mine)) return busy();
+  try {
+    return await operation({
+      write: (key, value) => {
+        if (!writeMetadataValueIfGuardTokenHeldToDatabase(key, value, LEASE_KEY, mine.token)) throw new LeaseLost();
+      },
+      assertHeld: () => {
+        if (holderOf(readRawMetadataStringFromDatabase(LEASE_KEY))?.token !== mine.token) throw new LeaseLost();
+      },
+    });
+  } catch (error) {
+    if (error instanceof LeaseLost) return busy();
+    throw error;
+  } finally {
+    try {
+      compareAndSwapMetadataValueFromDatabase(LEASE_KEY, { token: null }, JSON.stringify(mine));
+    } catch {
+      // The lease runs out by itself.
+    }
+  }
+}
+
+function takeLease(mine: { token: string; until: number }): boolean {
+  if (writeMetadataValueIfAbsentToDatabase(LEASE_KEY, mine)) return true;
+  const raw = readRawMetadataStringFromDatabase(LEASE_KEY);
+  if (raw === null || (holderOf(raw)?.until ?? 0) > Date.now()) return false;
+  return compareAndSwapMetadataValueFromDatabase(LEASE_KEY, mine, raw);
+}
+
 /** The administrator and the session that start and finish a connection. */
 export type ConnectingAdmin = { userId: string; sessionId: string };
 
@@ -64,7 +131,8 @@ export type ConnectOutcome =
   | "activation_pending"
   | "not_activated"
   | "staff_account"
-  | "account_ended";
+  | "account_ended"
+  | "busy";
 
 /** This instance's own address, from its configuration and from no request. */
 export function ownOrigin(): string {
@@ -82,9 +150,14 @@ function failureWord(answer: { status: number; code: string }): "try_again" | "u
   return answer.status === 0 || answer.code === "unreadable" ? "unreachable" : "failed";
 }
 
-export async function startMarketplaceConnection(
-  admin: ConnectingAdmin,
-): Promise<{ ok: true; address: string } | { ok: false; reason: "not_set_up" | "try_again" | "unreachable" | "failed" }> {
+type StartAnswer =
+  | { ok: true; address: string }
+  | { ok: false; reason: "not_set_up" | "try_again" | "unreachable" | "failed" | "busy" };
+
+export const startMarketplaceConnection = (admin: ConnectingAdmin): Promise<StartAnswer> =>
+  alone<StartAnswer>((lease) => startAlone(lease, admin), () => ({ ok: false, reason: "busy" }));
+
+async function startAlone(lease: Lease, admin: ConnectingAdmin): Promise<StartAnswer> {
   const identity = await ensureInstanceId();
   if (!identity) return { ok: false, reason: "not_set_up" };
   const state = randomBytes(32).toString("base64url");
@@ -106,24 +179,8 @@ export async function startMarketplaceConnection(
     instanceId: identity.instanceId,
     expiresAt: Date.now() + REQUEST_MS,
   };
-  writeMetadataValueToDatabase(REQUEST_KEY, encryptSecret(JSON.stringify(started), REQUEST_AAD));
-  // After the request, so that a key of an earlier one can no longer be stored.
-  // The record holds a connection from here on, empty at first.
-  markChanged({ active: null, pending: null, replaced: [] });
+  lease.write(REQUEST_KEY, encryptSecret(JSON.stringify(started), REQUEST_AAD));
   return { ok: true, address: `${marketplaceIssuer()}/connect/?request=${answer.data}` };
-}
-
-/**
- * Changes the record, so that a write derived from an earlier read of it fails.
- * Every other write keeps the mark: a record never returns to earlier bytes.
- */
-function markChanged(ifNone?: MarketplaceConnection): string {
-  const changed = randomUUID();
-  updateMarketplaceConnection((current) => {
-    const connection = current ?? ifNone;
-    return connection ? { ...connection, changed } : undefined;
-  });
-  return changed;
 }
 
 function parseStarted(raw: string | null): StartedRequest | null {
@@ -142,11 +199,13 @@ function sameText(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-/** The browser is back from the marketplace. */
-export async function completeMarketplaceConnection(
-  admin: ConnectingAdmin,
-  answer: { state: string | null; code: string | null; issuer: string | null; error: string | null },
-): Promise<ConnectOutcome> {
+type CallbackAnswer = { state: string | null; code: string | null; issuer: string | null; error: string | null };
+
+/** The browser is back from the marketplace. While busy, the request stays. */
+export const completeMarketplaceConnection = (admin: ConnectingAdmin, answer: CallbackAnswer): Promise<ConnectOutcome> =>
+  alone<ConnectOutcome>((lease) => completeAlone(lease, admin, answer), () => "busy");
+
+async function completeAlone(lease: Lease, admin: ConnectingAdmin, answer: CallbackAnswer): Promise<ConnectOutcome> {
   const raw = readRawMetadataStringFromDatabase(REQUEST_KEY);
   const started = parseStarted(raw);
   // A wrong state leaves the started request as it is: a forged link ends nothing.
@@ -157,10 +216,8 @@ export async function completeMarketplaceConnection(
     if (answer.issuer !== marketplaceIssuer()) return "wrong_issuer";
     if (!answer.code) return "failed";
   }
-  // Taken in one guarded step before the exchange: of two callbacks one goes on.
-  // The mark is this callback's own: an end or a new start takes it away.
-  const taken = { taken: randomBytes(16).toString("base64url") };
-  if (!compareAndSwapMetadataValueFromDatabase(REQUEST_KEY, taken, raw)) return "no_request";
+  // Taken before the exchange: a request is used once.
+  lease.write(REQUEST_KEY, null);
   if (answer.error !== null || !answer.code) return "refused";
 
   const exchanged = await exchangeConnectionCode({
@@ -171,50 +228,37 @@ export async function completeMarketplaceConnection(
   });
   if (!exchanged.ok) return exchanged.code === "invalid_grant" && exchanged.status === 400 ? "invalid_grant" : failureWord(exchanged);
 
-  if (!storePendingKey(exchanged.data, JSON.stringify(taken))) {
+  if (!storePendingKey(lease, exchanged.data)) {
     // Not stored: never activated. The old connection stays as it is.
     await endConnection(exchanged.data.key);
     return "not_stored";
   }
-  let outcome = await activatePendingKey();
+  let outcome = await activatePendingKey(lease);
   // A lost answer is asked for once more; an activation gives the same answer twice.
-  if (outcome === "activation_pending") outcome = await activatePendingKey();
-  if (outcome) return outcome;
-  // Nothing waited any more: a read that ran at the same time activated it.
-  return readMarketplaceConnection()?.active?.connectionId === exchanged.data.connectionId ? "connected" : "not_activated";
+  if (outcome === "activation_pending") outcome = await activatePendingKey(lease);
+  return outcome ?? "failed";
 }
 
-function storePendingKey({ connectionId, key }: { connectionId: string; key: string }, mark: string): boolean {
+function storePendingKey(lease: Lease, { connectionId, key }: { connectionId: string; key: string }): boolean {
   try {
-    const sealed = encryptSecret(key, MARKETPLACE_CONNECTION_KEY_AAD);
-    const pending: MarketplaceConnectionKey = {
-      connectionId,
-      keyCiphertext: sealed.ciphertext,
-      keyIv: sealed.iv,
-      keyAlgo: "aes-256-gcm",
-    };
-    return (
-      updateMarketplaceConnection((current) => {
-        // Ended or started again while the code was exchanged: nothing is stored.
-        // Asked here, so that a write that lost to an end asks again.
-        if (!current || readRawMetadataStringFromDatabase(REQUEST_KEY) !== mark) return undefined;
-        return {
-          ...current,
-          pending,
-          replaced: [...current.replaced, ...(current.pending ? [current.pending] : [])],
-        };
-      }) === "swapped"
-    );
+    const sealed = encryptSecret(key, KEY_AAD);
+    const current = readStored();
+    lease.write(CONNECTION_KEY, {
+      active: current?.active ?? null,
+      pending: { connectionId, keyCiphertext: sealed.ciphertext, keyIv: sealed.iv, keyAlgo: "aes-256-gcm" },
+      replaced: [...(current?.replaced ?? []), ...(current?.pending ? [current.pending] : [])],
+    } satisfies Connection);
+    return true;
   } catch {
     return false;
   }
 }
 
-function openKey(stored: MarketplaceConnectionKey): string {
-  return decryptSecret({ ciphertext: stored.keyCiphertext, iv: stored.keyIv }, MARKETPLACE_CONNECTION_KEY_AAD);
+function openKey(stored: ConnectionKey): string {
+  return decryptSecret({ ciphertext: stored.keyCiphertext, iv: stored.keyIv }, KEY_AAD);
 }
 
-const onlyKey = ({ connectionId, keyCiphertext, keyIv, keyAlgo }: MarketplaceConnectionKey): MarketplaceConnectionKey => ({
+const onlyKey = ({ connectionId, keyCiphertext, keyIv, keyAlgo }: ConnectionKey): ConnectionKey => ({
   connectionId,
   keyCiphertext,
   keyIv,
@@ -233,7 +277,7 @@ function isOver(answer: MarketplaceAnswer<unknown>): boolean {
   return answer.ok || OVER[answer.code] === answer.status;
 }
 
-async function tryEnd(stored: MarketplaceConnectionKey): Promise<boolean> {
+async function tryEnd(stored: ConnectionKey): Promise<boolean> {
   try {
     return isOver(await endConnection(openKey(stored)));
   } catch {
@@ -241,87 +285,44 @@ async function tryEnd(stored: MarketplaceConnectionKey): Promise<boolean> {
   }
 }
 
-/**
- * Takes these connections out of the record. An empty record stays, for a
- * request that is still on its way. An end, which passes its mark, writes
- * `null` instead unless something was started after it.
- */
-function removeKeys(ids: ReadonlySet<string>, endMark?: string): boolean {
-  const keep = <T extends MarketplaceConnectionKey>(stored: T | null): T | null =>
-    stored && !ids.has(stored.connectionId) ? stored : null;
-  const outcome = updateMarketplaceConnection((current) => {
-    if (!current) return undefined;
-    const next: MarketplaceConnection = {
-      ...current,
-      active: keep(current.active),
-      pending: keep(current.pending),
-      replaced: current.replaced.filter((stored) => !ids.has(stored.connectionId)),
-    };
-    const empty = !next.active && !next.pending && next.replaced.length === 0;
-    return empty && endMark !== undefined && current.changed === endMark ? null : next;
-  });
-  return outcome === "swapped" || outcome === "aborted";
-}
-
 /** Ends the keys that were replaced; true when none is left to end. */
-async function endReplacedKeys(): Promise<boolean> {
-  const replaced = readMarketplaceConnection()?.replaced ?? [];
-  const over = new Set<string>();
-  for (const stored of replaced) {
-    if (await tryEnd(stored)) over.add(stored.connectionId);
+async function endReplacedKeys(lease: Lease): Promise<boolean> {
+  const record = readStored();
+  if (!record?.replaced.length) return true;
+  const left: ConnectionKey[] = [];
+  for (const stored of record.replaced) {
+    if (!(await tryEnd(stored))) left.push(stored);
   }
-  if (over.size > 0) removeKeys(over);
-  // Said from what is stored: another run may have ended what this one could not.
-  return (readMarketplaceConnection()?.replaced.length ?? 0) === 0;
+  if (left.length < record.replaced.length) lease.write(CONNECTION_KEY, { ...record, replaced: left });
+  return left.length === 0;
 }
 
 /** Activates the stored key, if one waits. The new one then replaces the old. */
-async function activatePendingKey(): Promise<ConnectOutcome | null> {
-  const pending = readMarketplaceConnection()?.pending;
-  if (!pending) return null;
-  const { connectionId } = pending;
+async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> {
+  // Also between two tries: after a takeover the row is another operation's.
+  lease.assertHeld();
+  const record = readStored();
+  if (!record?.pending) return null;
+  const { pending } = record;
   const answer = await activateConnection(openKey(pending));
   if (!answer.ok) {
-    // Said only once the record holds it: a refusal that could not be written
-    // leaves the key waiting, and the word says so.
-    const stillWaits = () => readMarketplaceConnection()?.pending?.connectionId === connectionId;
     if (isStaff(answer)) {
       // Refused: it never waits for an activation again, ended or not.
-      if (await tryEnd(pending)) removeKeys(new Set([connectionId]));
-      else {
-        updateMarketplaceConnection((current) =>
-          current?.pending?.connectionId === connectionId
-            ? { ...current, pending: null, replaced: [...current.replaced, current.pending] }
-            : undefined,
-        );
-      }
-      return stillWaits() ? "activation_pending" : "staff_account";
+      const ended = await tryEnd(pending);
+      const replaced = ended ? record.replaced : [...record.replaced, pending];
+      lease.write(CONNECTION_KEY, { ...record, pending: null, replaced });
+      return "staff_account";
     }
-    if (isOver(answer)) {
-      removeKeys(new Set([connectionId]));
-      if (stillWaits()) return "activation_pending";
-      return answer.code === "cinatra.account_ended" ? "account_ended" : "not_activated";
-    }
-  } else {
-    updateMarketplaceConnection((current) => {
-      if (current?.pending?.connectionId !== connectionId) return undefined;
-      return {
-        ...current,
-        active: { ...onlyKey(current.pending), ...answer.data },
-        pending: null,
-        replaced: [...current.replaced, ...(current.active ? [onlyKey(current.active)] : [])],
-      };
-    });
+    if (!isOver(answer)) return "activation_pending";
+    lease.write(CONNECTION_KEY, { ...record, pending: null });
+    return answer.code === "cinatra.account_ended" ? "account_ended" : "not_activated";
   }
-  // From here the word is said from what is stored, after every wait: a read or
-  // an end may have run meanwhile, and a write may have failed.
-  const isActive = () => readMarketplaceConnection()?.active?.connectionId === connectionId;
-  if (!isActive()) {
-    return readMarketplaceConnection()?.pending?.connectionId === connectionId ? "activation_pending" : "not_activated";
-  }
-  const oldEnded = await endReplacedKeys();
-  if (!isActive()) return "not_activated";
-  return oldEnded ? "connected" : "connected_old_not_ended";
+  lease.write(CONNECTION_KEY, {
+    active: { ...pending, ...answer.data },
+    pending: null,
+    replaced: [...record.replaced, ...(record.active ? [onlyKey(record.active)] : [])],
+  } satisfies Connection);
+  return (await endReplacedKeys(lease)) ? "connected" : "connected_old_not_ended";
 }
 
 export type MarketplaceConnectionStatus =
@@ -335,53 +336,68 @@ const details = ({ accountName, vendorState, vendorNamespace, connectedAt }: Mar
   connectedAt,
 });
 
-const withoutActive = (): MarketplaceConnectionStatus => ({
-  status: readMarketplaceConnection()?.pending ? "activation_pending" : "not_connected",
-});
-
-/** Reads the connection as the marketplace has it now, and finishes what waits. */
-export async function refreshMarketplaceConnection(): Promise<MarketplaceConnectionStatus> {
-  await activatePendingKey();
-  await endReplacedKeys();
-  const active = readMarketplaceConnection()?.active;
-  if (!active) return withoutActive();
-  const answer = await readConnection(openKey(active));
-  if (answer.ok) {
-    updateMarketplaceConnection((current) =>
-      current?.active?.connectionId === active.connectionId
-        ? { ...current, active: { ...onlyKey(current.active), ...answer.data } }
-        : undefined,
-    );
-  } else if (isOver(answer)) {
-    removeKeys(new Set([active.connectionId]));
-  }
-  // The record may have changed while the answer was on its way: say what it holds now.
-  const now = readMarketplaceConnection()?.active;
-  if (!now) return withoutActive();
-  if (answer.ok || now.connectionId !== active.connectionId) return { status: "connected", connection: details(now) };
-  // Not reached, or refused while the account is staff: the key stays.
-  return {
-    status: isStaff(answer) ? "staff_account" : "unreachable",
-    connection: details(now),
-  };
+/** What one read of the row holds, without asking the marketplace. */
+function statusOf(record: Connection | null): MarketplaceConnectionStatus {
+  if (record?.active) return { status: "connected", connection: details(record.active) };
+  return { status: record?.pending ? "activation_pending" : "not_connected" };
 }
+
+/**
+ * Reads the connection as the marketplace has it now, and first finishes what
+ * waits. Asking needs no lease; while another operation runs nothing is written.
+ */
+export async function refreshMarketplaceConnection(): Promise<MarketplaceConnectionStatus> {
+  const before = readStored();
+  if (before?.pending || before?.replaced.length) {
+    await alone(
+      async (lease) => {
+        await activatePendingKey(lease);
+        await endReplacedKeys(lease);
+      },
+      () => undefined,
+    );
+  }
+  const record = readStored();
+  if (!record?.active) return statusOf(record);
+  const asked = record.active;
+  const answer = await readConnection(openKey(asked));
+  const over = !answer.ok && isOver(answer);
+  if (answer.ok || over) {
+    await alone(
+      async (lease) => {
+        const now = readStored();
+        if (now?.active?.connectionId !== asked.connectionId) return;
+        const active = answer.ok ? { ...onlyKey(now.active), ...answer.data } : null;
+        lease.write(CONNECTION_KEY, { ...now, active });
+      },
+      () => undefined,
+    );
+  }
+  const after = readStored();
+  // Another connection meanwhile, or one that is over: the row says what is so.
+  if (over || after?.active?.connectionId !== asked.connectionId) return statusOf(after);
+  if (answer.ok) return { status: "connected", connection: details(answer.data) };
+  // Not reached, or refused while the account is staff: the key stays.
+  return { status: isStaff(answer) ? "staff_account" : "unreachable", connection: details(after.active) };
+}
+
+type EndAnswer = { ended: boolean; endedOnMarketplace: boolean; reason?: "busy" };
 
 /**
  * Ends the connection and removes its keys. When the marketplace cannot be
  * reached the keys go all the same, and `endedOnMarketplace` says so.
  */
-export async function endMarketplaceConnection(): Promise<{ ended: boolean; endedOnMarketplace: boolean }> {
+export const endMarketplaceConnection = (): Promise<EndAnswer> =>
+  alone<EndAnswer>(endAlone, () => ({ ended: false, endedOnMarketplace: false, reason: "busy" }));
+
+async function endAlone(lease: Lease): Promise<EndAnswer> {
   // A request still on its way must not connect again afterwards.
-  writeMetadataValueToDatabase(REQUEST_KEY, null);
-  const mark = markChanged();
-  const record = readMarketplaceConnection();
-  const keys = record
-    ? [record.active, record.pending, ...record.replaced].filter((stored) => stored !== null)
-    : [];
+  lease.write(REQUEST_KEY, null);
+  const record = readStored();
   let endedOnMarketplace = true;
-  for (const stored of keys) {
-    if (!(await tryEnd(stored))) endedOnMarketplace = false;
+  for (const stored of record ? [record.active, record.pending, ...record.replaced] : []) {
+    if (stored && !(await tryEnd(stored))) endedOnMarketplace = false;
   }
-  const ended = keys.length === 0 || removeKeys(new Set(keys.map((stored) => stored.connectionId)), mark);
-  return { ended, endedOnMarketplace };
+  lease.write(CONNECTION_KEY, null);
+  return { ended: true, endedOnMarketplace };
 }

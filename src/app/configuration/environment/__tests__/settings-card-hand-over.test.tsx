@@ -24,13 +24,6 @@ vi.mock("@/lib/verdaccio-config", () => ({
 }));
 
 const secret = (name: string) => `SECRET-${name}`;
-const sealedKey = (name: string) => ({
-  connectionId: secret(`${name}-id`),
-  keyCiphertext: secret(`${name}-ciphertext`),
-  keyIv: secret(`${name}-iv`),
-  keyAlgo: "aes-256-gcm",
-});
-
 /** A record with a marked value in every field the cards do not show. */
 const record = (vendorState: string) => ({
   instanceNamespace: "acme",
@@ -62,7 +55,6 @@ const record = (vendorState: string) => ({
   },
   oldInstanceNamespaces: [{ name: "old", frozenAt: "2027-01-01", lastTokenCiphertext: secret("old"), lastTokenIv: secret("old-iv") }],
   registries: { remote: { url: "https://registry.example", tokenCiphertext: secret("registry"), tokenIv: secret("registry-iv") } },
-  marketplaceConnection: { active: sealedKey("active"), pending: sealedKey("pending"), replaced: [sealedKey("replaced")] },
   aFieldAddedLater: secret("later"),
 });
 

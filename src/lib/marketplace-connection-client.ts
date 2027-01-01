@@ -7,7 +7,6 @@ import "server-only";
 
 import { resolveMarketplaceBaseUrl } from "@cinatra-ai/marketplace-mcp-client/http-client";
 
-import type { MarketplaceConnectionDetails } from "@/lib/instance-identity-store";
 
 const TIMEOUT_MS = 15_000;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
@@ -65,6 +64,14 @@ async function call<T>(
     code: typeof code === "string" && /^[a-z0-9_.]{1,64}$/.test(code) ? code : "unreadable",
   };
 }
+
+/** What the marketplace tells about an active connection. */
+export type MarketplaceConnectionDetails = {
+  accountName: string;
+  vendorState: "none" | "applied" | "approved" | "suspended" | "rejected";
+  vendorNamespace: string | null;
+  connectedAt: string;
+};
 
 function readView(body: Record<string, unknown>): MarketplaceConnectionDetails | null {
   const { account_name: accountName, vendor_state: state, vendor_namespace: namespace, connected_at: connectedAt } = body;

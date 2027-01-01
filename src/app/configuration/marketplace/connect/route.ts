@@ -49,5 +49,5 @@ export async function DELETE(request: Request) {
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   if (!isPlatformAdmin(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const result = await endMarketplaceConnection();
-  return answer(result, result.ended ? 200 : 500);
+  return answer(result, result.ended ? 200 : 409);
 }
