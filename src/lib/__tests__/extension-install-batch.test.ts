@@ -2648,3 +2648,37 @@ describe("decideMemberCompensation (cinatra#2415)", () => {
     });
   });
 });
+
+describe("what the extension check said of the members of this batch (cinatra#7014)", () => {
+  const check = (total: number) => ({ state: "checked" as const, total, warnings: [] });
+
+  it("names every member that was installed, updated or put beside another version, and none that was there", async () => {
+    const [OLD, UPDATED, BESIDE] = ["@cinatra-ai/old", "@cinatra-ai/updated", "@cinatra-ai/beside"];
+    const h = makeHarness({
+      preInstalled: [OLD, UPDATED, BESIDE],
+      plan: [
+        member(OLD, { alreadyInstalled: true }),
+        member(UPDATED, { action: "update" }),
+        member(BESIDE, { version: "2.0.0", action: "install-side-by-side" }),
+        member(ROOT),
+      ],
+    });
+    vi.mocked(h.deps.updateMemberPackage).mockResolvedValue(check(1));
+    vi.mocked(h.deps.installMemberSideBySide).mockResolvedValue(check(2));
+    vi.mocked(h.deps.installMember).mockResolvedValue(check(3));
+    const result = await installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps);
+    expect(result.checks).toEqual([
+      { packageName: UPDATED, check: check(1) },
+      { packageName: BESIDE, check: check(2) },
+      { packageName: ROOT, check: check(3) },
+    ]);
+  });
+
+  it("names the package that is updated alone, and says so when its update gave no result", async () => {
+    const h = makeHarness({ preInstalled: [ROOT], plan: [member(ROOT, { action: "update" })] });
+    const update = () => installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor, rootAction: "update" }, h.deps);
+    vi.mocked(h.deps.updateMemberPackage).mockResolvedValueOnce(check(1));
+    expect((await update()).checks).toEqual([{ packageName: ROOT, check: check(1) }]);
+    expect((await update()).checks).toEqual([{ packageName: ROOT, check: { state: "not-checked", sentence: expect.stringContaining(ROOT) } }]);
+  });
+});

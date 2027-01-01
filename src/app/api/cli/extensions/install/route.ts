@@ -9,7 +9,8 @@
 // plans the dependencies, installs them first and rolls back what a failed
 // install added. This route adds no install rule of its own; it checks the
 // caller and the shape of the input, and answers with the batch's own result or
-// message. It does not tell kinds of failure apart by status.
+// message; beside a result it names the optional and peer dependencies that are
+// not installed and what the extension check found (cinatra#7014). It does not tell kinds of failure apart by status.
 //
 // LIMIT (as on every road that asks the batch for an install, not an update):
 // for a package already live at another version, the dispatcher does not run the
@@ -142,11 +143,15 @@ export async function POST(request: Request): Promise<Response> {
     // The batch dispatches through the extension registry, so the handlers are
     // registered in this worker first, as every other caller does.
     await import("@cinatra-ai/extensions/handler-bootstrap");
-    const { installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+    const { fetchRegistryExtensionSummary, installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
+    const { readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
+    const { resolveInstallRowAnchor } = await import("@cinatra-ai/extensions/canonical-types");
+    const { installChecks } = await import("@cinatra-ai/extensions/install-check-answer");
+    const actor = installActor(guard.actor);
     const result = await installExtensionWithDependencies({
       packageName: input.packageName,
       version: input.version,
-      actor: installActor(guard.actor),
+      actor,
       allowedRootKinds: ["agent"],
       accessTargets: "require",
     });
@@ -157,6 +162,12 @@ export async function POST(request: Request): Promise<Response> {
       updated: result.updated,
       installedSideBySide: result.installedSideBySide,
       alreadyInstalled: result.alreadyInstalled,
+      ...installChecks(result.rootPackage, result.checks),
+      ...(await readNotInstalledDependencies(
+        result.rootPackage,
+        async () => (await fetchRegistryExtensionSummary(result.rootPackage, result.rootVersion)).manifest,
+        resolveInstallRowAnchor(actor.orgId ?? null),
+      )),
       ...(result.warnings ? { warnings: result.warnings } : {}),
     });
   } catch (error) {

@@ -110,6 +110,7 @@ describe("readNotInstalledDependencies", () => {
 });
 
 describe("the answer of extensions_install", () => {
+  const NOT_CHECKED = { state: "not-checked", sentence: expect.any(String) };
   const actor: Actor = { actorType: "model", userId: "user-1", source: "agent", orgId: "org-a" };
   const call = (caller: Actor = actor) =>
     createExtensionsPrimitiveHandlers().extensions_install({ packageName: ROOT, packageVersion: "latest" }, caller);
@@ -119,7 +120,7 @@ describe("the answer of extensions_install", () => {
   beforeEach(() => {
     registry.resolved.mockReset().mockResolvedValue({ kind: "connector", resolvedVersion: "1.2.0", manifest });
     registry.fetched.mockReset().mockRejectedValue(new Error("not asked for"));
-    registry.install.mockReset().mockResolvedValue({});
+    registry.install.mockReset().mockResolvedValue({ checks: [] });
     install("own", ORG_A);
     install("platform", PLATFORM);
   });
@@ -129,6 +130,7 @@ describe("the answer of extensions_install", () => {
       success: true,
       packageName: ROOT,
       packageVersion: "1.2.0",
+      checkWarnings: NOT_CHECKED,
       notInstalledDependencies: [listed("wish", "runtime", "optional")],
     });
     expect(registry.install.mock.calls).toEqual([[{ packageName: ROOT, version: "1.2.0", actor }]]);
@@ -148,7 +150,7 @@ describe("the answer of extensions_install", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     // Installed by someone else while this install still runs.
     install("wish", ORG_A);
-    finish({});
+    finish({ checks: [] });
     expect(await answer).toMatchObject({ success: true, notInstalledDependencies: [] });
   });
 
@@ -161,7 +163,7 @@ describe("the answer of extensions_install", () => {
 
   it("stays a success when nobody could look", async () => {
     registry.resolved.mockResolvedValue({ kind: "connector", resolvedVersion: "1.2.0", manifest: null });
-    expect(await call()).toEqual({ success: true, packageName: ROOT, packageVersion: "1.2.0", dependenciesNotRead: expect.stringContaining(ROOT) });
+    expect(await call()).toEqual({ success: true, packageName: ROOT, packageVersion: "1.2.0", checkWarnings: NOT_CHECKED, dependenciesNotRead: expect.stringContaining(ROOT) });
   });
 
   // red-first-pin: names nothing after an install that did not happen

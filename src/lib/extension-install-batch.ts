@@ -52,6 +52,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { Actor } from "@cinatra-ai/extension-types";
 import type { ReloadResult } from "@cinatra-ai/agents";
+import { installCheckAnswer, type InstallCheckAnswer, type PackageCheck } from "@cinatra-ai/extensions/install-check-answer";
 import type {
   GatekeptInstallResolution,
   GatekeptGrantRefresh,
@@ -95,6 +96,8 @@ export type BatchInstallResult = {
   installedSideBySide: { packageName: string; version: string; evidence?: string }[];
   /** Closure members that were already present at the pin and were skipped. */
   alreadyInstalled: string[];
+  /** What the extension check says of each member THIS call installed or updated (cinatra#7014). */
+  checks: PackageCheck[];
   batchId: string | null; // null = root-only fast path (no ledger row)
   /**
    * cinatra#5586 — one sentence per agent this call installed that the flow
@@ -366,7 +369,7 @@ export type InstallBatchSagaDeps = {
       rowOwnership?: RowOwnership;
     },
     actor: Actor,
-  ) => Promise<void>;
+  ) => Promise<InstallCheckAnswer | void>;
   /**
    * Upgrade ONE already-installed shared dependency in place through the real
    * dispatcher's durable UPDATE pipeline (#1039 Option B `action:"update"`
@@ -390,7 +393,7 @@ export type InstallBatchSagaDeps = {
      * every non-root dedupe-upward member and every manual caller.
      */
     expectedInstalledVersion?: string,
-  ) => Promise<void>;
+  ) => Promise<InstallCheckAnswer | void>;
   /**
    * DECLARATION-DRIVEN PROTECTION (cinatra#1927) — does this member's own
    * `cinatra/config.json` declare `protected: true`? Consulted BEFORE every
@@ -474,7 +477,7 @@ export type InstallBatchSagaDeps = {
       persistCapsule?: (capsule: SideBySideGrantCapsule) => Promise<void>;
     },
     actor: Actor,
-  ) => Promise<void>;
+  ) => Promise<InstallCheckAnswer | void>;
   /**
    * The VERSION-SCOPED compensation inverse for a side-by-side member: tears
    * down ONLY the non-default (package, org, version) row + its version-scoped
@@ -1026,7 +1029,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
     plan: (input) => planDependencyInstall(input, planDeps),
     installMember: async (member, actor) => {
       const { extensionRegistry } = await import("@cinatra-ai/extensions");
-      await extensionRegistry.install(
+      return extensionRegistry.install(
         member.typeId,
         { registryUrl: "", packageName: member.packageName, version: member.version },
         actor,
@@ -1051,7 +1054,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
     },
     updateMemberPackage: async (member, actor, expectedInstalledVersion) => {
       const { extensionRegistry } = await import("@cinatra-ai/extensions");
-      await extensionRegistry.update(
+      return extensionRegistry.update(
         member.typeId,
         { registryUrl: "", packageName: member.packageName, version: member.version },
         actor,
@@ -1097,7 +1100,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
       const { installExtensionVersionSideBySide } = await import(
         "@/lib/extension-side-by-side-install"
       );
-      await installExtensionVersionSideBySide({
+      const { checkWarnings } = await installExtensionVersionSideBySide({
         packageName: member.packageName,
         version: member.version,
         typeId: member.typeId,
@@ -1115,6 +1118,7 @@ export async function makeDefaultInstallBatchSagaDeps(): Promise<InstallBatchSag
           ? { grantUnion: { persistCapsule: member.persistCapsule } }
           : {}),
       });
+      return checkWarnings;
     },
     uninstallSideBySideMember: async (member) => {
       const { uninstallExtensionVersionSideBySide } = await import(
@@ -1542,8 +1546,9 @@ export async function installExtensionWithDependencies(
       // durable update pipeline, not a fresh install. A fresh depless install
       // stays exactly as before (installMember).
       const rootIsUpdate = root.action === "update";
+      let checked: InstallCheckAnswer | void;
       try {
-        await deps.withSagaOwnedFanout(input.packageName, () =>
+        checked = await deps.withSagaOwnedFanout(input.packageName, () =>
           rootIsUpdate
             ? // #1042 slice-1: the depless root is always `input.packageName`, so
               // forward the CAS precondition (undefined for manual callers).
@@ -1570,6 +1575,7 @@ export async function installExtensionWithDependencies(
         // caller-chosen install/update flow).
         installedSideBySide: [],
         alreadyInstalled,
+        checks: [{ packageName: root.packageName, check: checked ?? installCheckAnswer(root.packageName) }],
         batchId: null,
         ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
       };
@@ -1588,6 +1594,7 @@ export async function installExtensionWithDependencies(
     //    installed), so it aborts + compensates like any failure; the RAW
     //    error is rethrown (not wrapped) so the MCP surface keeps returning
     //    its structured { requiresRebuild: true } outcome.
+    const checks: PackageCheck[] = [];
     const installedThisBatch: {
       packageName: string;
       version: string;
@@ -1757,7 +1764,7 @@ export async function installExtensionWithDependencies(
           // an upgraded/derived action: only the PLANNER emits this action, on
           // the non-gatekept path exclusively.
           try {
-            await deps.withSagaOwnedFanout(input.packageName, () =>
+            const checked = await deps.withSagaOwnedFanout<InstallCheckAnswer | void>(input.packageName, () =>
               member.action === "update"
                 ? // #1042 slice-1: forward the CAS precondition ONLY for the ROOT
                 // update member — a non-root dedupe-upward member is an internal
@@ -1794,6 +1801,7 @@ export async function installExtensionWithDependencies(
                   )
                 : deps.installMember(member, input.actor),
             );
+            checks.push({ packageName: member.packageName, check: checked ?? installCheckAnswer(member.packageName) });
           } catch (installErr) {
             // The install THREW. Capture the provenance anyway (still inside the
             // lock): a dispatcher that finalized a row and then threw leaves a
@@ -1901,6 +1909,7 @@ export async function installExtensionWithDependencies(
           return { packageName, version, ...(evidence ? { evidence } : {}) };
         }),
       alreadyInstalled,
+      checks,
       batchId: batch.batchId,
       ...(runtimeWarnings.length > 0 ? { warnings: runtimeWarnings } : {}),
     };

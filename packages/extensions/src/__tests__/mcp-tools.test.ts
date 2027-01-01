@@ -72,6 +72,7 @@ const installBatchMock = vi.fn(async () => ({
   rootVersion: "",
   installed: [],
   alreadyInstalled: [],
+  checks: [],
   batchId: null,
 }));
 vi.mock("@/lib/extension-install-batch", () => ({
@@ -215,6 +216,7 @@ describe("extensions MCP tool handlers", () => {
       success: true,
       packageName: "@cinatra/my-agent",
       packageVersion: "2.0.0",
+      checkWarnings: expect.objectContaining({ state: "not-checked" }),
       notInstalledDependencies: [],
     });
   });
@@ -245,6 +247,7 @@ describe("extensions MCP tool handlers", () => {
       success: true,
       packageName: "@cinatra/my-agent",
       packageVersion: "3.4.5",
+      checkWarnings: expect.objectContaining({ state: "not-checked" }),
       notInstalledDependencies: [],
     });
   });

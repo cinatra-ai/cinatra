@@ -234,6 +234,11 @@ describe("installExtensionVersionSideBySide — mutation-free preflight", () => 
 });
 
 describe("installExtensionVersionSideBySide — pipeline wiring", () => {
+  it("answers with what the extension check found (cinatra#7014)", async () => {
+    pipelineImpl = async () => ({ storeDir: "", checkWarnings: { state: "checked", warnings: [{ rule: "manifest.license-missing", severity: "warning", message: "no license", fix: "Set license." }] } });
+    expect((await installExtensionVersionSideBySide(INPUT)).checkWarnings).toMatchObject({ state: "checked", total: 1, warnings: [{ rule: "manifest.license-missing", sentence: "Set license." }] });
+  });
+
   it("creates a NON-DEFAULT placeholder row at the pin and runs the pipeline row-bound + version-scoped, with the current-mirror OFF and activation inert", async () => {
     const res = await installExtensionVersionSideBySide(INPUT);
     // Placeholder: isDefault false, version = pin.

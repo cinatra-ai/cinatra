@@ -24,6 +24,7 @@ vi.mock("@/lib/extension-install-batch", async (importOriginal) => ({
     seams.installsBegun++;
     return seams.install(input);
   },
+  fetchRegistryExtensionSummary: async () => ({ manifest: {} }),
 }));
 
 import { isAutoInstallableEdge } from "@cinatra-ai/extensions/dependency-closure";
@@ -44,6 +45,7 @@ const RESULT = {
   updated: [],
   installedSideBySide: [],
   alreadyInstalled: ["@example-org/skill"],
+  checks: [],
   batchId: "batch-1",
 };
 function post(body: unknown, headers: Record<string, string> = {}): Request {
@@ -237,6 +239,8 @@ describe("the install", () => {
       updated: [],
       installedSideBySide: [],
       alreadyInstalled: ["@example-org/skill"],
+      checkWarnings: { state: "not-checked", sentence: expect.any(String) },
+      notInstalledDependencies: [],
     });
   });
 

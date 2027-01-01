@@ -205,6 +205,7 @@ const batch = vi.hoisted(() => ({
       updated: [],
       installedSideBySide: [],
       alreadyInstalled: [],
+      checks: [],
       batchId: null,
     };
   }),
@@ -327,7 +328,11 @@ describe.each(ROADS)("criterion 24 on $name", ({ install }) => {
       await step();
       return [];
     });
-    batch.installExtensionWithDependencies.mockImplementationOnce(step).mockImplementationOnce(step);
+    const dependencyInstall = async () => {
+      await step();
+      return { checks: [] };
+    };
+    batch.installExtensionWithDependencies.mockImplementationOnce(dependencyInstall).mockImplementationOnce(dependencyInstall);
     road.installSuppliedCandidate.mockImplementationOnce(async () => {
       await step();
       return undefined;
@@ -360,6 +365,7 @@ describe.each(ROADS)("criterion 24 on $name", ({ install }) => {
     canonical.readInstalledExtensionsByPackageName.mockResolvedValue([INSTALLED]);
     batch.installExtensionWithDependencies.mockImplementationOnce(async () => {
       runs.unfinished = started;
+      return { checks: [] };
     });
 
     const result = await install({ installedVersion: "1.1.0", contentDigest: PIN.contentDigest });
