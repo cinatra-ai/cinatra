@@ -264,6 +264,10 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       templateId: z.string().describe("ID of the agent template to publish."),
       semver: z.string().describe("Semantic version string used as the Verdaccio package version (for example '1.0.0')."),
       changelog: z.string().optional().describe("What changed in this release. Defaults to 'Initial release'."),
+      licenseAcknowledged: z
+        .boolean()
+        .optional()
+        .describe("Set to true after the user acknowledges a copyleft license. Required when the package has a copyleft license (GPL/AGPL/LGPL/MPL-2.0)."),
     }),
     annotations: { title: "Publish an agent to the registry", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
