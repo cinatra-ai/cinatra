@@ -54,7 +54,8 @@
  *     statement; the review of the connector covers it).
  *   - The tools of external MCP toolboxes and of published agents, the tools of an
  *     extension version other than the pinned one, and everything the first stage does
- *     not read (a model step without a tool list, the step's toolbox, the inner name of
+ *     not read (a write that a model step without a tool list asks for without naming
+ *     the tool, the step's toolbox, the inner name of
  *     `extension_tool`, a connector's `passthroughStep` declaration, the flags of nodes
  *     between a nested step and its top-level node, a child agent's flow, flow files
  *     other than cinatra/oas.json, a tool name built at run time) are not read here.
