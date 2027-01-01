@@ -257,11 +257,12 @@ describe("the hidden inputs that a known caller fills", () => {
 
   it("give no warning at an installation either", () => {
     const warned = (name) => {
-      const files = filesOf(written(name), name);
-      const judged = JSON.parse(files["package.json"]);
-      const list = Object.entries(files).map(([path, content]) => ({ path, size: content.length }));
-      const answer = readInstalledPackage({ storeDir: folderOf(written(name), name), files: list, judged, code: [], shippedFromTree: false, rules: builtInRules(), finished: true });
-      return answer;
+      const data = {
+        storeDir: folderOf(written(name), name), expectedKind: "agent", wholeTree: false, warnings: true,
+        refusingRules: builtInRules(), allRules: builtInRules(), notRunAtInstall: new Set(), warnsOnly: new Set(),
+        definitionFile: "cinatra/oas.json", passthroughUrl: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      };
+      return readInstalledPackage(data, (part) => expect(part).toMatchObject({ refusals: [] }));
     };
     // red-first-expect: to deeply equal
     expect([warned(NAME), warned(NAMED)]).toEqual([[{

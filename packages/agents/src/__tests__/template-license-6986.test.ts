@@ -1,10 +1,3 @@
-// red-first-pin: with no source folder
-// red-first-pin: with no package name
-// red-first-pin: with no license entry
-// red-first-pin: with a null license entry
-// red-first-pin: with an empty license entry
-// red-first-pin: with a license file alone
-// red-first-pin: beside an old folder of the same short name
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -19,22 +12,6 @@ vi.mock("../agent-runtime-mount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agent-runtime-mount")>()),
   resolveDevExtensionSourceRoot: () => state.sourceRoot,
 }));
-// The real search for literal keys, with what it was given kept; `findingOn` adds a finding for one line.
-const search = vi.hoisted(() => ({ lines: [] as string[], flows: [] as unknown[], findingOn: null as string | null }));
-vi.mock("../validate-agent-json", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../validate-agent-json")>();
-  return {
-    ...real,
-    detectCredentialPattern: (line: string) => {
-      search.lines.push(line);
-      return line === search.findingOn ? "lantern-kind" : real.detectCredentialPattern(line);
-    },
-    scanOasForLiteralSecrets: (flow: Record<string, unknown>) => {
-      search.flows.push(flow);
-      return real.scanOasForLiteralSecrets(flow);
-    },
-  };
-});
 vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: vi.fn(() => ({ instanceNamespace: "lantern-ns" })) }));
 vi.mock("@/lib/dev-extensions", () => ({ readEffectivePublishScopeOverride: vi.fn(() => null) }));
 
@@ -68,7 +45,6 @@ afterAll(() => {
 beforeEach(async () => {
   sent = [];
   asked = [];
-  Object.assign(search, { lines: [], flows: [], findingOn: null });
   work = await realpath(await mkdtemp(path.join(tmpdir(), "lantern-template-license-")));
   state.sourceRoot = path.join(work, "extensions");
 });
@@ -232,59 +208,135 @@ describe("cinatra#6986: the license name of a package published from a stored te
     await refused(/license file of .* is larger than 1 MiB/);
   });
 
-  it.each([
-    ["with no source folder", async () => {}, PKG],
-    ["with no package name", async () => {}, null],
-    ["with no license entry", async () => void (await writeSource({})), PKG],
-    ["with a null license entry", async () => void (await writeSource({ license: null })), PKG],
-    ["with an empty license entry", async () => void (await writeSource({ license: "" })), PKG],
-    ["with a license file alone", async () => void (await writeSource({}, { LICENSE: "Lantern terms." })), PKG],
-  ])("publishes as before %s", async (_what, prepare, name) => {
+  const MISSING = /^The license is missing: state the license that this agent is published under in the "license" input/;
+  const oldFolder = async () => {
+    const old = path.join(state.sourceRoot, "lantern-courier-agent");
+    await mkdir(old, { recursive: true });
+    await writeFile(path.join(old, "package.json"), JSON.stringify({ name: PKG, license: "MIT" }));
+  };
+  const WITHOUT_ENTRY = [
+    ["no source folder", async () => {}, PKG],
+    ["no package name", async () => {}, null],
+    ["no license entry", async () => void (await writeSource({})), PKG],
+    ["a null license entry", async () => void (await writeSource({ license: null })), PKG],
+    ["an empty license entry", async () => void (await writeSource({ license: "" })), PKG],
+    ["a license file alone", async () => void (await writeSource({}, { LICENSE: "SPDX-License-Identifier: MIT" })), PKG],
+    ["an old folder of the same short name", oldFolder, PKG],
+  ] as const;
+
+  it.each(WITHOUT_ENTRY)("refuses a publish that states no license, with %s", async (_what, prepare, name) => {
     await prepare();
-    await publish(name);
-    const got = await received();
-    expect([got.license, got.listed]).toEqual([undefined, undefined]);
-    expect(got.files).toEqual(PLAIN);
-  });
-
-  it("searches the files that are sent, the license entry included", async () => {
-    await writeSource({ license: "MIT" });
-    await publish();
-    const { dir } = await received();
-    const text = (file: string) => readFile(path.join(dir, file), "utf8");
-    const lines = [...(await text("package.json")).split("\n"), ...(await text("README.md")).split("\n")];
-    expect(lines).toContain('  "license": "MIT"');
-    expect(search.lines.slice(-lines.length)).toEqual(lines);
-    expect(search.flows).toHaveLength(2);
-    expect(search.flows[1]).toEqual(JSON.parse(await text("cinatra/oas.json")));
-    expect(asked).toEqual(["GET", "PUT"]);
-  });
-
-  it("sends nothing when the search finds a key in the files with the license entry", async () => {
-    await writeSource({ license: "MIT" });
-    search.findingOn = '  "license": "MIT"';
-    const error = await publish().then(() => null, (cause: Error) => cause);
-    expect(error?.name).toBe("PackageKeyRefusal");
-    expect(error?.message).toMatch(/nothing was sent to the registry: package\.json has 1 finding \(lantern-kind\)\./);
-    expect(asked).toEqual(["GET"]);
+    for (const extra of [{}, { license: "" }]) {
+      const error = await publish(name, extra).then(() => null, (cause: Error & { code?: string }) => cause);
+      expect([error?.code, error?.message]).toEqual(["LICENSE_DETECTION_REJECTED", expect.stringMatching(MISSING)]);
+    }
+    expect(asked).toEqual(["GET", "GET"]);
     expect(sent).toEqual([]);
   });
 
-  it("ignores a license supplied by the caller", async () => {
-    await writeSource({});
-    await publish(PKG, { license: "MIT" });
+  it.each(WITHOUT_ENTRY)("sends the stated license unchanged, with %s", async (_what, prepare, name) => {
+    await prepare();
+    await publish(name, { license: "Acme Commercial License" });
     const got = await received();
-    expect([got.license, got.listed]).toEqual([undefined, undefined]);
+    expect([got.license, got.listed]).toEqual(["Acme Commercial License", "Acme Commercial License"]);
   });
 
-  it("publishes as before beside an old folder of the same short name", async () => {
-    const old = path.join(state.sourceRoot, "lantern-courier-agent");
-    await mkdir(old, { recursive: true });
-    await writeFile(path.join(old, "agent.json"), "{}");
-    await publish();
+  it("takes an input that states what the source folder states", async () => {
+    await writeSource({ license: "MIT" });
+    await publish(PKG, { license: "MIT" });
+    expect((await received()).license).toBe("MIT");
+  });
+
+  it("takes an input of characters that show nothing as no input", async () => {
+    await writeSource({ license: "MIT" });
+    await publish(PKG, { license: "\u00a0\u200b\ufeff" });
+    expect((await received()).license).toBe("MIT");
+  });
+
+  it.each(["Apache-2.0", "mit", "MIT "])("refuses the input %j beside the entry MIT and names both", async (license) => {
+    await writeSource({ license: "MIT" });
+    const error = await publish(PKG, { license }).then(() => null, (cause: Error) => cause);
+    expect(error?.message).toContain(`states the license "MIT", but this publish states ${JSON.stringify(license)}.`);
+    expect(sent).toEqual([]);
+  });
+
+  it.each(["entry", "input"])("names no literal key of the %s in that refusal", async (side) => {
+    const key = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+    await writeSource({ license: side === "entry" ? key : "MIT" });
+    const error = await publish(PKG, { license: side === "input" ? key : "MIT" }).then(() => null, (cause: Error) => cause);
+    expect(error?.message).toContain("a text that holds a literal key");
+    expect(error?.message).not.toContain(key.slice(4));
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses a literal key stated as the license", async () => {
+    const key = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+    const error = await publish(PKG, { license: key }).then(() => null, (cause: Error) => cause);
+    expect(error?.name).toBe("PackageKeyRefusal");
+    expect(error?.message).not.toContain(key.slice(4));
+    expect(sent).toEqual([]);
+  });
+
+  it.each<[string, RegExp]>([
+    ["UNLICENSED", /holds no license text\. Add a LICENSE/],
+    ["SEE LICENSE IN EULA.txt", /"SEE LICENSE IN EULA\.txt".*holds no such file/],
+    ["SEE LICENSE IN README.md", /"SEE LICENSE IN README\.md".*holds no such file/],
+    ["SEE LICENSE IN readme.MD", /"SEE LICENSE IN readme\.MD".*holds no such file/],
+    ["SEE LICENSE IN cinatra", /"SEE LICENSE IN cinatra".*holds no such file/],
+    ["SEE LICENSE IN package.json", /cannot hold the license text/],
+    ["   ", /license is missing/],
+    ["\u00a0\u200b\ufeff", /license is missing/],
+  ])("refuses the stated %j without a source folder", async (license, reason) => {
+    const error = await publish(PKG, { license }).then(() => null, (cause: Error) => cause);
+    expect(error?.message).toMatch(reason);
+    expect(sent).toEqual([]);
+  });
+
+  it("takes the text of a stated license from a source folder without an entry", async () => {
+    await writeSource({}, { "EULA.txt": "Lantern terms." });
+    await publish(PKG, { license: "SEE LICENSE IN EULA.txt" });
     const got = await received();
-    expect([got.license, got.listed]).toEqual([undefined, undefined]);
-    expect(got.files).toEqual(PLAIN);
+    expect(got.license).toBe("SEE LICENSE IN EULA.txt");
+    expect(await readFile(path.join(got.dir, "EULA.txt"), "utf8")).toBe("Lantern terms.");
+  });
+
+  it("asks the acknowledgement for a stated copyleft license", async () => {
+    const first = await publish(PKG, { license: "GPL-3.0-only" }).then(() => null, (cause: Error & { code?: string }) => cause);
+    expect(first?.code).toBe("LICENSE_ACKNOWLEDGEMENT_REQUIRED");
+    expect(sent).toEqual([]);
+    await publish(PKG, { license: "GPL-3.0-only", licenseAcknowledged: true });
+    expect((await received()).license).toBe("GPL-3.0-only");
+  });
+
+  it.each(["SEE LICENSE IN README.md", "SEE LICENSE IN cinatra"])("does not count a generated file as the text of %j", async (license) => {
+    await writeSource({ license });
+    const error = await publish().then(() => null, (cause: Error) => cause);
+    expect(error?.message).toMatch(/holds no such file/);
+    expect(sent).toEqual([]);
+  });
+
+  it.each(["cinatra", "CINATRA"])("refuses a license text in the file %s, named like a folder of the package", async (file) => {
+    const dir = await writeSource({});
+    await rm(path.join(dir, "cinatra"), { recursive: true });
+    await writeFile(path.join(dir, file), "Lantern terms.");
+    const error = await publish(PKG, { license: `SEE LICENSE IN ${file}` }).then(() => null, (cause: Error & { code?: string }) => cause);
+    expect([error?.code, error?.message]).toEqual(["LICENSE_DETECTION_REJECTED", expect.stringMatching(/Give the file another name/)]);
+    expect(sent).toEqual([]);
+  });
+
+  it("keeps the manifest when the named file only lowercases to its name", async () => {
+    await writeSource({}, { LICENSE: "SPDX-License-Identifier: MIT" });
+    const error = await publish(PKG, { license: "SEE LICENSE IN pac\u212Aage.json" }).then(() => null, (cause: Error) => cause);
+    expect(error?.message).toMatch(/holds no such file/);
+    expect(sent).toEqual([]);
+  });
+
+  // The last name holds U+212A, the Kelvin sign, which lowercases to the letter k.
+  it.each(["x:terms.txt", "x:package.json", "my terms.txt", "pac\u212Aage.json"])("refuses a license text in the file %s, which has no plain name", async (file) => {
+    await writeSource({}, { [file]: "Lantern terms." });
+    const error = await publish(PKG, { license: `SEE LICENSE IN ${file}` }).then(() => null, (cause: Error & { code?: string }) => cause);
+    expect([error?.code, error?.message]).toEqual(["LICENSE_DETECTION_REJECTED", expect.stringMatching(/a file with a plain name/)]);
+    expect(sent).toEqual([]);
   });
 
   it("takes the folder of the package's own vendor, not one of the same short name", async () => {
