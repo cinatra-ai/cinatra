@@ -832,7 +832,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
   // red-first-expect: recordStopForHeldCalls
   it.each([null, "ctx-stored"])("a stop for held calls is recorded from the answer as it came, and with the conversation, the leg and the attempt of this dispatch. The run has the conversation %j before it", async (stored) => {
     const heldCalls = await import("../publish-decision-actions");
-    const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockResolvedValueOnce(undefined);
+    const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockResolvedValueOnce(null);
     // Each reading of the run gives another attempt: only the one the message was sent with is the right one.
     let reading = 0;
     storeMock.readAgentRunById.mockImplementation(async () => makeRun({ a2aContextId: stored, resetGeneration: 3, executionAttemptId: `attempt-${++reading}` }));
@@ -851,6 +851,21 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     // The dispatch moved the run to `running`; the run as the job read it still says `queued`, and a move from there would count as late too.
     expect(told.mock.calls[0]![0]).toMatchObject({ run: { id: RUN_ID, orgId: "org-1", a2aContextId: sent }, fromStatus: "running", authority: { orgId: "org-1" }, claim: { node: "write", attestation: "h1:made-up" }, leg: 7, attemptGeneration: 3, attemptId });
     expect(told.mock.calls[0]![0].task).toEqual(asSent);
+    told.mockRestore();
+  });
+
+  it.each([[0, 1], [1, 0]])("the log of a run that ended in place of its stop is told so once, and not when the run was set back since (now at %i)", async (now, times) => {
+    const heldCalls = await import("../publish-decision-actions");
+    const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+    const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockImplementationOnce(async () => {
+      storeMock.readAgentRunById.mockResolvedValue(makeRun({ status: "failed", resetGeneration: now }));
+      return "made-up error";
+    });
+    sendTask.mockResolvedValueOnce({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "input-required" },
+      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "write", attestation: "h1:made-up" } } }] } as never);
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469-ended");
+    const ends = vi.mocked(publishAgUiEvent).mock.calls.map(([, event]) => event as { type: string; message?: string }).filter(({ type }) => type === "RUN_ERROR");
+    expect(ends.map(({ message }) => message)).toEqual(Array(times).fill("made-up error"));
     told.mockRestore();
   });
 
