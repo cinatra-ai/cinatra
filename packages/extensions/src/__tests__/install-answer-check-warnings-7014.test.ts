@@ -8,7 +8,7 @@ import type { Actor } from "@cinatra-ai/extension-types";
 import { FIXES } from "../../check/src/result.mjs";
 
 const registry = vi.hoisted(() => ({ resolved: vi.fn(), install: vi.fn(), rows: [] as Array<Record<string, unknown>> }));
-vi.mock("@cinatra-ai/registries", () => ({ getPublishedExtensionSummary: registry.resolved }));
+vi.mock("@cinatra-ai/registries", async (importOriginal) => ({ ...(await importOriginal<object>()), getPublishedExtensionSummary: registry.resolved }));
 vi.mock("../index", () => ({ extensionRegistry: {} }));
 vi.mock("../canonical-store", () => ({
   readInstalledExtensionsByPackageNames: async (names: string[]) =>

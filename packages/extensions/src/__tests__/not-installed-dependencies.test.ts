@@ -10,7 +10,7 @@ vi.mock("../canonical-store", () => ({
     new Map(names.map((name) => [name, rows.filter((row) => row.packageName === name)]))),
 }));
 const registry = vi.hoisted(() => ({ resolved: vi.fn(), fetched: vi.fn(), install: vi.fn() }));
-vi.mock("@cinatra-ai/registries", () => ({ getPublishedExtensionSummary: registry.resolved }));
+vi.mock("@cinatra-ai/registries", async (importOriginal) => ({ ...(await importOriginal<object>()), getPublishedExtensionSummary: registry.resolved }));
 vi.mock("../index", () => ({ extensionRegistry: {} }));
 vi.mock("@/lib/extension-install-batch", () => ({
   installExtensionWithDependencies: registry.install,
@@ -79,6 +79,17 @@ describe("readNotInstalledDependencies", () => {
     expect(namesIn(await read(manifest))).toEqual(["@acme/foreign", "@acme/archived"]);
     // Outside every organization, what one organization has is not there.
     expect(namesIn(await read(manifest, PLATFORM))).toEqual(["@acme/own", "@acme/locked", "@acme/foreign", "@acme/archived"]);
+  });
+
+  it.each([
+    { kind: "git-ref", ref: "https://someone:made-up-token@git.example/repo.git" },
+    { kind: "git-ref", ref: "main" },
+    { kind: "semver-range", range: "git+https://someone:made-up-token@git.example/repo.git" },
+    { kind: "exact", version: "made-up-token" },
+  ])("names a missing dependency without the text that is no version: %j", async (versionConstraint) => {
+    expect(await read(manifestOf(edge("@acme/wish", "runtime", "optional", { versionConstraint })))).toEqual({
+      notInstalledDependencies: [{ packageName: "@acme/wish", kind: "connector", edgeType: "runtime", requirement: "optional" }],
+    });
   });
 
   it("answers an empty list when all are installed, and when none is declared", async () => {

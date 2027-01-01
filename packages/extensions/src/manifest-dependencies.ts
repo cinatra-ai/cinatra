@@ -389,7 +389,11 @@ export async function persistDependencyEdgesOnCanonicalRows(input: {
 /** What an install did not bring along (cinatra#7014). */
 export type NotInstalledDependencies = {
   notInstalledDependencies?: Array<
-    Pick<ExtensionDependency, "packageName" | "edgeType" | "requirement"> & { kind: string | null; version: string }
+    Pick<ExtensionDependency, "packageName" | "edgeType" | "requirement"> & {
+      kind: string | null;
+      /** The version or range the package asks for. Absent for a Git reference and any other text, which can hold a credential. */
+      version?: string;
+    }
   >;
   /** It could not be told what is missing; given in place of the list, never beside it. */
   dependenciesNotRead?: string;
@@ -426,13 +430,18 @@ export async function readNotInstalledDependencies(
     const installed = makeScopedManifestLookup([...rows.values()].flat(), anchor.organizationId);
     const missing = edges.filter((edge) => !installed(edge.packageName));
     if (anchor.ownerLevel === "workspace" && missing.some((edge) => (edge.kind ?? "agent") === "agent")) return notRead;
+    const { isValidVersionRange } = await import("@cinatra-ai/registries");
+    const versionOf = (edge: ExtensionDependency) => {
+      const version = versionConstraintToRange(edge.versionConstraint);
+      return isValidVersionRange(version) ? { version } : {};
+    };
     return {
       notInstalledDependencies: missing.map((edge) => ({
         packageName: edge.packageName,
         kind: edge.kind ?? null,
         edgeType: edge.edgeType,
         requirement: edge.requirement,
-        version: versionConstraintToRange(edge.versionConstraint),
+        ...versionOf(edge),
       })),
     };
   } catch (error) {
