@@ -175,7 +175,7 @@
     {
       "packageName": "@cinatra-ai/drupal-agent",
       "repo": "cinatra-ai/drupal-agent",
-      "resolvedSha": "4fb66722e36ecd7f1023152e700f3e2232040ed0"
+      "resolvedSha": "dcc3074b37d4e9f4bd3d3fd93034ef12dbfd8172"
     },
     {
       "packageName": "@cinatra-ai/drupal-artifacts",

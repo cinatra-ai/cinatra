@@ -32,6 +32,9 @@ vi.mock("node:fs/promises", async (original) => {
   return { ...watched, default: watched };
 });
 
+// The thread of the installation has modules of its own, so its reading runs in this process.
+vi.mock("node:worker_threads", async (original) => (await import("../../../src/lib/__tests__/helpers/reading-in-place")).withReadingInPlace(await original()));
+
 const TOO_LARGE = "manifest.logo-too-large";
 const UNSHOWN = "manifest.logo-not-shown";
 const FILE = "assets/logo.svg";

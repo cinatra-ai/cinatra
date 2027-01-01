@@ -5,6 +5,9 @@
 export const RUN_TIME_LIMIT_MS = 20_000;
 export const HEAP_LIMIT_MB = 512;
 
+/** The first words of the reason of a check that used up its memory. */
+export const OUT_OF_MEMORY = "The check ran out of memory.";
+
 const STOPPED = "stopped-after-20-seconds";
 const REASON_LENGTH = 500;
 
@@ -24,8 +27,11 @@ function reasonOf(sentence, error) {
  * message of the thread as `findings`, `could-not-run`, or `stopped-after-20-seconds`.
  * `prepare` runs before the time starts and gives the function that constructs the
  * thread, which is inside the time.
+ *
+ * With `onPart` a thread can say parts of its answer before the last one, each as a message
+ * `{ part }`. A part that comes from the deadline on is dropped, and the answer is "stopped".
  */
-export function superviseThread(prepare, { timeoutMs }) {
+export function superviseThread(prepare, { timeoutMs, onPart }) {
   return new Promise((resolve) => {
     let thread;
     let timer;
@@ -64,10 +70,20 @@ export function superviseThread(prepare, { timeoutMs }) {
       couldNotRun("The check could not be started.", error);
       return;
     }
-    thread.on("message", (findings) => answer("checked", { findings }));
+    thread.on("message", (message) => {
+      if (!onPart || message?.part === undefined) answer("checked", { findings: message });
+      else if (answered) return;
+      else if (performance.now() < deadline) onPart(message.part);
+      else answer(STOPPED, stopped);
+    });
     thread.on("messageerror", (error) => couldNotRun("The answer of the check could not be read.", error));
-    thread.on("error", (error) => couldNotRun(error?.code === "ERR_WORKER_OUT_OF_MEMORY" ? "The check ran out of memory." : "The check failed.", error));
-    thread.on("exit", () => couldNotRun("The check ended without an answer."));
+    // A failure is told at the exit: by then every message sent before it is here, and at "error" one can still be on its way.
+    let failure;
+    thread.on("error", (error) => void (failure ??= { error }));
+    thread.on("exit", () => {
+      if (!failure) couldNotRun("The check ended without an answer.");
+      else couldNotRun(failure.error?.code === "ERR_WORKER_OUT_OF_MEMORY" ? OUT_OF_MEMORY : "The check failed.", failure.error);
+    });
     // The timer gets what the construction has left; with nothing left the worker
     // is ended at once. The listeners are on before, so no error is left unheard.
     judge();

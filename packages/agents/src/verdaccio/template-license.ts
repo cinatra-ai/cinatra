@@ -1,7 +1,8 @@
-// What a publish from a stored template takes from the package's own source
-// folder (cinatra#6986): the `license` entry of its package.json and the license
-// files. The entry and the files are judged by the publisher, on the folder it
-// packs, with the rule of the other publish roads.
+// The license of a publish from a stored template (cinatra#6986): the `license`
+// entry of the package.json in the package's own source folder, or the one the
+// publisher states, and the license files of that folder. The entry and the
+// files are judged by the publisher, on the folder it packs, with the rule of
+// the other publish roads.
 
 import { constants, promises as fs } from "node:fs";
 import path from "node:path";
@@ -11,6 +12,11 @@ import { LicenseFileUnreadableError, listLicenseFiles } from "@cinatra-ai/extens
 import { isSafePathSegment } from "@cinatra-ai/registries";
 
 const MAX_BYTES = 1_048_576;
+
+const MISSING_LICENSE =
+  'The license is missing: state the license that this agent is published under in the "license" input, ' +
+  'as an SPDX name of your choice, or as "SEE LICENSE IN <file>" for your own license text in a file at the ' +
+  "top level of the package's source folder.";
 
 function missing(error: NodeJS.ErrnoException) {
   if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
@@ -63,14 +69,14 @@ async function readManifestLicense(file: string, name: string): Promise<unknown>
 }
 
 export type TemplateLicense = {
-  /** The declared text, unchanged. */
+  /** The declared or stated text, unchanged. */
   license: string;
   /** The license files of the source folder by name, byte for byte. */
   files: Record<string, Buffer>;
 };
 
-/** Undefined for a template without a source folder or without a `license` entry. */
-export async function templateLicense(name: string | null | undefined): Promise<TemplateLicense | undefined> {
+/** The source folder of `name`, or undefined when there is none. */
+async function sourceFolder(name: string | null | undefined): Promise<string | undefined> {
   if (!name) return undefined;
   const [, vendor, slug] = /^@([^/]+)\/([^/]+)$/.exec(name) ?? [];
   if (!isSafePathSegment(vendor) || !isSafePathSegment(slug)) return undefined;
@@ -83,15 +89,43 @@ export async function templateLicense(name: string | null | undefined): Promise<
     if (folder?.isSymbolicLink()) throw new Error(`The source folder of ${name} is a link. Put the files in the folder itself.`);
     if (!folder?.isDirectory()) return undefined;
   }
-  const entry = await readManifestLicense(path.join(dir, "package.json"), name);
-  if (entry === undefined || entry === null || entry === "") return undefined;
-  const license = licenseEntryText(entry);
-  if (license === null) throw new LicenseDetectionRejectedError("no-name");
+  return dir;
+}
+
+/** A license as a refusal names it. A refusal holds no literal key. */
+async function named(license: string): Promise<string> {
+  const { detectCredentialPattern } = await import("../validate-agent-json");
+  return license.split("\n").some((line) => detectCredentialPattern(line) !== null)
+    ? "a text that holds a literal key"
+    : JSON.stringify(license);
+}
+
+/**
+ * The entry of the source folder counts, and `stated` may only say the same.
+ * Without an entry `stated` counts. Without both the publish is refused: there
+ * is no default.
+ */
+export async function templateLicense(name: string | null | undefined, stated?: string): Promise<TemplateLicense> {
+  const dir = await sourceFolder(name);
+  const entry = dir ? await readManifestLicense(path.join(dir, "package.json"), name!) : undefined;
+  const declared = entry === undefined || entry === null || entry === "" ? undefined : licenseEntryText(entry);
+  if (declared === null) throw new LicenseDetectionRejectedError("no-name");
+  // An input that shows nothing states nothing, by the rule of the entry.
+  const given = licenseEntryText(stated) ?? undefined;
+  if (declared !== undefined && given && given !== declared) {
+    throw new LicenseDetectionRejectedError(
+      "unclear",
+      `The source folder of ${name} states the license ${await named(declared)}, but this publish states ${await named(given)}. ` +
+        'State the same license in the "license" input or leave the input out.',
+    );
+  }
+  const license = declared ?? given;
+  if (!license) throw new LicenseDetectionRejectedError("missing", MISSING_LICENSE);
 
   const files: Array<[string, Buffer]> = [];
-  for (const file of await listLicenseFiles(dir, entry)) {
+  for (const file of dir ? await listLicenseFiles(dir, license) : []) {
     const unreadable = new LicenseFileUnreadableError("a license file");
-    files.push([file, await readSourceFile(path.join(dir, file), name, "license file", unreadable)]);
+    files.push([file, await readSourceFile(path.join(dir!, file), name!, "license file", unreadable)]);
   }
   return { license, files: Object.fromEntries(files) };
 }
