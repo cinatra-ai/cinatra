@@ -23,11 +23,13 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/componen
 import { ConnectionStatusCard, ConnectionsStatusCard } from "@cinatra-ai/sdk-ui/connection-status-card";
 
 const THEME = readFileSync(join(process.cwd(), "node_modules/tailwindcss/theme.css"), "utf8");
+const RETRO_CSS = readFileSync(join(process.cwd(), "packages/design/src/retro.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+/** Each rule of retro.css, as `selector { declarations }` on one line. */
+const RETRO_RULES = [...RETRO_CSS.matchAll(/[^{};]+\{[^{}]*\}/g)].map((rule) => rule[0].replace(/\s+/g, " ").trim());
 /** The base rules of retro.css (they hold the band of a card footer), then its rules outside the layers. */
 const RETRO = (() => {
-  const css = readFileSync(join(process.cwd(), "packages/design/src/retro.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const layers = /^@layer (\w+) \{\n([\s\S]*?)^\}/gm;
-  return [...css.matchAll(layers)].filter((layer) => layer[1] === "base").map((layer) => layer[2]).join("\n") + css.replace(layers, "");
+  return [...RETRO_CSS.matchAll(layers)].filter((layer) => layer[1] === "base").map((layer) => layer[2]).join("\n") + RETRO_CSS.replace(layers, "");
 })();
 
 afterEach(() => {
@@ -79,6 +81,11 @@ describe.each(VARIANTS)("the box of the variant %s", (variant, element, action) 
     expect(slot(box, "card-header")!.innerHTML).toBe(
       slot(stock, "card-header")!.innerHTML.replace("Title", variant === "single" ? "Connection status" : "Connections status"),
     );
+  });
+
+  it("puts the status in one row that wraps, under a line, at the line height of text", () => {
+    const rows = [...(slot(draw(element), "card-content")?.children ?? [])].map((row) => row.className);
+    expect(rows).toEqual(["flex flex-wrap gap-2 border-t pt-(--card-spacing) leading-normal"]);
   });
 
   it("draws the action itself at the bottom right, and gives no width to it", async () => {
@@ -168,9 +175,50 @@ describe("the box of the retro theme", () => {
     expect(look("retro", element)).toEqual(expected);
   });
 
+  it("has exactly these rules in retro.css", () => {
+    const box = '[data-theme="retro"] [data-slot="connection-status-card"]';
+    const row = '> [data-slot="card-content"] > div';
+    const footer = '> [data-slot="card-footer"]';
+    expect(RETRO_RULES.filter((rule) => rule.includes("connection-status"))).toEqual([
+      // A Card keeps its bottom space around a status box: only another footer closes it.
+      ':where([data-theme="retro"]) [data-slot="card"]:where(:has([data-slot="card-footer"]:not([data-slot="connection-status-card"] *))) { padding-bottom: 0; }',
+      `${box} { gap: 0; overflow: visible; border: 1px solid var(--line); border-radius: var(--radius-lg); background-color: var(--surface); padding-top: 15px; padding-bottom: 17px; box-shadow: none; font-size: inherit; line-height: inherit; }`,
+      `${box} > [data-slot="card-header"] { padding-bottom: 11px; }`,
+      `${box} [data-slot="card-title"] { font-size: 13px; font-weight: 700; line-height: inherit; }`,
+      `${box} ${row} { border-color: var(--line); padding-top: 14px; }`,
+      `${box} ${footer} { display: block; border: 0; background-color: transparent; padding-top: 14px; padding-bottom: 0; }`,
+      `${box}[data-variant="single"] ${row} { display: block; }`,
+      `${box}[data-variant="single"] ${footer} { padding-top: 15px; }`,
+      `${box}[data-variant="single"] ${footer} > * { width: 100%; }`,
+      `${box}[data-variant="multi"] ${row}:not(:empty, :has([data-slot="connection-status-badge"])) { padding-top: 28px; }`,
+      '[data-theme="retro"] [data-slot="connection-status-badge"] > span { word-spacing: normal; }',
+    ]);
+  });
+
   it("gives nothing to the default theme, where the word space stays wider", () => {
     const here = look("neutral", MULTI);
     expect(here).toEqual(look("neutral", MULTI, ""));
     expect(here.word).toEqual(["2px"]);
+  });
+});
+
+describe("the bottom space of a retro Card, which a footer band closes", () => {
+  const STATE_RULES = RETRO_RULES.filter((rule) => rule.startsWith(':where([data-theme="retro"]) '));
+  const FOOTER = <CardFooter>Footer</CardFooter>;
+
+  it.each<[string, ReactElement, string]>([
+    ["no footer", <CardContent key="">Text</CardContent>, "16px"],
+    ["its own footer", FOOTER, "0px"],
+    ["a form that holds the footer", <form key="">{FOOTER}</form>, "0px"],
+    ["another Card with a footer in it", <Card key="">{FOOTER}</Card>, "0px"],
+    ["a status box with an action in it", <CardContent key="">{SINGLE}</CardContent>, "16px"],
+    ["a status box of several connections in it", <CardContent key="">{MULTI}</CardContent>, "16px"],
+    ["a status box in it, and its own footer", <div key="">{SINGLE}{FOOTER}</div>, "0px"],
+  ])("%s", (_name, inside, expected) => {
+    document.documentElement.dataset.theme = "retro";
+    const style = document.createElement("style");
+    style.textContent = ['[data-slot="card"] { padding-bottom: 16px; }', ...STATE_RULES].join("\n");
+    document.head.replaceChildren(style);
+    expect(getComputedStyle(draw(<Card>{inside}</Card>)).paddingBottom).toBe(expected);
   });
 });

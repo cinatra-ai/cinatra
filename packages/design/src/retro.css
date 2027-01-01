@@ -2238,8 +2238,9 @@
 
   /* STATE rules. They come after each REMAP rule. */
 
-  /* Card with a footer: the footer band closes the card. */
-  :where([data-theme="retro"]) [data-slot="card"]:where(:has([data-slot="card-footer"])) {
+  /* Card with a footer: the footer band closes the card. The footer of a status
+     box inside the card does not count. */
+  :where([data-theme="retro"]) [data-slot="card"]:where(:has([data-slot="card-footer"]:not([data-slot="connection-status-card"] *))) {
     padding-bottom: 0;
   }
   /* Title of a small card: the small text. */
