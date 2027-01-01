@@ -100,6 +100,7 @@ export default defineConfig({
       // because handler tests assume authz is open, plus a no-op audit logger.
       // Tests that need different kernel behaviour can `vi.mock("@/lib/authz")`
       // locally; the deny-path tests do exactly this.
+      "@/lib/authz/test-agent-run": path.join(__dirname, "../../src/lib/authz/test-agent-run.ts"),
       "@/lib/authz": path.join(__dirname, "src/__tests__/__stubs__/authz.ts"),
       // Object-history substrate. The real module imports
       // postgres-sync + ensurePostgresSchema, which are not initialised in

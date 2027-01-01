@@ -385,6 +385,7 @@ export type CreateAgentTemplateInput = {
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
   installedFor?: AgentInstallPlace | null;
+  testOfRequest?: string | null; // create only (cinatra#6310): see schema.ts
   keepInstalledFor?: boolean; // update only: a place the row already has stays, decided by the UPDATE itself
 };
 
