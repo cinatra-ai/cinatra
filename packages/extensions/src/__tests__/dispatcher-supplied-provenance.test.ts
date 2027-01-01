@@ -28,6 +28,7 @@ type Row = {
   version?: string;
   dependencies?: unknown[];
   isDefault?: boolean;
+  kind?: string;
   connectorConnectionDeclaration?: unknown;
 };
 let rows: Row[] = [];
@@ -396,17 +397,19 @@ describe("an upload over an archived row of the same package", () => {
 
   it("gives the archived row its declared connector fields back when the new file is not registered", async () => {
     const declared = { category: { is: "parcel", label: "Parcel", needsProvider: false } };
-    rows = [{ ...archived(), connectorConnectionDeclaration: declared }];
-    extensionRegistry.register(makeHandler("agent"));
+    const connector: Row = { ...archived(), packageName: "@acme/thing-connector", kind: "connector", connectorConnectionDeclaration: declared };
+    rows = [connector];
+    extensionRegistry.register(makeHandler("connector"));
     fireExtensionActivate.mockImplementation(async () => {
       // The pipeline writes the new package's fields before the registration fails.
       rows = rows.map((r) => ({ ...r, connectorConnectionDeclaration: null }));
       return { finalized: false, activated: false };
     });
 
-    await expect(extensionRegistry.install("agent", corrected("0.1.1"), actor)).rejects.toThrow(/did not finalize/);
+    const upload = { ...corrected("0.1.1"), packageName: "@acme/thing-connector" };
+    await expect(extensionRegistry.install("connector", upload, actor)).rejects.toThrow(/did not finalize/);
 
-    expect(rows[0]!.connectorConnectionDeclaration).toEqual(declared);
+    expect(rows.map((r) => [r.status, r.version, r.connectorConnectionDeclaration])).toEqual([["archived", "0.1.0", declared]]);
   });
 
   it("puts the archived row back as it was when the new file cannot be registered", async () => {
