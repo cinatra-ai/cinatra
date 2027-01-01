@@ -702,7 +702,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      output. Limits: an edge into a name that the end step does not have is not read.
      When the end step stands with a flow around it, only the first output without a
      source is named, and of such end steps a flow's first 20 are read. An end step
-     that is written in place in `nodes` is not read. A name in
+     or a call that is written in place in `nodes` is not read, and is not taken for a
+     component of the same id. A name in
      `$referenced_components` that holds only a reference to another one is not followed,
      by this rule, by OAS-RUNTIME-004 or by OAS-RUNTIME-010: a step that is listed under
      such a second name is not judged, and an edge to it counts for no step. A step that

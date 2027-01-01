@@ -59,6 +59,7 @@ const APINODE_PLACEHOLDER_SOURCES = [
  * - `placeholderSourceText`: every text in which pyagentspec looks for the ApiNode's
  *   placeholders, as it stands, with a NUL between two texts.
  * - `listedNodes`: the names of the steps in the flow's `nodes`; null when it is no list.
+ * - `referencedNodes`: those of them that name a component; a step written in place names none.
  * - `tool`: the literal `data.tool` selection (null when absent/non-string/templated).
  * @typedef {{
  *   flowId: string,
@@ -86,6 +87,7 @@ const APINODE_PLACEHOLDER_SOURCES = [
  *   }>,
  *   components: ComponentScope,
  *   listedNodes: Set<string> | null,
+ *   referencedNodes: Set<string> | null,
  * }} FlowComponent
  */
 
@@ -170,6 +172,7 @@ export function extractFlow(raw, around = null) {
 
   const startNodeRef = stepNameOf(raw.start_node) ?? "start";
   const listedNodes = Array.isArray(raw.nodes) ? new Set(raw.nodes.flatMap(nameOfListedNode)) : null;
+  const referencedNodes = Array.isArray(raw.nodes) ? new Set(raw.nodes.map(stepNameOf).filter((name) => name !== null)) : null;
   const refs = isPlainObject(raw.$referenced_components)
     ? raw.$referenced_components
     : {};
@@ -214,11 +217,12 @@ export function extractFlow(raw, around = null) {
     flowInputsDeclared: Array.isArray(raw.inputs),
     startNodeRef,
     startHidden,
-    endNodes: endNodesOf(components, listedNodes),
+    endNodes: endNodesOf(components, referencedNodes),
     apiNodes,
     dfes,
     components,
     listedNodes,
+    referencedNodes,
   };
 }
 
@@ -502,8 +506,8 @@ function componentOf(components, name) {
  * @returns {FlowComponent["apiNodes"]}
  */
 export function listedCallsOf(flow) {
-  if (!flow.listedNodes) return flow.apiNodes;
-  return [...flow.listedNodes].flatMap((name) => {
+  if (!flow.referencedNodes) return flow.apiNodes;
+  return [...flow.referencedNodes].flatMap((name) => {
     const found = componentOf(flow.components, name);
     if (!found || !isApiNode(found.component)) return [];
     const { calls } = found.scope;
@@ -517,17 +521,17 @@ export function listedCallsOf(flow) {
  * The end steps of a flow: those that it lists in its nodes, also one that stands with a
  * flow around it. When it lists none, all of its own.
  * @param {ComponentScope} components
- * @param {Set<string> | null} listedNodes
+ * @param {Set<string> | null} referencedNodes
  * @returns {FlowComponent["endNodes"]}
  */
-function endNodesOf(components, listedNodes) {
+function endNodesOf(components, referencedNodes) {
   /** @type {(names: Iterable<string>) => FlowComponent["endNodes"]} */
   const among = (names) =>
     [...names].flatMap((ref) => {
       const node = componentOf(components, ref)?.component;
       return node?.component_type === "EndNode" ? [{ ref, step: endStepOf(node), shared: components.own[ref] !== node }] : [];
     });
-  const listed = among(listedNodes ?? []);
+  const listed = among(referencedNodes ?? []);
   return listed.length > 0 ? listed : among(Object.keys(components.own));
 }
 

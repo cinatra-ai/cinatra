@@ -364,6 +364,15 @@ describe("the end steps of a flow", () => {
     expect(outputs(flow({ steps: inside(listing), components: ends }))).toEqual(names.slice(0, 20).map((id) => [at(id, "sub"), "first"]));
   });
 
+  it("are not those around a flow that has a step of the same id written in place", () => {
+    const sub = { ...flow(), nodes: [ref("start"), ref("end"), node("OutputMessageNode", "done", { message: "Ready." })] };
+    const around = two([DONE, STOPPED]);
+    const holding = (more) => ({ ...around, [COMPONENTS]: { ...around[COMPONENTS], ...inside({ ...sub, ...more }) } });
+    expect(outputs(holding({}))).toEqual([]);
+    // red-first-expect: to deeply equal
+    expect(outputs(holding({ nodes: ["start", "end", "done"].map(ref) }))).toEqual([[at("done", "sub"), "answer"]]);
+  });
+
   it("that are its own do not count among the 20 that stand with a flow around", () => {
     const names = Array.from({ length: 25 }, (_, i) => `e${i}`);
     const entries = names.map((id) => [id, node("EndNode", id, { outputs: [text("first")] })]);
@@ -396,6 +405,9 @@ describe("a step that saves, and its inputs without a source (OAS-RUNTIME-010)",
     // red-first-expect: to deeply equal
     expect(said(sub([NOTE, TONE]))).toEqual([]);
     expect(said(sub([NOTE]))).toEqual([["tone", at("sub")]]);
+    // A step that the flow writes in place is not the one around it with the same id.
+    const inPlace = { ...flow({ inputs }), nodes: [ref("start"), node("OutputMessageNode", "save", { message: "Ready." }), ref("end")] };
+    expect(said(flow({ inputs, steps: { save, ...inside(inPlace) }, edges: [NOTE, TONE] }))).toEqual([]);
     // Of a step that many flows can list, each names the first of its inputs.
     expect(said(sub([]))).toEqual([["note", at("sub")]]);
   });
