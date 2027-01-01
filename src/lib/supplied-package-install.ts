@@ -36,7 +36,6 @@ import {
   type SuppliedPackageProvenance,
 } from "@cinatra-ai/extension-types";
 import type { InstallRowOwnership } from "@cinatra-ai/extensions/canonical-types";
-import type { InstallCheckAnswer } from "@cinatra-ai/extensions/manifest-dependencies";
 import type { RepositoryTreeClient } from "@cinatra-ai/skills/repository-package-intake";
 import { MAX_ARCHIVE_TOTAL_BYTES, readZipArchiveComment } from "@cinatra-ai/agents/upload-archive";
 import {
@@ -959,7 +958,7 @@ export async function installSuppliedCandidate(input: {
   rowOwnership: InstallRowOwnership;
   /** The live row whose version this package replaces (cinatra#5567). */
   replaceInstalledRowId?: string;
-}): Promise<InstallCheckAnswer> {
+}): Promise<void> {
   const { candidate } = input;
   // THE PRECONDITION, BEFORE THE DISPATCHER IS REACHED: a refused reference
   // creates no canonical row, no install-op journal row and nothing to notify
@@ -980,7 +979,7 @@ export async function installSuppliedCandidate(input: {
   // supplied roads, and no future entry point can forget it.
   await import("@cinatra-ai/extensions/handler-bootstrap");
   const { extensionRegistry } = await import("@cinatra-ai/extensions");
-  return extensionRegistry.install(
+  await extensionRegistry.install(
     candidate.kind,
     {
       registryUrl: SUPPLIED_PACKAGE_ORIGIN,

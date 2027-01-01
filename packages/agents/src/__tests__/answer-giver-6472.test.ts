@@ -101,6 +101,7 @@ const holdSpy = vi.hoisted(() =>
 );
 vi.mock("../run-produced-review-hold", () => ({
   holdRunForProducedReview: holdSpy,
+  isParkedOnProducedReview: vi.fn(() => false),
   releaseHeldRun: vi.fn(async () => ({ released: false, reason: "not-parked" })),
   readGateRunOwner: vi.fn(async () => null),
   listReleasableHeldRuns: vi.fn(async () => []),
@@ -322,6 +323,8 @@ describe("who gave the stored answer (cinatra#6472)", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ runId: "run-1", stepKey: "task-1", answeredBy: giver });
     expect(rows[0]!.submittedValues).toMatchObject({ answer: "yes" });
+    const { isParkedOnProducedReview } = await import("../run-produced-review-hold");
+    expect(isParkedOnProducedReview).toHaveBeenCalled();
   });
 
   it("an answer whose entry says nothing is a service's", async () => {
