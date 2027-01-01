@@ -51,6 +51,7 @@ import {
   assertUnsatisfiableHiddenInputs,
 } from "./input-schema-resolver";
 import { resolveAssignedSkillIdsForRun } from "@/lib/agent-run-actor-resolve";
+import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
 // cinatra#1939 wave 2 (§2b): the worker + WayFlow state handler drive a run's
 // FULL lifecycle with NO session, so they mint the SYSTEM `agent-run-dispatch`
@@ -4730,7 +4731,8 @@ async function runAgentBuilderExecutionJobInner(
   // empty (#848).
   //
   // A copied choice can outlive its original permissions. Check selected
-  // skills against this run's actor and frozen assignment scope.
+  // skills against this run's actor and frozen assignment scope. A run nobody
+  // answered reads with NO actor, as the ledger always did.
   // These are installed catalog skills, hence skillKind "installed".
   //
   // This is the single per-run seam: every producer (LangGraph/MCP `agent_run`,
@@ -4748,12 +4750,19 @@ async function runAgentBuilderExecutionJobInner(
     // the agent could not already deliver — no archived/excluded/unsynced skill
     // is auto-applied, which would otherwise fail delivery), AND it is the
     // computed fallback the snapshot uses for an unanswered run.
+    //
+    // The choice is read first. Only a run with a recorded choice takes the
+    // strict read of the skills it is permitted. A run nobody answered reads as
+    // before, so one unreadable source does not leave out a recommendation an
+    // organization requires.
+    let answered = false;
     let assignedSkillIds: string[] = [];
     let assignedRead = true;
     try {
-      assignedSkillIds = await resolveAssignedSkillIdsForRun(run, template.packageName, {
-        failOnReadError: true,
-      });
+      answered = readRunSkillChoice(runId).kind !== "unanswered";
+      assignedSkillIds = answered
+        ? await resolveAssignedSkillIdsForRun(run, template.packageName, { failOnReadError: true })
+        : await getAssignedSkillIdsForAgent(template.packageName);
     } catch (err) {
       assignedRead = false;
       console.warn(
@@ -4795,7 +4804,9 @@ async function runAgentBuilderExecutionJobInner(
         choice,
         computedAssignedIds: assignedSkillIds,
       });
-      const permitted = choice.kind === "selected" ? new Set(assignedSkillIds) : null;
+      // What a required recommendation added to a run nobody answered is
+      // recorded as it is: it was bound to the list read above.
+      const permitted = answered && choice.kind === "selected" ? new Set(assignedSkillIds) : null;
       const recorded = permitted ? skillIds.filter((id) => permitted.has(id)) : skillIds;
       // Unread assignments are not "no skills": keep the record as it is.
       if (assignedRead || choice.kind === "none") {

@@ -3,6 +3,9 @@
 // Only dispatch, the queue and its Redis flag are doubled in the delivery path.
 // The worker job is the real one.
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
@@ -180,10 +183,12 @@ async function recordedByTheWorker(runId: string) {
   return listSkillsUsedForRun({ runId }).map((row) => row.skillId).sort();
 }
 
-async function expectDelivery(runId: string, expected: readonly string[]) {
+// The start of a run nobody answered reads without a person. The assignments of
+// this file belong to an organization, so such a start records none of them.
+async function expectDelivery(runId: string, expected: readonly string[], recorded = expected) {
   const delivered = await step(runId);
   expect(injectedCatalogSkillIds(delivered)).toEqual(expected);
-  expect(await recordedByTheWorker(runId)).toEqual([...expected].sort());
+  expect(await recordedByTheWorker(runId)).toEqual([...recorded].sort());
   return delivered;
 }
 
@@ -299,14 +304,14 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     it.each([
       { name: "offered and chosen", prepare: choose, expected: chosen },
       { name: "offered and skipped", prepare: clearEveryBox, expected: [] },
-      { name: "not offered", prepare: undefined, expected: assigned },
-      { name: "offered and not answered", prepare: parkSkills, expected: assigned },
+      { name: "not offered", prepare: undefined, expected: assigned, recorded: [] },
+      { name: "offered and not answered", prepare: parkSkills, expected: assigned, recorded: [] },
       { name: "copied by a schedule", prepare: undefined, expected: undefined },
-    ])("$name", async ({ prepare, expected }) => {
+    ])("$name", async ({ prepare, expected, recorded }) => {
       if (expected) {
         const id = await newRun();
         await prepare?.(id);
-        await expectDelivery(id, expected);
+        await expectDelivery(id, expected, recorded);
         return;
       }
 
@@ -314,7 +319,7 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
         const source = await newRun();
         await answer(source);
         for (const copy of await scheduledCopies(source)) {
-          const delivered = await expectDelivery(copy, skills);
+          const delivered = await expectDelivery(copy, skills, answer === parkSkills ? [] : skills);
           expect(pins(copy)).toEqual(pins(source));
           if (answer === choose) {
             expect(injectedSkillMembers(delivered)).toMatchObject(
@@ -492,6 +497,60 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     } finally {
       score.mockRestore();
       await policy.deleteLifecyclePolicyRule(rule);
+    }
+  });
+
+  it("An unreadable installed agent does not drop a required recommendation of an unanswered run -7455", async () => {
+    const policy = await import("../../../packages/agents/src/lifecycle-policy-store");
+    const scorer = await import("@cinatra-ai/skills/recommendation-server");
+    const { resolveAssignedSkillIdsForRun } = await import("@/lib/agent-run-actor-resolve");
+    const rule = {
+      orgId, checkpoint: "recommendation", artifactType: "*",
+      destinationClass: "none", originKind: "agent_produced",
+    } as const;
+    const agent = "@test/required-agent-7455";
+    const template = randomUUID();
+    await store.createAgentTemplate({
+      id: template, orgId, name: "Required notes", sourceNl: "Write notes", packageName: agent,
+      status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
+    });
+    // The agent's own skill, which a read without a person finds.
+    const own = "@test/notes-skill:own";
+    await admin.query(`INSERT INTO "${schema}".skills (id, payload, lifecycle_state)
+      VALUES ($1, $2, 'active')`, [own, {
+      id: own, slug: "own", name: "own", description: "own", content: "own", prefillText: "own",
+      level: "agent", agentId: agent, isCustom: true, packageId: "@test/notes-skill", packageName: "Notes",
+      packageSlug: "notes",
+    }]);
+    const root = await mkdtemp(join(tmpdir(), "agents-7455-"));
+    const definition = join(root, ".agent-mount", "cinatra-ai", "broken-agent", "cinatra");
+    await mkdir(definition, { recursive: true });
+    await writeFile(join(definition, "oas.json"), "{");
+    const dataRoot = process.env.CINATRA_EXTENSION_DATA_ROOT;
+    vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", root);
+    const score = vi.spyOn(scorer, "recommendSkillsForAgentTask");
+    try {
+      // The scorer keeps the restriction it is given, as the real one does.
+      score.mockImplementation(async ({ restrictToSkillIds }) => (restrictToSkillIds ?? []).map((skillId, index) => ({
+        skillId, skillRevisionId: revision(skillId), name: skillId, displayName: skillId,
+        vendorName: null, score: 1, rank: index + 1, recommended: true, scoredFeatures: [],
+      })));
+      await policy.upsertLifecyclePolicyRule({ ...rule, bound: "required" });
+      const runId = await newRun(template);
+      const { run } = await runAgent(runId);
+      await expect(resolveAssignedSkillIdsForRun(run, agent, { failOnReadError: true }))
+        .rejects.toThrow("could not be read");
+
+      expect(await recordedByTheWorker(runId)).toEqual([own]);
+      expect(choices.readRunSelectedSkillRevisions(runId)).toMatchObject(
+        [{ skillId: own, selectionSource: "recommended_auto_applied" }],
+      );
+    } finally {
+      score.mockRestore();
+      await policy.deleteLifecyclePolicyRule(rule);
+      await admin.query(`DELETE FROM "${schema}".skills WHERE id = $1`, [own]);
+      vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", dataRoot);
+      await rm(root, { recursive: true, force: true });
     }
   });
 
