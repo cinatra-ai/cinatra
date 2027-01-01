@@ -51,14 +51,6 @@ const {
   enqueueArtifactMatchRunMock: vi.fn(async (): Promise<void> => {}),
 }));
 
-/** The run that the writer reads: its stored scope is the organization. */
-const { readAgentRunByIdMock } = vi.hoisted(() => ({
-  readAgentRunByIdMock: vi.fn(async (_runId: string): Promise<unknown> => ({
-    projectId: null,
-    oboCeiling: [{ tier: "organization", id: "org-a" }],
-  })),
-}));
-vi.mock("@cinatra-ai/agents/store", () => ({ readAgentRunById: readAgentRunByIdMock }));
 vi.mock("@/lib/db/pooled", async () => ({
   ...await vi.importActual<typeof import("@/lib/db/pooled")>("@/lib/db/pooled"), getPooledDb: () => ({ query: poolQueryMock }) }));
 vi.mock("@/lib/postgres-config", () => ({
@@ -233,10 +225,9 @@ function templateRow(opts: { persistedDeclaration: string | null; rowVersion?: s
       });
     }
     if (sql.includes("package_name")) return Promise.resolve({ rows: [{ package_name: PKG }] });
-    if (sql.includes("owner_level")) {
-      return Promise.resolve({ rows: [{ owner_level: "organization", owner_id: "org-a" }] });
+    if (sql.includes("obo_ceiling")) {
+      return Promise.resolve({ rows: [{ obo_ceiling: '[{"tier":"organization","id":"org-a"}]' }] });
     }
-    if (sql.includes("project_id")) return Promise.resolve({ rows: [{ project_id: null }] });
     return Promise.resolve({ rows: [] });
   });
 }

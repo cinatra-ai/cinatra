@@ -1178,8 +1178,9 @@ function answerStatement(text: string, values: readonly unknown[] = []): { rows:
       })),
     );
   }
-  if (sql.startsWith("SELECT owner_level, owner_id") && on("agent_templates")) {
-    return answer(held("agent_templates").map((t) => ({ owner_level: t.ownerLevel, owner_id: t.ownerId })));
+  if (sql.startsWith("SELECT r.owner_level") && on("agent_runs") && on("agent_templates")) {
+    const [agent] = held("agent_templates");
+    return answer(held("agent_runs").map((r) => ({ obo_ceiling: r.oboCeiling, agent_level: agent?.ownerLevel, agent_id: agent?.ownerId })));
   }
   if (sql.startsWith("SELECT org_id, package_version, template_id") && on("agent_runs")) {
     return answer(held("agent_runs").map((r) => ({ org_id: r.orgId, package_version: r.packageVersion, template_id: r.templateId })));
@@ -3941,7 +3942,6 @@ const POINTS: Record<string, () => Promise<void>> = {
         status: "running",
         packageVersion: null,
         sourceType: "agent_builder",
-        inputParams: "{}",
         oboCeiling: JSON.stringify([{ tier: "organization", id: MEMBER_ORG }]),
         a2aContextId: `${SLUG}-context`,
         a2aTaskId: `${SLUG}-task`,

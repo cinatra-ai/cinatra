@@ -61,14 +61,6 @@ const {
   connectMock: vi.fn(),
 }));
 
-/** The run that the writer reads: its stored scope is the organization. */
-const { readAgentRunByIdMock } = vi.hoisted(() => ({
-  readAgentRunByIdMock: vi.fn(async (_runId: string): Promise<unknown> => ({
-    projectId: null,
-    oboCeiling: [{ tier: "organization", id: "org-a" }],
-  })),
-}));
-vi.mock("@cinatra-ai/agents/store", () => ({ readAgentRunById: readAgentRunByIdMock }));
 vi.mock("@/lib/db/pooled", async () => ({
   ...await vi.importActual<typeof import("@/lib/db/pooled")>("@/lib/db/pooled"),
   getPooledDb: () => ({
@@ -184,8 +176,7 @@ beforeEach(() => {
   ]);
   poolQueryMock.mockImplementation(async (text: string) => {
     if (text.includes("SELECT template_id")) return { rows: [{ template_id: "tpl-1" }] };
-    if (text.includes("owner_level")) return { rows: [{ owner_level: "organization", owner_id: "org-a" }] };
-    if (text.includes("project_id")) return { rows: [{ project_id: null }] };
+    if (text.includes("obo_ceiling")) return { rows: [{ obo_ceiling: '[{"tier":"organization","id":"org-a"}]' }] };
     return { rows: [] };
   });
   resolveBoundArtifactTargetMock.mockResolvedValue({
@@ -458,22 +449,6 @@ describe("cinatra#3089 — materializeFanoutMessageRevision on the ledgered writ
       representationRevisionId: "prefiled-rep-1",
     });
     expect(findFinalizedMidRunMaterializationMock).toHaveBeenCalledTimes(1);
-    expect(claimMaterializationMock).not.toHaveBeenCalled();
-    expect(createSemanticArtifactMock).not.toHaveBeenCalled();
-  });
-
-  it("B1b a message of a run without a stored scope is refused, also when a body of the same bytes is filed already (cinatra#7632)", async () => {
-    findFinalizedMidRunMaterializationMock.mockResolvedValue({
-      artifactId: "prefiled-1",
-      representationRevisionId: "prefiled-rep-1",
-    });
-    readAgentRunByIdMock.mockResolvedValueOnce({ projectId: null, oboCeiling: null });
-
-    expect(await materializeFanoutMessageRevision(bodyInput(MESSAGES[0]))).toEqual({
-      ok: false,
-      error: expect.stringContaining("scope of the run does not hold"),
-    });
-    expect(recordFanoutReuseMaterializationMock).not.toHaveBeenCalled();
     expect(claimMaterializationMock).not.toHaveBeenCalled();
     expect(createSemanticArtifactMock).not.toHaveBeenCalled();
   });

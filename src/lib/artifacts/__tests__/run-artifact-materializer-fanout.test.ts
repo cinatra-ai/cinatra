@@ -12,6 +12,9 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+/** The scope that is stored with the run: the organization (cinatra#7632). */
+const RUN_SCOPE = '[{"tier":"organization","id":"org-a"}]';
+
 const {
   poolQueryMock,
   getAgentPackageMock,
@@ -38,14 +41,6 @@ const {
   enqueueArtifactMatchRunMock: vi.fn(async (): Promise<void> => {}),
 }));
 
-/** The run that the writer reads: its stored scope is the organization. */
-const { readAgentRunByIdMock } = vi.hoisted(() => ({
-  readAgentRunByIdMock: vi.fn(async (_runId: string): Promise<unknown> => ({
-    projectId: null,
-    oboCeiling: [{ tier: "organization", id: "org-a" }],
-  })),
-}));
-vi.mock("@cinatra-ai/agents/store", () => ({ readAgentRunById: readAgentRunByIdMock }));
 vi.mock("@/lib/db/pooled", async () => ({
   ...await vi.importActual<typeof import("@/lib/db/pooled")>("@/lib/db/pooled"), getPooledDb: () => ({ query: poolQueryMock }) }));
 vi.mock("@/lib/postgres-config", () => ({
@@ -158,7 +153,7 @@ const BASE_INPUT = {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRunPackageBindingsCacheForTests();
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/idea-agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/idea-agent", obo_ceiling: RUN_SCOPE }] });
   getAgentPackageMock.mockResolvedValue(ideaPackageFixture());
   resolveBoundArtifactTargetMock.mockResolvedValue({
     ok: true,

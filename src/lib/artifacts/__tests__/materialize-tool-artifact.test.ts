@@ -15,6 +15,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { materializeSuppliedPackageToStore } from "@/lib/extension-package-store";
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 
+/** The scope that is stored with the run: the organization (cinatra#7632). */
+const RUN_SCOPE = '[{"tier":"organization","id":"org-a"}]';
+
 const {
   poolQueryMock,
   getAgentPackageMock,
@@ -49,14 +52,6 @@ const {
   enqueueArtifactMatchRunMock: vi.fn(async (): Promise<void> => {}),
 }));
 
-/** The run that the writer reads: its stored scope is the organization. */
-const { readAgentRunByIdMock } = vi.hoisted(() => ({
-  readAgentRunByIdMock: vi.fn(async (_runId: string): Promise<unknown> => ({
-    projectId: null,
-    oboCeiling: [{ tier: "organization", id: "org-a" }],
-  })),
-}));
-vi.mock("@cinatra-ai/agents/store", () => ({ readAgentRunById: readAgentRunByIdMock }));
 vi.mock("@/lib/db/pooled", async () => ({
   ...await vi.importActual<typeof import("@/lib/db/pooled")>("@/lib/db/pooled"),
   getPooledDb: () => ({ query: poolQueryMock, connect: async () => ({ query: poolQueryMock, release: () => {} }) }),
@@ -171,7 +166,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   installedRowsMock.mockResolvedValue([]);
   __resetRunPackageBindingsCacheForTests();
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent", obo_ceiling: RUN_SCOPE }] });
   getAgentPackageMock.mockResolvedValue({
     manifest: {
       name: "@test/agent",
@@ -1052,10 +1047,10 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
     vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", root);
     await upload(reviewedFlow());
     dispatched = sha256(flowText);
-    poolQueryMock.mockImplementation(async (text: string) =>
+    poolQueryMock.mockImplementation(async (text: string, values: unknown[] = []) =>
       text.includes("agent_run_outward_action_policies")
         ? { rows: dispatched === null ? [] : [{ flow_sha256: dispatched }] }
-        : { rows: [{ package_name: AGENT }] },
+        : { rows: [{ package_name: AGENT, obo_ceiling: RUN_SCOPE.replace("org-a", String(values[1] ?? "org-a")) }] },
     );
     // What the registry answers for a package it never held.
     getAgentPackageMock.mockRejectedValue(Object.assign(new Error("404 Not Found"), { code: "E404" }));
@@ -1211,7 +1206,6 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
     for (const [orgId, rows] of [["org-b", [orgB, ownFromRegistry]], ["org-a", [row, ownFromRegistry]]] as const) {
       installedRowsMock.mockResolvedValue([...rows]);
       getAgentPackageMock.mockClear();
-      readAgentRunByIdMock.mockResolvedValueOnce({ projectId: null, oboCeiling: [{ tier: "organization", id: orgId }] });
       expect(await materializeToolArtifact({ ...INPUT, orgId })).toMatchObject({ ok: true });
       expect(getAgentPackageMock).not.toHaveBeenCalled();
     }
@@ -1233,7 +1227,7 @@ describe("cinatra#5559 - an uploaded agent's write is decided by its installed c
 
   it("reads a registry install as before", async () => {
     installedRowsMock.mockResolvedValue([{ ...row, source: { type: "verdaccio", version: "1.2.3" } }]);
-    poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent" }] });
+    poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/agent", obo_ceiling: RUN_SCOPE }] });
     getAgentPackageMock.mockResolvedValue(withPayload(reviewedFlow()));
     expect(await materializeToolArtifact(BASE_INPUT)).toMatchObject({ ok: true });
     expect(getAgentPackageMock).toHaveBeenCalledTimes(1);

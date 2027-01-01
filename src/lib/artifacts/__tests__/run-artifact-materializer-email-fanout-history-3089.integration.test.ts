@@ -1081,7 +1081,7 @@ async function seedHistory() {
   // The body an earlier run's producer binding filed through the ledger, over
   // the SAME bytes as the send's first draft: the fan-out's own write of those
   // bytes then reaches a content-addressed resource row that already exists.
-  const ownership = await materializer.resolveRunScopeOwnership({ templateId: TEMPLATE, runId: RUN_OLD, orgId: ORG });
+  const ownership = await materializer.resolveRunScopeOwnership({ runId: RUN_OLD, orgId: ORG });
   const bound = await materializer.writeClaimedArtifact({
     runId: RUN_OLD,
     orgId: ORG,

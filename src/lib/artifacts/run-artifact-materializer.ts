@@ -16,6 +16,7 @@ import {
 } from "@cinatra-ai/agents/artifact-binding";
 import {
   deriveScopeOwnership,
+  parseOboCeilingChain,
   type ScopeDerivedOwnership,
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { resolveBoundArtifactTarget } from "./resolve-bound-artifact-type";
@@ -1040,58 +1041,87 @@ async function readRunBoundArtifactBindings(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Write-time scope-derived ownership (#1885 C1 / D10).
-//
-// The run-completion materializer previously stamped EVERY output
-// organization-wide (`ownerLevel: "organization"`), so an agent's outputs were
-// visible far wider than the agent's own anchored reach. Now the row ownership
-// is derived from the run's LOCKED template anchor + org + (optional) project
-// launch, through the single shared derivation (`deriveScopeOwnership`) — the
-// sibling projection of the OBO ceiling chain. A run is by definition an
-// agent_run delegation, so this seam always derives from the anchor (no
-// delegation gate is needed here — unlike objects_save, which serves chat +
-// human callers too).
-// ---------------------------------------------------------------------------
+/**
+ * To whom the results of a run belong: the owner that is stored on the run, its
+ * project included (cinatra#7632). A run without a stored owner gives the place its
+ * agent is installed for.
+ *
+ * A result is never open to more people than the agent is installed for, and it lies
+ * inside the scope that is stored with the run. A row cannot carry a second limit
+ * (cinatra#7663). So a result that its row would open wider, for example one of a
+ * team's agent in a project, belongs to the person who started the run. Without such
+ * a person, or outside the stored scope, this throws and nothing is stored.
+ */
 export async function resolveRunScopeOwnership(input: {
-  templateId: string;
   runId: string;
   orgId: string;
 }): Promise<ScopeDerivedOwnership> {
   ensurePostgresSchema();
   const s = postgresSchema.replaceAll('"', '""');
-  const [tmplRes, runRes] = await Promise.all([
-    pool().query(
-      `SELECT owner_level, owner_id FROM "${s}"."agent_templates" WHERE id = $1 LIMIT 1`,
-      [input.templateId],
-    ),
-    pool().query(
-      `SELECT project_id FROM "${s}"."agent_runs" WHERE id = $1 LIMIT 1`,
-      [input.runId],
-    ),
-  ]);
-  const tmpl = tmplRes.rows[0] as
-    | { owner_level?: string | null; owner_id?: string | null }
-    | undefined;
-  const run = runRes.rows[0] as { project_id?: string | null } | undefined;
-  const derived = deriveScopeOwnership({
-    ownerLevel: tmpl?.owner_level ?? null,
-    ownerId: tmpl?.owner_id ?? null,
-    orgId: input.orgId,
-    projectId: run?.project_id ?? null,
-  });
-  // A corrupt partial anchor (known non-org owner tier with a missing id) fails
-  // closed at ceiling derivation and never reaches a successful terminal run,
-  // so `derived` is non-null here; the org-owned fallback preserves the
-  // never-throw materializer contract if a raw-SQL fixture violates that.
-  return (
-    derived ?? {
-      ownerLevel: "organization",
-      ownerId: input.orgId,
-      visibility: "organization",
-      projectId: null,
-    }
+  const { rows } = await pool().query(
+    `SELECT r.owner_level, r.owner_id, r.limit_level, r.limit_id, r.project_id, r.run_by, r.obo_ceiling,
+            t.owner_level AS agent_level, t.owner_id AS agent_id, t.installed_for
+       FROM "${s}"."agent_runs" r JOIN "${s}"."agent_templates" t ON t.id = r.template_id
+      WHERE r.id = $1 AND r.org_id = $2`,
+    [input.runId, input.orgId],
   );
+  const run = rows[0] as
+    | (Record<
+        | "owner_level" | "owner_id" | "limit_level" | "limit_id" | "project_id"
+        | "run_by" | "obo_ceiling" | "agent_level" | "agent_id",
+        string | null
+      > & { installed_for: { level: string; id: string | null } | null })
+    | undefined;
+  const scope = parseOboCeilingChain(run?.obo_ceiling ?? null);
+  if (run && scope) {
+    type Place = { level: string; id: string | null };
+    const level = run.agent_level ?? "organization";
+    const agent: Place = { level, id: run.agent_id || (level === "organization" ? input.orgId : null) };
+    const installedFor: Place = run.installed_for ?? agent;
+    const place: Place = run.owner_level
+      ? { level: run.owner_level, id: run.owner_id }
+      : installedFor.id
+        ? installedFor
+        : agent;
+    const bounds: Place[] = [...scope.map(({ tier, id }) => ({ level: tier, id })), installedFor];
+    if (run.limit_level) bounds.push({ level: run.limit_level, id: run.limit_id });
+    const staysInside = (result: ScopeDerivedOwnership) =>
+      bounds.every((bound) => {
+        if (bound.level === "workspace") return true;
+        if (bound.level === "organization") return bound.id === input.orgId;
+        // The person who started the run was admitted to the agent; anybody else only as its own person.
+        if (result.ownerLevel === "user") return result.ownerId === (bound.level === "user" ? bound.id : run.run_by);
+        if (bound.level === "project") return bound.id === result.projectId;
+        // A project has members from outside the team. Every other bound admits a person only.
+        return bound.level === "team" && result.ownerLevel === "team" && bound.id === result.ownerId && !result.projectId;
+      });
+
+    const atPlace = deriveScopeOwnership({
+      ownerLevel: place.level,
+      ownerId: place.id,
+      orgId: input.orgId,
+      // The project of a run without a stored owner marks a result that the whole organization may open anyway.
+      projectId: !run.owner_level && place.level === "organization" ? run.project_id : null,
+    });
+    if (atPlace && staysInside(atPlace) && (await liesInOrganization(place, input.orgId))) return atPlace;
+    const ofStarter = deriveScopeOwnership({ ownerLevel: "user", ownerId: run.run_by, orgId: input.orgId });
+    if (ofStarter && staysInside(ofStarter)) return ofStarter;
+  }
+  throw new Error("the scope of the run does not hold for its result; nothing was stored");
+}
+
+/** Whether a place lies in the organization of the run. A team and a project name their own. */
+async function liesInOrganization(place: { level: string; id: string | null }, orgId: string): Promise<boolean> {
+  if (place.level === "organization") return place.id === orgId;
+  if (place.level !== "team" && place.level !== "project") return true;
+  const s = postgresSchema.replaceAll('"', '""');
+  const { rows } = await pool().query(
+    place.level === "team"
+      ? `SELECT 1 FROM public."team" WHERE id = $1 AND "organizationId" = $2`
+      : `SELECT 1 FROM "${s}"."projects" WHERE id = $1 AND organization_id = $2`,
+    [place.id, orgId],
+  );
+  return rows.length > 0;
 }
 
 async function* asUtf8Stream(s: string): AsyncIterable<Uint8Array> {
@@ -1153,8 +1183,7 @@ export async function writeClaimedArtifact(input: {
   title: string;
   mime: string;
   content: string;
-  /** Scope-derived row ownership (#1885 C1 / D10) — replaces the hard-coded
-   *  organization ownership; derived from the run's LOCKED template anchor. */
+  /** The owner and the project of the row, from `resolveRunScopeOwnership`. */
   ownership: ScopeDerivedOwnership;
   /** The declared object type + its accepted representation forms, ALREADY
    *  resolved by `resolveBoundArtifactTarget` (cinatra#1454) — replaces the
@@ -1288,11 +1317,10 @@ async function claimAndCreateArtifact(
       // claim-backed host type that carries no `isArtifact.accepts` on its def.
       expectedAcceptMimes: input.resolvedTarget.acceptedFileMimeTypes,
       createdBy: input.createdBy,
-      // Scope-derived ownership (#1885 C1 / D10) — the run's anchor tuple,
-      // no longer hard-coded organization-wide.
       ownerLevel: input.ownership.ownerLevel,
       ownerId: input.ownership.ownerId,
       visibility: input.ownership.visibility,
+      runScopeProjectId: input.ownership.projectId,
       title: input.title,
       declaredMime: input.mime,
       originKind: input.originKind ?? "agent_generated",
@@ -1508,13 +1536,13 @@ export async function materializeRunArtifacts(input: {
   // installed type (the resolver reads `objectTypeRegistry.resolve`).
   registerAllObjectTypes();
 
-  // Scope-derived ownership for every output of this run (#1885 C1 / D10) —
-  // resolved once from the run's anchor, applied to each materialized row.
-  const ownership = await resolveRunScopeOwnership({
-    templateId: input.templateId,
-    runId: input.runId,
-    orgId: input.orgId,
-  });
+  let ownership: ScopeDerivedOwnership;
+  try {
+    ownership = await resolveRunScopeOwnership({ runId: input.runId, orgId: input.orgId });
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    return [...outcomes, { ok: false, outputId: "(result-owner)", nodeId: null, extension: null, error }];
+  }
 
   for (const { nodeId, outputId, binding } of bindings) {
     // A FILE-SOURCED BINDING IS NOT THIS ROAD'S WORK (cinatra#3030, item 0.22).
@@ -2036,12 +2064,7 @@ async function fileToolArtifact(input: {
     if (!authorized.ok) return { ok: false, error: authorized.error };
     const resolved = authorized;
 
-    // Scope-derived ownership (#1885 C1 / D10) — the run's anchor tuple.
-    const ownership = await resolveRunScopeOwnership({
-      templateId: input.templateId,
-      runId: input.runId,
-      orgId: input.orgId,
-    });
+    const ownership = await resolveRunScopeOwnership({ runId: input.runId, orgId: input.orgId });
 
     return await writeClaimedArtifact({
       runId: input.runId,
@@ -2089,9 +2112,7 @@ async function fileToolArtifact(input: {
  * The CALLER names the declared object type; the extension is the pack whose
  * claim wins that type for the organisation (a declaration, never a pack name
  * in this tree), and the type is then resolved exactly as the binding road
- * resolves one. The row ownership is derived from the run exactly as the
- * materializer derives it — from the run's template anchor, read off the run
- * itself (the fan-out carries no template id). Never throws: a refusal is a
+ * resolves one. The row ownership is the one of every result of the run. Never throws: a refusal is a
  * returned error.
  *
  * The campaign send that called it is deleted (cinatra#4860). It stays only as
@@ -2126,11 +2147,7 @@ export async function materializeFanoutMessageRevision(input: {
         error: `run ${input.runId} is not an agent run of organization ${input.orgId} — the message body has no run to be filed under`,
       };
     }
-    const ownership = await resolveRunScopeOwnership({
-      templateId,
-      runId: input.runId,
-      orgId: input.orgId,
-    });
+    const ownership = await resolveRunScopeOwnership({ runId: input.runId, orgId: input.orgId });
 
     // The pack that declares the type: the organisation's winning claim over it.
     const [{ readArtifactTypeClaimsForOrg }, { resolveClaimWinner }] = await Promise.all([

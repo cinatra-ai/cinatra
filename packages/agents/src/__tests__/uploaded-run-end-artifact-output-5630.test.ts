@@ -180,8 +180,7 @@ vi.mock("@/lib/artifacts/run-artifact-titles", () => ({
 }));
 
 const storeMock = vi.hoisted(() => ({
-  // The run that the artifact writer reads: its stored scope is the organization (cinatra#7632).
-  readAgentRunById: vi.fn(async () => ({ projectId: null, oboCeiling: [{ tier: "organization", id: "org-up" }] })),
+  readAgentRunById: vi.fn(),
   readAgentTemplateById: vi.fn(async () => null),
   readAgentTemplates: vi.fn(async () => []),
   readAgentTemplateVersionBySemver: vi.fn(async () => null),
@@ -368,6 +367,7 @@ beforeEach(async () => {
     if (sql.includes("package_name")) {
       return { rows: [{ package_name: AGENT, package_version: "0.1.0", has_artifact_bindings: true, artifact_bindings: null }] };
     }
+    if (sql.includes("obo_ceiling")) return { rows: [{ obo_ceiling: '[{"tier":"organization","id":"org-up"}]' }] };
     return { rows: [] };
   });
   loadVerdaccioConfigForReadsSpy.mockImplementation(async () => {
