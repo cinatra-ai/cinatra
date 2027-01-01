@@ -43,7 +43,8 @@ describe("sdk-ui Tabs primitive — under-header paired rule (design spec §Tabs
     // page edge. In the row the list drops its own bottom hairline so only the
     // etched paired-line reads (spec §Dividers: never stack two rules).
     expect(rowSrc).toContain("grid-cols-[auto_1fr]");
-    expect(rowSrc).toMatch(/TabsList className=\{cn\("border-b-0"/);
+    // `border-b-0` is one class of the list's own class string; others may stand beside it.
+    expect(rowSrc).toMatch(/TabsList className=\{cn\("(?:[^"]* )?border-b-0[ "]/);
   });
 
   it("draws the rule with the design etched paired-line, not a plain hairline", () => {
