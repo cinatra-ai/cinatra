@@ -252,7 +252,7 @@ describe("email-recipient-selection-agent - the list step and the recipients rev
 });
 
 // ---------------------------------------------------------------------------
-// email-outreach-agent embedded recipients-generate subflow parity.
+// email-outreach-agent embedded recipient selection subflow parity.
 //
 // The email-outreach orchestrator carries the agent's generated copy; its fetch
 // step is `email-recipient-selection-agent__generate`. The lists_* primitives
@@ -299,7 +299,7 @@ function findOutreachRecipientsGenerateSystem(): string {
   return search(outreachOas);
 }
 
-describe("email-outreach-agent - embedded recipients-generate subflow", () => {
+describe("email-outreach-agent - embedded recipient selection subflow", () => {
   it("embedded system prompt uses the CRM list pipeline (parity with the standalone agent)", () => {
     const system = findOutreachRecipientsGenerateSystem();
     expect(system).toContain("crm_list_get");
