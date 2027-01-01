@@ -57,7 +57,7 @@ vi.mock("../context-resolver", () => ({ resolveContextSlot: () => [] }));
 const { deriveContextRouteContext } = await import("../context-route-io");
 const { ContextRouteError } = await import("../context-route-support");
 
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 
 function req(headers: Record<string, string>): Request {
   return new Request("http://localhost/api/context-resolve", {
@@ -212,6 +212,18 @@ describe("deriveContextRouteContext — the run token is the ONLY identity (#119
       "resolve",
     ).catch((e: unknown) => e);
     expect(error).toBe(failure);
+  });
+
+  it("resolves the run's person by the rule of the run's own source (cinatra#7745)", async () => {
+    readAgentRunByTokenHash.mockResolvedValue({ id: "run-1", orgId: "org-1", runBy: "user-1" });
+    readAgentRunById.mockResolvedValue(fullRun({ sourceType: "public_site_widget" }));
+    await deriveContextRouteContext(req({ "x-cinatra-run-token": "t" }), leafBody(), "resolve");
+    expect(resolveAgentRunMcpActor).toHaveBeenCalledWith({
+      runId: "run-1",
+      runBy: "user-1",
+      orgId: "org-1",
+      sourceType: "public_site_widget",
+    });
   });
 
   // --- #1193 RETIREMENT: the legacy serving channels are DELETED -------------

@@ -20,8 +20,9 @@
 // set or none. Which questions the route asks, how often and in which order is
 // not judged. Each answer is a new object, as from a store, so a change of it in the
 // route changes no fixture. Only a store function that the doubles do not have ends the test.
-// The older table of assignments is empty here and not tried; the person that the
-// route hands on with the question for assigned skills is read for it alone.
+// The older table of assignments has rows only in the cases about it, and so have the
+// automatic matches of skills to an agent. The person that
+// the route hands on with the question for assigned skills is read for it alone.
 //
 // NOTHING IS LEFT OUT UNSEEN. A pinned pack whose checkout is missing or does not
 // contain the pinned commit, an agent pack that cannot be read, a flow in a pack
@@ -44,8 +45,12 @@ const bridge = vi.hoisted(() => ({
   /** The installed agent packages, and the skills a person assigned to each. */
   installed: [] as string[],
   assigned: new Map<string, Array<{ skillId: string; scopeKind: string; scopeId: string }>>(),
+  /** The rows of the older table, each under the agent's name it was saved with. */
+  older: [] as Array<{ skillId: string; agentId: string; ownerType: string; ownerId: string }>,
   /** What the person chose at run start. */
   chosen: [] as Array<{ skillId: string; skillRevisionId: string }>,
+  /** The skills matched to the first installed agent automatically, the best match first. */
+  matched: [] as Array<{ skillId: string }>,
   /** What the route handed the model call. */
   handed: [] as Array<{ injectedSkills: unknown }>,
 }));
@@ -87,7 +92,7 @@ vi.mock("@cinatra-ai/agents/store", async () => ({
     if (!isRun(run, org)) throw new Error("no such run");
     return { source: bridge.source };
   },
-  readTrustedOptionalStepToolLimit: (await vi.importActual<typeof import("../../../packages/agents/src/agent-run-serde")>("../../../packages/agents/src/agent-run-serde")).readTrustedOptionalStepToolLimit,
+  readTrustedOptionalModelStep: (await vi.importActual<typeof import("../../../packages/agents/src/agent-run-serde")>("../../../packages/agents/src/agent-run-serde")).readTrustedOptionalModelStep,
   readInstalledAgentTemplates: async () => bridge.installed.map((packageName) => ({ packageName, name: packageName, description: "" })),
   filedAnswerOutputs: () => [],
   rememberFiledAnswer: async () => undefined,
@@ -120,7 +125,7 @@ vi.mock("@/lib/agent-assigned-skills-store", () => ({
   readAssignedSkillsForAgentScope: async (pkg: string, of: { scopeKind: string; scopeId: string }) =>
     assignedRows(pkg).filter((row) => row.scopeKind === of.scopeKind && row.scopeId === of.scopeId),
 }));
-const known = () => [...new Set([...bridge.assigned.values(), bridge.chosen].flat().map((row) => row.skillId))];
+const known = () => [...new Set([...bridge.assigned.values(), bridge.older, bridge.chosen, bridge.matched].flat().map((row) => row.skillId))];
 /** Every pack of these skills, by its name and by the name of its folder. */
 const packs = () => new Set(known().map((id) => id.split(":")[0]!).flatMap((pack) => [pack, pack.slice(1).replace("/", "-")]));
 const catalog = () => known().map((id) => ({ id, name: id, slug: id.split(":")[1], level: "workspace", packageName: id.split(":")[0] }));
@@ -142,7 +147,8 @@ vi.mock("@cinatra-ai/skills", async () => {
     registerExtensionSkill: async (input: { skillId: string; skillMdPath: string }) => ({ id: input.skillId, sourcePath: input.skillMdPath }),
     resolveEffectiveSkillAccessPolicy: () => null,
     readSkillsCatalog: async () => ({ skills: catalog(), skillPackages: [] }),
-    skillMatchesStore: { readSkillMatchesByAgent: async () => [] },
+    skillMatchesStore: { readSkillMatchesByAgent: async (pkg: string) =>
+      (pkg === bridge.installed[0] ? bridge.matched.map((row) => ({ ...row, agentId: pkg, matched: true, status: "ok" })) : []) },
   };
 });
 vi.mock("../../../packages/skills/src/agent-skill-assignment-sources", () => ({
@@ -157,10 +163,20 @@ vi.mock("../../../packages/skills/src/agent-skill-assignment-sources", () => ({
   readPackageKindSource: async (name: string) => (bridge.installed.includes(name) ? "agent" : packs().has(name) ? "skill" : null),
   isAssistantPackageSource: async () => false,
 }));
+// cinatra#5957: this file has no table of picks; nothing was picked as context for the runs here.
+vi.mock("@/lib/artifacts/run-context-selections-store", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readRunContextAnswers: () => [],
+}));
 vi.mock("@/lib/database", async () => ({
   ...(await vi.importActual<Record<string, unknown>>("@/lib/database")),
-  // The older table of assignments is empty here.
-  readCustomSkillAssignmentsForAgent: () => [],
+  // By the conditions of its query: the agent's name as it was saved, and the scopes asked for.
+  readCustomSkillAssignmentsForAgent: (agent: string, of: { principalId: string; teamIds?: string[]; projectIds?: string[]; organizationId?: string; includeWorkspace?: boolean }) => {
+    const owners: Record<string, string[] | undefined> = { user: [of.principalId], team: of.teamIds, project: of.projectIds, organization: [of.organizationId ?? ""] };
+    return bridge.older
+      .filter((row) => row.agentId === agent && (row.ownerType === "workspace" ? of.includeWorkspace ?? Boolean(of.organizationId) : owners[row.ownerType]?.includes(row.ownerId)))
+      .toSorted((a, b) => (a.skillId < b.skillId ? -1 : 1)).map((row) => ({ ...row, createdBy: null }));
+  },
   readSystemGlobalSkillIdsForAgent: () => [],
   readSkillLifecycleStates: (ids: string[]) => ({
     ok: true, states: new Map(ids.filter((id) => known().includes(id) || id.startsWith("personal-skill-for-")).map((id) => [id, "active"])),
@@ -185,6 +201,7 @@ vi.mock("@cinatra-ai/llm", async (importOriginal) => ({
   resolveConfiguredLlmRuntime: async () => ({ provider: "openai" }),
   resolveProviderAdapter: async () => { throw new Error("no provider here"); },
   PreferredProviderUnavailableError: class PreferredProviderUnavailableError extends Error {},
+  READ_ONLY_STEP_BUILTIN_TOOLS: (await vi.importActual<typeof import("../../../packages/llm/src/index")>("../../../packages/llm/src/index")).READ_ONLY_STEP_BUILTIN_TOOLS,
 }));
 
 import { injectedSkillMembers, type ResolvedInjectedSkillSet } from "@cinatra-ai/skills/injection";
@@ -228,6 +245,8 @@ const chosen = (choice = CHOSEN): Member[] =>
 
 function install(names: string[]) {
   bridge.installed = names;
+  bridge.older = [];
+  bridge.matched = [];
   bridge.assigned = new Map(names.map((name) => [name, [...rowsOf(name), ...foreignTo(name)]]));
 }
 /** The installed package an agent id names, by core's own rule. */
@@ -321,6 +340,54 @@ describe("a made-up agent", () => {
     const sets: Record<string, Member[]> = {};
     for (const step of modelSteps(flow)) sets[String(step.id)] = await setOf(flow, step);
     expect(sets).toStrictEqual({ one: [personalFor(one!), ...assignedTo(one!)], two: [personalFor(two!), ...assignedTo(two!)] });
+  });
+
+  describe("with rows in the older table of assignments", () => {
+    /** Rows of the older table at the scopes of these rows, saved under the name the step sends. */
+    const older = (rows: Row[]) => rows.map((row) => ({ skillId: row.skillId.replace("skills-of", "older-skills-of"), agentId: "made-up-agent", ownerType: row.scopeKind, ownerId: row.scopeId }));
+    const members = (rows: Array<{ skillId: string }>): Member[] => rows.map((row) => [row.skillId, "recommendation", null]);
+
+    it("gets the skills they name at every scope of the run, and at no other", async () => {
+      bridge.assigned = new Map();
+      bridge.older = older([...foreignTo(MADE_UP), ...rowsOf(MADE_UP)]);
+      const flow = flowOf([modelNode("write", "made-up-agent")]);
+      expect(await setOf(flow, modelSteps(flow)[0]!)).toStrictEqual([personalFor(MADE_UP), ...members(older(rowsOf(MADE_UP)))]);
+    });
+
+    it("gets the skills they name beside those the newer table names, at one scope too", async () => {
+      const [project, user, team, , workspace] = rowsOf(MADE_UP);
+      bridge.assigned = new Map([[MADE_UP, [project!]]]);
+      bridge.older = older([project!, user!, team!, workspace!]);
+      const flow = flowOf([modelNode("write", "made-up-agent")]);
+      // The order of the set is not judged here.
+      const byId = (a: Member, b: Member) => (a[0] < b[0] ? -1 : 1);
+      expect((await setOf(flow, modelSteps(flow)[0]!)).toSorted(byId))
+        .toStrictEqual([personalFor(MADE_UP), ...members([project!, ...bridge.older])].toSorted(byId));
+    });
+
+    describe("and more automatic matches than the set has places", () => {
+      const MATCHED = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ skillId: `@example/matched-skills:match-${n}` }));
+
+      it("gets the skill they name, and the matches only in the places that are left", async () => {
+        bridge.assigned = new Map();
+        bridge.older = older([rowsOf(MADE_UP)[3]!]);
+        bridge.matched = MATCHED;
+        const flow = flowOf([modelNode("write", "made-up-agent")]);
+        expect(await setOf(flow, modelSteps(flow)[0]!))
+          .toStrictEqual([personalFor(MADE_UP), ...members([...bridge.older, ...MATCHED.slice(0, 6)])]);
+      });
+
+      it("gets the skills of both tables, those of the newer one first, before any match", async () => {
+        const [project, , , organization] = rowsOf(MADE_UP);
+        // The row of the older table has the narrower scope: the newer table still comes first.
+        bridge.assigned = new Map([[MADE_UP, [organization!]]]);
+        bridge.older = older([project!]);
+        bridge.matched = MATCHED;
+        const flow = flowOf([modelNode("write", "made-up-agent")]);
+        expect(await setOf(flow, modelSteps(flow)[0]!))
+          .toStrictEqual([personalFor(MADE_UP), ...members([organization!, ...bridge.older, ...MATCHED.slice(0, 5)])]);
+      });
+    });
   });
 
   it("has in a step of an inline child flow the skills of the agent the step names", async () => {

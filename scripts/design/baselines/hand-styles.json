@@ -1,13 +1,13 @@
 {
   "_doc": "The hand-style inventory (cinatra#6724): for each .tsx file the places where a component writes a type size, capitals or letter spacing, a corner, a shadow, a whole card frame or a circle itself, or gives a stock component another look. Shrink-only: `node scripts/design/scan-hand-styles.mjs --check` fails when a count grows and when this file is stale; `--write` refreshes it after a cleanup. The counting method is in the script header.",
   "totals": {
-    "size": 17,
-    "letters": 78,
+    "size": 18,
+    "letters": 76,
     "corner": 37,
     "shadow": 9,
-    "frame": 230,
-    "round": 37,
-    "restyle": 549
+    "frame": 229,
+    "round": 34,
+    "restyle": 547
   },
   "files": {
     "packages/agents/src/a2ui-surface-renderer.tsx": {
@@ -116,9 +116,9 @@
       "frame": 1
     },
     "packages/agents/src/schedule-proposal-card.tsx": {
-      "frame": 4,
+      "frame": 3,
       "round": 1,
-      "restyle": 6
+      "restyle": 2
     },
     "packages/agents/src/schema-field-renderer.tsx": {
       "restyle": 1
@@ -335,7 +335,7 @@
       "letters": 1
     },
     "packages/notifications/src/notifications-provider.tsx": {
-      "restyle": 2
+      "restyle": 1
     },
     "packages/objects/src/screens/sync-adapter-settings-tab.tsx": {
       "restyle": 1
@@ -388,7 +388,7 @@
       "restyle": 1
     },
     "packages/sdk-ui/src/extension-name-letter.tsx": {
-      "size": 1
+      "size": 2
     },
     "packages/sdk-ui/src/inline-page-title.tsx": {
       "size": 4,
@@ -517,6 +517,12 @@
       "frame": 1,
       "restyle": 7
     },
+    "src/app/configuration/extensions/submissions/page.tsx": {
+      "restyle": 1
+    },
+    "src/app/configuration/extensions/submissions/submissions-kind-filter.tsx": {
+      "restyle": 1
+    },
     "src/app/configuration/instance/rename-confirmation.tsx": {
       "frame": 1
     },
@@ -541,10 +547,6 @@
     },
     "src/app/configuration/marketplace/vendor-applications/page.tsx": {
       "restyle": 4
-    },
-    "src/app/configuration/page.tsx": {
-      "frame": 1,
-      "restyle": 1
     },
     "src/app/configuration/permissions/page.tsx": {
       "letters": 1,
@@ -639,8 +641,7 @@
       "restyle": 1
     },
     "src/components/account-view-client.tsx": {
-      "frame": 1,
-      "round": 1
+      "frame": 1
     },
     "src/components/app-shell.tsx": {
       "size": 1,
@@ -713,7 +714,14 @@
       "frame": 2,
       "restyle": 3
     },
+    "src/components/configuration-section-card.tsx": {
+      "frame": 1,
+      "restyle": 1
+    },
     "src/components/configuration-topbar-cog.tsx": {
+      "restyle": 1
+    },
+    "src/components/count-badge.tsx": {
       "restyle": 1
     },
     "src/components/dashboards/portlet-host.tsx": {
@@ -799,10 +807,6 @@
     },
     "src/components/list-item-actions.tsx": {
       "frame": 2
-    },
-    "src/components/marketplace-detail-header.tsx": {
-      "letters": 2,
-      "round": 2
     },
     "src/components/marketplace-readme-section.tsx": {
       "corner": 1

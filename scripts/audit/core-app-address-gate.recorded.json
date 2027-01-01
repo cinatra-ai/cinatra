@@ -1,0 +1,20 @@
+{
+  "stage": 1,
+  "entries": [
+    {"file": "packages/chat/src/markdown-render.ts", "name": "APP_ROUTES", "address": "/campaigns", "issue": "cinatra#5375", "reason": "The chat renderer keeps a list of route names of one extension family; the list is removed."},
+    {"file": "packages/chat/src/markdown-render.ts", "name": "APP_ROUTES", "address": "/content", "issue": "cinatra#5375", "reason": "The chat renderer keeps a list of route names of one extension family; the list is removed."},
+    {"file": "packages/chat/src/markdown-render.ts", "name": "APP_ROUTES", "address": "/sources", "issue": "cinatra#5375", "reason": "The chat renderer keeps a list of route names of one extension family; the list is removed."},
+    {"file": "packages/chat/src/markdown-render.ts", "name": "APP_ROUTES", "address": "/contacts", "issue": "cinatra#5375", "reason": "The chat renderer keeps a list of route names of one extension family; the list is removed."},
+    {"file": "packages/chat/src/markdown-render.ts", "name": "APP_ROUTES", "address": "/transcript-generators", "issue": "cinatra#5375", "reason": "The chat renderer keeps a list of route names of one extension family; the list is removed."},
+    {"file": "src/app/configuration/page.tsx", "name": "href", "address": "/connectors/a2a-server", "issue": "cinatra#7771", "reason": "The link leads to the setup page of the connector once it is corrected."},
+    {"file": "src/lib/generated/widget-stream-public-paths.ts", "name": "GENERATED_WIDGET_STREAM_PUBLIC_PATHS", "address": "/api/agents/drupal-content-editor/stream", "issue": "cinatra#9036", "reason": "The route was removed, and the generator still writes its address."},
+    {"file": "src/lib/generated/widget-stream-public-paths.ts", "name": "GENERATED_WIDGET_STREAM_PUBLIC_PATHS", "address": "/api/agents/wordpress-content-editor/stream", "issue": "cinatra#9036", "reason": "The route was removed, and the generator still writes its address."},
+    {"file": "src/lib/generated/widget-stream-public-paths.ts", "name": "GENERATED_WIDGET_STREAM_CAPABILITY_PATHS", "address": "/api/agents/drupal-content-editor/capabilities", "issue": "cinatra#9036", "reason": "The route was removed, and the generator still writes its address."},
+    {"file": "src/lib/generated/widget-stream-public-paths.ts", "name": "GENERATED_WIDGET_STREAM_CAPABILITY_PATHS", "address": "/api/agents/wordpress-content-editor/capabilities", "issue": "cinatra#9036", "reason": "The route was removed, and the generator still writes its address."}
+  ],
+  "notAppAddresses": [
+    {"file": "src/lib/auth-client.ts", "name": "USER_ACTION_PATHS", "reason": "Parts of the sign-in library's own addresses below /api/auth."},
+    {"file": "src/lib/organization-dispatch-policy.ts", "name": "ARCHIVED_PROHIBITED_ENDPOINTS", "reason": "Endpoint names of the sign-in library, relative to /api/auth."},
+    {"file": "src/lib/organization-dispatch-policy.ts", "name": "ARCHIVED_CLEANUP_ENDPOINTS", "reason": "Endpoint names of the sign-in library, relative to /api/auth."}
+  ]
+}

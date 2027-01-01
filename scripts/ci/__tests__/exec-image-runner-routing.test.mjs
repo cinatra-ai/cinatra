@@ -221,6 +221,14 @@ describe("the jobs measured red on the self-hosted pool stay on the hosted runne
     expect(jobBlock(IMAGE_TEXT, "chat-hitl-held-turn-e2e")).toContain("runs-on: ubuntu-latest");
   });
 
+  it("keeps the real-database tier jobs of the held-turn e2e on its hosted label", () => {
+    // Split out of that job (cinatra#3874); the split is not a routing change.
+    for (const job of ["chat-hitl-db-tiers-moment", "chat-hitl-db-tiers-object"]) {
+      expect(jobBlock(IMAGE_TEXT, job) ?? "", job).toContain("runs-on: ubuntu-latest");
+    }
+    expect(rawJobBlock(IMAGE_TEXT, "chat-hitl-db-tiers-moment") ?? "").toContain("not the E2E class");
+  });
+
   it("pins the live provider-scale proof to the hosted label", () => {
     // The proof shares the pool's WordPress MCP stack and loses its session.
     expect(jobBlock(SCALE_TEXT, "scale-smoke")).toContain("runs-on: ubuntu-latest");

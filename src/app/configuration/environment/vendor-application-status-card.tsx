@@ -11,7 +11,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input";
 import { ApprovalPendingPill, RepairStuckPill } from "@/lib/approvals/approval-pills";
 import { isRepairStuckStamp } from "@/lib/approvals/repair-stuck";
-import type { InstanceIdentity } from "@/lib/instance-identity-store";
+import type { StatusCardIdentity } from "./card-identity";
 import {
   cancelVendorApplicationAction,
   refreshVendorApplicationStatusAction,
@@ -32,7 +32,7 @@ import {
 export function VendorApplicationStatusCard({
   identity,
 }: {
-  identity: InstanceIdentity;
+  identity: StatusCardIdentity;
 }) {
   const applicationId = identity.vendorApplicationId ?? null;
   const scope = identity.vendorScope ?? null;

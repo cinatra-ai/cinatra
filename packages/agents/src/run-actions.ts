@@ -14,11 +14,11 @@ import { buildActorContext } from "@/lib/authz/enforce";
 // acting MEMBER's session (owner / org-admin, already checked above). A member
 // mint fail-closes if membership was revoked — acceptable per the design.
 import { verifySessionAuthority } from "@/lib/org-write/authority";
-import { agentStartRefusalSentence, resolveTemplateVisibilityActor } from "./auth-policy";
+import { agentStartRefusalSentence, agentStartUnreadableSentence, resolveTemplateVisibilityActor } from "./auth-policy";
 import { runReaderFromSession } from "./run-reader";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import type { AgentTemplateRecord } from "./store";
-import { asActionablePreflightError, connectorSetupRoute, type ConnectorConfigurationRefusal } from "./actionable-preflight-error";
+import { asActionablePreflightError, type ConnectorConfigurationRefusal } from "./actionable-preflight-error";
 import { assertAgentPackageRunnable, type AgentInstallRefusal } from "./runtime-install-gate";
 import {
   readAgentRunById,
@@ -236,9 +236,9 @@ export async function createPendingRunForZeroInputTemplate(
   return { ok: true, runId: launched.carrier.run.id };
 }
 
-/** A refused start (membership, scope or access setting) as this page's answer; null for any other error. */
+/** A refused start (membership, scope or access setting), or one whose access could not be read, as this page's answer; null for any other error. */
 function startRefusalAnswer(err: unknown): { ok: false; error: string; code?: string } | null {
-  const error = agentStartRefusalSentence(err);
+  const error = agentStartRefusalSentence(err) ?? agentStartUnreadableSentence(err);
   if (!error) return null;
   const { code } = err as { code?: unknown };
   return { ok: false, error, ...(typeof code === "string" ? { code } : {}) };
@@ -342,13 +342,12 @@ async function createAndTriggerRunCore(
     const actionable = asActionablePreflightError(enqueueErr);
     if (actionable) {
       const packageId = actionable.packageId;
-      const route = connectorSetupRoute(packageId);
       const dependencies = template.connectorDependencies;
       const dependency = packageId && dependencies && Object.hasOwn(dependencies, packageId)
         ? dependencies[packageId] : undefined;
       // Only a declared required connector can produce this reading. The legacy
       // string dependency form means required, as it does in enqueue preflight.
-      if (packageId && route && (typeof dependency === "string" || dependency?.requirement === "required")) {
+      if (packageId && (typeof dependency === "string" || dependency?.requirement === "required")) {
         // Read lazily, the way the install gate reads the same catalog
         // (runtime-install-gate.ts), so this module gains no eager edge.
         const manifest = (await import("@/lib/generated/extensions.server").catch(() => null))?.STATIC_EXTENSION_MANIFEST;

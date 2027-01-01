@@ -1,3 +1,4 @@
+// red-first-expect: to be undefined
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // PUBLIC-DISPATCH coverage.

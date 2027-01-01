@@ -139,7 +139,7 @@ import {
 
 function row(over: Partial<any>): any {
   return {
-    agentId: over.agentId ?? "@cinatra-ai/email-recipient-selection-agent",
+    agentId: over.agentId ?? "@example/guest-selection-agent",
     skillId: over.skillId ?? "third-party:writing-style",
     source: over.source ?? "llm",
     matched: over.matched ?? true,
@@ -179,13 +179,13 @@ function seedExternalSkill(id: string, name: string) {
 function seedAgentSkill(id: string, agentPackageId: string) {
   return {
     id,
-    name: "Email Recipients",
+    name: "Guest List",
     slug: id.split(":").pop() ?? id,
     description: "",
     content: "body",
-    packageId: "custom:email-recipient-selection",
+    packageId: "custom:guest-selection",
     packageName: agentPackageId,
-    packageSlug: "email-recipient-selection",
+    packageSlug: "guest-selection",
     usedBy: [],
     level: "agent",
     agentId: agentPackageId,
@@ -207,12 +207,12 @@ beforeEach(() => {
 describe("matchAgentsToSkills — bundled skills are NOT projected", () => {
   it("level:'agent' bundled skill is NEVER in matchAgentsToSkills() projection — Matches tab shows cross-agent skills only", async () => {
     installedTemplates.push(
-      template("@cinatra-ai/email-recipient-selection-agent", "Email Recipients"),
+      template("@example/guest-selection-agent", "Guest List"),
     );
     skillsCatalogState.skills = [
       seedAgentSkill(
-        "custom:email-recipient-selection:email-recipient-selection",
-        "@cinatra-ai/email-recipient-selection-agent",
+        "custom:guest-selection:guest-selection",
+        "@example/guest-selection-agent",
       ),
     ];
     // No persisted skill_matches row for the bundled self-skill — bundled
@@ -220,7 +220,7 @@ describe("matchAgentsToSkills — bundled skills are NOT projected", () => {
 
     const result = await matchAgentsToSkills();
     expect(
-      result.matches.find((m) => m.skillId === "custom:email-recipient-selection:email-recipient-selection"),
+      result.matches.find((m) => m.skillId === "custom:guest-selection:guest-selection"),
     ).toBeUndefined();
   });
 });
@@ -243,12 +243,12 @@ describe("matchAgentsToSkills — projects persisted skill_matches rows", () => 
 
   it("a single skill matched to multiple agents projects one row per agent (no per-skill dedup)", async () => {
     installedTemplates.push(
-      template("@cinatra-ai/email-recipient-selection-agent", "Email Recipients"),
+      template("@example/guest-selection-agent", "Guest List"),
       template("@example/outreach-agent", "Email Outreach"),
     );
     skillsCatalogState.skills = [seedExternalSkill("third-party:writing-style", "Writing Style")];
     persistedMatchRows.push(
-      row({ agentId: "@cinatra-ai/email-recipient-selection-agent", skillId: "third-party:writing-style" }),
+      row({ agentId: "@example/guest-selection-agent", skillId: "third-party:writing-style" }),
       row({ agentId: "@example/outreach-agent", skillId: "third-party:writing-style" }),
     );
 
@@ -256,7 +256,7 @@ describe("matchAgentsToSkills — projects persisted skill_matches rows", () => 
     const matches = result.matches.filter((m) => m.skillId === "third-party:writing-style");
     expect(matches.length).toBe(2);
     expect(new Set(matches.map((m) => m.agentId))).toEqual(
-      new Set(["email-recipient-selection-agent", "outreach-agent"]),
+      new Set(["guest-selection-agent", "outreach-agent"]),
     );
   });
 
@@ -275,48 +275,73 @@ describe("matchAgentsToSkills — projects persisted skill_matches rows", () => 
 describe("getAssignedSkillIdsForAgent — self-match short-circuit", () => {
   beforeEach(() => {
     installedTemplates.push(
-      template("@cinatra-ai/email-recipient-selection-agent", "Email Recipients"),
+      template("@example/guest-selection-agent", "Guest List"),
     );
     skillsCatalogState.skills = [
       seedAgentSkill(
-        "custom:email-recipient-selection:email-recipient-selection",
-        "@cinatra-ai/email-recipient-selection-agent",
+        "custom:guest-selection:guest-selection",
+        "@example/guest-selection-agent",
       ),
     ];
   });
 
   it("npm name: direct match by skill.agentId === input npm name", async () => {
-    const ids = await getAssignedSkillIdsForAgent("@cinatra-ai/email-recipient-selection-agent");
-    expect(ids).toContain("custom:email-recipient-selection:email-recipient-selection");
+    const ids = await getAssignedSkillIdsForAgent("@example/guest-selection-agent");
+    expect(ids).toContain("custom:guest-selection:guest-selection");
   });
 
   it("slug fallback: direct match by directory slug input", async () => {
-    const ids = await getAssignedSkillIdsForAgent("email-recipient-selection-agent");
-    expect(ids).toContain("custom:email-recipient-selection:email-recipient-selection");
+    const ids = await getAssignedSkillIdsForAgent("guest-selection-agent");
+    expect(ids).toContain("custom:guest-selection:guest-selection");
+  });
+});
+
+describe("getAssignedSkillIdsForAgent — two vendors have an agent with the same short id", () => {
+  beforeEach(() => {
+    for (const vendor of ["example", "example-other"]) {
+      const agent = `@${vendor}/quill`;
+      installedTemplates.push(template(agent, vendor));
+      skillsCatalogState.skills.push(
+        seedAgentSkill(`custom:${vendor}-quill:own`, agent),
+        seedExternalSkill(`third-party:${vendor}`, vendor),
+      );
+      persistedMatchRows.push(row({ agentId: agent, skillId: `third-party:${vendor}` }));
+    }
+  });
+
+  it.each(["example", "example-other"])("gives the agent of %s only its own skills", async (vendor) => {
+    // red-first-expect: only the skills of the named package
+    expect(await getAssignedSkillIdsForAgent(`@${vendor}/quill`), "only the skills of the named package")
+      .toEqual([`custom:${vendor}-quill:own`, `third-party:${vendor}`]);
+  });
+
+  it("gives the short id the skills of neither agent", async () => {
+    // red-first-expect: a shared short id names no package
+    expect(await getAssignedSkillIdsForAgent("quill"), "a shared short id names no package").toEqual([]);
   });
 });
 
 describe("getAssignedSkillIdsForAgent — unions persisted skill_matches with self-skills", () => {
   it("returns the self-skill AND the persisted external match for the agent", async () => {
     installedTemplates.push(
-      template("@cinatra-ai/email-recipient-selection-agent", "Email Recipients"),
+      template("@example/guest-selection-agent", "Guest List"),
     );
     skillsCatalogState.skills = [
       seedAgentSkill(
-        "custom:email-recipient-selection:email-recipient-selection",
-        "@cinatra-ai/email-recipient-selection-agent",
+        "custom:guest-selection:guest-selection",
+        "@example/guest-selection-agent",
       ),
       seedExternalSkill("third-party:writing-style", "Writing Style"),
     ];
     persistedMatchRows.push(
       row({
-        agentId: "@cinatra-ai/email-recipient-selection-agent",
+        agentId: "@example/guest-selection-agent",
         skillId: "third-party:writing-style",
       }),
     );
 
-    const ids = await getAssignedSkillIdsForAgent("@cinatra-ai/email-recipient-selection-agent");
-    expect(ids).toContain("custom:email-recipient-selection:email-recipient-selection");
+    const ids = await getAssignedSkillIdsForAgent("@example/guest-selection-agent");
+    expect(ids).toContain("custom:guest-selection:guest-selection");
     expect(ids).toContain("third-party:writing-style");
   });
 });
@@ -324,18 +349,18 @@ describe("getAssignedSkillIdsForAgent — unions persisted skill_matches with se
 describe("getAssignedSkillIdsForAgent — npm-name resolves packageId-keyed rows", () => {
   it("querying by npm name returns external matches keyed by the resolved packageId", async () => {
     installedTemplates.push(
-      template("@cinatra-ai/email-recipient-selection-agent", "Email Recipients"),
+      template("@example/guest-selection-agent", "Guest List"),
     );
     skillsCatalogState.skills = [seedExternalSkill("third-party:writing-style", "Writing Style")];
     // skill_matches rows are keyed by canonical packageId.
     persistedMatchRows.push(
       row({
-        agentId: "@cinatra-ai/email-recipient-selection-agent",
+        agentId: "@example/guest-selection-agent",
         skillId: "third-party:writing-style",
       }),
     );
 
-    const ids = await getAssignedSkillIdsForAgent("@cinatra-ai/email-recipient-selection-agent");
+    const ids = await getAssignedSkillIdsForAgent("@example/guest-selection-agent");
     expect(ids).toContain("third-party:writing-style");
   });
 });
@@ -353,12 +378,12 @@ describe("static — scoreAgentSkill is absent", () => {
 });
 
 describe("getAssignedSkillIdsForAgent — A3 lifecycle runtime-delivery gate (cinatra#1363)", () => {
-  const AGENT = "@cinatra-ai/email-recipient-selection-agent";
+  const AGENT = "@example/guest-selection-agent";
   const ACTIVE = "custom:er:active";
   const GATED = "custom:er:gated";
 
   beforeEach(() => {
-    installedTemplates.push(template(AGENT, "Email Recipients"));
+    installedTemplates.push(template(AGENT, "Guest List"));
     skillsCatalogState.skills = [seedAgentSkill(ACTIVE, AGENT), seedAgentSkill(GATED, AGENT)];
   });
 

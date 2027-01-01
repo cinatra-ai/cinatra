@@ -114,7 +114,6 @@ describe("resolveMcpToolsForDeclaredIds — declared ids", () => {
     expect(vi.mocked(loadExternalMcpToolboxBySlug)).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: "organizationId": "org-1"
   it("falls through to the external_mcp_servers resolver for ids without a toolbox entry, with the person and the organization of the call", async () => {
     const connectionCall = { userId: "person-1", organizationId: "org-1", runId: "run-1" };
     const rowTool = tool("external-row-1");
@@ -237,6 +236,17 @@ describe("toolbox build-context threading (cinatra#2019 S4)", () => {
     expect(vi.mocked(buildExternalMcpServerTools)).toHaveBeenCalledWith("openai", {
       context: { surface: "public_site_widget" },
     });
+  });
+
+  it("asks for the registered servers of the list for the person and the organization of the call", async () => {
+    const connectionCall = { userId: "person-1", organizationId: "org-1", runId: "run-1" };
+
+    await resolveMcpToolsForDeclaredIds({ provider: "openai", declaredToolboxIds: undefined, connectionCall });
+    await resolveChatExternalMcpTools("openai", { surface: "chat" }, connectionCall);
+
+    // red-first-expect: to deeply equal
+    expect(vi.mocked(buildRegisteredExternalMcpServerTools).mock.calls).toEqual([[connectionCall], [connectionCall]]);
+    expect(vi.mocked(buildExternalMcpServerTools).mock.calls.map(([, options]) => options?.connectionCall)).toEqual([connectionCall, connectionCall]);
   });
 });
 

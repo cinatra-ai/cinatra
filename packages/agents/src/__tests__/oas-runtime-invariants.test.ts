@@ -22,8 +22,8 @@ import { dirname } from "node:path";
 
 import { describe, it, expect, vi } from "vitest";
 
-import { scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
-import type { ReviewFinding } from "../validate-agent-json";
+import { scanOasForRuntimeInvariantFindings, scanOasForVisibleInputContractFindings } from "../validate-oas-runtime-invariants";
+import { validateOasAgentJson, type ReviewFinding } from "../validate-agent-json";
 import { compileOasAgentJson } from "../oas-compiler";
 import { KNOWN_BROKEN_AGENTS } from "./__fixtures__/known-broken-agents";
 import {
@@ -950,6 +950,18 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
     expect(code008[0]?.message).toMatch(/FlowNode/);
   });
 
+  it("names the agent and its place, and says the same for each internal URL", () => {
+    const said = (url: string) => {
+      const oas = flowWithA2a(url);
+      const found = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code === "OAS-RUNTIME-008");
+      expect(validateOasAgentJson(oas).filter((text) => text.startsWith("OAS-RUNTIME-008 "))).toEqual(found.map((f) => `OAS-RUNTIME-008 at ${f.location}: ${f.message}`));
+      return found.map((f) => [f.location, f.message]);
+    };
+    const first = said("{{CINATRA_BASE_URL}}/api/a2a/agents/example/one");
+    expect(first).toEqual([["$.$referenced_components.external_a2a", expect.stringMatching(/^A2AAgent "external_a2a" at \$\.\$referenced_components\.external_a2a targets an internal URL in its agent_url\. /)]]);
+    for (const url of ["http://localhost:3000/a2a", "https://example.com/api/a2a/agents/example/two?view=full"]) expect(said(url)).toEqual(first);
+  });
+
   it("flags A2AAgent targeting localhost as blocker", () => {
     const oas = flowWithA2a("http://localhost:3000/api/a2a/extensions/example/flow-planner-agent");
     const findings = scanOasForRuntimeInvariantFindings(oas);
@@ -1783,26 +1795,19 @@ describe("visible_input_setup_omission — visible inputs omitted from setup", (
     ], required: ["required"], hidden: ["hidden"] })).toEqual([]);
   });
 
-  it("stays within the historical thirteen-pair install ceiling", async () => {
-    const { VISIBLE_UNDEFAULTED_INPUT_BASELINE } = await import("../../../../scripts/extensions/platform-supplied-flow-inputs.mjs");
-    const ceiling: Record<string, string[]> = {
-      "@cinatra-ai/drupal-agent": ["instanceId", "nodeId", "nodeBundle", "nodeStatus", "instructions"],
-      "@cinatra-ai/wordpress-agent": ["instanceId", "postId", "postType", "postStatus", "instructions"],
-      "@cinatra-ai/project-manager-agent": ["as_of", "configured_provider_id", "project_id"],
-    };
-    expect(VISIBLE_UNDEFAULTED_INPUT_BASELINE).toBeDefined();
-    for (const [pkg, titles] of Object.entries(VISIBLE_UNDEFAULTED_INPUT_BASELINE ?? {})) {
-      expect(ceiling).toHaveProperty(pkg);
-      for (const title of titles) {
-        expect(ceiling[pkg]).toContain(title);
-        expect(scan({ packageName: pkg, inputs: [{ title, type: "string" }] })).toEqual([]);
-      }
-      expect(scan({ packageName: pkg, inputs: [{ title: "new_input", type: "string" }] })).toHaveLength(1);
+  // red-first-expect: agent-flow-inputs.mjs
+  it("gives the finding of the shared extension check, whatever the package is called", async () => {
+    const { visibleInputFindings } = await import("../../../extensions/check/src/agent-flow-inputs.mjs");
+    const document = flowWithStartMeta({ inputs: [{ title: "brief", type: "string" }] });
+    for (const name of ["@example-org/first-agent", "@other-org/second-agent", "constructor"]) {
+      const findings = scanOasForVisibleInputContractFindings(document, name);
+      expect(findings).toHaveLength(1);
+      expect(findings).toEqual(visibleInputFindings(document, name));
+      expect(findings[0].message.startsWith(`${name}: `)).toBe(true);
     }
-    expect(scan({ packageName: "@other/wordpress-agent", inputs: [{ title: "postId", type: "string" }] })).toHaveLength(1);
   });
 
-  it("does not extend the install baseline to the scrubbed token or hidden exemptions", () => {
+  it("lets neither the scrubbed token nor the hidden exemptions pass", () => {
     expect(scan({ inputs: [{ title: "__cinatra_run_token__", type: "string" }] })).toHaveLength(1);
     expect(scan({ packageName: "@cinatra-ai/email-drafting-agent", inputs: [{ title: "campaignId", type: "string" }] })).toHaveLength(1);
   });

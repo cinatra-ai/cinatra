@@ -6,7 +6,7 @@ setup:
 
 # Demo install (cinatra#1238): a strict SUPERSET of `make setup` — development
 # runtime + the demo install profile. Brings up the bundled app profiles
-# (wordpress, drupal, twenty) and the development services the connectors declare
+# (wordpress, drupal) and the development services the connectors declare
 # (`cinatra.devServices`, scripts/dev-services.mjs), forces the sample seed, and
 # activates the demo dev-fixtures + the lazy monolithic ACME seed (fires at boot
 # once the first human admin registers). Equivalent to
@@ -67,11 +67,10 @@ check:
 # target still collides on the stack's other fixed host ports — wayflow 3010,
 # verdaccio 4873, postgres 5434, neo4j, graphiti. Two-lane whole-stack bring-up
 # is not supported yet; `pnpm dev` per lane is.
-# The shared step also UNSETS the provider variables the graphiti service takes
-# from the compose process's environment, so this whole-stack `up` starts the
-# knowledge-graph indexer KEYLESS whatever the operator's shell holds, and
-# `kg:up` below is the one step that hands it the key the app actually stored
-# (cinatra#2582).
+# docker-compose.yml writes out the keyless value of each provider setting, so
+# this whole-stack `up` starts the knowledge-graph indexer KEYLESS whatever the
+# operator's shell holds, and `kg:up` below is the one step that hands it the key
+# the app actually stored (cinatra#2582).
 dev:
 	CINATRA_COMPOSE_ENV="$$(node scripts/dev-compose-env.mjs --require-manageable)" && eval "$$CINATRA_COMPOSE_ENV" && docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile wayflow up -d
 	-npm run --silent kg:up

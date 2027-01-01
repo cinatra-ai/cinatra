@@ -46,11 +46,13 @@
  *   SUPABASE_DB_URL=postgres://postgres:postgres@127.0.0.1:5634/postgres \
  *     pnpm test:install-semantics
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach, vi } from "vitest";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { sampleDeclaration, samplePackage } from "./sample-assistant-fixture";
 
 const TEST_SCHEMA = "cinatra_test_install_semantics_2698";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -60,7 +62,8 @@ const q = (s: string) => s.replaceAll('"', '""');
 const ORG = "org-2698-a";
 const PKG = "@cinatra-ai/ws-artifact-2698";
 const PKG_BUNDLED = "@cinatra-ai/bundled-artifact-2698";
-const ALL_PKGS = [PKG, PKG_BUNDLED];
+const PKG_DEPENDENT = "@cinatra-ai/dependent-artifact-2698";
+const ALL_PKGS = [PKG, PKG_BUNDLED, PKG_DEPENDENT, samplePackage];
 
 let canonicalStore: typeof import("@cinatra-ai/extensions/canonical-store");
 let lifecycle: typeof import("@cinatra-ai/extensions/lifecycle-primitive");
@@ -141,11 +144,20 @@ function source(packageName: string, version: string) {
   };
 }
 
+function policyFor(...tokens: string[]) {
+  return {
+    runListVisibility: tokens,
+    runDataVisibility: tokens,
+    runExecuteVisibility: tokens,
+    allowRunSharing: false,
+  };
+}
+
 /** Install a canonical row AT AN EXACT ANCHOR — the real primitive, the same
  *  call `syncCanonicalManifestInstall` makes. */
 async function installAtAnchor(
   anchor: { ownerLevel: string; ownerId: string | null; organizationId: string | null },
-  over: { packageName?: string; version?: string } = {},
+  over: { packageName?: string; version?: string; kind?: string } = {},
 ): Promise<string> {
   const packageName = over.packageName ?? PKG;
   const id = `iext_${randomUUID().slice(0, 12)}`;
@@ -156,7 +168,7 @@ async function installAtAnchor(
       ownerLevel: anchor.ownerLevel as never,
       ownerId: anchor.ownerId,
       organizationId: anchor.organizationId,
-      kind: "artifact" as never,
+      kind: (over.kind ?? "artifact") as never,
       source: source(packageName, over.version ?? "1.0.0") as never,
       requiredInProd: false,
       dependencies: [],
@@ -608,6 +620,254 @@ describe.skipIf(!HAS_DB)("cinatra#2698 — reverse installs are refused", () => 
 });
 
 // ---------------------------------------------------------------------------
+// The dispatcher, the canonical store and the lifecycle primitive are the real
+// ones; the pipeline and the kind's handler are stand-ins that write what the
+// real ones write, or fail.
+describe.skipIf(!HAS_DB)("a registry install over an archived record that fails leaves the record as it was", () => {
+  const by = { actor: { source: "dispatcher", userId: "u-2698" }, reason: "fixture" } as const;
+  const edge = (packageName: string) => ({
+    packageName,
+    edgeType: "runtime" as const,
+    versionConstraint: { kind: "semver-range" as const, range: "^1.0.0" },
+    requirement: "optional" as const,
+  });
+  let ext: typeof import("@cinatra-ai/extensions");
+
+  beforeAll(async () => {
+    // The dispatcher loads the sign-in configuration, which does not start without a secret.
+    vi.stubEnv("BETTER_AUTH_SECRET", "x".repeat(32));
+    ext = await import("@cinatra-ai/extensions");
+  });
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
+  afterEach(() => {
+    ext.setExtensionActivateHook(null);
+    ext.extensionRegistry._resetForTesting();
+  });
+
+  /** Registers a handler of the kind that refuses, or accepts, every package. */
+  function handlerThat(refuses: boolean) {
+    const run = async () => {
+      if (refuses) throw new Error("the handler refused");
+    };
+    ext.extensionRegistry.register({ typeId: "artifact", install: run, update: run } as never);
+  }
+
+  it.each([
+    ["install", "the pipeline does not finish", false, false],
+    ["install", "the handler refuses", true, true],
+    ["update", "the pipeline does not finish", false, false],
+    ["update", "the handler refuses", true, true],
+  ] as const)("%s: %s", async (op, _when, finalized, handlerRefuses) => {
+    const id = await installAtAnchor(ORG_ANCHOR, { version: "1.0.0" });
+    await lifecycle.recordExtensionDependencies(id, [edge("@cinatra-ai/old-dep-2698")] as never, by);
+    await lifecycle.transitionExtensionLifecycle(id, "archive", by);
+    const before = await canonicalStore.readInstalledExtensionById(id);
+    expect(before).toMatchObject({ status: "archived", version: "1.0.0", dependencies: [{ packageName: "@cinatra-ai/old-dep-2698" }] });
+
+    const seen: unknown[] = [];
+    ext.setExtensionActivateHook(async (packageName, _orgId, version) => {
+      seen.push((await rawRowById(id))?.status);
+      if (!finalized) return { activated: false, finalized: false, reason: "refused" };
+      await lifecycle.sourceSwitchExtension(id, source(packageName, version!) as never, { ...by, version });
+      await lifecycle.recordExtensionDependencies(id, [edge("@cinatra-ai/new-dep-2698")] as never, by);
+      await lifecycle.recordExtensionWidgetAuthTokenKeys(id, ["new.key"], by);
+      return { activated: false, finalized: true };
+    });
+    handlerThat(handlerRefuses);
+
+    const outcome = await ext.extensionRegistry[op](
+      "artifact",
+      { registryUrl: "http://localhost:4873", packageName: PKG, version: "2.0.0" } as never,
+      platformAdmin,
+    ).catch((err: Error) => err);
+
+    // The attempt did take the record over, and it did fail.
+    expect(seen).toEqual(["active"]);
+    expect(String(outcome)).toMatch(finalized ? /the handler refused/ : /did not finalize/);
+    const after = await canonicalStore.readInstalledExtensionById(id);
+    expect({ ...after, updatedAt: null }).toEqual({ ...before, updatedAt: null });
+    expect(await rawRows(PKG)).toHaveLength(1);
+  });
+
+  it("the installer's own writer names the version, and the handler refuses", async () => {
+    const id = await installAtAnchor(ORG_ANCHOR, { version: "1.0.0" });
+    await lifecycle.transitionExtensionLifecycle(id, "archive", by);
+    const before = await canonicalStore.readInstalledExtensionById(id);
+    const { makeCanonicalRowInstallDeps } = await import("@/lib/extension-install-canonical-row-deps");
+    const installer = makeCanonicalRowInstallDeps({ provenanceRegistryUrl: (url) => url, mirrorCurrentDigest: false });
+    ext.setExtensionActivateHook(async (packageName, orgId, version) => {
+      await installer.recordProvenance({ ...source(packageName, version!), contentHash: "new", orgId } as never);
+      expect((await installer.readCurrentSource(packageName, orgId ?? null))?.version).toBe("2.0.0");
+      return { activated: false, finalized: true };
+    });
+    handlerThat(true);
+
+    const outcome = await ext.extensionRegistry
+      .install("artifact", { registryUrl: "http://localhost:4873", packageName: PKG, version: "2.0.0" } as never, platformAdmin)
+      .then(() => "installed", (err: Error) => err.message);
+
+    expect(outcome).toContain("the handler refused");
+    expect({ ...(await canonicalStore.readInstalledExtensionById(id)), updatedAt: null }).toEqual({ ...before, updatedAt: null });
+  });
+
+  // Another server takes its turn when the attempt has ended, its undo included.
+  it.each([
+    ["the record itself", PKG],
+    ["an installation the record depends on", PKG_BUNDLED],
+  ])("a move of %s to another organization that starts meanwhile finds the record as it was", async (_what, moves) => {
+    const dependency = await installAtAnchor(WORKSPACE_ANCHOR, { packageName: PKG_BUNDLED });
+    const id = await installAtAnchor(ORG_ANCHOR, { version: "1.0.0" });
+    await lifecycle.recordExtensionDependencies(id, [edge(PKG_BUNDLED)] as never, by);
+    await lifecycle.transitionExtensionLifecycle(id, "archive", by);
+    const before = await canonicalStore.readInstalledExtensionById(id);
+    const moved = moves === PKG ? id : dependency;
+    const outsideTheAttempt = AsyncLocalStorage.snapshot();
+    let move: Promise<unknown> | undefined;
+    ext.setExtensionActivateHook(async (packageName, _orgId, version) => {
+      move = outsideTheAttempt(() => lifecycle.reanchorInstallRow({
+        rowId: moved,
+        resourceKind: "artifact",
+        destination: { ownerLevel: "organization", ownerId: "org-2698-b", organizationId: "org-2698-b" } as never,
+        policy: policyFor("org:org-2698-b"),
+      }));
+      await lifecycle.sourceSwitchExtension(id, source(packageName, version!) as never, { ...by, version });
+      await lifecycle.recordExtensionDependencies(id, [], by); // the new version does not need it
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect((await rawRowById(moved))?.organization_id).not.toBe("org-2698-b");
+      return { activated: false, finalized: true };
+    });
+    handlerThat(true);
+
+    const outcome = await ext.extensionRegistry
+      .install("artifact", { registryUrl: "http://localhost:4873", packageName: PKG, version: "2.0.0" } as never, platformAdmin)
+      .then(() => "installed", (err: Error) => err.message);
+    await move;
+
+    expect(outcome).toContain("the handler refused");
+    expect((await rawRowById(moved))?.organization_id).toBe("org-2698-b");
+    expect(await canonicalStore.readInstalledExtensionById(id)).toMatchObject({
+      status: "archived",
+      version: "1.0.0",
+      source: before!.source,
+      dependencyEdges: [{ packageName: PKG_BUNDLED, resolvedInstallId: moves === PKG ? dependency : null }],
+    });
+  });
+
+  it.each([
+    ["stays bound to the same installation when the organization got its own since", "kept"],
+    ["is bound to nothing when that installation was removed since", "removed"],
+    ["is bound to nothing when that installation belongs to another organization since", "moved"],
+  ] as const)("puts the dependency back as it was: it %s", async (_what, since) => {
+    const dependency = await installAtAnchor(WORKSPACE_ANCHOR, { packageName: PKG_BUNDLED });
+    const id = await installAtAnchor(ORG_ANCHOR, { version: "1.0.0" });
+    await lifecycle.recordExtensionDependencies(id, [edge(PKG_BUNDLED)] as never, by);
+    await lifecycle.transitionExtensionLifecycle(id, "archive", by);
+    const before = (await canonicalStore.readInstalledExtensionById(id))!.dependencyEdges;
+    expect(before).toMatchObject([{ resolvedInstallId: dependency, resolutionReason: "scoped:platform" }]);
+    ext.setExtensionActivateHook(async () => {
+      // The new version does not need it, so nothing holds it.
+      if (since !== "kept") await lifecycle.recordExtensionDependencies(id, [], by);
+      if (since === "removed") {
+        await lifecycle.deleteScopedCanonicalRow(dependency);
+        expect(await rawRowById(dependency)).toBeNull();
+      } else if (since === "moved") {
+        await lifecycle.reanchorInstallRow({
+          rowId: dependency,
+          resourceKind: "artifact",
+          destination: { ownerLevel: "organization", ownerId: "org-2698-b", organizationId: "org-2698-b" } as never,
+          policy: policyFor("org:org-2698-b"),
+        });
+        expect((await rawRowById(dependency))?.organization_id).toBe("org-2698-b");
+      } else await installAtAnchor(ORG_ANCHOR, { packageName: PKG_BUNDLED });
+      return { activated: false, finalized: false, reason: "refused" };
+    });
+    handlerThat(false);
+
+    const outcome = await ext.extensionRegistry
+      .install("artifact", { registryUrl: "http://localhost:4873", packageName: PKG, version: "2.0.0" } as never, platformAdmin)
+      .catch((err: Error) => err);
+
+    expect(String(outcome)).toContain("archived again, as it was before");
+    const after = await canonicalStore.readInstalledExtensionById(id);
+    expect(after).toMatchObject({ status: "archived", version: "1.0.0" });
+    expect(after!.dependencyEdges).toEqual(since === "kept" ? before : [{ ...before![0], resolvedInstallId: null }]);
+  });
+
+  it("binds the dependency to nothing when its installation is on the way to another organization", async () => {
+    const dependency = await installAtAnchor(WORKSPACE_ANCHOR, { packageName: PKG_BUNDLED });
+    const id = await installAtAnchor(ORG_ANCHOR, { version: "1.0.0" });
+    await lifecycle.recordExtensionDependencies(id, [edge(PKG_BUNDLED)] as never, by);
+    await lifecycle.transitionExtensionLifecycle(id, "archive", by);
+    const before = (await canonicalStore.readInstalledExtensionById(id))!.dependencyEdges;
+    // The move locks its record, reads which records depend on it, and then waits for this one.
+    const dependent = await installAtAnchor(WORKSPACE_ANCHOR, { packageName: PKG_DEPENDENT });
+    await lifecycle.recordExtensionDependencies(dependent, [edge(PKG_BUNDLED)] as never, by);
+    const waiting = async (writers: number) =>
+      vi.waitFor(async () => {
+        const { rows } = await client.query(
+          `SELECT count(DISTINCT l.pid)::int AS n FROM pg_locks l JOIN pg_stat_activity USING (pid)
+            WHERE NOT granted AND datname = current_database()`,
+        );
+        expect(rows[0].n).toBe(writers);
+      }, 5_000);
+    let move: Promise<unknown> = Promise.resolve();
+    let hookEnds = () => {};
+    const hookRan = new Promise<void>((resolve) => { hookEnds = resolve; });
+    ext.setExtensionActivateHook(async () => {
+      await lifecycle.recordExtensionDependencies(id, [], by); // the new version does not need it
+      await client.query("BEGIN");
+      await client.query(`SELECT 1 FROM "${q(TEST_SCHEMA)}"."installed_extension" WHERE id = $1 FOR UPDATE`, [dependent]);
+      move = lifecycle.reanchorInstallRow({
+        rowId: dependency,
+        resourceKind: "artifact",
+        destination: { ownerLevel: "organization", ownerId: "org-2698-b", organizationId: "org-2698-b" } as never,
+        policy: policyFor("org:org-2698-b"),
+      });
+      await waiting(1).finally(hookEnds);
+      return { activated: false, finalized: false, reason: "refused" };
+    });
+    handlerThat(false);
+
+    const attempt = ext.extensionRegistry
+      .install("artifact", { registryUrl: "http://localhost:4873", packageName: PKG, version: "2.0.0" } as never, platformAdmin)
+      .then(() => "installed", (err: Error) => err.message);
+    // The undo waits for the move. An undo that does not wait ends before the move does.
+    await hookRan;
+    await Promise.race([attempt, waiting(2)]).finally(() => client.query("ROLLBACK"));
+    await move;
+
+    expect(await attempt).toContain("archived again, as it was before");
+    expect((await rawRowById(dependency))?.organization_id).toBe("org-2698-b");
+    expect((await canonicalStore.readInstalledExtensionById(id))!.dependencyEdges).toEqual([
+      { ...before![0], resolvedInstallId: null },
+    ]);
+  });
+
+  it("puts back what the database holds, also a JSON null that reads like an empty column", async () => {
+    const id = await installAtAnchor(ORG_ANCHOR, { version: "1.0.0" });
+    await lifecycle.transitionExtensionLifecycle(id, "archive", by);
+    await client.query(
+      `ALTER TABLE "${q(TEST_SCHEMA)}"."installed_extension" ALTER COLUMN connector_connection_declaration
+         TYPE jsonb USING coalesce(connector_connection_declaration, 'null'::jsonb)`,
+    );
+    const stateOf = async () => (await canonicalStore.readStoredConnectionDeclarations(PKG)).get(id)?.state;
+    expect(await stateOf()).toBe("malformed");
+    ext.setExtensionActivateHook(async () => ({ activated: false, finalized: false, reason: "refused" }));
+    handlerThat(false);
+
+    const outcome = await ext.extensionRegistry
+      .install("artifact", { registryUrl: "http://localhost:4873", packageName: PKG, version: "2.0.0" } as never, platformAdmin)
+      .then(() => "installed", (err: Error) => err.message);
+
+    expect(outcome).toContain("archived again, as it was before");
+    expect(await stateOf()).toBe("malformed");
+  });
+
+});
+
+// ---------------------------------------------------------------------------
 describe.skipIf(!HAS_DB)("cinatra#2698 — removing the workspace install revives nothing", () => {
   it("the organization row stays archived, and only THEN becomes restorable", async () => {
     const orgRowId = await installAtAnchor(ORG_ANCHOR);
@@ -631,5 +891,37 @@ describe.skipIf(!HAS_DB)("cinatra#2698 — removing the workspace install revive
     expect((await rawRowById(orgRowId))?.status).toBe("active");
     // And the workspace row stayed archived — the restore touched one row.
     expect((await rawRowById(wsId))?.status).toBe("archived");
+  });
+});
+
+// ---------------------------------------------------------------------------
+describe.skipIf(!HAS_DB)("cinatra#1927 — the last step of an install records the assistant declaration", () => {
+  const opts = { actor: { source: "dispatcher", userId: "u-1927" }, reason: "cinatra#1927 fixture" };
+  const record = async (id: string, activeDigest: string, declaration: typeof sampleDeclaration | null) =>
+    lifecycle.recordExtensionAssistantDeclaration?.(id, { activeDigest, declaration }, opts);
+
+  it.each([
+    ["writes it on the live record that holds the installed files", "new-files", "activate", true],
+    ["refuses an archived record", "new-files", "archive", false],
+    ["refuses a record that holds other files by now", "other-files", "activate", false],
+  ] as const)("%s", async (_name, holds, transition, written) => {
+    const id = await installAtAnchor(WORKSPACE_ANCHOR, { packageName: samplePackage, kind: "agent" });
+    await lifecycle.sourceSwitchExtension(
+      id, { ...source(samplePackage, "2.0.0"), activeDigest: holds } as never, opts,
+    );
+    if (transition === "archive") await lifecycle.transitionExtensionLifecycle(id, "archive", opts);
+    const before = await rawRowById(id);
+
+    const outcome = await record(id, "new-files", sampleDeclaration).then(() => "done", (err: Error) => err.message);
+
+    const after = await rawRowById(id);
+    expect(outcome).toMatch(written ? /^done$/ : /not live with the files just installed/);
+    expect(after).toEqual(
+      written ? { ...before, assistant_declaration: sampleDeclaration, updated_at: after?.updated_at } : before,
+    );
+    if (written) {
+      await record(id, "new-files", null);
+      expect((await rawRowById(id))?.assistant_declaration).toBeNull();
+    }
   });
 });

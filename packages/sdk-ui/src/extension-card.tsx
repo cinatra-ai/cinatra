@@ -262,7 +262,7 @@ export function ExtensionCardListingBanner({
           <img
             src={iconUrl}
             alt=""
-            className="h-full w-full object-cover"
+            className="size-6 object-contain"
             loading="lazy"
             decoding="async"
           />

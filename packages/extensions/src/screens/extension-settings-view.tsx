@@ -315,7 +315,7 @@ export function ExtensionSettingsView({
                 <Button asChild className="flex-none">
                   <Link
                     data-slot="settings-update-link"
-                    href={`/configuration/extensions?update=${encodeURIComponent(packageName)}`}
+                    href={`/configuration/extensions/installations?update=${encodeURIComponent(packageName)}`}
                   >
                     <RefreshCw data-icon="inline-start" />
                     Update

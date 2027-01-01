@@ -45,11 +45,14 @@ export type AgentProjectAccessDecision =
  *
  * `minRole` — the minimum effective project role required. Defaults to
  * "read" (visibility); pass "write" for run/execute access.
+ *
+ * `throwOnReadError` — a start has to tell a failed read from "not bound"; a
+ * list takes a failed read as no access.
  */
 export async function resolveAgentProjectAccess(
   templateId: string,
   actor: { projectGrants?: Array<Pick<ProjectGrant, "projectId" | "effectiveRole">> },
-  opts: { minRole?: ProjectGrant["effectiveRole"] } = {},
+  opts: { minRole?: ProjectGrant["effectiveRole"]; throwOnReadError?: boolean } = {},
 ): Promise<AgentProjectAccessDecision> {
   const grants = actor.projectGrants ?? [];
   if (grants.length === 0) return { granted: false };
@@ -65,8 +68,8 @@ export async function resolveAgentProjectAccess(
     // "hidden" bindings are pinned-but-not-surfaced; they still grant access
     // when explicitly invoked. "project-private" + "visible" both grant.
     boundProjectIds = result.rows.map((r) => r.project_id);
-  } catch {
-    // Bindings table absent on a legacy schema → no project-scoped access.
+  } catch (error) {
+    if (opts.throwOnReadError) throw error;
     return { granted: false };
   }
   if (boundProjectIds.length === 0) return { granted: false };

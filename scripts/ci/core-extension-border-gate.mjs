@@ -58,9 +58,8 @@
 // cinatra-required-extensions.lock.json or cinatra-dev-extensions.lock.json. Missing or unreadable
 // pinned manifests fail closed. Direct registrations, later writes, aliases, flow files and
 // runtime-only installations do not enter this comparison.
-// The ledger records three kinds (cinatra#5849): wayflow-setup-form, which agents installed at
-// runtime declare to identify setup forms, and final-list-review and scrape-schema-review, which
-// no pinned agent declares any more and a later change removes.
+// The ledger records one kind (cinatra#5849): wayflow-setup-form, which agents installed at
+// runtime declare to identify setup forms.
 //
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
@@ -369,6 +368,9 @@ import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
 import { scanRoleNames } from "./lib/role-names.mjs";
+import { rawSqlColumnsAndIndexes } from "./lib/raw-sql-column-names.mjs";
+import { rawSqlTables } from "./lib/raw-sql-table-names.mjs";
+import { isPathData } from "./lib/svg-path-data.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -2528,6 +2530,7 @@ const EQUALITY_TOKENS = new Set([
 const LOGICAL_TOKENS = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken]);
 const isLogical = (n) => ts.isBinaryExpression(n) && LOGICAL_TOKENS.has(n.operatorToken.kind);
 const isNot = (n) => ts.isPrefixUnaryExpression(n) && n.operator === ts.SyntaxKind.ExclamationToken;
+const isNullish = (n) => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken;
 const isEquality = (n) => ts.isBinaryExpression(n) && EQUALITY_TOKENS.has(n.operatorToken.kind);
 
 /** The value of a string member (cinatra#5356): a string literal or a template without a substitution,
@@ -4610,15 +4613,40 @@ export function extensionPictureNames(packs, manifests) {
 
 const IMAGE_ADDRESS_RE = /^data:image\/|\.(?:svg|png|jpe?g|webp|gif|avif|ico)(?:[?#].*)?$/i;
 
+/** The one table whose row may bear a connector's name: the approved design draws the share row of the extension
+ *  detail (specs/app-extensions.html), where the mark stands for a link to share a page, not for the connector. */
+const SHARE_ROW = { file: "src/components/svg-icons/share-network-icons.tsx", table: "SHARE_NETWORK_PATHS", name: "linkedin" };
+
+/** Whether an object literal is the value of the constant `name` of its module. */
+function isModuleTable(object, name) {
+  let n = object;
+  while (unwrap(n.parent) === object) n = n.parent;
+  const d = n.parent;
+  return ts.isVariableDeclaration(d) && d.initializer === n && ts.isIdentifier(d.name) && d.name.text === name && ts.isSourceFile(d.parent.parent.parent);
+}
+
 /** The packages core takes icons from. Every value they export counts as a picture. */
 const ICON_PACKAGE_RE = /^(?:lucide-react|react-icons|@icons-pack\/react-simple-icons)(?:\/|$)/;
 
 /** What an imported image file and a value of an icon package stand for. */
 const OUTSIDE_PICTURE = Symbol("picture");
+/** What such a file or package stands for as a whole (`import * as`), and what React does. */
+const PICTURE_MODULE = Symbol("picture module");
+const REACT_MODULE = Symbol("react");
+/** What `memo`, `forwardRef` and `useMemo` of React stand for: a call of one gives what its first argument gives. */
+const HANDS_ON = Symbol("hands on");
+/** What a value of React stands for. A component that `lazy` makes counts as a picture, like any that draws JSX. */
+const REACT_VALUES = new Map([
+  ...["createElement", "lazy"].map((name) => [name, OUTSIDE_PICTURE]),
+  ...["memo", "forwardRef", "useMemo"].map((name) => [name, HANDS_ON]),
+]);
+const ofReact = (name) => (REACT_VALUES.has(name) ? [REACT_VALUES.get(name)] : []);
+/** The properties of an imported image that are its address. */
+const IMAGE_ADDRESS_KEYS = new Set(["src", "blurDataURL"]);
 
 /** The checker of each file whose names were followed (singleFileChecker). */
 const nameCheckers = new WeakMap();
-function nameCheckerOf(sf) {
+export function nameCheckerOf(sf) {
   if (!nameCheckers.has(sf)) nameCheckers.set(sf, singleFileChecker(sf.fileName, sf.text, sf).checker);
   return nameCheckers.get(sf);
 }
@@ -4646,8 +4674,8 @@ function productModuleReader({ repoRoot, options }) {
 /** What a written value stands for: the value itself, or what a name or a property leads to. A name is
  *  followed by TypeScript's own checker in the scopes of its file, through `const` declarations and
  *  imports, to a value, a function declaration, a whole module (`import * as`) or OUTSIDE_PICTURE. A
- *  property is read from the object literal, or from the module, that stands before it. Nothing else is
- *  followed: a parameter, a `let`, a caught error, a class, a destructured name, a spread. `modules` is a
+ *  property is read from the object literal, or from the module, that what stands before it gives (givenBy).
+ *  Nothing else is followed: a parameter, a `let`, a caught error, a class, a destructured name, a spread. `modules` is a
  *  productModuleReader; `path` holds the declarations on the way, so a circle ends. */
 function standsFor(node, modules, path = []) {
   const n = node && unwrap(node);
@@ -4659,30 +4687,79 @@ function standsFor(node, modules, path = []) {
   }
   const key = ts.isPropertyAccessExpression(n) ? n.name.text : ts.isElementAccessExpression(n) ? stringValue(n.argumentExpression) : null;
   if (key === null) return [n];
-  return standsFor(n.expression, modules, path).flatMap((owner) => {
-    if (owner === OUTSIDE_PICTURE) return [owner];
-    if (ts.isSourceFile(owner)) return exportedAs(owner, key, modules, path);
+  return givenBy(n.expression, modules, path).flatMap((owner) => {
+    if (owner === OUTSIDE_PICTURE) return IMAGE_ADDRESS_KEYS.has(key) ? [owner] : [];
+    if (owner === PICTURE_MODULE) return [OUTSIDE_PICTURE];
+    if (owner === REACT_MODULE) return ofReact(key);
+    if (ts.isSourceFile(owner)) return exportedAs(owner, key, modules, path) ?? [];
     const member = ts.isObjectLiteralExpression(owner) ? owner.properties.find((m) => memberKey(m) === key) : null;
     return member && !path.includes(member) ? standsFor(memberValue(member), modules, [...path, member]) : [];
   });
 }
 
-/** What the export `name` of the module `specifier` stands for; without a name, the module itself. */
-function importedAs(specifier, name, from, modules, path) {
-  if (IMAGE_ADDRESS_RE.test(specifier) || ICON_PACKAGE_RE.test(specifier)) return [OUTSIDE_PICTURE];
-  const file = modules(specifier, from.fileName);
-  if (!file) return [];
-  return name === null ? [file] : exportedAs(file, name, modules, path);
+/** What a value gives when a property of it is read: what it stands for, and behind `await`, a call of a product
+ *  function and a getter, what those give. A choice, `&&`, `||` and `??` end it: which side counts is not read. */
+function givenBy(node, modules, path) {
+  return standsFor(node, modules, path).flatMap((value) => {
+    if (typeof value === "symbol") return [value];
+    if (path.includes(value)) return [];
+    const from = (...nodes) => nodes.flatMap((x) => givenBy(x, modules, [...path, value]));
+    if (ts.isAwaitExpression(value)) return from(value.expression);
+    if (ts.isGetAccessorDeclaration(value)) return from(...returnedBy(value.body));
+    if (!ts.isCallExpression(value)) return [value];
+    return from(value.expression).flatMap((called) => (ts.isFunctionLike(called) ? from(...returnedBy(called.body)) : []));
+  });
 }
 
+/** What the body of a function, or a statement, returns; a function inside it has its own. */
+function returnedBy(body) {
+  if (!body) return [];
+  if (!ts.isBlock(body) && !ts.isStatement(body)) return [body];
+  const out = [];
+  const visit = (x) => {
+    if (ts.isFunctionLike(x)) return;
+    if (ts.isReturnStatement(x) && x.expression) out.push(x.expression);
+    ts.forEachChild(x, visit);
+  };
+  visit(body);
+  return out;
+}
+
+/** What the export `name` of the module `specifier` stands for; without a name, the module itself. */
+function importedAs(specifier, name, from, modules, path) {
+  if (givesPictures(specifier)) return [name === null ? PICTURE_MODULE : OUTSIDE_PICTURE];
+  if (specifier === "react") return name === null || name === "default" ? [REACT_MODULE] : ofReact(name);
+  // `dynamic(…)` of Next.js makes a component, like `lazy(…)`.
+  if (specifier === "next/dynamic") return name === "default" ? [OUTSIDE_PICTURE] : [];
+  const file = modules(specifier, from.fileName);
+  if (!file) return [];
+  return name === null ? [file] : (exportedAs(file, name, modules, path) ?? []);
+}
+
+const givesPictures = (specifier) => IMAGE_ADDRESS_RE.test(specifier) || ICON_PACKAGE_RE.test(specifier);
+
+/** The answer for a name that no product file exports and an icon package behind an `export *` may. */
+const OF_AN_ICON_PACKAGE = [OUTSIDE_PICTURE];
+
+/** The same for a module that was read; null when it does not export the name. A name that `export *` can
+ *  take from a product file comes from there; only without one is it a value of the icon package beside it. */
 function exportedAs(module, name, modules, path) {
   const checker = nameCheckerOf(module);
   const own = checker.getSymbolAtLocation(module);
   const symbol = own && checker.tryGetMemberInModuleExports(name, own);
   if (symbol) return (symbol.declarations ?? []).flatMap((d) => declaredAs(d, modules, path));
-  return module.statements
-    .filter((d) => ts.isExportDeclaration(d) && !d.exportClause && !path.includes(d))
-    .flatMap((d) => importedAs(d.moduleSpecifier.text, name, module, modules, [...path, d]));
+  // `export *` passes on every name but the default one.
+  if (name === "default") return null;
+  let picture = null;
+  for (const d of module.statements) {
+    if (!ts.isExportDeclaration(d) || d.exportClause || path.includes(d)) continue;
+    if (givesPictures(d.moduleSpecifier.text)) picture = OF_AN_ICON_PACKAGE;
+    const file = modules(d.moduleSpecifier.text, module.fileName);
+    const given = file && exportedAs(file, name, modules, [...path, d]);
+    if (given === OF_AN_ICON_PACKAGE) picture = given;
+    else if (given) return given;
+  }
+  return picture;
 }
 
 function declaredAs(d, modules, path) {
@@ -4702,36 +4779,35 @@ function declaredAs(d, modules, path) {
   return (nameCheckerOf(from).getExportSpecifierLocalTargetSymbol(d)?.declarations ?? []).flatMap((x) => declaredAs(x, modules, on));
 }
 
-/** Whether a value written in a row holds a picture: JSX, an image address, a function
- *  that returns one, an object, array or condition with one in it, or a name or a property that stands for
+/** Whether a value written in a row holds a picture: JSX, an image address, SVG path data, a function
+ *  that returns one, an object, array or condition with one in it, what a list spreads (`...icons`), or a name or a property that stands for
  *  one of these (standsFor). Of `a ? b : c` the branches are read, of `a || b` and `a ?? b` both sides, and of
  *  `a && b` the right one: a picture on the left is only the condition. `seen` holds what the names
- *  read so far stand for, so a circle ends. */
-function isPicture(node, seen, modules) {
+ *  read so far stand for, so a circle ends. Of a statement, what it returns is read. `unread` holds the functions
+ *  that are not read. */
+function isPicture(node, seen, modules, unread = new Set()) {
   const n = node && unwrap(node);
   if (!n) return false;
-  const holds = (x) => isPicture(x, seen, modules);
+  const holds = (x) => isPicture(x, seen, modules, unread);
+  // `...icons` in a list or in the arguments of a call.
+  if (ts.isSpreadElement(n)) return holds(n.expression);
   if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) return true;
   const text = stringValue(n);
-  if (text !== null) return IMAGE_ADDRESS_RE.test(text);
+  if (text !== null) return IMAGE_ADDRESS_RE.test(text) || isPathData(text);
+  // A call gives what its function returns; `createElement` and what an icon package exports give a picture.
+  if (ts.isCallExpression(n) && standsFor(n.expression, modules).includes(HANDS_ON)) return holds(n.arguments[0]);
+  if (ts.isCallExpression(n) || ts.isAwaitExpression(n)) return holds(n.expression);
   if (ts.isIdentifier(n) || ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
-    return standsFor(n, modules).some((x) => x === OUTSIDE_PICTURE || (x !== n && !seen.has(x) && seen.add(x) && holds(x)));
+    return standsFor(n, modules).some((x) =>
+      typeof x === "symbol" ? x !== REACT_MODULE && x !== HANDS_ON : x !== n && !seen.has(x) && seen.add(x) && holds(x));
   }
   if (ts.isFunctionDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isMethodDeclaration(n) || ts.isGetAccessorDeclaration(n)) {
-    if (!n.body) return false;
-    if (!ts.isBlock(n.body)) return holds(n.body);
-    let found = false;
-    const visit = (x) => {
-      if (found || ts.isFunctionLike(x)) return;
-      if (ts.isReturnStatement(x)) found = holds(x.expression);
-      ts.forEachChild(x, visit);
-    };
-    ts.forEachChild(n.body, visit);
-    return found;
+    return !unread.has(n) && holds(n.body);
   }
+  if (ts.isBlock(n) || ts.isStatement(n)) return returnedBy(n).some(holds);
   if (ts.isConditionalExpression(n)) return holds(n.whenTrue) || holds(n.whenFalse);
   if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return holds(n.right);
-  if (ts.isBinaryExpression(n) && (isLogical(n) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) return holds(n.left) || holds(n.right);
+  if (ts.isBinaryExpression(n) && (isLogical(n) || isNullish(n))) return holds(n.left) || holds(n.right);
   if (ts.isArrayLiteralExpression(n)) return n.elements.some(holds);
   if (ts.isObjectLiteralExpression(n)) return n.properties.some((m) => holds(memberValue(m)));
   return false;
@@ -4745,10 +4821,77 @@ function memberValue(m) {
   return ts.isMethodDeclaration(m) || ts.isGetAccessorDeclaration(m) ? m : null;
 }
 
+/** The value of one property of a JSX element; null for a spread and for a property without a value. */
+function attributeValue(a) {
+  const value = ts.isJsxAttribute(a) ? a.initializer : null;
+  return (value && ts.isJsxExpression(value) ? value.expression : value) ?? null;
+}
+
+/** The condition of `if (c) …`, `c ? … : …` or `c && …`, and what stands for its yes: an expression, or the
+ *  statement of the `if`. Empty for any other node. */
+function conditionOf(n) {
+  if (ts.isIfStatement(n)) return [n.expression, n.thenStatement];
+  if (ts.isConditionalExpression(n)) return [n.condition, n.whenTrue];
+  if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return [n.left, n.right];
+  return [];
+}
+
+/** Whether the statement of an `if` puts a picture somewhere: the right side of an assignment (`icon = <Mark />`), and the
+ *  arguments of a call that is a statement of its own (`rows.push(<Mark />)`), but not of one of `console`. A
+ *  function written in the statement is not read, wherever it stands in what is put. No for an expression. */
+function putsPicture(body, modules) {
+  if (!ts.isStatement(body)) return false;
+  const out = [];
+  const written = new Set();
+  const visit = (x) => {
+    if (ts.isFunctionLike(x)) return void written.add(x);
+    if (ts.isBinaryExpression(x) && PUTS.has(x.operatorToken.kind)) out.push(x.right);
+    if (ts.isExpressionStatement(x)) {
+      let call = unwrap(x.expression);
+      while (ts.isAwaitExpression(call) || ts.isVoidExpression(call)) call = unwrap(call.expression);
+      const logs = ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && call.expression.expression.getText() === "console";
+      if (ts.isCallExpression(call) && !logs) out.push(...call.arguments);
+    }
+    ts.forEachChild(x, visit);
+  };
+  visit(body);
+  return out.some((value) => isPicture(value, new Set(), modules, written));
+}
+
+const PUTS = new Set([ts.SyntaxKind.EqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken]);
+
+/** Whether what an expression gives is only asked, and not used: it is the condition of an `if`, a choice, `&&` or
+ *  a loop, or stands under `!`, `typeof`, an equality or `Boolean(…)`. An expression that hands it on (a branch of
+ *  a choice, a side of `||` or `??`, the right side of `&&`, `await`, parentheses, a type) is asked in its place. A
+ *  property picked from it counts as asked: which picture it gives is not read. */
+function isOnlyAsked(n) {
+  const { parent } = n;
+  if (conditionOf(parent)[0] === n || isNot(parent) || isEquality(parent) || ts.isTypeOfExpression(parent)) return true;
+  if (ts.isWhileStatement(parent) || ts.isDoStatement(parent)) return true;
+  if (ts.isForStatement(parent)) return parent.condition === n;
+  if (ts.isCallExpression(parent)) return parent.arguments[0] === n && ts.isIdentifier(parent.expression) && parent.expression.text === "Boolean";
+  if (ts.isPropertyAccessExpression(parent) || (ts.isElementAccessExpression(parent) && parent.expression === n)) return true;
+  const handsOn = unwrap(parent) !== parent || ts.isAwaitExpression(parent) || ts.isConditionalExpression(parent) ||
+    isLogical(parent) || isNullish(parent);
+  return handsOn && isOnlyAsked(parent);
+}
+
+/** The texts a condition asks for with `===` or `==`, alone or joined by `&&` and `||`. */
+function comparedTexts(condition) {
+  const n = unwrap(condition);
+  if (!ts.isBinaryExpression(n)) return [];
+  if (isLogical(n)) return [...comparedTexts(n.left), ...comparedTexts(n.right)];
+  if (n.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsEqualsToken && n.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsToken) return [];
+  return [stringValue(n.left), stringValue(n.right)].filter((text) => text !== null);
+}
+
 /** The rows of core's tables that give an extension a picture (isPicture), in the files the leaf rule
- *  reads. A row names the extension by EXACTLY one of `names` in one of three places: as an object key
+ *  reads. A row names the extension by EXACTLY one of `names` in one of these places: as an object key
  *  (`{ linkedin: <Mark /> }`), as the first member of a pair (`["linkedin", <Mark />]`, the row of a
- *  `Map`), or as a property beside the picture (`{ name: "LinkedIn", logo: "/marks/x.svg" }`).
+ *  `Map`), or as a property beside the picture (`{ name: "LinkedIn", logo: "/marks/x.svg" }`). Read like a
+ *  row: the properties of one JSX element, and a condition that asks for a name with a capital letter in it
+ *  and gives a picture, or puts one somewhere (putsPicture). The vendor short-name rules read the names without
+ *  one there.
  *  `modules` reads the other files that a picture comes from (productModuleReader). */
 export function scanExtensionPictureTables({ file, text, names, modules = () => null }) {
   const sf = parseLiteralRuleFile(file, text);
@@ -4771,10 +4914,21 @@ export function scanExtensionPictureTables({ file, text, names, modules = () => 
       const name = stringValue(n.elements[0]);
       if (name !== null && names.has(name) && n.elements.slice(1).some(holdsPicture)) report(n, name, "pair");
     }
+    if (ts.isJsxAttributes(n)) {
+      for (const a of n.properties) {
+        const name = stringValue(attributeValue(a));
+        if (name !== null && names.has(name) && n.properties.some((o) => o !== a && holdsPicture(attributeValue(o)))) report(a, name, "JSX properties");
+      }
+    }
+    const [condition, then] = conditionOf(n);
+    for (const name of new Set(condition ? comparedTexts(condition) : [])) {
+      if (names.has(name) && name !== name.toLowerCase() && (holdsPicture(then) || putsPicture(then, modules)) && !(ts.isExpression(n) && isOnlyAsked(n))) report(n, name, "condition");
+    }
     if (!ts.isObjectLiteralExpression(n)) return;
     for (const m of n.properties) {
       const key = memberKey(m);
-      if (key !== null && names.has(key) && holdsPicture(memberValue(m))) report(m, key, "object key");
+      const isShareRow = file === SHARE_ROW.file && key === SHARE_ROW.name && isModuleTable(n, SHARE_ROW.table);
+      if (key !== null && names.has(key) && !isShareRow && holdsPicture(memberValue(m))) report(m, key, "object key");
       const value = ts.isPropertyAssignment(m) ? stringValue(m.initializer) : null;
       if (value !== null && names.has(value) && n.properties.some((o) => o !== m && holdsPicture(memberValue(o)))) report(m, value, "record");
     }
@@ -6356,9 +6510,18 @@ export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
+export const VENDOR_CONSTANT_LINK_RULE = "vendor-name-in-constant-web-link";
 export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
 export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
 export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
+export const VENDOR_CALL_OBJECT_RULE = "vendor-name-in-call-object";
+export const VENDOR_CALL_LIST_RULE = "vendor-name-in-call-list";
+export const VENDOR_JSX_ATTRIBUTE_RULE = "vendor-name-in-jsx-attribute";
+export const VENDOR_JSX_ATTRIBUTE_NAME_RULE = "vendor-name-in-jsx-attribute-name";
+export const VENDOR_FUNCTION_PROPERTY_RULE = "vendor-name-in-function-property";
+export const VENDOR_SINGLE_TYPE_RULE = "vendor-name-in-single-string-type";
+export const VENDOR_RAW_SQL_TABLE_RULE = "vendor-name-in-raw-sql-table";
+export const VENDOR_RAW_SQL_COLUMN_RULE = "vendor-name-in-raw-sql-column";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -6366,11 +6529,12 @@ const keyPart = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
 
 /** `value`: `name` is the whole value of a string, the one form an ordinary word is read in. `own`: the
  *  word parts of the file that uses the name; what they carry goes before the name a place stays with
- *  is chosen, so no name the caller drops can hide another one. */
+ *  is chosen, so no name the caller drops can hide another one. A name with unknown parts is given as the
+ *  list of its known pieces; no vendor name is joined over two of them. */
 function positionMatches(name, combined, { value = false, own = [] } = {}) {
-  const parts = nameWordParts(name);
+  const pieces = [name].flat().map(nameWordParts);
   const matches = [...combined.keys()].filter((short) => !carriesShortName(own, short) &&
-    (combined.get(short).ordinaryWord ? value && name === short : carriesShortName(parts, short)));
+    (combined.get(short).ordinaryWord ? value && name === short : pieces.some((parts) => carriesShortName(parts, short))));
   // A place that also carries another vendor name stays with that name.
   const others = matches.filter((short) => !combined.get(short).outsideSystem);
   return others.length ? others : matches;
@@ -6425,6 +6589,106 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
     if (value !== null) add(`value of constant ${name}`, value, { value: true });
   }
   return out;
+}
+
+/** The address of this product's own repository without `.git`, as the root `package.json` names it, or null. */
+function ownRepositoryLink(repoRoot) {
+  const path = join(repoRoot, "package.json");
+  const repository = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).repository : null;
+  const written = typeof repository === "string" ? repository : repository?.url;
+  const link = typeof written === "string" ? written.replace(/^git\+/, "").replace(/\.git$/, "") : "";
+  return URL.canParse(link) ? new URL(link) : null;
+}
+
+/** One finding for a constant whose value is an http or web socket address with a vendor's name in its host.
+ *  An address of the product's own repository is no finding. */
+function constantLinkFindings(file, sf, combined, baselineKeys, own) {
+  const out = [];
+  for (const { decl } of moduleLevelConsts(sf)) {
+    const value = plainStringValue(unwrap(decl.initializer));
+    if (value === null || /\s/.test(value) || !URL.canParse(value)) continue;
+    const { protocol, host, hostname, pathname } = new URL(value);
+    if (!/^(?:https?|wss?):$/.test(protocol)) continue;
+    if (own && host === own.host && `${pathname}/`.replace(/\.git\/$/, "/").toLowerCase().startsWith(`${own.pathname}/`.toLowerCase())) continue;
+    const names = positionMatches(hostname, combined);
+    if (names.length) out.push(positionFinding({
+      rule: VENDOR_CONSTANT_LINK_RULE, file, line: sf.getLineAndCharacterOfPosition(decl.name.getStart(sf)).line + 1,
+      label: `web link of constant ${decl.name.text}`, message: "core writes an address of an outside vendor into a constant",
+    }, names, combined, baselineKeys));
+  }
+  return out;
+}
+
+/** The parts of a migration that only give back what its `up` takes away: the exported `down` and what it
+ *  reaches at the top of the file, without all that `up` or another part reaches. An export is no use. */
+function restoringParts(sf) {
+  const checker = nameCheckerOf(sf);
+  const parts = new Map(sf.statements.flatMap((statement) => {
+    if (ts.isExportDeclaration(statement)) return [];
+    const nodes = ts.isVariableStatement(statement) ? statement.declarationList.declarations : [statement];
+    return nodes.map((node) => [node, new Set()]);
+  }));
+  const partsOf = (symbol) => (symbol?.declarations ?? []).map((decl) => ts.findAncestor(decl, (node) => parts.has(node))).filter(Boolean);
+  const exported = (name) => {
+    const symbol = checker.getSymbolAtLocation(sf)?.exports?.get(name);
+    return partsOf(symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol);
+  };
+  const used = new Set();
+  for (const [part, uses] of parts) {
+    const visit = (node) => {
+      if (ts.isIdentifier(node)) {
+        const symbol = ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+        for (const other of partsOf(symbol).filter((found) => found !== part)) {
+          uses.add(other);
+          used.add(other);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(part);
+  }
+  // A set gives the members that are added while it is read, too.
+  const reach = (from) => {
+    const reached = new Set(from);
+    for (const part of reached) for (const other of parts.get(part)) reached.add(other);
+    return reached;
+  };
+  const down = exported("down");
+  const read = reach([...exported("up"), ...[...parts.keys()].filter((part) => !used.has(part) && !down.includes(part))]);
+  return new Set([...reach(down)].filter((part) => !read.has(part)));
+}
+
+/** One finding for each table, column and index that raw SQL in the file names after an outside vendor. The
+ *  place of a table is the table; the message says which vendors its name carries. In a migration, what only
+ *  restores is not read. */
+function rawSqlFindings(file, text, combined, baselineKeys) {
+  const sf = /\b(?:table|index)\b/i.test(text) ? parseLiteralRuleFile(file, text) : null;
+  if (!sf) return [];
+  // The text of a name's own declaration in the file: a constant with a plain string. Any other one is unknown.
+  const constantValue = (name) => {
+    const decl = declarationsOfName(name, nameCheckerOf(sf)).find(ts.isVariableDeclaration);
+    return decl && (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const ? plainStringValue(decl.initializer) : null;
+  };
+  // A constant or a plain string, alone or as the only argument of a call such as `quoteIdent(TABLE)`.
+  const valueOf = (expression) => {
+    const outer = unwrap(expression);
+    const e = ts.isCallExpression(outer) && outer.arguments.length === 1 ? unwrap(outer.arguments[0]) : outer;
+    return ts.isIdentifier(e) ? constantValue(e) : plainStringValue(e);
+  };
+  const unread = file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`) ? restoringParts(sf) : new Set();
+  const columns = rawSqlColumnsAndIndexes(sf, valueOf, unread).flatMap(({ label, known, line }) => {
+    const names = positionMatches(known, combined);
+    return names.length ? [positionFinding({
+      rule: VENDOR_RAW_SQL_COLUMN_RULE, file, line, label, message: "core names a column or an index after an outside vendor",
+    }, names, combined, baselineKeys)] : [];
+  });
+  const tables = rawSqlTables(sf, valueOf, unread).flatMap(({ name, known, line }) => {
+    const names = positionMatches(known, combined).sort();
+    if (!names.length) return [];
+    const message = `core declares a table after an outside vendor (${names.join(", ")})`;
+    return [filedByName(finding(VENDOR_RAW_SQL_TABLE_RULE, file, line, `table ${name}`, message), names[0], combined.get(names[0]))];
+  });
+  return [...tables, ...columns];
 }
 
 /** Is this the value of a variable that holds a function? A function as written, one inside
@@ -6551,14 +6815,19 @@ function firstArgumentIsExempt(call) {
     ["literal", "default", "describe"].includes(schemaMethod(call));
 }
 
+/** The name a call or a `new` is written with: the last part of a chain, else `a call`. */
+function calledName(call) {
+  const callee = unwrap(call.expression);
+  return ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+}
+
 /** One finding per called name and plain string argument of a file, for calls and `new`. */
 function callArgumentFindings(file, sf, combined, baselineKeys) {
   const out = [];
   const seen = new Set();
   const visit = (n) => {
     if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
-      const callee = unwrap(n.expression);
-      const called = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+      const called = calledName(n);
       for (const arg of (n.arguments ?? []).slice(firstArgumentIsExempt(n) ? 1 : 0)) {
         const value = nameValue(arg);
         if (value === null) continue;
@@ -6578,15 +6847,163 @@ function callArgumentFindings(file, sf, combined, baselineKeys) {
   return out;
 }
 
+/** The property values in an object as written, also in the objects it holds. A list, a function and
+ *  every other value end the reading. */
+function objectValues(node) {
+  const n = unwrap(node);
+  if (!n || !ts.isObjectLiteralExpression(n)) return [];
+  return n.properties.filter(ts.isPropertyAssignment).flatMap((p) => [p.initializer, ...objectValues(p.initializer)]);
+}
+
+/** The code of a node as written, with one space for each run of comments and white space. */
+function writtenText(node, sf) {
+  let text = "";
+  const add = (n) => {
+    if (ts.isJSDoc(n)) return; // A `/** */` comment is a node of its own.
+    const parts = n.getChildren(sf);
+    if (parts.length) return parts.forEach(add);
+    if (text && n.getStart(sf) > n.pos) text += " ";
+    text += n.getText(sf);
+  };
+  add(node);
+  return text;
+}
+
+/** The name of what is called, for the place of an object or a list: the last part of a chain, also in brackets with
+ *  a written string or number, `a call` for a function or class called where it stands, and the written
+ *  text of every other kind. The border document's table has every kind. */
+function objectCallName(node, sf) {
+  const n = unwrap(node);
+  if (ts.isIdentifier(n)) return n.text;
+  if (ts.isPropertyAccessExpression(n)) return n.name.text;
+  if (ts.isElementAccessExpression(n)) {
+    const key = unwrap(n.argumentExpression);
+    return plainStringValue(key) ?? (ts.isNumericLiteral(key) ? key.text : `[${writtenText(key, sf)}]`);
+  }
+  return ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isClassExpression(n) ? "a call" : writtenText(n, sf);
+}
+
+/** The values in a list as written, also in the lists and objects it holds, and in a list that stands in
+ *  an object. A function, a spread and every other value end the reading. */
+function listValues(node, inList = false) {
+  const n = unwrap(node);
+  if (n && ts.isArrayLiteralExpression(n)) return n.elements.flatMap((element) => listValues(element, true));
+  if (n && ts.isObjectLiteralExpression(n)) return n.properties.filter(ts.isPropertyAssignment).flatMap((p) => listValues(p.initializer, inList));
+  return n && inList ? [n] : [];
+}
+
+/** One finding per place and plain string among `values`, each with the text before and after the string in
+ *  its place, in the order of the file, so that a place points to its first line. `piecesOf` splits a string
+ *  into the parts over which no vendor name is joined. */
+function writtenValueFindings({ rule, message, values, piecesOf = (value) => value }, file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  for (const { node, before, after } of values.sort((a, b) => a.node.pos - b.node.pos)) {
+    const value = nameValue(node);
+    if (value === null) continue;
+    const label = `${before} value ${value} of ${after}`.replace(/\p{Cc}/gu, "");
+    if (seen.has(label)) continue;
+    seen.add(label);
+    const names = positionMatches(piecesOf(value), combined);
+    if (names.length) out.push(positionFinding({
+      rule, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, label, message,
+    }, names, combined, baselineKeys));
+  }
+  return out;
+}
+
+/** One finding per called name and plain string among the values that `valuesOf` takes from an argument,
+ *  for calls and `new`. */
+function handedValueFindings({ rule, kind, holder, valuesOf }, file, sf, combined, baselineKeys) {
+  const values = [];
+  const visit = (n) => {
+    if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      for (const node of (n.arguments ?? []).flatMap((argument) => valuesOf(argument))) {
+        values.push({ node, before: kind, after: objectCallName(n.expression, sf) });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  const message = `core hands a call ${holder} with a value named after an outside vendor`;
+  return writtenValueFindings({ rule, message, values }, file, sf, combined, baselineKeys);
+}
+
+/** The parts of an attribute's value between the characters that stand in no name, such as `?`, `=` and `#`
+ *  in `/run?kind=quill` and `url(#quill)`. The characters that `nameWordParts` splits at stay for it. */
+const attributePieces = (value) => value.split(/[^\p{L}\p{Nd}\-_/.:\s[\]()@]+/u);
+
+/** One finding per component, attribute and plain string: the value of the attribute, bare or in braces,
+ *  and the values of an object or a list that is written there. */
+function jsxAttributeFindings(file, sf, combined, baselineKeys) {
+  const values = [];
+  const visit = (n) => {
+    if (ts.isJsxAttribute(n) && n.initializer) {
+      const value = ts.isJsxExpression(n.initializer) ? n.initializer.expression : n.initializer;
+      const place = { before: `attribute ${writtenText(n.name, sf)}`, after: objectCallName(n.parent.parent.tagName, sf) };
+      if (value) for (const node of [value, ...objectValues(value), ...listValues(value)]) values.push({ node, ...place });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  const message = "core gives a component an attribute with a value named after an outside vendor";
+  return writtenValueFindings({ rule: VENDOR_JSX_ATTRIBUTE_RULE, message, values, piecesOf: attributePieces }, file, sf, combined, baselineKeys);
+}
+
+/** What a node names, for the three rules that read one name of its own: an attribute, a property or a
+ *  method that is a function, and a declaration whose type is one written string. */
+function ownNameOf(n, sf) {
+  if (ts.isJsxAttribute(n)) {
+    const name = writtenText(n.name, sf);
+    const label = `attribute name ${name} of ${objectCallName(n.parent.parent.tagName, sf)}`;
+    return { rule: VENDOR_JSX_ATTRIBUTE_NAME_RULE, label, name, message: "core names an attribute after an outside vendor" };
+  }
+  const key = n.name && (ts.isPrivateIdentifier(n.name) ? n.name.text.slice(1) : memberKey(n));
+  const method = ts.isMethodDeclaration(n) || (ts.isAccessor(n) && !ts.isInterfaceDeclaration(n.parent) && !ts.isTypeLiteralNode(n.parent));
+  if (key && (method || ((ts.isPropertyAssignment(n) || ts.isPropertyDeclaration(n)) && holdsFunction(n.initializer)))) {
+    return { rule: VENDOR_FUNCTION_PROPERTY_RULE, label: `function property ${keyPart(key)}`, name: key, message: "core names a function after an outside vendor" };
+  }
+  const typed = ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isParameter(n) || ts.isVariableDeclaration(n) || ts.isTypeAliasDeclaration(n);
+  const name = typed ? literalTypeValue(n.type) : null;
+  if (name === null || /\s/.test(name) || WEB_LINK_RE.test(name)) return null;
+  const label = `single string type ${keyPart(name)} of ${key ?? writtenText(n.name, sf)}`;
+  return { rule: VENDOR_SINGLE_TYPE_RULE, label, name, message: "core names a string type after an outside vendor" };
+}
+
+/** One finding per label of ownNameOf in a file. */
+function ownNameFindings(file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  const visit = (n) => {
+    const own = ownNameOf(n, sf);
+    if (own && !seen.has(own.label)) {
+      seen.add(own.label);
+      const names = positionMatches(own.name, combined);
+      const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+      if (names.length) out.push(positionFinding({ ...own, file, line }, names, combined, baselineKeys));
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+const CALL_OBJECT = { rule: VENDOR_CALL_OBJECT_RULE, kind: "object", holder: "an object", valuesOf: objectValues };
+const CALL_LIST = { rule: VENDOR_CALL_LIST_RULE, kind: "list", holder: "a list", valuesOf: listValues };
+
 /** Read host ids throughout the file and SDK members in declarations and written types. */
-function vendorCodePositions(file, text, combined, baselineKeys) {
+function vendorCodePositions(file, text, combined, baselineKeys, ownRepository) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
   const out = moduleConstantFindings(file, sf, combined, baselineKeys);
+  out.push(...constantLinkFindings(file, sf, combined, baselineKeys, ownRepository));
   out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
   out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
   out.push(...callArgumentFindings(file, sf, combined, baselineKeys));
+  for (const handed of [CALL_OBJECT, CALL_LIST]) out.push(...handedValueFindings(handed, file, sf, combined, baselineKeys));
+  out.push(...jsxAttributeFindings(file, sf, combined, baselineKeys));
+  out.push(...ownNameFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -7054,6 +7471,24 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-docker-lock-file",
   // cinatra#7997: a table row that gives a pinned extension a picture.
   "extension-picture-table-in-core",
+  // cinatra#7326: a table that raw SQL declares.
+  "vendor-name-in-raw-sql-table",
+  // cinatra#7326: a value in an object that core hands to a call.
+  "vendor-name-in-call-object",
+  // cinatra#7326: a value in a list that core hands to a call.
+  "vendor-name-in-call-list",
+  // cinatra#7326: a value in an attribute that core gives to a component or an element.
+  "vendor-name-in-jsx-attribute",
+  // cinatra#7326: a column or an index that raw SQL names.
+  "vendor-name-in-raw-sql-column",
+  // cinatra#7326: the name of an attribute.
+  "vendor-name-in-jsx-attribute-name",
+  // cinatra#7326: a method, or a property that holds a function.
+  "vendor-name-in-function-property",
+  // cinatra#7326: a declaration whose type is one written string.
+  "vendor-name-in-single-string-type",
+  // cinatra#7326: a constant that holds an address of an outside vendor.
+  "vendor-name-in-constant-web-link",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -7263,6 +7698,12 @@ export function baselineGrowth(previousDoc, currentDoc) {
   // would reset the floor. A rule is retired only by a change to this guard
   // (RETIRED_RULES).
   const ratcheted = ledgerRules(previousDoc);
+  // The places of a declared outside system carry one rule for all positions, and the key ends with the
+  // rule of the position in brackets (cinatra#7560). They are seeded with the rule of that position.
+  const seeded = (e) => {
+    const position = e.rule === VENDOR_OUTSIDE_SYSTEM_RULE ? /\[([^[\]]+)\]$/.exec(e.key)?.[1] : e.rule;
+    return !ratcheted.has(e.rule) || (KNOWN_RULES.has(position) && !ratcheted.has(position));
+  };
   const headList = Array.isArray(currentDoc?.rules) ? currentDoc.rules : null;
   const grown = [];
   for (const r of ratcheted) {
@@ -7275,7 +7716,7 @@ export function baselineGrowth(previousDoc, currentDoc) {
     const id = `${e.rule}::${e.key}`;
     const was = previous.get(id);
     if (!was) {
-      if (!ratcheted.has(e.rule)) continue;
+      if (seeded(e)) continue;
       if (shrunk.has(id)) continue; // a recorded set that lost a member (cinatra#6513)
       grown.push(`new entry: ${id}`);
       continue;
@@ -7344,6 +7785,7 @@ export function scanRepository({
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
+  const ownRepository = ownRepositoryLink(repoRoot);
   const { packs, pinnedPacks, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
   const typeIds = declaredTypeIds ?? loadDeclaredTypeIds(repoRoot);
@@ -7453,7 +7895,8 @@ export function scanRepository({
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
           positions.push(...typeUnionFindings(file, text, combined, shortNames, baseline.keys));
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
-          positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
+          positions.push(...vendorCodePositions(file, text, combined, baseline.keys, ownRepository));
+          positions.push(...rawSqlFindings(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {
           const input = { file, text, vendors: names, portNames, shortNames, readTags };
@@ -7490,7 +7933,7 @@ export function scanRepository({
           findings.push(...read(literals, "connection").filter((f) => ordinaryWords.has(f.shortName)).map((f) => asOrdinaryWordFinding(f, f.shortName)));
         }
       }
-      findings.push(...scanRoleNames(parseSource(file, text), { packs: pinnedPacks, occurrenceDetail }));
+      findings.push(...scanRoleNames(parseSource(file, text), { packs: pinnedPacks, occurrenceDetail, checkerOf: nameCheckerOf }));
       findings.push(...scanFlowShapeLiterals({ file, text, shapes }));
       packNamedValues.push(...scanPackNamedValues({ file, text, reader: packNamedValue }));
       findings.push(...scanHandCatalogReaders({ file, text, workspaceDirs, aliases }));
@@ -7553,6 +7996,9 @@ export function scanRepository({
   for (const { file, json } of outsideRootsFiles(repoRoot)) {
     const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
+    if (vendors && combined.size && file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`)) {
+      positions.push(...rawSqlFindings(file, text, combined, baseline.keys));
+    }
   }
   // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
   for (const file of manifestJsonFiles(repoRoot)) {

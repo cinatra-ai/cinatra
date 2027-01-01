@@ -32,7 +32,7 @@ import {
   buildConnectorInventory,
   DEFAULT_CONNECTOR_INVENTORY_DEPS,
 } from "@/lib/connector-inventory.server";
-import { connectionSubjectUserId } from "@/lib/connection-use-gate";
+import { connectionPerson, connectionSubjectUserId } from "@/lib/connection-use-gate";
 
 import type { ChatMcpCatalogState, ServableChatPrimitive } from "@cinatra-ai/llm";
 import { createDeterministicSkillsClient } from "@cinatra-ai/skills/mcp-client";
@@ -235,13 +235,6 @@ export type RunChatTurnArgs = {
    *  can start, before the record of the turn is stored. An `error` frame does not
    *  say that: an adapter may read on after it. */
   onAnswerEnded?: () => void;
-  /**
-   * The assistant PRINCIPAL identity this turn runs as (cinatra#2091 S4) — the
-   * `assistant` injection intent's subject. Absent ⇒ the runtime uses the
-   * config's skill-id namespace, which is the assistant's own stable package
-   * identity (`@cinatra-ai/chat`, `@cinatra-ai/wordpress`, …).
-   */
-  assistantId?: string;
   /**
    * The session this turn belongs to (cinatra#2091 S4). Absent ⇒ the runtime
    * mints a per-turn server-side binding so the intent subject is complete; the
@@ -728,12 +721,13 @@ async function resolveChatMcpCatalog(
       ...DEFAULT_CONNECTOR_INVENTORY_DEPS,
       // The turn already holds a verified actor. The default resolver reads an
       // MCP request frame, which does not exist on a chat turn, so the turn's
-      // own actor is supplied instead.
-      resolveActor: async () => ({
-        actor: input.actorContext,
-        subjectUserId: connectionSubjectUserId(input.actorContext) ?? input.userId,
-        organizationId: input.sessionOrgId,
-      }),
+      // own person is supplied instead.
+      resolveActor: async () => {
+        const subjectUserId = connectionSubjectUserId(input.actorContext) ?? input.userId;
+        const organizationId = input.sessionOrgId;
+        const { authSource } = input.actorContext;
+        return { actor: await connectionPerson({ userId: subjectUserId, organizationId, authSource }), subjectUserId, organizationId };
+      },
     });
 
     const authorizedKeys = new Set(
@@ -1128,6 +1122,18 @@ export async function runAssistantTurn(
   // the admin stored the explicit "ordered" failover policy) and THROWS a
   // provider-naming error instead of returning null, so the operator is told
   // WHICH provider is down rather than the useless "No LLM provider configured".
+
+  // The files of the messages are opened for the person of this turn. Read here already, and not at the first file:
+  // a right that the person gets later opens nothing.
+  const anyUserAttachments = messages.some(
+    (m) =>
+      m.role === "user" && m.attachments && m.attachments.length > 0,
+  );
+  const fileReader =
+    anyUserAttachments && sessionOrgId
+      ? await (await import("@/lib/auth-session")).personOfTurn(actorContext)
+      : undefined;
+
   const { modelPrefs } = runtimeConfig;
   const pinnedProvider = selectAdapterProvider(modelPrefs);
   let adapter: Awaited<ReturnType<typeof resolveAssistantTurnAdapter>>;
@@ -1185,7 +1191,9 @@ export async function runAssistantTurn(
   // assembly + the dead-ingress reachability probe is skipped for them.
   // Tool-capable providers (OpenAI/Anthropic) assemble the full array,
   // byte-identical to before.
-  const assistantAgentId = args.assistantId ?? runtimeConfig.skillIdNamespace;
+  // The injection intent's subject, and the name the assigned skills are asked
+  // under: the assistant's own package, where its settings page stores them.
+  const assistantAgentId = runtimeConfig.assistantPackageName;
   const assistantSessionId = args.sessionId ?? `assistant-turn:${randomUUID()}`;
   // cinatra#2932 (lifecycle-b W5a) — declared at TURN scope because two places
   // read it: the tool assembly, which puts the grant on the self-MCP reference,
@@ -1222,6 +1230,8 @@ export async function runAssistantTurn(
         return resolveAssistantAssignedSkillIds({
           agentId: assistantAgentId,
           sessionId,
+          userId,
+          platformRole,
         });
       },
     }),
@@ -1468,16 +1478,13 @@ export async function runAssistantTurn(
   // attachments. Per-message resolution happens inside stream now,
   // so we no longer need to flatten the last user's attachments into the
   // request-level field. sessionOrgId is auth-derived
-  // (session.activeOrganizationId), never caller-controlled. Without an active
+  // (session.activeOrganizationId), never caller-controlled. Each file is opened
+  // for the person of this turn. Without an active
   // org or any attachments, ports stay undefined and the stream call
   // remains byte-identical for text-only chat.
-  const anyUserAttachments = messages.some(
-    (m) =>
-      m.role === "user" && m.attachments && m.attachments.length > 0,
-  );
   const chatAttachmentResolverPorts =
-    anyUserAttachments && sessionOrgId
-      ? buildAttachmentResolverPorts({ orgId: sessionOrgId })
+    fileReader && sessionOrgId
+      ? buildAttachmentResolverPorts({ orgId: sessionOrgId, reader: { currentActor: fileReader } })
       : undefined;
 
   // exec-plane S1b (cinatra#2138 deliverable 2): the chat surface is a TRUSTED

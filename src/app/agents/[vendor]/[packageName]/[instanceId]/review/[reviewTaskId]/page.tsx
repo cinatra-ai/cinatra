@@ -50,7 +50,7 @@ import {
 
 import { loadReviewGateSurface } from "@/app/artifacts/[id]/review-gate-ports";
 import { firstPartyReviewSurfaceRoads } from "@/app/artifacts/[id]/review-surface-roads";
-import type { SuggestionDecisionPartition } from "@/lib/artifacts/artifact-review-decision";
+import type { SuggestionDecisionPartition, ReportedTickedRows } from "@/lib/artifacts/artifact-review-decision";
 import type { ReviewFloorSubmission, ReviewSubmitOutcome } from "@/lib/artifacts/review-surface-model";
 
 import { LIFECYCLE_VIEW_SCHEMA_VERSION } from "@cinatra-ai/agent-ui-protocol/renderable-views";
@@ -303,8 +303,8 @@ export default async function AgentRunReviewPage({
     reviewTaskId,
     actorCtx,
     // WAVE 3 of `PLAN: Agents Lifecycle (D) — Review` (cinatra#3091): the
-    // content channel, so "the json, cms-snapshot and text displays draw
-    // through the content channel on EVERY host" — this one included. The byte
+    // content channel, so the json and text displays draw through the content
+    // channel on EVERY host — this one included. The byte
     // road stays the session routes here: they work under a cookie and they are
     // the narrower grant.
     roads: firstPartyReviewSurfaceRoads(),
@@ -355,6 +355,7 @@ export default async function AgentRunReviewPage({
     disposition: ReviewFloorSubmission;
     comment: string | null;
     suggestionDecisions?: SuggestionDecisionPartition | null;
+    tickedRows?: ReportedTickedRows | null;
     regeneratePrompt?: string | null;
   }): Promise<ReviewSubmitOutcome> {
     "use server";
@@ -386,6 +387,8 @@ export default async function AgentRunReviewPage({
       undefined,
       partitionFromFloorSubmissionInput(checked.data),
       checked.data.regeneratePrompt ?? null,
+      // cinatra#7947: the ticked rows, only when the submission carries them.
+      ...(checked.data.tickedRows ? [{ tickedRows: checked.data.tickedRows }] : []),
     );
   }
 

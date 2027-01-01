@@ -50,11 +50,23 @@ export type PackageStoreRecordV2 = PackageStoreRecord & {
    *  present only when the manifest declares one. The loader hands it to the
    *  host context, which records the declaration of the activated connector. */
   llmProviderDeclaration?: unknown;
+  /** cinatra#4859: the manifest's RAW `cinatra.dependencies`, so that a tool's
+   *  records are judged by what the loaded code itself declares. */
+  declaredDependencies?: unknown;
   /** cinatra#5317: the tool prefix and connection fields a connector's manifest
    *  declares, values as written, present only when it declares one of them. Read
    *  by `readDeclaredConnectorConnection` (connector-connection-declaration.ts). */
   connectorConnectionDeclaration?: Record<string, unknown>;
 };
+
+/** The RAW `cinatra.dependencies` of one manifest's text, or `undefined`. */
+export function declaredDependenciesOfManifestText(manifestText: string): unknown {
+  try {
+    return (JSON.parse(manifestText) as { cinatra?: { dependencies?: unknown } } | null)?.cinatra?.dependencies;
+  } catch {
+    return undefined;
+  }
+}
 
 /** cinatra#5115: the RAW `cinatra.llmProvider` block of one manifest's text,
  *  carried unparsed, or `undefined` when the text is not a JSON object with a
@@ -181,6 +193,7 @@ async function collectSlugDirRecords(
     }
     const consumesDeclaration = consumesDeclarationOfManifestText(manifestText);
     const llmProviderDeclaration = llmProviderDeclarationOfManifestText(manifestText);
+    const declaredDependencies = declaredDependenciesOfManifestText(manifestText);
     // `recordFromManifest` above has already parsed this text; the kind is the store path's.
     const connectorConnectionDeclaration = connectorConnectionDeclarationOf(kind, JSON.parse(manifestText).cinatra);
     out.push({
@@ -188,6 +201,7 @@ async function collectSlugDirRecords(
       kind,
       ...(consumesDeclaration ? { consumesDeclaration } : {}),
       ...(llmProviderDeclaration !== undefined ? { llmProviderDeclaration } : {}),
+      ...(declaredDependencies !== undefined ? { declaredDependencies } : {}),
       ...(connectorConnectionDeclaration ? { connectorConnectionDeclaration } : {}),
     });
   }

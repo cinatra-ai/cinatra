@@ -141,7 +141,7 @@ export type PublishDecisionCardState =
    *  was already allowed, but its run did not go on and still waits at this gate; only Allow is offered, and it resumes
    *  the run without a second decision. */
   | (PublishDecisionCardCommon & { state: "pending"; decisionId: string; mayDecide: boolean; resumeOnly?: true })
-  | (PublishDecisionCardCommon & { state: "approved"; deciderName: string | null })
+  | (PublishDecisionCardCommon & { state: "approved"; deciderName: string | null; runEnded?: true })
   | (PublishDecisionCardCommon & { state: "declined"; deciderName: string | null; reason: string | null })
   | (PublishDecisionCardCommon & { state: "expired" });
 
@@ -152,14 +152,13 @@ export const PUBLISH_DECISION_MAX_NOTE_LENGTH = 2000;
 /** The card's two answers (cinatra#4758): Allow and Do not allow. */
 export type PublishDecisionCardAnswer = "approve" | "decline";
 
-/** What a decide door answers: the answer was recorded, the request was no longer open (already answered, expired,
- *  or the run moved on), or the answer did not land (a refusal or a fault; nothing to report beyond that). */
-export type PublishDecisionDecideOutcome = "decided" | "not_open" | "failed";
+/** The answer landed, the request closed, the card must read again, or the send failed. */
+export type PublishDecisionDecideOutcome = "decided" | "not_open" | "reread" | "failed";
 
 /** Parse a transport's decide answer, or "failed" for anything else. */
 export function parsePublishDecisionDecideOutcome(data: unknown): PublishDecisionDecideOutcome {
   const outcome = (data as { outcome?: unknown } | null)?.outcome;
-  return outcome === "decided" || outcome === "not_open" ? outcome : "failed";
+  return outcome === "decided" || outcome === "not_open" || outcome === "reread" ? outcome : "failed";
 }
 
 /** Every refusal and every run with nothing to decide: the card draws no DOM at all. */
@@ -217,4 +216,22 @@ export function publishDecisionCardRows(
     if (value !== null && value.trim().length > 0) rows.push({ label, value });
   }
   return rows;
+}
+
+/** cinatra#7468: the revision each moved item stands at, by the recorded revision id. An item not named stands at its
+ *  recorded revision. */
+export type PublishItemVersions = Readonly<Record<string, string>>;
+
+/** The revision a recorded item stands at, and so the one its call sends: the corrected one the card names for it, else
+ *  the recorded one. The call check, the list of used items and the card's own check all ask this function. */
+export const publishRevisionAt = (recorded: string, versions: PublishItemVersions | null | undefined): string =>
+  versions && own(versions, recorded) ? versions[recorded]! : recorded;
+
+/** The targets as they stand: each item at its moved revision, or at its recorded one. */
+export function publishTargetsAt<T extends { artifactId: string; representationRevisionId: string }>(
+  targets: readonly T[],
+  versions: PublishItemVersions,
+): T[] {
+  return targets.map((t) => own(versions, t.representationRevisionId)
+    ? { ...t, representationRevisionId: publishRevisionAt(t.representationRevisionId, versions) } : t);
 }

@@ -60,6 +60,7 @@ const LAYERS = [
   '[data-slot="alert-dialog-content"]',
   '[data-slot="sheet-overlay"]',
   '[data-slot="sheet-content"]',
+  '[data-slot="sidebar"][data-mobile="true"]',
 ];
 
 /**
@@ -71,6 +72,7 @@ const HEADER_BAND = [
   '[data-slot="alert-dialog-overlay"]:where([data-state])',
   '[data-slot="sheet-overlay"]:where([data-state])',
   '[data-slot="sheet-content"]:where([data-side="left"], [data-side="right"])',
+  '[data-slot="sidebar"][data-mobile="true"]:where([data-side="left"], [data-side="right"])',
 ];
 
 /**

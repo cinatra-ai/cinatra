@@ -33,7 +33,11 @@ vi.mock("../store", async () => {
     readAgentTemplateById: async () => ({
       id: "template-1", orgId: "org-1", name: "Made-up agent", packageName: "@example/made-up-agent", packageVersion: "1.0.0", triggerMode: "full", gatedSteps: [],
     }),
-    transitionRunStatus: async (runId: string, _from: string, to: string) => {
+    transitionRunStatus: async (runId: string, from: string, to: string) => {
+      // As the real one refuses a run that is under way already.
+      if (runId === state.run.id && state.run.status === "running") {
+        throw new RunTransitionError({ code: "stale_from_status", runId, from: from as never, to: to as never });
+      }
       if (runId === state.run.id) state.run.status = to;
     },
     recordRunLifecycleMoment: async () => undefined,
@@ -193,4 +197,26 @@ it("a one-off whose task is paused at its time keeps waiting and takes a new tim
   expect(await save("2027-01-12T12:00")).toMatchObject({ ok: true });
   await clockTo(NEXT_DAY);
   expect(state.starts).toEqual([`${RUN} 2027-01-12T12:00:00.000Z`]);
+});
+
+describe("a one-off that has started its run, when its release job comes once more", () => {
+  it.each([
+    ["deleted", () => ({ kind: "deleted" })],
+    ["rescheduled", () => ({ kind: "rescheduled", scheduledAt: NEXT_DAY, cronExpression: null })],
+  ])("keeps its released row, also when the task was %s in the project tool -7169", async (_name, task) => {
+    state.task = () => ({ kind: "present" });
+    await clockTo(OLD_TIME);
+    const released = state.trigger!.releasedAt;
+    expect(released).toBeInstanceOf(Date);
+    state.run.status = "running";
+    state.task = task;
+    // Later, so that a second stamp would show as one.
+    vi.setSystemTime(Date.parse(NEW_TIME));
+    await runAgentRunTriggerReleaseJob({ runId: RUN }, state.jobs[0]!.id);
+    // The job stamps the release again, as it did before; the row keeps its kind and its time.
+    expect([state.trigger?.triggerType, state.trigger?.scheduledAt, state.trigger?.releasedAt]).toEqual(["scheduled", new Date(OLD_TIME), new Date(NEW_TIME)]);
+    expect([state.run.status, waiting()]).toEqual(["running", []]);
+    expect(released).not.toEqual(state.trigger?.releasedAt);
+    expect(state.starts).toEqual([`${RUN} ${OLD_TIME}`]);
+  });
 });
