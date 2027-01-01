@@ -7,12 +7,13 @@
  *
  * The existing `validate-agent-json.ts` covers JSON Schema shape, llm-bridge
  * wiring, secrets, untrusted URLs, llm-provider policy. It does NOT enforce
- * pyagentspec's runtime invariants. This module fills that gap with five
+ * pyagentspec's runtime invariants. This module fills that gap with
  * deterministic scans, each producing `ReviewFinding[]` entries with a
  * stable code so failures point at a precise pattern operators can fix.
  *
- * All five scans are SEVERITY: BLOCKER — they describe runtime mount
- * failures, not stylistic concerns. Legacy patterns that are runtime-valid
+ * The scans of `scanOasForRuntimeInvariantFindings` are SEVERITY: BLOCKER — they describe runtime
+ * failures, not stylistic concerns; scripts/audit/extension-coupling-gates.md lists the
+ * few forms that they refuse and the runtime may take. Legacy patterns that are runtime-valid
  * (e.g. agents that declare `agent_run_id` directly everywhere instead of
  * the canonical `cinatra_run_id → agent_run_id` DFE bridge) are passed
  * without warning — this validator catches breakage, not style migration.
@@ -21,8 +22,10 @@
  *   OAS-RUNTIME-001 — ApiNode placeholder/inputs parity mismatch
  *   OAS-RUNTIME-002 — JS-style ternary placeholder in Jinja template
  *   OAS-RUNTIME-003 — integer literal default declared as `"type":"number"`
- *   OAS-RUNTIME-004 — `agent_run_id` propagation broken
- *   OAS-RUNTIME-005 — EndNode output has no upstream source
+ *   OAS-RUNTIME-004 — a call uses `agent_run_id` and does not get the run id
+ *                     from the start step
+ *   OAS-RUNTIME-005 — an input or output of an end step has no source, or an edge into it
+ *                     names no output of a step
  *   OAS-RUNTIME-006 — `/api/llm-bridge` ApiNode lacks `data.cinatra_llm` in source
  *   OAS-RUNTIME-007 — `/api/llm-bridge` ApiNode lacks `data.toolbox_ids` in source
  *   OAS-RUNTIME-008 — `A2AAgent` used for internal/in-process composition (agent_url
@@ -57,8 +60,9 @@
  *                     `metadata.cinatra.required`. A package that declares an
  *                     input `metadata.cinatra.hidden` (no operator will EVER
  *                     be shown it) and gives it no `default` (the runtime
- *                     demands it anyway) contradicts itself: the only way out
- *                     is a platform supplier — the set in
+ *                     demands it anyway) contradicts itself: the only ways out
+ *                     are a platform supplier and a recorded caller that always
+ *                     gives the input, both listed in
  *                     `scripts/extensions/platform-supplied-flow-inputs.mjs`,
  *                     shared with the dispatcher that writes them. Without
  *                     one, the package installs, arms a schedule, fires, and
@@ -121,8 +125,9 @@
  *                     materialization edge (EndNode `outputs[].cinatra.artifact`
  *                     binding or an `artifact_materialize` passthrough ApiNode).
  *   OAS-RUNTIME-010 — a passthrough object/artifact WRITE node
- *                     (objects_save / objects_update / artifact_materialize)
- *                     consumes an input with no declared DataFlowEdge.
+ *                     (a tool of ARTIFACT_PARITY_WRITE_TOOLS)
+ *                     consumes an input with no declared DataFlowEdge in the
+ *                     flow that lists the node.
  *   OAS-RUNTIME-011 — `metadata.cinatra.riskClass:"read_only"` on a node that
  *                     invokes a write tool (silently ungates a side effect).
  *   OAS-RUNTIME-012 — prompt prose instructing a legacy persistence primitive
@@ -166,6 +171,7 @@ import {
   inferPlaceholderSet,
   isPlainObject,
   iterFlowComponents,
+  listedCallsOf,
 } from "../../extensions/check/src/agent-flow-graph.mjs";
 import {
   readStepToolDeclaration,
@@ -177,7 +183,7 @@ import {
 } from "../../extensions/check/src/agent-flow-model-steps.mjs";
 import type { StepToolDeclaration } from "../../extensions/check/src/agent-flow-model-steps.mjs";
 import type { FlowComponent } from "../../extensions/check/src/agent-flow-graph.mjs";
-import { resolveComponentRef, unsatisfiableHiddenInputFindings, visibleInputFindings } from "../../extensions/check/src/agent-flow-inputs.mjs";
+import { agentLabelOf, packageNameOf, resolveComponentRef, shortened, unsatisfiableHiddenInputFindings, visibleInputFindings } from "../../extensions/check/src/agent-flow-inputs.mjs";
 import { reviewTargetFindings } from "../../extensions/check/src/agent-flow-review.mjs";
 import {
   scanAgentRunIdPropagation,
@@ -217,7 +223,7 @@ export function scanOasForRuntimeInvariantFindings(
   add(inputGateMountFindings(parsed));
   add(reviewTargetFindings(parsed));
   add(modelStepPlaceFindings(parsed));
-  add(environmentPlaceholderFindings(parsed, describeAgentForFindings(parsed)));
+  add(environmentPlaceholderFindings(parsed, agentLabelOf(parsed)));
   add(authoredCatchFindings(parsed));
   // Placeholder/inputs parity + agent_run_id propagation + EndNode source
   // all walk the per-Flow graph, so we compose them per-Flow component.
@@ -235,9 +241,9 @@ export function scanOasForRuntimeInvariantFindings(
   if (parsed.component_type === "Flow") {
     const rootFlow = extractFlow(parsed);
     if (rootFlow) {
-      const packageName = resolvePackageName(parsed);
+      const packageName = packageNameOf(parsed);
       add(
-        unsatisfiableHiddenInputFindings(rootFlow, describeAgentForFindings(parsed), (title) =>
+        unsatisfiableHiddenInputFindings(rootFlow, agentLabelOf(parsed), (title) =>
           isExemptFromUnsatisfiableInputCheck(packageName, title),
         ),
       );
@@ -527,51 +533,6 @@ function scanForInternalA2aAgentMisuse(
   return findings;
 }
 
-// ---------------------------------------------------------------------------
-// Invariant 14 — a declared Flow input the run can never carry
-// (OAS-RUNTIME-014, cinatra#3003).
-// ---------------------------------------------------------------------------
-
-/**
- * Name the offending package as `vendor/package@version`, read from the OAS's
- * own `metadata.cinatra`. Falls back to the Flow `id` (the package name by
- * convention) so a finding ALWAYS names something an operator can act on, even
- * for an OAS that omits the optional `packageVersion`.
- */
-function describeAgentForFindings(parsed: Record<string, unknown>): string {
-  const metadata = isPlainObject(parsed.metadata)
-    ? (parsed.metadata as Record<string, unknown>)
-    : {};
-  const cinatra = isPlainObject(metadata.cinatra)
-    ? (metadata.cinatra as Record<string, unknown>)
-    : {};
-  const name =
-    typeof cinatra.packageName === "string" && cinatra.packageName
-      ? cinatra.packageName
-      : typeof parsed.id === "string" && parsed.id
-        ? parsed.id
-        : "<unknown agent>";
-  const version =
-    typeof cinatra.packageVersion === "string" && cinatra.packageVersion
-      ? `@${cinatra.packageVersion}`
-      : "";
-  return `${name}${version}`;
-}
-
-/** The bare package name, for the per-(package, input) exemption lookup. */
-function resolvePackageName(parsed: Record<string, unknown>): string {
-  const metadata = isPlainObject(parsed.metadata)
-    ? (parsed.metadata as Record<string, unknown>)
-    : {};
-  const cinatra = isPlainObject(metadata.cinatra)
-    ? (metadata.cinatra as Record<string, unknown>)
-    : {};
-  if (typeof cinatra.packageName === "string" && cinatra.packageName) {
-    return cinatra.packageName;
-  }
-  return typeof parsed.id === "string" ? parsed.id : "";
-}
-
 // ===========================================================================
 // ADVISORY artifact-parity scanner (cinatra#924) — OAS-RUNTIME-009..012.
 //
@@ -724,42 +685,58 @@ export function scanOasForArtifactParityFindings(
 }
 
 // OAS-RUNTIME-010 — every passthrough object/artifact write node feeds each of
-// its consumed inputs from a declared DataFlowEdge (or an input default). Mirrors
-// the DFE-into checks of OAS-RUNTIME-004/005. WARNING-only.
+// its consumed inputs from a declared DataFlowEdge (or an input default). A step gets
+// its values from the edges of the flow that lists it, so it is judged there, as by
+// OAS-RUNTIME-004. WARNING-only.
 function scanPassthroughWriteDataflow(flow: FlowComponent): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
-  for (const node of flow.apiNodes) {
-    if (!isHostPassthroughUrl(node.url)) continue;
-    if (node.tool === null || !ARTIFACT_PARITY_WRITE_TOOLS.has(node.tool)) continue;
-    // Parity only meaningful when inputs[] is explicitly declared; an absent
-    // inputs[] means pyagentspec auto-infers, and there is no declared input to
-    // require an edge for.
-    if (!node.inputsExplicit) continue;
-    const placeholders = inferPlaceholderSet(node.placeholderSourceText);
-    for (const input of node.inputTitles) {
-      // Only inputs actually consumed as a bare {{ name }} flow variable in the
-      // node body require a sourcing edge; a defaulted input is self-satisfying.
-      if (!placeholders.has(input)) continue;
-      if (node.inputDefaults.has(input)) continue;
-      const hasDfe = flow.dfes.some(
-        (e) => e.destinationNodeRef === node.id && e.destinationInput === input,
-      );
-      if (hasDfe) continue;
+  const own = new Set(flow.apiNodes);
+  const fed = new Map<string, Set<string>>();
+  for (const edge of flow.dfes) {
+    const inputs = fed.get(edge.destinationNodeRef) ?? new Set();
+    fed.set(edge.destinationNodeRef, inputs.add(edge.destinationInput));
+  }
+  for (const node of listedCallsOf(flow)) {
+    const id = shortened(node.id);
+    for (const title of consumedWriteInputsOf(node)) {
+      if (fed.get(node.id)?.has(title)) continue;
+      const input = shortened(title);
       findings.push({
         code: "OAS-RUNTIME-010",
         severity: "warning",
         message:
-          `Passthrough write node "${node.id}" (tool "${node.tool}") consumes input ` +
+          `Passthrough write node "${id}" (tool "${node.tool}") consumes input ` +
           `"${input}" but no DataFlowEdge sources it and it has no default. A persistence ` +
           `write should have a declared dataflow dependency edge for every input it writes ` +
           `from, so the run's provenance graph is complete. Add a DataFlowEdge whose ` +
-          `destination_node is "${node.id}" and destination_input is "${input}".`,
-        location: `$referenced_components.${node.id} (Flow "${flow.flowId}")`,
+          `destination_node is "${id}" and destination_input is "${input}".`,
+        location: `$referenced_components.${id} (Flow "${flow.flowId}")`,
         source: "deterministic",
       });
+      // Many flows can list one step that stands with a flow around them. Each names the
+      // first of its inputs only, so the report grows with the document.
+      if (!own.has(node)) break;
     }
   }
   return findings;
+}
+
+const consumedWriteInputs = new WeakMap<FlowComponent["apiNodes"][number], string[]>();
+
+/**
+ * The inputs of a passthrough write step that need an edge: those it declares and uses as
+ * a bare `{{ name }}`, without a default. None for any other step, and none for a step
+ * without `inputs`, whose inputs pyagentspec infers. Many flows can list one step, so
+ * each is read once.
+ */
+function consumedWriteInputsOf(node: FlowComponent["apiNodes"][number]): string[] {
+  const read = consumedWriteInputs.get(node);
+  if (read) return read;
+  const writes = isHostPassthroughUrl(node.url) && node.tool !== null && ARTIFACT_PARITY_WRITE_TOOLS.has(node.tool);
+  const placeholders = writes && node.inputsExplicit ? inferPlaceholderSet(node.placeholderSourceText) : new Set<string>();
+  const inputs = [...new Set(node.inputTitles)].filter((title) => placeholders.has(title) && !node.inputDefaults.has(title));
+  consumedWriteInputs.set(node, inputs);
+  return inputs;
 }
 
 // OAS-RUNTIME-011 — a node labeled read_only that invokes a write tool. The
@@ -980,9 +957,9 @@ export function scanOasForUndeclaredTypeSaves(
  */
 export function scanOasForVisibleInputContractFindings(
   parsed: Record<string, unknown>,
-  packageName = resolvePackageName(parsed),
+  packageName = packageNameOf(parsed),
 ): ReviewFinding[] {
-  return visibleInputFindings(parsed, packageName || describeAgentForFindings(parsed));
+  return visibleInputFindings(parsed, packageName || agentLabelOf(parsed));
 }
 
 /**
@@ -1000,13 +977,13 @@ export function scanOasForVisibleInputContractFindings(
  */
 export function scanOasForInstallFindings(
   parsed: Record<string, unknown>,
-  packageName = resolvePackageName(parsed),
+  packageName = packageNameOf(parsed),
 ): ReviewFinding[] {
   return [
     ...scanOasForVisibleInputContractFindings(parsed, packageName),
     ...reviewTargetFindings(parsed),
     ...modelStepPlaceFindings(parsed),
-    ...environmentPlaceholderFindings(parsed, packageName || describeAgentForFindings(parsed)),
+    ...environmentPlaceholderFindings(parsed, packageName || agentLabelOf(parsed)),
     ...authoredCatchFindings(parsed),
   ];
 }

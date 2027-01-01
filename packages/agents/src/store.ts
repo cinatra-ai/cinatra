@@ -158,7 +158,6 @@ export type { AgentRunScopeStage, RunScopeRef } from "./agent-run-serde";
 
 import type {
   AgentForkRecord,
-  CreateAgentForkInput,
   CreateRegistryEntryInput,
   CreateShareBindingInput,
   RegistryEntryRecord,
@@ -509,8 +508,8 @@ export async function createAgentTemplate(
   // serializing a dependent-edge write against the purge saga, a dependent
   // could be inserted AFTER purge's final dependents re-scan and BEFORE
   // dbPurgeAtomic deletes the dependency — an orphan pointing at deleted
-  // rows. This single chokepoint covers importAgentTemplateCore, agent_update,
-  // compile/save, and any future caller. Writes with no dependent edge skip
+  // rows. This single chokepoint covers importAgentTemplateCore, agent_update
+  // and any future caller. Writes with no dependent edge skip
   // the lock (hot metadata path). Re-entrant: install/purge holders pass
   // through as a no-op. Dynamic import avoids module init-order/TDZ coupling.
   if (templateWriteCreatesDependentEdge(input)) {
@@ -2688,7 +2687,6 @@ export async function readAgentVersionsByTemplate(
 
 export type {
   AgentForkRecord,
-  CreateAgentForkInput,
   CreateRegistryEntryInput,
   CreateShareBindingInput,
   RegistryEntryRecord,
@@ -2839,24 +2837,6 @@ export async function updateShareBinding(
 // ---------------------------------------------------------------------------
 // CRUD — agent_forks
 // ---------------------------------------------------------------------------
-
-export async function createAgentFork(
-  input: CreateAgentForkInput,
-): Promise<AgentForkRecord> {
-  const id = randomUUID();
-  await db.insert(agentForks).values({
-    id,
-    registryEntryId: input.registryEntryId,
-    forkedTemplateId: input.forkedTemplateId,
-    forkedBy: input.forkedBy,
-  });
-  const rows = await db
-    .select()
-    .from(agentForks)
-    .where(eq(agentForks.id, id))
-    .limit(1);
-  return rows[0];
-}
 
 export async function readForksByEntry(
   registryEntryId: string,
