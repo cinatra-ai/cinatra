@@ -224,5 +224,5 @@ export function registerBuiltInConnectorReadinessProbes(): void {
 }
 
 // Self-register on import — readiness consumers import this module for the
-// side effect (same pattern as @/lib/register-blog-providers).
+// side effect (same pattern as @/lib/register-crm-providers).
 registerBuiltInConnectorReadinessProbes();

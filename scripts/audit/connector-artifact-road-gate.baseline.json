@@ -7,9 +7,6 @@
     "@cinatra-ai/host:anthropic-skill-config": {
       "createsArtifact": false
     },
-    "@cinatra-ai/host:blog-routing": {
-      "createsArtifact": false
-    },
     "@cinatra-ai/host:connector-config": {
       "createsArtifact": false
     },
