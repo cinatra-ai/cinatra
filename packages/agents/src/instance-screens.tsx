@@ -612,11 +612,26 @@ function stepOutput(result: unknown): Record<string, unknown> | null {
   return { output, ...fields };
 }
 
+/** Whether the rail leads back from an opened step: by the record entry of a run
+ *  that is finished or held at its review, or by the row where a waiting or
+ *  working run stands. A run that works past its last question has no such row. */
+export function stepRailLeadsBack(
+  runStatus: string,
+  heldAtReview: boolean,
+  rail: { entries: readonly RunStepRailEntry[]; activeOrdinal: number | null },
+): boolean {
+  if (isTerminalRunStatus(runStatus) || heldAtReview) return true;
+  if (runStatus !== "pending_approval" && runStatus !== "running") return false;
+  const standsAt = rail.entries.find((entry) => entry.ordinal === rail.activeOrdinal);
+  return standsAt?.kind === "step" || (standsAt?.kind === "gate" && standsAt.status === "pending" && standsAt.gate != null);
+}
+
 export function buildDeclaredStepReplays(
   entries: RunStepRailEntry[],
   steps: readonly StepperStep[],
   submissions: SubmissionMapEntries,
   results: readonly unknown[],
+  leadsBack = true,
 ) {
   const answers = new Map(submissions);
   const selections: RunSurfaceRailStep[] = [];
@@ -627,7 +642,8 @@ export function buildDeclaredStepReplays(
     if (!step || entry.key !== `step:${step.stepNumber}`) return entry;
     const answer = answers.get(step.index);
     const values = answer ? answer.submittedValues : stepOutput(results[step.index - 1]);
-    if (!values || visibleReplayEntries(values).length === 0) return { ...entry, openable: false };
+    // A step opens only where the reader can get back to the run.
+    if (!leadsBack || !values || visibleReplayEntries(values).length === 0) return { ...entry, openable: false };
     const schema = answer?.schemaSnapshot ?? undefined;
     const renderer = schema?.["x-renderer"];
     const replayKey = `step:${step.stepNumber}` as const;
@@ -2523,7 +2539,8 @@ export async function SetupScreen({
     selections: declaredSelectionSteps,
     replays: stepReplays,
   } = run && runDetailPanel === "stepper"
-    ? buildDeclaredStepReplays(rail.entries, stepperSteps, submissionMap, railStepResults)
+    ? buildDeclaredStepReplays(rail.entries, stepperSteps, submissionMap, railStepResults,
+        stepRailLeadsBack(run.status, isParkedOnProducedReview(run), rail))
     : { rows: rail.entries, selections: [], replays: {} };
   const reviewSelectionSteps: RunSurfaceRailStep[] = [
     ...settledGateSelectionSteps,

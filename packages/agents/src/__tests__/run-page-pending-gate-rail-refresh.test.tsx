@@ -45,7 +45,7 @@ import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { buildRunInputRailSteps } from "../run-input-rail-steps";
 import type { RunInputStep } from "../run-input-steps";
 import { parseRunStepSelection } from "../run-surface-rail-step";
-import { buildDeclaredStepReplays, railSubmissions, runDetailInitialStep, screenDrawsPageRail } from "../instance-screens";
+import { buildDeclaredStepReplays, stepRailLeadsBack, railSubmissions, runDetailInitialStep, screenDrawsPageRail } from "../instance-screens";
 
 /** ONE router for the whole page, so the refresh it is asked for can be counted. */
 const router = vi.hoisted(() => ({
@@ -250,13 +250,13 @@ describe("finished steps in the run frame", () => {
   const shown = (node: Element | null) => node !== null && node.closest(".hidden") === null;
 
   /** Every tab of the rail agrees with the one selection. */
-  function frame(status: "completed" | "running" | "pending_approval", address = "detail") {
+  function frame(status: "completed" | "running" | "pending_approval", address = "detail", asksMore = status !== "completed") {
     const templateSteps = [
       { index: 1, stepNumber: 10, label: "Decide" },
       { index: 2, stepNumber: 20, label: "Draft" },
       { index: 3, stepNumber: 30, label: "Check" },
       { index: 4, stepNumber: 40, label: "Private" },
-      ...(status === "completed" ? [] : [{ index: 5, stepNumber: 50, label: "Publish" }]),
+      ...(asksMore ? [{ index: 5, stepNumber: 50, label: "Publish" }] : []),
     ];
     const stepResults = [
       { output: "unused" },
@@ -276,7 +276,7 @@ describe("finished steps in the run frame", () => {
         },
       }],
       [4, { stepKey: "step-40", submittedValues: null, schemaSnapshot: null }],
-    ], stepResults);
+    ], stepResults, stepRailLeadsBack(status, false, rail));
     // The run's last entry, as the screen composes it for a finished run.
     const made = {
       key: "made" as const,
@@ -401,6 +401,43 @@ describe("finished steps in the run frame", () => {
     fireEvent.click(view.getByRole("tab", { name: "5 Publish" }));
     expect(shown(view.getByDisplayValue("Not sent yet"))).toBe(true);
     expect(view.queryByText("First draft")).toBeNull();
+  });
+
+  it("opens no step while the run works past its last question, and shows the live detail again", () => {
+    const view = render(frame("pending_approval"));
+    fireEvent.click(view.getByRole("tab", { name: "2 Draft" }));
+    expect(view.getByText("First draft")).toBeTruthy();
+    view.rerender(frame("running", "detail", false));
+    expect(view.queryByText("First draft")).toBeNull();
+    for (const label of ["Decide", "Draft"]) {
+      const row = view.getByText(label).closest('[data-rail-openable="false"]');
+      expect(row).not.toBeNull();
+      expect(row!.querySelector("button")).toBeNull();
+    }
+  });
+
+  it("does not offer the prompt window under an opened step, where it would act on the hidden question", async () => {
+    // A question the window can work on: the fields of a setup step.
+    streamState.interruptContext = { ...streamState.interruptContext, reviewTaskId: "setup-publish" };
+    const view = render(frame("pending_approval"));
+    const window = () => view.container.querySelector('[data-conformance-id="run-window"]');
+    await waitFor(() => expect(window()).not.toBeNull());
+    fireEvent.click(view.getByRole("tab", { name: "2 Draft" }));
+    await waitFor(() => expect(window()).toBeNull());
+    fireEvent.click(view.getByRole("tab", { name: "5 Publish" }));
+    await waitFor(() => expect(window()).not.toBeNull());
+  });
+
+  it.each([
+    ["completed", false, true],
+    ["failed", false, true],
+    ["stopped", false, true],
+    ["running", false, false],
+    ["pending_approval", false, false],
+    ["pending_approval", true, true],
+    ["queued", false, false],
+  ])("leads back from an opened step of a %s run (held at review: %s): %s, where no row stands for it", (status, held, expected) => {
+    expect(stepRailLeadsBack(status, held, { entries: [], activeOrdinal: null })).toBe(expected);
   });
 
   it("counts a step as done only when none of its questions waits", () => {

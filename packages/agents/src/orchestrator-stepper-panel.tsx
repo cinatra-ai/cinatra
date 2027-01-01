@@ -3474,7 +3474,8 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     const isFirstHitlStep = currentStepNumber === 0;
     stageCard = (
       <HitlApprovalCard
-        canRespondInWindow={canRespondInWindow}
+        // Under an opened step the window would act on the question that is not shown.
+        canRespondInWindow={openedStep ? false : canRespondInWindow}
         interruptContext={effectiveInterruptContext}
         runId={runId}
         surfaces={stream.a2uiSurfaces}
