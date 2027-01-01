@@ -509,8 +509,8 @@ export async function createAgentTemplate(
   // serializing a dependent-edge write against the purge saga, a dependent
   // could be inserted AFTER purge's final dependents re-scan and BEFORE
   // dbPurgeAtomic deletes the dependency — an orphan pointing at deleted
-  // rows. This single chokepoint covers importAgentTemplateCore, agent_update,
-  // compile/save, and any future caller. Writes with no dependent edge skip
+  // rows. This single chokepoint covers importAgentTemplateCore, agent_update
+  // and any future caller. Writes with no dependent edge skip
   // the lock (hot metadata path). Re-entrant: install/purge holders pass
   // through as a no-op. Dynamic import avoids module init-order/TDZ coupling.
   if (templateWriteCreatesDependentEdge(input)) {

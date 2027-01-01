@@ -39,6 +39,7 @@ import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
 import { scanOasForInstallFindings } from "./validate-oas-runtime-invariants";
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
+import { STRICT_PACKAGE_NAME_RE } from "./package-name-alias";
 import {
   detectSpdxLicense,
   LicenseDetectionRejectedError,
@@ -327,8 +328,7 @@ export async function importAgentTemplateCore(
     // the one identity. An archive that declares no name gets NO invented
     // scope: the compile and the install-findings scan are keyed by the
     // scope-less staging slug, which names no real package (so it matches no
-    // per-package entry), and the row itself carries no package name
-    // (`effectivePackageName` below stays null).
+    // per-package entry). Such an archive is refused below, before any write.
     const installPackageName = siblingPkgName ?? slug;
     // cinatra#4897: the one source of the install. The archive's
     // `cinatra/oas.json` is staged above, so the bytes are read from the staged
@@ -479,13 +479,17 @@ export async function importAgentTemplateCore(
     // down still calls the resolver and still degrades to a warning — that is
     // best-effort package-coordinate METADATA, and nothing about the install
     // reads through it.
-    if (requireRuntimeMount && !effectivePackageName) {
-      // Inert refusal: nothing has been written yet, and a package with no
-      // `@vendor/slug` name has no mount path the runtime could ever read.
+    if (!effectivePackageName || !STRICT_PACKAGE_NAME_RE.test(effectivePackageName)) {
+      // Inert refusal: nothing has been written yet. cinatra#6311 — no agent
+      // row is written without a package, on every caller: only an
+      // `@vendor/slug` name is a package identity the runtime can mount (an
+      // empty, blank or unscoped name is not one). The boot loaders take the
+      // name from the agent's own package; a supplied archive must carry it.
       throw new Error(
-        "[importAgentTemplateCore] this archive declares no package name, so it could not be " +
-          "materialized under the agent runtime mount and the runtime could never mount it. Add a " +
-          "`package.json` carrying a scoped `@vendor/slug` name to the archive and upload it again.",
+        "[importAgentTemplateCore] this archive declares no package name of the form " +
+          "`@vendor/slug`, so no agent is written: an agent is always a package. Add a " +
+          "`package.json` carrying such a name (lower case letters, digits and hyphens) to the " +
+          "archive and upload it again.",
       );
     }
 
@@ -625,7 +629,6 @@ export async function importAgentTemplateCore(
         });
 
         // Persist origin coordinates after successful upsert.
-        // Skips if no packageName (startup ensureAgentPackage paths may omit it).
         if (effectivePackageName && options?.destination) {
           try {
             const zipIdentity = readInstanceIdentity();
@@ -687,7 +690,7 @@ export async function importAgentTemplateCore(
       outputSchema: (compiled.outputSchema ?? undefined) as CreateAgentTemplateInput["outputSchema"] | undefined,
       approvalPolicy: compiled.approvalPolicy as CreateAgentTemplateInput["approvalPolicy"],
       taskSpec: effectivePrompt ?? undefined,
-      packageName: effectivePackageName ?? undefined,
+      packageName: effectivePackageName,
       packageVersion: effectivePackageVersion ?? undefined,
       hitlScreens: compiled.hitlScreens,
       // Thread the import actor's userId so the new
@@ -738,7 +741,6 @@ export async function importAgentTemplateCore(
     });
 
     // Persist origin coordinates after successful create.
-    // Skips if no packageName (startup ensureAgentPackage paths may omit it).
     if (effectivePackageName && options?.destination) {
       try {
         const createIdentity = readInstanceIdentity();

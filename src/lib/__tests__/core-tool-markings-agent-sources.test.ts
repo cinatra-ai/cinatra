@@ -43,14 +43,9 @@ const writes = (title: string, ...hints: ("destructiveHint" | "idempotentHint" |
   values(title, false, hints.includes("destructiveHint"), hints.includes("idempotentHint"), hints.includes("openWorldHint"));
 
 const TEMPLATES = {
-  // Lists the tools of the saved outside MCP servers, then asks the model; it saves
-  // nothing but the records of the call itself.
-  agent_compile: values("Compile an agent definition", true, false, true, true),
-  agent_save: writes("Save an agent template"),
   agent_list: reads("List agent templates"),
   agent_get: reads("Read an agent template"),
   agent_delete: writes("Delete an agent template", "destructiveHint", "idempotentHint"),
-  agent_template_duplicate: writes("Duplicate an agent template"),
   agent_update: writes("Update an agent template", "destructiveHint"),
   agent_export: reads("Export an agent package"),
   agent_import: writes("Import an agent package", "destructiveHint"),
@@ -96,7 +91,9 @@ describe("the markings of core's agent definition, source and proposal tools", (
     Object.fromEntries(Object.keys(table).map((name) => [name, seen.get(name)?.annotations]));
 
   it("the template and version tools; the lists and reads only read", () => {
-    expect(declared(TEMPLATES)).toStrictEqual(TEMPLATES);
+    // The three tools that wrote an agent row without a package are gone (cinatra#6311).
+    const removed = { agent_compile: undefined, agent_save: undefined, agent_template_duplicate: undefined };
+    expect(declared({ ...TEMPLATES, ...removed })).toStrictEqual({ ...TEMPLATES, ...removed });
   });
 
   it("the source tools; a check of a package stores nothing", () => {
@@ -109,7 +106,7 @@ describe("the markings of core's agent definition, source and proposal tools", (
 
   it("a core tool's chat class and the rest of its plan, apart from onlyReads, are the same with and without the markings", () => {
     const names = Object.keys({ ...TEMPLATES, ...SOURCES, ...PROPOSALS });
-    expect(names).toHaveLength(32);
+    expect(names).toHaveLength(29);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const name of names) {
       const config = seen.get(name);
