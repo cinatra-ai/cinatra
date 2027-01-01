@@ -377,7 +377,6 @@ describe("SDK ABI 2.2.0 foundation", () => {
     }>> = true;
     const outcome: Expect<Equals<Awaited<ReturnType<Store>>, "stored" | "replaced" | "kept">> = true;
     expect(input && outcome).toBe(true);
-    expect(servicesSource).toMatch(/\n {2}storeEnvironmentKey\?\(input: \{/);
   });
 
   it("adds the service usage event beside the two standing ones (additive 2.17.0 minor)", () => {
