@@ -139,6 +139,7 @@ async function mount(threadId?: string, messages: unknown[] = []) {
     if (u === "/api/assistants/threads") return new Response(JSON.stringify([SUMMARY, { ...SUMMARY, ...OF_CINATRA, id: "thr-cinatra" }]));
     if (u.endsWith("/thr-cinatra")) return new Response(JSON.stringify({ id: "thr-cinatra", title: "Own", createdAt: SUMMARY.createdAt, updatedAt: SUMMARY.updatedAt, messages: [{ id: "c1", role: "user", content: "a question to Cinatra" }] }));
     if (u === `/api/assistants/threads/${THREAD}`) return new Response(JSON.stringify({ ...SUMMARY, messages, pausedParticipants: paused }));
+    if (u.endsWith("/thr-older")) return new Response(JSON.stringify({ id: "thr-older", title: "Own", createdAt: SUMMARY.createdAt, updatedAt: SUMMARY.updatedAt, messages: [{ id: "c1", role: "user", content: "an old question" }] }));
     if (u.startsWith("/api/assistants/threads/")) return new Response("null");
     if (u === "/api/assistants/list") {
       return new Response(JSON.stringify({ assistants: [
@@ -237,6 +238,14 @@ describe("a sent message in the chat of another assistant", () => {
     await send(view, "what is new?");
     expect(window.location.pathname).toContain(`${chatBasePathForAssistant(CONTAINER.assistantPackage, null)}/`);
     expect([resolveMessageRouting.mock.calls.map((call) => call[4]), saves[0]?.chatContainer]).toEqual([[CONTAINER], CONTAINER]);
+  });
+
+  it("is not for the assistant of the page in an older chat that the list does not hold", async () => {
+    // red-first-expect: to deeply equal
+    const view = await mount(THREAD, [QUESTION]);
+    await act(async () => { window.dispatchEvent(new CustomEvent("cinatra:chat:select", { detail: { threadId: "thr-older" } })); await pass(200); });
+    await send(view, "and now?");
+    expect([resolveMessageRouting.mock.calls.map((call) => call[4]), saves[0]?.chatContainer]).toEqual([[OF_CINATRA], OF_CINATRA]);
   });
 
   it("names Cinatra in the request when the message named it", async () => {
