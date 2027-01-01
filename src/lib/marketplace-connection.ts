@@ -73,6 +73,10 @@ export function ownOrigin(): string {
 
 const returnAddress = () => `${ownOrigin()}${MARKETPLACE_CALLBACK_PATH}`;
 
+/** A staff account: the code with its own status. */
+const isStaff = (answer: { status: number; code: string }) =>
+  answer.code === "cinatra.staff_account" && answer.status === 403;
+
 function failureWord(answer: { status: number; code: string }): "try_again" | "unreachable" | "failed" {
   if (answer.status === 429 || answer.status === 503) return "try_again";
   return answer.status === 0 || answer.code === "unreadable" ? "unreachable" : "failed";
@@ -102,11 +106,19 @@ export async function startMarketplaceConnection(
     instanceId: identity.instanceId,
     expiresAt: Date.now() + REQUEST_MS,
   };
-  // The record holds a connection from here on, empty at first: the key is
-  // stored only into it, and an end takes it away or changes it.
-  updateMarketplaceConnection((current) => (current ? undefined : { active: null, pending: null, replaced: [] }));
   writeMetadataValueToDatabase(REQUEST_KEY, encryptSecret(JSON.stringify(started), REQUEST_AAD));
+  // After the request, so that a key of an earlier one can no longer be stored.
+  // The record holds a connection from here on, empty at first.
+  markChanged({ active: null, pending: null, replaced: [] });
   return { ok: true, address: `${marketplaceIssuer()}/connect/?request=${answer.data}` };
+}
+
+/** Changes the record, so that a write derived from an earlier read of it fails. */
+function markChanged(ifNone?: MarketplaceConnection): void {
+  updateMarketplaceConnection((current) => {
+    const connection = current ?? ifNone;
+    return connection ? { ...connection, changed: randomUUID() } : undefined;
+  });
 }
 
 function parseStarted(raw: string | null): StartedRequest | null {
@@ -152,7 +164,7 @@ export async function completeMarketplaceConnection(
     return_address: returnAddress(),
     instance_id: started.instanceId,
   });
-  if (!exchanged.ok) return exchanged.code === "invalid_grant" ? "invalid_grant" : failureWord(exchanged);
+  if (!exchanged.ok) return exchanged.code === "invalid_grant" && exchanged.status === 400 ? "invalid_grant" : failureWord(exchanged);
 
   if (!storePendingKey(exchanged.data, JSON.stringify(taken))) {
     // Not stored: never activated. The old connection stays as it is.
@@ -224,8 +236,11 @@ async function tryEnd(stored: MarketplaceConnectionKey): Promise<boolean> {
   }
 }
 
-/** Takes these connections out of the record; `null` when nothing is left. */
-function removeKeys(ids: ReadonlySet<string>): boolean {
+/**
+ * Takes these connections out of the record. An empty record stays, for a
+ * request that is still on its way; an end writes `null` instead.
+ */
+function removeKeys(ids: ReadonlySet<string>, ending = false): boolean {
   const keep = <T extends MarketplaceConnectionKey>(stored: T | null): T | null =>
     stored && !ids.has(stored.connectionId) ? stored : null;
   const outcome = updateMarketplaceConnection((current) => {
@@ -235,7 +250,7 @@ function removeKeys(ids: ReadonlySet<string>): boolean {
       pending: keep(current.pending),
       replaced: current.replaced.filter((stored) => !ids.has(stored.connectionId)),
     };
-    return next.active || next.pending || next.replaced.length > 0 ? next : null;
+    return ending && !next.active && !next.pending && next.replaced.length === 0 ? null : next;
   });
   return outcome === "swapped" || outcome === "aborted";
 }
@@ -258,18 +273,24 @@ async function activatePendingKey(): Promise<ConnectOutcome | null> {
   const { connectionId } = pending;
   const answer = await activateConnection(openKey(pending));
   if (!answer.ok) {
-    if (answer.code === "cinatra.staff_account") {
+    // Said only once the record holds it: a refusal that could not be written
+    // leaves the key waiting, and the word says so.
+    const stillWaits = () => readMarketplaceConnection()?.pending?.connectionId === connectionId;
+    if (isStaff(answer)) {
       // Refused: it never waits for an activation again, ended or not.
-      updateMarketplaceConnection((current) =>
-        current?.pending?.connectionId === connectionId
-          ? { ...current, pending: null, replaced: [...current.replaced, current.pending] }
-          : undefined,
-      );
-      await endReplacedKeys();
-      return "staff_account";
+      if (await tryEnd(pending)) removeKeys(new Set([connectionId]));
+      else {
+        updateMarketplaceConnection((current) =>
+          current?.pending?.connectionId === connectionId
+            ? { ...current, pending: null, replaced: [...current.replaced, current.pending] }
+            : undefined,
+        );
+      }
+      return stillWaits() ? "activation_pending" : "staff_account";
     }
     if (isOver(answer)) {
       removeKeys(new Set([connectionId]));
+      if (stillWaits()) return "activation_pending";
       return answer.code === "cinatra.account_ended" ? "account_ended" : "not_activated";
     }
   } else {
@@ -330,7 +351,7 @@ export async function refreshMarketplaceConnection(): Promise<MarketplaceConnect
   if (answer.ok || now.connectionId !== active.connectionId) return { status: "connected", connection: details(now) };
   // Not reached, or refused while the account is staff: the key stays.
   return {
-    status: answer.code === "cinatra.staff_account" ? "staff_account" : "unreachable",
+    status: isStaff(answer) ? "staff_account" : "unreachable",
     connection: details(now),
   };
 }
@@ -342,7 +363,7 @@ export async function refreshMarketplaceConnection(): Promise<MarketplaceConnect
 export async function endMarketplaceConnection(): Promise<{ ended: boolean; endedOnMarketplace: boolean }> {
   // A request still on its way must not connect again afterwards.
   writeMetadataValueToDatabase(REQUEST_KEY, null);
-  updateMarketplaceConnection((current) => (current ? { ...current, ended: randomUUID() } : undefined));
+  markChanged();
   const record = readMarketplaceConnection();
   const keys = record
     ? [record.active, record.pending, ...record.replaced].filter((stored) => stored !== null)
@@ -351,6 +372,6 @@ export async function endMarketplaceConnection(): Promise<{ ended: boolean; ende
   for (const stored of keys) {
     if (!(await tryEnd(stored))) endedOnMarketplace = false;
   }
-  const ended = keys.length === 0 || removeKeys(new Set(keys.map((stored) => stored.connectionId)));
+  const ended = keys.length === 0 || removeKeys(new Set(keys.map((stored) => stored.connectionId)), true);
   return { ended, endedOnMarketplace };
 }

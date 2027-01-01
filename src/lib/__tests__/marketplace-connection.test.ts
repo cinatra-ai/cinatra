@@ -478,6 +478,44 @@ describe("a connection from start to end", () => {
     expect(statuses()).toEqual(["ended"]);
   });
 
+  it("changes the instance record at every start, so a write that read it before fails", async () => {
+    await start();
+    const before = db.rows.get(IDENTITY_KEY);
+    await start();
+    expect(db.rows.get(IDENTITY_KEY)).not.toBe(before);
+  });
+
+  it("finishes a new connection when a read dropped the old key while the person was away", async () => {
+    await connect();
+    const reference = await start();
+    [...market.connections.values()][0].status = "ended";
+    expect((await read()).status).toBe("not_connected");
+    expect((await arrive(reference)).outcome).toBe("connected");
+    expect(stored()?.active).not.toBeNull();
+  });
+
+  it("keeps a waiting key when a temporary failure carries the code of a staff account", async () => {
+    const staff = { status: 503, code: "cinatra.staff_account" };
+    market.faults.activate = [staff, staff];
+    expect((await connect()).outcome).toBe("activation_pending");
+    expect(stored()?.pending).not.toBeNull();
+    market.faults.activate = [staff];
+    expect((await read()).status).toBe("activation_pending");
+    expect((await read()).status).toBe("connected");
+    market.faults.show = [staff];
+    expect((await read()).status).toBe("unreachable");
+  });
+
+  it("says the key still waits when a refusal could not be recorded", async () => {
+    market.staff = true;
+    market.faults.end = ["lost-before"];
+    market.duringActivate = async () => {
+      db.refuseSwapOf = IDENTITY_KEY;
+    };
+    expect((await connect()).outcome).toBe("activation_pending");
+    expect(stored()?.pending).not.toBeNull();
+  });
+
   it("does not say connected when the connection was ended during the activation", async () => {
     market.duringActivate = disconnect;
     expect((await connect()).outcome).toBe("not_activated");
@@ -764,7 +802,7 @@ describe("reading a connection", () => {
     await connect();
     arrange();
     expect(await read()).toEqual({ status: "not_connected" });
-    expect(stored()).toBeNull();
+    expect(holdsNoKey()).toBe(true);
   });
 });
 

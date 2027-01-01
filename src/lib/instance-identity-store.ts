@@ -152,8 +152,8 @@ export type MarketplaceConnection = {
   pending: MarketplaceConnectionKey | null;
   /** Keys that are no longer used and still have to be ended. */
   replaced: MarketplaceConnectionKey[];
-  /** Changed by every end, so that a write that read the record before it fails. */
-  ended?: string;
+  /** Changed by every start and end, so that a write that read the record before one fails. */
+  changed?: string;
 };
 
 // UUIDv4 — the version nibble is pinned to `4` because `randomUUID()` always
@@ -721,6 +721,8 @@ export function writeInstanceIdentity(
 
   // The connection has one writer. A caller's snapshot, also one that holds an
   // older connection, never replaces the stored one.
+  // Every start creates the field before any key can be stored, so a row without
+  // it is written as before.
   if (current?.marketplaceConnection !== undefined) {
     writeKeepingConnection(merged);
   } else {
