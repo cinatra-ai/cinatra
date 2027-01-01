@@ -396,7 +396,12 @@ function skill(more = {}) {
 }
 const LIBRARY = { "node_modules/made-up-library/package.json": { name: "made-up-library", version: "1.0.0" } };
 
-async function answerOf(listPath, bytes) {
+// The packages below name no support address, so the answer hints at that.
+const NO_ADDRESS = [{ code: "no_support_address" }];
+// Where the check could not run, or could not read the package.
+const NO_HINTS_FIELD = "no hints field";
+
+async function answerOf(listPath, bytes, expectedHints = NO_ADDRESS) {
   const logged = [];
   const server = createCheckServer({ listPath, log: (line) => logged.push(line) });
   servers.push(server);
@@ -412,7 +417,7 @@ async function answerOf(listPath, bytes) {
     sent.end(bytes);
   });
   const { version, findings, hints, ...rest } = body;
-  // `hints` is left aside: the hints have tests of their own.
+  expect("hints" in body ? hints : NO_HINTS_FIELD).toEqual(expectedHints);
   expect(version.digest).toMatch(/^[0-9a-f]{64}$/);
   return { ...rest, ...(findings ? { findings: findings.map(({ rule, severity, file, message, fix }) => [rule, severity, file, message, fix]) } : {}), logged };
 }
@@ -428,10 +433,10 @@ describe("the answer of the service about its list", () => {
   });
 
   it("says that the list cannot be read, and gives no findings", async () => {
-    expect(await answerOf(join(folder(), "none.json"), skill(LIBRARY))).toEqual({ state: "could-not-run", lists: { state: "unreadable" }, logged: ["The list cannot be read: Error ENOENT"] });
+    expect(await answerOf(join(folder(), "none.json"), skill(LIBRARY), NO_HINTS_FIELD)).toEqual({ state: "could-not-run", lists: { state: "unreadable" }, logged: ["The list cannot be read: Error ENOENT"] });
     const path = join(folder(), "list.json");
     writeFileSync(path, "{");
-    expect(await answerOf(path, skill(LIBRARY))).toEqual({ state: "could-not-run", lists: { state: "unreadable" }, logged: ["The list cannot be read: SyntaxError"] });
+    expect(await answerOf(path, skill(LIBRARY), NO_HINTS_FIELD)).toEqual({ state: "could-not-run", lists: { state: "unreadable" }, logged: ["The list cannot be read: SyntaxError"] });
   });
 
   it("names a library that the list holds, with the day of the list", async () => {
@@ -453,7 +458,7 @@ describe("the answer of the service about its list", () => {
 
   it("does not run with a list that is not in the form, and logs the place and the rule only", async () => {
     const path = listFile({ "made-up-library": [critical()], "secret-name": [critical({ versions: ["secret text"] })] });
-    expect(await answerOf(path, skill(LIBRARY))).toEqual({
+    expect(await answerOf(path, skill(LIBRARY), NO_HINTS_FIELD)).toEqual({
       state: "could-not-run", lists: { state: "unreadable" }, logged: ["The list cannot be read: package 2, entry 1: a listed version is a plain version"],
     });
   });
@@ -497,7 +502,7 @@ describe("the answer of the service about its list", () => {
   });
 
   it("says that the list was not run, where the package cannot be read", async () => {
-    const answer = await answerOf(listFile({ "made-up-library": [critical()] }), Buffer.from("no archive"));
+    const answer = await answerOf(listFile({ "made-up-library": [critical()] }), Buffer.from("no archive"), NO_HINTS_FIELD);
     expect([answer.state, answer.lists, answer.findings.map(([rule]) => rule)]).toEqual(["checked", { state: "not-run" }, ["archive.invalid-archive"]]);
   });
 });

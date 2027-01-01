@@ -103,8 +103,9 @@ describe("the rights hint", () => {
     ["a number", 42],
     ["null", null],
     ["a text", "nango"],
-  ])("has nothing where `cinatra` is %s", async (_label, cinatra) => {
-    expect(await hintsOf(tarball({ "package.json": JSON.stringify({ name: "@example-org/sample", bugs: "https://example.com/issues", cinatra }), "register.mjs": "x.nango" }))).toEqual([]);
+  ])("has no rights hint where `cinatra` is %s", async (_label, cinatra) => {
+    // The package names no support address: that hint is the whole answer.
+    expect(await hintsOf(tarball({ "package.json": JSON.stringify({ name: "@example-org/sample", cinatra }), "register.mjs": "x.nango" }))).toEqual([{ code: "no_support_address" }]);
   });
 
   it("takes from the list of rights only the texts that name a port", async () => {
