@@ -216,13 +216,13 @@ async function readAgentInstanceIdentity(
     const { runReaderFromSession } = await import("@cinatra-ai/agents/run-reader");
     const session = await getAuthSession();
     if (!session) return { kind: "unknown" };
-    const actorUserId = session.user?.id ?? null;
     const { readAgentTemplateBySlug, readAgentRunById } = await import(
       "@cinatra-ai/agents/store"
     );
+    const { resolveTemplateVisibilityActor } = await import("@cinatra-ai/agents/auth-policy");
     const template = await readAgentTemplateBySlug(
       params.vendor + "/" + params.packageName,
-      { actorUserId, includeNonPublished: true },
+      await resolveTemplateVisibilityActor(session),
     );
     if (!template) return { kind: "not-found" };
     let run;
