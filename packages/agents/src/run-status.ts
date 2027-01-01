@@ -1576,8 +1576,9 @@ function beginsItsLine(text: string, drawnTo: number, offset: number): boolean {
   let least = 0;
   let most = 0;
   let quoted = false; // an open quote block goes on until a blank line or a fence
-  // The lines above as the chat reads them (`normalizeCoreMarkdown`): " • " starts a line, and it is a list item.
-  const above = earlier.join("\n").replace(/([^\n]) • /g, "$1\n• ").replace(/^• /gm, "- ");
+  // The lines above as the chat reads them: the four list rules of `normalizeCoreMarkdown`, in its order.
+  const above = earlier.join("\n").replace(/([^\n]) • /g, "$1\n• ").replace(/^• /gm, "- ")
+    .replace(/^•\n(?=[^\n])/gm, "- ").replace(/^(\d+\.)\n(?=[^\n])/gm, "$1 ");
   for (const before of above.split("\n")) {
     const mark = /^(\s*(?:(?:[-*+]|\d+[.)])\s+)*)(`{3,}(?=[^`\n]*$)|~{3,})([^\n]*)$/.exec(before);
     if (fence) {
