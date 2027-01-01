@@ -85,9 +85,10 @@ describe("receipt failures cannot turn the pre-send capture into a continued gat
   it("the public void and internal UUID capture share the same single insert",async()=>{
     const input={runId:run.id,agentId:"agent",stepKey:"old-task",message:""};
     expect(await writeHitlPrompt(input)).toBeUndefined();
-    const id=await captureHitlPromptForContinue(input);
+    const id=await captureHitlPromptForContinue({...input,answeredBy:"person"});
     expect(ports.rows).toHaveLength(2);expect(id).toBe(ports.rows[1].id);
     expect(ports.rows[0].id).not.toBe(id);
+    expect(ports.rows.map((row)=>row.answeredBy)).toEqual([null,"person"]);
   });
   it("does not acknowledge a failed send and never reopens an on-wire gate",async()=>{
     ports.send.mockRejectedValue(new Error("uncertain send"));

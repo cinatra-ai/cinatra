@@ -456,6 +456,18 @@ function registerDeclaredArtifactTypes(
       );
     }
     const recordAddressPath = recordAddress.ok ? recordAddress.path : null;
+    // The record identity the schema declares, read as for a claim-governed type.
+    const declaresIdentity = claim.schema !== undefined && Object.hasOwn(claim.schema, CLAIM_IDENTITY_KEYWORD);
+    const identityFields = declaresIdentity ? claimIdentityFields(claim.schema!) : null;
+    if (declaresIdentity && !identityFields) {
+      console.warn(
+        `[artifacts:bridge] ${packageName} type '${claim.type}' declares a malformed ${CLAIM_IDENTITY_KEYWORD} ` +
+          "(it must list distinct fields that the schema's properties declare) — registered without that identity",
+      );
+    }
+    const identity = identityFields
+      ? { identityKey: claimIdentityKey(identityFields), identityKeyIsExact: true as const }
+      : undefined;
     objectTypeRegistry.register(
       {
         type: claim.type,
@@ -463,6 +475,7 @@ function registerDeclaredArtifactTypes(
         schema,
         ...(publishedFields.length > 0 ? { publishedFields } : {}),
         ...(recordAddressPath !== null ? { recordAddressPath } : {}),
+        ...identity,
         lifecycle: {
           sources: ["agent", "user", "import"],
           mutableBy: ["agent", "user"],

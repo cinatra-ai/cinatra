@@ -625,6 +625,7 @@ export function serializeTemplate(input: CreateAgentTemplateInput) {
     // backfill covers legacy rows.
     ownerLevel: input.ownerLevel ?? null,
     ownerId: input.ownerId ?? null,
+    installedFor: input.installedFor ?? null,
     creatorId: input.creatorId ?? null,
     name: input.name,
     description: input.description ?? null,
@@ -727,6 +728,7 @@ export function deserializeTemplate(row: typeof agentTemplates.$inferSelect): Ag
     orgId: row.orgId,
     ownerLevel: row.ownerLevel ?? null,
     ownerId: row.ownerId ?? null,
+    installedFor: row.installedFor ?? null,
     creatorId: row.creatorId,
     name: row.name,
     description: row.description,

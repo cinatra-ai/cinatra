@@ -1131,6 +1131,11 @@ export type UploadChatAttachmentsResult = {
   refusals: ChatAttachmentRefusal[];
 };
 
+/** Is the id the same in a header and in a web address? Only then does the page ask for
+ *  the file to belong to the chat (cinatra#7751). The upload route checks it again. */
+const isPlainThreadId = (id: string): boolean =>
+  id.length <= 256 && encodeURIComponent(id) === id && id !== "." && id !== "..";
+
 export type UploadChatAttachmentsOptions = {
   /** The active chat thread id — sent as `X-Artifact-Chat-Thread-Id` so the
    *  server's classifier-signals composer captures the conversation context.
@@ -1180,6 +1185,8 @@ export async function uploadChatAttachments(
           "X-Artifact-Title": file.name,
           // Opt-in chat-context signal — only when a thread id is known.
           ...(threadId ? { "X-Artifact-Chat-Thread-Id": threadId } : {}),
+          // The file belongs to the project of this chat. Without it the file is private.
+          ...(threadId && isPlainThreadId(threadId) ? { "X-Artifact-In-Chat": "1" } : {}),
           // Built at call time, never held — see the options doc.
           ...(options.authHeaders?.() ?? {}),
         },

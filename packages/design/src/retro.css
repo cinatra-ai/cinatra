@@ -45,8 +45,8 @@
  * did there: it wins against each utility, also a utility that a call site
  * sets. It names the retro pack first, then the element: a slot, an element
  * of the page (a heading, a field) or a class of the host (the sidebar
- * brand). The legacy class `.cinatra` (the light frame of the review island)
- * keeps its place in the light-mode list. No other stylesheet of the
+ * brand). A light frame inside the document (the review island) takes the
+ * light-mode rules by its own `data-mode` (cinatra#7928). No other stylesheet of the
  * application names a pack in a selector, except the token blocks
  * (`scan-theme-names` holds that).
  *
@@ -2344,19 +2344,19 @@
    would win against it. h2 and h3 take the heading role of the pack
    (`font-heading`, Archivo: `--font-display`, which reads the face that
    fonts.css sets per pack, cinatra#5875). */
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h2,
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h3 {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h2,
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h3 {
   font-family: var(--font-display);
 }
 
 /* Outline button (a button or an asChild link), light mode: a white ground
    in place of the page ground (cinatra#5927). */
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"],
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"],
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background {
   background: var(--surface-strong);
 }
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
   background: var(--surface-muted);
 }
 
@@ -2364,22 +2364,22 @@
    textarea in an input group is not in the list: the group draws one surface
    across the addon and the field. The host gives the same ground to the
    select in each pack. */
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="input-group"],
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="select-trigger"] {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="input-group"],
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="select-trigger"] {
   background: var(--surface-strong);
   box-shadow: none;
 }
 
 /* Sidebar header, light mode: the mark and the wordmark in the logo ink. */
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
   color: var(--logo-color);
 }
 
 /* Sidebar brand wordmark, light mode: the heading role of the pack
    (`--font-display`, cinatra#5875). */
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .sidebar-brand {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .sidebar-brand {
   font-family: var(--font-display);
   font-weight: 600;
   font-size: 20px;
@@ -2487,6 +2487,14 @@
    badge-drawing-conformance.test.tsx holds the recipe. */
 [data-theme="retro"] [data-slot="badge"][data-variant="secondary"][class~="border-transparent"] {
   border-color: var(--line);
+}
+
+/* The switch row of the menu behind the plus of the prompt field (cinatra#8745):
+   its words start in line with the words beside an icon, 28px in this theme.
+   The class comes from the call site (`pl-8`), so this rule sits outside the
+   layers. */
+[data-theme="retro"] [data-slot="dropdown-menu-checkbox-item"][class~="pl-8"] {
+  padding-left: calc(var(--spacing) * 7);
 }
 
 /* The tile of an extension card without a logo (cinatra#4517): the letter takes
@@ -2823,4 +2831,10 @@
   font-size: var(--text-sm);
   line-height: var(--text-sm--line-height);
   font-weight: var(--font-weight-bold);
+}
+
+/* The number of a rating. The default theme draws it in the grey of its stars;
+   the retro theme keeps the ink beside its own star colour. */
+[data-theme="retro"] :is([data-slot="marketplace-rating-average"], [data-slot="marketplace-rating-value"]) {
+  color: var(--foreground);
 }

@@ -22,21 +22,21 @@ vi.mock("../src/store", () => ({
   }),
 }));
 vi.mock("../src/db", () => ({
-  db: { select: () => ({ from: () => ({ where: () => ({ limit: async () => state.rows }) }) }) },
+  db: { select: () => ({ from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => state.rows }) }) }) }) },
 }));
 
-import { runLiteLlmSync } from "../src/litellm-sync";
 import { computeLlmCostUsd } from "../src/pricing";
 
-// red-first-pin: prices usage from the installed provider's list and follows its next update
 it("prices usage from the installed provider's list and follows its next update", async () => {
+  // red-first-expect: Cannot find module
+  const { runPriceListSync } = await import("../src/price-list-sync");
   const usage = { model: "acme-large", inputTokens: 1_000_000, outputTokens: 1_000_000, cachedInputTokens: 0 };
   expect(await computeLlmCostUsd(usage)).toBeNull();
   for (const inputPerMillion of [1.5, 2]) {
     readPriceList.mockResolvedValue([{
       provider: "acme", model: usage.model, inputPerMillion, outputPerMillion: 9, cachedInputPerMillion: 0.15,
     }]);
-    await runLiteLlmSync();
+    await runPriceListSync();
     expect(state.rows).toEqual([expect.objectContaining({
       modelName: usage.model, source: "litellm", cacheReadPerMillion: "0.15000000",
     })]);

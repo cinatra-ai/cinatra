@@ -26,7 +26,7 @@ import {
   transitionDefaultProviderViaAdministration,
 } from "@/lib/setup-provider-commit";
 import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
-import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
+import { allowedModelIdsFor, type LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 import {
   getExternalMcpServerByIdFresh,
   insertExternalMcpServerStrict,
@@ -50,8 +50,7 @@ import { getConnectorSetupHref } from "@/lib/connectors-registry.server";
 import { randomUUID } from "node:crypto";
 import { saveEmailSystemDevelopmentSettings } from "@/lib/email-system";
 import { saveDevExtensionsSettings } from "@/lib/dev-extensions";
-import { clearAllProviderLogEntries, saveAnthropicLoggingSettings } from "@/lib/logging";
-import { saveMcpLoggingSettings } from "@/lib/mcp-logging";
+import { clearAllProviderLogEntries } from "@/lib/logging";
 import { createNotification } from "@/lib/notifications";
 import {
   importNangoConnection,
@@ -166,17 +165,6 @@ export async function setDefaultImageProviderAction(formData: FormData) {
   redirect("/configuration/llm");
 }
 
-// Explicit OpenAI allow-list for the agent-creation per-purpose override. Kept
-// aligned with the gpt-5 family that `packages/agents/src/agent-creation-review.ts`
-// actually runs. Anthropic uses the connector's `CLAUDE_MODELS` allow-list.
-const AGENT_CREATION_OPENAI_MODELS = [
-  "gpt-5.5",
-  "gpt-5.4",
-  "gpt-5.4-mini",
-  "gpt-5",
-  "gpt-5-mini",
-] as const;
-
 export async function setDefaultProvidersAction(formData: FormData) {
   // This action writes workspace-wide LLM provider/model config and the Anthropic
   // skill-upload governance opt-in (a non-ZDR data residency decision). Require
@@ -222,20 +210,15 @@ export async function setDefaultProvidersAction(formData: FormData) {
       : null;
   if (isAgentCreationPinActive() && validAgentCreationProvider) {
     writeAgentCreationLlmProviderToDatabase(validAgentCreationProvider);
-    // Validate the model against an explicit per-provider allow-list, not
-    // "any non-Claude string", so a crafted POST cannot persist a bogus or
-    // cross-provider model id. The OpenAI list is the agent-creation-relevant
-    // gpt-5 family.
+    // Validate the model against the models the chosen provider's active
+    // connector declares (cinatra#5115), so a crafted POST cannot persist a
+    // bogus or cross-provider model id.
     //
     // Also: if the submitted model is absent/invalid for the chosen provider,
     // CLEAR the stored model rather than leaving a stale value from a previous
     // provider — otherwise switching provider could persist a mismatched
     // (provider, model) pair.
-    const allowed: readonly string[] =
-      validAgentCreationProvider === "anthropic"
-        ? claudeModels
-        : AGENT_CREATION_OPENAI_MODELS;
-    if (agentCreationModel && allowed.includes(agentCreationModel)) {
+    if (agentCreationModel && allowedModelIdsFor(validAgentCreationProvider)?.includes(agentCreationModel)) {
       writeAgentCreationModelToDatabase(agentCreationModel);
     } else {
       // Empty string = "use the provider's adapter default"; never a stale
@@ -531,40 +514,6 @@ export async function deleteExternalMcpServerAction(formData: FormData) {
 // ---------------------------------------------------------------------------
 // Development logging
 // ---------------------------------------------------------------------------
-
-export async function saveDevelopmentLoggingAction(formData: FormData) {
-  // Platform-admin gate (cinatra#2700, epic #2699): this action serves a
-  // `/configuration` surface, and server actions never pass through the
-  // segment layout — so the gate is stated here, before any effect.
-  await requireAdminSession();
-  const anthropicLoggingEnabled =
-    formData.get("anthropicLoggingEnabled") === "on" ||
-    formData.get("anthropicLoggingEnabled") === "true";
-  const openAiLoggingEnabled =
-    formData.get("openAiLoggingEnabled") === "on" ||
-    formData.get("openAiLoggingEnabled") === "true";
-  const mcpLoggingEnabled =
-    formData.get("mcpLoggingEnabled") === "on" ||
-    formData.get("mcpLoggingEnabled") === "true";
-  const geminiLoggingEnabled =
-    formData.get("geminiLoggingEnabled") === "on" ||
-    formData.get("geminiLoggingEnabled") === "true";
-  const apolloLoggingEnabled =
-    formData.get("apolloLoggingEnabled") === "on" ||
-    formData.get("apolloLoggingEnabled") === "true";
-
-  // Connector logging writers resolve from the live surfaces; an absent
-  // connector's toggle is skipped (its row is not rendered on the telemetry
-  // page either — degraded symmetrically).
-  await Promise.all([
-    saveAnthropicLoggingSettings(anthropicLoggingEnabled),
-    getLlmProviderSurface("openai")?.saveLoggingSettings?.(openAiLoggingEnabled),
-    saveMcpLoggingSettings({ serverEnabled: mcpLoggingEnabled, clientEnabled: mcpLoggingEnabled }),
-    getLlmProviderSurface("gemini")?.saveLoggingSettings?.(geminiLoggingEnabled),
-    getLlmProviderSurface("apollo")?.saveLoggingSettings?.(apolloLoggingEnabled),
-  ]);
-  redirect("/configuration/development");
-}
 
 export async function clearDevelopmentLogEntriesAction() {
   // Platform-admin gate (cinatra#2700, epic #2699): this action serves a

@@ -74,8 +74,14 @@ export interface MarketplaceDetailView {
   kindLabel: string;
   /** Price line ("Free, Open Source" / "Free" / a price), or null. */
   cost: string | null;
-  /** SPDX id when open-source, else null. */
+  /** The licence as the publisher declared it, or null. */
   license: string | null;
+  /** The address of the vendor's own license text (https), or null. */
+  licenseUrl?: string | null;
+  /** The vendor's terms of service (https), or null. */
+  termsUrl?: string | null;
+  /** The vendor's privacy policy (https), or null. */
+  privacyUrl?: string | null;
   latestVersion: string | null;
   freshnessAt: string | null;
   installCount: number | null;

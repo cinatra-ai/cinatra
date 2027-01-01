@@ -11,9 +11,10 @@
 //     package that is not read here would never be proven);
 // and it FAILS CLOSED when it finds no connector at all.
 //
-// It calls the exported checks directly, so it needs no `npm pack` per package.
+// It calls the exported checks directly. The source files are the ones npm publishes
+// (cinatra#8725), so npm runs once for each connector.
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +24,9 @@ import { loadLiveRules, CONNECTOR_ARTIFACT_BORDER_FLOOR, CONNECTOR_OBJECT_WRITE_
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 const EXT_ROOT = join(REPO_ROOT, "extensions", "cinatra-ai");
+
+// npm runs once for each of about 30 connectors: 3 seconds each beside installed packages, more on a busy machine.
+vi.setConfig({ testTimeout: 600_000 });
 
 /** The package name of a `cinatra.extensions` entry (`@scope/name`, with or without a version). */
 function packageNameOf(entry) {

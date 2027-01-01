@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 import { codeKey, flowKey, readRecorded, REASONED, SECTIONS } from "../../packages/extensions/check/src/agent-flow-recorded.mjs";
-import { listRows, readSteps, stepsWithoutItem } from "../../packages/extensions/check/src/agent-flow-steps.mjs";
+import { itemRowFaults, listRows, readSteps, stepsWithoutItem } from "../../packages/extensions/check/src/agent-flow-steps.mjs";
 import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
@@ -45,7 +45,7 @@ const FLOW_RE = /^cinatra\/[^/]+\.json$/;
 
 /** The lifecycle code, by repo-relative path. */
 export const CODE_PATTERNS = Object.freeze([
-  /^packages\/agents\/src\/(publish-decision|review|agent-hitl|agentic-run|hitl|run|verification|lifecycle|a2ui|schema-field)[^/]*\.[jt]sx?$/,
+  /^packages\/agents\/src\/(publish-decision|review|agent-hitl|agentic-run|hitl|run|verification|lifecycle|a2ui|schema-field|orchestrator)[^/]*\.[jt]sx?$/,
   /^packages\/agents\/src\/result-renderers\/.+\.[jt]sx?$/,
   /^packages\/chat\/src\/.+\.[jt]sx?$/,
   /^src\/app\/agents\/(.+\/)?review\/.+\.[jt]sx?$/,
@@ -174,7 +174,8 @@ export function scanCode(root) {
  * The pinned packs' flow files that declare list rows, `{ pack, file, count }`; the
  * review and publish steps a flow comes back to, `{ pack, file, step }`; two such
  * steps of one kind in one run, `{ pack, file, first, second }`; the publish
- * steps that show no item, `{ pack, file, step }`; and the packs not read.
+ * steps that show no item, `{ pack, file, step }`; the item rows that nothing fills, as text, and
+ * those whose item the step does not send, `{ pack, file, step, input }`; and the packs not read.
  */
 export function scanFlows(root) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
@@ -184,6 +185,8 @@ export function scanFlows(root) {
   const returns = [];
   const pairs = [];
   const withoutItem = [];
+  const notFilled = [];
+  const notSent = [];
   const twice = [];
   const notRead = [];
   const packs = pinnedPacks(root);
@@ -207,14 +210,17 @@ export function scanFlows(root) {
       for (const step of steps.returns) returns.push({ pack: name, file: e.rel, step });
       for (const two of steps.pairs) pairs.push({ pack: name, file: e.rel, ...two });
       for (const step of stepsWithoutItem(parsed)) withoutItem.push({ pack: name, file: e.rel, step });
+      const rows = itemRowFaults(parsed);
+      for (const { step, input, why } of rows.notFilled) notFilled.push(`${name} :: ${e.rel} :: ${step}, row input ${input} (${why})`);
+      for (const row of rows.notSent) notSent.push({ pack: name, file: e.rel, ...row });
     }
   }
-  return { items, returns, pairs, withoutItem, twice, notRead: notRead.sort(), counts };
+  return { items, returns, pairs, withoutItem, notFilled, notSent, twice, notRead: notRead.sort(), counts };
 }
 
 /**
  * The growth of the recorded list against the base's copy: a new entry or a higher
- * count. `returns`, `pairs` and `withoutItem` are not compared: a new entry there needs a reason instead.
+ * count. `returns`, `pairs`, `withoutItem` and `notSent` are not compared: a new entry there needs a reason instead.
  */
 export function recordedGrowth(base, head) {
   const out = [];
@@ -309,6 +315,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
   fail("one name of a flow leads to two different components. The runtime refuses a name that it loads twice", flows.twice, "+");
   const [returned, paired] = [unlisted(REASONED[0], "comes back to one review or publish step"), unlisted(REASONED[1], "one run can pass both")];
   const noItem = unlisted(REASONED[2], "shows no item");
+  const unsent = unlisted(REASONED[3], "the step does not send it");
   fail(
     "a flow can reach one review or publish step more than once. One item gets one review and one publish card, in one whole revision. " +
       `When the flow has to come back, for example with a new revision after a refusal, record the step with its reason under "returns" in ${RECORDED_REL}`,
@@ -327,6 +334,18 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
     noItem,
     "+",
   );
+  fail(
+    "the publish card shows no item in its item row. The stop in front of a publish step takes the values of the card from the data edges into the step, and the row reads a list of items: " +
+      "declare the input as a list and lead a data edge into it",
+    flows.notFilled,
+    "+",
+  );
+  fail(
+    "a publish step does not send the item that its card shows. Use the input of the item row in the call of the step: in data.input of a passthrough call, in data.user or data.system of a call of the model. " +
+      `When the call names the item in another way, record the row with its reason under "notSent" in ${RECORDED_REL}`,
+    unsent,
+    "+",
+  );
   fail(`the lifecycle draws or is handed the content of an item in a place that is not on the list. ${WHAT_TO_DO}`, more.sort(), "+");
   fail(`a listed place is gone (lower or remove its entry in ${RECORDED_REL})`, fewer.sort(), "-");
   fail(`a step recorded ahead is at the pin now (remove "ahead" from its entry in ${RECORDED_REL}; the entry stays)`, arrived.sort(), "!");
@@ -342,9 +361,9 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
 
 /** What is found, as list entries (`--census`). */
 export function census(repoRoot = REPO_ROOT) {
-  const { items, returns, pairs, withoutItem } = scanFlows(repoRoot);
+  const { items, returns, pairs, withoutItem, notSent } = scanFlows(repoRoot);
   const withIssue = (e) => ({ ...e, issue: ISSUE });
-  return { code: scanCode(repoRoot).items.map(withIssue), flows: items.map(withIssue), returns: returns.map(withIssue), pairs: pairs.map(withIssue), withoutItem: withoutItem.map(withIssue) };
+  return { code: scanCode(repoRoot).items.map(withIssue), flows: items.map(withIssue), returns: returns.map(withIssue), pairs: pairs.map(withIssue), withoutItem: withoutItem.map(withIssue), notSent: notSent.map(withIssue) };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

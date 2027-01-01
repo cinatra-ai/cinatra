@@ -33,7 +33,7 @@
 
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { mcpRequestContextStorage, type PersonOfCall } from "@cinatra-ai/mcp-server/request-context";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
 /** The transport-verified axes an in-process primitive actor envelope carries. */
 export type FrameRoleHintsEnvelope = {
@@ -144,17 +144,6 @@ export function hasBorrowedUserId(actor: CallerEnvelope | null | undefined): boo
 }
 
 /**
- * The person who makes the call, or null: the one the transport found, when the
- * envelope is the one of that call. A call without a request has none, and neither has
- * one that another caller makes inside the request.
- */
-export function personWhoCalls(actor: CallerEnvelope | null | undefined): PersonOfCall | null {
-  const person = mcpRequestContextStorage.getStore()?.personOfCall;
-  const isOwnEnvelope = actor?.actorType === "model" || actor?.actorType === "human";
-  return person && isOwnEnvelope && actor.userId === person.userId ? person : null;
-}
-
-/**
  * THE PLATFORM ROLE OF A CALL. It comes from the caller's own identity:
  *
  *   1. the role the envelope states, `member` included;
@@ -192,7 +181,12 @@ export async function resolveCallerPlatformRole(
   }
 }
 
-type CallerRights = Pick<ActorRoleHints, "platformRole" | "orgRole" | "teamIds" | "teamRoles" | "projectGrants"> & { roleNames?: string[] };
+export const callerRightsReadFailed = Symbol("callerRightsReadFailed");
+
+type CallerRights = Pick<ActorRoleHints, "platformRole" | "orgRole" | "teamIds" | "teamRoles" | "projectGrants"> & {
+  roleNames?: string[];
+  [callerRightsReadFailed]?: true;
+};
 
 /**
  * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the
@@ -228,7 +222,7 @@ export async function resolveCallerRights(
     const roleNames = await resolveEffectiveRoleNamesForUser(userId, orgId);
     return { ...rights, ...roles, teamIds, projectGrants, roleNames };
   } catch {
-    return rights;
+    return { ...rights, [callerRightsReadFailed]: true };
   }
 }
 

@@ -37,11 +37,23 @@ describe("evaluateChatThreadAccess", () => {
     ).toBe(false);
   });
 
-  it("allows another user's thread only for a platform admin", () => {
+  it("DENIES another user's personal thread to a platform admin too", () => {
     expect(
       evaluateChatThreadAccess({
         ownerUserId: OTHER,
         teamId: null,
+        actorUserId: ACTOR,
+        isPlatformAdmin: true,
+        isActorTeamMember: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("allows a team thread for a platform admin who is not in the team", () => {
+    expect(
+      evaluateChatThreadAccess({
+        ownerUserId: null,
+        teamId: "team-1",
         actorUserId: ACTOR,
         isPlatformAdmin: true,
         isActorTeamMember: false,

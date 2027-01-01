@@ -34,9 +34,8 @@ import {
  * seeded value is deliberately NOT its first option, so a driver that read a
  * fallback/default instead of the hydrated config value REDS.
  *
- * SEEDING NOTE: the connector is seeded NOT connected — both the form's
- * `initialConnected` (host readiness, which decides the buttons per §II)
- * and the status card's badge seed. Every action therefore witnesses a REAL
+ * SEEDING NOTE: the connector is seeded NOT connected — the form's buttons and
+ * the status card read one state. Every action therefore witnesses a REAL
  * transition out of the seeded state rather than re-asserting the state it
  * started in: `connect -> connected` flips the form connected (Disconnect and
  * Save take the place of Connect), `disconnect -> confirming` opens its
@@ -217,6 +216,12 @@ const INITIAL_VALUES: Record<string, string> = {
 };
 
 /**
+ * The page starts as not connected. There is no connection to read behind it, so
+ * the reading is unknown: the refresh after an action then leaves the state alone.
+ */
+const NOT_CONNECTED = { connected: false, unknown: true } as const;
+
+/**
  * One mount of the §II setup page. `variant` selects the surface state the
  * manifest requires on BOTH `connector-setup` and `connector-config-tab`:
  * `populated` (ready) plus the `loading` / `error` variants, each rendered by
@@ -241,13 +246,13 @@ export function ConnectorSetupConformanceFixture({
         surface={parsed.surface}
         omitFieldKinds={["status-probe"]}
         initialValues={INITIAL_VALUES}
+        reading={NOT_CONNECTED}
         conformanceId="connector-setup"
         conformanceState={variant === "populated" ? "ready" : variant}
         aside={
           <ConnectorStatusProbeCard
             installId={CONNECTOR_SETUP_INSTALL_ID}
             actionId="connectionStatus"
-            initialConnected={false}
           />
         }
       />

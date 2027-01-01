@@ -11,8 +11,8 @@ const VALUES = {
   artifactUiReservedSlots: ["card", "inline"],
   artifactUiAbiVersion: 1,
   artifactUiRegistryItemTypes: ["registry:ui", "registry:lib"],
-  artifactUiSdkAbiRange: "^2.26.0",
-  sdkAbiVersion: "2.26.0",
+  artifactUiSdkAbiRange: "^2.30.0",
+  sdkAbiVersion: "2.30.0",
   artifactWritingHostPorts: ["objects"],
   hostDesignPrimitivesModule: "@cinatra-ai/design-primitives",
   hostDashboardCompositionModule: "@cinatra-ai/sdk-dashboard/components",
@@ -33,4 +33,16 @@ export function builtInRules() {
   return Object.fromEntries(
     Object.entries(VALUES).map(([name, value]) => [name, SETS.includes(name) ? new Set(value) : Array.isArray(value) ? [...value] : value]),
   );
+}
+
+/**
+ * The setup surface a manifest declares (`cinatra.uiSurface`), or null. A
+ * "bundled-react" page is built with the application: a connector that declares
+ * it is refused at an installation from the registry (cinatra#7704).
+ * @param {unknown} manifest
+ * @returns {"schema-config" | "bundled-react" | null}
+ */
+export function declaredUiSurface(manifest) {
+  const surface = /** @type {any} */ (manifest)?.cinatra?.uiSurface;
+  return surface === "schema-config" || surface === "bundled-react" ? surface : null;
 }

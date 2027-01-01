@@ -19,9 +19,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const listed: { packageName: string; name: string; resolvedVersion: string | null; handler: () => unknown }[] = [];
 const planned: unknown[] = [];
+/** What was refused as a refusal before the handler (cinatra#7272). */
+const recorded: string[] = [];
 
 vi.mock("@/lib/extension-mcp-registry", () => ({
   listExtensionMcpTools: () => listed,
+  refuseRegistration: (error: Error) => { recorded.push(error.message); throw error; },
   UNRESOLVED_EXTENSION_VERSION: "0.0.0-unresolved",
 }));
 vi.mock("@/lib/extension-edge-bound-serving", () => ({
@@ -58,6 +61,7 @@ describe("dispatchAuthorizedExtensionPrimitive", () => {
   beforeEach(() => {
     listed.length = 0;
     planned.length = 0;
+    recorded.length = 0;
   });
 
   const registration = (resolvedVersion: string | null, tag = "a") => ({
@@ -92,6 +96,32 @@ describe("dispatchAuthorizedExtensionPrimitive", () => {
     expect(asked).toBeTypeOf("function");
     asked!();
     expect(beforeHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["carries no registration", null, false, /carries no authorized registration/],
+    ["is not registered any more", "2.4.0", false, /no longer the registered default/],
+    ["moved to another version", "2.5.0", true, /now resolves to 2\.5\.0/],
+  ])("refuses a target that %s as a refusal before the handler", async (_what, version, live, message) => {
+    const target = version === null ? undefined : registration(version);
+    if (live) listed.push(target!);
+    const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+    await expect(dispatchAuthorizedExtensionPrimitive(
+      { kind: "extension-default", packageName: PKG, version: "2.4.0", name: "acme_thing_list", registration: target }, {}))
+      .rejects.toThrow(message);
+    expect(planned).toEqual([]);
+    expect(recorded).toEqual([expect.stringMatching(message)]);
+  });
+
+  it("refuses a registration that is gone at the last look as a refusal before the handler", async () => {
+    const authorized = registration("2.4.0");
+    listed.push(authorized);
+    const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+    await dispatchAuthorizedExtensionPrimitive(
+      { kind: "extension-default", packageName: PKG, version: "2.4.0", name: "acme_thing_list", registration: authorized }, {});
+    listed.length = 0;
+    expect((planned[0] as { beforeHandler: () => void }).beforeHandler).toThrow(/no longer the registered default/);
+    expect(recorded).toHaveLength(1);
   });
 
   it("REFUSES when the authorized DEFAULT registration resolves to another version than the target", async () => {

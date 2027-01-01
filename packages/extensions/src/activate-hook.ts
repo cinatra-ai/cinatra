@@ -1,6 +1,7 @@
 import "server-only";
 import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import type { InstalledExtension } from "./canonical-types";
+import type { InstallCheckAnswer } from "./manifest-dependencies";
 
 // Hot-activate seam (the activation half — symmetric to
 // `capability-teardown-hook.ts`, the teardown half).
@@ -65,6 +66,8 @@ export type ExtensionActivateResult = {
    * last step, so a failure before that leaves the row's declaration as it was.
    */
   assistant?: { activeDigest: string; declaration: ResolvedAssistantDeclaration | null };
+  /** What the answer of the install says of the extension check, when the pipeline ran it. */
+  checkWarnings?: InstallCheckAnswer;
   /** Machine-readable reason when `activated` is false (e.g. "no-host-hook",
    *  "not-trusted", "no-server-entry", an activation reason, or an error tag). */
   reason?: string;

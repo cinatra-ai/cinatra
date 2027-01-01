@@ -29,6 +29,20 @@ setTypeScriptParserLoader(() => createRequire(import.meta.url)("typescript"));
 // ---------------------------------------------------------------------------
 
 /**
+ * The agents whose caller always fills a hidden input, for `flow.hidden-input-not-supplied`:
+ * a copy of OAS_RUNTIME_014_EXEMPTIONS (scripts/extensions/platform-supplied-flow-inputs.mjs,
+ * which gives the reason of each). The check of an extension repository checks out this file
+ * and not that one; scripts/extensions/__tests__/agent-flow-written-rules.test.mjs fails when the
+ * two differ.
+ */
+export const HIDDEN_INPUTS_FILLED_BY_CALLERS = Object.freeze({
+  "@cinatra-ai/email-drafting-agent": Object.freeze(["campaignId", "confirmedRecipients"]),
+  "@cinatra-ai/email-follow-up-agent": Object.freeze(["campaignId"]),
+  "@cinatra-ai/email-test-delivery-agent": Object.freeze(["campaignId"]),
+  "@cinatra-ai/context-selection-agent": Object.freeze(["parentPackageName", "parentRunId", "slotId"]),
+});
+
+/**
  * Deny-by-default source rules (cinatra#981 node:fs ban, cinatra#982
  * process.env ban). Each entry is `"<packageName>:<posix-relative-path>"` —
  * an explicit, auditable, single-place exception list rather than a
@@ -458,6 +472,7 @@ export function loadLiveRules(sdkRepoRoot) {
     llmSkillDeliveryTransports: new Set(llmSkillDeliveryTransports),
     sdkExtensionsExports: Object.keys(sdkExtensionsPkg.exports ?? {}),
     sdkUiExports: Object.keys(sdkUiPkg.exports ?? {}),
+    hiddenInputsFilledByCallers: HIDDEN_INPUTS_FILLED_BY_CALLERS,
   };
 }
 
@@ -492,7 +507,8 @@ export function loadLiveRules(sdkRepoRoot) {
 // that accepts `..`) and packs the bundled dependencies it names. The run is not
 // started, and the consumers fall back, when the manifest declares `workspaces`,
 // `bundleDependencies` or `bundledDependencies`, or names a `files`, `main` or
-// `bin` path with a `..` segment or a drive letter (`packlistRunRefusal`).
+// `bin` path with a `..` segment or a drive letter, or has a name or version that is no
+// plain part of a file name (`packlistRunRefusal`).
 // A run takes about a second; on a busy CI runner it can take ten or more, and
 // a timeout there is a failed check, so the limit only ends a run that hangs.
 export const PACKLIST_RUN_TIMEOUT_MS = 60_000;
@@ -513,6 +529,8 @@ export function packlistRunEnv(home) {
     npm_config_audit: "false",
     npm_config_fund: "false",
     npm_config_offline: "true",
+    // Corepack takes its own default npm, not one that the package folder names.
+    COREPACK_ENABLE_PROJECT_SPEC: "0",
   };
   if (process.platform === "win32") {
     env.TEMP = home;
@@ -521,6 +539,9 @@ export function packlistRunEnv(home) {
   }
   return env;
 }
+
+// npm names the archive `<name>-<version>.tgz`: a name with at most its scope before a "/", and a version without one.
+const isPlainPart = (value, scope) => value === undefined || (typeof value === "string" && !/[\\/]/.test(value.replace(scope, "")));
 
 // npm reads a leading "/" in these paths as the package root (npm-packlist
 // joins a `files` entry to the folder and writes `!/<main>`), so only a ".."
@@ -538,6 +559,7 @@ export function packlistRunRefusal(pkgDir) {
   if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) return "package.json is not an object";
   const declared = ["workspaces", "bundleDependencies", "bundledDependencies"].filter((k) => k in pkg);
   if (declared.length > 0) return `the dry run is not started for a package that declares ${declared.join(", ")}`;
+  if (!isPlainPart(pkg.name, /^@[^\\/]+\//) || !isPlainPart(pkg.version, "")) return "the dry run is not started for a package that has no plain name and version";
   const paths = [
     ...(Array.isArray(pkg.files) ? pkg.files : []),
     pkg.main,
@@ -569,6 +591,9 @@ function packedFiles(home, run) {
   return files;
 }
 
+/** Does package.json of the folder `pkgDir` declare a script `prepare`? The file was read before (`packlistRunRefusal`). */
+const declaresPrepare = (pkgDir) => JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).scripts?.prepare !== undefined;
+
 /** @param {{ timeoutMs?: number }} [options] */
 export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } = {}) {
   let result;
@@ -590,6 +615,12 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
         maxBuffer: PACKLIST_RUN_MAX_OUTPUT_BYTES,
         windowsHide: true,
       });
+    // The list of a package that declares `prepare` is made with npm 11 or newer. Both runs start in
+    // the package folder, because a version manager can choose npm by the folder.
+    if (declaresPrepare(pkgDir)) {
+      const version = run("npm", ["--version", "--location=global"], pkgDir).trim();
+      if (!(Number.parseInt(version, 10) >= 11)) throw new Error(`the list of this package needs npm 11 or newer, not ${version}`);
+    }
     run("npm", [...PACKLIST_RUN_ARGS, `--pack-destination=${home}`], pkgDir);
     result = { files: packedFiles(home, run), error: null };
   } catch (err) {

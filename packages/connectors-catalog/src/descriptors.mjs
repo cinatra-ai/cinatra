@@ -6,10 +6,10 @@
 // loaders are attached server-side in the registry, NOT here, so the plain-Node
 // CLI importer never pulls in `@/lib/database` and friends.
 //
-// New connectors require: descriptor here + tsconfig path alias for the setup-page
-// subpath + a loader-map entry in `src/lib/connector-setup-pages.ts` + an extension
-// package at `extensions/cinatra-ai/<slug>/`. The setup-pages-parity host test fails
-// fast if any descriptor lacks a corresponding setup-page loader.
+// The three lookups also cover built-in connectors that declare a connection key
+// and have a setup page or a schema-config surface. They need no hand entry here
+// (cinatra#5317), except one that declares `consumesConnectionFrom` or
+// `connectionConfigurationOnly`.
 //
 // IDENTITY SURFACE (identity-surface ruling, "accept the normal"):
 // this file IS the single SANCTIONED hand-maintained slug -> packageId catalog.
@@ -244,9 +244,22 @@ export const CONNECTOR_DESCRIPTORS = RAW_DESCRIPTORS.map((d) => ({
   packageId: packageIdForSlug(d.slug),
 }));
 
-/** @returns {ConnectorDescriptor[]} defensive copy */
+// The server map publishes only additions. The CLI uses the hand entries alone.
+export const BUILT_IN_CONNECTOR_DESCRIPTORS_KEY = "cinatra.built-in-connector-descriptors";
+
+/** @returns {ConnectorDescriptor[]} */
+function descriptors() {
+  const builtIns = globalThis[Symbol.for(BUILT_IN_CONNECTOR_DESCRIPTORS_KEY)] ?? [];
+  return [...CONNECTOR_DESCRIPTORS, ...builtIns];
+}
+
+/**
+ * The connectors of the catalog: the hand entries, then the built-in ones that the
+ * server map publishes (see the head of this file).
+ * @returns {ConnectorDescriptor[]} defensive copy
+ */
 export function listConnectorDescriptors() {
-  return CONNECTOR_DESCRIPTORS.map((d) => ({
+  return descriptors().map((d) => ({
     ...d,
     mcpPrimitivePrefixes: [...d.mcpPrimitivePrefixes],
   }));
@@ -254,10 +267,10 @@ export function listConnectorDescriptors() {
 
 /** @returns {ConnectorDescriptor | undefined} */
 export function getConnectorDescriptorByPackageId(packageId) {
-  return CONNECTOR_DESCRIPTORS.find((d) => d.packageId === packageId);
+  return descriptors().find((d) => d.packageId === packageId);
 }
 
 /** @returns {ConnectorDescriptor | undefined} */
 export function getConnectorDescriptorBySlug(slug) {
-  return CONNECTOR_DESCRIPTORS.find((d) => d.slug === slug);
+  return descriptors().find((d) => d.slug === slug);
 }

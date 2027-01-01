@@ -49,6 +49,7 @@
       "crossesNone": "Names the list a person picks from inside the run; it reads no setting made on a lifecycle screen."
     },
     "contextSlots": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "context",
@@ -281,6 +282,10 @@
           "tests": [
             {
               "file": "src/lib/artifacts/__tests__/context-route-multivendor-oas.test.ts",
+              "name": "a call of an embedded agent's step binds the declaring package and its signed slots on both routes"
+            },
+            {
+              "file": "src/lib/artifacts/__tests__/context-route-multivendor-oas.test.ts",
               "name": "accepts the mounted %s step without a parent install"
             }
           ]
@@ -291,6 +296,7 @@
       "crossesNone": "The version a definition or a copy says it has; it selects no setting."
     },
     "parentSatisfiedContextSlots": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "context",

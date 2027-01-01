@@ -816,6 +816,21 @@ export type HostYouTubeConnectionService = {
  */
 export type HostInstanceConnectionGateService = {
   /**
+   * Use a saved connection for the current call. The host reads the person and
+   * the organization from the call itself and decides whether they may use the
+   * connection, runs `read` (the connector's own read of what it needs, such as
+   * the key), decides once more, and only then resolves with what `read` gave.
+   * The connector key must be declared by the asking connector alone. A call that
+   * the person makes is answered; a call of an agent run, of a job, between agents or of the public
+   * website widget is refused, and so is a confirmed held call. A connection
+   * without a recorded owner is refused. THROWS on deny (classify with
+   * `isConnectionUseDenied`).
+   */
+  withConnectionForCurrentCall<T>(
+    input: { connectorKey: string; connectionId: string; source: string },
+    read: () => Promise<T>,
+  ): Promise<T>;
+  /**
    * Idempotent identity self-heal at an instance-import/save seam: read the
    * identity row for the connection, seeding it when absent (from the
    * instance's own `{orgId, runBy}` binding when complete, else the
@@ -1544,6 +1559,32 @@ export type LlmProviderSurface = {
     model: string; inputPerMillion?: number; outputPerMillion?: number;
     cachedInputPerMillion?: number; perImageUsd?: number; batchMultiplier?: number; asOf: string;
   }>;
+  /**
+   * KEY FROM THE ENVIRONMENT (ABI 2.30.0, cinatra#5114). OPTIONAL: stores this
+   * key as the provider's connection if none is stored yet. The host calls it
+   * at boot, outside a request and without a signed-in person.
+   *
+   *  - `"stored"`: no key was stored; this one now is.
+   *  - `"kept"`: a key was stored already. Neither the key nor the ids were
+   *    written. A stored key that cannot be read (it does not decrypt) counts as
+   *    stored: the environment never replaces it silently. A key that the
+   *    connector holds elsewhere, and that its calls use before this one, is
+   *    kept also with `replace`.
+   *  - `"replaced"`: a key was stored and `replace` was true; this one took its
+   *    place. Only an operator's explicit setting makes the host pass `replace`.
+   *
+   * An id that is not given leaves the stored one as it is. The connector seals
+   * the key at rest as it does for a key saved in the interface. It may ask the
+   * provider about the key and note the result; a failed check changes no answer
+   * and is not thrown. It throws when the write fails; neither the error nor a
+   * log line may contain the key.
+   */
+  storeEnvironmentKey?(input: {
+    apiKey: string;
+    projectId?: string;
+    organizationId?: string;
+    replace?: boolean;
+  }): Promise<"stored" | "replaced" | "kept">;
 };
 
 /**

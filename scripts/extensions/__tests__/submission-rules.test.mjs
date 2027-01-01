@@ -186,6 +186,7 @@ const keyBlock = (type = "PRIVATE KEY", headers = [], size = 160) => {
 };
 const ENCRYPTED = keyBlock("RSA PRIVATE KEY", ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0A1B2C3D4E5F60718293A4B5C6D7E8F9", ""]);
 const SHORT = keyBlock("EC PRIVATE KEY", [], 40);
+const PGP = keyBlock("PGP PRIVATE KEY BLOCK", ["Comment: Alice's backup", ""]).toSpliced(-1, 0, "=k7Q2");
 const [FIRST, ...REST] = keyBlock();
 const LAST = REST.at(-1);
 const [HALF, NEARLY] = ["k7Q2".repeat(5), "k7Q2".repeat(10).slice(1)];
@@ -194,6 +195,10 @@ describe("private keys", () => {
   it.each([
     ...["PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "OPENSSH PRIVATE KEY", "X9.42 DH PRIVATE KEY", "Made_up-kind (of 1) PRIVATE KEY"].map((type) => [`a key of the type ${type}`, keyBlock(type)]),
     ["an encrypted key with its headers", ENCRYPTED],
+    ["a PGP private key block", keyBlock("PGP PRIVATE KEY BLOCK", [], 40)],
+    ["a PGP private key block with its headers and its check sum", PGP],
+    ["a PGP private key block behind comment marks", PGP.map((line) => `# ${line}`)],
+    ["a PGP private key block in a list of texts", PGP.map((line) => `  "${line}",`)],
     ["a key with a header whose name holds other signs", keyBlock("PRIVATE KEY", ["X_Key.Id: made up"])],
     ["a key with a header behind its text", [FIRST, REST[0], "Comment: made up", LAST]],
     ["a key with a header that opens a public key", keyBlock("PRIVATE KEY", [`Comment: ${keyBlock("PUBLIC KEY")[0]}`])],
@@ -235,6 +240,11 @@ describe("private keys", () => {
     ["opening words with another key between them and their closing words", [FIRST, ENCRYPTED[0], REST[0], LAST]],
     ...[[FIRST.slice(1), ...REST], [FIRST.slice(0, -1), ...REST], [FIRST, ...REST.slice(0, -1), LAST.slice(1)], [FIRST, ...REST.slice(0, -1), LAST.slice(0, -1)]]
       .map((lines, at) => [`four hyphens in place ${at + 1} of four`, lines]),
+    ["a PGP private key block with 39 signs", keyBlock("PGP PRIVATE KEY BLOCK", [], 39)],
+    ["dots in place of the text of a PGP private key block", [PGP[0], "...", PGP.at(-1)]],
+    ["a PGP private key block with the closing words of a key without the last word", [...PGP.slice(0, -1), keyBlock("PGP PRIVATE KEY").at(-1)]],
+    ["a key with the opening words of a PGP private key block before its text", [FIRST, PGP[0], ...REST]],
+    ["a PGP public key block", keyBlock("PGP PUBLIC KEY BLOCK")],
     ["a public key", keyBlock("PUBLIC KEY")],
     ["a certificate", keyBlock("CERTIFICATE")],
   ])("says nothing of %s", async (_what, lines) => {
@@ -269,10 +279,10 @@ describe("private keys", () => {
   it.each(["", " \t ", ...JOINS.flatMap((sign) => [sign, ` ${sign}`, `${sign} `, ` \t ${sign} \t `])])("count the signs of a quoted line with %j behind it", async (behind) => {
     expect(await scan("a.txt", behindQuotes(behind))).toEqual([secret("a.txt", 1)]);
   });
-  it.each(["\\n", "\\r", "\\r\\n", "\\n\\n"])("count the signs of a quoted line that ends in %j", async (end) => {
+  it.each(["\\n", "\\r", "\\r\\n", "\\n\\n", "\\\\n", "\\r\\N"])("count the signs of a quoted line that ends in %j", async (end) => {
     expect(await scan("a.txt", behindQuotes("").replace(`"${signs(40)}"`, `"${signs(40)}${end}"`))).toEqual([secret("a.txt", 1)]);
   });
-  it.each(["\\N", "\\R", "\\r\\N", "\\t", "\\"])("count nothing in a quoted line that ends in %j", async (end) => {
+  it.each(["\\N", "\\R", "\\\\\\n", "\\t", "\\"])("count nothing in a quoted line that ends in %j", async (end) => {
     expect(await scan("a.txt", [FIRST, `"${signs(40)}${end}"`, signs(39), LAST].join("\n"))).toEqual([]);
   });
   it.each([...JOINS.flatMap((one) => JOINS.flatMap((two) => [`${one}${two}`, ` ${one} ${two} `])), ...'&|:-_)]}<>=/*#!?%x7"'])("count nothing in a quoted line with %j behind it", async (behind) => {
@@ -299,12 +309,100 @@ describe("private keys", () => {
     ["40 signs of which a line begins with two slashes, read as a comment mark", [FIRST, `//${signs(38)}`, LAST].join("\n")],
     ["quoted lines with the joining sign in front", [FIRST, `. "${signs(40)}"`, LAST].join("\n")],
     ["bare lines with a sign behind them", [FIRST, `${signs(40)}\\`, LAST].join("\n")],
-    ["a PGP private key block", keyBlock("PGP PRIVATE KEY BLOCK").join("\n")],
     ["a key without its closing words", keyBlock().slice(0, -1).join("\n")],
-    ["a key in one text with written line ends", JSON.stringify({ key: keyBlock().join("\n") })],
+    ["a slash with a backslash before it", JSON.stringify({ key: [FIRST, `/${signs(39)}`, LAST].join("\n") }).replaceAll("/", "\\/")],
+    ["line ends that are written as numbers", JSON.stringify({ key: SHORT.join("\n") }).replaceAll("\\n", "\\u000a")],
+    ["a written tab before a line", JSON.stringify({ key: [FIRST, `\t${signs(40)}`, LAST].join("\n") })],
+    ["a comment mark inside a text with written line ends", JSON.stringify({ key: [FIRST, `# ${signs(40)}`, LAST].join("\n") })],
+    ["quotes inside a text with written line ends", JSON.stringify({ key: [FIRST, `'${signs(40)}'`, LAST].join("\n") })],
+    ["a line right behind one that itself ends in a backslash", JSON.stringify({ key: [FIRST, "Comment: C:\\", signs(40), LAST].join("\n") })],
+    ["several quoted texts on one line", JSON.stringify([FIRST, signs(40), LAST])],
+    ["a line whose text begins with the opening words", `"${FIRST}\\n${signs(40)}" +\n"\\n${LAST}"`],
+    ["a line whose text goes on into the closing words", `"${FIRST}\\n" +\n"${signs(40)}\\n${LAST}"`],
   ])("do not count with %s: a stated limit", async (_what, text) => {
     expect(await scan("a.txt", text)).toEqual([]);
   });
+
+  // One text with written line ends: each row is one place where such a text stands, given the lines of the key.
+  const json = (text) => JSON.stringify({ name: "made up", key: text, more: 1 });
+  const PLACES = [
+    ["a JSON file", "a.json", (lines) => json(lines.join("\n"))],
+    ["a JSON file with a line end behind the key", "a.json", (lines) => json(`${lines.join("\n")}\n`)],
+    ["a JSON file with the other line ends", "a.json", (lines) => json(lines.join("\r\n"))],
+    ["a JSON file with the old line ends", "a.json", (lines) => json(lines.join("\r"))],
+    ["a JSON text in a JSON file", "a.json", (lines) => json(json(lines.join("\n")))],
+    ["a JSON text with the other line ends in a JSON file", "a.json", (lines) => json(json(lines.join("\r\n")))],
+    ["a settings file without quotes", ".env", (lines) => `KEY=${lines.join("\\n")}`],
+    ["a settings file with quotes", ".env", (lines) => `KEY="${lines.join("\\n")}\\n"`],
+    ["a YAML file", "a.yaml", (lines) => `key: "${lines.join("\\n")}"`],
+    ["a text of code", "src/a.ts", (lines) => `const key = '${lines.join("\\n")}\\n';`],
+    ["a comment", "src/a.ts", (lines) => `// ${lines.join("\\n")}`],
+    ["a text of code that goes on behind each line", "a.js", (lines) => `const key = "${lines.join("\\n\\\n")}";`],
+    ["a text of code with all lines between the words in one quoted text", "a.js", (lines) => `"${lines[0]}\\n" +\n  "${lines.slice(1, -1).join("\\n")}" +\n  "\\n${lines.at(-1)}"`],
+    ["a text of code with a line end before each line", "a.js", (lines) => lines.map((line) => `"\\n${line}"`).join(" +\n")],
+    ["written and real line ends", "a.txt", (lines) => lines.join("\\n\n")],
+  ];
+  const packed = (path, content) => [file("package.json", '{"name":"made-up"}'), file(path, `made up\n${content}\n`)];
+  it.each(PLACES.flatMap(([place, path, form]) => [["a key", keyBlock()], ["a short key", SHORT], ["an encrypted key", ENCRYPTED], ["a PGP private key block", PGP]]
+    .map(([what, lines]) => [`${what} in ${place}`, path, form(lines)])))("with written line ends are found: %s, on both roads, and no output holds a part of it", async (_what, path, content) => {
+    for (const [road, severity] of [["submission", "error"], ["install", "warning"]]) {
+      const answer = await checkSubmissionFiles(packed(path, content), { road });
+      expect(answer).toEqual({ findings: [{ ...secret(path, 2), severity }] });
+      for (const part of ["MIIE", "k7Q2", "BEGIN", "PRIVATE"]) expect(JSON.stringify(answer)).not.toContain(part);
+    }
+  });
+  it.each(PLACES.flatMap(([place, path, form]) => [
+    ["39 signs", [FIRST, HALF, HALF.slice(1), LAST]], ["dots", [FIRST, "...", LAST]], ["words", [FIRST, "YOUR_PRIVATE_KEY_1 ".repeat(4), LAST]], ["nothing", [FIRST, LAST]],
+    ["the text of a public key", keyBlock("PUBLIC KEY")], ["the closing words of another type", [...ENCRYPTED.slice(0, -1), LAST]],
+  ].map(([what, lines]) => [`${what} in ${place}`, path, form(lines)])))("with written line ends are not reported for %s", async (_what, path, content) => {
+    for (const road of ["submission", "install"]) expect(await checkSubmissionFiles(packed(path, content), { road })).toEqual({ findings: [] });
+  });
+
+  // One or two backslashes and a small n or r end a line; no other row of backslashes and no other sign does.
+  const ENDS = [1, 2, 3, 4, 5, 6].flatMap((count) => ["n", "r", "N", "R", "t", "f", "x0a", "u000a", "012"].map((sign) => ["\\".repeat(count) + sign, count <= 2 && /[nr]/.test(sign)]));
+  it.each([...ENDS, ["\\ n", false], ["%0A", false], ["&#10;", false]])("read %j as a written line end: %s", async (end, counts) => {
+    const reported = counts ? [secret("a.txt", 1)] : [];
+    expect(await scan("a.txt", `${FIRST}${end}${signs(40)}\\n${LAST}`), "before the text of the key").toEqual(reported);
+    expect(await scan("a.txt", `${FIRST}\\n${signs(40)}${end}${LAST}`), "behind the text of the key").toEqual(reported);
+    expect(await scan("a.txt", `${FIRST}\\n${signs(20)}${end}${signs(20)}\\n${LAST}`), "in the text of the key").toEqual(reported);
+    expect(await scan("a.txt", `${FIRST}${end}${signs(39)}\\n${LAST}`), "before 39 signs").toEqual([]);
+  });
+
+  it.each([
+    ...[" ", "    ", "\t"].flatMap((blank) => [
+      [`with ${JSON.stringify(blank)} around each line`, (key) => `"${[FIRST, key, LAST].join(`${blank}\\n${blank}`)}"`],
+      [`with ${JSON.stringify(blank)} inside the quotes of a line`, (key) => [FIRST, `"${blank}${key}${blank}",`, LAST].join("\n")],
+    ]),
+    ...["Comment: Alice's backup", 'Comment: the "old" key', "Comment: a `made` up key", "Comment: C:\\"].flatMap((header) => [
+      [`behind the header ${header} in a JSON file`, (key) => json([FIRST, header, "", key, LAST].join("\n"))],
+      [`behind the header ${header} in a JSON text in a JSON file`, (key) => json(json([FIRST, header, "", key, LAST].join("\n")))],
+      [`behind the header ${header} and a blank line in one quoted line`, (key) => [FIRST, `${JSON.stringify(`${header}\n\n${key}`)},`, LAST].join("\n")],
+    ]),
+  ])("are found %s, with 40 signs and not with 39", async (_what, form) => {
+    expect(await scan("a.txt", form(signs(40)))).toEqual([secret("a.txt", 1)]);
+    expect(await scan("a.txt", form(signs(39)))).toEqual([]);
+  });
+
+  it.each([
+    ["code that puts a key together", `const key = "${FIRST}\\n" + body + "\\n${LAST}\\n", mark = "${signs(40)}";`],
+    ["code that takes the words away", `key.replace("${FIRST}\\n", "").replace("\\n${LAST}", ""); // ${signs(40)}`],
+    ["a path of a Windows computer in a JSON text", `${FIRST}\\nC:\\\\\\\\n${signs(40)}\\n${LAST}`],
+  ])("are not reported for %s", async (_what, content) => {
+    expect(await scan("a.js", content)).toEqual([]);
+  });
+
+  it("are two findings when two keys stand in one JSON file, each on its line", async () => {
+    expect(await scan("a.json", JSON.stringify({ a: keyBlock().join("\n"), b: PGP.join("\n") }, null, 2))).toEqual([secret("a.json", 2), secret("a.json", 3)]);
+  });
+
+  it("are searched in one line with ten million signs of written line ends, blanks, backslashes or quotes, within the time of a test", async () => {
+    for (const filler of ["\\n", " ", "\\", "\\\\n ", '" ']) {
+      const long = filler.repeat(10_000_000 / filler.length);
+      expect(await scan("a.txt", `"${FIRST}${long}?\\n${signs(39)}\\n${LAST}"`)).toEqual([]);
+      expect(await scan("a.txt", `"${FIRST}${long}?\\n${signs(40)}\\n${LAST}"`)).toEqual([secret("a.txt", 1)]);
+      expect(await scan("a.txt", `${FIRST}\n"${long}?\n${LAST}`)).toEqual([]);
+    }
+  }, 60_000);
 
   it("are reported each on its line, beside a token and behind opening words alone, in a README and in a test file, also when they are marked as an example", async () => {
     const marked = keyBlock("PRIVATE KEY", ["Comment: example"]);

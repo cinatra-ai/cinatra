@@ -13,7 +13,7 @@ import { CONFORMANCE_RUN_ID_RE } from "../seed-data";
 import { MarketplaceGridFixture, DelayedMarketplaceGridFixture } from "./marketplace-grid-fixture";
 import { InstalledExtensionsFixture } from "./installed-extensions-fixture";
 import { ConnectorGridFixture } from "./connector-grid-fixture";
-import { DetailModalConformanceFixture } from "./detail-modal-fixture";
+import { DetailModalConformanceFixture, DetailModalWithReviewsFixture } from "./detail-modal-fixture";
 
 export const metadata: Metadata = {
   title: "Design Fixtures — Seeded data-contract harness — Cinatra",
@@ -146,6 +146,15 @@ export default async function SeededConformanceHarnessPage({
           </CardHeader>
           <CardContent>
             <DetailModalConformanceFixture />
+          </CardContent>
+        </Card>
+
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Detail modal with reviews</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <DetailModalWithReviewsFixture />
           </CardContent>
         </Card>
       </PageContent>

@@ -24,10 +24,10 @@ vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal)
   const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
   return {
     ...real,
-    getConnectorDescriptorBySlug: (slug: string) =>
-      NEEDED.includes(slug)
-        ? { packageId: `@test/${slug}`, slug, displayName: slug }
-        : real.getConnectorDescriptorBySlug(slug),
+    getConnectorDescriptorByPackageId: (packageId: string) => {
+      const slug = NEEDED.find((name) => packageId === `@test/${name}`);
+      return slug ? { packageId, slug, displayName: slug } : real.getConnectorDescriptorByPackageId(packageId);
+    },
   };
 });
 
@@ -139,15 +139,14 @@ describe("dispatch route: no top-right badge", () => {
   });
 
   it("still resolves the readiness state to SEED the connection status cards", () => {
-    // badgeState survives only to seed the right-column Connection status card
-    // of the schema-config path, from the SAME probe that feeds the /connectors
-    // grid badge.
+    // badgeState is the reading that the right-column Connection status card and
+    // the buttons of the schema-config path start from, from the SAME probe that
+    // feeds the /connectors grid badge.
     expect(ROUTE_SRC).toContain("resolveConnectorBadgeState");
     expect(ROUTE_SRC).toContain('import "@/lib/connector-readiness.server"');
   });
 
   it("names no status card component in the source of the route", () => {
-    // red-first-expect: the route names no status card component
     // The route test covers what is drawn; this reads the route's text only.
     const named = ["ConnectorStatusProbeCard", "ConnectionStatusCard", "ConnectionsStatusCard"].filter((card) => ROUTE_SRC.includes(card));
     expect(named, "the route names no status card component").toEqual([]);
@@ -195,7 +194,7 @@ describe("dispatch route: one setup shape for every schema-config connector (#32
     expect(mount).not.toBeNull();
     // Scoped to THAT component's own JSX site: a `recheck` threaded into some
     // other card mount elsewhere in the route must not satisfy this pin.
-    expect(mount![0]).toMatch(/connected=\{badgeState\.connected\}/);
+    expect(mount![0]).toMatch(/reading=\{badgeState\}/);
     expect(mount![0]).toMatch(/recheck:? ?\{?recheckConnectorReadiness/);
   });
 });

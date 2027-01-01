@@ -51,8 +51,8 @@ type Identity = Parameters<ConnectorInventoryDeps["decideUse"]>[0]["identity"];
 function identity(over: Partial<Identity> & Pick<Identity, "id">): Identity {
   return {
     organizationId: ORG_ID,
-    connectorPackageId: "@cinatra-ai/openai-connector",
-    connectorKey: "openai",
+    connectorPackageId: "@example/text-model-connector",
+    connectorKey: "text-model",
     connectionId: RAW_CONNECTION_ID,
     ownerUserId: FOREIGN_OWNER_USER_ID,
     createdAt: new Date(0),
@@ -63,14 +63,14 @@ function identity(over: Partial<Identity> & Pick<Identity, "id">): Identity {
 
 const CATALOG = [
   {
-    packageId: "@cinatra-ai/openai-connector",
-    connectorKey: "openai-connector",
-    displayName: "OpenAI",
+    packageId: "@example/text-model-connector",
+    connectorKey: "text-model-connector",
+    displayName: "TextModel",
   },
   {
-    packageId: "@cinatra-ai/tailscale-connector",
-    connectorKey: "tailscale-connector",
-    displayName: "Tailscale",
+    packageId: "@example/private-net-connector",
+    connectorKey: "private-net-connector",
+    displayName: "PrivateNet",
   },
 ];
 
@@ -107,7 +107,7 @@ describe("connector_inventory_list — schema", () => {
       { orgId: ORG_ID },
       { scope: "workspace" },
       { actorUserId: "user-victim" },
-      { connectorKey: "openai" },
+      { connectorKey: "text-model" },
     ]) {
       expect(connectorInventoryListSchema.safeParse(smuggled).success, JSON.stringify(smuggled)).toBe(
         false,
@@ -188,18 +188,18 @@ describe("connector_inventory_list — field allowlist (snapshot)", () => {
 
   it("the projector emits exactly the allowlisted row fields", () => {
     const row = projectConnectorInventoryRow({
-      connectorKey: "openai-connector",
-      displayName: "OpenAI",
+      connectorKey: "text-model-connector",
+      displayName: "TextModel",
       authorizedConnectionIds: ["conn-1"],
-      mcpPrimitivePrefixes: ["openai_"],
+      mcpPrimitivePrefixes: ["text_model_"],
     });
     expect(Object.keys(row).sort()).toEqual([...CONNECTOR_INVENTORY_ROW_FIELDS].sort());
   });
 
   it("a connector with no declared prefixes still emits the field, as empty", () => {
     const row = projectConnectorInventoryRow({
-      connectorKey: "tailscale-connector",
-      displayName: "Tailscale",
+      connectorKey: "private-net-connector",
+      displayName: "PrivateNet",
       authorizedConnectionIds: [],
     });
     expect(row.mcpPrimitivePrefixes).toEqual([]);
@@ -236,8 +236,8 @@ describe("connector_inventory_list — output never carries secrets", () => {
           identity({ id: "conn-1" }),
           identity({
             id: "conn-2",
-            connectorPackageId: "@cinatra-ai/tailscale-connector",
-            connectorKey: "tailscale",
+            connectorPackageId: "@example/private-net-connector",
+            connectorKey: "private-net",
           }),
         ],
       }),
@@ -258,11 +258,11 @@ describe("connector_inventory_list — output never carries secrets", () => {
       expect(serialized, `leaked: ${secret}`).not.toContain(secret);
     }
     // The AUTHORIZED target ids are what it DOES return.
-    expect(result.connectors.find((c) => c.connectorKey === "openai-connector")).toMatchObject({
+    expect(result.connectors.find((c) => c.connectorKey === "text-model-connector")).toMatchObject({
       hasAuthorizedConnection: true,
       authorizedConnectionIds: ["conn-1"],
     });
-    expect(result.connectors.find((c) => c.connectorKey === "tailscale-connector")).toMatchObject({
+    expect(result.connectors.find((c) => c.connectorKey === "private-net-connector")).toMatchObject({
       hasAuthorizedConnection: true,
       authorizedConnectionIds: ["conn-2"],
     });
@@ -279,7 +279,7 @@ describe("connector_inventory_list — per-row authorization", () => {
           identity({ id: "conn-mine" }),
           identity({
             id: "conn-foreign",
-            connectorPackageId: "@cinatra-ai/tailscale-connector",
+            connectorPackageId: "@example/private-net-connector",
           }),
         ],
         decideUse: async ({ identity: row }) => ({ allowed: row.id === "conn-mine" }),
@@ -289,12 +289,12 @@ describe("connector_inventory_list — per-row authorization", () => {
     expect(serialized).not.toContain("conn-foreign");
     expect(serialized).toContain("conn-mine");
 
-    const tailscale = result.connectors.find((c) => c.connectorKey === "tailscale-connector");
+    const privateNet = result.connectors.find((c) => c.connectorKey === "private-net-connector");
     // The unauthorized row leaves NO trace — not an id, not a count, not a
     // "there is one you cannot see" flag.
-    expect(tailscale).toEqual({
-      connectorKey: "tailscale-connector",
-      displayName: "Tailscale",
+    expect(privateNet).toEqual({
+      connectorKey: "private-net-connector",
+      displayName: "PrivateNet",
       hasAuthorizedConnection: false,
       authorizedConnectionIds: [],
       // Catalog data, unconditioned on authorization — it is the same for an

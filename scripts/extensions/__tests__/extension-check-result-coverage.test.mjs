@@ -13,12 +13,8 @@ const sources = readdirSync(src, { recursive: true, withFileTypes: true })
 
 // These functions serve other callers. Assert below that no code here calls them, their own bodies included.
 const outside = new Set([
-  "scanOasForUntrustedUrls", "scanOasForLlmBridgeWiring",
   "checkPacklist", "checkHygiene", "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
-  "scanApiNodePlaceholderInputsParity", "scanForJsTernaryPlaceholders", "scanForFloatPropertyIntegerDefault",
-  "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
-  "scanForCinatraLlmInSource", "scanForToolboxIdsInSource", "scanForStepToolDeclarations",
 ]);
 
 function check(condition, node) {
@@ -163,10 +159,11 @@ function collectIds(program) {
     } else if (ts.isTemplateExpression(node)) {
       // The runner turns the tarball reader's error code into a rule id.
       const [span] = node.templateSpans;
-      const guard = ts.findAncestor(node, ts.isIfStatement);
+      const guard = ts.findAncestor(node, ts.isCatchClause)?.block.statements[0];
       check(node.head.text === "archive." && node.templateSpans.length === 1 && !span.literal.text &&
-        span.expression.getText() === 'read(error, "code")' &&
-        guard?.expression.getText() === 'read(error, "name") === "TarballError"' && archiveErrors.length, node);
+        span.expression.getText() === "error.code" && guard && ts.isIfStatement(guard) &&
+        guard.expression.getText() === "!(error instanceof TarballError)" &&
+        guard.thenStatement.getText() === "throw error;" && archiveErrors.length, node);
       for (const creation of archiveErrors) {
         const code = creation.arguments?.[0];
         check(code && ts.isStringLiteralLike(code) && code.text.trim(), creation);
@@ -287,16 +284,16 @@ it("lists as serving other callers only functions that stand in the package", ()
 });
 
 it.each([
-  ["another listed one", "scanForToolboxIdsInSource(document);", "", true],
-  ["code that is not listed", "", "export const read = (document) => scanForToolboxIdsInSource(document);", true],
-  ["none but itself", "scanForCinatraLlmInSource(document);", "", false],
+  ["another listed one", "checkHygiene(document);", "", true],
+  ["code that is not listed", "", "export const read = (document) => checkHygiene(document);", true],
+  ["none but itself", "checkPacklist(document);", "", false],
 ])("sees a call of a listed function from %s", (_name, inListed, elsewhere, refused) => {
   const collect = () => collectExample({ "example.mjs": `
-    export function scanForCinatraLlmInSource(document) { ${inListed} return []; }
-    export function scanForToolboxIdsInSource(document) { return []; }
+    export function checkPacklist(document) { ${inListed} return []; }
+    export function checkHygiene(document) { return []; }
     ${elsewhere}
   ` });
-  if (refused) expect(collect).toThrow("scanForToolboxIdsInSource");
+  if (refused) expect(collect).toThrow("checkHygiene");
   else expect(collect()).toEqual(new Set());
 });
 
@@ -332,7 +329,7 @@ it("requires a separate id for every tarball refusal and rejects unknown codes",
     `,
     "run-check.mjs": [
       'const oneError = (rule, message) => ({ rule, severity: "error", message });',
-      'if (read(error, "name") === "TarballError") oneError(`archive.${read(error, "code")}`, message);',
+      'try { read(); } catch (error) { if (!(error instanceof TarballError)) throw error; oneError(`archive.${error.code}`, message); }',
       'oneError("check.failed", message);',
     ].join("\n"),
   });

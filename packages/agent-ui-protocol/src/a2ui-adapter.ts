@@ -7,6 +7,7 @@ import {
   A2UI_FRAME_MAX_BYTES,
   a2uiGateSurfaceId,
   a2uiSerialisedBytes,
+  A2UI_SURFACE_BOUNDS,
   type A2UiMessage,
 } from "./a2ui-messages";
 import { A2UI_DEFAULT_CATALOG_ID, type MidRunTranslator } from "./a2ui-translator";
@@ -88,6 +89,30 @@ function a2uiLogEntry(message: A2UiMessage): Record<string, unknown> {
 /** True when the run log entry of `message` is above A2UI_FRAME_MAX_BYTES (cinatra#5680). */
 function isA2UiFrameAboveBound(message: A2UiMessage): boolean {
   return a2uiSerialisedBytes(JSON.stringify(a2uiLogEntry(message)), A2UI_FRAME_MAX_BYTES) > A2UI_FRAME_MAX_BYTES;
+}
+
+/** True when the number of rows, a row id, or a text of a row is past what the surface reader shows. */
+function isAboveReaderBounds({ rows }: ChoiceStepPause): boolean {
+  if (!Array.isArray(rows)) return false;
+  const { items, idLength, textLength } = A2UI_SURFACE_BOUNDS;
+  const longer = (value: unknown, most: number) => typeof value === "string" && value.length > most;
+  if (rows.length > items) return true;
+  return rows.some((row) => {
+    const { id, title, detail } = (row ?? {}) as Record<string, unknown>;
+    return longer(id, idLength) || longer(title, textLength) || longer(detail, textLength);
+  });
+}
+
+/**
+ * The choice surface of a paused step. A list past the surface reader's bounds, or whose surface has a frame above the
+ * byte bound, gives the surface of a failed read, and `tooLarge` says so. The screen and the check of a pick both call
+ * this (cinatra#7457).
+ */
+export function buildA2UiChoiceSurface(surfaceId: string, choice: ChoiceStepPause): { surface: A2UiMessage[]; tooLarge: boolean } {
+  const surface = translateChoiceStepToA2Ui(surfaceId, choice);
+  return isAboveReaderBounds(choice) || surface.some(isA2UiFrameAboveBound)
+    ? { surface: translateChoiceStepToA2Ui(surfaceId, { declaration: choice.declaration, rows: null }), tooLarge: true }
+    : { surface, tooLarge: false };
 }
 
 /**
@@ -270,12 +295,7 @@ export class A2UiAdapter implements AgentUIAdapter {
     // on below. A surface with a frame above the byte bound (cinatra#5680) is
     // refused whole, and the step shows its error surface (a failed read).
     if (choice) {
-      this.publishInOrder(() => {
-        const surface = translateChoiceStepToA2Ui(surfaceId, choice);
-        return surface.some(isA2UiFrameAboveBound)
-          ? translateChoiceStepToA2Ui(surfaceId, { declaration: choice.declaration, rows: null })
-          : surface;
-      }, "choice surface");
+      this.publishInOrder(() => buildA2UiChoiceSurface(surfaceId, choice).surface, "choice surface");
       return;
     }
 
