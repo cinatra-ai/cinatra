@@ -659,13 +659,6 @@ export {
   _resetObjectsProviderForTests,
 } from "./objects-provider-contract";
 export type { ObjectsProvider, ObjectsSaveResult } from "./objects-provider-contract";
-export {
-  setBlogConnectorProvider,
-  registerBlogConnectorViaProvider,
-  getBlogConnectorProviderOrNull,
-  _resetBlogConnectorProviderForTests,
-} from "./blog-connector-provider-contract";
-export type { BlogConnectorProvider } from "./blog-connector-provider-contract";
 
 // Host connector-services capability contracts (the transport-registration cutover — transport/provider
 // registration via capabilities). Type-only for extensions: an extension types
@@ -703,7 +696,6 @@ export type {
   HostMcpSelfClientService,
   HostInstanceIdentityService,
   HostEmailRoutingService,
-  HostBlogRoutingService,
   NangoConnectionSavedHook,
   NangoConnectionMaterializer,
   NangoConnectionMaterializerInput,
@@ -713,8 +705,6 @@ export type {
   CrmPointerWritePayload,
   CrmPointerWriterProvider,
   DevTunnelStatusProvider,
-  HostBlogProjectSummary,
-  HostBlogProjectStore,
   BlogImageMaterializeInputShape,
   BlogImageMaterializeResultShape,
   WordPressContentConverterInputShape,

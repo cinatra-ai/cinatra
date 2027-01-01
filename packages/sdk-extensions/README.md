@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.29.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.33.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -233,6 +233,11 @@ section below says "NOT part of the ABI".
   version of a package stores. The host takes such a tool's result once, as plain
   data, and that copy is what is stored and sent on. A type no artifact dependency owns is refused at the
   save, with a logged reason, and the call succeeds. Additive optional field.
+- **`2.33.0`** — removed the host service `@cinatra-ai/host:blog-routing`, its type
+  and the two blog project store types, and the blog connector registration slot
+  (`setBlogConnectorProvider`, `registerBlogConnectorViaProvider` and their type).
+  A blog site connector registers under the `blog-provider` capability through
+  `ctx.capabilities` (cinatra#4864).
 
 ### ABI-evolution policy
 

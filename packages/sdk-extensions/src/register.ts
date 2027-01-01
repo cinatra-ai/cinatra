@@ -120,8 +120,13 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.29.0: a tool registration (`HostMcpToolRegistration`) may state `records`,
  * the field of its result that the host stores as records of an object type an
  * artifact dependency owns. Additive optional field.
+ * 2.33.0: removed the host service `@cinatra-ai/host:blog-routing`, its type and
+ *   the two blog project store types, and the blog connector registration slot
+ *   (`setBlogConnectorProvider`, `registerBlogConnectorViaProvider` and their
+ *   type). A blog site connector registers under the `blog-provider` capability
+ *   (cinatra#4864).
  */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.29.0" as const;
+export const SDK_EXTENSIONS_ABI_VERSION = "2.33.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.
