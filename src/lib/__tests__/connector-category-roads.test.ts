@@ -191,6 +191,8 @@ beforeEach(() => {
   for (const key of Object.keys(state.builtIn)) delete state.builtIn[key];
 });
 
+// Before the rule several of these changes go through, and the failure is the promise that resolved.
+// red-first-expect: instead of rejecting
 describe("a second connector of a category is not served, and the one that is there stays", () => {
   const firstStays = () => {
     expect(status(FIRST)).toBe("active");
@@ -204,7 +206,6 @@ describe("a second connector of a category is not served, and the one that is th
   });
 
   // The rule refuses a shared category, not every statement: these do not meet the first one.
-  // red-first-pin: a connector that does not meet the first one is installed
   it("a connector that does not meet the first one is installed", async () => {
     const finalized = (orgId: string | null, is: string) =>
       expect.objectContaining({ packageName: SECOND, orgId, phase: "finalized", category: states(is) });

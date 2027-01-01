@@ -224,6 +224,8 @@ describe("a category of the wrong form", () => {
 
 // The two of one image: the generator is where a second built-in category connector is refused.
 describe("a category has one category connector", () => {
+  // Before the rule the generator builds both, so the failure is the promise that resolved.
+  // red-first-expect: instead of rejecting
   it("two built-in ones stop the manifest generator", async () => {
     const names = [NAME, "@made-up/second-connector"];
     const builtIn = (second: unknown) =>
