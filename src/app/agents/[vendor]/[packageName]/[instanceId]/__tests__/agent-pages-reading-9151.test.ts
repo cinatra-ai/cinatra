@@ -66,7 +66,8 @@ vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForSession: vi.fn(async () => mocks.orgRole),
   requireActorContext: vi.fn(),
   getActorContext: vi.fn(async () => null),
-  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ projectGrants: [], teamIds: [], orgRole: "member" })),
+  // The role the run's own check gets, as the session's reader hands it over.
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ projectGrants: [], teamIds: [], orgRole: mocks.orgRole })),
   signInRedirectTarget: vi.fn(async () => "/sign-in"),
 }));
 
