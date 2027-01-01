@@ -2,7 +2,7 @@ import "server-only";
 
 import { upsertChatThreadInDatabase } from "@/lib/database";
 import {
-  bindThreadContainerIfUnbound,
+  buildThreadHomeQuery,
   classifyThreadContainerBind,
   reconstructThreadPayload,
   getAssistantThread,
@@ -219,11 +219,17 @@ async function homeForNewChat(
   };
   // A chat that has its home, or never gets one, as the chat of a team: nothing to look up.
   const thread = getAssistantThread(body.id);
-  if (thread && classifyThreadContainerBind(thread, asserted, actor) !== "bindable") return null;
+  if (thread ? classifyThreadContainerBind(thread, asserted, actor) !== "bindable" : teamOfNewChat(body, actor.userId)) return null;
   const home = await resolveChatContainerForCurrentActor(asserted);
   // The check of a site says "no" also when it could not read the access.
   if (!home.ok && home.code === "unauthorized-instance") throw new Error("The access to the site of the chat could not be confirmed.");
   return home.ok ? home.container : null;
+}
+
+/** The team that a new chat belongs to: the one it names, when the person is a member of
+ *  that team's organization. Else it is the person's own. */
+function teamOfNewChat(body: Record<string, unknown>, userId: string): string | null {
+  return typeof body.teamId === "string" && body.teamId && isActorTeamMemberForChat(body.teamId, userId) ? body.teamId : null;
 }
 
 /** POST /api/assistants/threads — upsert (save) a chat thread.
@@ -266,7 +272,8 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     isAdmin,
   });
   const { said, stands } = await namedAssistants(body, { userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin });
-  const home = await homeForNewChat(body, { userId: callerId, orgId });
+  const place = await homeForNewChat(body, { userId: callerId, orgId });
+  const home = place && buildThreadHomeQuery(body.id, place, { userId: callerId, orgId });
 
   // Authorization derives from the existing row, never the body. All that is awaited
   // is awaited above (`namedAssistants`).
@@ -303,14 +310,8 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   } else {
     // Create — the authenticated caller owns the new thread. A body-supplied
     // teamId is honored only when the caller is a member of that team's org.
-    const requestedTeamId = typeof body.teamId === "string" ? body.teamId : null;
-    if (requestedTeamId && isActorTeamMemberForChat(requestedTeamId, callerId)) {
-      ownerUserId = null;
-      teamId = requestedTeamId;
-    } else {
-      ownerUserId = callerId;
-      teamId = null;
-    }
+    teamId = teamOfNewChat(body, callerId);
+    ownerUserId = teamId ? null : callerId;
   }
 
   if (projectRefusal) return projectRefusal;
@@ -340,8 +341,9 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     // this caller's own membership, never from the body.
     creatorTeamIds: teamIds,
     ...(stands ? { stands } : {}),
+    // The chat and its assistant are stored together, or not at all (cinatra#7877).
+    ...(home ? { home } : {}),
   });
-  if (home) bindThreadContainerIfUnbound(body.id, home, { userId: callerId, orgId });
   return Response.json({ ok: true });
 }
 

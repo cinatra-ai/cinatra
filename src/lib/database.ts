@@ -1118,7 +1118,7 @@ export function upsertChatThreadInDatabase(
     // distinguishes explicit null from "unspecified"; set-once SQL keeps it.
     assistantMirrorOrgId?: string | null;
     actorUserId?: string | null; creatorTeamIds?: readonly string[] | null; // TRANSPORT-VERIFIED acting writer, never a payload field — read by ONE statement: the self-harm-only truncation tombstone (src/lib/assistant-turn-supersede.ts). Null authorizes none. cinatra#2815 S3: creatorTeamIds is the team membership the calling route resolved for this person under this thread's organization; it reaches the mirror's creation-time scope freeze and nothing else, and it rides this line because this module is at its file-size ceiling.
-    stands?: { text: string; values: unknown[] }; // SQL condition: while it holds, the save may mark and add assistants (cinatra#7877)
+    stands?: { text: string; values: unknown[] }; home?: { text: string; values: unknown[] }; // cinatra#7877, SQL: `stands`, while it holds, the save may mark and add assistants; `home` gives the chat its assistant, in the transaction of the save
   },
 ) {
   ensurePostgresSchema();
@@ -1173,7 +1173,7 @@ export function upsertChatThreadInDatabase(
             ? (options.assistantMirrorOrgId ?? null)
             : null,
         actorUserId: options?.actorUserId ?? null, creatorTeamIds: options?.creatorTeamIds ?? null, stands: options?.stands,
-      }),
+      }), ...(options?.home ? [options.home] : []),
     ],
   });
 

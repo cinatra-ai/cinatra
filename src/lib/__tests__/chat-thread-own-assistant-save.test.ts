@@ -3,8 +3,8 @@
 // is the same chat after a reload.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const CHAT = "6f1f2c0e-5b1a-4c58-9a51-0c6a4f0f7877";
 const upsert = vi.fn();
-const bind = vi.fn();
 const resolveContainer = vi.fn();
 const listed = vi.fn();
 const stored = vi.fn();
@@ -17,10 +17,9 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 vi.mock("@/lib/database", () => ({ upsertChatThreadInDatabase: (...a: unknown[]) => upsert(...a) }));
 vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
-  // The real rule of which chat can get a home.
-  classifyThreadContainerBind: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).classifyThreadContainerBind,
-  bindThreadContainerIfUnbound: (...a: unknown[]) => bind(...a),
-  listAssistantThreadIdsWithDurableContent: () => ["th-1"],
+  // The real rule of which chat can get a home, and the real statement that gives it one.
+  ...(await importOriginal<typeof import("@/lib/assistant-thread-store")>()),
+  listAssistantThreadIdsWithDurableContent: () => [CHAT],
   getAssistantThread: () => stored(),
   reconstructThreadPayload: vi.fn(),
 }));
@@ -31,7 +30,7 @@ vi.mock("@/lib/chat-route-resolver", () => ({
   resolveChatContainerForCurrentActor: (...a: unknown[]) => resolveContainer(...a),
 }));
 vi.mock("@/lib/chat-thread-store", () => ({
-  isActorTeamMemberForChat: () => false,
+  isActorTeamMemberForChat: (teamId: string) => teamId === "team-1",
   readChatThreadOwnershipById: () => null,
 }));
 vi.mock("@/lib/projects-store-dao", () => ({ readProjectById: vi.fn() }));
@@ -48,48 +47,52 @@ function save(body: Record<string, unknown>) {
   );
 }
 
+/** What each save stores as the assistant of the chat, in its own transaction. */
+const homes = () => upsert.mock.calls.map(([, options]) => (options as { home?: { values: unknown[] } }).home?.values ?? null);
+const HOME = [CONTAINER.assistantPackage, CONTAINER.instanceId, CHAT, "user-1", "org-1"];
+
 beforeEach(() => {
   vi.clearAllMocks();
   isAdmin.mockReturnValue(false);
   stored.mockReturnValue(null);
   resolveContainer.mockResolvedValue({ ok: true, container: CONTAINER });
   listed.mockReturnValue({
-    id: "th-1", title: "T", ownerUserId: "user-1", teamId: null,
+    id: CHAT, title: "T", ownerUserId: "user-1", teamId: null,
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z", ...CONTAINER,
   });
 });
 
 describe("the save of a chat", () => {
-  const place = { id: "th-1", messages: [], chatContainer: CONTAINER };
+  const place = { id: CHAT, messages: [], chatContainer: CONTAINER };
 
   it("stores the assistant it was opened with, looked up for this person", async () => {
     // red-first-expect: to deeply equal
     expect((await save(place)).status).toBe(200);
-    expect([resolveContainer.mock.calls, bind.mock.calls]).toEqual([[[CONTAINER]], [["th-1", CONTAINER, { userId: "user-1", orgId: "org-1" }]]]);
-    expect(upsert.mock.invocationCallOrder[0]).toBeLessThan(bind.mock.invocationCallOrder[0]!);
+    expect([resolveContainer.mock.calls, homes()]).toEqual([[[CONTAINER]], [HOME]]);
     expect(upsert.mock.calls[0]?.[0]).not.toHaveProperty("chatContainer");
   });
 
   it.each([
-    ["the person may not use it", () => resolveContainer.mockResolvedValue({ ok: false, code: "unknown-assistant" }), 1],
-    ["the chat has one already", () => stored.mockReturnValue({ id: "th-1", ownerUserId: "user-1", assistantPackage: "@acme/stored" }), 0],
+    ["the person may not use it", () => resolveContainer.mockResolvedValue({ ok: false, code: "unknown-assistant" }), 1, {}],
+    ["the chat has one already", () => stored.mockReturnValue({ id: CHAT, ownerUserId: "user-1", assistantPackage: "@acme/stored" }), 0, {}],
     ["it is the chat of a team, although the site of the page is not confirmed", () => {
-      stored.mockReturnValue({ id: "th-1", ownerUserId: null, teamId: "team-1", assistantPackage: null });
+      stored.mockReturnValue({ id: CHAT, ownerUserId: null, teamId: "team-1", assistantPackage: null });
       resolveContainer.mockResolvedValue({ ok: false, code: "unauthorized-instance" });
-    }, 0],
-  ])("is stored without an assistant when %s", async (_why, given, lookups) => {
+    }, 0, {}],
+    ["it is a new chat of a team, although the site of the page is not confirmed", () => resolveContainer.mockResolvedValue({ ok: false, code: "unauthorized-instance" }), 0, { teamId: "team-1" }],
+  ])("is stored without an assistant when %s", async (_why, given, lookups, more) => {
     // red-first-expect: to deeply equal
     given();
-    const res = await save(place);
+    const res = await save({ ...place, ...more });
     const saved = upsert.mock.calls.map(([chat]) => Object.keys(chat as object).includes("chatContainer"));
-    expect([res.status, saved, resolveContainer.mock.calls.length, bind.mock.calls]).toEqual([200, [false], lookups, []]);
+    expect([res.status, saved, resolveContainer.mock.calls.length, homes()]).toEqual([200, [false], lookups, [null]]);
   });
 
   it("stores the assistant too when the chat of this person is stored without one", async () => {
     // red-first-expect: to deeply equal
-    stored.mockReturnValue({ id: "th-1", ownerUserId: "user-1", orgId: "org-1", assistantPackage: null });
+    stored.mockReturnValue({ id: CHAT, ownerUserId: "user-1", orgId: "org-1", assistantPackage: null });
     expect((await save(place)).status).toBe(200);
-    expect(bind.mock.calls).toEqual([["th-1", CONTAINER, { userId: "user-1", orgId: "org-1" }]]);
+    expect(homes()).toEqual([HOME]);
   });
 
   it.each([
@@ -99,9 +102,9 @@ describe("the save of a chat", () => {
     // red-first-expect: to deeply equal
     given();
     const failed = await save(place).then(() => "saved", () => "failed");
-    expect([failed, upsert.mock.calls.length, bind.mock.calls.length]).toEqual(["failed", 0, 0]);
+    expect([failed, homes()]).toEqual(["failed", []]);
     expect((await save(place)).status).toBe(200);
-    expect([upsert.mock.calls.length, bind.mock.calls.length]).toEqual([1, 1]);
+    expect(homes()).toEqual([HOME]);
   });
 });
 
@@ -109,6 +112,6 @@ describe("the thread list", () => {
   it("hands back the assistant of each chat", async () => {
     // red-first-expect: to deeply equal
     const rows = await (await handleListAssistantThreads()).json();
-    expect(rows).toEqual([expect.objectContaining({ id: "th-1", ...CONTAINER })]);
+    expect(rows).toEqual([expect.objectContaining({ id: CHAT, ...CONTAINER })]);
   });
 });
