@@ -1513,6 +1513,8 @@ def _hand_down_parent(kinds):
     leaf = json.loads(re.sub(r'"(start|work|end)"', r'"leaf-\1"', json.dumps(leaf)))
     for flow in (doc, leaf):
         flow["metadata"]["cinatra"]["contextSlots"][0]["selectionMode"] = "autonomous"
+    # A map or parallel step runs no AI step (cinatra#6469), so the agent's own step is a call of another kind.
+    leaf["$referenced_components"]["leaf-work"]["url"] = "{{CINATRA_BASE_URL}}/work"
     # A handed pick arrives as text, so the step that uses it takes text.
     for taken in leaf["$referenced_components"]["leaf-work"]["inputs"]:
         taken["type"] = "string"
@@ -1581,6 +1583,7 @@ def test_a_handed_pick_arrives_complete_at_every_run_of_the_agent(monkeypatch, t
     monkeypatch.setenv("CINATRA_BASE_URL", "http://host.test")
     monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", "test-token")
     al._patch_api_call_step_bridge_token()
+    al._patch_input_step_asks_for_waiting_calls()
 
     pick = [{"artifactId": "a1"}, {"artifactId": "a2"}, {"artifactId": "a3"}]
     said = []
@@ -1730,6 +1733,7 @@ def test_each_context_step_is_signed_where_it_stands(monkeypatch, tmp_path, row)
     monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", "test-token")
     monkeypatch.setenv("CINATRA_CONTEXT_ATTEST_KEY", _RECORDS["key"])
     al._patch_api_call_step_bridge_token()
+    al._patch_input_step_asks_for_waiting_calls()
     _, _, mounted = _mount(monkeypatch, tmp_path, _runnable(row["flow"]), AgentSpecLoader())
     agent = mounted.server.agent
 
@@ -1790,6 +1794,9 @@ def test_each_context_step_is_signed_where_it_stands(monkeypatch, tmp_path, row)
 @pytest.mark.parametrize("field", ["flows", "context_providers"])
 def test_an_agent_held_where_no_call_is_signed_does_not_mount(monkeypatch, tmp_path, field):
     doc, leaf = _agent("root"), _agent("leaf", ["c"])
+    # An AI step there is refused for itself (cinatra#6469), so the agent's own step is a call of another kind.
+    # It has an id of its own: the flow around it has an AI step with the id `work`.
+    leaf["$referenced_components"]["work"].update(id="leaf-work", url="{{CINATRA_BASE_URL}}/work")
     if field == "flows":
         agent = {"component_type": "ExtendedAgent", "id": "helper", "flows": [leaf]}
         _add_step(doc, {"component_type": "ExtendedAgentNode", "id": "ask", "agent": agent})
@@ -1857,6 +1864,8 @@ def test_mount_legacy_doc_reaches_load_json_byte_identical(
     # re-serializes the working document.) What this test guards is unchanged:
     # the context-subflow injection does NOT fire, so no sidecar is recorded.
     expected = json.loads(raw)
+    # cinatra#6469: the other documented difference, the waiting step after each AI step.
+    assert al._waiting_calls.insert_waiting_steps(expected, "@example-org/under-test", al._signed_ai_steps(expected))
     derived = al._derive_bridge_output_schemas(expected, "cinatra-ai/under-test")
     assert derived, "fixture should exercise the bridge-ApiNode derivation"
     assert len(fake_loader.loaded) == 1
@@ -1921,6 +1930,7 @@ def test_3089_an_uncomposed_mount_sends_its_source_once(
     # This leaf's work node would get a derived bridge output schema, which
     # rewrites the text; with no derivation the mount composes nothing.
     monkeypatch.setattr(al, "_derive_bridge_output_schemas", lambda doc, label: [])
+    monkeypatch.setattr(al._waiting_calls, "insert_waiting_steps", lambda doc, label, is_ai_step: [])
     doc = _slim_spec([])
     raw, _fake_loader, mounted = _mount(monkeypatch, tmp_path, doc)
     binding = mounted.selected_source_binding
@@ -2158,6 +2168,7 @@ def test_first_embedded_context_call(monkeypatch, tmp_path):
     monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", "test-token")
     monkeypatch.setenv("CINATRA_CONTEXT_ATTEST_KEY", _RECORDS["key"])
     al._patch_api_call_step_bridge_token()
+    al._patch_input_step_asks_for_waiting_calls()
     _, _, mounted = _mount(monkeypatch, tmp_path, doc, AgentSpecLoader())
     flow = mounted.server.agent
 
@@ -2708,6 +2719,7 @@ def test_what_the_person_picks_in_a_placed_context_step_reaches_the_step_behind_
         A2AServer, "serve_agent", getattr(A2AServer.serve_agent, "__wrapped__", A2AServer.serve_agent)
     )
     al._patch_serve_agent_flow_validation()
+    al._patch_input_step_asks_for_waiting_calls()
     base_url, calls = application
     raw = json.dumps(_placed_flow()).encode("utf-8")
     oas = tmp_path / "oas.json"
@@ -2879,6 +2891,7 @@ def test_each_closing_step_of_an_embedded_agent_sends_its_record_signed(mode, ap
     monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", "test-token")
     monkeypatch.setenv("CINATRA_CONTEXT_ATTEST_KEY", _RECORDS["key"])
     al._patch_api_call_step_bridge_token()
+    al._patch_input_step_asks_for_waiting_calls()
     monkeypatch.setattr(
         A2AServer, "serve_agent", getattr(A2AServer.serve_agent, "__wrapped__", A2AServer.serve_agent)
     )
@@ -2937,6 +2950,7 @@ def test_one_agent_run_by_two_nodes_gets_the_pick_at_both(application, monkeypat
         A2AServer, "serve_agent", getattr(A2AServer.serve_agent, "__wrapped__", A2AServer.serve_agent)
     )
     al._patch_serve_agent_flow_validation()
+    al._patch_input_step_asks_for_waiting_calls()
     base_url, calls = application
     raw = json.dumps(_run_twice_flow()).encode("utf-8")
     oas = tmp_path / "oas.json"

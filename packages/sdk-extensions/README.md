@@ -439,6 +439,11 @@ digits, with single hyphens between them. A connector cannot be the category con
 same category. A value of another form is refused at install and by the
 conformance check.
 
+A category has one category connector. A second one is refused at install, and
+when an archived or moved one would count beside it, unless the two are installed
+for different organizations only. Two of them built into one image stop the
+manifest generator.
+
 ## `cinatra.settingsOwner` — who owns a connector's settings (NOT part of the ABI)
 
 Settings include everything the connector saves, including keys and connections.
