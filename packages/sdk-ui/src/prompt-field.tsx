@@ -192,6 +192,37 @@ const MAX_AUTO_HEIGHT_PX = 240;
 // Contenteditable DOM helpers (imperative — React does not manage content)
 // ---------------------------------------------------------------------------
 
+/**
+ * Put the caret at the place of the text nearest to a point, as a press beside a line does:
+ * right of a line at its end. Where the browser cannot say, it goes to the end of the text.
+ * A box with no caret yet would otherwise take the typing at its start.
+ */
+function placeCaretNear(el: HTMLElement, x: number, y: number) {
+  const selection = window.getSelection();
+  if (!selection) return;
+  const box = el.getBoundingClientRect();
+  const pad = parseFloat(getComputedStyle(el).paddingTop) || 0;
+  const within = (value: number, from: number, to: number) => Math.min(Math.max(value, from), to);
+  let range = document.caretRangeFromPoint?.(
+    within(x, box.left + 1, box.right - 1),
+    within(y, box.top + pad + 1, box.bottom - pad - 1),
+  ) ?? null;
+  if (!range || !el.contains(range.startContainer)) {
+    range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
+  // A name chip takes no caret: it goes in front of the chip.
+  const node = range.startContainer;
+  const chip = (node instanceof Element ? node : node.parentElement)?.closest("[data-mention-handle]");
+  if (chip && el.contains(chip)) {
+    range.setStartBefore(chip);
+    range.collapse(true);
+  }
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 /** Serialize editor DOM → plain text. Mention chip spans → @handle. */
 function serializeEditor(el: HTMLElement): string {
   let text = "";
@@ -746,6 +777,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     if (isDisabled || !editor || editor.contains(target)) return;
     event.preventDefault();
     editor.focus();
+    placeCaretNear(editor, clientX, clientY);
   }
 
   // ---------------------------------------------------------------------------
@@ -900,7 +932,8 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         disabled={stops ? !onStop : !canSubmit || disabled}
         aria-label={stops ? stopAriaLabel : submitAriaLabel}
         className={cn(
-          "mb-2 size-7 cursor-pointer rounded-full disabled:cursor-default disabled:data-[state=empty]:opacity-100",
+          // The hover of main: the retro theme fades no button that has the stock hover.
+          "mb-2 size-7 cursor-pointer rounded-full hover:bg-primary/[0.8] disabled:cursor-default disabled:data-[state=empty]:opacity-100",
           state === "waiting" && "bg-surface-muted text-muted-foreground hover:bg-surface-muted",
         )}
       >

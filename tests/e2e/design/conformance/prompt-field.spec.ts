@@ -183,6 +183,15 @@ for (const pack of ["neutral", "retro"] as const) {
           const boxBelow = (await example("review").boundingBox())!;
           expect(rowBox.y + rowBox.height).toBeLessThan(boxBelow.y);
 
+          // A press beside a line puts the caret at the end of that line, in a box with no caret too.
+          const lines = example("three");
+          await lines.scrollIntoViewIfNeeded();
+          await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+          const linesBox = (await lines.boundingBox())!;
+          await page.mouse.click(linesBox.x + linesBox.width - 2, linesBox.y + (retro ? 25 : 23));
+          await page.keyboard.type("X");
+          await expect.poll(() => lines.getByRole("textbox").innerText()).toBe("\u2026X\n\u2026\n\u2026");
+
           // Every place inside the edge that is no button puts the caret into the text.
           for (const id of ["one", "rows", "run"]) {
             const field = example(id);
