@@ -11,6 +11,7 @@ import { checkExtensionFiles, RULE_DAYS } from "../../../packages/extensions/che
 import { FIXES } from "../../../packages/extensions/check/src/result.mjs";
 import { findingsOf } from "../../../packages/extensions/check/src/run-findings.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
+import { compilableFlow } from "./compilable-flow.mjs";
 
 const RULE = "manifest.agent-assistant-without-oas";
 const DETAIL = "cannot be installed: the package holds no cinatra/oas.json. An installation reads the flow of each agent from that file.";
@@ -21,7 +22,8 @@ const ASSISTANT = {
   formatVersion: 1,
   assistant: { abiVersion: 1, displayName: "Made up", preferredTag: "made-up", persona: "Helps.", skillBundle: [], launch: { kind: "local" }, delivery: { kind: "host-runtime" } },
 };
-const FLOW = { component_type: "Flow", agentspec_version: "26.1.0" };
+// A flow that an installation takes, so the check has nothing to say about it.
+const FLOW = compilableFlow();
 const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };
 const README =
   "# Fixture\n\nA made-up extension package for the tests of the shared conformance check. It reads nothing outside its own folder and does nothing when it runs.\n\n## Works with\n\n- The shared conformance check\n\n## Capabilities\n\n- Stands in for a real extension package\n- Carries only the files a test gives it\n";

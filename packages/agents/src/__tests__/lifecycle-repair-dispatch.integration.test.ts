@@ -370,6 +370,38 @@ describe.skipIf(!HAS_DB)("cinatra#2047 D-1 — the repair round-trip is reachabl
     ]);
   });
 
+  it("the repair of a personal run of a team's agent stores both places (cinatra#7659)", async () => {
+    const team = `team-7659-${randomUUID()}`;
+    await pool(`INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt") VALUES ($1, $1, $1, $2, now())`, [team, ORG]);
+    await pool(`INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt", role) VALUES ($1, $1, $2, now(), 'member')`, [team, MEMBER_USER]);
+    try {
+      await import("@/lib/authz/owner-containment-resolver");
+      const templateId = await seedTemplate(`@cinatra-ai/declared-${randomUUID()}-agent`, MANIFEST_REPAIR_CAPABLE);
+      await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_templates" SET owner_level = 'team', owner_id = $2 WHERE id = $1`, [templateId, team]);
+      const producerRunId = await seedRun(templateId);
+      const organization = { tier: "organization", id: ORG };
+      const ofThePerson = [organization, { tier: "user", id: MEMBER_USER }];
+      await pool(`UPDATE "${q(TEST_SCHEMA)}"."agent_runs" SET obo_ceiling = $2 WHERE id = $1`, [producerRunId, JSON.stringify(ofThePerson)]);
+      const ev = await produce({ producerRunId });
+      await orch.sweepReviewOrchestration({ limit: 50 });
+      const cr = await crStore.recordReviewSurfaceChangesRequested({
+        runId: producerRunId,
+        reviewTaskId: autoReviewTaskId(ev.eventId),
+        baseTarget: { artifactId: ev.artifactId, representationRevisionId: ev.representationRevisionId },
+        currentBaseRevisionId: ev.representationRevisionId,
+        feedback: "tighten the headline",
+      });
+      if (!cr.ok) throw new Error("the change request was not taken");
+      expect((await dispatchStore.dispatchPendingProducerRepairs()).dispatched).toBe(1);
+      const { rows } = await pool(`SELECT obo_ceiling::json AS place FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id = $1`, [dispatchStore.repairRunId(cr.repairId)]);
+      expect(rows[0].place).toHaveLength(2);
+      expect(rows[0].place).toEqual(expect.arrayContaining([organization, { tier: "user", id: MEMBER_USER, within: [{ tier: "team", id: team }] }]));
+    } finally {
+      await pool(`DELETE FROM public."teamMember" WHERE "teamId" = $1`, [team]);
+      await pool(`DELETE FROM public."team" WHERE id = $1`, [team]);
+    }
+  });
+
   it("REPRO INVERTED + DELIVER + CHAIN: changes_requested to repair to successor gate to verification record", async () => {
     // A producer whose MANIFEST declares the capability — the ingestion path this
     // PR opens (`installAgentFromPackage` compiles `cinatra.lifecycle` onto the
