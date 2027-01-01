@@ -88,6 +88,8 @@ describe("readNotInstalledDependencies", () => {
     { kind: "semver-range", range: `1.0.0${" || 1.0.0".repeat(60)}` },
     { kind: "semver-range", range: "git+https://someone:made-up-token@git.example/repo.git" },
     { kind: "exact", version: "made-up-token" },
+    { kind: "exact", version: "1234567" },
+    { kind: "exact", version: "^1.2.3" },
   ])("names a missing dependency without the text that is no version: %j", async (versionConstraint) => {
     expect(await read(manifestOf(edge("@acme/wish", "runtime", "optional", { versionConstraint })))).toEqual({
       notInstalledDependencies: [{ packageName: "@acme/wish", kind: "connector", edgeType: "runtime", requirement: "optional" }],

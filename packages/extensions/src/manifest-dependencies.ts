@@ -435,12 +435,13 @@ export async function readNotInstalledDependencies(
     if (anchor.ownerLevel === "workspace" && missing.some((edge) => (edge.kind ?? "agent") === "agent")) return notRead;
     // Name and version are text of the package, which can be an address with a credential or a path.
     if (missing.some((edge) => edge.packageName.length > 214 || !NPM_PACKAGE_NAME_RE.test(edge.packageName))) throw new Error("the name of a dependency is no package name");
-    const { isValidVersionRange } = await import("@cinatra-ai/registries");
+    const { isExactVersion, isValidVersionRange } = await import("@cinatra-ai/registries");
     const versionOf = (edge: ExtensionDependency) => {
-      // A commit id of digits only reads as a version.
-      if (edge.versionConstraint.kind === "git-ref") return {};
-      const version = versionConstraintToRange(edge.versionConstraint);
-      return version.length <= 500 && isValidVersionRange(version) ? { version } : {};
+      const constraint = edge.versionConstraint;
+      const version = versionConstraintToRange(constraint);
+      // By its kind: a commit id of digits only reads as a range.
+      const valid = constraint.kind === "exact" ? isExactVersion(version) : constraint.kind === "semver-range" && isValidVersionRange(version);
+      return valid && version.length <= 500 ? { version } : {};
     };
     return {
       notInstalledDependencies: missing.map((edge) => ({
