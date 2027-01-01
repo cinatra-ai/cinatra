@@ -479,9 +479,19 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      step rule, which at install reads only the agent's definition file, the one
      flow the compiler reads.
      All of these run through one function of the check package,
-     `packageFindings`, which `checkExtensionFiles` calls too (cinatra#7013).
-     The rules that refuse no install stand in one list,
-     `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, each with its reason.
+     `packageFindings`, which the gate (`runConformanceGate`) and the check of a
+     submission (`checkExtensionFiles`) call too (cinatra#7013). A rule added there
+     runs on all three roads. What a road does not refuse or does not report
+     stands in one list for each, with the reason of each group: the installation
+     has `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, the gate
+     `RULES_LEFT_OUT_IN_A_REPOSITORY`, and a submission
+     `RULES_LEFT_OUT_AT_A_SUBMISSION` in `packages/extensions/check/src/index.mjs`.
+     The rule on unknown sign-in methods is the application's own, because only the
+     application has the list of them: the installation adds it beside that function.
+     The warnings about what npm publishes, about published text and about the source
+     text read no library in a `node_modules` folder; of a repository or an uploaded
+     archive they read only what the names in `files` of package.json publish (no
+     `.npmignore` is read there), and about text only source files, `.md` files and package.json.
      Both readings of a package run in one thread
      (`src/lib/extension-install-check-worker.mjs`) that is ended after 20 seconds
      and has 512 MB. The first one runs the rules that refuse. When it is not at its
@@ -2120,7 +2130,8 @@ Seven rules read the source text of an extension package:
 `imports.non-sdk-first-party`, `ctx-ports.undocumented-access`,
 `fs-ban.direct-filesystem-access` and `env-ban.direct-process-env-access`. They
 stand in `packages/extensions/check/src/source-rules.mjs`. The gate
-`scripts/extensions/conformance-gate.mjs` asks them; an installation does not.
+`scripts/extensions/conformance-gate.mjs` refuses what they find; an installation
+warns of it, and a submission does not report it (cinatra#7013).
 
 They are patterns over a text, not a reading of the code. The gate takes the
 comments out of the text first (`scripts/audit/lib/strip-comments.mjs`, with its

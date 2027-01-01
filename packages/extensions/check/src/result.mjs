@@ -34,6 +34,9 @@ export const FIXES = Object.freeze({
   "archive.total-too-large": "Reduce the files of the package to at most 128 MiB together and pack again with npm pack.",
   "archive.expanded-too-large": "Keep the files of the package at 128 MiB together or less and pack it again with npm pack.",
   "archive.input-too-large": "Reduce the package so that its compressed archive is at most 128 MiB.",
+  "packlist.forbidden-file": "Keep the reported file out of the published package: name in files of package.json only what the extension needs, or list the file in .npmignore.",
+  "packlist.no-files-allowlist": "Add files to package.json with the folders and files that the package publishes.",
+  "packlist.pack-dry-run-failed": "Run npm pack --dry-run in the package folder and correct what it reports. Without npm's list, what the package publishes cannot be checked.",
   "readme.section-contract": "Use 250–2500 bytes of Markdown with no HTML or frontmatter. Include only a # title, a plain paragraph, optional ## Works with (one or more bullets) and ## Capabilities (two or more bullets).",
 
   "assistant.chat-manifest-field": "Remove cinatra.views. In an agent, remove only the component key from each reported fieldRenderers entry. In a connector, skill or artifact, remove cinatra.fieldRenderers.",
@@ -72,6 +75,8 @@ export const FIXES = Object.freeze({
   "flow.model-step-not-read": "In cinatra/oas.json, move the named step into the $referenced_components at the top of the file and reference it with $component_ref.",
   "flow.visible-input-not-asked": "In cinatra/oas.json, put the start step in the $referenced_components at the top of the file, point start_node to it with $component_ref and list the named input in metadata.cinatra.required on that step. Or give the input a default in the inputs of both the flow and the start step.",
   "flow.review-targets-not-supplied": "In cinatra/oas.json, make the named review step an InputMessageNode in the $referenced_components at the top of the file and list it in the nodes of the flow with $component_ref. Declare its targets input in the inputs of both the flow and the start step in $referenced_components, or in the inputs of the review step with metadata.cinatra.surfaceGateInputs set to true on that step.",
+  "hygiene.internal-hostname-reference": "Remove the internal host or address that the named pattern matches from the reported file. In an example, write a made-up host such as example.com.",
+  "hygiene.private-repo-reference": "Remove the name of the repository from the reported file. It is not public, so a reader cannot open it.",
   "imports.core-internal": "Remove every import of an @/ path from the reported file, type imports included, and reach the application through the ports of register(ctx).",
   "imports.deep-dist": "Import the package by one of the subpaths that its exports declare, not by a path with dist/.",
   "imports.undeclared-sdk-subpath": "Import only a subpath that @cinatra-ai/sdk-extensions or @cinatra-ai/sdk-ui declares in its exports. The message lists them.",

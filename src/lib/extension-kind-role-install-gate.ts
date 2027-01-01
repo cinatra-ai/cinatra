@@ -84,12 +84,7 @@ import "server-only";
 // nothing refuses is read a second time with every rule (`readPackage`), in the same thread:
 // what that finds is returned as warnings, is written to the server log at once
 // (`logCheckWarning` below) and stops no installation. The rules about a finished package (`finished`) judge
-// no repository and no uploaded archive: those can hold the sources. Not in that
-// entry yet (a next stage): the import rules (`imports.*` but the sharing panels
-// and the host peers), the host ports a server entry uses (`ctx.*`), the published
-// file list (`packlist.*`), the text rules (`hygiene.*`, `fs-ban.*`, `env-ban.*`),
-// the rules on the review and publish steps of a flow and the connector border's
-// source rule.
+// no repository and no uploaded archive: those can hold the sources.
 //
 // THE EFFECTIVE KIND (cinatra#3828): the rules judge the package by the kind
 // the product will treat it as, not only by the manifest. The store places a
@@ -248,6 +243,12 @@ export const RULES_THAT_ONLY_WARN_AT_INSTALL: ReadonlyArray<{ rules: readonly st
   { rules: ["border.connector-requests-artifact-writing-port"], reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
   { rules: RULES_BY_PART.hostPeerImport, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
   { rules: RULES_BY_PART.agentFlow, reason: "The check gives them as warnings only. The installation compiles the flow itself and refuses there what it cannot run." },
+  { rules: RULES_BY_PART.source, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). A built start file also holds the code of its libraries." },
+  { rules: RULES_BY_PART.connectorSource, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). The recorded uses of the known connectors are not at hand." },
+  { rules: RULES_BY_PART.publishedFiles, reason: "What npm publishes is a matter of publishing. An installed package runs with a file too many." },
+  { rules: RULES_BY_PART.publishedText, reason: "What a public repository must not name is a matter of publishing. An installed package runs with it." },
+  { rules: RULES_BY_PART.flowSteps, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). The recorded exceptions of the known agents are not at hand." },
+  { rules: RULES_BY_PART.importedNames, reason: "No installation has refused a package for the capitals of a name in an import so far (cinatra#7013). The rule itself refuses for the other names that it reads." },
   { rules: FILE_LIST_RULES, reason: "An installation has no limit of its own for the list of files; a list beyond the limits is logged." },
 ];
 

@@ -128,6 +128,19 @@ export const CONNECTOR_SOURCE_RULES = Object.freeze({
   floorStale: "border.connector-floor-stale",
 });
 
+/** The rules over the list of the published files (`checkPacklist`). */
+export const PUBLISHED_FILE_RULES = Object.freeze({
+  noList: "packlist.pack-dry-run-failed",
+  forbidden: "packlist.forbidden-file",
+  noAllowlist: "packlist.no-files-allowlist",
+});
+
+/** The rules over the text of the published files (`checkHygiene`). */
+export const PUBLISHED_TEXT_RULES = Object.freeze({
+  privateRepository: "hygiene.private-repo-reference",
+  internalHost: "hygiene.internal-hostname-reference",
+});
+
 /** The host capability that hands a connector the objects provider (cinatra#4529). */
 export const OBJECTS_INTEGRATION_ROAD = "@cinatra-ai/host:objects-integration";
 
@@ -4292,7 +4305,10 @@ export function candidateFile(tree, relNoExt) {
 // npm's own `pack` all agree on.
 export const DEFAULT_SCOPE_DIRS = ["src", "cinatra"];
 
-export function isInScope(relPath, filesField) {
+export const isInScope = (relPath, filesField) => scopeOf(filesField)(relPath);
+
+/** `isInScope` for many paths of one package: the names of `files` are read once, and a path looks up itself and its folders. */
+export function scopeOf(filesField) {
   const entries = (Array.isArray(filesField) && filesField.length > 0 ? filesField : DEFAULT_SCOPE_DIRS).map(textOrEmpty);
   // npm's `files` glob entries tolerate a trailing slash on a directory
   // entry ("src/__tests__/" === "src/__tests__") — strip it before matching,
@@ -4300,12 +4316,16 @@ export function isInScope(relPath, filesField) {
   // live on drupal-mcp-connector/wordpress-mcp-connector's "!src/__tests__/"
   // during this checker's own fleet spot-check).
   const norm = withoutTrailingSlashes;
-  const positive = entries.filter((e) => !e.startsWith("!")).map(norm);
-  const negative = entries.filter((e) => e.startsWith("!")).map((e) => norm(e.slice(1)));
-  const matches = (pattern) => relPath === pattern || relPath.startsWith(`${pattern}/`);
-  if (!positive.some(matches)) return false;
-  if (negative.some(matches)) return false;
-  return true;
+  const positive = new Set(entries.filter((e) => !e.startsWith("!")).map(norm));
+  const negative = new Set(entries.filter((e) => e.startsWith("!")).map((e) => norm(e.slice(1))));
+  return (relPath) => {
+    const names = (patterns) => {
+      if (patterns.has(relPath)) return true;
+      for (let end = relPath.indexOf("/"); end !== -1; end = relPath.indexOf("/", end + 1)) if (patterns.has(relPath.slice(0, end))) return true;
+      return false;
+    };
+    return names(positive) && !names(negative);
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -5955,7 +5975,7 @@ export function checkPacklist(pkg, { files, error }, hasNpmIgnore) {
   // ships. This is the sole reporter of a dry-run failure.
   if (files === null) {
     findings.push({
-      rule: "packlist.pack-dry-run-failed",
+      rule: PUBLISHED_FILE_RULES.noList,
       file: "package.json",
       detail: `\`npm pack --dry-run\` failed: ${error}`,
     });
@@ -5965,7 +5985,7 @@ export function checkPacklist(pkg, { files, error }, hasNpmIgnore) {
     for (const { re, label } of FORBIDDEN_PACK_PATTERNS) {
       if (re.test(path)) {
         findings.push({
-          rule: "packlist.forbidden-file",
+          rule: PUBLISHED_FILE_RULES.forbidden,
           file: path,
           detail: `published tarball contains ${label} ("${path}") — repo-internal files must never leak into the published package.`,
         });
@@ -5974,7 +5994,7 @@ export function checkPacklist(pkg, { files, error }, hasNpmIgnore) {
   }
   if (!pkg.files && !hasNpmIgnore()) {
     findings.push({
-      rule: "packlist.no-files-allowlist",
+      rule: PUBLISHED_FILE_RULES.noAllowlist,
       file: "package.json",
       severity: "advisory",
       detail: 'no package.json "files" allowlist and no .npmignore — npm falls back to its default ignore rules, which is how a regression class (repo-internal files leaking into the package) has happened before. Declare "files" explicitly.',
@@ -6016,7 +6036,7 @@ export function checkHygiene(readText, allRelFiles) {
     for (const { slug, re } of PRIVATE_REPO_NAME_MATCHERS) {
       if (re.test(text)) {
         findings.push({
-          rule: "hygiene.private-repo-reference",
+          rule: PUBLISHED_TEXT_RULES.privateRepository,
           file: rel,
           detail: `references non-public org repo "${slug}" — a public extension repo must not name it.`,
         });
@@ -6025,7 +6045,7 @@ export function checkHygiene(readText, allRelFiles) {
     for (const pattern of INTERNAL_HOSTNAME_PATTERNS) {
       if (pattern.test(text)) {
         findings.push({
-          rule: "hygiene.internal-hostname-reference",
+          rule: PUBLISHED_TEXT_RULES.internalHost,
           file: rel,
           detail: `matches internal-infra hostname pattern ${pattern} — must not appear in a public repo.`,
         });

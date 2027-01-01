@@ -14,7 +14,7 @@ const sources = readdirSync(src, { recursive: true, withFileTypes: true })
 // These functions serve other callers. Assert below that no code here calls them, their own bodies included.
 const outside = new Set([
   "scanOasForUntrustedUrls", "scanOasForLlmBridgeWiring",
-  "checkPacklist", "checkHygiene", "applyConnectorKnownFindingsFloor",
+  "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
   "unsatisfiableHiddenInputFindings",
   "inputGateMountFindings",
