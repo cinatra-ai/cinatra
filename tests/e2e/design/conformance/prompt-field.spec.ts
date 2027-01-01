@@ -192,6 +192,34 @@ for (const pack of ["neutral", "retro"] as const) {
           await page.keyboard.type("X");
           await expect.poll(() => lines.getByRole("textbox").innerText()).toBe("\u2026X\n\u2026\n\u2026");
 
+          // A long kept text that is scrolled stays where it is, and the caret goes to the pressed line.
+          const long = example("rows");
+          const text = long.getByRole("textbox");
+          await text.click();
+          await page.keyboard.press("ControlOrMeta+a");
+          await text.evaluate((node) => {
+            const data = new DataTransfer();
+            data.setData("text/plain", Array.from({ length: 30 }, (_, line) => `line ${line + 1}`).join("\n"));
+            node.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+          });
+          await long.scrollIntoViewIfNeeded();
+          const pressed = await text.evaluate((node) => {
+            (node as HTMLElement).blur();
+            window.getSelection()!.removeAllRanges();
+            node.scrollTop = node.scrollHeight;
+            const style = getComputedStyle(node);
+            const row = parseFloat(style.lineHeight);
+            const pad = parseFloat(style.paddingTop);
+            const y = node.clientHeight / 2;
+            return { y: node.getBoundingClientRect().top + y, line: Math.floor((node.scrollTop + y - pad) / row) + 1, scroll: node.scrollTop };
+          });
+          const longBox = (await long.boundingBox())!;
+          await page.mouse.click(longBox.x + longBox.width - 2, pressed.y);
+          await expect(text).toBeFocused();
+          expect(await text.evaluate((node) => node.scrollTop)).toBe(pressed.scroll);
+          await page.keyboard.type("X");
+          await expect.poll(() => text.innerText()).toContain(`line ${pressed.line}X\n`);
+
           // Every place inside the edge that is no button puts the caret into the text.
           for (const id of ["one", "rows", "run"]) {
             const field = example(id);

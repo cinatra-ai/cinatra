@@ -193,32 +193,44 @@ const MAX_AUTO_HEIGHT_PX = 240;
 // ---------------------------------------------------------------------------
 
 /**
- * Put the caret at the place of the text nearest to a point, as a press beside a line does:
- * right of a line at its end. Where the browser cannot say, it goes to the end of the text.
- * A box with no caret yet would otherwise take the typing at its start.
+ * Give the text the focus with the caret at its place nearest to a point, as a press beside a
+ * line does: right of a line at its end. Where the browser cannot say, the caret goes to the end
+ * of the text. A box with no caret yet would otherwise take the typing at its start.
  */
-function placeCaretNear(el: HTMLElement, x: number, y: number) {
-  const selection = window.getSelection();
-  if (!selection) return;
+function focusNear(el: HTMLElement, x: number, y: number) {
   const box = el.getBoundingClientRect();
   const pad = parseFloat(getComputedStyle(el).paddingTop) || 0;
   const within = (value: number, from: number, to: number) => Math.min(Math.max(value, from), to);
-  let range = document.caretRangeFromPoint?.(
-    within(x, box.left + 1, box.right - 1),
-    within(y, box.top + pad + 1, box.bottom - pad - 1),
-  ) ?? null;
+  const px = within(x, box.left + 1, box.right - 1);
+  const py = within(y, box.top + pad + 1, box.bottom - pad - 1);
+
+  // The place is read first, and the focus leaves a long text where it was scrolled to.
+  let range: Range | null = null;
+  const position = document.caretPositionFromPoint?.(px, py);
+  if (position) {
+    range = document.createRange();
+    range.setStart(position.offsetNode, position.offset);
+  } else {
+    range = document.caretRangeFromPoint?.(px, py) ?? null;
+  }
+  el.focus({ preventScroll: true });
+
+  const selection = window.getSelection();
+  if (!selection) return;
   if (!range || !el.contains(range.startContainer)) {
     range = document.createRange();
     range.selectNodeContents(el);
     range.collapse(false);
   }
-  // A name chip takes no caret: it goes in front of the chip.
+  // A name chip takes no caret: it goes to the side of the chip that was pressed.
   const node = range.startContainer;
   const chip = (node instanceof Element ? node : node.parentElement)?.closest("[data-mention-handle]");
   if (chip && el.contains(chip)) {
-    range.setStartBefore(chip);
-    range.collapse(true);
+    const edges = chip.getBoundingClientRect();
+    if (x > (edges.left + edges.right) / 2) range.setStartAfter(chip);
+    else range.setStartBefore(chip);
   }
+  range.collapse(true);
   selection.removeAllRanges();
   selection.addRange(range);
 }
@@ -776,8 +788,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     const editor = editorRef.current;
     if (isDisabled || !editor || editor.contains(target)) return;
     event.preventDefault();
-    editor.focus();
-    placeCaretNear(editor, clientX, clientY);
+    focusNear(editor, clientX, clientY);
   }
 
   // ---------------------------------------------------------------------------

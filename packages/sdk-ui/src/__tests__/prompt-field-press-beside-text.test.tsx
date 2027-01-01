@@ -19,13 +19,17 @@ if (typeof globalThis.ResizeObserver === "undefined") {
   } as unknown as typeof ResizeObserver;
 }
 
-const doc = document as unknown as { caretRangeFromPoint?: (x: number, y: number) => Range | null };
+const doc = document as unknown as {
+  caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+};
 
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
   window.getSelection()?.removeAllRanges();
   delete doc.caretRangeFromPoint;
+  delete doc.caretPositionFromPoint;
 });
 
 const DRAFT = "Write a headline for";
@@ -41,9 +45,9 @@ function draw(text: string) {
   return screen.getByTestId("field");
 }
 
-/** A press on the edge of the box, on no control. */
-const press = (editor: HTMLElement) =>
-  fireEvent.mouseDown(editor.closest('[data-slot="prompt-field"]')!, { button: 0, clientX: 500, clientY: 10 });
+/** A press beside the text, on no control. */
+const press = (editor: HTMLElement, clientX = 500) =>
+  fireEvent.mouseDown(editor.parentElement!, { button: 0, clientX, clientY: 10 });
 
 /** The text of the box that stands in front of the caret; null with no caret in the box. */
 function beforeCaret(editor: HTMLElement): string | null {
@@ -77,15 +81,38 @@ describe("a press beside the text of the prompt box", () => {
     expect(beforeCaret(editor)).toBe("Write");
   });
 
-  it("puts the caret in front of a name chip, never inside it", () => {
+  it("reads the place from a browser that names a position and no range", () => {
+    const editor = draw(DRAFT);
+    doc.caretPositionFromPoint = () => ({ offsetNode: editor.firstChild!, offset: 5 });
+    press(editor);
+    expect(beforeCaret(editor)).toBe("Write");
+  });
+
+  it("reads the place before the text takes the focus, and the focus leaves the text where it is", () => {
+    const editor = draw(DRAFT);
+    const focused = vi.spyOn(editor, "focus");
+    let focusedBeforeThePlace = -1;
+    doc.caretRangeFromPoint = () => {
+      focusedBeforeThePlace = focused.mock.calls.length;
+      return null;
+    };
+    press(editor);
+    expect(focused).toHaveBeenCalledWith({ preventScroll: true });
+    expect(focusedBeforeThePlace).toBe(0);
+  });
+
+  it("puts the caret on the pressed side of a name chip, never inside it", () => {
     const editor = draw("ask @anna now");
     const chip = editor.querySelector('[data-mention-handle="anna"]')!;
+    chip.getBoundingClientRect = () => ({ left: 40, right: 100 }) as DOMRect;
     doc.caretRangeFromPoint = () => {
       const range = document.createRange();
       range.setStart(chip.lastElementChild!.firstChild!, 2);
       return range;
     };
-    press(editor);
+    press(editor, 45);
     expect(beforeCaret(editor)).toBe("ask ");
+    press(editor, 95);
+    expect(beforeCaret(editor)).toBe(`ask ${chip.textContent}`);
   });
 });
