@@ -82,7 +82,7 @@ describe("runConnectorPreflight — requirement carry-through (cinatra#1056)", (
       ),
     ).rejects.toMatchObject({
       code: "CONNECTOR_NOT_CONFIGURED",
-      settingsHref: "/connectors/example/site-connector/setup",
+      settingsHref: "/connectors",
       reason: "no_grant",
     });
   });

@@ -18,7 +18,7 @@ import { agentStartRefusalSentence, resolveTemplateVisibilityActor } from "./aut
 import { runReaderFromSession } from "./run-reader";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import type { AgentTemplateRecord } from "./store";
-import { asActionablePreflightError, connectorSetupRoute, type ConnectorConfigurationRefusal } from "./actionable-preflight-error";
+import { asActionablePreflightError, type ConnectorConfigurationRefusal } from "./actionable-preflight-error";
 import { assertAgentPackageRunnable, type AgentInstallRefusal } from "./runtime-install-gate";
 import {
   readAgentRunById,
@@ -342,13 +342,12 @@ async function createAndTriggerRunCore(
     const actionable = asActionablePreflightError(enqueueErr);
     if (actionable) {
       const packageId = actionable.packageId;
-      const route = connectorSetupRoute(packageId);
       const dependencies = template.connectorDependencies;
       const dependency = packageId && dependencies && Object.hasOwn(dependencies, packageId)
         ? dependencies[packageId] : undefined;
       // Only a declared required connector can produce this reading. The legacy
       // string dependency form means required, as it does in enqueue preflight.
-      if (packageId && route && (typeof dependency === "string" || dependency?.requirement === "required")) {
+      if (packageId && (typeof dependency === "string" || dependency?.requirement === "required")) {
         // Read lazily, the way the install gate reads the same catalog
         // (runtime-install-gate.ts), so this module gains no eager edge.
         const manifest = (await import("@/lib/generated/extensions.server").catch(() => null))?.STATIC_EXTENSION_MANIFEST;

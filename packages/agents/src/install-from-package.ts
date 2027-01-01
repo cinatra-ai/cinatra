@@ -479,7 +479,8 @@ async function _installAgentFromPackageImpl(
     // columns the template row carries from ONE truth source — the canonical
     // `cinatra.dependencies` edges (read alongside the legacy dual-read map):
     //   - `kind: "connector"` edges → connector_dependencies, each carrying its
-    //     `requirement` so the run-enqueue connector preflight gates on the real
+    //     `requirement` (a peer edge as "optional": it is never a presence
+    //     requirement) so the run-enqueue connector preflight gates on the real
     //     requirement instead of a hardcoded one (the optional-skip BEHAVIOR is
     //     a later wave; W1 projects the value, both requirements still fail
     //     closed at the preflight).
@@ -502,7 +503,10 @@ async function _installAgentFromPackageImpl(
           .filter((e) => e.kind === "connector")
           .map((e) => [
             e.packageName,
-            { range: versionConstraintToRange(e.versionConstraint), requirement: e.requirement },
+            {
+              range: versionConstraintToRange(e.versionConstraint),
+              requirement: e.edgeType === "peer" ? "optional" : e.requirement,
+            },
           ]),
       );
     const agentDependencies: Record<

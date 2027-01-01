@@ -33,6 +33,7 @@ import type { ExtensionDependency } from "@cinatra-ai/extensions/canonical-types
 import { resolveAgentRunAvailabilityMap } from "../../../packages/agents/src/runtime-install-gate";
 import { asActionablePreflightError } from "../../../packages/agents/src/actionable-preflight-error";
 import { ConnectorNotConfiguredError, runConnectorPreflight } from "@/lib/agent-run-enqueue";
+import { projectCanonicalEdgesOntoRuntimeDeps } from "@/lib/agent-runtime-dep-projection-backfill";
 import { resolveAgentConfigurationNeeds } from "@/lib/configuration-needs.server";
 import { registerConnectorReadinessProbe } from "@/lib/connectors-registry.server";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
@@ -62,12 +63,13 @@ async function card(dependencies: readonly ExtensionDependency[], actor: ActorCo
 }
 const cardNames = async (...args: Parameters<typeof card>) => (await card(...args)).map((need) => need.packageName);
 
-/** The connectors the start refuses: the install gate first, then the start check. */
+/** The connectors the start refuses: the install gate first, then the start check on
+ *  the list the install builds from the edges. */
 async function startNames(dependencies: readonly ExtensionDependency[], agent = "@acme/letters-agent") {
   const availability = (await resolveAgentRunAvailabilityMap([{ packageName: agent }])).get(agent);
   if (availability?.state === "missing-required-dependency") return availability.missing.map((m) => m.packageName);
   try {
-    await runConnectorPreflight(Object.fromEntries(dependencies.map((d) => [d.packageName, { range: "*", requirement: d.requirement }])), person, "use");
+    await runConnectorPreflight(projectCanonicalEdgesOntoRuntimeDeps(dependencies, {}).next.connectorDependencies, person, "use");
     return [];
   } catch (error) {
     if (!(error instanceof ConnectorNotConfiguredError)) throw error;
@@ -130,13 +132,29 @@ describe("a needed connector that is not in the catalog", () => {
     ["optional", edge(PKG, { requirement: "optional" })],
     ["a peer", edge(PKG, { edgeType: "peer" })],
     ["not a connector", edge(PKG, { kind: "skill" })],
-  ])("is left out when the edge is %s", async (_name, dependency) => {
+  ])("is left out when the edge is %s, on the card and at the start", async (_name, dependency) => {
     expect(await cardNames([dependency])).toEqual([]);
+    expect(await startNames([dependency])).toEqual([]);
+  });
+
+  it("is refused and keeps its name when the package has no vendor", async () => {
+    const bare = "letters-connector";
+    expect(await card([edge(bare)])).toEqual([{ packageName: bare, displayName: bare, slug: bare, settingsHref: "/connectors" }]);
+    const error = await runConnectorPreflight({ [bare]: "*" }, person, "use").catch((caught: unknown) => caught);
+    expect(asActionablePreflightError(error)).toMatchObject({ code: "CONNECTOR_NOT_CONFIGURED", packageId: bare, settingsHref: "/connectors" });
   });
 
   it("is refused with a link to a page that exists, and the refusal keeps its name", async () => {
     const error = await runConnectorPreflight({ [PKG]: "*" }, person, "use").catch((caught: unknown) => caught);
     expect(asActionablePreflightError(error)).toMatchObject({ code: "CONNECTOR_NOT_CONFIGURED", packageId: PKG, settingsHref: "/connectors" });
+  });
+});
+
+describe("a refused connector of the catalog", () => {
+  it("still links to its own setup page", async () => {
+    const ours = catalog[0]!.packageId;
+    const error = await runConnectorPreflight({ [ours]: "*" }, person, "use").catch((caught: unknown) => caught);
+    expect(asActionablePreflightError(error)).toMatchObject({ packageId: ours, settingsHref: `/connectors/${ours.slice(1)}/setup` });
   });
 });
 

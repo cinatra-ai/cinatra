@@ -344,6 +344,14 @@ describe("a start missing a required connection (cinatra#4041, section IV.4)", (
     expect(panel.textContent).toContain("Set up connections first:");
     expect(screen.getByRole("link", { name: "Letters" }).getAttribute("href")).toBe("/connectors");
   });
+  it("links a connector without a vendor in its name to the page of all connectors", async () => {
+    mocks.createAndTriggerRunWithContext.mockResolvedValue({
+      ok: false, error: "blocked", code: "CONNECTOR_NOT_CONFIGURED", settingsHref: "/connectors",
+      connectorConfigurationRefusal: { packageId: "letters-connector", displayName: "Letters" },
+    });
+    await drawn();
+    expect(screen.getByRole("link", { name: "Letters" }).getAttribute("href")).toBe("/connectors");
+  });
   it("names a trusted runtime-only connector by the name its setup page carries", async () => {
     refuse(); mocks.resolveConnectorRouteIdentity.mockResolvedValue(identity(connector.packageId, "Runtime ContactSource", false));
     const panel = await drawn();

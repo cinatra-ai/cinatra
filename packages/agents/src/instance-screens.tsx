@@ -1702,16 +1702,18 @@ export async function SetupScreen({
       let settingsHref: string | null = null;
       try {
         const actor = await getActorContext();
-        if (route && actor && actor.principalType === "HumanUser"
+        if (actor && actor.principalType === "HumanUser"
           && actor.principalId === actorUserId && actor.organizationId === actorOrgId) {
-          const { resolveConnectorRouteIdentity } = await import("@/lib/connector-route-identity.server");
-          const identity = await resolveConnectorRouteIdentity({ vendor: route.vendor, slug: route.slug, subroute: "setup" }, actor);
-          if (identity.kind === "identity" && identity.packageId === refusal.packageId) {
-            displayName = identity.displayName.trim() || displayName;
-            settingsHref = route.settingsHref;
-          } else if (result.settingsHref === "/connectors") {
-            settingsHref = "/connectors";
+          if (route) {
+            const { resolveConnectorRouteIdentity } = await import("@/lib/connector-route-identity.server");
+            const identity = await resolveConnectorRouteIdentity({ vendor: route.vendor, slug: route.slug, subroute: "setup" }, actor);
+            if (identity.kind === "identity" && identity.packageId === refusal.packageId) {
+              displayName = identity.displayName.trim() || displayName;
+              settingsHref = route.settingsHref;
+            }
           }
+          // A package without a vendor has no setup address of its own.
+          if (!settingsHref && result.settingsHref === "/connectors") settingsHref = "/connectors";
         }
       } catch {
         // An unreadable actor or setup policy never grants a setup link; the

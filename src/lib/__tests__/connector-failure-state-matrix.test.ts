@@ -82,7 +82,7 @@ describe.each([
       runConnectorPreflight({ [PKG]: { range: "*", requirement: "required" } }, ACTOR, "use"),
     ).rejects.toMatchObject({
       code: "CONNECTOR_NOT_CONFIGURED",
-      settingsHref: "/connectors/example/contact-source-connector/setup",
+      settingsHref: "/connectors",
       reason,
     });
   });
