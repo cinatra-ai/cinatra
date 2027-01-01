@@ -144,7 +144,7 @@ import {
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   deserializeRun,
-  deriveRunOboCeilingJson,
+  deriveRunOboCeilingJson, decideRunOwner,
 } from "./agent-run-serde";
 // cinatra#2485 C — the shared run-scope guard rides the run-serde slice; it is
 // re-exported here so `./store` importers (incl. the host enqueue chokepoint)
@@ -281,6 +281,8 @@ export type AgentTemplateRecord = {
   // DEFAULT_AGENT_AUTH_POLICY from auth-policy.ts. Persisted as JSON-as-text
   // in agent_templates.agent_auth_policy.
   agentAuthPolicy: AgentAuthPolicy | null;
+  // Set when the stored access setting could not be read (cinatra#7093, ./agent-start-access).
+  agentAuthPolicyUnreadable?: true;
   // soft-lifecycle for extension packages (agent templates installed
   // from Verdaccio). 'active' = visible/usable; 'archived' = hidden but retained.
   extensionLifecycleStatus: "active" | "archived";
@@ -1550,6 +1552,7 @@ export async function createAgentRun(
     // disjoint chain BEFORE any insert → the dispatch creates no child run.
     parentOboCeiling: input.parentOboCeiling ?? null,
   });
+  const runOwner = await decideRunOwner(input);
   const values = {
     id: input.id,
     templateId: input.templateId,
@@ -1592,6 +1595,7 @@ export async function createAgentRun(
     // persist-at-dispatch OBO scope-ceiling chain (JSON-as-text; null = corrupt
     // anchor → fails closed at mint).
     oboCeiling: oboCeilingJson,
+    ...runOwner, // cinatra#7661: whom the run belongs to and its second limit, fixed from here on
     dependentInstallId: input.dependentInstallId ?? null, // server-only trusted id (cinatra#1392 Gap 2)
     humanPresent: input.humanPresent ?? null, // cinatra#2067 presence discriminator
   } as const;
@@ -3152,6 +3156,7 @@ export async function createAgentRunPendingInput(
   // pending-input run (incl. the recurring-trigger clone) carries the chain the
   // mint path re-derives. A copied projectId (recurring clone) flows in here.
   await assertStarterRun({ ...input, id });
+  const runOwner = await decideRunOwner(input);
   const oboCeilingJson = await deriveRunOboCeilingJson({
     templateId: input.templateId,
     orgId: input.orgId,
@@ -3181,6 +3186,7 @@ export async function createAgentRunPendingInput(
         // the same project frame.
         projectId: input.projectId ?? null,
         oboCeiling: oboCeilingJson,
+        ...runOwner, // cinatra#7661: as in createAgentRun
         // Same derivation as createAgentRun — a pending-input run is a run,
         // and it must not reach dispatch with an undecided scope.
         assignmentScopeSnapshot: buildRunCreationAssignmentScopeSnapshot(input), launchProducer: input.launchProducer ?? null, launchScopeAnchor: input.launchScopeAnchor ?? null, // cinatra#3450 — the same stamp as createAgentRun: a pending-input run is a run, and it must reach dispatch already knowing what started it. cinatra#2809 — the same stamp as createAgentRun: a pending-input run is a run, and it must reach dispatch already knowing where it lives.

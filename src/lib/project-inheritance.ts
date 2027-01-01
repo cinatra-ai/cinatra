@@ -513,7 +513,8 @@ const unlessItStands = (key: string): string => ` - CASE WHEN ${STANDS_NO_LONGER
  *     per-thread in this model);
  *   - project_id is a MUTABLE SCOPE: a payload that names a project moves the
  *     thread there, and a payload that names none leaves it where it is
- *     (cinatra#7751). The chat page's own save names none;
+ *     (cinatra#7751). The chat page names one only until a chat
+ *     that was opened in a project is stored (cinatra#7070);
  *   - created_at is immutable post-INSERT; updated_at mirrors the payload
  *     (falling back to now()) so activity ordering matches the legacy table;
  *   - assignment_scope_snapshot (cinatra#2815 S3) is written ON INSERT ONLY and

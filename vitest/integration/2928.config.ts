@@ -52,6 +52,8 @@ export default defineConfig({
       "src/lib/__tests__/agent-run-lifecycle-moment.integration.test.ts",
       // cinatra#7751: a save of a chat keeps its project.
       "src/lib/__tests__/a-save-keeps-the-project-of-a-chat-7751.integration.test.ts",
+      // cinatra#7070: a new chat opened in a project records it.
+      "src/lib/__tests__/a-new-chat-records-its-project-7070.integration.test.ts",
       // cinatra#7751: a file that is uploaded in a chat belongs to the project of the chat.
       "src/lib/artifacts/__tests__/a-file-of-a-chat-in-its-project-7751.integration.test.ts",
       // cinatra#7569: the skills of a chat's project follow the right to read it.
@@ -68,6 +70,8 @@ export default defineConfig({
       "src/lib/__tests__/a-new-process-alters-no-table-9008.integration.test.ts",
       // cinatra#8241 — the project skills of a call.
       "src/lib/__tests__/project-skills-of-the-organization-8241.integration.test.ts",
+      // cinatra#7455 — a call that names its skill file keeps the assigned skills of the run's package.
+      "src/lib/__tests__/bridge-explicit-skill-path-7455.integration.test.ts",
       // cinatra#7455 — the auditor names only skills delivered to the run.
       "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
       // cinatra#7807 — a personal chat is read by its owner alone.

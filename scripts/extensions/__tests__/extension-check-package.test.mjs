@@ -294,14 +294,40 @@ describe("license declarations", () => {
   it("reads only candidate files", () => {
     const paths = [".env", "package.json", "dir/LICENSE", "terms", "LICENSE"];
     const reads = [];
-    const readText = (path) => {
+    const readBytes = (path) => {
       reads.push(path);
-      return "terms";
+      return Buffer.from("terms");
     };
-    for (const license of ["MIT", "SEE LICENSE IN .env", "SEE LICENSE IN package.json", "SEE LICENSE IN terms", "UNLICENSED"]) {
-      licenseDeclarationFindings({ license }, paths, readText);
-    }
+    const found = ["MIT", "SEE LICENSE IN .env", "SEE LICENSE IN package.json", "SEE LICENSE IN terms", "UNLICENSED"].map((license) =>
+      licenseDeclarationFindings({ license }, paths, readBytes).map((finding) => finding.rule));
     expect(reads).toEqual(["terms", "LICENSE"]);
+    expect(found).toEqual([[], ["manifest.license-file-missing"], ["manifest.license-file-missing"], [], []]);
+  });
+
+  it.each([
+    ["Buffer", (text) => Buffer.from(text)],
+    ["Uint8Array", (text) => new TextEncoder().encode(text)],
+    ["ArrayBuffer", (text) => new TextEncoder().encode(text).buffer],
+  ])("reads the license file of an agent through the one reader, as %s", (_, encode) => {
+    // The fields, the file they lead to, a content that answers them, and the finding for a blank one.
+    for (const [fields, file, content, rule] of [
+      [{ license: "UNLICENSED" }, "LICENSE", "terms", "manifest.license-file-missing"],
+      [{ license: "SEE LICENSE IN terms.txt" }, "terms.txt", "terms", "manifest.license-file-missing"],
+      [{ licenses: "MIT" }, "LICENSE", "SPDX-License-Identifier: MIT\n", "manifest.license-missing"],
+    ]) {
+      for (const [text, expected] of [[content, []], [" \n", [rule]]]) {
+        const asked = new Set();
+        const readBytes = (path) => {
+          asked.add(path);
+          return encode(text);
+        };
+        let found;
+        const call = () => (found = licenseDeclarationFindings({ ...fields, cinatra: { kind: "agent" } }, ["package.json", file], readBytes));
+        expect(call).not.toThrow();
+        expect([...asked]).toEqual([file]);
+        expect(found.map((finding) => finding.rule)).toEqual(expected);
+      }
+    }
   });
 });
 
@@ -426,10 +452,15 @@ describe("a display module ships when the file list holds it", () => {
     expect(found("src/index.ts")).toEqual(["manifest.server-entry-unresolved"]);
   });
 
-  it("keeps the \"files\" answer for a package folder", () => {
-    const files = { "package.json": artifact("./ui/detail.tsx"), "ui/detail.tsx": display };
+  // cinatra#8725: npm publishes every file of a package without `files`, and none of `ui/` with `files: ["src"]`.
+  it("asks npm's list for a package folder", () => {
     const rules = builtInRules();
-    expect(checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule).sort()).toEqual(OUT);
+    const found = (fields) => {
+      const files = { "package.json": artifact("./ui/detail.tsx", fields), "ui/detail.tsx": display };
+      return checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule).sort();
+    };
+    expect(found({})).toEqual([]);
+    expect(found({ files: ["src"] })).toEqual(OUT);
   });
 });
 

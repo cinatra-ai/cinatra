@@ -1,7 +1,7 @@
 /**
  * cinatra#6469: core records the stop the runtime reports for calls an AI step left to a person, against a real Postgres
  * and Redis: what is recorded, what is refused, what comes late, and the pauses that are no such stop. The calls are
- * written by the store itself (cinatra#6468). Every run has a production that is not looked at yet, and the drain that
+ * written by the store itself (cinatra#6468). Where a run has a production that is not looked at yet, the drain that
  * would open its review is registered: a report that is refused or late may not touch either.
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with a Redis of its own in REDIS_URL and:
@@ -238,20 +238,40 @@ const producedJustNow = (run: Seeded) => admin.query(
    VALUES ($1, $2, $3, $4, 'artifact_produced', 'createSemanticArtifact', $5, 'agent_produced', 'none', 'async_effects_gated', 'pending')`,
   [`ev-${randomUUID()}`, ORG, `art-${randomUUID()}`, `rev-${randomUUID()}`, run.runId]);
 
-const UNVERIFIED = /: its claim could not be verified$/;
-const UNWRITTEN = /: it could not be written$/;
-/** The report is refused: its job is told why, and nothing that is stored of the run changes. */
-async function refused(run: Seeded, over: Stop, why: RegExp): Promise<void> {
-  const stood = await all(run);
+const UNVERIFIED = /^publish_gate_unverified: /;
+const UNRECORDED = /^publish_decision_unrecorded: /;
+const callsOf = async (run: Seeded) => (await admin.query(`SELECT id, status, args FROM ${T("connector_instance_pending_call")} WHERE run_id = $1 ORDER BY id`, [run.runId])).rows as Array<{ id: string; status: string; args: unknown }>;
+/** What the runtime reported is not recorded: the run ends as failed, and every call that waited is closed with it. While its work needs a review, it
+ *  waits for that first, and nothing else that is stored of it changes. Of the stop, at most the latest-task key is left; `keysStay`: and the claim kept for its task. */
+async function refused(run: Seeded, over: Stop, why: RegExp, { report = () => stopAfterStep(run, over), keysStay = false } = {}): Promise<void> {
+  const [stood, calls] = [await all(run), await callsOf(run)];
   expect(stood.row?.status).toBe("running");
-  await expect(stopAfterStep(run, over)).rejects.toMatchObject({ name: "StopNotRecordedError", message: expect.stringMatching(why) });
-  expect(await all(run)).toEqual(stood);
+  const keysOf = ({ keys }: typeof stood) => keys.filter((_key, at) => at !== 1 && !(keysStay && at === 3));
+  const besides = (stored: typeof stood) => [stored.jobs, keysOf(stored), stored.rows.filter((each) => each.table !== "agent_runs")];
+  const review = stood.rows.some((each) => each.table === "artifact_produced_outbox" && each.row.status === "pending");
+  await report();
+  if (review) {
+    const waiting = await all(run);
+    expect([waiting.row?.status, waiting.row?.error, JSON.parse(waiting.row!.produced_review_park as string)]).toEqual(["pending_approval", null, { status: "failed", error: expect.stringMatching(why) }]);
+    expect(besides(waiting)).toEqual(besides(stood));
+    expect([waiting.events, waiting.redis]).toEqual([stood.events, stood.redis]);
+    expect(await hold.releaseHeldRun(run.runId, AUTHORITY)).toEqual({ released: false, reason: "still-held" });
+    // It is looked at, and needs no review.
+    await admin.query(`UPDATE ${T("artifact_produced_outbox")} SET status = 'processed' WHERE producer_run_id = $1`, [run.runId]);
+    expect(await hold.releaseHeldRun(run.runId, AUTHORITY)).toEqual({ released: true, terminal: "failed" });
+  }
+  const ended = await all(run);
+  expect([ended.row?.status, ended.row?.error, ended.row?.produced_review_park]).toEqual(["failed", expect.stringMatching(why), null]);
+  expect(await callsOf(run)).toEqual(calls.map((call) => call.status === "pending" ? { ...call, status: "cancelled", args: null } : call));
+  expect(ended.events).toEqual([...stood.events, "RUN_ERROR"]);
+  expect(keysOf(ended)).toEqual(keysOf(stood));
+  expect(ended.rows.filter((each) => each.table === "agent_run_publish_decisions")).toEqual(stood.rows.filter((each) => each.table === "agent_run_publish_decisions"));
 }
 /** The report is recorded: the run waits at its task, one decision names exactly the calls, and nothing else that is stored of the run changes. */
-async function recorded(run: Seeded, over: Stop, heldCallIds: string[]): Promise<void> {
+async function recorded(run: Seeded, over: Stop, heldCallIds: string[], report = () => stopAfterStep(run, over)): Promise<void> {
   const timeLeft = async () => Number((await one(`SELECT EXTRACT(EPOCH FROM execution_deadline_at - clock_timestamp()) AS left FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]))!.left);
   const [stood, task, most] = [await all(run), over.task ?? taskOf(run), await timeLeft()];
-  await stopAfterStep(run, over);
+  await report();
   const [{ row, rows, keys, ...rest }, least] = [await all(run), await timeLeft()];
   // The time it had left when it stopped is kept for the answer.
   const left = row!.execution_seconds_left as number;
@@ -378,13 +398,16 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
   ];
   it.each(STATES.flatMap(([state, reach]) => REPORTS.map(([report, over]) => [state, report, reach, over] as const)))(
     "a report that comes late changes nothing and is no error. The run %s; the report is %s", async (_state, _report, reach, over) => {
-      const run = await seedRun();
-      await producedJustNow(run);
-      const row = (await store.readAgentRunById(run.runId))!;
-      await reach(run);
-      const stood = await all(run);
-      await stopAfterStep(run, { ...over, row, retries: 0, attempt: over.attempt ?? run.first });
-      expect(await all(run)).toEqual(stood);
+      // With work that may need a review and without: a refused report would park the one and end the other.
+      for (const review of [true, false]) {
+        const run = await seedRun();
+        if (review) await producedJustNow(run);
+        const row = (await store.readAgentRunById(run.runId))!;
+        await reach(run);
+        const stood = await all(run);
+        await stopAfterStep(run, { ...over, row, retries: 0, attempt: over.attempt ?? run.first });
+        expect(await all(run)).toEqual(stood);
+      }
     });
   it.each(REPORTS)("a report the run stands ready for is recorded only when it is the right one. The report is %s", async (report, over) => {
     const run = await seedRun();
@@ -393,7 +416,7 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     if (report === "the right one" || report === "at another task") {
       await stopAfterStep(run, over);
       expect([(await runRow(run))?.status, (await decisionsOf(run)).map((row) => [row.status, row.gate_task_id])]).toEqual(["pending_approval", [["parked", over.task ?? taskOf(run)]]]);
-    } else await refused(run, over, report === "of a step no call waits after" ? /: no call of its step waits$/ : UNVERIFIED);
+    } else await refused(run, over, report === "of a step no call waits after" ? UNRECORDED : UNVERIFIED);
   });
 
   it("the drain of these tests is a real one: asked for a review of the same run, it does change what is stored", async () => {
@@ -413,8 +436,8 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
   it.each<[string, Stop, refusal?: RegExp]>([
     ["the task: empty", { task: "" }, UNVERIFIED],
     ["the task: 256 characters", { task: wide(256) }],
-    ["the task: 257 characters, as no runtime gives", { task: wide(257) }, UNWRITTEN],
-    ["the task: with a zero byte", { task: "task\0" }, UNWRITTEN],
+    ["the task: 257 characters, as no runtime gives", { task: wide(257) }, UNRECORDED],
+    ["the task: with a zero byte", { task: "task\0" }, UNRECORDED],
     ["the task: with a line feed", { task: "task\n1" }, UNVERIFIED],
     ["the step: with a line feed", { step: "step\n1" }, UNVERIFIED],
     ["the step: with a carriage return", { step: "step\r1" }, UNVERIFIED],
@@ -426,7 +449,7 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     ...[245, 246, 256, 257, 512].map((length): [string, Stop] => [`the step: ${length} characters`, { step: wide(length) }]),
     ["the step: 512 characters that JSON writes as six each", { step: "\u0001".repeat(512) }],
     ["the step: 512 characters of three bytes each", { step: "\u20ac".repeat(512) }],
-    ["the step: with a zero byte", { step: "step\0" }, UNWRITTEN],
+    ["the step: with a zero byte", { step: "step\0" }, UNRECORDED],
     ["the signature: empty", { says: "h1:" }, UNVERIFIED],
     ["the signature: cut off at its form", { says: "h1" }, UNVERIFIED],
     ["the signature: no hexadecimal digits", { says: `h1:${"x".repeat(64)}` }, UNVERIFIED],
@@ -442,20 +465,22 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     expect(await a2a.resolveWayflowGateNodeClaim(run.runId, task)).toEqual(claimOf(run, over));
   });
 
-  it.each([["with a short name", STEP], ["with a long name outside ASCII", "\u20ac".repeat(512)]] as const)("a stop behind a step %s names as many calls as its decision can hold; one more is refused, and all of them go on waiting", async (_name, step) => {
-    const run = await seedRun();
-    await producedJustNow(run);
-    const first = await leaveCall(run, { stepId: step });
-    // An id takes its own length, two quotes and a comma, and the last has no comma.
-    const most = Math.floor((decisions.PUBLISH_DECISION_MAX_SURFACED_BYTES + 1 - Buffer.byteLength(JSON.stringify({ stepId: step, heldCallIds: [] }))) / (first.length + 3));
-    await admin.query(`INSERT INTO ${T("connector_instance_pending_call")}
-      SELECT (jsonb_populate_record(c, jsonb_build_object('id', 'cipc_' || md5(c.run_id || n), 'args_hash', n::text))).* FROM ${T("connector_instance_pending_call")} c, generate_series(1, $2::int) n WHERE id = $1`, [first, most]);
-    await refused(run, { step }, /: more calls wait than its decision can name$/);
-    // One call fewer, and the same report stops the run.
-    await admin.query(`DELETE FROM ${T("connector_instance_pending_call")} WHERE id = $1`, [first]);
-    await stopAfterStep(run, { step });
-    expect((await runRow(run))?.status).toBe("pending_approval");
-    expect((JSON.parse((await decisionsOf(run))[0]!.surfaced_values as string) as { heldCallIds: string[] }).heldCallIds).toHaveLength(most);
+  it.each([["with a short name", STEP], ["with a long name outside ASCII", "\u20ac".repeat(512)]] as const)("a stop behind a step %s names as many calls as its decision can hold; one more, and the run ends and its calls are closed", async (_name, step) => {
+    for (const over of [false, true]) {
+      const run = await seedRun();
+      if (over) await producedJustNow(run);
+      const first = await leaveCall(run, { stepId: step });
+      // An id takes its own length, two quotes and a comma, and the last has no comma.
+      const most = Math.floor((decisions.PUBLISH_DECISION_MAX_SURFACED_BYTES + 1 - Buffer.byteLength(JSON.stringify({ stepId: step, heldCallIds: [] }))) / (first.length + 3));
+      await admin.query(`INSERT INTO ${T("connector_instance_pending_call")}
+        SELECT (jsonb_populate_record(c, jsonb_build_object('id', 'cipc_' || md5(c.run_id || n), 'args_hash', n::text))).* FROM ${T("connector_instance_pending_call")} c, generate_series(1, $2::int) n WHERE id = $1`, [first, over ? most : most - 1]);
+      if (over) await refused(run, { step }, UNRECORDED);
+      else {
+        await stopAfterStep(run, { step });
+        expect((await runRow(run))?.status).toBe("pending_approval");
+        expect((JSON.parse((await decisionsOf(run))[0]!.surfaced_values as string) as { heldCallIds: string[] }).heldCallIds).toHaveLength(most);
+      }
+    }
   });
 
   // The author chooses the name of a step, never the form of its signature. A call of the step waits all the while.
@@ -594,13 +619,14 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
   });
 
   it.each([undefined, "", " ", "another key"])("a report that says h1 is never an ordinary pause. The key here is %j: it is refused", async (key) => {
-    const run = await seedRun();
+    const [run, other] = [await seedRun(), await seedRun()];
     await leaveCall(run);
+    await leaveCall(other);
     vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", key);
     try {
       // Signed with the right key, and with the blank one where that is the key here.
       await refused(run, {}, UNVERIFIED);
-      if (key?.trim() === "") await refused(run, { key }, UNVERIFIED);
+      if (key?.trim() === "") await refused(other, { key }, UNVERIFIED);
     } finally {
       vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", KEY);
     }
@@ -740,17 +766,6 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
       expect(await all(run)).toEqual(stood);
     });
 
-  it.each<[string, Stop, atMove: string, refusal: RegExp | null]>([
-    ["it is right, and the connection is lost at its move", {}, "breaks", UNWRITTEN],
-    ["no call of its step waits, and the connection is lost as the move is rolled back", { step: "a_step_without_calls" }, "breaks after", /: no call of its step waits$/],
-  ])("a report that is not recorded leaves the run as it stands, and fails the job: %s", async (_name, over, atMove, refusal) => {
-    const run = await seedRun();
-    await producedJustNow(run);
-    await leaveCall(run);
-    atTheMove((move) => atMove === "breaks" ? Promise.reject(new Error("connection lost")) : move().catch(() => { throw new Error("connection lost"); }));
-    await refused(run, over, refusal!);
-  });
-
   it("a late report changes nothing and is no error, also when the connection is lost as its move is rolled back", async () => {
     const run = await seedRun();
     await producedJustNow(run);
@@ -761,94 +776,168 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     expect(await all(run)).toEqual(stood);
   });
 
-  it.each<[string, () => unknown]>([
-    ["where the run is", () => vi.spyOn(store, "readAgentRunById").mockRejectedValueOnce(new Error("connection lost"))],
-    ["whether a stop is recorded", () => vi.spyOn(decisions, "reportComesAfterStop").mockRejectedValueOnce(new Error("connection lost"))],
-  ])("fails the job when a report is refused and it cannot be read %s", async (_name, breaks) => {
+  it("a report that is refused and late changes nothing, also when it cannot be read at first that it is late", async () => {
     const run = await seedRun();
+    await producedJustNow(run);
     await answered(run);
     await setRun(run, "execution_leg = 1");
     const row = (await store.readAgentRunById(run.runId))!;
     const stood = await all(run);
-    breaks();
-    await expect(stopAfterStep(run, { says: "h1:", row })).rejects.toBeInstanceOf(gate.StopNotRecordedError);
-    expect(await all(run)).toEqual(stood);
-    // It was a late one: as soon as that can be read, it is no error.
+    vi.spyOn(decisions, "reportComesAfterStop").mockRejectedValueOnce(new Error("connection lost"));
     await stopAfterStep(run, { says: "h1:", row });
     expect(await all(run)).toEqual(stood);
   });
 
-  it.each(["rememberLatestWayflowGateTask", "rememberWayflowGateNodeClaim"] as const)("is not recorded when %s cannot write its key: nothing is stored of it but the latest-task key, when that was written before", async (key) => {
+  /** Each place the stop is written at breaks for this run until the returned function is called. */
+  const trigger = async (run: Seeded, at: string) => {
+    await admin.query(`CREATE FUNCTION ${T("refuse_6469")}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$`);
+    await admin.query(`CREATE ${at.replaceAll("RUN", `'${run.runId}'`)} EXECUTE FUNCTION ${T("refuse_6469")}()`);
+    return async () => void await admin.query(`DROP FUNCTION ${T("refuse_6469")}() CASCADE`);
+  };
+  const keyBreaks = (key: "rememberLatestWayflowGateTask" | "rememberWayflowGateNodeClaim") => async () => {
+    const write = vi.spyOn(a2a, key).mockRejectedValue(new Error("redis is down"));
+    return async () => void write.mockRestore();
+  };
+  const WRITES: Array<[string, (run: Seeded) => Promise<() => Promise<void>>]> = [
+    ["the latest-task key", keyBreaks("rememberLatestWayflowGateTask")],
+    ["the key of its claim", keyBreaks("rememberWayflowGateNodeClaim")],
+    ["its decision", (run) => trigger(run, `TRIGGER refuse_6469 BEFORE INSERT ON ${T("agent_run_publish_decisions")} FOR EACH ROW WHEN (NEW.run_id = RUN)`)],
+    ["its conversation", (run) => trigger(run, `TRIGGER refuse_6469 BEFORE UPDATE ON ${T("agent_runs")} FOR EACH ROW WHEN (NEW.id = RUN AND NEW.a2a_context_id IS DISTINCT FROM OLD.a2a_context_id)`)],
+    ["the move of the run", (run) => trigger(run, `TRIGGER refuse_6469 BEFORE UPDATE ON ${T("agent_runs")} FOR EACH ROW WHEN (NEW.id = RUN AND NEW.status = 'pending_approval' AND NEW.a2a_task_id IS NOT NULL)`)],
+    ["its commit", (run) => trigger(run, `CONSTRAINT TRIGGER refuse_6469 AFTER INSERT ON ${T("agent_run_publish_decisions")} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.run_id = RUN)`)],
+  ];
+  it.each(WRITES)("a stop is recorded when %s cannot be written at first", async (_name, breaks) => {
     const run = await seedRun();
     await producedJustNow(run);
-    await leaveCall(run);
+    const id = await leaveCall(run);
     const read = await renamed(run);
+    const repair = await breaks(run);
+    const repaired: Array<Promise<void>> = [];
+    vi.spyOn(console, "warn").mockImplementation((text: unknown) => { if (String(text).includes("could not be written, attempt 1")) repaired.push(repair()); });
+    await recorded(run, read, [id]);
+    expect(repaired).toHaveLength(1);
+    await repaired[0];
+  });
+  it.each(WRITES.flatMap(([name, breaks]) => [false, true].map((review) => [name, review, breaks] as const)))(
+    "a run ends as failed when %s of its stop cannot be written at all. Its work may need a review: %s", async (name, review, breaks) => {
+      const run = await seedRun();
+      if (review) await producedJustNow(run);
+      await leaveCall(run);
+      const read = await renamed(run);
+      const repair = await breaks(run);
+      try {
+        await refused(run, read, UNRECORDED, { keysStay: name === "its commit" });
+      } finally {
+        await repair();
+      }
+    });
+
+  it.each(["rememberLatestWayflowGateTask", "rememberWayflowGateNodeClaim"] as const)("a run ends as failed while Redis is connected and does not answer the write of %s", async (key) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    const write = a2a[key] as (...args: unknown[]) => Promise<void>;
+    vi.spyOn(a2a, key).mockImplementation(async (...args: unknown[]) => {
+      await redis.call("CLIENT", "PAUSE", "60000", "WRITE");
+      return write(...args);
+    });
+    const now = async () => (await runRow(run))?.status;
+    await refused(run, {}, UNRECORDED, { report: async () => {
+      let report: Promise<void>;
+      try {
+        report = stopAfterStep(run);
+        await vi.waitFor(async () => expect(await now()).toBe("failed"), { timeout: 20_000, interval: 100 });
+      } finally {
+        await redis.call("CLIENT", "UNPAUSE");
+      }
+      await report;
+    }, keysStay: true });
+  }, 30_000);
+
+  /** The moves of a run that `breaks` names are not made. */
+  const movesBreak = (breaks: (to: string, parks: boolean) => boolean) => {
+    const { transitionRunStatus } = transition;
+    return vi.spyOn(transition, "transitionRunStatus").mockImplementation((...args) =>
+      breaks(args[2], args[3] !== undefined && "producedReviewPark" in args[3]) ? Promise.reject(new Error("connection lost")) : transitionRunStatus(...args));
+  };
+  it("a run whose end cannot be written at once waits for the release of produced reviews, which ends it", async () => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    const broken = movesBreak((to) => to === "failed");
+    await stopAfterStep(run, { says: "h1:" });
+    broken.mockRestore();
+    expect([(await runRow(run))?.status, (await callRow(id))?.status, await decisionsOf(run), endsOf(run)]).toEqual(["pending_approval", "pending", [], []]);
+    expect(await hold.listReleasableHeldRuns()).toContainEqual({ runId: run.runId, orgId: ORG });
+    expect(await hold.releaseHeldRun(run.runId, AUTHORITY)).toEqual({ released: true, terminal: "failed" });
+    expect([await runRow(run), await callRow(id), endsOf(run)]).toEqual([{ status: "failed", error: expect.stringMatching(UNVERIFIED) }, { status: "cancelled", args: null }, ["RUN_ERROR"]]);
+  });
+  /** Neither the stop nor the end of the run can be written. Returned is the job the queue was given. */
+  const unwritten = async (run: Seeded, over: Stop = {}, report = () => stopAfterStep(run, over)) => {
     const stood = await all(run);
-    vi.spyOn(a2a, key).mockRejectedValueOnce(new Error("redis is down"));
-    await expect(stopAfterStep(run, read)).rejects.toMatchObject({ name: "StopNotRecordedError", message: expect.stringMatching(UNWRITTEN) });
-    // The key that was written before the other one failed is overwritten by the next pause; all else is as it was.
-    const written = key === "rememberWayflowGateNodeClaim" ? taskOf(run) : null;
-    expect(await a2a.resolveLatestWayflowGateTaskId(run.runId)).toBe(written);
-    expect(withoutLatestTask(await all(run))).toEqual(withoutLatestTask(stood));
-    // The same report again, and the run stops.
-    await stopAfterStep(run, read);
-    expect(await stopOf(run)).toEqual([taskOf(run), taskOf(run), run.contextId, claimOf(run)]);
-  });
-
-  it("is not recorded when its decision cannot be written", async () => {
+    const broken = movesBreak(() => true);
+    await expect(report()).rejects.toMatchObject({ name: "ProducedReviewHoldUnpersistedError", delivered: true, cause: { name: "StopNotRecordedError" } });
+    broken.mockRestore();
+    expect(await all(run)).toEqual({ ...stood, jobs: stood.jobs + 1 });
+    return JSON.parse(JSON.stringify(vi.mocked(jobs.enqueueBackgroundJob).mock.calls.at(-1)![1])) as { runId: string; producedReviewHoldPark: number; producedReviewHoldChain: string; producedReviewHold: unknown };
+  };
+  const later = (job: { runId: string }) => execution.runAgentBuilderExecutionJob(job, "job-6469-later");
+  it("the run stands as it was when neither its stop nor its end can be written, and a later try records the stop", async () => {
     const run = await seedRun();
     await producedJustNow(run);
-    await leaveCall(run);
+    const id = await leaveCall(run);
     const read = await renamed(run);
-    await admin.query(`ALTER TABLE ${T("agent_run_publish_decisions")} ADD CONSTRAINT refuse_6469 CHECK (run_id <> '${run.runId}') NOT VALID`);
-    try {
-      await refused(run, read, UNWRITTEN);
-    } finally {
-      await admin.query(`ALTER TABLE ${T("agent_run_publish_decisions")} DROP CONSTRAINT refuse_6469`);
-    }
+    const job = await unwritten(run, read);
+    await recorded(run, read, [id], () => later(job));
   });
-
-  it("is not recorded when its conversation cannot be written", async () => {
+  it("the later try ends the run as failed when its stop still cannot be written, and another one follows when its end cannot be either", async () => {
     const run = await seedRun();
-    await producedJustNow(run);
-    await leaveCall(run);
-    const read = await renamed(run);
-    await admin.query(`CREATE FUNCTION ${T("refuse_context_6469")}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused at the conversation'; END $$`);
-    await admin.query(`CREATE TRIGGER refuse_context_6469 BEFORE UPDATE ON ${T("agent_runs")}
-      FOR EACH ROW WHEN (NEW.id = '${run.runId}' AND NEW.a2a_context_id IS DISTINCT FROM OLD.a2a_context_id) EXECUTE FUNCTION ${T("refuse_context_6469")}()`);
-    try {
-      await refused(run, read, UNWRITTEN);
-    } finally {
-      await admin.query(`DROP FUNCTION ${T("refuse_context_6469")}() CASCADE`);
-    }
-    await stopAfterStep(run, read);
-    expect(await stopOf(run)).toEqual([taskOf(run), taskOf(run), run.contextId, claimOf(run)]);
+    const id = await leaveCall(run);
+    const first = await unwritten(run);
+    const second = await unwritten(run, {}, () => later(first));
+    const broken = movesBreak((to) => to === "pending_approval");
+    await later(second);
+    broken.mockRestore();
+    expect([await runRow(run), await callRow(id), endsOf(run)]).toEqual([{ status: "failed", error: expect.stringMatching(UNRECORDED) }, { status: "cancelled", args: null }, ["RUN_ERROR"]]);
   });
-
-  it("is not recorded when the commit itself fails: only the two keys are left, for its own task, and the same report then stops the run", async () => {
+  it("a second later try follows the first in the same chain, and records the stop", async () => {
     const run = await seedRun();
-    await producedJustNow(run);
+    const id = await leaveCall(run);
+    const first = await unwritten(run);
+    const second = await unwritten(run, {}, () => later(first));
+    expect([first, second].map((job) => [job.producedReviewHoldPark, job.producedReviewHoldChain])).toEqual([[1, first.producedReviewHoldChain], [2, first.producedReviewHoldChain]]);
+    expect(second.producedReviewHold).toEqual(first.producedReviewHold);
+    await recorded(run, {}, [id], () => later(second));
+  });
+  it("the later try of a stop whose claim is not verified carries nothing of the report and ends the run as failed", async () => {
+    const run = await seedRun();
     await leaveCall(run);
-    const read = await renamed(run);
+    const job = await unwritten(run, { says: "h1:" });
+    expect(job.producedReviewHold).toEqual({ withheld: { status: "failed" }, attempt: { executionAttemptId: run.attemptId }, stop: { report: null, attemptGeneration: 0, leg: 1 } });
+    await refused(run, {}, UNVERIFIED, { report: () => later(job) });
+  });
+  it.each<[string, (run: Seeded) => Promise<unknown>]>([
+    ["it was stopped and resumed", nextLeg],
+    ["its stop was recorded and the calls were allowed", answered],
+    ["another report recorded its stop", waits],
+    ["a retry set it back", setBack],
+    ["a retry set it back and it runs again in a leg of the same number", async (run) => { await setBack(run); await setRun(run, "status = 'running', execution_leg = 1"); await leaveCall({ ...run, retries: 1 }, { n: 2 }); }],
+  ])("the later try changes nothing when %s meanwhile", async (_what, goOn) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    const job = await unwritten(run);
+    await goOn(run);
     const stood = await all(run);
-    await admin.query(`CREATE FUNCTION ${T("refuse_commit_6469")}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused at the commit'; END $$`);
-    await admin.query(`CREATE CONSTRAINT TRIGGER refuse_commit_6469 AFTER INSERT ON ${T("agent_run_publish_decisions")} DEFERRABLE INITIALLY DEFERRED
-      FOR EACH ROW WHEN (NEW.run_id = '${run.runId}') EXECUTE FUNCTION ${T("refuse_commit_6469")}()`);
-    try {
-      await expect(stopAfterStep(run, read)).rejects.toMatchObject({ name: "StopNotRecordedError", message: expect.stringMatching(UNWRITTEN) });
-    } finally {
-      await admin.query(`DROP FUNCTION ${T("refuse_commit_6469")}() CASCADE`);
-    }
-    expect(await all(run)).toEqual({ ...stood, keys: [null, taskOf(run), `another-${run.contextId}`, claimOf(run), null] });
-    await stopAfterStep(run, read);
-    expect([(await runRow(run))?.status, (await decisionsOf(run)).map((row) => row.status)]).toEqual(["pending_approval", ["parked"]]);
+    await later(job);
+    expect(await all(run)).toEqual(stood);
   });
 
   it("in a later leg than its ended stop, the run stops for the calls of that leg, but not at the task of the old decision", async () => {
+    const refusedOne = await seedRun();
+    await inALaterLeg(refusedOne);
+    await leaveCall(refusedOne, { n: 2 });
+    await refused(refusedOne, { leg: 2 }, UNRECORDED);
     const run = await seedRun();
     await inALaterLeg(run);
     const id = await leaveCall(run, { n: 2 });
-    await refused(run, { leg: 2 }, UNWRITTEN);
     await recorded(run, { leg: 2, task: `again-${run.runId}` }, [id]);
     expect((await decisionsOf(run)).map((decision) => [decision.status, decision.surfaced_values && JSON.parse(decision.surfaced_values as string), decision.held_calls_leg])).toContainEqual(["parked", { stepId: STEP, heldCallIds: [id] }, 2]);
     expect((await gateTaskOf(run))[0]).toBe(`again-${run.runId}`);

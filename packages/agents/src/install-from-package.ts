@@ -6,7 +6,6 @@ import type { AgentInstallPlace } from "./auth-policy-types";
 // agent_templates.packageName unique index. The FULL-TREE installer lives in
 // ./install-package-with-dependencies (cinatra#1039 Phase 2: unified planner).
 
-import type { InstallCheckWarnings } from "@/lib/extension-kind-role-install-gate";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
@@ -169,9 +168,6 @@ export type InstallAgentFromPackageResult = {
   } | null;
   /** Explanation when materialize was skipped. */
   materializeSkippedReason?: string;
-  /** What the common check found beyond the refusals (cinatra#7013). Absent for an agent
-   *  from the store: the install pipeline checked it, and its own result holds this. */
-  checkWarnings?: InstallCheckWarnings;
 };
 
 export async function installAgentFromPackage(
@@ -209,7 +205,7 @@ async function acquireAgentPackagePayload(
     expectedIntegrity?: string;
   },
   resolvedConfig: VerdaccioConfig,
-): Promise<Awaited<ReturnType<typeof extractAgentPackage>> & { checkWarnings?: InstallCheckWarnings }> {
+): Promise<Awaited<ReturnType<typeof extractAgentPackage>>> {
   try {
     const { resolveFinalizedStorePayload } = await import("@/lib/extension-store-payload");
     const payload = await resolveFinalizedStorePayload({
@@ -289,12 +285,12 @@ async function acquireAgentPackagePayload(
     throw new Error(`[installAgentFromPackage] ${input.packageName}: manifest cinatra.kind ${JSON.stringify(declaredKind)} contradicts the agent this road installs; refusing.`);
   }
   try {
-    const read = { storeDir: extracted.tempDir, packageName: extracted.packageName, packageVersion: extracted.packageVersion, expectedKind: "agent" };
-    return { ...extracted, checkWarnings: await checkPackageAtInstall(read) };
+    await checkPackageAtInstall({ storeDir: extracted.tempDir, packageName: extracted.packageName, expectedKind: "agent" });
   } catch (err) {
     await cleanupExtractedAgentPackage(extracted.tempDir);
     throw err;
   }
+  return extracted;
 }
 
 async function _installAgentFromPackageImpl(
@@ -479,10 +475,10 @@ async function _installAgentFromPackageImpl(
     // columns the template row carries from ONE truth source — the canonical
     // `cinatra.dependencies` edges (read alongside the legacy dual-read map):
     //   - `kind: "connector"` edges → connector_dependencies, each carrying its
-    //     `requirement` so the run-enqueue connector preflight gates on the real
-    //     requirement instead of a hardcoded one (the optional-skip BEHAVIOR is
-    //     a later wave; W1 projects the value, both requirements still fail
-    //     closed at the preflight).
+    //     `requirement` (a peer edge as "optional": it is never a presence
+    //     requirement) so the run-enqueue connector preflight gates on the real
+    //     requirement instead of a hardcoded one: a required connector that is
+    //     missing fails closed there, an optional one is skipped.
     //   - `kind: "agent"` edges → merged into agent_dependencies (the
     //     orchestrator-readiness source), each carrying its `requirement`.
     //     REQUIRED edges project as a BARE range string (the legacy shape — the
@@ -502,7 +498,10 @@ async function _installAgentFromPackageImpl(
           .filter((e) => e.kind === "connector")
           .map((e) => [
             e.packageName,
-            { range: versionConstraintToRange(e.versionConstraint), requirement: e.requirement },
+            {
+              range: versionConstraintToRange(e.versionConstraint),
+              requirement: e.edgeType === "peer" ? "optional" : e.requirement,
+            },
           ]),
       );
     const agentDependencies: Record<
@@ -806,7 +805,6 @@ async function _installAgentFromPackageImpl(
         versionId,
         packageName: extracted.packageName,
         packageVersion: extracted.packageVersion,
-        ...(extracted.checkWarnings ? { checkWarnings: extracted.checkWarnings } : {}),
         agentDependencies,
         materialized: materializeResult?.materialized
           ? { targetDir: materializeResult.targetDir, wasReinstall: materializeResult.wasReinstall }

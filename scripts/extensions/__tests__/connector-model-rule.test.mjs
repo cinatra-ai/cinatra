@@ -700,33 +700,35 @@ describe.each([
     expect(refused(connector(plain))).toEqual([]);
   });
 
-  // `src/` is always read. Outside it `files` decides, as npm reads it, but for the last rows: what the check does not read counts as published.
+  // `src/` is always read. Outside it npm's list decides in the check of an extension repository (cinatra#8725). The
+  // check of a list of files runs no npm: there `files` decides, as npm reads it, but for the last rows: what that check
+  // does not read counts as published.
   const [SRC, LIB, TOOLS] = ["src/in.mjs", "lib/out.mjs", "tools/other.mjs"];
   it.each([
-    ["no list", undefined, [SRC, LIB, TOOLS]],
-    ["an empty list", [], [SRC]],
-    ["a list with src", ["src"], [SRC]],
-    ["a list without src", ["lib"], [SRC, LIB]],
-    ["a list with src and another folder", ["src", "lib"], [SRC, LIB]],
-    ["a folder with a slash at its end", ["lib/"], [SRC, LIB]],
-    ["a folder with ./ before it", ["./lib"], [SRC, LIB]],
-    ["a folder in capitals", ["LIB"], [SRC, LIB]],
-    ["one file", ["lib/out.mjs"], [SRC, LIB]],
-    ["the pattern dir/*", ["lib/*"], [SRC, LIB]],
-    ["the pattern dir/**", ["lib/**"], [SRC, LIB]],
-    ["the pattern dir/**/*", ["lib/**/*"], [SRC, LIB]],
-    ["the pattern *", ["*"], [SRC, LIB, TOOLS]],
-    ["an empty text", [""], [SRC, LIB, TOOLS]],
-    ["only a negation", ["!lib"], [SRC]],
-    ["a list with src and a negation", ["src", "!lib"], [SRC]],
-    ["a negation of a published file, more than npm", ["lib", "!lib/out.mjs"], [SRC, LIB]],
-    ["another pattern, more than npm", ["lib/*.mjs"], [SRC, LIB, TOOLS]],
-    ["the folder itself, more than npm", ["."], [SRC, LIB, TOOLS]],
-    ["no text in the list, more than npm", ["lib", 1], [SRC, LIB, TOOLS]],
-  ])("reads the files that `files` publishes: %s", (_what, list, read) => {
+    ["no list", undefined, [SRC, LIB, TOOLS], [SRC, LIB, TOOLS]],
+    ["an empty list", [], [SRC], [SRC]],
+    ["a list with src", ["src"], [SRC], [SRC]],
+    ["a list without src", ["lib"], [SRC, LIB], [SRC, LIB]],
+    ["a list with src and another folder", ["src", "lib"], [SRC, LIB], [SRC, LIB]],
+    ["a folder with a slash at its end", ["lib/"], [SRC, LIB], [SRC, LIB]],
+    ["a folder with ./ before it", ["./lib"], [SRC, LIB], [SRC, LIB]],
+    ["a folder in capitals", ["LIB"], [SRC, LIB], [SRC]],
+    ["one file", ["lib/out.mjs"], [SRC, LIB], [SRC, LIB]],
+    ["the pattern dir/*", ["lib/*"], [SRC, LIB], [SRC, LIB]],
+    ["the pattern dir/**", ["lib/**"], [SRC, LIB], [SRC, LIB]],
+    ["the pattern dir/**/*", ["lib/**/*"], [SRC, LIB], [SRC, LIB]],
+    ["the pattern *", ["*"], [SRC, LIB, TOOLS], [SRC, LIB, TOOLS]],
+    ["an empty text", [""], [SRC, LIB, TOOLS], [SRC, LIB, TOOLS]],
+    ["only a negation", ["!lib"], [SRC], [SRC]],
+    ["a list with src and a negation", ["src", "!lib"], [SRC], [SRC]],
+    ["a negation of a published file, more than npm", ["lib", "!lib/out.mjs"], [SRC, LIB], [SRC]],
+    ["another pattern, more than npm", ["lib/*.mjs"], [SRC, LIB, TOOLS], [SRC, LIB]],
+    ["the folder itself, more than npm", ["."], [SRC, LIB, TOOLS], [SRC]],
+    ["no text in the list, more than npm", ["lib", 1], [SRC, LIB, TOOLS], [SRC, LIB]],
+  ])("reads the files that `files` publishes: %s", (_what, list, byList, byNpm) => {
     // red-first-expect: to deeply equal
     const all = connector(NONE, { manifest: { files: list }, more: Object.fromEntries([SRC, LIB, TOOLS].map((file) => [file, load(names.library)])) });
-    expect(refusedFiles(all).sort()).toEqual([...read].sort());
+    expect(refusedFiles(all).sort()).toEqual([...(_road === "a list of files" ? byList : byNpm)].sort());
   });
 
   // `files` as this check reads it today: an entry that starts with "!" is dropped before anything else is asked of it.

@@ -60,7 +60,7 @@ vi.mock("@/lib/org-write/authority", () => ({
 vi.mock("@/lib/org-write/run-creation-authority", () => ({
   resolveRunCreationAuthority: vi.fn(async () => ({ kind: "system" })),
 }));
-vi.mock("../auth-policy", () => ({ resolveTemplateVisibilityActor: vi.fn(async () => null), agentStartRefusalSentence: () => null }));
+vi.mock("../auth-policy", () => ({ resolveTemplateVisibilityActor: vi.fn(async () => null), agentStartRefusalSentence: () => null, agentStartUnreadableSentence: () => null }));
 const registry = vi.hoisted(() => ({ readStatus: vi.fn<ReadEffectiveInstallStatus>(), catalog: {} as AgentCatalogView }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readEffectiveStatusByPackageNames: registry.readStatus }));
 vi.mock("@/lib/generated/extensions.server", () => ({ get STATIC_EXTENSION_MANIFEST() { return registry.catalog; } }));
@@ -281,6 +281,21 @@ describe("required connection checked before run creation", () => {
 
 it("optional-only start remains valid without inventing a new availability actor",async()=>{getActorContext.mockResolvedValue(null);const deps={"@example/contact-source-connector":{range:"*",requirement:"optional" as const}};expect(await createAndTriggerRunWithContext(USER,ORG,{...template,connectorDependencies:deps})).toMatchObject({ok:true});expect(runConnectorPreflight).not.toHaveBeenCalled();});
 
+
+describe("a refused connector without a vendor in its name", () => {
+  it("keeps its name in the answer of the start, with the link to all connectors", async () => {
+    const connector = "letters-connector";
+    runConnectorPreflight.mockRejectedValue(Object.assign(new Error("not installed"), { code: "CONNECTOR_NOT_CONFIGURED", packageId: connector, settingsHref: "/connectors" }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await createAndTriggerRunWithContext(USER, ORG, { ...template, connectorDependencies: { [connector]: "*" } }))
+        .toMatchObject({ ok: false, settingsHref: "/connectors", connectorConfigurationRefusal: { packageId: connector, displayName: connector } });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(createAgentRun).not.toHaveBeenCalled();
+  });
+});
 
 describe("verified scoped launch connector actor (cinatra#3693)", () => {
   const launchOrg = "launch-org-B";

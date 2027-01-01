@@ -271,3 +271,23 @@ export function agentRunModelSchemaQueries(schemaName: string): { text: string }
 )` },
   ];
 }
+
+// Whom a run belongs to, and its second limit (cinatra#7661): written with the run
+// and fixed from then on. Nullable, no backfill. The trigger refuses a change of any
+// of the four; an update that writes the same value again passes.
+// Operator-upgrade twin: migrations/core/core__0172.
+export function agentRunOwnerSchemaQueries(schemaName: string): { text: string }[] {
+  const s = schemaName.replaceAll('"', '""');
+  return [
+    { text: `ALTER TABLE "${s}"."agent_runs" ADD COLUMN IF NOT EXISTS owner_level text, ADD COLUMN IF NOT EXISTS owner_id text, ADD COLUMN IF NOT EXISTS limit_level text, ADD COLUMN IF NOT EXISTS limit_id text` },
+    { text: `CREATE OR REPLACE FUNCTION "${s}"."fn_agent_run_owner_fixed"() RETURNS trigger LANGUAGE plpgsql AS $body$
+BEGIN
+  RAISE EXCEPTION 'the owner and the limit of a run are fixed when it is created';
+END;
+$body$` },
+    { text: `DROP TRIGGER IF EXISTS trg_agent_run_owner_fixed ON "${s}"."agent_runs"` },
+    { text: `CREATE TRIGGER trg_agent_run_owner_fixed BEFORE UPDATE ON "${s}"."agent_runs" FOR EACH ROW
+WHEN ((OLD.owner_level, OLD.owner_id, OLD.limit_level, OLD.limit_id) IS DISTINCT FROM (NEW.owner_level, NEW.owner_id, NEW.limit_level, NEW.limit_id))
+EXECUTE FUNCTION "${s}"."fn_agent_run_owner_fixed"()` },
+  ];
+}

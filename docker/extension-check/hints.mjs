@@ -14,9 +14,9 @@ import { checkPackage } from "./imports.mjs";
 export const HINTS_TIME_LIMIT_MS = 5_000;
 const WORKER = new URL("./hints-worker.mjs", import.meta.url);
 
-/** As `checkPackage`, with `hints` beside the findings of a checked package. */
-export async function checkWithHints({ bytes }, { check = checkPackage, timeLimitMs = HINTS_TIME_LIMIT_MS, worker = WORKER, log = console.error } = {}) {
-  const result = await check({ bytes });
+/** As `checkPackage`, the list handed on to it, with `hints` beside the findings of a checked package. */
+export async function checkWithHints({ bytes }, { check = checkPackage, timeLimitMs = HINTS_TIME_LIMIT_MS, worker = WORKER, log = console.error, list } = {}) {
+  const result = await check({ bytes }, { list });
   if (result.state !== "checked") return result;
   const options = { workerData: { bytes }, resourceLimits: { maxOldGenerationSizeMb: HEAP_LIMIT_MB } };
   // The supervisor of a thread: what the worker posts stands in `findings`.
