@@ -54,11 +54,13 @@ export async function GET(request: Request, context: RouteContext) {
   // Last-Event-ID header parsing for resume. Malformed values are treated as
   // absent (defense-in-depth — the cursor is passed verbatim to XRANGE and
   // must be "<digits>-<digits>").
-  const rawLastEventId = request.headers.get("last-event-id");
-  const explicitFromId =
-    rawLastEventId && /^\d+-\d+$/.test(rawLastEventId)
-      ? rawLastEventId
-      : undefined;
+  // A page that opens a new stream cannot send the header, so it names the last
+  // entry it read as `?after=` (cinatra#7462). The header wins: when the browser
+  // connects again, it carries a later entry.
+  const explicitFromId = [
+    request.headers.get("last-event-id"),
+    new URL(request.url).searchParams.get("after"),
+  ].find((entryId) => entryId && /^\d+-\d+$/.test(entryId)) ?? undefined;
 
   // Authorize BEFORE subscribing to the event stream: thread the caller through
   // readAgentRunById so enforceRunAccess runs the real per-run authorization
