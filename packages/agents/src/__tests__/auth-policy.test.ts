@@ -14,13 +14,14 @@ import type { Permission } from "@/lib/authz";
 // enforceRunAccess derives the actor's role in the run's org via
 // resolveOrgRoleForUser (admin-parity P4, cinatra#1129) before the kernel probe.
 // Mock @/lib/auth-session so the derivation returns a controllable value
-// (default undefined = no org role) instead of hitting the DB. getAuthSession /
+// (u2 belongs to o1) instead of hitting the DB. getAuthSession /
 // isPlatformAdmin are only used by actorContextFromMcpRequest (not exercised here).
 const authSessionMock = vi.hoisted(() => ({
   getAuthSession: vi.fn(async (): Promise<unknown> => null),
   isPlatformAdmin: vi.fn(() => false),
   resolveOrgRoleForUser: vi.fn(
-    async (): Promise<"org_owner" | "org_admin" | "member" | undefined> => undefined,
+    async (org: string, user: string): Promise<"org_owner" | "org_admin" | "member" | undefined> =>
+      org === "o1" && user === "u2" ? "member" : undefined,
   ),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);

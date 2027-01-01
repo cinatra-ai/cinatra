@@ -205,27 +205,27 @@
     {
       "packageName": "@cinatra-ai/email-delivery-agent",
       "repo": "cinatra-ai/email-delivery-agent",
-      "resolvedSha": "3759766124465c980afe284cbe7c103c56a40a78"
+      "resolvedSha": "19813b4df92e0eca35d9647f71594fb3a9bccffd"
     },
     {
       "packageName": "@cinatra-ai/email-drafting-agent",
       "repo": "cinatra-ai/email-drafting-agent",
-      "resolvedSha": "ea8db8046739bddf77464ee94e070b615f6bc1b8"
+      "resolvedSha": "b1ee1841d63b8396d55900cce8def84149964149"
     },
     {
       "packageName": "@cinatra-ai/email-follow-up-agent",
       "repo": "cinatra-ai/email-follow-up-agent",
-      "resolvedSha": "43bc002560a011af394f498062c92362e0c9cc58"
+      "resolvedSha": "52eaf12dea86af5f0189eace6300fc94d8ad7d66"
     },
     {
       "packageName": "@cinatra-ai/email-outreach-agent",
       "repo": "cinatra-ai/email-outreach-agent",
-      "resolvedSha": "a9096a19ed1ea5cd7fa81dfecf7ab6afb5dddc39"
+      "resolvedSha": "d83ee726871f50d8871adf05ba854ff92cb185d5"
     },
     {
       "packageName": "@cinatra-ai/email-recipient-selection-agent",
       "repo": "cinatra-ai/email-recipient-selection-agent",
-      "resolvedSha": "d58ecf750ab12fcf50db7f3cab766f0e7835b7d8"
+      "resolvedSha": "ee70da275cd3405388e327317a84df4680c85208"
     },
     {
       "packageName": "@cinatra-ai/email-test-delivery-agent",

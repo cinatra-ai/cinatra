@@ -2,10 +2,11 @@ import { expect, it } from "vitest";
 import { HOST_PEER_PACKAGES } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { FIXES, formatFindings } from "../../../packages/extensions/check/src/result.mjs";
+import { compilableFlow } from "./compilable-flow.mjs";
 
 const config = "cinatra/config.json";
 const required = {
-  agent: { "cinatra/oas.json": { component_type: "Flow", $referenced_components: { start: { component_type: "StartNode" }, end: { component_type: "EndNode" } } } },
+  agent: { "cinatra/oas.json": compilableFlow() },
   assistant: { [config]: JSON.parse(FIXES["manifest.agent-assistant-config-invalid"].match(/\{.*\}/)[0]) },
   connector: { [config]: { formatVersion: 1, access: { scope: { default: "user" } } } },
   skill: { "skills/sample/SKILL.md": "# Sample\n" },

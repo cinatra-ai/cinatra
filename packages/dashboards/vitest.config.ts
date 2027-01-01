@@ -128,5 +128,8 @@ export default defineConfig({
     // (which has no Postgres) so the green unit gate never imports them.
     exclude: ["**/node_modules/**", "src/**/*.integration.test.ts"],
     testTimeout: 60_000,
+    // A hook that imports a module of the package under a full run needs more
+    // than vitest's default of 10s for hooks.
+    hookTimeout: 30_000,
   },
 });

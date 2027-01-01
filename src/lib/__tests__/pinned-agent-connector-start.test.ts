@@ -90,7 +90,7 @@ describe("pinned agents that require a connector outside the catalog", () => {
 describe("a required connector outside the catalog", () => {
   const PKG = "@acme/letters-connector";
   const required = { [PKG]: { range: "*", requirement: "required" } };
-  const ACTIONABLE = { code: "CONNECTOR_NOT_CONFIGURED", packageId: PKG, settingsHref: "/connectors/acme/letters-connector/setup" };
+  const ACTIONABLE = { code: "CONNECTOR_NOT_CONFIGURED", packageId: PKG, settingsHref: "/connectors" };
 
   it.each([
     ["installed for everybody", [row()], person()],
@@ -127,6 +127,22 @@ describe("a required connector outside the catalog", () => {
     expect((await refusalOf({ [foreign]: "*" }))?.packageId).toBe(foreign);
     store.rows.set(foreign, [row()]);
     expect(await refusalOf({ [foreign]: "*" })).toBeNull();
+  });
+
+  it("does not take an installation row for a catalog connector's account", async () => {
+    const own = [...catalog][0]!;
+    store.rows.set(own, [row({ ownerLevel: "workspace", ownerId: PLATFORM_OWNER_SENTINEL })]);
+    connected.mockResolvedValue(false);
+    expect(await refusalOf({ [own]: "*" }, person({ platformRole: "platform_admin" }))).toMatchObject({ packageId: own, reason: "no_usable_connection" });
+  });
+
+  it.each([
+    ["not installed", []],
+    ["installed", [row()]],
+  ])("is skipped and recorded, never refused, when the edge is optional: %s", async (_name, rows) => {
+    store.rows.set(PKG, rows);
+    const result = await runConnectorPreflight({ [PKG]: { range: "*", requirement: "optional" } }, person(), "use");
+    expect(result.skippedOptional).toEqual([{ packageId: PKG, reason: "unknown_connector" }]);
   });
 });
 

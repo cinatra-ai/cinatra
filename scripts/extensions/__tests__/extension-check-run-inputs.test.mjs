@@ -8,6 +8,7 @@ import { applyConnectorKnownFindingsFloor, checkExtensionFiles, isInScope, model
 import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
 import { readPackageTarball, TarballError as exportedByTheReader } from "../../../packages/extensions/check/src/read-tarball.mjs";
 import { TarballError } from "../../../packages/extensions/check/src/tarball-error.mjs";
+import { compilableFlow } from "./compilable-flow.mjs";
 
 /** What `promise` rejects with; a value that it gives, also an error, fails the test. */
 const rejectionOf = (promise) => promise.then(
@@ -260,7 +261,7 @@ describe("a value of a package file that is no text is read as empty", () => {
 
   // The messages that put the name of the package into their text, each whole.
   const refusedFlow = (code, told) => `An installation refuses this flow (${code}): : ${told}`;
-  const flow = { component_type: "Flow", id: "f", inputs: [{ title: "topic" }], metadata: { made: "{{BASE_URL}}" }, $referenced_components: { start: { component_type: "StartNode" }, end: { component_type: "EndNode" } } };
+  const flow = compilableFlow({ id: "f", inputs: [{ title: "topic", type: "string" }], metadata: { made: "{{BASE_URL}}", cinatra: { type: "leaf" } } });
   const artifact = (more) => ({ kind: "artifact", artifact: { accepts: { dashboard: true }, ...more } });
 
   it.each([

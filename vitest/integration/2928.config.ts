@@ -70,6 +70,8 @@ export default defineConfig({
       "src/lib/__tests__/a-new-process-alters-no-table-9008.integration.test.ts",
       // cinatra#8241 — the project skills of a call.
       "src/lib/__tests__/project-skills-of-the-organization-8241.integration.test.ts",
+      // cinatra#7455 — a call that names its skill file keeps the assigned skills of the run's package.
+      "src/lib/__tests__/bridge-explicit-skill-path-7455.integration.test.ts",
       // cinatra#7455 — the auditor names only skills delivered to the run.
       "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
       // cinatra#7807 — a personal chat is read by its owner alone.
