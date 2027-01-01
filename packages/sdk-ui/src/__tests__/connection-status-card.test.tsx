@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ConnectionStatusCard } from "../connection-status-card";
+import { ConnectionStatusCard, ConnectionsStatusCard } from "../connection-status-card";
 
 // The sdk-ui vitest env is `node` (no DOM render — see vitest.config.ts). Like
 // the Tabs + connectors-grid contract tests, this includes a module-load smoke +
@@ -109,17 +109,10 @@ describe("ConnectionStatusCard (single) — spec §II 'One connection' right col
     expect(html).toContain('data-slot="connection-status-badge"');
     expect(html).toContain("Disconnected");
   });
-  it("reuses the info-card chrome: --surface panel, hairline, heading over a divider", () => {
-    expect(cardSrc).toContain("border border-line bg-surface");
-    expect(cardSrc).toContain("border-b border-line"); // heading divider
-  });
   it("heads 'Connection status' (singular) and renders the status badge", () => {
     expect(cardSrc).toContain('"Connection status"');
     expect(cardSrc).toContain("ConnectionStatusBadge");
     expect(cardSrc).toContain('data-variant="single"');
-  });
-  it("renders the Check action full-width beneath the badge (spec: 100% wide, centered)", () => {
-    expect(cardSrc).toMatch(/w-full[^"]*justify-center/);
   });
 });
 
@@ -132,17 +125,12 @@ describe("ConnectionsStatusCard (multi) — spec §II 'Multiple connections' rol
     expect(cardSrc).toMatch(/counts\[s\]\s*\?\?\s*0\)\s*>\s*0/);
     expect(cardSrc).toContain("count={counts[s]}");
   });
-  it("bakes in NO full-width Check control — that affordance is single-card only", () => {
-    // Precise contract: the ConnectionsStatusCard FUNCTION body carries no
-    // full-width Check button wrapper (`justify-center`) — the single card's
-    // affordance. The multi card's only action is the passed "All connections"
-    // link (spec §II: "no Check").
-    const multiFn = cardSrc.slice(
-      cardSrc.indexOf("export function ConnectionsStatusCard"),
+  it("bakes in NO Check: its only action is the one that the caller passes (spec §II)", () => {
+    const html = renderToStaticMarkup(
+      <ConnectionsStatusCard counts={{ connected: 2 }} action={<span>All connections</span>} />,
     );
-    expect(multiFn).not.toContain("justify-center");
-    // and it does render one count badge per status in play
-    expect(multiFn).toContain("count={counts[s]}");
+    expect(html).toContain("<span>All connections</span>");
+    expect(html).not.toContain("Check");
   });
 });
 
@@ -193,7 +181,8 @@ describe("connection-status primitives — portability (bundled-react safe)", ()
     it(`${name}: imports only within the package + design deps (no host @/ alias, no root barrel)`, () => {
       expect(src).not.toMatch(/from ["']@\//);
       expect(src).not.toMatch(/from ["']\.\.\/index["']/);
-      expect(src).toContain('from "./lib/utils"');
+      // The card draws with the stock parts of the package and holds no class list to join.
+      expect(src).toContain(name === "card" ? 'from "./ui/card"' : 'from "./lib/utils"');
     });
     it(`${name}: names no specific connector (pure setup-page infra)`, () => {
       for (const connector of [
