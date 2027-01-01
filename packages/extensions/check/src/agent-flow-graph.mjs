@@ -309,6 +309,7 @@ function edgeSourceOf(flow, name) {
   if (!node) return { kind: "missing" };
   // The name of every type of step ends so, and that of no other component.
   if (typeof node.component_type !== "string" || !node.component_type.endsWith("Node")) return { kind: "no-step" };
+  // pyagentspec compares the ids here, so a step written in place with this id counts too.
   if (flow.listedNodes && !flow.listedNodes.has(name)) return { kind: "not-listed" };
   // The flow is over when it runs, so no step gets a value from it.
   if (node.component_type === "EndNode") return { kind: "end-step" };

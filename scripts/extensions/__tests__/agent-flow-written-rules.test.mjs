@@ -373,6 +373,13 @@ describe("the end steps of a flow", () => {
     expect(outputs(holding({ nodes: ["start", "end", "done"].map(ref) }))).toEqual([[at("done", "sub"), "answer"]]);
   });
 
+  it("take a value from a step whose id the flow lists, also by a step written in place, as the flow service does", () => {
+    const withNodes = (...nodes) => two([DONE, STOPPED], { nodes: [...["start", "done", "stopped"].map(ref), ...nodes] });
+    expect(outputs(withNodes(make))).toEqual([]);
+    // red-first-expect: to deeply equal
+    expect(outputs(withNodes())).toEqual([[at("done"), "answer"], [at("stopped"), "reason"]]);
+  });
+
   it("that are its own do not count among the 20 that stand with a flow around", () => {
     const names = Array.from({ length: 25 }, (_, i) => `e${i}`);
     const entries = names.map((id) => [id, node("EndNode", id, { outputs: [text("first")] })]);
