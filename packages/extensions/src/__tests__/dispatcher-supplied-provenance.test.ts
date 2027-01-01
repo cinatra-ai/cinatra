@@ -418,7 +418,7 @@ describe("an upload over an archived row of the same package", () => {
     rows = [{ ...archived(), packageName: "@acme/thing-connector", kind: "connector", connectorConnectionDeclaration: declared }];
     extensionRegistry.register(makeHandler("connector"));
     fireExtensionActivate.mockImplementation(async () => ({ finalized: false, activated: false }));
-    const versions: string[] = [];
+    const versions: (string | undefined)[] = [];
     const { recordExtensionConnectorConnectionDeclaration } = await import("../lifecycle-primitive");
     vi.mocked(recordExtensionConnectorConnectionDeclaration).mockImplementationOnce(async () => {
       versions.push(rows[0]!.version);
