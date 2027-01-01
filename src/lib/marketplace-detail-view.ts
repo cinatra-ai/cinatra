@@ -76,6 +76,10 @@ export interface MarketplaceDetailView {
   cost: string | null;
   /** The licence as the publisher declared it, or null. */
   license: string | null;
+  /** The vendor's terms of service (https), or null. */
+  termsUrl?: string | null;
+  /** The vendor's privacy policy (https), or null. */
+  privacyUrl?: string | null;
   latestVersion: string | null;
   freshnessAt: string | null;
   installCount: number | null;

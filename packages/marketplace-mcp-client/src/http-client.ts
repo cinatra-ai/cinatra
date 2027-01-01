@@ -956,6 +956,8 @@ function mapExtensionGetWire(
     readmeMarkdown: wire.readme_markdown ?? wire.readmeMarkdown ?? null,
     marketplaceAssets: wire.marketplace_assets ?? wire.marketplaceAssets ?? [],
     license: normDetailString(wire.license),
+    termsUrl: safeDetailHttpsUrl(wire.terms_url ?? wire.termsUrl),
+    privacyUrl: safeDetailHttpsUrl(wire.privacy_url ?? wire.privacyUrl),
     versionHistory,
     sdkAbiRange: wire.sdk_abi_range ?? wire.sdkAbiRange ?? null,
     bannerUrl: wire.banner_url ?? wire.bannerUrl ?? null,
@@ -999,6 +1001,12 @@ function safeDetailHttpUrl(v: unknown): string | null {
   } catch {
     return null;
   }
+}
+
+/** A full https address without user or password, as sent; else null. */
+function safeDetailHttpsUrl(v: unknown): string | null {
+  if (typeof v !== "string" || !/^https:\/\/[^/?#\\@\s]+(?:[/?#]\S*)?$/i.test(v)) return null;
+  return safeDetailHttpUrl(v);
 }
 
 function mapDetailBadge(b: MarketplaceExtensionGetWire["badge"]): MarketplaceDetailBadge | null {
