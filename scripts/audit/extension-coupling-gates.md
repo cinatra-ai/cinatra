@@ -224,10 +224,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 5.
-     A base list of an earlier stage is not compared. In `.tsx` files it also
-     refuses a word for a kind of record that only an extension declares
-     (cinatra#8997).
+     also be absent from the base jobs. The list requires stage 6.
+     A base list of an earlier stage is not compared. In screen texts of `.tsx`
+     files and under text keys of `.ts` files it also refuses a word for a kind
+     of record that only an extension declares (cinatra#8997).
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
      string literals, template pieces and regular expressions in core's product
@@ -482,23 +482,32 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `packageFindings`, which `checkExtensionFiles` calls too (cinatra#7013).
      The rules that refuse no install stand in one list,
      `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, each with its reason.
-     A package that nothing refuses is read again with every rule; the rules
+     Both readings of a package run in one thread
+     (`src/lib/extension-install-check-worker.mjs`) that is ended after 20 seconds
+     and has 512 MB. The first one runs the rules that refuse. When it is not at its
+     end by then, or the thread fails before, the installation is refused with one
+     sentence: a package that was not read is not installed. A package that nothing
+     refuses is read again there with every rule; the rules
      about a finished package judge no repository and no uploaded archive. What
-     that finds is returned as warnings (`checkWarnings`). A reading that fails,
+     that finds is returned as warnings (`checkWarnings`). A second reading that fails,
      and one that would open more than 4 MiB of files, are returned as
-     `could-not-run`. The rules run in a thread of their own
-     (`src/lib/extension-install-check-worker.mjs`), which is ended after 20
-     seconds; that is returned as `stopped-after-20-seconds`. None of these
-     answers stops an installation. When that
+     `could-not-run`; one that is stopped is returned as
+     `stopped-after-20-seconds`. None of these answers stops an installation. When that
      reading ends, the server log has one line for each warning, with the package
      name and version, the rule id and, where the warning names a file of the
      package, that file (a warning about the limits of the file list has none, and
-     is written for a refused package too), one for `could-not-run`, with the
-     file or the folder it stopped at where the failure says it, and one for a
-     reading that was stopped. A line says what the check found: it
-     stands also when a later step refuses the package. The sentence of a rule,
-     which can quote a file of the package, is only in the result. No screen shows
+     is written for a refused package too), one for `could-not-run`, with why
+     (`out of memory` or `failed`) and the file or the folder it stopped at where the
+     failure says it, and one for a reading that was stopped. A line says what the
+     check found: it stands also when a later step refuses the package. The sentence of
+     a rule, which can quote a file of the package, is only in the result. No screen shows
      `checkWarnings` yet.
+     Installations run one at a time (`withGlobalExtensionLifecycleLock`), so they have
+     one such thread together. Reinstall reads the new package before it removes the
+     installed one (`src/lib/extension-reinstall-check.ts`), and the installation that
+     follows does not read the same content again. A proposed package
+     (`src/lib/extension-creation-request-files.ts`) is read the same way: one proposal
+     at a time in a server process, and one that waits 60 seconds is refused.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
@@ -682,9 +691,31 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      take: an ApiNode that no flow lists in its `nodes`, a condition in a text that no
      step fills in, such as a description, an object in a payload that has the form of
      such a property, and a default written `10.0`, which is read as the whole number
-     10. The next stage is OAS-RUNTIME-004 (the run id of a step) and OAS-RUNTIME-005
-     (the outputs of the end step), which today only the roads on which an agent is
-     written run.
+     10.
+     Two more (cinatra#7021, `agent-flow-runtime.mjs`) follow the values through each
+     of these flows. `flow.run-id-not-supplied` (OAS-RUNTIME-004) reads the ApiNodes
+     that the flow lists in its `nodes`, also one that stands with a flow around it,
+     and all its own when it has no such list. A call that uses the placeholder
+     `agent_run_id` has to declare it and to get it by a DataFlowEdge from the start
+     step, or to give it a default. Each edge into it has to come from the output
+     `cinatra_run_id` or `agent_run_id` of the start step, also beside a sound one or a
+     default. `flow.output-without-source` (OAS-RUNTIME-005) reads the
+     first end step in the order of the `nodes`, else the first of the flow's own. Each
+     of its inputs and outputs needs an edge, a default, or an input of the flow with
+     the same name that the start step takes. Each edge into it has to name a step that
+     the flow lists, no end step, and an output that this step has: one that it
+     declares, or, without `outputs`, the inputs of a start step or the one that the
+     flow service gives an ApiNode, InputMessageNode or LlmNode. An edge from a step of
+     another type without `outputs`, and one from a step written in place, is taken as
+     good. A start step gives a value only when the flow lists it and it has that
+     output. Limits: a second end step is not
+     read, nor an edge into a name that the end step does not have. When the end step
+     stands with a flow around it, only the first output without a source is named. Not judged is whether the source of
+     an edge runs before the step that takes the value, whether the types at both ends
+     fit, and whether a list has a title twice. They warn for some flows that the flow
+     service may take: a value from a start step that is written in place, a flow
+     without any data edge, which the flow service connects by the names, and a step
+     whose `agent_run_id` has no edge and stands under that name in the start step.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item`, `flow.publish-item-not-sent`,
@@ -1591,10 +1622,16 @@ These remain open in cinatra#4853, which stays open after this check lands.
 **The rule.** The files are every git-tracked TypeScript/JavaScript test file
 and JSON fixture under `src/`, `packages/` or `docker/` that lies in a test or
 fixture directory (`__tests__`, `__fixtures__`, `__mocks__`, `tests`, `test`,
-`fixtures`) or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, as
-`git ls-files` lists them. A test file is read with the TypeScript parser only
-to list its string literals and the cooked text of its template parts
-(comments are not read); a JSON fixture is read parsed, every string value and
+`fixtures`) or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, or whose name
+ends in `fixture` or `fixtures`, alone or followed by `data` (directly, or after
+a hyphen, an underscore, a dot or a space), in upper or lower case and whatever stands before it
+(`fixtures.ts`, `cardFixtures.ts`, `card-fixture-data.ts`), as `git ls-files`
+lists them. They end in `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`,
+`.cjs` or `.json`, declaration files (`.d.ts`) included; a file with another
+ending (`.jsonl`, `.md`, `.txt`) is not read. A test file is read with the
+TypeScript parser only to list its string literals and the cooked text of its
+template parts (comments, regular expressions and the text between JSX tags are
+not read); a JSON fixture is read parsed, every string value and
 every key, after its escapes decode. A string is a finding when it CONTAINS,
 without case and at a token boundary (no letter, digit, `.`, `_` or `-` before
 it; none after it, a `.` only when a name character follows), one of: a pinned
@@ -1625,10 +1662,13 @@ and judged like any other file's.
 
 **The list.** `core-pack-pin-gate.baseline.json` holds, per file, the count of
 findings per pinned package (no positions, so moving lines does not change
-it). The optional `reasons` object pairs each sentence with a sorted list of
-files that have to name a pinned pack. Each file must be on the committed
-list and may have only one reason. A reason excuses no count and
-`--write-baseline` drops it when its last file goes.
+it). The `reasons` object pairs each sentence with a sorted list of files that
+have to name a pinned pack. Each file must be on the committed list and may
+have only one reason; a listed file without a reason fails (cinatra#7621), so
+the list holds only places with a stated reason. The check reads that a reason
+is there, not whether it is true for the file: that is for the reader of the
+change. A reason excuses no count, `--write-baseline` adds none and drops one
+when its last file goes.
 A count above the list fails, so a new mention in a listed file fails; a
 count below it fails until `--write-baseline` lowers it. The writer only
 shrinks: each count becomes the least of the live count, the committed list's
@@ -1652,7 +1692,9 @@ structure. It knows no pack, no flow and no file name.
 reads: every git-tracked TypeScript/JavaScript test file or test helper and
 every JSON fixture under `src/`, `packages/` or `docker/` that lies in a
 folder named `__tests__`, `__fixtures__`, `__mocks__`, `tests`, `test` or
-`fixtures`, or is named `*.test.*`, `*.spec.*` or `*.fixture.*`. A file the
+`fixtures`, or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, or whose name
+ends in `fixture` or `fixtures`, alone or followed by `data` (directly, or after
+a hyphen, an underscore, a dot or a space), in upper or lower case. A file the
 extension manifest generator writes is not read, and what such a file exports
 is unknown to the check.
 

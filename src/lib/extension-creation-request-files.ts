@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
+import { PackageNotReadError, readKindRoleFindingsFromStore } from "@/lib/extension-kind-role-install-gate";
 import { readSkillPackagingSignalsFromStore } from "@/lib/skill-packaging-install-gate";
 import { ScannerError } from "../../scripts/extensions/lib/conformance-rules.mjs";
 import { NPM_PACKAGE_NAME_RE } from "@/lib/extension-materialization-plan-core";
@@ -82,6 +82,8 @@ export const PROPOSAL_FILE_RULES = Object.freeze({
   packageJsonField: "proposal.package-json-field",
   packageJsonPath: "proposal.package-json-path",
   nestingTooDeep: "proposal.nesting-too-deep",
+  notRead: "proposal.not-read",
+  checkBusy: "proposal.check-busy",
   refusalsTruncated: "proposal.refusals-truncated",
 });
 
@@ -334,6 +336,28 @@ export function checkProposalPayload(
   return { ok: true, packageName: m.name, packageVersion: m.version };
 }
 
+/** How long a proposal waits for the checks of other proposals before it is refused. */
+const TURN_WAIT_MS = 60_000;
+const CHECK_BUSY = new Error("Another proposal is being checked. Try again in a moment.");
+// On globalThis: the server can hold this file more than once.
+const GLOBAL = globalThis as { __cinatraLastProposalCheck?: Promise<void> };
+
+/** Runs `read` when the readings asked for before have ended: one runs at a time, since each has a thread with its own memory. */
+async function inTurn<T>(read: () => Promise<T>): Promise<T> {
+  const before = GLOBAL.__cinatraLastProposalCheck ?? Promise.resolve();
+  const turn = Promise.withResolvers<void>();
+  GLOBAL.__cinatraLastProposalCheck = before.then(() => turn.promise);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const busy = new Promise<never>((_, reject) => void (timer = setTimeout(() => reject(CHECK_BUSY), TURN_WAIT_MS)));
+    await Promise.race([before, busy]);
+    return await read();
+  } finally {
+    clearTimeout(timer);
+    turn.resolve();
+  }
+}
+
 /**
  * The full propose-time check: the payload rules, then the kind's manifest
  * rules over the files placed in a fresh temporary folder (removed again).
@@ -360,8 +384,10 @@ export async function checkProposedFiles(
     let findings: Awaited<ReturnType<typeof readKindRoleFindingsFromStore>>;
     try {
       packaging = await readSkillPackagingSignalsFromStore(dir);
-      findings = await readKindRoleFindingsFromStore(dir);
+      findings = await inTurn(() => readKindRoleFindingsFromStore(dir));
     } catch (err) {
+      if (err instanceof PackageNotReadError) return { ok: false, refusals: [{ rule: PROPOSAL_FILE_RULES.notRead, detail: err.reason }] };
+      if (err === CHECK_BUSY) return { ok: false, refusals: [{ rule: PROPOSAL_FILE_RULES.checkBusy, detail: CHECK_BUSY.message }] };
       // Nesting deep enough to exhaust the stack of a recursive reader (code the parser walks, JSON a rule walks).
       if (err instanceof RangeError && /call stack/i.test(err.message)) {
         return { ok: false, refusals: [{ rule: PROPOSAL_FILE_RULES.nestingTooDeep, detail: "a file nests too deeply for the rules to read it" }] };
