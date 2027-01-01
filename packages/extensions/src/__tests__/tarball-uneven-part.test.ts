@@ -132,6 +132,14 @@ describe("findUnevenPart and a line with a length that it can only have when it 
   });
 });
 
+it("findUnevenPart stops when an archive has too many lines to cut", async () => {
+  // Each line says four bytes more than it has, so that each of its cuts has to be tried.
+  const lines = `\n511 size=5000\0${"é".repeat(246)}`.repeat(1000);
+  const header = extended(record(`comment=${"c".repeat(600)}${lines}`));
+  const file = entry("package/a", randomBytes(5000));
+  expect(await findUnevenPart(archive(...Array.from({ length: 20 }, () => [header, file]).flat()))).toBe("an extended header with two readings");
+});
+
 describe("findUnevenPart finds nothing in", () => {
   it.each<[string, Uint8Array]>([
     ["files and folders", archive(entry("package/", "", "5"), manifest, entry("package/a", "", "\0"))],

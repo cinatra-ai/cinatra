@@ -13,6 +13,8 @@ const BLOCK = 512;
 const MAX_RATIO = 1000;
 // One version leaves out an entry with a longer name, the other has no such limit.
 const MAX_NAME = 32768;
+// Cuts tried in one archive. Only a line with a wrong length needs any.
+const MAX_CUTS = 10_000;
 const STRAY_LINK_NAME = "a link name on an entry that is no link";
 const TWO_READINGS = "an extended header with two readings";
 const LINK_TYPES = ["1", "2"];
@@ -89,8 +91,8 @@ function readByLength(body: Buffer): Given | null {
 // What the version reading line by line can take from one line: a line counts when it
 // starts with its own length. First the whole line, then one reading for each place
 // where its text can be cut. Null when it is so long that it can be cut twice, and it
-// could count then.
-function readLine(line: Buffer, at: number, keys: Set<string>): Given[] | null {
+// could count then, or when `cuts`, the number for the archive, is used up.
+function readLine(line: Buffer, at: number, keys: Set<string>, cuts: { left: number }): Given[] | null {
   const read = (text: string) => {
     const length = parseInt(text, 10);
     return length === Buffer.byteLength(text) + 1 ? keyAndValue(text.slice(`${length} `.length), /\0.*/) : {};
@@ -106,7 +108,7 @@ function readLine(line: Buffer, at: number, keys: Set<string>): Given[] | null {
     if (!inCharacter(line[cut])) continue;
     // With its own length it no longer counts once it is cut.
     if (more === 0) return [...all, {}];
-    if (line.length > BLOCK) return null;
+    if (line.length > BLOCK || cuts.left-- <= 0) return null;
     all.push(read(line.toString("utf8", 0, cut) + line.toString("utf8", cut)));
   }
   return all;
@@ -114,13 +116,13 @@ function readLine(line: Buffer, at: number, keys: Set<string>): Given[] | null {
 
 // Every value that the same header can come to when it is read line by line. The last
 // line with a key decides, so the lines are read from the end.
-function readByLine(body: Buffer): Record<keyof Given, Set<string | number | undefined>> | null {
+function readByLine(body: Buffer, cuts: { left: number }): Record<keyof Given, Set<string | number | undefined>> | null {
   type Values = Set<string | number | undefined>;
   const values = { path: new Set() as Values, size: new Set() as Values, linkpath: new Set() as Values };
   const open = new Set(Object.keys(values) as (keyof Given)[]);
   for (let end = body.length; end > 0 && open.size > 0; ) {
     const start = body.lastIndexOf("\n", end - 1) + 1;
-    const all = readLine(body.subarray(start, end), start, open);
+    const all = readLine(body.subarray(start, end), start, open, cuts);
     if (!all) return null;
     for (const key of open) {
       for (const given of all) if (key in given) values[key].add(given[key]);
@@ -133,9 +135,9 @@ function readByLine(body: Buffer): Record<keyof Given, Set<string | number | und
 }
 
 // What an extended header gives in both readings, or null when that is not clear.
-function readRecords(body: Buffer) {
+function readRecords(body: Buffer, cuts: { left: number }) {
   const given = readByLength(body);
-  const byLine = readByLine(body);
+  const byLine = readByLine(body, cuts);
   // An empty name is no name for one of them.
   if (!given || !byLine || given.path === "" || (given.path?.length ?? 0) > MAX_NAME) return null;
   return { given, byLine, link: [given.linkpath, ...byLine.linkpath].some(Boolean) };
@@ -165,6 +167,7 @@ export async function findUnevenPart(bytes: Uint8Array): Promise<string | null> 
   // The extended header for the next entry, and the long name for it.
   let before: ReturnType<typeof readRecords> = null;
   let longName: string | undefined;
+  const cuts = { left: MAX_CUTS };
   // Whether a header before an entry gives it a link name. One version checks that name
   // for a file too, and leaves the file out when it goes outside the folder.
   let link = false;
@@ -231,7 +234,7 @@ export async function findUnevenPart(bytes: Uint8Array): Promise<string | null> 
       if (inBody && body === 0 && about.length > 0) {
         const text = Buffer.concat(about).subarray(0, size);
         if (EXTENDED_TYPES.includes(type)) {
-          const records = readRecords(text);
+          const records = readRecords(text, cuts);
           if (!records) return TWO_READINGS;
           if (type !== "g") before = records;
           // In a global header these hold for every entry behind it, not for the next one alone.
