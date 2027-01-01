@@ -62,10 +62,10 @@ export type AgentInstanceRouteParams = {
    *
    * Given, the metadata repeats the screen's OWN run guard as well as its
    * screens-dispatch guard: `if (!template) notFound(); ... if (!run)
-   * notFound();`, with a refusal that hid the run's existence (404) counted as
-   * not-found and a refusal that left the page standing (403) counted as
-   * nothing at all. Set ONLY on the routes whose screen provably guards this
-   * way — the run's own page (Setup), /trigger (Schedule) and /permissions.
+   * notFound();`, with every refusal of the run read, 403 as much as 404,
+   * counted as not-found, as those screens answer it (cinatra#3697). Set ONLY
+   * on the routes whose screen provably guards this way — the run's own page
+   * (Setup), /trigger (Schedule) and /permissions.
    * The data route redirects rather than answering not-found, so it does not
    * set it, and a route whose screen this module cannot read does not either.
    */

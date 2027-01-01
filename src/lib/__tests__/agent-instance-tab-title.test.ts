@@ -456,6 +456,7 @@ describe("the tab on a route whose screen guards the run", () => {
 
   it("reads Page not found for a refused run (403), as the screen answers it", async () => {
     readAgentRunById.mockRejectedValue(Object.assign(new Error("forbidden"), { statusCode: 403 }));
+    // red-first-expect: expected { title: 'Agent run' } to deeply equal { title: 'Page not found' }
     await expect(resolveAgentInstanceMetadata(GUARDED)).resolves.toEqual({
       title: PAGE_NOT_FOUND_CRUMB_LABEL,
     });
