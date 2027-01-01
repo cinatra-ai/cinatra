@@ -103,6 +103,7 @@ describe("the extension check result", () => {
       ["install.lifecycle-script", "error"],
       ["manifest.license-missing", "error"],
       ["manifest.sdk-abi-range-missing", "warning"],
+      ["manifest.skill-not-in-package", "error"],
     ];
     expect(found).toHaveLength(expected.length);
     expect(result).toStrictEqual(expected.map(([rule, severity]) => {
@@ -149,7 +150,7 @@ describe("advice that another rule bears on", () => {
   function check(cinatra, extra = {}) {
     const pkg = { name: "example", version: "1.0.0", license: "MIT", cinatra, ...extra };
     const readme = "# Example\n\n" + "A description of the extension. ".repeat(8) + "\n\n## Capabilities\n\n- Read\n- Write";
-    return formatFindings(checkExtensionFiles(Object.entries({ "package.json": JSON.stringify(pkg), "README.md": readme })
+    return formatFindings(checkExtensionFiles(Object.entries({ "package.json": JSON.stringify(pkg), "README.md": readme, ...(cinatra.kind === "skill" ? { "skills/sample/SKILL.md": "# Sample\n" } : {}) })
       .map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings);
   }
 

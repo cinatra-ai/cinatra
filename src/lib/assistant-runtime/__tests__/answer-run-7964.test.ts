@@ -9,9 +9,8 @@ const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() 
 const reading = vi.hoisted(() => ({ subscribeToAgUiEventsWithId: vi.fn() }));
 vi.mock("@/lib/assistant-answer-store", () => ({ ANSWER_RENEW_MS: 3_000, ...store }));
 vi.mock("@/lib/assistant-thread-store", () => ({
-  // The route wrote the row of an answer with these before the claim. Now nobody calls them.
-  appendAssistantTurn: () => ({ id: "turn-1", runId: "run-1" }),
-  updateAssistantTurn: () => null,
+  // The route wrote the row of an answer with this before the claim.
+  appendAssistantTurn: () => ({ id: "turn-1" }),
   bindThreadContainerIfUnbound: vi.fn(), createAssistantThread: vi.fn(), freezeAssistantThreadAssignmentScopeIfAbsent: vi.fn(),
   getAssistantThread: vi.fn(), touchAssistantThread: vi.fn(),
 }));
@@ -56,17 +55,41 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
     ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database refuses a text", "", ""],
     ["fails", "log error(It broke), no row error Hi, row error, expire", "error(It broke), closed"],
   ]],
-  ["the database refuses everything", [
-    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database refuses all", "", ""],
-    ["is done", `no row completed Hi, no row error, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ["the database refuses the text, and needs 20 seconds to say so", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database refuses a text late", "", ""],
+    ["is done", "", ""], ["19 s", "", ""], ["1 s", `no row completed Hi, row error, log ${FAILED}, expire`, `${FAILED}, closed`],
   ]],
-  ["the database is away, and is asked once", [
+  ["the database cannot be reached for three seconds", [
     ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database is away", "", ""],
-    ["is done", `no row completed Hi, log ${FAILED}, expire`, `${FAILED}, closed`],
+    ["is done", "no row completed Hi", ""], ["2 s", "no row completed Hi", ""], ["the database is back", "", ""],
+    ["1 s", "", ""], ["1 s", "row completed Hi, log end, expire", "end, closed"],
   ]],
-  ["the database does not reply, and is asked once", [
+  ["the database takes the end, and its reply is lost", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the next reply of the database is lost", "", ""],
+    ["is done", "row completed Hi", ""], ["2 s", "row completed Hi, log end, expire", "end, closed"],
+  ]],
+  ["the database stays away", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database is away", "", ""],
+    ["is done", "no row completed Hi", ""], ["2 s", "no row completed Hi", ""],
+    ["2 s", `no row completed Hi, no row error, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]],
+  ["the database stays away, and the answer has no word", [
+    ["asks", "log begin", "begin"], ["the database is away", "", ""],
+    ["is done", "no row completed", ""], ["2 s", "no row completed", ""],
+    ["2 s", `no row completed, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]],
+  ["the database does not reply", [
     ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database is silent", "", ""],
-    ["is done", "", ""], ["29 s", "", ""], ["1 s", `no row completed Hi, log ${FAILED}, expire`, `${FAILED}, closed`],
+    ["is done", "", ""], ["30 s", "no row completed Hi", ""], ["32 s", "no row completed Hi", ""],
+    ["32 s", "no row completed Hi", ""], ["30 s", `no row error, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]],
+  ["the conversation is deleted while its answer runs", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the conversation is deleted", "", ""],
+    ["is done", `nowhere completed Hi, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]],
+  ["the conversation is deleted while its answer runs, and the answer fails", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the conversation is deleted", "", ""],
+    ["fails", "log error(It broke), nowhere error Hi, expire", "error(It broke), closed"],
   ]],
   // The log.
   ["a slow log takes six seconds for each event, and nothing is lost", [
@@ -90,13 +113,26 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
     ["1 s", "told to stop, row error A, expire", `${FAILED}, closed`],
     ["2 s", "log (text", ""], ["is done", "", ""],
   ]],
-  ["the log refuses the word for a failure", [
+  ["the log refuses the end of a text, before the word for a failure", [
     ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses", "", ""],
     ["fails", "no log text), told to stop, row error A, expire", `${FAILED}, closed`],
   ]],
-  ["the log refuses a word, and the database refuses everything", [
-    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses", "", ""], ["the database refuses all", "", ""],
-    ["says B", "no log B, told to stop, no row error AB, no row error, expire", `${FAILED}, closed`],
+  ["the log refuses the word for a failure", [
+    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses an error", "", ""],
+    ["fails", "no log error(It broke), told to stop, row error A, expire", `${FAILED}, closed`],
+  ]],
+  ["the log does not reply to the word for a failure", [
+    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log is silent at an error", "", ""],
+    ["fails", "", ""], ["9 s", "", ""], ["1 s", "told to stop, row error A, expire", `${FAILED}, closed`],
+  ]],
+  ["the database refuses the text, and the log refuses the word for that", [
+    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the database refuses a text", "", ""], ["the log refuses an error", "", ""],
+    ["is done", `no row completed A, row error, no log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]],
+  ["the log refuses a word, and the database stays away", [
+    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses", "", ""], ["the database is away", "", ""],
+    ["says B", "no log B, told to stop, no row error AB", ""], ["2 s", "no row error AB", ""],
+    ["2 s", "no row error AB, no row error, expire", `${FAILED}, closed`],
   ]],
   ["the log refuses a word of an answer that is done", [
     ["asks", "log begin", "begin"], ["the log refuses", "", ""],
@@ -144,6 +180,10 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
     ["the reading is slow", "", ""], ["asks", "log begin", ""], ["says A", "log A", ""], ["is done", "row completed A, log end, expire", ""],
     ["6 s", "", "begin"], ["6 s", "", ""], ["6 s", "", "A"], ["6 s", "", ""], ["6 s", "", "end, closed"],
   ]],
+  ["a slow reading hangs in the middle, and gets ten seconds from its last event", [
+    ["the reading is slow", "", ""], ["asks", "log begin", ""], ["says A", "log A", ""], ["is done", "row completed A, log end, expire", ""],
+    ["6 s", "", "begin"], ["6 s", "", ""], ["6 s", "", "A"], ["the reading hangs", "", ""], ["6 s", "", ""], ["9 s", "", ""], ["1 s", "", "closed"],
+  ]],
   // The page goes away. The answer is told to stop, and ends when its assistant does.
   ...["its request breaks", "it closes its stream"].flatMap((goes): typeof CASES => [
     [`the page goes away, and the assistant listens: ${goes}`, [
@@ -163,6 +203,9 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
       ["says A", "no log (text, row error A, expire", ""],
     ]],
   ]),
+  ["the page goes away during the look that gets the place", [
+    ["its request breaks", "", ""], ["asks", "log begin, gives up its place, log error(This operation was aborted), row error, expire", "closed"],
+  ]],
   // The place in the conversation.
   ["an answer renews its place, and not after its end", [
     ["renewals count", "", ""], ["asks", "log begin", "begin"], ["3 s", "renewed", ""], ["3 s", "renewed", ""],
@@ -172,19 +215,25 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
     ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the renewals fail", "", ""], ["3 s", "not renewed", ""],
     ["the renewals work", "", ""], ["3 s", "renewed", ""], ["says A", "log A", "A"], ["is done", "row completed A, log end, expire", "end, closed"],
   ]],
-  ["the renewals get no reply: two are open, and no more", [
+  ["the renewals get no reply: after five seconds the next one does not wait for it", [
     ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the renewals hang", "", ""],
-    ["3 s", "asked to renew", ""], ["3 s", "asked to renew", ""], ["9 s", "", ""],
+    ["3 s", "asked to renew", ""], ["3 s", "", ""], ["3 s", "asked to renew", ""], ["3 s", "", ""],
+    ["the renewals work", "", ""], ["3 s", "renewed", ""], ["3 s", "renewed", ""],
     ["is done", "row completed, log end, expire", "end, closed"],
   ]],
   ["the answer was closed while its server stood still, and its assistant does not listen", [
     ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the answer is closed", "", ""],
-    ["3 s", `told to stop, log ${FAILED}, no longer its row: error A, expire`, `${FAILED}, closed`],
+    ["3 s", `told to stop, log ${FAILED}, nowhere error A, expire`, `${FAILED}, closed`],
     ["says B", "", ""], ["is done", "", ""],
   ]],
-  ["the answer was closed, and learns it only at its end", [
-    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the answer is closed", "", ""],
-    ["is done", `no longer its row: completed A, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ["the place is renewed while the end is given again", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["2 s", "", ""], ["the database is away", "", ""],
+    ["is done", "no row completed Hi", ""], ["the renewals work", "", ""], ["the database is back", "", ""],
+    ["2 s", "renewed, row completed Hi, log end, expire", "end, closed"], ["6 s", "", ""],
+  ]],
+  ["a renewal finds the stored end before its reply was given again", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["2 s", "", ""], ["the next reply of the database is lost", "", ""],
+    ["is done", "row completed Hi", ""], ["2 s", "told to stop, row completed Hi, log end, expire", "end, closed"],
   ]],
   ["the page goes away, and the database does not hear it at once", [
     ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the renewals fail", "", ""],
@@ -220,10 +269,11 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
 
   log.xaddRunEvent.mockImplementation(async (_run: string, event: Event) => {
     const end = event.type === "RUN_FINISHED";
-    if (does.append === "silent" || (does.append === "silent at the end" && end)) await new Promise(() => {});
+    const error = event.type === "RUN_ERROR";
+    if (does.append === "silent" || (does.append === "silent at the end" && end) || (does.append === "silent at an error" && error)) await new Promise(() => {});
     if (does.append === "slow") await wait(6_000);
     if (does.append === "late") await wait(12_000);
-    if (does.append === "refuses" || (does.append === "refuses the end" && end)) {
+    if (does.append === "refuses" || (does.append === "refuses the end" && end) || (does.append === "refuses an error" && error)) {
       server.push(`no log ${name(event)}`);
       throw new Error("redis away");
     }
@@ -267,27 +317,39 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     }
   });
   store.claimAnswer.mockResolvedValue({ kind: "started", runId: "r-1", turnId: "turn-1" });
+  let ended = false;
   store.renewAnswer.mockImplementation(async (_run: string, { left }: { left: boolean }) => {
     if (does.renews === "hangs") server.push("asked to renew");
-    if (does.renews === "hangs") await new Promise(() => {});
-    if (does.renews === "fails") {
-      server.push(left ? "does not give up its place" : "not renewed");
-      throw new Error("the database is away");
-    }
+    if (does.renews === "hangs" || does.rows === "silent") await new Promise(() => {});
+    if (does.renews === "fails") server.push(left ? "does not give up its place" : "not renewed");
+    if (does.renews === "fails" || does.rows === "away") throw new Error("the database is away");
+    if (does.rows === "gone" || ended) return false;
     if (left) server.push("gives up its place");
     else if (does.counts) server.push("renewed");
-    return does.rows !== "closed";
-  });
-  store.endAnswer.mockImplementation(async ({ status, content }: End) => {
-    const end = [status, ...(content ? [content.content] : [])].join(" ");
-    if (does.rows === "closed") return server.push(`no longer its row: ${end}`) === 0;
-    if (does.rows === "silent") await wait(30_000);
-    const refused = does.rows === "refuses all" || (does.rows === "refuses a text" && content !== undefined);
-    const away = does.rows === "silent" || does.rows === "away";
-    server.push(refused || away ? `no row ${end}` : `row ${end}`);
-    if (refused) throw Object.assign(new Error("unsupported Unicode escape sequence"), { code: "22P05" });
-    if (away) throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
     return true;
+  });
+  /** The row of the answer. False: it is not there, or somebody closed it. */
+  const takes = ({ status, content }: End): boolean => {
+    const end = [status, ...(content ? [content.content] : [])].join(" ");
+    if (does.rows === "gone") return server.push(`nowhere ${end}`) === 0;
+    const refused = does.rows.startsWith("refuses a text") && content !== undefined;
+    if (refused || ["away", "silent"].includes(does.rows)) {
+      server.push(`no row ${end}`);
+      // Only a database that replies gives the error a code.
+      throw Object.assign(new Error("the database did not take it"), refused ? { code: "22P05" } : {});
+    }
+    server.push(`row ${end}`);
+    ended = true;
+    if (does.rows === "takes, and its reply is lost") {
+      does.rows = "takes";
+      throw new Error("Connection terminated unexpectedly");
+    }
+    return true;
+  };
+  store.endAnswer.mockImplementation(async (end: End) => {
+    if (does.rows === "silent") await wait(30_000);
+    if (does.rows === "refuses a text late" && end.content) await wait(20_000);
+    return takes(end);
   });
 
   let send: (event: string, data: unknown) => void = () => {};
@@ -328,6 +390,8 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     "the log takes 12 s": mode({ append: "late" }),
     "the log refuses the end": mode({ append: "refuses the end" }),
     "the log is silent at the end": mode({ append: "silent at the end" }),
+    "the log refuses an error": mode({ append: "refuses an error" }),
+    "the log is silent at an error": mode({ append: "silent at an error" }),
     "the log is silent at its limit": mode({ expires: false }),
     "the reading breaks": mode({ reads: "breaks" }),
     "the reading ends": mode({ reads: "ends" }),
@@ -335,10 +399,13 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     "the reading hangs": mode({ reads: "hangs" }),
     "the reading is slow": mode({ reads: "slow" }),
     "the database refuses a text": mode({ rows: "refuses a text" }),
-    "the database refuses all": mode({ rows: "refuses all" }),
-    "the database is silent": mode({ rows: "silent" }),
+    "the database refuses a text late": mode({ rows: "refuses a text late" }),
     "the database is away": mode({ rows: "away" }),
-    "the answer is closed": mode({ rows: "closed" }),
+    "the database is back": mode({ rows: "takes" }),
+    "the next reply of the database is lost": mode({ rows: "takes, and its reply is lost" }),
+    "the database is silent": mode({ rows: "silent" }),
+    "the conversation is deleted": mode({ rows: "gone" }),
+    "the answer is closed": mode({ rows: "gone" }),
     "renewals count": mode({ counts: true }),
     "the renewals fail": mode({ renews: "fails" }),
     "the renewals hang": mode({ renews: "hangs" }),

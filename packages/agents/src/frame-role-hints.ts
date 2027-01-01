@@ -33,7 +33,7 @@
 
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { mcpRequestContextStorage, type PersonOfCall } from "@cinatra-ai/mcp-server/request-context";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 
 /** The transport-verified axes an in-process primitive actor envelope carries. */
 export type FrameRoleHintsEnvelope = {
@@ -144,17 +144,6 @@ export function hasBorrowedUserId(actor: CallerEnvelope | null | undefined): boo
 }
 
 /**
- * The person who makes the call, or null: the one the transport found, when the
- * envelope is the one of that call. A call without a request has none, and neither has
- * one that another caller makes inside the request.
- */
-export function personWhoCalls(actor: CallerEnvelope | null | undefined): PersonOfCall | null {
-  const person = mcpRequestContextStorage.getStore()?.personOfCall;
-  const isOwnEnvelope = actor?.actorType === "model" || actor?.actorType === "human";
-  return person && isOwnEnvelope && actor.userId === person.userId ? person : null;
-}
-
-/**
  * THE PLATFORM ROLE OF A CALL. It comes from the caller's own identity:
  *
  *   1. the role the envelope states, `member` included;
@@ -192,7 +181,12 @@ export async function resolveCallerPlatformRole(
   }
 }
 
-type CallerRights = Pick<ActorRoleHints, "platformRole" | "orgRole" | "teamIds" | "teamRoles" | "projectGrants"> & { roleNames?: string[] };
+export const callerRightsReadFailed = Symbol("callerRightsReadFailed");
+
+type CallerRights = Pick<ActorRoleHints, "platformRole" | "orgRole" | "teamIds" | "teamRoles" | "projectGrants"> & {
+  roleNames?: string[];
+  [callerRightsReadFailed]?: true;
+};
 
 /**
  * THE CALLER'S OWN RIGHTS, OR NONE. The platform role as above, and the
@@ -228,7 +222,7 @@ export async function resolveCallerRights(
     const roleNames = await resolveEffectiveRoleNamesForUser(userId, orgId);
     return { ...rights, ...roles, teamIds, projectGrants, roleNames };
   } catch {
-    return rights;
+    return { ...rights, [callerRightsReadFailed]: true };
   }
 }
 
@@ -252,12 +246,14 @@ export async function isRecordedPlatformAdmin(
  * The caller's standing for the start check, read from the store for the
  * ACTOR'S OWN user id in the run's organization. Never the cookie session: on a
  * same-origin frame that may belong to another signed-in person, and a model
- * envelope carries no memberships. An actor without a user id, or a failed
- * read, has no team or project memberships (fail closed).
+ * envelope carries no memberships. An actor without a user id has no team or
+ * project memberships. A failed read answers the same for a list (fail closed);
+ * a start sets `throwOnReadError`, because a failed read is no answer there.
  */
 export async function resolveStartProbeRoleHints(
   actor: PrimitiveActorContext,
   organizationId: string,
+  opts: { throwOnReadError?: boolean } = {},
 ): Promise<ActorRoleHints> {
   const standing: ActorRoleHints = {
     platformRole: actor.platformRole === "platform_admin" ? "platform_admin" : "member",
@@ -268,7 +264,9 @@ export async function resolveStartProbeRoleHints(
   if (!actor.userId) return standing;
   try {
     const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
-    const grants = await resolveActorGrantsForUserInOrg(actor.userId, organizationId);
+    const grants = opts.throwOnReadError
+      ? await resolveActorGrantsForUserInOrg(actor.userId, organizationId, undefined, undefined, opts)
+      : await resolveActorGrantsForUserInOrg(actor.userId, organizationId);
     return {
       ...standing,
       teamIds: grants.teamIds,
@@ -276,7 +274,8 @@ export async function resolveStartProbeRoleHints(
       ...(grants.teamRoles ? { teamRoles: grants.teamRoles } : {}),
       ...(grants.orgRole ? { orgRole: grants.orgRole } : {}),
     };
-  } catch {
+  } catch (error) {
+    if (opts.throwOnReadError) throw error;
     return standing;
   }
 }

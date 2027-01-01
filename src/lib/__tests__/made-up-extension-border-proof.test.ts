@@ -52,8 +52,8 @@
 //                                   provider rows the routing page (/connectors/email) draws, beside a
 //                                   second eligible provider, and platform mail (`sendPlatformEmail`,
 //                                   src/lib/email-system.ts) goes only to the provider the stored choice names
-//   family.blog-system / social-media-system / email-system   pass (cinatra#4850): with two
-//                                   providers and no choice the product returns
+//   family.social-media-system / email-system   pass (cinatra#4850): with two
+//                                   providers and no choice the point's lookup returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
 //   family.llm-provider-adapter     expected failure, cinatra#5116 (the admin grant)
@@ -319,7 +319,6 @@ import {
   CRM_PROVIDER_CAPABILITY,
   PM_PROVIDER_CAPABILITY,
   EMAIL_SEND_CAPABILITY,
-  BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
   LLM_PROVIDER_SURFACE_CAPABILITY,
@@ -1296,7 +1295,6 @@ import { resolveProviderAdapter } from "../../../packages/llm/src/registry";
 import { findEmailSendProvider } from "@/lib/email-send-providers";
 import { listEmailProvidersWithStatus, sendPlatformEmail, setEmailPurposeProvider } from "@/lib/email-system";
 import type { EmailConnector, EmailConnectorDefinition, EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
-import { resolveBlogSystem } from "@/lib/blog-system-provider";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
 import { chooseCapabilityProvider, setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
 import "@/lib/register-crm-providers";
@@ -1405,7 +1403,6 @@ const ALL_CAPABILITIES = [
   CRM_PROVIDER_CAPABILITY,
   PM_PROVIDER_CAPABILITY,
   EMAIL_SEND_CAPABILITY,
-  BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
   LLM_PROVIDER_SURFACE_CAPABILITY,
@@ -1483,12 +1480,6 @@ export function register(ctx) {
           return { providerId: ${JSON.stringify(PROVIDER_ID)}, providerMessageId: ${JSON.stringify(`${SLUG}-message`)}, sentAt: "1970-01-01T00:00:00.000Z" };
         },
       },
-    },
-  });
-  ctx.capabilities.registerProvider(${JSON.stringify(BLOG_SYSTEM_CAPABILITY)}, {
-    impl: {
-      marker: "made-up",
-      buildDraftPayload: async () => ({ builtBy: "made-up" }), materializeBlogImage: async () => null, getWordPressContentConverter: () => null,
     },
   });
   ctx.capabilities.registerProvider(${JSON.stringify(SOCIAL_MEDIA_SYSTEM_CAPABILITY)}, {
@@ -1908,10 +1899,6 @@ beforeAll(async () => {
 
   // The incumbent of each singleton/selectable family, already in force.
   const incumbent = { packageName: INCUMBENT };
-  registerCapabilityProvider(BLOG_SYSTEM_CAPABILITY, {
-    ...incumbent,
-    impl: { marker: "incumbent", buildDraftPayload: async () => ({ builtBy: "incumbent" }), materializeBlogImage: async () => null, getWordPressContentConverter: () => null },
-  });
   registerCapabilityProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, {
     ...incumbent,
     impl: { marker: "incumbent", publishPost: async () => ({ providerPostId: "incumbent" }) },
@@ -3328,11 +3315,10 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(await railRows(`${SCOPE}/unknown-${SLUG}-agent`), "no mounted flow, no row").toEqual([]);
   },
 
-  // The class of a gate without a special id ending. Core classes some ids by
-  // their ending (packages/agents/src/hitl-gate-submit.ts:
-  // `:setup-form`, `:scrape-schema-review`, `:final-list-review`,
-  // `:context-selector`; orchestrator-mid-run-hitl.ts: `:output`, `-output`
-  // and some of those). The made-up gate's id has none of them. The point reads
+  // The class of a gate without a special id ending. Core classes one id by
+  // its ending (packages/agents/src/hitl-gate-submit.ts: `:context-selector`);
+  // orchestrator-mid-run-hitl.ts reads no ending. The made-up gate's id does
+  // not have that one. The point reads
   // the classifiers the panels call: the grouped setup form (`isGroupedSetupRenderer`)
   // and the orchestrator stepper's mid-run class (`classifyMidRunHitl`,
   // orchestrator-stepper-panel.tsx). They give the made-up id the generic
@@ -3346,7 +3332,9 @@ const POINTS: Record<string, () => Promise<void>> = {
     expect(isGroupedSetupRenderer(GATE_RENDERER, { includeSetupFormSuffix: true }), "the made-up id is no grouped setup form").toBe(false);
     expect(classifyMidRunHitl(GATE_RENDERER), "its manifest makes it a mid-run gate").toBe(true);
     expect(classifyMidRunHitl(`${AGENT}:unknown-${SLUG}`), "an id with no declaration and no ending is not").toBe(false);
-    expect(classifyMidRunHitl(`${AGENT}:list-picker`), "no step is classed by the name of one pack's step").toBe(false);
+    for (const ending of ["list-picker", "scrape-schema-review", "final-list-review"]) {
+      expect(classifyMidRunHitl(`${AGENT}:${ending}`), "no step is classed by the name of one pack's step").toBe(false);
+    }
   },
 
   // (g) The family contracts: the made-up SECOND provider registers and a
@@ -3544,14 +3532,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // and the made-up provider registered and no choice, the product returns none
   // (no provider wins by order); the product's own choice of the made-up
   // provider makes it the one returned, and a call through it reaches it.
-  "family.blog-system": async () => {
-    expect(resolveBlogSystem(), "two blog providers and no choice: none is returned").toBeNull();
-    setCapabilityProviderChoice(BLOG_SYSTEM_CAPABILITY, CONNECTOR);
-    const chosen = resolveBlogSystem();
-    expectObserved(returnedProvider(BLOG_SYSTEM_CAPABILITY, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
-    const built = await chosen!.buildDraftPayload({} as never, {} as never);
-    expect(built, "the call reaches the made-up implementation").toEqual({ builtBy: "made-up" });
-  },
   "family.social-media-system": async () => {
     expect(resolveSocialMediaSystem(), "two social media providers and no choice: none is returned").toBeNull();
     setCapabilityProviderChoice(SOCIAL_MEDIA_SYSTEM_CAPABILITY, CONNECTOR);
@@ -4570,9 +4550,15 @@ it("core exports no CRM list reader for extensions", async () => {
   expect(Object.keys(providers)).not.toContain("resolveCrmListReader");
 });
 
-describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
-  it("the transport provider module is gone, so that point asks the generic chooser", () => {
+describe("the old email transport provider module (cinatra#4860)", () => {
+  it("the file src/lib/email-transport-provider.ts is gone", () => {
     expect(existsSync(path.join(REPO_ROOT, "src/lib/email-transport-provider.ts"))).toBe(false);
+  });
+});
+
+describe("the old blog provider module (cinatra#4864)", () => {
+  it("the file src/lib/blog-system-provider.ts is gone", () => {
+    expect(existsSync(path.join(REPO_ROOT, "src/lib/blog-system-provider.ts"))).toBe(false);
   });
 });
 

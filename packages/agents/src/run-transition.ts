@@ -850,7 +850,8 @@ function assertResumeLegEdge(
 export async function bindResumeLegToTask(input: {
   runId: string;
   orgId: string;
-  claimed: ResumeGateIdentity;
+  /** The gate's task; null for a run that was stopped before it had one. */
+  claimed: { a2aTaskId: string | null; executionAttemptId: string | null };
   taskId: string;
   contextId?: string | null;
   sendFence?: SendFence;
@@ -858,21 +859,22 @@ export async function bindResumeLegToTask(input: {
   const { runId, claimed } = input;
   const bound = await bindAnswerTask(input, [
     eq(agentRuns.status, "running"),
-    eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
+    claimed.a2aTaskId === null ? isNull(agentRuns.a2aTaskId) : eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
     claimed.executionAttemptId === null
       ? isNull(agentRuns.executionAttemptId)
       : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
     ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
   ]);
   if (!bound && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
-  return bound;
+  return bound !== null;
 }
 
 /**
  * Binds the answer of a first dispatch to the generation of the run that sent it (cinatra#6469): the run takes the
- * answer's task (and context) only while no retry has set it back since. `false`: a retry did, and nothing was written.
+ * answer's task (and context) only while no retry has set it back since.
  * The generation is the whole condition: a stopped run keeps the task of its answer, and a stopped run that was resumed
- * goes on in the same conversation, whose first answer still belongs to it. A database error is thrown.
+ * goes on in the same conversation, whose first answer still belongs to it. So the run can be in a later attempt than the
+ * one that sent: returned is the attempt it is in, or null when nothing was written. A database error is thrown.
  */
 export async function bindDispatchAnswer(input: {
   runId: string;
@@ -880,7 +882,7 @@ export async function bindDispatchAnswer(input: {
   attemptGeneration: number;
   taskId: string;
   contextId?: string | null;
-}): Promise<boolean> {
+}): Promise<{ executionAttemptId: string | null } | null> {
   return bindAnswerTask(input, [eq(agentRuns.resetGeneration, input.attemptGeneration)]);
 }
 
@@ -888,7 +890,7 @@ export async function bindDispatchAnswer(input: {
 async function bindAnswerTask(
   input: { runId: string; orgId: string; taskId: string; contextId?: string | null },
   conditions: SQL[],
-): Promise<boolean> {
+): Promise<{ executionAttemptId: string | null } | null> {
   const { runId, orgId, taskId } = input;
   if (!runId || !taskId) throw new Error("bindAnswerTask: runId and taskId are required");
   const MAX_ATTEMPTS = 3;
@@ -898,8 +900,8 @@ async function bindAnswerTask(
         .update(agentRuns)
         .set({ a2aTaskId: taskId, ...(input.contextId ? { a2aContextId: input.contextId } : {}) })
         .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), ...conditions))
-        .returning({ id: agentRuns.id });
-      return rows.length === 1;
+        .returning({ executionAttemptId: agentRuns.executionAttemptId });
+      return rows[0] ?? null;
     } catch (err) {
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).
       const msg = err instanceof Error ? err.message : String(err);
@@ -1037,13 +1039,25 @@ function assertAttemptGenerationEdge(
   }
 }
 
+/** cinatra#6469: the run row, locked for the edge, still waits at the pause its caller read; else the edge is stale. */
+async function assertStillAtWaitInTx(tx: GuardedRunTx, edge: { runId: string; orgId: string; from: AgentRunStatus; to: AgentRunStatus }, waitGeneration: number): Promise<void> {
+  const { runId, orgId, from, to } = edge;
+  const [row] = await (tx as unknown as typeof db)
+    .select({ status: agentRuns.status, pauseGeneration: agentRuns.pauseGeneration })
+    .from(agentRuns)
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)))
+    .for("no key update");
+  if (row?.status !== from || row.pauseGeneration !== waitGeneration) throw new RunTransitionError({ code: "stale_from_status", runId, from, to });
+}
+
 /**
  * The CONTROL keys of transitionRunStatus's meta: `dispatch` and `pauseTaskId`
  * are written BY the status compare-and-set, `pauseFence` and `pauseEndMark`
  * only guard it, and `humanWaitGate` only feeds the wait notifier. The
  * cinatra#3745 keys `resumeIntentLease`, `resumeGate` and `resumeLeg` guard the
- * compare-and-set and its transaction. None is a meta column, so the delegated
- * meta write never receives them.
+ * compare-and-set and its transaction, and the cinatra#6469 key `waitGeneration`
+ * guards the transaction. None is a meta column, so the delegated meta write
+ * never receives them.
  */
 const CONTROL_META_KEYS = [
   "dispatch",
@@ -1060,6 +1074,8 @@ const CONTROL_META_KEYS = [
   "attemptGeneration",
   "endParkedDecisions",
   "onLegStarted",
+  "inTransaction",
+  "waitGeneration",
 ] as const;
 
 /**
@@ -1094,6 +1110,8 @@ export async function transitionRunStatus(
         pauseEndMark?: PauseEndMark;
         /** cinatra#4245 pause claim rule 2: the pause's A2A task id, written with a `→ pending_approval` edge. Written by the CAS, stripped from the meta write. */
         pauseTaskId?: string;
+        /** cinatra#6469: the `pause_generation` of the wait the caller read. The edge lands only while the run still waits at it: every entry into `pending_approval` raises it, in a later attempt too. Legal only on an edge out of `pending_approval`. Not a DB column. */
+        waitGeneration?: number;
         /** cinatra#5983: the edge handles a sender's reply and lands only while the run still holds that sender's token in phase `sending`, in the CAS. Legal only on an edge out of `running`, not with derivationOutbox. Not a DB column. */
         sendFence?: SendFence;
         /** cinatra#3745: the resume delivery's lease. The edge lands only while the intent row is `delivering` under this token, in the same transaction (fenceResumeIntentLeaseInTx); legal only on the delivery's four edges. Not a DB column. */
@@ -1119,6 +1137,9 @@ export async function transitionRunStatus(
          *  dispatch and three resume roads ask for it, and hand it to the end record
          *  (`recordExecutionLegEnded`). Not a meta column. */
         onLegStarted?: (leg: number) => void;
+        /** cinatra#6469: runs in the transaction of this edge, right after its CAS won, while the run row is locked. What
+         *  it throws rolls the edge back with it. Not legal with derivationOutbox. Not a meta column. */
+        inTransaction?: (tx: typeof db) => Promise<void>;
       }
     | undefined,
   // cinatra#1939 wave 2 — REQUIRED host-minted authority (the compile-time
@@ -1150,6 +1171,11 @@ export async function transitionRunStatus(
   if (meta?.runningAttempt !== undefined) assertRunningAttemptEdge(runId, from, to, meta);
   assertResetGenerationEdge(runId, from, to, meta?.resetGeneration);
   if (meta?.attemptGeneration !== undefined || meta?.endParkedDecisions !== undefined) assertAttemptGenerationEdge(runId, from, to, meta);
+  const waitGeneration = meta?.waitGeneration;
+  if (waitGeneration !== undefined && (from !== "pending_approval" || !Number.isSafeInteger(waitGeneration) || waitGeneration < 0)) {
+    throw new RunTransitionError({ code: "illegal_transition", runId, from, to,
+      message: `transitionRunStatus(${runId}) illegal_transition: waitGeneration must be a safe integer >= 0, on an edge out of pending_approval` });
+  }
   // (2) Fail-closed: every status transition requires a host-minted authority.
   // The org (lock + CAS scope) is the authority's org — a wrong-org authority
   // fails closed as `stale_from_status` via the §1d org-scoped CAS.
@@ -1191,13 +1217,14 @@ export async function transitionRunStatus(
   if (meta?.derivationOutbox) {
     // cinatra#4245: the pause claim control fields ride only the plain CAS
     // below; the outbox delegate (→completed) clears the claim itself (rule 1).
-    if (meta.pauseFence || meta.pauseEndMark || meta.pauseTaskId !== undefined || meta.sendFence !== undefined) {
+    if (meta.pauseFence || meta.pauseEndMark || meta.pauseTaskId !== undefined || meta.sendFence !== undefined || meta.inTransaction) {
       throw new Error(
         `transitionRunStatus: pause claim fields supplied with derivationOutbox for ${from}→${to} on run ${runId}`,
       );
     }
     const derivationOutbox = meta.derivationOutbox;
     await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
+      if (waitGeneration !== undefined) await assertStillAtWaitInTx(guardedTx, { runId, orgId, from, to }, waitGeneration);
       await transitionRunToCompletedWithDerivationOutbox(
         runId,
         from,
@@ -1227,6 +1254,7 @@ export async function transitionRunStatus(
   }
 
   await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
+    if (waitGeneration !== undefined) await assertStillAtWaitInTx(guardedTx, { runId, orgId, from, to }, waitGeneration);
     // cinatra#3745: the binding moves with the dispatch CAS or not at all;
     // the prior attempt is the run row locked inside, never a caller value.
     if (meta?.dispatch?.carryBoundStepToolPolicy && from === "queued" && to === "running") {
@@ -1266,6 +1294,7 @@ export async function transitionRunStatus(
     if (meta?.resumeIntentLease) {
       await fenceResumeIntentLeaseInTx(guardedTx, { runId, from, to, lease: meta.resumeIntentLease });
     }
+    if (meta?.inTransaction) await meta.inTransaction(guardedTx as unknown as typeof db);
     // cinatra#4150: the reset won at its generation; the attempt it ended leaves no open publish decision.
     if (meta?.resetGeneration !== undefined) {
       await endResetAttemptDecisionsInTx(guardedTx, runId, meta.resetGeneration);
@@ -1450,6 +1479,8 @@ export async function finalizeExpiredLeaseRun(
       // DELETE is a harmless zero-row no-op.
       const won = await updateAgentRunStatusConditional(runId, from, "failed", undefined, orgId, tx);
       if (won) {
+        // cinatra#6469: this exit clears the park too, as every exit from the parked status does.
+        if (from === "pending_approval") await clearProducedReviewParkOnExit(tx, runId, orgId);
         await updateAgentRunStatus(
           runId,
           "failed",

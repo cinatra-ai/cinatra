@@ -625,6 +625,7 @@ export function serializeTemplate(input: CreateAgentTemplateInput) {
     // backfill covers legacy rows.
     ownerLevel: input.ownerLevel ?? null,
     ownerId: input.ownerId ?? null,
+    installedFor: input.installedFor ?? null,
     creatorId: input.creatorId ?? null,
     name: input.name,
     description: input.description ?? null,
@@ -722,11 +723,13 @@ function parsePublishRowsColumn(text: string | null): PublishRowsMap | null {
 }
 
 export function deserializeTemplate(row: typeof agentTemplates.$inferSelect): AgentTemplateRecord {
+  const agentAuthPolicy = parseAuthPolicySafe(row.agentAuthPolicy ?? null);
   return {
     id: row.id,
     orgId: row.orgId,
     ownerLevel: row.ownerLevel ?? null,
     ownerId: row.ownerId ?? null,
+    installedFor: row.installedFor ?? null,
     creatorId: row.creatorId,
     name: row.name,
     description: row.description,
@@ -803,7 +806,8 @@ export function deserializeTemplate(row: typeof agentTemplates.$inferSelect): Ag
     seededFlowDigest: row.seededFlowDigest ?? null,
     // JSON-as-text deserialization. Returns null when column is null.
     // fix: defensive parse — see parseAuthPolicySafe definition above.
-    agentAuthPolicy: parseAuthPolicySafe(row.agentAuthPolicy ?? null),
+    agentAuthPolicy,
+    ...(row.agentAuthPolicy != null && !agentAuthPolicy ? { agentAuthPolicyUnreadable: true as const } : {}),
     // the per-kind column was dropped; status is canonical
     // (installed_extension). deserializeTemplate is a synchronous row mapper
     // and cannot query the manifest, so it defaults to "active". The marketplace

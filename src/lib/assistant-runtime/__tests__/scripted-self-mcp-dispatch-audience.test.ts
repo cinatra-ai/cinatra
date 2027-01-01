@@ -245,7 +245,7 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
     });
 
     await expect(
-      dispatch({ name: "agent_run", args: { agent: "@cinatra-ai/blog-pipeline-agent" } }),
+      dispatch({ name: "agent_run", args: { agent: "@example/story-pipeline-agent" } }),
     ).resolves.toBe('{"runId":"run-1"}');
 
     expect(stub.recorded.map((r) => `${r.method} ${r.status}`)).toEqual([
@@ -346,7 +346,7 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
         assistant: "assistant-1",
       });
       await expect(
-        dispatch({ name: "agent_run", args: { agent: "@cinatra-ai/blog-pipeline-agent" } }),
+        dispatch({ name: "agent_run", args: { agent: "@example/story-pipeline-agent" } }),
       ).resolves.toBe('{"runId":"run-2"}');
       expect(wireLog.statuses).toEqual([200, 200, 200]);
       expect(wireLog.fetched).toEqual([wire, wire, wire]);

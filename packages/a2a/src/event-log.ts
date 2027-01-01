@@ -191,16 +191,16 @@ export async function keepRunStream(runId: string): Promise<void> {
 export async function readRecentRunEventsReverse(
   runId: string,
   count = 200,
-  opts: A2UiEntryBoundOptions = {},
+  opts: A2UiEntryBoundOptions & {
+    /** Only the entries after this one. */
+    afterId?: string;
+    /** Ends the wait for the reply of Redis; then no entry is given. */
+    signal?: AbortSignal;
+  } = {},
 ): Promise<Array<{ id: string; event: Record<string, unknown> }>> {
   const r = getPublisher();
-  const entries = (await r.xrevrange(
-    streamKey(runId),
-    "+",
-    "-",
-    "COUNT",
-    String(count),
-  )) as Array<[string, string[]]>;
+  const asked = r.xrevrange(streamKey(runId), "+", opts.afterId ? `(${opts.afterId}` : "-", "COUNT", String(count));
+  const entries = ((await orAborted(asked, opts.signal)) ?? []) as Array<[string, string[]]>;
 
   const out: Array<{ id: string; event: Record<string, unknown> }> = [];
   for (const [id, fields] of entries) {
@@ -231,7 +231,8 @@ export type StreamReadOptions = A2UiEntryBoundOptions & {
    * stream history.
    */
   fromId?: string;
-  /** Abort the generator — cancels live-tail loop. */
+  /** Abort the generator — cancels live-tail loop, and each wait for a reply of
+   *  Redis (cinatra#7964). */
   signal?: AbortSignal;
   /**
    * Inactivity timeout — if no events arrive within this window the
@@ -239,6 +240,19 @@ export type StreamReadOptions = A2UiEntryBoundOptions & {
    */
   inactivityMs?: number;
 };
+
+/** How long a reader that is done waits for the replies to its goodbye. */
+const GOODBYE_MS = 1_000;
+
+/** What `work` gives, or null when the signal aborts first. */
+function orAborted<Result>(work: Promise<Result>, signal: AbortSignal | undefined): Promise<Result | null> {
+  return new Promise((resolve, reject) => {
+    const stop = (): void => resolve(null);
+    if (signal?.aborted) stop();
+    signal?.addEventListener("abort", stop, { once: true });
+    void work.then(resolve, reject).finally(() => signal?.removeEventListener("abort", stop));
+  });
+}
 
 /**
  * Yield events from `fromId` (exclusive) onward, then live-tail until the
@@ -252,6 +266,10 @@ export type StreamReadOptions = A2UiEntryBoundOptions & {
  *      enqueues a wake-up (the listener is already attached), which we
  *      handle after catch-up by XRANGE-ing from the last-yielded id.
  *   4. Loop: on wake-up, XRANGE from last-yielded-id exclusive, yield deltas.
+ *
+ * A notify that comes while the reader does not wait for one makes it read once
+ * more. It also reads once more when its connection broke and has subscribed
+ * again, because nobody repeats a notify (cinatra#7964).
  */
 export async function* readRunEvents(
   runId: string,
@@ -275,16 +293,23 @@ export async function* readRunEvents(
 
   let closed = false;
   let wakeUp: (() => void) | null = null;
+  /** There can be a new entry, and nobody waited when the word of it came. */
+  let missed = false;
 
-  const onMessage = (incomingChannel: string): void => {
-    if (incomingChannel !== nChan) return;
+  const readAgain = (): void => {
     if (wakeUp) {
       const w = wakeUp;
       wakeUp = null;
       w();
+    } else {
+      missed = true;
     }
   };
+  const onMessage = (incomingChannel: string): void => {
+    if (incomingChannel === nChan) readAgain();
+  };
   subscriber.on("message", onMessage);
+  const onReconnect = (): void => void subscriber.subscribe(nChan).then(readAgain, () => {});
 
   const onAbort = (): void => {
     closed = true;
@@ -307,11 +332,16 @@ export async function* readRunEvents(
     opts.fromId && opts.fromId !== "0" ? opts.fromId : null;
 
   try {
-    await subscriber.subscribe(nChan);
+    await orAborted(subscriber.subscribe(nChan), opts.signal);
+    subscriber.on("ready", onReconnect);
+    // The inactivity window begins with the last entry, not with a read that found none.
+    let quietSince = performance.now();
 
     while (!closed) {
+      missed = false;
+      const askedAt = performance.now();
       const start = lastYieldedId ? `(${lastYieldedId}` : "-";
-      const entries = (await reader.xrange(sKey, start, "+")) as Array<
+      const entries = ((await orAborted(reader.xrange(sKey, start, "+"), opts.signal)) ?? []) as Array<
         [string, string[]]
       >;
       for (const [id, fields] of entries) {
@@ -340,6 +370,11 @@ export async function* readRunEvents(
       }
 
       if (closed) return;
+      if (entries.length > 0) quietSince = performance.now();
+      // A read that began after the window and found nothing is the last one, however many
+      // notifies and new connections come. One that began before it may have missed an entry.
+      else if (askedAt >= quietSince + inactivityMs) return;
+      if (missed) continue;
 
       // Wait for a notify or the inactivity timeout.
       let timeoutHandle: NodeJS.Timeout | null = null;
@@ -347,7 +382,7 @@ export async function* readRunEvents(
         wakeUp = resolve;
       });
       const timeoutPromise = new Promise<"timeout">((resolve) => {
-        timeoutHandle = setTimeout(() => resolve("timeout"), inactivityMs);
+        timeoutHandle = setTimeout(() => resolve("timeout"), quietSince + inactivityMs - performance.now());
       });
       const result = await Promise.race([
         waitPromise.then(() => "wake" as const),
@@ -360,17 +395,22 @@ export async function* readRunEvents(
     }
   } finally {
     subscriber.off("message", onMessage);
+    subscriber.off("ready", onReconnect);
     if (opts.signal) opts.signal.removeEventListener("abort", onAbort);
+    // The caller goes on only after this, so a Redis that does not reply must not hold it.
+    const goodbye = AbortSignal.any([AbortSignal.timeout(GOODBYE_MS), ...(opts.signal ? [opts.signal] : [])]);
     try {
-      await subscriber.unsubscribe(nChan);
+      await orAborted(subscriber.unsubscribe(nChan), goodbye);
     } catch {
       /* best-effort */
     }
     try {
-      await subscriber.quit();
+      await orAborted(subscriber.quit(), goodbye);
     } catch {
       /* best-effort */
     }
+    // Without a reply, the connection would stay open.
+    if (goodbye.aborted) subscriber.disconnect();
   }
 }
 
@@ -535,12 +575,14 @@ export async function resolveLatestWayflowGateTaskId(
 /**
  * cinatra#3745 — the step of the flow that paused a run at a gate, as the flow
  * runtime signed it: `{ node, attestation }`, where `attestation` is
- * `g1:<hex>` over (context id, gate task id, node id) with the runtime's
- * dedicated key. Stored beside the gate's task id, as signed, under
+ * `g1:<hex>` over (context id, gate task id, node id), or `h1:<hex>` for the
+ * runtime's own stop for held calls (cinatra#6469), over the same three and the
+ * execution attempt, with the runtime's dedicated key. Stored beside the gate's task id, as signed, under
  * `cinatra:wayflow:gate-node:<runId>:<taskId>` with the gate sequence's time
  * to live. A reader verifies the claim before it relies on the node.
  *
- * Written best-effort by the caller: this record never gates the interrupt.
+ * Written best-effort at a pause: this record never gates the interrupt. Only
+ * the stop for held calls is not recorded without it.
  */
 export type WayflowGateNodeClaim = { node: string; attestation: string };
 

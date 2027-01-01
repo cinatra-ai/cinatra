@@ -38,10 +38,11 @@ const grantsOf = (id: string) => ({
 type Row = Record<string, unknown>;
 const { tables, signedIn, eventsOf, between } = vi.hoisted(() => ({
   eventsOf: vi.fn<(runId: string) => AsyncGenerator<object>>(async function* () {}),
-  tables: { agent_runs: [], agent_templates: [], run_co_owners: [] } as Record<string, Record<string, unknown>[]>,
-  signedIn: { id: "" },
-  /** What somebody changes after the access of the runs was read and before a page of them is. */
-  between: { change: () => {} },
+  tables: { agent_runs: [], agent_templates: [], run_co_owners: [], agent_run_triggers: [] } as Record<string, Record<string, unknown>[]>,
+  /** `left`: the person who is no longer a member of the organization that their session names. */
+  signedIn: { id: "", left: "" },
+  /** What somebody changes after the access of the runs was read and before a page of them is, and after that page. */
+  between: { change: () => {}, afterPage: () => {} },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -66,7 +67,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
     getActorContext: async () => ({ principalType: "HumanUser", principalId: signedIn.id, platformRole: "member", organizationId: PEOPLE[signedIn.id]!.org }),
     isPlatformAdmin: (of: { user: { id: string } }) => of.user.id === "platform admin",
     resolveOrgRoleForSession: async () => PEOPLE[signedIn.id]!.orgRole,
-    resolveOrgRoleForUser: async (org: string, id: string) => (org === PEOPLE[id]!.org ? PEOPLE[id]!.orgRole : undefined),
+    resolveOrgRoleForUser: vi.fn(async (org: string, id: string) => (id !== signedIn.left && org === PEOPLE[id]!.org ? PEOPLE[id]!.orgRole : undefined)),
     resolveActorGrantsForUserInOrg: async (id: string, org: string) =>
       org === PEOPLE[id]!.org ? { ...grantsOf(id), orgRole: PEOPLE[id]!.orgRole } : { teamIds: [], projectGrants: [] },
   };
@@ -132,12 +133,22 @@ vi.mock("../../../packages/agents/src/db", async () => {
         leftJoin: () => ({
           where: (w: unknown) => answer(() => matching(t, w).map(withAgent)),
           // One statement: the whole run, its agent's access and the asking person's co-ownership.
-          leftJoin: (_: unknown, on: unknown) => ({
-            where: (w: unknown) => answer(() => matching(t, w).map(withAgent).map(({ agentAuthPolicy, ...run }: Row) => ({
-              run, agentAuthPolicy,
-              coOwner: tables.run_co_owners!.find((c) => c.runId === run.id && paramsOf(on).includes(c.userId))?.userId ?? null,
-            }))),
-          }),
+          leftJoin: (_: unknown, on: unknown) => {
+            const page = (extra: (run: Row) => Row) => ({
+              where: (w: unknown) => answer(() => {
+                const rows = matching(t, w).map(withAgent).map(({ agentAuthPolicy, ...run }: Row) => ({
+                  run, agentAuthPolicy,
+                  coOwner: tables.run_co_owners!.find((c) => c.runId === run.id && paramsOf(on).includes(c.userId))?.userId ?? null,
+                  ...extra(run),
+                }));
+                between.afterPage();
+                return rows;
+              }),
+            });
+            const scheduleOf = (run: Row) => tables.agent_run_triggers!.find((s) => s.runId === run.id);
+            // The run's schedule belongs to the same statement when the list asks for it.
+            return { ...page(() => ({})), leftJoin: () => page((run) => ({ schedule: scheduleOf(run) ? { ...scheduleOf(run) } : null })) };
+          },
         }),
       }) }),
       update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => Object.assign(r, patch))) }) }),
@@ -146,8 +157,12 @@ vi.mock("../../../packages/agents/src/db", async () => {
 });
 
 import { saveExtensionAccessPolicy } from "../../../packages/extensions/src/permissions-actions";
+import { logAuditEvent } from "@/lib/authz";
 import { POST as a2aRoute } from "@/app/api/a2a/route";
 import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "../../../packages/agents/src/mcp/handlers";
+import { createTriggerHandlers } from "../../../packages/trigger/src/mcp/handlers";
+import { registerTriggerPrimitives } from "../../../packages/trigger/src/mcp/registry";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 
 /** What the screen sends: one selection for finding, reading and running, sharing as it was. */
 const policy = (selection: string[]) => ({
@@ -167,7 +182,8 @@ async function tool(person: string, name: string, input: object, besideSessionOf
   const actor = besideSessionOf
     ? { actorType: "model", source: "agent", userId: person, orgId: PEOPLE[person]!.org }
     : { actorType: "human", source: "ui", userId: person };
-  const handlers = { ...createAgentsPrimitiveHandlers(), ...createAgentBuilderPrimitiveHandlers() } as unknown as Record<string, (request: unknown) => Promise<unknown>>;
+  const handlers = { ...createAgentsPrimitiveHandlers(), ...createAgentBuilderPrimitiveHandlers(), ...createTriggerHandlers() } as unknown as Record<string, (request: unknown) => Promise<unknown>>;
+  expect(handlers[name], `the tool ${name}`).toBeTypeOf("function");
   return handlers[name]!({ primitiveName: name, mode: "deterministic", input, actor });
 }
 
@@ -218,6 +234,7 @@ const everyList = (listed: boolean) => Object.fromEntries(Object.keys(LISTS).map
 ]));
 
 beforeEach(() => {
+  signedIn.left = "";
   tables.agent_templates = [{
     id: "tpl-1", packageName: "@example/made-up-agent", orgId: ORG, name: "agent", status: "published", type: "leaf", compiledPlan: "[]",
     inputSchema: "{}", approvalPolicy: '{"steps":[]}', agentAuthPolicy: JSON.stringify(policy(["workspace"])), createdAt: new Date(0), updatedAt: new Date(0),
@@ -227,7 +244,15 @@ beforeEach(() => {
     sourceType: "agent_builder", a2aTaskId: "task-1", createdAt: new Date(0), authPolicy: null, projectId: null,
   }];
   between.change = () => {};
+  between.afterPage = () => {};
   tables.run_co_owners = [{ runId: "run-1", userId: "co-owner", grantedBy: "owner", grantedAt: new Date(0) }];
+  tables.agent_run_triggers = [schedule("run-1")];
+});
+
+const HOUR = 60 * 60 * 1000;
+const schedule = (runId: string, over: Row = {}): Row => ({
+  runId, triggerType: "recurring", scheduledAt: null, cronExpression: "0 9 * * *", timezone: "Europe/Berlin", enabled: true,
+  releasedAt: null, lastFiredAt: null, stoppedAt: null, jobSchedulerId: "job-1", createdAt: new Date(0), updatedAt: new Date(0), ...over,
 });
 
 describe("a list of runs follows the access a person set on each run (cinatra#6964)", () => {
@@ -403,4 +428,194 @@ describe("a list of runs follows the access a person set on each run (cinatra#69
     } while (cursor && seen.length < 20);
     expect(seen).toEqual(["run-2", "run-5", "run-6", "run-8"]);
   });
+});
+
+/** Each scope of a run: the access that gives it, and who may then read the run. */
+const named = ["owner", "co-owner", "platform admin"];
+const SCOPES: [string, string, string[]][] = [
+  ["personal", "owner", named],
+  ["team", `team:${TEAM}`, [...named, "teammate"]],
+  ["project", `project:${PROJECT}`, [...named, "project member"]],
+  ["organization", `org:${ORG}`, Object.keys(PEOPLE).filter((person) => person !== "outsider")],
+  ["workspace", "workspace", Object.keys(PEOPLE).filter((person) => person !== "outsider")],
+];
+
+describe("the list of schedules shows a schedule to the people who may read its run (cinatra#7957)", () => {
+  it.each(SCOPES)("%s: the people of the scope see it, nobody else does", async (_scope, access, readers) => {
+    await save([access]);
+    for (const person of Object.keys(PEOPLE)) {
+      const page = (await tool(person, "agent_run_trigger_list", {})) as { items: { runId: string }[]; total: number };
+      const sees = readers.includes(person);
+      expect({ person, runs: page.items.map((item) => item.runId), total: page.total }).toEqual({ person, runs: sees ? ["run-1"] : [], total: sees ? 1 : 0 });
+    }
+  });
+
+  it("an entry names the run, the agent, the time, the repetition, the time zone, the project and the state", async () => {
+    Object.assign(tables.agent_runs![0]!, { projectId: PROJECT, status: "armed" });
+    const page = (await tool("owner", "agent_run_trigger_list", {})) as { items: Row[] };
+    expect(page.items).toEqual([{
+      runId: "run-1", agent: { packageName: "@example/made-up-agent", name: "agent" }, triggerType: "recurring", scheduledAt: null,
+      cronExpression: "0 9 * * *", timezone: "Europe/Berlin", nextRunAt: expect.any(String), projectId: PROJECT, state: "active",
+    }]);
+    const next = new Date(page.items[0]!.nextRunAt as string);
+    expect(next.getTime()).toBeGreaterThan(Date.now());
+    expect(next.getTime()).toBeLessThanOrEqual(Date.now() + 25 * HOUR);
+    expect(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit" }).format(next)).toBe("09:00");
+  });
+
+  it("the state says whether the schedule will still start a run, and only an active one has a next time", async () => {
+    const ahead = new Date(Date.now() + HOUR);
+    const once = { triggerType: "scheduled", cronExpression: null, scheduledAt: ahead };
+    const cases: [string, Row, string, string, string | null][] = [
+      ["a one-time start that is ahead", once, "armed", "active", ahead.toISOString()],
+      ["a one-time start that was missed", { ...once, scheduledAt: new Date(0) }, "armed", "active", null],
+      ["a one-time start that came", { ...once, releasedAt: new Date() }, "running", "ended", null],
+      ["a one-time start whose run was stopped before", once, "stopped", "ended", null],
+      ["a one-time start that is switched off", { ...once, enabled: false }, "armed", "paused", null],
+      ["a repetition that is switched off", { enabled: false }, "armed", "paused", null],
+      ["a repetition that was cancelled", { enabled: false, stoppedAt: new Date() }, "armed", "ended", null],
+      ["a repetition that cannot be read", { cronExpression: "never" }, "armed", "active", null],
+    ];
+    for (const [what, trigger, status, state, nextRunAt] of cases) {
+      tables.agent_runs![0]!.status = status;
+      tables.agent_run_triggers = [schedule("run-1", trigger)];
+      expect({ what, page: await tool("owner", "agent_run_trigger_list", {}) }).toMatchObject({ what, page: { items: [{ state, nextRunAt }] } });
+    }
+    // The run that holds a repetition only gives the copies: its own end does not end the schedule.
+    tables.agent_runs![0]!.status = "completed";
+    tables.agent_run_triggers = [schedule("run-1")];
+    expect(await tool("owner", "agent_run_trigger_list", {})).toMatchObject({ items: [{ state: "active", nextRunAt: expect.any(String) }] });
+  });
+
+  it("a schedule changed after its run was closed is not shown to a person who could read the run before", async () => {
+    await save(["workspace"]);
+    between.afterPage = () => {
+      tables.agent_runs![0]!.authPolicy = JSON.stringify(policy(["owner"]));
+      tables.agent_run_triggers = [schedule("run-1", { cronExpression: "30 6 * * 2" })];
+    };
+    // The page is one reading: what the schedule was while the person could read the run.
+    expect(await tool("teammate", "agent_run_trigger_list", {})).toMatchObject({ items: [{ cronExpression: "0 9 * * *" }], total: 1 });
+    expect(await tool("teammate", "agent_run_trigger_list", {})).toMatchObject({ items: [], total: 0 });
+  });
+
+  it("an entry gives only the time that counts: a one-time start has no repetition, a repetition no start", async () => {
+    const both = { scheduledAt: new Date(Date.now() + HOUR), cronExpression: "0 9 * * *" };
+    tables.agent_runs![0]!.status = "armed";
+    tables.agent_run_triggers = [schedule("run-1", { ...both, triggerType: "scheduled" })];
+    expect(await tool("owner", "agent_run_trigger_list", {})).toMatchObject({ items: [{ scheduledAt: both.scheduledAt.toISOString(), cronExpression: null }] });
+    tables.agent_run_triggers = [schedule("run-1", { ...both, triggerType: "recurring" })];
+    expect(await tool("owner", "agent_run_trigger_list", {})).toMatchObject({ items: [{ scheduledAt: null, cronExpression: "0 9 * * *" }] });
+  });
+
+  it("the pages, followed to the end, give each schedule the person may see exactly once", async () => {
+    moreRuns("own", "open", "own", "open", "open");
+    tables.agent_run_triggers = tables.agent_runs!.map((run) => schedule(run.id as string));
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = (await tool("organization member", "agent_run_trigger_list", { limit: 1, ...(cursor ? { cursor } : {}) })) as { items: { runId: string }[]; total: number; nextCursor?: string };
+      expect(page).toMatchObject({ items: [expect.anything()], total: 3 });
+      seen.push(...page.items.map((item) => item.runId));
+      cursor = page.nextCursor;
+    } while (cursor && seen.length < 10);
+    expect(seen).toEqual(["run-2", "run-4", "run-5"]);
+  });
+});
+
+describe.each(["agent_run_trigger_get", "trigger_config_get"])("%s reads the schedule of one run by the same rule as the list (cinatra#7957)", (name) => {
+  const whole = { runId: "run-1", triggerType: "recurring", cronExpression: "0 9 * * *", timezone: "Europe/Berlin", enabled: true };
+
+  it.each(SCOPES)("%s: the people of the scope read it, nobody else does", async (_scope, access, readers) => {
+    await save([access]);
+    for (const person of Object.keys(PEOPLE)) {
+      const answer = await tool(person, name, { runId: "run-1" });
+      if (readers.includes(person)) expect({ person, answer }).toMatchObject({ person, answer: whole });
+      else expect({ person, answer }).toEqual({ person, answer: { error: "forbidden" } });
+    }
+  });
+
+  it("a call for a person has that person's teams, not those of who is signed in beside it", async () => {
+    await save([`team:${TEAM}`]);
+    expect(await tool("teammate", name, { runId: "run-1" }, "outsider")).toMatchObject(whole);
+    expect(await tool("organization member", name, { runId: "run-1" }, "teammate")).toEqual({ error: "forbidden" });
+  });
+
+  it("a schedule changed after its run was closed is not shown to a person who could read the run before", async () => {
+    await save(["workspace"]);
+    const close = () => {
+      tables.agent_runs![0]!.authPolicy = JSON.stringify(policy(["owner"]));
+      tables.agent_run_triggers = [schedule("run-1", { cronExpression: "30 6 * * 2" })];
+    };
+    // Once between the two readings of the run, and once after the last one.
+    between.change = close;
+    expect(await tool("teammate", name, { runId: "run-1" })).toEqual({ error: "forbidden" });
+    between.change = () => {};
+    await save(["workspace"]);
+    tables.agent_run_triggers = [schedule("run-1")];
+    between.afterPage = close;
+    expect(await tool("teammate", name, { runId: "run-1" })).toMatchObject(whole);
+    expect(await tool("teammate", name, { runId: "run-1" })).toEqual({ error: "forbidden" });
+  });
+
+  it("the answer gives only the time that counts: a one-time start has no repetition, a repetition no start", async () => {
+    const both = { scheduledAt: new Date(Date.now() + HOUR), cronExpression: "0 9 * * *" };
+    tables.agent_run_triggers = [schedule("run-1", { ...both, triggerType: "scheduled" })];
+    expect(await tool("owner", name, { runId: "run-1" })).toMatchObject({ scheduledAt: both.scheduledAt.toISOString(), cronExpression: null });
+    tables.agent_run_triggers = [schedule("run-1", { ...both, triggerType: "recurring" })];
+    expect(await tool("owner", name, { runId: "run-1" })).toMatchObject({ scheduledAt: null, cronExpression: "0 9 * * *" });
+  });
+
+  it("a run without a schedule, a run that is gone and a run that may not be read are three answers", async () => {
+    await save([`team:${TEAM}`]);
+    tables.agent_run_triggers = [];
+    expect(await tool("teammate", name, { runId: "run-1" })).toBeNull();
+    expect(await tool("organization member", name, { runId: "run-1" })).toEqual({ error: "forbidden" });
+    tables.agent_runs = [];
+    for (const person of ["teammate", "outsider"]) expect(await tool(person, name, { runId: "run-1" })).toEqual({ error: "run not found" });
+  });
+
+  it("a person who left the organization of their session is refused, and the refusal is recorded", async () => {
+    await save(["workspace"]);
+    signedIn.left = "teammate";
+    vi.mocked(logAuditEvent).mockClear();
+    expect(await tool("teammate", name, { runId: "run-1" })).toEqual({ error: "forbidden" });
+    expect(logAuditEvent).toHaveBeenCalledWith(expect.objectContaining({ decision: "denied", resourceId: "run-1" }));
+    expect(await tool("teammate", "agent_run_trigger_list", {})).toEqual({ error: "Run access denied." });
+  });
+});
+
+it("trigger_config_get hands on the limits of the call (cinatra#7957)", async () => {
+  await save(["workspace"]);
+  type Call = (input: unknown) => Promise<{ structuredContent: unknown }>;
+  const calls = new Map<string, Call>();
+  registerTriggerPrimitives({ registerTool: (name: string, _config: unknown, call: Call) => calls.set(name, call) } as never);
+  const read = async (limits: object, userId = "teammate") => {
+    signedIn.id = userId;
+    return (await mcpRequestContextStorage.run({ userId, orgId: ORG, ...limits } as never, () => calls.get("trigger_config_get")!({ runId: "run-1" }))).structuredContent;
+  };
+  expect(await read({})).toMatchObject({ runId: "run-1", triggerType: "recurring" });
+  tables.agent_runs![0]!.oboCeiling = JSON.stringify([{ tier: "organization", id: ORG }]);
+  expect(await read({ oboCeiling: [{ tier: "organization", id: ORG }] })).toMatchObject({ runId: "run-1" });
+  expect(await read({ oboCeiling: [{ tier: "organization", id: OTHER_ORG }] })).toEqual({ error: "forbidden" });
+  // A caller recorded under another person's id is a member, whatever that person is.
+  await save(["owner"]);
+  expect(await read({ userIsCaller: true }, "platform admin")).toMatchObject({ runId: "run-1" });
+  expect(await read({ userIsCaller: false }, "platform admin")).toEqual({ error: "forbidden" });
+});
+
+it("reads each organization's membership once across the list and its page", async () => {
+  const { readReadableRuns } = await import("../../../packages/agents/src/readable-run-ids");
+  const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
+  const read = vi.mocked(resolveOrgRoleForUser);
+  moreRuns("open", "open", "open", "open");
+  tables.agent_runs![2]!.orgId = OTHER_ORG;
+  tables.agent_runs![3]!.orgId = OTHER_ORG;
+  const actor = { actorType: "model", source: "mcp", userId: "organization member" } as const;
+  for (let call = 0; call < 2; call++) {
+    read.mockClear();
+    const page = await readReadableRuns({}, { actor, roles: undefined, op: "read" }, { offset: 0 });
+    expect(page.total).toBe(2);
+    expect(page.items.map(item => item.id)).toEqual(["run-1", "run-2"]);
+    expect(read.mock.calls).toEqual([[ORG, actor.userId], [OTHER_ORG, actor.userId]]);
+  }
 });

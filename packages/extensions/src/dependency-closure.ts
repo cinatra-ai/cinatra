@@ -19,6 +19,7 @@ import type {
   InstalledExtension,
   ResolvedDependencyEdge,
 } from "./canonical-types";
+import { isStaticBundleAnchorSource } from "./static-bundle-anchor";
 
 /**
  * The set of statuses that count as "present" for closure purposes.
@@ -814,4 +815,110 @@ export function assertForwardInstallClosureForPackage(
       );
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// One category connector for each category (cinatra#7137). A connector states in its
+// own manifest (`cinatra.category.is`) that it is the category connector of a
+// category. The statement belongs to the version: the install journal keeps it beside
+// the digest of that version, and the generated map states it for a built-in one.
+//
+// The rule is for the whole installation. Every live record counts, so also one
+// organization's own version of a connector. Only two connectors that no
+// organization has together, each installed for one organization, do not meet.
+// Categories are opaque names here; the label comes from the manifest.
+//
+// It is asked before a version is finalized, where a record is made live again or moved,
+// and before a built-in version is put back in service, each time in the one turn for
+// extension changes, so two at the same moment take turns.
+// ---------------------------------------------------------------------------
+
+type CategoryStatement = { is: string; label: string };
+
+function categoryConnectorOf(statement: unknown): CategoryStatement | null {
+  const category = statement as { is?: unknown; label?: unknown } | null | undefined;
+  if (typeof category?.is !== "string") return null;
+  return { is: category.is, label: typeof category.label === "string" ? category.label : category.is };
+}
+
+/** The category that the version built into this image is the category connector of. */
+async function builtInCategoryOf(packageName: string): Promise<CategoryStatement | null> {
+  const { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: generated } = await import("@/lib/generated/extensions.server");
+  return categoryConnectorOf(Object.hasOwn(generated, packageName) ? generated[packageName]?.category : null);
+}
+
+/** The category that the served version of a record is the category connector of. */
+async function servedCategoryOf(row: InstalledExtension): Promise<CategoryStatement | null> {
+  if (row.kind !== "connector") return null;
+  // A built-in one runs the version this image ships, and so does a checkout of development: a local
+  // path that names no uploaded content.
+  const source = row.source as { type?: string; activeDigest?: string; contentDigest?: string } | null;
+  const checkout = source?.type === "local" && !source.contentDigest && !source.activeDigest;
+  if (checkout || isStaticBundleAnchorSource(row.source)) return builtInCategoryOf(row.packageName);
+  const { readInstallCategory, readInstallOpForVersion } = await import("@/lib/extension-install-ops");
+  let digest = source?.activeDigest;
+  if (!digest) {
+    // An archived record whose uploaded source names no digest has just been given it: nothing of it is
+    // served yet, and the installation that follows asks for the version it installs.
+    if (row.status === "archived" && source?.contentDigest) return null;
+    // Any other serves the finalized version, read as the start of the app reads it: the default one
+    // from the journal of the default, a further one from the journal of its own version.
+    const own = row.isDefault === false ? (row.version ?? "0.0.0") : "0.0.0";
+    const op = await readInstallOpForVersion(row.packageName, row.organizationId ?? null, own);
+    if (op?.phase !== "finalized" || !op.digest) return null;
+    digest = op.digest;
+  }
+  return categoryConnectorOf(await readInstallCategory(row.packageName, digest));
+}
+
+/**
+ * The sentence that refuses `packageName` for `organizationId` (`null` = the whole installation),
+ * whose manifest says `category`, because another installed connector is the category connector of
+ * that category; `null` when nothing stands in the way.
+ */
+export async function categoryTakenProblem(input: {
+  packageName: string;
+  organizationId: string | null;
+  category: unknown;
+}): Promise<string | null> {
+  const wanted = categoryConnectorOf(input.category);
+  if (!wanted) return null;
+  const { listInstalledExtensions } = await import("./canonical-store");
+  for (const row of await listInstalledExtensions({ kind: "connector" })) {
+    if (row.packageName === input.packageName) continue;
+    if (row.status !== "active" && row.status !== "locked") continue;
+    const onlyForAnother =
+      row.organizationId !== null && input.organizationId !== null && row.organizationId !== input.organizationId;
+    if (onlyForAnother) continue;
+    const held = await servedCategoryOf(row);
+    if (held?.is !== wanted.is) continue;
+    return (
+      `${row.packageName} is already the category connector for ${held.label} (cinatra.category.is: "${held.is}"), ` +
+      `and a category has only one. Archive or uninstall ${row.packageName} first.`
+    );
+  }
+  return null;
+}
+
+/**
+ * The same question for an installed record that is about to count for `organizationId`
+ * (`null` = the whole installation): when it is made live again, or moved there.
+ */
+export async function recordCategoryProblem(row: InstalledExtension, organizationId: string | null): Promise<string | null> {
+  const category = await servedCategoryOf(row);
+  return category ? categoryTakenProblem({ packageName: row.packageName, organizationId, category }) : null;
+}
+
+/**
+ * The same question for the built-in version of a package that is about to be served again in place
+ * of an installed one. It is built into the image, so it counts for the whole installation.
+ */
+export async function builtInCategoryProblem(packageName: string): Promise<string | null> {
+  const category = await builtInCategoryOf(packageName);
+  return category ? categoryTakenProblem({ packageName, organizationId: null, category }) : null;
+}
+
+/** A change to active that the rule refuses. */
+export class CategoryRefusedError extends Error {
+  readonly code = "EXTENSION_CATEGORY_REFUSED";
 }

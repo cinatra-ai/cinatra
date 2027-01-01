@@ -23,6 +23,10 @@
 //   - packages/agents/src/validate-oas-runtime-invariants.ts (OAS-RUNTIME-014:
 //     an input that is neither defaulted, nor app-required, nor in this set is
 //     unsatisfiable and is refused before it can arm a schedule);
+//   - the extension check's rule `flow.hidden-input-not-supplied`, which is the
+//     same function as OAS-RUNTIME-014: packages/agents/src/import-check.ts gives
+//     it the exemptions below, and the CI gate a copy
+//     (scripts/extensions/lib/conformance-rules.mjs);
 //   - packages/agents/src/execution.ts (the pre-dispatch guard that fails such
 //     a run with a named message instead of letting the runtime refuse it).
 //

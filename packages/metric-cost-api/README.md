@@ -18,11 +18,11 @@ queries used by the admin analytics screens and MCP primitives.
 - `readBudgetConfig` / `writeBudgetConfig` — budget alert configuration.
 - `readLegacyCosts`, `insertLegacyCostEntry`, `updateLegacyCostEntry`, `deleteLegacyCostEntry` — one-time fixed-cost entries.
 - `readModelPricing`, `upsertModelPricingRows`, `readModelPricingByModel`, `updateModelPricingRow` — model price table access.
-- `runLiteLlmSync`, `runLiteLlmPricingSyncJob` — refresh the stored price list from the installed provider of the `model-price-list` capability.
+- `runPriceListSync`, `runPriceListSyncJob` — refresh the stored price list from the installed provider of the `model-price-list` capability.
 - `readRecentTraces`, `readTracesByRunId` — OpenTelemetry span queries.
 - `PostgresSpanExporter`, `traces`, `db` — OTel span exporter, table symbol, and database handle.
 - `MetricsCostOverviewScreen`, `MetricsCostPricingScreen`, `MetricsTracesScreen` — analytics screens.
-- Types: `CostSummaryRow`, `CostByProviderRow`, `CostByAgentRow`, `CostBySkillRow`, `CostTimeSeriesRow`, `BudgetConfig`, `LegacyCostEntry`, `ModelPricingRow`, `LiteLlmSyncResult`, `TokenTimeSeriesRow`, `TokenByProviderRow`, `TraceSpanRow`.
+- Types: `CostSummaryRow`, `CostByProviderRow`, `CostByAgentRow`, `CostBySkillRow`, `CostTimeSeriesRow`, `BudgetConfig`, `LegacyCostEntry`, `ModelPricingRow`, `PriceListSyncResult`, `TokenTimeSeriesRow`, `TokenByProviderRow`, `TraceSpanRow`.
 
 ## Usage
 

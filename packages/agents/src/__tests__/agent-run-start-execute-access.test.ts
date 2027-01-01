@@ -204,6 +204,7 @@ vi.mock("@cinatra-ai/extensions/permissions-store", () => permissionsStoreMock);
 vi.mock("@/lib/better-auth-db", () => ({
   // The cookie-session road would answer with the signed-in cookie user's team.
   readTeamsForUser: vi.fn(async () => [{ id: "team-made-up" }]),
+  readUserIsPlatformAdminStrict: vi.fn(async () => false),
   readProjectGrantsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
   readUserById: vi.fn(async () => null),
@@ -253,7 +254,7 @@ describe("agent_run start applies the agent's execute access for the actor's own
     const result = await start({ actorType: "model", source: "agent", userId: "team-member", orgId: ORG });
     expect(result).toMatchObject({ status: "queued" });
     expect(storeMock.createAgentRun).toHaveBeenCalled();
-    expect(authSessionMock.resolveActorGrantsForUserInOrg).toHaveBeenCalledWith("team-member", ORG);
+    expect(authSessionMock.resolveActorGrantsForUserInOrg).toHaveBeenCalledWith("team-member", ORG, undefined, undefined, { throwOnReadError: true });
   });
 
   it("a delegated actor in a request carrying another user's session cookie gets only its own memberships", async () => {
@@ -265,7 +266,9 @@ describe("agent_run start applies the agent's execute access for the actor's own
     const result = await start({ actorType: "model", source: "agent", userId: "delegated-outsider", orgId: ORG });
     expect(result).toHaveProperty("error");
     expect(storeMock.createAgentRun).not.toHaveBeenCalled();
-    expect(authSessionMock.resolveActorGrantsForUserInOrg).not.toHaveBeenCalledWith("cookie-user", expect.anything());
+    // Whatever else a read is given: every one is for the actor's own user.
+    const readFor = (authSessionMock.resolveActorGrantsForUserInOrg.mock.calls as unknown[][]).map(([userId]) => userId);
+    expect(new Set(readFor)).toEqual(new Set(["delegated-outsider"]));
   });
 
   it("a model actor without a user is refused for a team agent", async () => {

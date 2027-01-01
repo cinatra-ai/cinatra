@@ -15,7 +15,7 @@ import "server-only";
  * one whose log broke. It cannot write into its row any more.
  *
  * NOBODY HEARS OF A GOOD END BEFORE IT IS STORED. The word for it goes into the log after
- * the row is written. When the row cannot be written, readers hear an error in its place.
+ * the row is written. When the row does not have it, readers hear an error in its place.
  *
  * A LOG THAT BREAKS, OR DOES NOT REPLY, ends the answer at once. Nobody waits for its
  * assistant, and what that still says is ignored.
@@ -29,9 +29,13 @@ import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
 /** How long the log may take for ONE event. Each event has this time from its own start:
  *  a slow log is not a broken one, however many events wait. */
 export const LOG_EVENT_MS = 10_000;
-/** How many renewals an answer may have open at the same time: one connection that never
- *  replies does not cost it its place, and a silent database does not get more and more. */
-const OPEN_RENEWALS = 2;
+/** When a renewal got no reply for this time, the next one does not wait for it. The pool
+ *  waits longer than a place is kept. */
+const RENEW_REPLY_MS = 5_000;
+/** How often an end is given to a database that cannot be reached, and the pause before the
+ *  next time. */
+const END_TRIES = 3;
+const END_AGAIN_MS = 2_000;
 
 /** ChatStreamSink-shaped producer: drives the assistant turn, emitting bespoke
  *  sink events (`text` / `thinking_*` / `tool_*` / `citations` / `error` /
@@ -52,6 +56,8 @@ export type AnswerProducer = (
 ) => Promise<void>;
 
 const STREAM_FAILED = "The assistant stream failed. Please try again.";
+export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /** What a reader hears when the log, or the row, did not take the end of an answer. */
 export const streamFailed = (threadId: string, runId: string): AgUiEvent => ({
   type: "RUN_ERROR",
@@ -76,19 +82,30 @@ async function publishToRunLog(runId: string, event: AgUiEvent): Promise<void> {
   await Promise.race([written, limit]).finally(() => clearTimeout(late));
 }
 
-/** Store the end of an answer. False: it is not stored as it is. */
+/**
+ * Store the end of an answer. False: its row does not have it, because the conversation was
+ * deleted, or the database refused the text, or could not be reached.
+ *
+ * The kind of the error decides what is next, never the time it took. Postgres refused the
+ * data (class 22) or its size (54), for example a text with a zero character: it will do so
+ * again. Every other error can go away, so the same end is given again. The last word is
+ * the state alone: an answer must not stay open for its text.
+ */
 async function storeEnd(end: Parameters<typeof endAnswer>[0]): Promise<boolean> {
-  try {
-    return await endAnswer(end);
-  } catch (err) {
+  const notStored = (err: unknown): string => {
     console.error(`[assistants/chat] the end of run ${end.runId} was not stored:`, err);
-    // Postgres refused the data (class 22) or its size (54), for example a text with a zero
-    // character. The answer must not stay open for that, so its row gets the state alone.
-    if (end.content && /^(22|54)/.test(String((err as { code?: unknown } | null)?.code))) {
-      await storeEnd({ runId: end.runId, status: "error" });
+    return String((err as { code?: unknown } | null)?.code);
+  };
+  for (let tried = 1; tried <= END_TRIES; tried += 1) {
+    if (tried > 1) await pause(END_AGAIN_MS);
+    try {
+      return await endAnswer(end);
+    } catch (err) {
+      if (/^(22|54)/.test(notStored(err))) break;
     }
-    return false;
   }
+  if (end.content) await endAnswer({ runId: end.runId, status: "error" }).catch(notStored);
+  return false;
 }
 
 /**
@@ -98,15 +115,19 @@ async function storeEnd(end: Parameters<typeof endAnswer>[0]): Promise<boolean> 
  */
 function keepPlace(runId: string, closed: () => void): { leave: () => void; stop: () => void } {
   let left = false;
-  let open = 0;
+  /** When the last renewal was sent; null after its reply. */
+  let waitsSince: number | null = null;
   const renew = (): void => {
-    open += 1;
+    const sent = performance.now();
+    waitsSince = sent;
     renewAnswer(runId, { left })
       .then((runs) => { if (!runs) closed(); })
       .catch((err) => console.error(`[assistants/chat] run ${runId} was not renewed:`, err instanceof Error ? err.message : err))
-      .finally(() => { open -= 1; });
+      .finally(() => { if (waitsSince === sent) waitsSince = null; });
   };
-  const timer = setInterval(() => { if (open < OPEN_RENEWALS) renew(); }, ANSWER_RENEW_MS);
+  const timer = setInterval(() => {
+    if (waitsSince === null || performance.now() - waitsSince >= RENEW_REPLY_MS) renew();
+  }, ANSWER_RENEW_MS);
   return {
     leave: () => {
       if (left) return;
@@ -137,6 +158,8 @@ export async function startAnswer({ produce, ...asked }: Omit<Parameters<typeof 
   const { threadId } = asked;
 
   const abort = new AbortController();
+  // The page can go away during the look that got the place.
+  if (asked.signal.aborted) abort.abort(asked.signal.reason);
   let logBroke = false;
   let leaveAssistant = (): void => {};
   const cutOff = new Promise<void>((resolve) => { leaveAssistant = resolve; });
@@ -175,6 +198,7 @@ export async function startAnswer({ produce, ...asked }: Omit<Parameters<typeof 
   const produced = (async () => {
     adapter.start();
     try {
+      abort.signal.throwIfAborted();
       await produce(adapter.send, abort.signal, { turnId, runId });
       adapter.ensureTerminal();
     } catch (err) {

@@ -38,11 +38,8 @@ const ROOT = `example-skills-${SHA}`;
 const SKILL_BODY = "---\nname: sample-guide\n---\nGuide body.\n";
 
 /** A codeload-shaped archive of an outside repository with the skill in one folder. */
-async function upstreamArchive(): Promise<Buffer> {
-  const pack = new tar.Pack({ gzip: false });
-  const chunks: Buffer[] = [];
-  pack.on("data", (c: Buffer) => chunks.push(c));
-  const done = new Promise<void>((resolve) => pack.on("end", () => resolve()));
+function upstreamArchive(): Buffer {
+  const chunks: Uint8Array[] = [];
   const entries: { path: string; body?: string }[] = [
     { path: `${ROOT}/` },
     { path: `${ROOT}/README.md`, body: "# skills\n" },
@@ -62,14 +59,10 @@ async function upstreamArchive(): Promise<Buffer> {
       gid: 0,
     });
     header.encode();
-    const entry = new tar.ReadEntry(header);
-    pack.add(entry);
-    if (!isDir) entry.write(Buffer.from(e.body!));
-    entry.end();
+    chunks.push(header.block!);
+    if (!isDir) chunks.push(Buffer.from(e.body!.padEnd(512, "\0")));
   }
-  pack.end();
-  await done;
-  return gzipSync(Buffer.concat(chunks));
+  return gzipSync(Buffer.concat([...chunks, Buffer.alloc(1024)]));
 }
 
 let tmpDir: string;
@@ -91,7 +84,7 @@ afterEach(async () => {
 describe("a pinned skill folder behind an agent's required skill edge", () => {
   it("is acquired as a skill package and the agent's edge resolves to it", async () => {
     // red-first-expect: promise rejected "Error: [prod-extension-acquisition]
-    const gz = await upstreamArchive();
+    const gz = upstreamArchive();
     await writeFile(path.join(tmpDir, "pnpm-workspace.yaml"), "packages: []\n");
     const treeSha256 = foldTreeHash([
       { relPath: "SKILL.md", executable: false, sha256: createHash("sha256").update(SKILL_BODY).digest("hex") },

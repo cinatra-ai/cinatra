@@ -1,56 +1,50 @@
-import { RegistryCatalogScreen } from "@cinatra-ai/extensions/screens";
+import type { Metadata } from "next";
 
-import { InstanceSetupRequiredCard } from "@/components/instance-setup-required-card";
+import { ConfigurationSectionCard } from "@/components/configuration-section-card";
+import { domainIcons } from "@/components/domain-icons";
 import { Main } from "@/components/layout/main";
 import { PageContent } from "@/components/page-content";
 import { PageHeader } from "@/components/page-header";
 import { requireAdminSession } from "@/lib/auth-session";
-import { readInstanceIdentity } from "@/lib/instance-identity-store";
+import { SUBMISSION_KINDS, submissionsHref } from "@/lib/submission-kinds";
 
-/**
- * The extensions list is part of the platform-admin area (cinatra#2700, epic
- * #2699): the screen keeps every affordance it renders (Upload, per-entry
- * Settings), and those affordances stop dead-ending because only an admin —
- * who may open their admin-gated destinations — now reaches this page.
- *
- * On an unconfigured host, `loadInstalledCardRows` (inside
- * `RegistryCatalogScreen`) awaits `loadVerdaccioConfigForReads()` unguarded,
- * which throws `InstanceNamespaceNotConfiguredError` — a hard 500 (cinatra#2753).
- *
- * Mirrors the SAME check the Environment → Registries tab uses
- * (`RegistriesTabContent` in ../environment/page.tsx) to handle the identical
- * condition gracefully: read the instance identity FIRST and short-circuit to
- * the shared setup-required card before anything that would throw is ever
- * called, rather than try/catching the thrown error after the fact.
- */
-export default async function ExtensionsPage({
-  searchParams,
-}: {
-  searchParams?: Promise<Record<string, string | string[] | undefined>>;
-}) {
+export const metadata: Metadata = { title: "Extensions" };
+
+/** The overview of the two extension pages (cinatra#8894; design: app-extensions, section IX). */
+export default async function ExtensionsPage() {
   await requireAdminSession();
 
-  const identity = readInstanceIdentity();
-
-  if (!identity || !identity.instanceNamespace) {
-    return (
-      <Main className="min-h-screen">
-        <PageHeader
-          title="Extensions"
-          description="Manage installed agents, skills, connectors, and artifacts."
-          divider={false}
-        />
-        <PageContent className="flex flex-col gap-6 pb-8">
-          {/* Called directly (not `<InstanceSetupRequiredCard />`) so its
-              element tree stays inline for the render-tree-walking test
-              helpers used across this codebase's server-component tests
-              (e.g. src/app/configuration/instance/__tests__/page.test.tsx),
-              rather than hidden behind an unexpanded component boundary. */}
-          {InstanceSetupRequiredCard()}
-        </PageContent>
-      </Main>
-    );
-  }
-
-  return <RegistryCatalogScreen searchParams={searchParams} />;
+  return (
+    <Main className="min-h-screen">
+      <PageHeader title="Extensions" description="Manage and approve extensions." />
+      <PageContent className="pb-8">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3" data-conformance-id="extensions-overview">
+          <ConfigurationSectionCard
+            conformanceId="extensions-overview-installations"
+            section={{
+              title: "Installations",
+              description: "Manage installed extensions.",
+              href: "/configuration/extensions/installations",
+              icon: domainIcons.extensions,
+              links: [
+                { label: "Installed", href: "/configuration/extensions/installations" },
+                { label: "Archived", href: "/configuration/extensions/installations?tab=archived" },
+                { label: "Upload", href: "/configuration/extensions/upload" },
+              ],
+            }}
+          />
+          <ConfigurationSectionCard
+            conformanceId="extensions-overview-submissions"
+            section={{
+              title: "Submissions",
+              description: "Extensions built in the chat that wait for approval.",
+              href: submissionsHref(),
+              icon: domainIcons.approvals,
+              links: SUBMISSION_KINDS.map(({ kind, plural }) => ({ label: plural, href: submissionsHref(kind) })),
+            }}
+          />
+        </div>
+      </PageContent>
+    </Main>
+  );
 }

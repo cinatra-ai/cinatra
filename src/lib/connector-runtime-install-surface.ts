@@ -2,6 +2,7 @@ import "server-only";
 
 import { getPublishedExtensionSummary } from "@cinatra-ai/registries";
 import { loadVerdaccioConfigForReads } from "@/lib/verdaccio-config";
+import { declaredUiSurface } from "../../packages/extensions/check/src/constants.mjs";
 
 // The host-side resolver that tells the connector extension handler
 // whether a connector is RUNTIME-INSTALLABLE (model-B / schema-config) or
@@ -35,8 +36,5 @@ export async function resolveConnectorUiSurfaceForPackage(
   }
 
   const summary = await getPublishedExtensionSummary({ packageName, packageVersion }, config);
-  const cinatra = (summary.manifest as { cinatra?: { uiSurface?: unknown } } | null)?.cinatra;
-  const uiSurface = cinatra?.uiSurface;
-  if (uiSurface === "schema-config" || uiSurface === "bundled-react") return uiSurface;
-  return null;
+  return declaredUiSurface(summary.manifest);
 }

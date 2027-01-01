@@ -28,6 +28,8 @@ const claimAnswer = vi.fn();
 const endAnswer = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
+/** The runs whose log was read, in their order. It can say after how many events a reading hangs. */
+const logReadOf = vi.fn();
 const expireRunStream = vi.fn();
 const resolveAssistantHandles = vi.fn();
 const resolveAssistantRuntimeConfigByPrincipal = vi.fn();
@@ -36,7 +38,7 @@ const isSelectedAssistantVisible = vi.fn();
 // cinatra#2815 S3: the set-once scope freeze the stream harness runs for a row
 // this request did not create.
 const freezeAssistantThreadAssignmentScopeIfAbsent = vi.fn();
-const bindThreadContainerIfUnbound = vi.fn();
+const bindThreadContainerIfUnbound = vi.fn((..._a: unknown[]) => ({ kind: "already-in-container" }));
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
@@ -82,8 +84,6 @@ vi.mock("@/lib/assistant-selector-audience", () => ({
 vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
-  // The route of the log: no legacy row, so the structured one decides.
-  loadChatThreadForActorAccess: () => null,
 }));
 vi.mock("@/lib/assistant-answer-store", () => ({
   ANSWER_RENEW_MS: 3_000,
@@ -91,15 +91,19 @@ vi.mock("@/lib/assistant-answer-store", () => ({
   renewAnswer: async () => true,
   endAnswer: (...a: unknown[]) => endAnswer(...a),
 }));
-vi.mock("@/lib/assistant-thread-store", () => ({
-  // The route wrote the row of an answer with these before the claim. Now nobody calls them.
-  appendAssistantTurn: () => ({ id: "turn-1", runId: "run-1" }),
-  updateAssistantTurn: () => null,
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
+  // The real rule of which assistant a chat belongs to.
+  CINATRA_SELECTOR: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).CINATRA_SELECTOR,
+  ownAssistantPackageOfChat: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).ownAssistantPackageOfChat,
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
-  // The route of the log finds a run only by the claim that POST made.
-  findAssistantTurnByRunId: (runId: string) =>
-    runId === "run-1" ? (claimAnswer.mock.calls.map(([asked]) => ({ threadId: asked.threadId, runId }))[0] ?? null) : null,
+  // The route of the log finds a run only by the claim that POST made, and whose chat it is by the row of the chat.
+  readRunChatAccess: (runId: string) => {
+    const chat = runId === "run-1" && claimAnswer.mock.calls[0] && getAssistantThread(claimAnswer.mock.calls[0][0].threadId);
+    return chat ? { ownerUserId: chat.ownerUserId, teamId: null, isActorTeamMember: false } : null;
+  },
+  // The route wrote the row of an answer with this before the claim. Now nobody calls it.
+  appendAssistantTurn: () => ({ id: "turn-1" }),
   touchAssistantThread: (id: string) => touchAssistantThread(id),
   freezeAssistantThreadAssignmentScopeIfAbsent: (...a: unknown[]) =>
     freezeAssistantThreadAssignmentScopeIfAbsent(...a),
@@ -113,6 +117,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 // mocked xaddRunEvent captured, with synthetic monotonic entry ids.
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   subscribeToAgUiEventsWithId: async function* (runId: string) {
+    const hangsAfter: number = logReadOf(runId) ?? Infinity;
     // Wait until a terminal event has been appended, then replay everything —
     // an adequate model of the durable log for a completed-turn test.
     for (let i = 0; i < 200; i++) {
@@ -122,6 +127,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
       );
       if (terminalIdx >= 0) {
         for (let j = 0; j <= terminalIdx; j++) {
+          if (j === hangsAfter) await new Promise(() => {});
           const { channel: _c, ...event } = events[j];
           yield { id: `${j + 1}-0`, event };
           void _c;
@@ -193,6 +199,7 @@ beforeEach(() => {
 // its OWN persisted config resolved through assistant_user_id — under the SAME
 // authorization policy as @cinatra.
 describe("POST /api/assistants/chat — the assistant selector (cinatra#1823)", () => {
+  // red-first-pin: ABSENT selector keeps the @cinatra binding
   it("ABSENT selector keeps the @cinatra binding (runChatTurn), never the resolver", async () => {
     const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
     expect(res.status).toBe(200);
@@ -509,8 +516,33 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
       threadId: "th1", messages: [], signal: new AbortController().signal, onState: () => {},
     }).finally(() => vi.unstubAllGlobals());
     expect(asks).toEqual(["/api/assistants/chat", "/api/assistants/runs/run-1/stream"]);
+    expect(logReadOf.mock.calls).toEqual([["run-1"], ["run-1"]]); // The response of POST, and then the page.
     expect([message.content, status]).toEqual(["Hi there", "finished"]);
   });
+
+  it.each([["before its first event", 0], ["after its first event", 1], ["in the middle of the answer", 3]])(
+    "closes after ten silent seconds when its reading hangs %s, and the page gets the answer from the log (cinatra#7964)",
+    async (_name, events) => {
+      vi.useFakeTimers();
+      getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: "user-1" });
+      logReadOf.mockReturnValueOnce(events);
+      const began = Date.now();
+      const asks: string[] = [];
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+        const [, runId] = /^\/api\/assistants\/runs\/(.+)\/stream$/.exec(url) ?? [];
+        asks.push(`${Math.floor((Date.now() - began) / 1_000)} s: ${runId ? "log" : "turn"}`);
+        return runId
+          ? await readLog(new Request(`https://app.test${url}`, init), { params: Promise.resolve({ runId }) })
+          : await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
+      });
+      const turn = streamAssistantTurn({ threadId: "th1", messages: [], signal: new AbortController().signal, onState: () => {} });
+      await vi.advanceTimersByTimeAsync(11_000);
+      const { message, status } = await turn.finally(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+      expect(asks).toEqual(["0 s: turn", "10 s: log"]);
+      expect([message.content, status]).toEqual(["Hi there", "finished"]);
+      expect(endAnswer.mock.calls.map(([end]) => [end.status, end.content.content])).toEqual([["completed", "Hi there"]]);
+    },
+  );
 
   it("a done-less runtime return still terminates with exactly one RUN_FINISHED", async () => {
     runChatTurn.mockImplementation(async (args: { send: (e: string, d: unknown) => void }) => {

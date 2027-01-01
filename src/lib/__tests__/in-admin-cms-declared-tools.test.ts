@@ -26,7 +26,8 @@ import { resolveAgentRunCinatraMcpAllowedTools } from "../../../packages/mcp-ser
 const FORMER_PINNED_TOOLS = [
   "wordpress_site_tool_call",
   "wordpress_site_tool_write",
-  "wordpress_site_tools_list",
+  // wordpress_site_tools_list left with the WordPress agent's pin of 2027-01-01:
+  // its flow calls no discovery tool, so the agent no longer declares it.
   "drupal_node_get",
   // Declared by the Drupal agent since its pin of 2026-12-30: it reads the page
   // it is about to change.

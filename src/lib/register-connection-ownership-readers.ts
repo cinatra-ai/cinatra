@@ -1,6 +1,6 @@
 import "server-only";
 
-// Installs the two install-record readings the ownership decision of every road
+// Installs the readings the ownership decision of every road
 // that changes a connection takes (cinatra#5317; the decision is
 // `requireConnectionKeyOwner` in src/lib/extension-capabilities-registry.ts).
 // Loaded at boot by src/instrumentation.node.ts and by each module that changes a
@@ -17,5 +17,15 @@ setConnectionOwnershipReaders({
   readConnectionIdentity: async (connectorKey, connectionId) => {
     const { readNangoConnectionByNaturalKey } = await import("@cinatra-ai/extensions/connection-identity-store");
     return readNangoConnectionByNaturalKey(connectorKey, connectionId);
+  },
+  // The rule of a connector's own manage actions (register-extension-action-guard).
+  mayManageConnector: async (packageName) => {
+    const [{ getActorContext }, { enforceConnectorActionPolicy }] = await Promise.all([
+      import("@/lib/auth-session"),
+      import("@/lib/connector-policy"),
+    ]);
+    // Outside a request the session cannot be read: no person, so no manager.
+    const actor = await getActorContext().catch(() => undefined);
+    return enforceConnectorActionPolicy(packageName, actor, "manage").allowed;
   },
 });

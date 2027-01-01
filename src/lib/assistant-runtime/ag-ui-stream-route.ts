@@ -1,6 +1,6 @@
 import "server-only";
 
-import { type AnswerProducer, LOG_EVENT_MS, startAnswer, streamFailed } from "@/lib/assistant-runtime/answer-run";
+import { type AnswerProducer, LOG_EVENT_MS, pause, startAnswer, streamFailed } from "@/lib/assistant-runtime/answer-run";
 import {
   bindThreadContainerIfUnbound,
   createAssistantThread,
@@ -46,7 +46,6 @@ const RUN_ID_HEADER = "X-Cinatra-Run-Id";
 
 /** The pause before a reading of the log that ended too early goes on. */
 const READ_AGAIN_MS = 1_000;
-const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** Whose conversation the caller was allowed to write in. The claim of the answer checks it
  *  again (cinatra#7964). */
@@ -62,6 +61,18 @@ function mayStartTurn(
   isAdmin: boolean,
 ): boolean {
   return thread.ownerUserId ? thread.ownerUserId === callerId : isAdmin;
+}
+
+/** Who may send in a stored chat, decided on the row that the caller has read: its owner
+ *  alone; in a chat of a team, a member of the team's organization or an administrator.
+ *  A legacy unowned thread is grandfathered writable (save-route parity). */
+export function maySendInStoredThread(
+  thread: { ownerUserId: string | null; teamId: string | null },
+  callerId: string,
+  isAdmin: boolean,
+): boolean {
+  if (thread.ownerUserId) return mayStartTurn(thread, callerId, isAdmin);
+  return !thread.teamId || isAdmin || isActorTeamMemberForChat(thread.teamId, callerId);
 }
 
 export type ThreadAuthorization =
@@ -82,33 +93,13 @@ export function authorizeThreadForTurn(params: {
 
   const legacy = readChatThreadOwnershipById(threadId);
   if (legacy) {
-    if (legacy.ownerUserId) {
-      if (!mayStartTurn(legacy, callerId, isAdmin)) return { ok: false, ...FORBIDDEN };
-      return {
-        ok: true,
-        mirrorOrgId: sessionOrgId,
-        needsStructuredRow: getAssistantThread(threadId) === null,
-        checked: legacy,
-      };
-    }
-    if (legacy.teamId) {
-      if (!isAdmin && !isActorTeamMemberForChat(legacy.teamId, callerId)) {
-        return { ok: false, status: 403, error: "Forbidden" };
-      }
-      // Team threads keep the NULL org anchor (P2b mirror policy; the
-      // team→org anchoring decision is flagged on #1218 — set-once keeps it
-      // repairable).
-      return {
-        ok: true,
-        mirrorOrgId: null,
-        needsStructuredRow: getAssistantThread(threadId) === null,
-        checked: legacy,
-      };
-    }
-    // Legacy unowned thread — grandfathered writable (save-route parity).
+    if (!maySendInStoredThread(legacy, callerId, isAdmin)) return { ok: false, ...FORBIDDEN };
     return {
       ok: true,
-      mirrorOrgId: null,
+      // Team threads keep the NULL org anchor (P2b mirror policy; the
+      // team→org anchoring decision is flagged on #1218 — set-once keeps it
+      // repairable), and so does a legacy unowned thread.
+      mirrorOrgId: legacy.ownerUserId ? sessionOrgId : null,
       needsStructuredRow: getAssistantThread(threadId) === null,
       checked: legacy,
     };
@@ -167,6 +158,9 @@ export async function streamAgUiChatTurn(params: {
    * bind-at-creation section of assistant-thread-store.ts).
    */
   container: ThreadContainer;
+  /** The turn names nobody, so the assistant of `container` was chosen to answer it. It is
+   *  refused when another request gave the chat another home meanwhile (cinatra#7877). */
+  namesNobody?: boolean;
   /** Resolved caller identity (owner claim + create-race reauthorization). */
   userId: string;
   isAdmin: boolean;
@@ -271,7 +265,7 @@ export async function streamAgUiChatTurn(params: {
     // SET-ONCE bind, owner-scoped with NO admin bypass, re-asserting the whole
     // predicate in its own WHERE clause.
     //
-    // EVERY outcome PROCEEDS, deliberately. A refusal (a foreign org, a team
+    // EVERY outcome PROCEEDS, deliberately, but for the one below. A refusal (a foreign org, a team
     // thread, a slug already taken in the target container) leaves the row
     // EXACTLY as unbound as it is without this change — the state #2649's read-side alias and best-effort repair
     // already address — while failing the turn would break a working chat
@@ -279,9 +273,12 @@ export async function streamAgUiChatTurn(params: {
     // already-bound thread is simply left in the home it has: a later turn under
     // a different assistant is a PRODUCER change, never a re-homing.
     //
-    // Nothing downstream reads the outcome; it is typed so the decision table is
-    // testable and so a future caller cannot mistake a refusal for a bind.
-    bindThreadContainerIfUnbound(threadId, container, { userId, orgId: mirrorOrgId });
+    // THE ONE: a turn that names nobody, in a chat that another request bound elsewhere
+    // since the caller read it. Its producer is the assistant of the home that lost.
+    const outcome = bindThreadContainerIfUnbound(threadId, container, { userId, orgId: mirrorOrgId });
+    if (params.namesNobody && outcome.kind === "bound-elsewhere") {
+      return Response.json({ error: "Assistant not found" }, { status: 404 });
+    }
     // cinatra#2815 S3: a row created before this change still carries no
     // scopes, and the seam records them from the ROW'S OWN creation-time
     // columns. This turn's session is deliberately NOT passed: its participant
@@ -370,7 +367,7 @@ export async function streamAgUiChatTurn(params: {
       if (request.signal.aborted) onAbort();
       request.signal.addEventListener("abort", onAbort, { once: true });
 
-      let events = 0;
+      let heard = (): void => {};
       let sawEnd = false;
       // Tail the durable log from the start of the stream — production and
       // delivery are decoupled, so a subscriber starting after the first
@@ -383,7 +380,7 @@ export async function streamAgUiChatTurn(params: {
           try {
             for await (const { id, event } of subscribeToAgUiEventsWithId(runId, { signal: tail, fromId })) {
               say(`${id ? `id: ${id}\n` : ""}data: ${JSON.stringify(event)}\n\n`);
-              events += 1;
+              heard();
               if (id) fromId = id;
               sawEnd = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";
             }
@@ -399,11 +396,19 @@ export async function streamAgUiChatTurn(params: {
 
       // A page that saw the end finds it stored, so the response closes after both.
       const { logComplete } = await run.ended;
-      // The rest of the log is on its way, however long it is. A reading without a
-      // word for this time is broken: the page then reads the log itself.
-      for (let before = -1; logComplete && events > before && !sawEnd && !tail.aborted; ) {
-        before = events;
-        await Promise.race([reading, pause(LOG_EVENT_MS)]);
+      // The rest of the log is on its way, however long it is. A reading that gives nothing
+      // for this time is broken, and the page then reads the log itself. Each event starts
+      // the time again.
+      if (logComplete && !sawEnd && !tail.aborted) {
+        await new Promise<void>((resolve) => {
+          let silent: NodeJS.Timeout | undefined;
+          heard = () => {
+            clearTimeout(silent);
+            silent = setTimeout(resolve, LOG_EVENT_MS);
+          };
+          heard();
+          void reading.then(() => { clearTimeout(silent); resolve(); });
+        });
       }
       // The log broke and has no end, so THIS consumer gets one directly.
       if (!logComplete && !sawEnd && !tail.aborted) say(`data: ${JSON.stringify(streamFailed(threadId, runId))}\n\n`);

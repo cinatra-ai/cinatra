@@ -407,7 +407,7 @@ export type {
 // ---------------------------------------------------------------------------
 
 import type { ExtensionToolboxBuildContext } from "@cinatra-ai/sdk-extensions";
-import type { LlmProvider, LlmCapabilityRequirement, LlmProviderAdapter, LlmFileReference, GenerateInput, LlmTool, LlmUsageData, LlmResponse, LlmMcpServerTool, OrchestrateGenerateInput, OrchestrateStreamInput, OrchestrateUploadFileInput, OrchestrateFileInputGenerateInput, LlmAttachmentRef, SandboxExecutor, SandboxEnvironmentMount } from "./types";
+import type { LlmProvider, LlmCapabilityRequirement, LlmProviderAdapter, LlmFileReference, GenerateInput, LlmFunctionTool, LlmTool, LlmUsageData, LlmResponse, LlmMcpServerTool, OrchestrateGenerateInput, OrchestrateStreamInput, OrchestrateUploadFileInput, OrchestrateFileInputGenerateInput, LlmAttachmentRef, SandboxExecutor, SandboxEnvironmentMount } from "./types";
 // `OpenAIConnectionConfig` is defined+exported above (host-local structural type;
 // the openai provider that once owned it relocated into its connector, #1715).
 // Shared orchestration-entry attachment step plus the app-injected
@@ -664,7 +664,7 @@ export type DeterministicLlmExecutionInput = StepToolPolicyInput & {
    */
   toolboxBuildContext?: ExtensionToolboxBuildContext;
   /**
-   * For whom a registered outside server that the agent names is used
+   * For whom a registered outside server is used, named by the agent or in a list
    * (cinatra#7169): the person, the organization and the run, as the host read
    * them. Given by a caller whose actor frame does not name them. Absent ⇒ the
    * person and the organization of the actor frame.
@@ -700,6 +700,12 @@ export type SkillAwareDeterministicLlmExecutionInput = DeterministicLlmExecution
    * here.
    */
   injectedSkills: ResolvedInjectedSkillSet;
+  /**
+   * Tools that core itself gives the step and runs, with the text that tells the
+   * step of them (cinatra#5957). They only read, so they reach the step whatever
+   * its tool list says and beside core's MCP server. Tools that act never go here.
+   */
+  coreTools?: { readonly tools: readonly LlmFunctionTool[]; readonly system: string };
   /**
    * Reads the files core stored with one revision of a skill (cinatra#6966). A
    * caller whose set can carry a pinned revision passes it: a pinned skill is
@@ -1293,7 +1299,13 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
     stepToolPolicy: resolveStepToolPolicy(input.stepToolPolicy),
   });
   const offeredTools = exec.tools ?? allTools;
-  const execTools = restrictStepToolOffers(offeredTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
+  const listedTools = restrictStepToolOffers(offeredTools, resolveStepToolPolicy(input.stepToolPolicy)) ?? [];
+  const coreTools = input.coreTools?.tools ?? [];
+  // One name is one tool for the model: core's own replaces a function tool of its name.
+  const execTools: LlmTool[] = [
+    ...listedTools.filter((tool) => !coreTools.some((own) => "name" in tool && tool.name === own.name)),
+    ...coreTools,
+  ];
   // cinatra#6456: a skill reader the filter left out yielded its name to an action the step declares; its skills
   // still reach the step, as text.
   const yieldedReaders = offeredTools.filter((t) => t.type === "shell" && !execTools.includes(t));
@@ -1343,7 +1355,7 @@ async function runSkillAwareDeterministicLlmTaskImpl(input: SkillAwareDeterminis
   // Another call of the run can have decided the model since `read`. Of all that
   // is prepared above, only the attachments depend on the model.
   if (runModel && runModel !== expectedModel) resolved = await resolveAttachmentsFor(runModel);
-  const system = [resolved.system, personalContext, skillContext, readerContext, exec.systemCue]
+  const system = [resolved.system, personalContext, skillContext, readerContext, exec.systemCue, input.coreTools?.system]
     .filter(Boolean)
     .join("\n\n");
   const response = await withUsageAttribution(

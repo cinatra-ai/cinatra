@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 //     (the sealed-room contract);
 //   * the thread/grant check is the generalized G2 decision over the
 //     structured store (cross-user / cross-org / ownerless / cross-bound all
-//     404-hide; owner / participant / admin pass);
+//     404-hide; a personal thread: its owner and its assistant pass);
 //   * the assistant-level mcp.enabled/restriction target policy gates
 //     addressability input-time;
 //   * runtime-config resolution is handle-generic (P1.3): a principal with a
@@ -30,7 +30,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 //   * the delegated-chat policy DENIES all three tools (the epic's open
 //     decision, resolved as an intentional deny — no CarveOut, no rename).
 // The REAL mcpRequestContextStorage carries the frame, and the REAL pure
-// decision (evaluateAssistantThreadAccess) + the REAL zod schemas run unmocked.
+// decision (evaluateChatThreadAccess) + the REAL zod schemas run unmocked.
 
 const mocks = vi.hoisted(() => {
   const cinatraConfig = {
@@ -47,7 +47,6 @@ const mocks = vi.hoisted(() => {
     createAssistantThread: vi.fn(),
     freezeAssistantThreadAssignmentScopeIfAbsent: vi.fn(),
     getAssistantThread: vi.fn(),
-    listAssistantThreadsForOrg: vi.fn(),
     listAssistantThreadsForOrgVisibleTo: vi.fn(),
     appendAssistantTurn: vi.fn(),
     updateAssistantTurn: vi.fn(),
@@ -73,7 +72,6 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   createAssistantThread: mocks.createAssistantThread,
   freezeAssistantThreadAssignmentScopeIfAbsent: mocks.freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread: mocks.getAssistantThread,
-  listAssistantThreadsForOrg: mocks.listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo: mocks.listAssistantThreadsForOrgVisibleTo,
   appendAssistantTurn: mocks.appendAssistantTurn,
   updateAssistantTurn: mocks.updateAssistantTurn,
@@ -158,6 +156,9 @@ async function call(tool: string, input: unknown, frame: Frame | null): Promise<
 const memberFrame: Frame = { userId: USER, orgId: ORG, platformRole: "member" };
 const adminFrame: Frame = { userId: "admin-1", orgId: ORG, platformRole: "platform_admin" };
 
+/** The end of an answer as its row gets it: the state and the text. */
+const ended = (text: string) => ({ status: "completed", content: { format: "assistant-send-v1", text } });
+
 function thread(overrides: Record<string, unknown> = {}) {
   return {
     id: "thread-1",
@@ -195,9 +196,10 @@ beforeEach(() => {
     return map;
   });
   mocks.getAssistantThread.mockReturnValue(null);
-  mocks.listAssistantThreadsForOrg.mockReturnValue([]);
   mocks.listAssistantThreadsForOrgVisibleTo.mockReturnValue([]);
   mocks.listAssistantTurns.mockReturnValue([]);
+  mocks.touchAssistantThread.mockReturnValue(undefined);
+  mocks.updateAssistantTurn.mockReturnValue(undefined);
   let turnSeq = 0;
   mocks.appendAssistantTurn.mockImplementation((input: Record<string, unknown>) => ({
     id: `turn-${++turnSeq}`,
@@ -402,6 +404,17 @@ describe("404-hide parity", () => {
     expect(admin.status).toBe("ok");
   });
 
+  it("a personal thread is its owner's, whatever the role of the caller", async () => {
+    mocks.getAssistantThread.mockReturnValue(thread());
+    for (const [tool, input, status] of [
+      ["assistant_thread_get", { threadId: "thread-1" }, "ok"],
+      ["assistant_send", { handle: "cinatra", threadId: "thread-1", message: "hi" }, "completed"],
+    ] as const) {
+      expect((await call(tool, input, memberFrame)).status).toBe(status);
+      expect((await call(tool, input, adminFrame)).code).toBe("NOT_FOUND");
+    }
+  });
+
   it("denies a thread bound to a DIFFERENT assistant principal for the requested handle", async () => {
     mocks.getAssistantThread.mockReturnValue(thread({ assistantUserId: HELPER_ID }));
     const out = await call(
@@ -592,7 +605,7 @@ describe("assistant_send", () => {
     // One user turn + one running assistant turn, then finalized completed.
     const roles = mocks.appendAssistantTurn.mock.calls.map((c) => c[0].role);
     expect(roles).toEqual(["user", "assistant"]);
-    expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", { status: "completed" });
+    expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", ended("hello from the assistant"));
     // Durable trail: user_message then final_message on the SAME run stream.
     const types = mocks.xaddRunEvent.mock.calls.map((c) => c[1].type);
     expect(types).toEqual(["user_message", "final_message"]);
@@ -629,7 +642,7 @@ describe("assistant_send", () => {
     // Let the turn finish AFTER the bounded wait returned.
     release();
     await vi.waitFor(() => {
-      expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", { status: "completed" });
+      expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", ended("late answer"));
     });
     const types = mocks.xaddRunEvent.mock.calls.map((c) => c[1].type);
     expect(types).toContain("final_message");
@@ -701,7 +714,7 @@ describe("assistant_send", () => {
       // …and never in the durable event log (the terminal frame is the final text).
       const frames = mocks.xaddRunEvent.mock.calls.map((c) => JSON.stringify(c[1])).join("|");
       expect(frames).not.toContain("sk-LATE-SECRET");
-      expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", { status: "completed" });
+      expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("turn-2", ended("partial answer"));
     } finally {
       warnSpy.mockRestore();
     }
@@ -732,7 +745,7 @@ describe("assistant_send", () => {
 // ── assistant_thread_list / assistant_thread_get ─────────────────────────────
 
 describe("assistant_thread_list", () => {
-  it("lists via the store-side VISIBILITY predicate for non-admins and re-filters per row", async () => {
+  it("lists via the store-side VISIBILITY predicate and re-filters per row", async () => {
     // The store-side predicate already excludes foreign rows in production;
     // the mock returns one anyway to prove the pure decision re-filters it
     // (defense-in-depth against predicate drift).
@@ -745,19 +758,20 @@ describe("assistant_thread_list", () => {
     const threads = out.threads as Array<Record<string, unknown>>;
     expect(threads.map((t) => t.threadId)).toEqual(["mine"]);
     expect(threads[0].assistantHandle).toBe("cinatra");
-    // Non-admins page through the store-side owner/participant predicate so a
-    // newer foreign thread can never crowd a visible one out of the page
-    // (codex round-1 #1); admins keep the org-wide read.
-    expect(mocks.listAssistantThreadsForOrgVisibleTo).toHaveBeenCalledWith(ORG, USER, 50);
-    expect(mocks.listAssistantThreadsForOrg).not.toHaveBeenCalled();
+    // The store-side predicate keeps newer foreign threads out of the page.
+    expect(mocks.listAssistantThreadsForOrgVisibleTo).toHaveBeenCalledWith(ORG, { userId: USER, isPlatformAdmin: false }, 50);
   });
 
-  it("admins list the org-wide window", async () => {
-    mocks.listAssistantThreadsForOrg.mockReturnValue([thread({ id: "any" })]);
+  it("a platform admin lists their own threads and those without an owner", async () => {
+    mocks.listAssistantThreadsForOrgVisibleTo.mockReturnValue([
+      thread({ id: "own", ownerUserId: adminFrame.userId }),
+      thread({ id: "ownerless", ownerUserId: null }),
+      thread({ id: "personal" }),
+    ]);
     const out = await call("assistant_thread_list", {}, adminFrame);
     expect(out.status).toBe("ok");
-    expect(mocks.listAssistantThreadsForOrg).toHaveBeenCalledWith(ORG, 50);
-    expect(mocks.listAssistantThreadsForOrgVisibleTo).not.toHaveBeenCalled();
+    expect((out.threads as Array<Record<string, unknown>> | undefined)?.map((t) => t.threadId)).toEqual(["own", "ownerless"]);
+    expect(mocks.listAssistantThreadsForOrgVisibleTo).toHaveBeenCalledWith(ORG, { userId: adminFrame.userId, isPlatformAdmin: true }, 50);
   });
 });
 
@@ -805,7 +819,7 @@ describe("assistant_thread_get", () => {
     expect(turns[0].status).toBe("completed");
     expect(turns[0].text).toBe("late but done");
     // ...and the row is best-effort repaired.
-    expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("t2", { status: "completed" });
+    expect(mocks.updateAssistantTurn).toHaveBeenCalledWith("t2", ended("late but done"));
   });
 
   it("leaves a genuinely running turn as 'running' (no terminal frame yet)", async () => {
@@ -829,6 +843,174 @@ describe("assistant_thread_get", () => {
     const denied = await call("assistant_thread_get", { threadId: "thread-1" }, memberFrame);
     expect(missing).toEqual(denied);
     expect(missing.code).toBe("NOT_FOUND");
+  });
+});
+
+// ── the text of an answer in its row (cinatra#7964) ──────────────────────────
+
+describe("the text of an answer in its row", () => {
+  type Entry = { id: string; event: Record<string, unknown> };
+  const frame = (type: string, more: Record<string, unknown> = {}): Entry => ({ id: "1-1", event: { channel: "assistant-mcp", type, ...more } });
+
+  /** One answer for each letter. The two sources give different texts, so a text says where it is from. */
+  const ANSWERS: Record<string, (n: number) => { status: string; content: unknown; log: Entry[] | null; noRun?: boolean }> = {
+    r: (n) => ({ ...ended(`row ${n}`), log: [] }),
+    l: (n) => ({ status: "completed", content: null, log: [frame("final_message", { content: `log ${n}` })] }),
+    b: (n) => ({ ...ended(`row ${n}`), log: [frame("final_message", { content: `log ${n}` })] }),
+    "-": () => ({ status: "completed", content: null, log: [] }),
+    e: () => ({ status: "error", content: null, log: [frame("turn_error", { message: "failed" })] }),
+    w: () => ({ status: "running", content: null, log: [frame("user_message", { content: "hi" })] }),
+    f: (n) => ({ status: "running", content: null, log: [frame("final_message", { content: `log ${n}` })] }),
+    x: () => ({ status: "running", content: null, log: [frame("turn_error", { message: "failed" })] }),
+    p: (n) => ({ status: "completed", content: { format: "assistant-turn-v1", text: `page ${n}` }, log: [] }),
+    // A page saved this message: its content claims to be an answer, but its row has no run.
+    c: (n) => ({ ...ended(`row ${n}`), log: [frame("final_message", { content: `log ${n}` })], noRun: true }),
+    // null: the read of the log fails.
+    "!": () => ({ status: "completed", content: null, log: null }),
+  };
+  const READS: Array<{ name: string; answers: string; gives: string; reads: number[]; stores?: unknown[] }> = [
+    { name: "eleven, and every log is gone", answers: "r".repeat(11), gives: "R".repeat(11), reads: [] },
+    { name: "twelve, and every log is gone", answers: "r".repeat(12), gives: "R".repeat(12), reads: [] },
+    { name: "eleven only in the log: ten reads, as before", answers: "l".repeat(11), gives: "." + "L".repeat(10), reads: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+    { name: "three only in the log, before nine with a text", answers: "lll" + "r".repeat(9), gives: "LLL" + "R".repeat(9), reads: [1, 2, 3] },
+    { name: "eleven only in the log, one before each of eleven with a text", answers: "lr".repeat(11), gives: ".R" + "LR".repeat(10), reads: [3, 5, 7, 9, 11, 13, 15, 17, 19, 21] },
+    { name: "a text in both places", answers: "bb", gives: "RR", reads: [] },
+    { name: "messages of a page that claim to be answers, beside two answers", answers: "crcl", gives: ".R.L", reads: [4] },
+    {
+      name: "one of each kind", answers: "rl-ewfxp!", gives: "RL.ewLe..", reads: [2, 3, 4, 5, 6, 7, 8, 9],
+      stores: [["turn 6", ended("log 6")], ["turn 7", { status: "error" }]],
+    },
+  ];
+
+  it("assistant_thread_get reads the row of every answer, and the log only of the last ten without a text", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.getAssistantThread.mockReturnValue(thread());
+    const found: unknown[] = [];
+    for (const { name, answers } of READS) {
+      const given = [...answers].map((letter, at) => ANSWERS[letter](at + 1));
+      // Each question claims to be an answer too: the first without a run, the next with one, and so on.
+      mocks.listAssistantTurns.mockReturnValue(given.flatMap(({ status, content, noRun }, at) => [
+        { id: `question ${at + 1}`, runId: at % 2 === 0 ? null : `run of question ${at + 1}`, role: "user", ...ended(`question ${at + 1}`) },
+        { id: `turn ${at + 1}`, runId: noRun ? null : `run ${at + 1}`, role: "assistant", status, content },
+      ]));
+      const reads: number[] = [];
+      mocks.readRecentRunEventsReverse.mockImplementation(async (runId: string) => {
+        const n = Number(runId.slice("run ".length));
+        reads.push(n);
+        const { log } = given[n - 1];
+        if (log === null) throw new Error("no log");
+        return log;
+      });
+      mocks.updateAssistantTurn.mockClear();
+      const out = await call("assistant_thread_get", { threadId: "thread-1" }, memberFrame);
+      const turns = out.turns as Array<{ role: string; status: string; text?: string }>;
+      const letters = turns.filter((turn) => turn.role === "assistant").map(({ status, text }, at) => {
+        if (status === "completed" && text === `row ${at + 1}`) return "R";
+        if (status === "completed" && text === `log ${at + 1}`) return "L";
+        if (text !== undefined) return `<${status} ${text}>`;
+        return { completed: ".", error: "e", running: "w" }[status];
+      });
+      const stores = mocks.updateAssistantTurn.mock.calls;
+      expect(turns.filter((turn) => turn.role === "user" && "text" in turn)).toEqual([]);
+      found.push({ name, answers, gives: letters.join(""), reads, ...(stores.length > 0 ? { stores } : {}) });
+    }
+    expect(found).toEqual(READS);
+  });
+
+  type Send = (event: string, data: unknown) => void;
+  const says = (send: Send) => send("text", { content: "hello" });
+  const ENDS: Array<{ name: string; assistant: (send: Send) => void; refuses?: (attempt: number, text: boolean) => boolean; steps: string[] }> = [
+    {
+      name: "a text", assistant: says,
+      steps: ["stored: completed hello", "log: final_message", "read: completed hello", "log is gone", "read: completed hello"],
+    },
+    {
+      name: "tools and no word", assistant: (send) => send("tool_result", { name: "search", resultLabel: "3 found" }),
+      steps: [
+        "stored: completed The assistant completed the following actions:\n- search: 3 found", "log: final_message",
+        "read: completed The assistant completed the following actions:\n- search: 3 found", "log is gone",
+        "read: completed The assistant completed the following actions:\n- search: 3 found",
+      ],
+    },
+    {
+      name: "a text, then an error", assistant: (send) => { says(send); send("error", { message: "late" }); },
+      steps: ["stored: completed hello", "log: final_message", "read: completed hello", "log is gone", "read: completed hello"],
+    },
+    {
+      name: "nothing at all", assistant: () => {},
+      steps: ["stored: completed", "log: final_message", "read: completed ", "log is gone", "read: completed"],
+    },
+    {
+      name: "a failure", assistant: () => { throw new Error("broken"); },
+      steps: ["stored: error", "log: turn_error", "read: error", "log is gone", "read: error"],
+    },
+    {
+      name: "the database refuses the text", assistant: says, refuses: (_attempt, text) => text,
+      steps: ["refused: completed hello", "stored: completed", "log: final_message", "read: completed hello", "log is gone", "read: completed"],
+    },
+    {
+      name: "the database refuses the end twice, and the next read stores it", assistant: says, refuses: (attempt) => attempt <= 2,
+      steps: ["refused: completed hello", "refused: completed", "log: final_message", "stored: completed hello", "read: completed hello", "log is gone", "read: completed hello"],
+    },
+    {
+      name: "the same, and the read cannot store the text", assistant: says, refuses: (attempt, text) => text || attempt <= 2,
+      steps: ["refused: completed hello", "refused: completed", "log: final_message", "refused: completed hello", "stored: completed", "read: completed hello", "log is gone", "read: completed"],
+    },
+    {
+      name: "the database refuses everything", assistant: says, refuses: () => true,
+      steps: ["refused: completed hello", "refused: completed", "log: final_message", "refused: completed hello", "refused: completed", "read: completed hello", "log is gone", "read: running"],
+    },
+  ];
+
+  it("assistant_send stores the text with the end, and a text that is refused never keeps an answer open", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const found: unknown[] = [];
+    for (const { name, assistant, refuses = () => false } of ENDS) {
+      const steps: string[] = [];
+      const rows: Array<Record<string, unknown>> = [];
+      let log: Entry[] = [];
+      let attempt = 0;
+      mocks.appendAssistantTurn.mockImplementation((input: Record<string, unknown>) => {
+        const row = { id: `turn-${rows.length + 1}`, content: null, ...input };
+        rows.push(row);
+        return row;
+      });
+      mocks.updateAssistantTurn.mockImplementation((id: string, patch: { status: string; content?: { text: string } }) => {
+        attempt += 1;
+        const what = [patch.status, patch.content?.text].filter((part) => part !== undefined).join(" ");
+        if (refuses(attempt, patch.content !== undefined)) {
+          steps.push(`refused: ${what}`);
+          throw new Error("refused");
+        }
+        Object.assign(rows.find((row) => row.id === id) as object, patch);
+        steps.push(`stored: ${what}`);
+      });
+      mocks.xaddRunEvent.mockImplementation(async (_runId: string, event: Record<string, unknown>) => {
+        if (event.type !== "user_message") steps.push(`log: ${String(event.type)}`);
+        log.unshift({ id: `${log.length + 1}-1`, event });
+        return "1-1";
+      });
+      mocks.readRecentRunEventsReverse.mockImplementation(async () => log);
+      mocks.runAssistantTurn.mockImplementation(async (_config: unknown, args: { send: Send }) => assistant(args.send));
+      mocks.getAssistantThread.mockReturnValue(null);
+      await call("assistant_send", { handle: "cinatra", message: "hi" }, memberFrame);
+
+      mocks.getAssistantThread.mockReturnValue(thread());
+      mocks.listAssistantTurns.mockImplementation(() => rows.map((row) => ({ ...row })));
+      const read = async () => {
+        const out = await call("assistant_thread_get", { threadId: "thread-1" }, memberFrame);
+        const { status, text } = (out.turns as Array<{ status: string; text?: string }>)[1];
+        steps.push(`read: ${[status, text].filter((part) => part !== undefined).join(" ")}`);
+      };
+      await read();
+      log = [];
+      steps.push("log is gone");
+      await read();
+      found.push({ name, steps });
+    }
+    expect(found).toEqual(ENDS.map(({ name, steps }) => ({ name, steps })));
   });
 });
 

@@ -73,18 +73,10 @@ describe("OBJECT_TYPE_FAMILY locked set", () => {
   });
 
   it("maps every asset type to the asset family", () => {
-    // Legacy @cinatra-ai/asset-blog:* types are excluded; the asset family is
-    // the canonical @cinatra-ai/assets:* model written by the current source
-    // of truth plus the agent-memory concept type (cinatra#1376 — content
-    // category, asset UI-family).
-    expect(objectTypeIdsForFamily("asset").sort()).toEqual(
-      [
-        "@cinatra-ai/assets:blog-project",
-        "@cinatra-ai/assets:blog-idea",
-        "@cinatra-ai/assets:blog-post",
-        "@cinatra-ai/memory:concept",
-      ].sort(),
-    );
+    // The asset family of the locked set has one id, the agent-memory concept
+    // type (cinatra#1376 — content category, asset UI-family). The three blog
+    // ids are not in it (cinatra#4864).
+    expect(objectTypeIdsForFamily("asset")).toEqual(["@cinatra-ai/memory:concept"]);
   });
 
   it("maps the memory concept type to the asset family (cinatra#1376)", () => {

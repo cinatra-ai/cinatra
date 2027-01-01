@@ -3,7 +3,8 @@
  *
  * What a stand-in cannot show: that the index lets one of many claims win, that an answer
  * whose server was KILLED (a second process, SIGKILL) is closed by the next claim, that
- * nobody can write into an answer that was closed, and what a save of the page can write.
+ * nobody can write into an answer that was closed, which text Postgres refuses, and what a
+ * save of the page can write.
  *
  *   SUPABASE_DB_URL=<scratch DSN> pnpm test:server-owned-answer
  */
@@ -27,11 +28,18 @@ const ROOT = path.resolve(__dirname, "../../..");
 const SCHEMA = `t7964a_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 const TURNS = `"${SCHEMA}"."assistant_turns"`;
 const THREADS = `"${SCHEMA}"."assistant_threads"`;
-/** Short, so that a test can wait for the end of a lease. */
-const LEASE_MS = 1_500;
+/** Short, so that a test can wait for the end of a lease, and twenty renewals long, so that
+ *  a slow machine does not end one. */
+const LEASE_MS = 3_000;
 const NOBODY: Owner = { ownerUserId: null, teamId: null };
 const MINE: Owner = { ownerUserId: "u-1", teamId: null };
 const LOST = { status: "error", end_reason: "lost", content: null, answer_slot: "conversation", lease_expires_at: null };
+type End = Omit<Parameters<Store["endAnswer"]>[0], "runId">;
+const text = (content: string) => ({ format: "assistant-turn-v1", role: "assistant", content }) as End["content"];
+const [DONE, HALF, NO_TEXT, REFUSED]: End[] = [
+  { status: "completed", content: text("All") }, { status: "error", content: text("Half") }, { status: "error" },
+  { status: "completed", content: text("Hi \u0000") },
+] as End[];
 
 let db: Client;
 let store: Store;
@@ -153,12 +161,15 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const first = await start(threadId, { leaseMs: 60_000 });
     const second = start(threadId, { leaseMs: 60_000 });
     await delay(400);
+    const from = performance.now();
     expect(await store.endAnswer({ runId: first, status: "completed", content: { content: "All" } })).toBe(true);
     const third = second.then(() => start(threadId, { leaseMs: 60_000 }));
     const left = await second;
     await delay(400);
     expect(await store.renewAnswer(left, { left: true })).toBe(true);
     const last = await third;
+    // Two looks and the pause between them, not the end of a lease.
+    expect(performance.now() - from).toBeLessThan(5_000);
     // It goes on beside the next one. A late renewal gives it no lease again, and it is stored at its end.
     expect(await store.renewAnswer(left, { left: false })).toBe(true);
     expect(await row(left)).toEqual({ status: "running", end_reason: null, content: null, answer_slot: null, lease_expires_at: null });
@@ -205,8 +216,10 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     await start(later, { checked, leaseMs: 60_000 });
     const waiting = claim(later, { checked });
     await delay(300);
+    await db.query("BEGIN"); // So that no look of the claim falls between the two.
     await db.query(`DELETE FROM ${THREADS} WHERE id = $1`, [later]);
     if (now) await conversation(now, { id: later });
+    await db.query("COMMIT");
     expect((await waiting).kind).toBe(kind);
     expect(await count(later)).toBe(kind === "started" ? 1 : 0);
   });
@@ -231,14 +244,36 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await count(threadId)).toBe(1);
   });
 
-  it("says which text it refuses, and still takes the state alone", async () => {
-    const runId = await start(await conversation());
-    await expect(store.endAnswer({ runId, status: "completed", content: { content: "Hi \u0000" } })).rejects.toMatchObject({ code: "22P05" });
-    expect(await store.endAnswer({ runId, status: "error" })).toBe(true);
-    expect(await row(runId)).toMatchObject({ status: "error", end_reason: "error", content: null });
+  /** Each end that is given, one after the other: what the caller hears, and the row after it. */
+  it.each<[string, string | null, End[], Array<[heard: boolean | string, row: string]>]>([
+    ["one end", null, [DONE], [[true, "completed, done, All"]]],
+    ["an end without a text", null, [NO_TEXT], [[true, "error, error, no text"]]],
+    ["the same end again, for a reply that was lost", null, [DONE, DONE, HALF],
+      [[true, "completed, done, All"], [true, "completed, done, All"], [false, "completed, done, All"]]],
+    ["another end after the first one", null, [HALF, DONE, { status: "error", content: text("More") }],
+      [[true, "error, error, Half"], [false, "error, error, Half"], [false, "error, error, Half"]]],
+    ["a text that Postgres refuses, and then the state alone", null, [REFUSED, NO_TEXT],
+      [["22P05", "running, no reason, no text"], [true, "error, error, no text"]]],
+    ["an answer that a claim closed as lost", `UPDATE ${TURNS} SET status = 'error', end_reason = 'lost' WHERE thread_id = $1`, [HALF, NO_TEXT],
+      [[false, "error, lost, no text"], [false, "error, lost, no text"]]],
+    ["an answer whose conversation was deleted", `DELETE FROM ${THREADS} WHERE id = $1`, [DONE, NO_TEXT], [[false, "no row"], [false, "no row"]]],
+  ])("is ended once, and its caller hears whether the row has it: %s", async (_name, before, ends, expected) => {
+    const threadId = await conversation();
+    const [runId, otherRun] = [await start(threadId), await start(await conversation(), { leaseMs: 60_000 })];
+    if (before) await db.query(before, [threadId]);
+    const other = await row(otherRun);
+    const found: Array<[boolean | string, string]> = [];
+    for (const end of ends) {
+      const heard = await store.endAnswer({ runId, ...end }).catch((err: { code: string }) => err.code);
+      const now = await row(runId);
+      found.push([heard, now ? `${now.status}, ${now.end_reason ?? "no reason"}, ${now.content?.content ?? "no text"}` : "no row"]);
+    }
+    expect(found).toEqual(expected);
+    expect(await row(otherRun)).toEqual(other);
   });
 
-  // Only a claim gives a row a run, a place and a lease. A save of the page writes rows too.
+  // A place and a lease come only from a claim, and a run id only from the server. A save of
+  // the page writes rows too, but none of these three.
   it.each([["user", 1], ["assistant", 1], ["system", 0]])("takes no saved message of the role %s for a running answer, whatever it says of itself", async (role, rows) => {
     const { buildAssistantThreadMirrorQueries } = await import("@/lib/project-inheritance");
     const threadId = `t-${randomUUID()}`;

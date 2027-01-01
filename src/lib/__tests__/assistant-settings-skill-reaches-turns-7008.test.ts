@@ -40,6 +40,7 @@ const HELPER_SKILL = "@acme-made-up/skills:for-the-helper";
 const TEAM_SKILL = "@acme-made-up/skills:for-my-team";
 const OTHERS_SKILL = "@acme-made-up/skills:for-another-person";
 const OTHER_TEAM_SKILL = "@acme-made-up/skills:for-another-team";
+const PROJECT_SKILL = "@acme-made-up/skills:for-the-project";
 const CHAT_CORE_SKILL = "@cinatra-ai/chat:chat-assistant-core";
 
 type Row = {
@@ -59,6 +60,10 @@ const state = vi.hoisted(() => ({
   // assistant_threads, by id.
   threads: new Map<string, Record<string, unknown>>(),
   delivered: [] as string[][],
+  // The status each answer on the chat road is stored with when it ends.
+  ended: [] as unknown[],
+  // The projects user_me can read.
+  readable: [] as string[] | null,
 }));
 
 // --- the one assignment table, written by the page and read by the turn ------
@@ -132,6 +137,10 @@ vi.mock("@/lib/postgres-sync", () => ({
       if (/INSERT INTO [^(]*"assistant_turns"/.test(text)) {
         return { rows: [{ id: "turn-row", role: "assistant", status: "running" }], rowCount: 1 };
       }
+      if (/UPDATE [^ ]*"assistant_turns" SET .*status = \$1/.test(text)) {
+        state.ended.push(values[0]);
+        return { rows: [], rowCount: 1 };
+      }
       if (/INSERT INTO [^(]*"assistant_threads"/.test(text)) {
         const row = {
           id,
@@ -159,6 +168,14 @@ vi.mock("@/lib/postgres-sync", () => ({
       if (/assignment_scope_snapshot IS NULL AS can_freeze/.test(text)) result.can_freeze = sqlNull;
       return { rows: [result], rowCount: 1 };
     }),
+}));
+
+// An answer on the chat road (cinatra#7964): its place is free.
+vi.mock("@/lib/assistant-answer-store", () => ({
+  ANSWER_RENEW_MS: 3_000,
+  claimAnswer: async () => ({ kind: "started", runId: "run-row", turnId: "turn-row" }),
+  renewAnswer: async () => true,
+  endAnswer: async ({ status }: { status: string }) => state.ended.push(status) > 0,
 }));
 
 vi.mock("@cinatra-ai/agents", () => {
@@ -297,22 +314,25 @@ vi.mock("@/lib/auth-session", () => ({
     sessionOrgId: "org_acme",
   }),
   isPlatformAdmin: () => false,
+  resolveActorGrantsForUserInOrg: async (userId: string, orgId: string) => {
+    if (!state.readable) throw new Error("the rights cannot be read");
+    const readable = userId === "user_me" && orgId === "org_acme" ? state.readable : [];
+    return {
+      teamIds: [],
+      projectGrants: readable.map((projectId) => ({ projectId, effectiveRole: "read", accessSource: "user" })),
+    };
+  },
 }));
-// The place of the answer (cinatra#7964): it is free.
-vi.mock("@/lib/assistant-answer-store", () => ({
-  ANSWER_RENEW_MS: 3_000,
-  claimAnswer: async () => ({ kind: "started", runId: "run-row", turnId: "turn-row" }),
-  renewAnswer: async () => true,
-  endAnswer: async () => true,
-}));
-// The event log. The tail ends at once; the harness then waits for the turn.
+// The event log. The page reads the end at once; the harness then waits for the turn.
 vi.mock("@cinatra-ai/a2a", () => ({
   xaddRunEvent: async () => "1-1",
   expireRunStream: async () => undefined,
   readRecentRunEventsReverse: async () => [],
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
-  subscribeToAgUiEventsWithId: async function* () {},
+  subscribeToAgUiEventsWithId: async function* () {
+    yield { id: "1-0", event: { type: "RUN_FINISHED" } };
+  },
 }));
 // The handle registry and the audience behind `assistant_send`.
 vi.mock("@/lib/better-auth-db", () => ({
@@ -453,6 +473,7 @@ async function offeredInTurn(
 /** The skills MY next turn in this thread is offered on the chat road. */
 async function offeredInChatTurn(threadId: string): Promise<string[]> {
   state.delivered = [];
+  state.ended = [];
   const authz = authorizeThreadForTurn({
     threadId,
     callerId: ME,
@@ -486,6 +507,7 @@ async function offeredInChatTurn(threadId: string): Promise<string[]> {
       }),
   });
   await response.text();
+  expect(state.ended).toEqual(["completed"]);
   expect(state.delivered).toHaveLength(1);
   return state.delivered[0];
 }
@@ -500,11 +522,16 @@ async function offeredInAssistantSend(userId: string, threadId?: string): Promis
       if (name === "assistant_send") send = handler;
     },
   } as unknown as McpRuntimeToolServer);
+  const log = vi.spyOn(console, "warn");
   const out = await mcpRequestContextStorage.run(
     { userId, orgId: ORG, platformRole: "member" } as never,
     () => send!({ handle: "cinatra", message: "hi", ...(threadId ? { threadId } : {}) }),
   );
   expect(out.structuredContent.status).toBe("completed");
+  // An error after the first text also answers "completed"; only the log names it.
+  const errors = log.mock.calls.map((call) => String(call[0]));
+  log.mockRestore();
+  expect(errors.filter((line) => line.includes("runtime error("))).toEqual([]);
   expect(state.delivered).toHaveLength(1);
   return state.delivered[0];
 }
@@ -672,6 +699,34 @@ describe("the scopes of the conversation, on every road that opens or continues 
     expect(await composerManifest()).toEqual(expected);
     expect(await offeredInChatTurn(THREAD)).toEqual(expected);
     expect(await offeredInAssistantSend(ME, THREAD)).toEqual(expected);
+  });
+});
+
+describe("the project of the conversation", () => {
+  it("its skills are offered in a chat, in assistant_send and in the manifest only while the person can read it, and a failed read of the project rights ends no turn", async () => {
+    await assign("cinatra-ai", "cinatra", BUILT_IN_SKILL);
+    state.rows.push({
+      ...(state.rows[0] as Row),
+      skillId: PROJECT_SKILL,
+      scopeKind: "project",
+      scopeId: "garden",
+    });
+    addThread(buildAssignmentScopeSnapshot({
+      orgId: ORG,
+      projectId: "garden",
+      teamIds: [],
+      originatingHumanUserId: ME,
+    }));
+    const { skillIds } = await getCinatraAssistantRuntimeConfig();
+    // `null`: the read of the rights fails.
+    for (const readable of [["garden"], ["pond"], null, ["garden"]]) {
+      state.readable = readable;
+      const offered = readable?.includes("garden") ? [PROJECT_SKILL] : [];
+      const expected = [...skillIds, ...offered, BUILT_IN_SKILL];
+      expect(await offeredInChatTurn(THREAD)).toEqual(expected);
+      expect(await offeredInAssistantSend(ME, THREAD)).toEqual(expected);
+      expect(await composerManifest()).toEqual(expected);
+    }
   });
 });
 

@@ -13,7 +13,9 @@ const file = (path, content) => ({ path, bytes: Buffer.from(content) });
 const scan = async (path, content) => (await checkSubmissionFiles([file(path, content)])).findings;
 const script = (path, name) => ({ rule: "install.lifecycle-script", file: path, severity: "error", detail: `Remove scripts.${name}: a package runs nothing when it is installed.` });
 const machine = (path) => ({ rule: "install.machine-code", file: path, severity: "error", detail: "Remove native build files and compiled programs from the package." });
-const secret = (path, line) => ({ rule: "secrets.key-in-package", file: path, line, severity: "error", detail: "Remove the token or key from the package and make it invalid where it was issued." });
+// The finding of a key shows these paths; for any other one the number of the entry in the list stands.
+const SHOWN = ["package.json", "README.md", ".npmrc", ".env"];
+const secret = (path, line, entry = 1) => ({ rule: "secrets.key-in-package", file: SHOWN.includes(path) ? path : `(entry ${entry} of the file list)`, line, severity: "error", detail: "Remove the token or key from the package and make it invalid where it was issued." });
 // Made-up values, put together here so that no file of this repository holds one.
 const token = (mark = "") => ["gh", "p_", (mark + "a8Zq1R".repeat(6)).slice(0, 36)].join("");
 const NPM_LINE = `${["_auth", "Token"].join("")}=`;
@@ -131,8 +133,6 @@ describe("tokens", () => {
 
   it.each([
     ["a token that is cut short", token().slice(0, 20)],
-    // Stated limits.
-    ...["https", "postgres"].map((scheme) => [`a password in an address, for ${scheme}`, [scheme, "://", "reader", ":", "q7Bz93Lw", "@", "db.made-up.net/x"].join("")]),
   ])("says nothing of %s", async (_what, text) => {
     expect(await scan("src/a.ts", text)).toEqual([]);
   });
@@ -186,6 +186,7 @@ const keyBlock = (type = "PRIVATE KEY", headers = [], size = 160) => {
 };
 const ENCRYPTED = keyBlock("RSA PRIVATE KEY", ["Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-128-CBC,0A1B2C3D4E5F60718293A4B5C6D7E8F9", ""]);
 const SHORT = keyBlock("EC PRIVATE KEY", [], 40);
+const PGP = keyBlock("PGP PRIVATE KEY BLOCK", ["Comment: Alice's backup", ""]).toSpliced(-1, 0, "=k7Q2");
 const [FIRST, ...REST] = keyBlock();
 const LAST = REST.at(-1);
 const [HALF, NEARLY] = ["k7Q2".repeat(5), "k7Q2".repeat(10).slice(1)];
@@ -194,6 +195,10 @@ describe("private keys", () => {
   it.each([
     ...["PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "OPENSSH PRIVATE KEY", "X9.42 DH PRIVATE KEY", "Made_up-kind (of 1) PRIVATE KEY"].map((type) => [`a key of the type ${type}`, keyBlock(type)]),
     ["an encrypted key with its headers", ENCRYPTED],
+    ["a PGP private key block", keyBlock("PGP PRIVATE KEY BLOCK", [], 40)],
+    ["a PGP private key block with its headers and its check sum", PGP],
+    ["a PGP private key block behind comment marks", PGP.map((line) => `# ${line}`)],
+    ["a PGP private key block in a list of texts", PGP.map((line) => `  "${line}",`)],
     ["a key with a header whose name holds other signs", keyBlock("PRIVATE KEY", ["X_Key.Id: made up"])],
     ["a key with a header behind its text", [FIRST, REST[0], "Comment: made up", LAST]],
     ["a key with a header that opens a public key", keyBlock("PRIVATE KEY", [`Comment: ${keyBlock("PUBLIC KEY")[0]}`])],
@@ -235,6 +240,11 @@ describe("private keys", () => {
     ["opening words with another key between them and their closing words", [FIRST, ENCRYPTED[0], REST[0], LAST]],
     ...[[FIRST.slice(1), ...REST], [FIRST.slice(0, -1), ...REST], [FIRST, ...REST.slice(0, -1), LAST.slice(1)], [FIRST, ...REST.slice(0, -1), LAST.slice(0, -1)]]
       .map((lines, at) => [`four hyphens in place ${at + 1} of four`, lines]),
+    ["a PGP private key block with 39 signs", keyBlock("PGP PRIVATE KEY BLOCK", [], 39)],
+    ["dots in place of the text of a PGP private key block", [PGP[0], "...", PGP.at(-1)]],
+    ["a PGP private key block with the closing words of a key without the last word", [...PGP.slice(0, -1), keyBlock("PGP PRIVATE KEY").at(-1)]],
+    ["a key with the opening words of a PGP private key block before its text", [FIRST, PGP[0], ...REST]],
+    ["a PGP public key block", keyBlock("PGP PUBLIC KEY BLOCK")],
     ["a public key", keyBlock("PUBLIC KEY")],
     ["a certificate", keyBlock("CERTIFICATE")],
   ])("says nothing of %s", async (_what, lines) => {
@@ -269,10 +279,10 @@ describe("private keys", () => {
   it.each(["", " \t ", ...JOINS.flatMap((sign) => [sign, ` ${sign}`, `${sign} `, ` \t ${sign} \t `])])("count the signs of a quoted line with %j behind it", async (behind) => {
     expect(await scan("a.txt", behindQuotes(behind))).toEqual([secret("a.txt", 1)]);
   });
-  it.each(["\\n", "\\r", "\\r\\n", "\\n\\n"])("count the signs of a quoted line that ends in %j", async (end) => {
+  it.each(["\\n", "\\r", "\\r\\n", "\\n\\n", "\\\\n", "\\r\\N"])("count the signs of a quoted line that ends in %j", async (end) => {
     expect(await scan("a.txt", behindQuotes("").replace(`"${signs(40)}"`, `"${signs(40)}${end}"`))).toEqual([secret("a.txt", 1)]);
   });
-  it.each(["\\N", "\\R", "\\r\\N", "\\t", "\\"])("count nothing in a quoted line that ends in %j", async (end) => {
+  it.each(["\\N", "\\R", "\\\\\\n", "\\t", "\\"])("count nothing in a quoted line that ends in %j", async (end) => {
     expect(await scan("a.txt", [FIRST, `"${signs(40)}${end}"`, signs(39), LAST].join("\n"))).toEqual([]);
   });
   it.each([...JOINS.flatMap((one) => JOINS.flatMap((two) => [`${one}${two}`, ` ${one} ${two} `])), ...'&|:-_)]}<>=/*#!?%x7"'])("count nothing in a quoted line with %j behind it", async (behind) => {
@@ -299,12 +309,100 @@ describe("private keys", () => {
     ["40 signs of which a line begins with two slashes, read as a comment mark", [FIRST, `//${signs(38)}`, LAST].join("\n")],
     ["quoted lines with the joining sign in front", [FIRST, `. "${signs(40)}"`, LAST].join("\n")],
     ["bare lines with a sign behind them", [FIRST, `${signs(40)}\\`, LAST].join("\n")],
-    ["a PGP private key block", keyBlock("PGP PRIVATE KEY BLOCK").join("\n")],
     ["a key without its closing words", keyBlock().slice(0, -1).join("\n")],
-    ["a key in one text with written line ends", JSON.stringify({ key: keyBlock().join("\n") })],
+    ["a slash with a backslash before it", JSON.stringify({ key: [FIRST, `/${signs(39)}`, LAST].join("\n") }).replaceAll("/", "\\/")],
+    ["line ends that are written as numbers", JSON.stringify({ key: SHORT.join("\n") }).replaceAll("\\n", "\\u000a")],
+    ["a written tab before a line", JSON.stringify({ key: [FIRST, `\t${signs(40)}`, LAST].join("\n") })],
+    ["a comment mark inside a text with written line ends", JSON.stringify({ key: [FIRST, `# ${signs(40)}`, LAST].join("\n") })],
+    ["quotes inside a text with written line ends", JSON.stringify({ key: [FIRST, `'${signs(40)}'`, LAST].join("\n") })],
+    ["a line right behind one that itself ends in a backslash", JSON.stringify({ key: [FIRST, "Comment: C:\\", signs(40), LAST].join("\n") })],
+    ["several quoted texts on one line", JSON.stringify([FIRST, signs(40), LAST])],
+    ["a line whose text begins with the opening words", `"${FIRST}\\n${signs(40)}" +\n"\\n${LAST}"`],
+    ["a line whose text goes on into the closing words", `"${FIRST}\\n" +\n"${signs(40)}\\n${LAST}"`],
   ])("do not count with %s: a stated limit", async (_what, text) => {
     expect(await scan("a.txt", text)).toEqual([]);
   });
+
+  // One text with written line ends: each row is one place where such a text stands, given the lines of the key.
+  const json = (text) => JSON.stringify({ name: "made up", key: text, more: 1 });
+  const PLACES = [
+    ["a JSON file", "a.json", (lines) => json(lines.join("\n"))],
+    ["a JSON file with a line end behind the key", "a.json", (lines) => json(`${lines.join("\n")}\n`)],
+    ["a JSON file with the other line ends", "a.json", (lines) => json(lines.join("\r\n"))],
+    ["a JSON file with the old line ends", "a.json", (lines) => json(lines.join("\r"))],
+    ["a JSON text in a JSON file", "a.json", (lines) => json(json(lines.join("\n")))],
+    ["a JSON text with the other line ends in a JSON file", "a.json", (lines) => json(json(lines.join("\r\n")))],
+    ["a settings file without quotes", ".env", (lines) => `KEY=${lines.join("\\n")}`],
+    ["a settings file with quotes", ".env", (lines) => `KEY="${lines.join("\\n")}\\n"`],
+    ["a YAML file", "a.yaml", (lines) => `key: "${lines.join("\\n")}"`],
+    ["a text of code", "src/a.ts", (lines) => `const key = '${lines.join("\\n")}\\n';`],
+    ["a comment", "src/a.ts", (lines) => `// ${lines.join("\\n")}`],
+    ["a text of code that goes on behind each line", "a.js", (lines) => `const key = "${lines.join("\\n\\\n")}";`],
+    ["a text of code with all lines between the words in one quoted text", "a.js", (lines) => `"${lines[0]}\\n" +\n  "${lines.slice(1, -1).join("\\n")}" +\n  "\\n${lines.at(-1)}"`],
+    ["a text of code with a line end before each line", "a.js", (lines) => lines.map((line) => `"\\n${line}"`).join(" +\n")],
+    ["written and real line ends", "a.txt", (lines) => lines.join("\\n\n")],
+  ];
+  const packed = (path, content) => [file("package.json", '{"name":"made-up"}'), file(path, `made up\n${content}\n`)];
+  it.each(PLACES.flatMap(([place, path, form]) => [["a key", keyBlock()], ["a short key", SHORT], ["an encrypted key", ENCRYPTED], ["a PGP private key block", PGP]]
+    .map(([what, lines]) => [`${what} in ${place}`, path, form(lines)])))("with written line ends are found: %s, on both roads, and no output holds a part of it", async (_what, path, content) => {
+    for (const [road, severity] of [["submission", "error"], ["install", "warning"]]) {
+      const answer = await checkSubmissionFiles(packed(path, content), { road });
+      expect(answer).toEqual({ findings: [{ ...secret(path, 2, 2), severity }] });
+      for (const part of ["MIIE", "k7Q2", "BEGIN", "PRIVATE"]) expect(JSON.stringify(answer)).not.toContain(part);
+    }
+  });
+  it.each(PLACES.flatMap(([place, path, form]) => [
+    ["39 signs", [FIRST, HALF, HALF.slice(1), LAST]], ["dots", [FIRST, "...", LAST]], ["words", [FIRST, "YOUR_PRIVATE_KEY_1 ".repeat(4), LAST]], ["nothing", [FIRST, LAST]],
+    ["the text of a public key", keyBlock("PUBLIC KEY")], ["the closing words of another type", [...ENCRYPTED.slice(0, -1), LAST]],
+  ].map(([what, lines]) => [`${what} in ${place}`, path, form(lines)])))("with written line ends are not reported for %s", async (_what, path, content) => {
+    for (const road of ["submission", "install"]) expect(await checkSubmissionFiles(packed(path, content), { road })).toEqual({ findings: [] });
+  });
+
+  // One or two backslashes and a small n or r end a line; no other row of backslashes and no other sign does.
+  const ENDS = [1, 2, 3, 4, 5, 6].flatMap((count) => ["n", "r", "N", "R", "t", "f", "x0a", "u000a", "012"].map((sign) => ["\\".repeat(count) + sign, count <= 2 && /[nr]/.test(sign)]));
+  it.each([...ENDS, ["\\ n", false], ["%0A", false], ["&#10;", false]])("read %j as a written line end: %s", async (end, counts) => {
+    const reported = counts ? [secret("a.txt", 1)] : [];
+    expect(await scan("a.txt", `${FIRST}${end}${signs(40)}\\n${LAST}`), "before the text of the key").toEqual(reported);
+    expect(await scan("a.txt", `${FIRST}\\n${signs(40)}${end}${LAST}`), "behind the text of the key").toEqual(reported);
+    expect(await scan("a.txt", `${FIRST}\\n${signs(20)}${end}${signs(20)}\\n${LAST}`), "in the text of the key").toEqual(reported);
+    expect(await scan("a.txt", `${FIRST}${end}${signs(39)}\\n${LAST}`), "before 39 signs").toEqual([]);
+  });
+
+  it.each([
+    ...[" ", "    ", "\t"].flatMap((blank) => [
+      [`with ${JSON.stringify(blank)} around each line`, (key) => `"${[FIRST, key, LAST].join(`${blank}\\n${blank}`)}"`],
+      [`with ${JSON.stringify(blank)} inside the quotes of a line`, (key) => [FIRST, `"${blank}${key}${blank}",`, LAST].join("\n")],
+    ]),
+    ...["Comment: Alice's backup", 'Comment: the "old" key', "Comment: a `made` up key", "Comment: C:\\"].flatMap((header) => [
+      [`behind the header ${header} in a JSON file`, (key) => json([FIRST, header, "", key, LAST].join("\n"))],
+      [`behind the header ${header} in a JSON text in a JSON file`, (key) => json(json([FIRST, header, "", key, LAST].join("\n")))],
+      [`behind the header ${header} and a blank line in one quoted line`, (key) => [FIRST, `${JSON.stringify(`${header}\n\n${key}`)},`, LAST].join("\n")],
+    ]),
+  ])("are found %s, with 40 signs and not with 39", async (_what, form) => {
+    expect(await scan("a.txt", form(signs(40)))).toEqual([secret("a.txt", 1)]);
+    expect(await scan("a.txt", form(signs(39)))).toEqual([]);
+  });
+
+  it.each([
+    ["code that puts a key together", `const key = "${FIRST}\\n" + body + "\\n${LAST}\\n", mark = "${signs(40)}";`],
+    ["code that takes the words away", `key.replace("${FIRST}\\n", "").replace("\\n${LAST}", ""); // ${signs(40)}`],
+    ["a path of a Windows computer in a JSON text", `${FIRST}\\nC:\\\\\\\\n${signs(40)}\\n${LAST}`],
+  ])("are not reported for %s", async (_what, content) => {
+    expect(await scan("a.js", content)).toEqual([]);
+  });
+
+  it("are two findings when two keys stand in one JSON file, each on its line", async () => {
+    expect(await scan("a.json", JSON.stringify({ a: keyBlock().join("\n"), b: PGP.join("\n") }, null, 2))).toEqual([secret("a.json", 2), secret("a.json", 3)]);
+  });
+
+  it("are searched in one line with ten million signs of written line ends, blanks, backslashes or quotes, within the time of a test", async () => {
+    for (const filler of ["\\n", " ", "\\", "\\\\n ", '" ']) {
+      const long = filler.repeat(10_000_000 / filler.length);
+      expect(await scan("a.txt", `"${FIRST}${long}?\\n${signs(39)}\\n${LAST}"`)).toEqual([]);
+      expect(await scan("a.txt", `"${FIRST}${long}?\\n${signs(40)}\\n${LAST}"`)).toEqual([secret("a.txt", 1)]);
+      expect(await scan("a.txt", `${FIRST}\n"${long}?\n${LAST}`)).toEqual([]);
+    }
+  }, 60_000);
 
   it("are reported each on its line, beside a token and behind opening words alone, in a README and in a test file, also when they are marked as an example", async () => {
     const marked = keyBlock("PRIVATE KEY", ["Comment: example"]);
@@ -336,7 +434,7 @@ describe("private keys", () => {
     const keys = `${SHORT.join("\n")}\n`.repeat(600);
     const { findings } = await checkSubmissionFiles([file("a.txt", keys + token()), file("b.txt", `${token()}\n${keys}`)]);
     const at = (count, from) => Array.from({ length: count }, (_, n) => from + n * SHORT.length);
-    expect(findings).toEqual([...at(600, 1).concat(600 * SHORT.length + 1).map((line) => secret("a.txt", line)), ...[1, ...at(398, 2)].map((line) => secret("b.txt", line))]);
+    expect(findings).toEqual([...at(600, 1).concat(600 * SHORT.length + 1).map((line) => secret("a.txt", line)), ...[1, ...at(398, 2)].map((line) => secret("b.txt", line, 2))]);
   });
 });
 
@@ -345,7 +443,7 @@ describe("a path that holds a token itself", () => {
     const folder = `src/a-${token()}`;
     const files = [file(`${folder}/package.json`, '{"scripts":{"install":"run"}}'), file(`${folder}/b.txt`, token()), file("a.txt", token()), file(`${folder}/binding.gyp`, "{}"), file(`${NPM_LINE}x/c.node`, "")];
     expect((await checkSubmissionFiles(files)).findings).toEqual([
-      machine("(entry 5 of the file list)"), secret("a.txt", 1), secret("(entry 2 of the file list)", 1), machine("(entry 4 of the file list)"), script("(entry 1 of the file list)", "install"),
+      machine("(entry 5 of the file list)"), secret("a.txt", 1, 3), secret(`${folder}/b.txt`, 1, 2), machine("(entry 4 of the file list)"), script("(entry 1 of the file list)", "install"),
     ]);
   });
   it("is replaced in an error, also when the token is marked as an example", async () => {
@@ -409,13 +507,13 @@ describe("a file that is read in parts", () => {
       const { pieces, findings } = await watched(files);
       return [pieces.map(([path]) => path), findings.map(({ file: path, line }) => `${path}:${line}`)];
     };
-    const lines = (path, count) => Array.from({ length: count }, (_, at) => `${path}:${at + 1}`);
+    const lines = (entry, count) => Array.from({ length: count }, (_, at) => `(entry ${entry} of the file list):${at + 1}`);
     // The first part holds more than 1,000 tokens, and the text has several parts.
-    expect(await run(file("a", tokens(5000)), file("b", token()))).toEqual([["a"], lines("a", 1000)]);
-    expect(await run(file("a", tokens(600)), file("b", tokens(600)), file("c", token()))).toEqual([["a", "b"], [...lines("a", 600), ...lines("b", 400)]]);
+    expect(await run(file("a", tokens(5000)), file("b", token()))).toEqual([["a"], lines(1, 1000)]);
+    expect(await run(file("a", tokens(600)), file("b", tokens(600)), file("c", token()))).toEqual([["a", "b"], [...lines(1, 600), ...lines(2, 400)]]);
     // One token fewer, and the next file is searched. Tokens that are marked as an example do not count.
-    expect(await run(file("a", tokens(999)), file("b", token()))).toEqual([["a", "b"], [...lines("a", 999), "b:1"]]);
-    expect((await run(file("README", tokens(5000, "fake") + token())))[1]).toEqual(["README:5001"]);
+    expect(await run(file("a", tokens(999)), file("b", token()))).toEqual([["a", "b"], [...lines(1, 999), ...lines(2, 1)]]);
+    expect((await run(file("README", tokens(5000, "fake") + token())))[1]).toEqual(["(entry 1 of the file list):5001"]);
   });
 });
 
@@ -427,4 +525,205 @@ it.each([["the content", "a.txt"], ["the path", ".npmrc"]])("ends with an error 
   };
   expect(await withDetector(fails, () => checkSubmissionFiles([file("a.txt", WORD)]).then(() => null, (reason) => `${reason.stack} ${Reflect.ownKeys(reason).sort()}`)))
     .toMatch(/^Error: the search for tokens and keys failed in entry 1 of the file list; the check fails closed\.\n(?![^]*kumquat)[^]* message,stack$/);
+});
+
+// Made-up values, put together here: an address with a password, the two Google forms and a password.
+// No address with a password is written whole in this file, so that no secret scan takes one for a real one.
+const SLASHES = [":", "//"].join("");
+const address = (password, { scheme = "postgres", user = "reader", host = "db.made-up.net/x" } = {}) => [scheme, SLASHES, user, ":", password, "@", host].join("");
+const PASSWORD = ["q7Bz", "93Lw"].join("");
+const dotted = (...parts) => parts.join(".");
+const googleKey = (size = 35) => ["AI", "za", "Sy7_q-Zk".repeat(5).slice(0, size)].join("");
+const clientSecret = (size = 28) => ["GOC", "SPX-", "k7_Q-2zR".repeat(4).slice(0, size)].join("");
+
+describe("Google keys", () => {
+  it.each([
+    ["an API key in code", "src/a.ts", () => `const key = "${googleKey()}";`],
+    ["an API key in a settings file", ".env", () => `GOOGLE_API_KEY=${googleKey()}`],
+    ["an API key as a setting of an address", "a.txt", () => `https://made-up.net/v1?key=${googleKey()}&x=1`],
+    ["the secret of an OAuth client", "a.json", () => JSON.stringify({ client_secret: clientSecret() })],
+    ["a key inside a longer name", "a.txt", () => `made-${googleKey()}-up`],
+    ["a key behind a written line end", "a.json", () => JSON.stringify({ text: `made up\n${clientSecret()}` })],
+    ["a key in a README, without a mark", "README.md", () => googleKey()],
+    ["a key behind a JSON escape", "a.json", () => `"https://made-up.net/js?key\\u003d${googleKey()}"`],
+    ["a key behind an escape of an address", "a.txt", () => `next=key%3D${googleKey()}`],
+    ["a key behind an escape of a text of code", "a.ts", () => `const url = "https://made-up.net/?key\\x3d${googleKey()}";`],
+    ["a key behind the start of one that is none", "a.txt", () => `AIza-${googleKey()}`],
+  ])("reports %s with its line", async (_what, path, text) => {
+    expect(await scan(path, `made up\n${text()}\n`)).toEqual([secret(path, 2)]);
+  });
+
+  it.each([
+    ["an API key that is one sign short", "a.ts", googleKey(34)],
+    ["an API key that goes on by one letter", "a.ts", `${googleKey()}k`],
+    ["an API key inside a longer word", "a.ts", `k${googleKey()}`],
+    ["a client secret that is one sign short", "a.ts", clientSecret(27)],
+    ["a key marked as an example in a README", "README.md", ["AI", "za", "x".repeat(35)].join("")],
+    ["a secret marked as an example in a test file", "a.test.ts", ["GOC", "SPX-", "example-".repeat(4).slice(0, 28)].join("")],
+  ])("says nothing of %s, and reports the whole key beside it", async (_what, path, not) => {
+    expect(await scan(path, `${not}\n${googleKey()}`)).toEqual([secret(path, 2)]);
+  });
+
+  it("are reported in a README behind the start of one that is marked as an example", async () => {
+    expect(await scan("README.md", `AIza-example-id-${googleKey()}`)).toEqual([secret("README.md", 1)]);
+  });
+
+  it("are reported one by one, and once where one is the password of an address", async () => {
+    expect(await scan("a.txt", `${googleKey()} ${clientSecret()}`)).toEqual([secret("a.txt", 1), secret("a.txt", 1)]);
+    expect(await scan("a.txt", `made up\n${address(googleKey())}`)).toEqual([secret("a.txt", 2)]);
+  });
+});
+
+describe("passwords in addresses", () => {
+  it.each([
+    ...["http", "https", "ftp", "postgresql", "mysql", "jdbc:mysql", "mariadb", "mongodb", "mongodb+srv", "amqps", "git+https"].map((scheme) => [`a ${scheme} address`, address(PASSWORD, { scheme })]),
+    ["a database without a user", address(PASSWORD, { scheme: "redis", user: "" })],
+    ["a user that is a mail address", address(PASSWORD, { scheme: "smtp", user: "a@made-up.net" })],
+    ["a password with escapes of an address", address("Ab9%40x%23q")],
+    ["a password with an @ and other signs", address("Ab9@x!q&(7)")],
+    ["a password that begins with a dollar sign and goes on", address("$Ab9-x7")],
+    ["a password of one sign", address("7")],
+    ...["change-me", "change_me", "%d", "$$DB_PASS_2", "$1", "AaAa"].map((password) => [`the password ${password}, which is no listed form`, address(password)]),
+    ["a password that differs from the name of the user in its capital letters", address("Postgres", { user: "postgres" })],
+    ["an example host with a port that is no variable", address(PASSWORD, { host: "example.com:$1" })],
+    ["a host in brackets", address(PASSWORD, { host: "[2001:db8::7]:5432/x" })],
+    ["a host with one name", address(PASSWORD, { host: "db:5432" })],
+    ["a host from a variable", address(PASSWORD, { host: "${DB_HOST}/x" })],
+    ["a host that is named in angle brackets", address(PASSWORD, { host: "<host>/x" })],
+    ["a host in other letters than of English", address(PASSWORD, { host: "bücher.made-up.net" })],
+    ["an address in bold type", `**${address(PASSWORD)}**`],
+    ["a password of digits that goes on behind an ampersand", address("2024&Secret9")],
+    ["a password with a placeholder before its at sign", address("pass@word&1")],
+    ["an address with an example address behind a colon", `${address(PASSWORD, { host: "db.made-up.net:5432" })}:ops@example.com`],
+    ["a password of many signs", address("k7Q2".repeat(300))],
+    ["a user of many signs", address(PASSWORD, { user: "u".repeat(300) })],
+    ["an address with an example address behind a semicolon", `${address(PASSWORD, { host: "db.made-up.net" })};owner=ops@example.com`],
+    ["an address with an example address behind a comma", `${address(PASSWORD, { host: "db.made-up.net" })},ops@example.com`],
+    ...[["a written line end", "\\nADMIN_EMAIL="], ["an ampersand", "&mail="], ["a bar", "|"], ["a bracket", ")"], ["an equals sign", "="]].map(([sign, joint]) =>
+      [`an address with an example address behind ${sign}`, `${address(PASSWORD, { host: "db.made-up.net:6379" })}${joint}ops@example.com`]),
+    ["an address whose scheme is a template", `\${scheme}${SLASHES}reader:${PASSWORD}@db.made-up.net`],
+    ["a host that only begins like this machine", address(PASSWORD, { host: "localhost.made-up.net" })],
+    ["a host that only ends like an example", address(PASSWORD, { host: "made-up-example.com" })],
+    ["a password that begins with the name of the user and an at sign", address("reader@Home)1")],
+    ["an address with a zone", address(PASSWORD, { host: "[fe80::1%25eth0]:6379" })],
+    ["an address that only ends like the loopback one", address(PASSWORD, { host: "[::10]:6379" })],
+    ["a host that only begins with digits and an escaped point", address(PASSWORD, { host: "0%2Emade-up.net" })],
+    ["a password that holds an at sign, this machine and a bracket", address("Ab9@localhost)")],
+    ["a host that only differs from an example one by an underscore", address(PASSWORD, { host: "db.test_:5432" })],
+    ["a host behind a full stop of another script", address(PASSWORD, { host: "localhost\u3002made-up.net" })],
+    ["a host that is named like a kind of digest", address(PASSWORD, { host: "sha256" })],
+    ["a host in double braces before a mail address of an example", [address(PASSWORD, { host: "{{host}}" }), "|ops@example.com"].join("")],
+    ["an address that maps another address than the loopback one", address(PASSWORD, { host: "[::ffff:a00:1]:6379" })],
+    ...["[::0]:6379", "[0:0:0:0:0:0:0:1]:6379", "[::ffff:7f00:1]", "127.1", "2130706433:6379", "%6Cocalhost", "localhost%2E", "localhost__"]
+      .map((host) => [`this machine written as ${host}`, address(PASSWORD, { host })]),
+    ...["test", "example:5432", "invalid"].map((host) => [`a server named ${host}`, address(PASSWORD, { host })]),
+    ["a password with an at sign behind an example mark", address("fake@7qZ89", { host: "localhost" })],
+    ["an address whose user is a variable with a variable as its default", `postgres${SLASHES}\${PGUSER:-\${USER}}:${PASSWORD}@db.made-up.net`],
+    ["an address whose user is a variable that must be set", `postgres${SLASHES}\${PGUSER:?required}:${PASSWORD}@db.made-up.net`],
+    ["a password that begins with a dollar sign and a digit", address("$7q9tP")],
+    ["an address in a JSON text whose user holds a backslash before the letter of a line end", JSON.stringify({ url: address(PASSWORD, { user: "ACME\\reader" }) })],
+    ["a password in a JSON text that holds a backslash before the letter of a line end", JSON.stringify({ url: address("Ab9\\nx7") })],
+    ["an address whose user holds a backslash", address(PASSWORD, { user: "ACME\\alice" })],
+    ["a password that only holds a variable", address("made-${PART}")],
+    ["a password between two variables", address("${A}k7Q2x${B}")],
+    ["this machine with a mail address joined to it", [`redis${SLASHES}:devpass7@localhost:6379`, "|ops@made-up.net"].join("")],
+    ["a placeholder with a mail address joined to its host", [`postgres${SLASHES}app:password@db.made-up.net`, "|ops@made-up.net"].join("")],
+    ["an example address with an example mail address joined to it", [`postgres${SLASHES}app:devpass7@example.com`, ",ops@example.org"].join("")],
+    ["a password with an at sign, for this machine", [`redis${SLASHES}reader:Ab9@k7Q2x`, "@localhost/db"].join("")],
+    ["a port with a mail address joined to it", ["http://", "made-up.net:8080", ";", "a@made-up.net"].join("")],
+    ["an address in a JSON text", JSON.stringify({ url: address(PASSWORD) })],
+    ["an address behind a written line end", JSON.stringify({ text: `made up\n${address(PASSWORD)}` })],
+  ])("reports %s", async (_what, text) => {
+    for (const path of ["a.txt", "README.md"]) expect(await scan(path, `made up\n${text}\n`)).toEqual([secret(path, 2)]);
+  });
+
+  // No row has a password that counts; the line behind it is the nearest one that does.
+  it.each([
+    ...["localhost", "localhost:5432", "a.localhost", dotted(127, 0, 0, 1), `${dotted(127, 1, 2, 3)}:80`, dotted(0, 0, 0, 0), "[::1]:5432", "[::]:6379", "host.docker.internal", "example.com", "db.example.org/x", "example.net.", "made.example", "db.test", "x.invalid", "EXAMPLE.COM", "localhost**", "localhost:$PORT", "localhost:${PORT:-5432}", "localhost:%PORT%", "localhost:{port}", "localhost:{{port}}", "localhost:$env:PORT", "localhost:${PORT:-${DB_PORT}}", "localhost:$(PORT)", "bücher.test", "db.münchen.example", "example.com)."]
+      .map((host) => [`the host ${host}`, address(PASSWORD, { host })]),
+    ...["password", "PASSWORD", "passwd", "pass", "pwd", "pw", "p", "secret", "token", "changeme", "placeholder", "example", "redacted", "x-oauth-basic",
+      "your_password", "your-db-password", "mypassword", "my_secret_here", "${DB_PASSWORD}", "{{password}}", "$DB_PASSWORD", "%DB_PASSWORD%", "%s", "%v", "%(password)s", "$env:GITHUB_TOKEN_2", "{password}", "[password]",
+      "****", "xxxx", "x", "*", "...", "aaaa", "🍒🍒🍒", "DB_PASSWORD", "READER_SECRET_KEY", "DB2_PASSWORD", "S3_SECRET_KEY", "$_TOKEN"].map((password) => [`the placeholder ${password}`, address(password)]),
+    ["a password in angle brackets", address("<password>")],
+    ["a password from a call in a template", address("${encodeURIComponent(password)}")],
+    ["texts that are put together", `"postgres://" + user + ":" + password + "@made-up.net"`],
+    ["the name of the user once more", address("postgres", { user: "postgres" })],
+    ["a user and no password", ["https://", "reader", "@made-up.net/x"].join("")],
+    ["a port, a written line end and a mail address", ["https://", "made-up.net:443", "\\nsupport@made-up.net"].join("")],
+    ["a variable with a default as the user, and no password", `ssh${SLASHES}\${GIT_USER:-git}@made-up.net/a.git`],
+    ["variables with defaults as the user and the host", `postgres${SLASHES}\${PGUSER:-postgres}@\${PGHOST:-made-up}:5432/db`],
+    ["a variable with a variable as its default, as the password", `postgres${SLASHES}reader:\${PW:-\${FALLBACK}}@db/x`],
+    ["a variable of another shell as the user and as the password", `postgres${SLASHES}$env:PGUSER:$env:PGPASSWORD@db/x`],
+    ["a variable with a default as the user and a variable as the password", `postgres${SLASHES}\${PGUSER:-app}:$PGPASSWORD@db/x`],
+    ...[["this machine", `redis${SLASHES}:devpass7@localhost`], ["an example host", `postgres${SLASHES}app:devpass7@example.com`]].map(([host, url]) =>
+      [`a default of a variable with ${host}`, `URL=\${URL:-${url}}`]),
+    ["a local address in quotes inside a script of a manifest", JSON.stringify({ dev: `psql "${address(PASSWORD, { host: "localhost:5432" })}"` })],
+    ["the digest of an image", ["docker://", "made-up:3.19@sha256:", "0a1b".repeat(16)].join("")],
+    ["no scheme before the slashes", `://reader:${PASSWORD}@made-up.net`],
+    // Stated limits.
+    ["slashes written with a backslash", address(PASSWORD).replaceAll("/", "\\/")],
+    ["a password as a setting of an address", `postgres://db.made-up.net/x?password=${PASSWORD}`],
+    ["a password in a connection text", `Server=db.made-up.net;Password=${PASSWORD};`],
+  ])("says nothing of %s, and reports the address beside it", async (_what, text) => {
+    expect(await scan("a.txt", `${text}\n${address(PASSWORD)}`)).toEqual([secret("a.txt", 2)]);
+  });
+
+  it("are searched in a long row of variables, within the time of a test", async () => {
+    const long = `x://${"\\\\".repeat(100_000)} x://u:${"\\\\".repeat(100_000)} x://${"$env:a".repeat(100_000)} x://$env:${"a".repeat(1_000_000)} x://${"${a".repeat(100_000)} x://\${${"\${a}".repeat(100_000)} x://u:\${${"\${a}".repeat(100_000)}@localhost\n`;
+    expect(await scan("a.txt", `${long}${address(PASSWORD)}`)).toEqual([secret("a.txt", 2)]);
+  });
+
+  // Read sign by sign, each of these costs one pass; with a pattern, or a walk that runs over the next `://`, its square.
+  it.each([
+    ["a user", `x${SLASHES}${"!".repeat(2_000_000)}`],
+    ["a password", `x${SLASHES}u:${"!".repeat(2_000_000)}`],
+    ["a host", `x${SLASHES}u:${PASSWORD}@${"!".repeat(2_000_000)}`],
+    ["variables that hold slashes", `x${SLASHES}${`}\${a${SLASHES}}`.repeat(100_000)}`],
+  ])("are searched behind a long run in %s, within a generous time", async (_what, long) => {
+    expect(await scan("a.txt", `${long}\n${address(PASSWORD)}`)).toContainEqual(secret("a.txt", 2));
+  }, 30_000);
+
+  it.each(["README.md", "a.test.ts", "src/__tests__/data"])("says nothing of a password that is marked as an example in %s, only there", async (path) => {
+    expect(await scan(path, `${address("fake-7q-word")}\n${address(PASSWORD)}`)).toEqual([secret(path, 2)]);
+    expect(await scan("src/a.ts", address("fake-7q-word"))).toEqual([secret("src/a.ts", 1)]);
+  });
+
+  it("are reported each on its line, once where the password is a token, and up to 1,000", async () => {
+    expect(await scan("a.txt", `${address(PASSWORD)} ${address(`${PASSWORD}2`)}\nmade up\n${address(token(), { scheme: "https" })}`)).toEqual([secret("a.txt", 1), secret("a.txt", 1), secret("a.txt", 3)]);
+    expect(await scan("a.txt", `${address(PASSWORD)}\n`.repeat(1_001))).toEqual(Array.from({ length: 1_000 }, (_, at) => secret("a.txt", at + 1)));
+  });
+
+  it.each([["LF", "\n"], ["CRLF", "\r\n"]])("are reported on their own line below an npm setting without a value, behind a %s", async (_what, end) => {
+    const text = [["//registry.npmjs.org/:", NPM_LINE].join(""), `registry=${address(PASSWORD, { scheme: "https" })}`].join(end);
+    expect((await checkSubmissionFiles([file(".npmrc", text)])).findings).toContainEqual(secret(".npmrc", 2));
+  });
+
+  it("are reported beside a token of an npm settings file that is one sign long", async () => {
+    const npm = `//registry.npmjs.org/:${NPM_LINE}a`;
+    expect(await scan(".npmrc", `${npm}\n${address(PASSWORD)}`)).toEqual([secret(".npmrc", 1), secret(".npmrc", 2)]);
+  });
+
+  it("are searched in a long line of slashes, colons and signs, within the time of a test", async () => {
+    const long = `x${SLASHES}u:p@h@${"\${a}".repeat(100_000)}@made-up.net x${SLASHES}u:${"a@b|".repeat(200_000)}z@made-up.net ${`x${SLASHES}u:`.repeat(500_000)}\n${`x${SLASHES}:`.repeat(1)}${"a@".repeat(500_000)}\n${SLASHES.repeat(1_000_000)}\n`;
+    expect(await scan("a.txt", `${long}${address(PASSWORD)}`)).toContainEqual(secret("a.txt", 4));
+  });
+});
+
+describe("the path of a finding of a key or a password", () => {
+  // In a JSON text, so that a package.json parses.
+  const written = (password) => JSON.stringify({ url: address(password) });
+  it.each(["package.json", "README.md", ".npmrc", ".env"])("is shown where it is %s", async (path) => {
+    expect((await checkSubmissionFiles([file(path, written(PASSWORD))])).findings.map((finding) => finding.file)).toEqual([path]);
+  });
+
+  it.each(["a.txt", "src/package.json", "docs/README.md", "Package.json", ".env.local", `src/${PASSWORD}.ts`])("is the number of its entry where it is %s", async (path) => {
+    const { findings } = await checkSubmissionFiles([file("made-up.md", ""), file(path, written(PASSWORD))]);
+    expect(findings.map(({ file: shown, line }) => [shown, line])).toEqual([["(entry 2 of the file list)", 1]]);
+  });
+
+  it("repeats no password of the file, however short, that stands in its path", async () => {
+    const { findings } = await checkSubmissionFiles([file("z7Qk9.txt", address("z7Qk9"))]);
+    expect(findings).toEqual([secret("z7Qk9.txt", 1)]);
+    expect(JSON.stringify(findings)).not.toContain("z7Qk9");
+  });
 });

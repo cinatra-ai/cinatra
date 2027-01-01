@@ -11,7 +11,8 @@ import "server-only";
  * the database, so the clocks of two servers do not matter.
  *
  * THE END IS WRITTEN ONCE. Every write holds only while the row still runs, so an answer
- * that somebody closed cannot be opened again by a late writer.
+ * that somebody closed cannot be opened again by a late writer. Only the same end may come
+ * a second time, and changes nothing.
  *
  * AN ANSWER WITHOUT A PLACE HOLDS UP NOBODY and has no lease, so no claim closes it: one in
  * a conversation with several assistants, and one whose page went away.
@@ -93,8 +94,9 @@ export async function claimAnswer(request: {
       values: [request.threadId],
     },
     {
-      // The lock: the conversation stays the checked one until the answer is in it. Only its
-      // stored state says that several assistants answer here, never the request.
+      // The lock: the conversation is not deleted before the answer is in it. A new owner
+      // can come at the same moment, as a moment later. Only its stored state says that
+      // several assistants answer here, never the request.
       text: `INSERT INTO ${TURNS} (id, thread_id, run_id, assistant_user_id, role, status, answer_slot, lease_expires_at)
              SELECT $5, id, $6, $7, 'assistant', 'running',
                     CASE WHEN several THEN NULL ELSE 'conversation' END, CASE WHEN several THEN NULL ELSE ${inMs("$8")} END
@@ -143,8 +145,13 @@ export async function renewAnswer(runId: string, { left, leaseMs = ANSWER_LEASE_
   return renewed?.rowCount === 1;
 }
 
-/** Close the answer of a run with the text it has. False: somebody closed it before, and
- *  nothing was written. Without `content` the stored text stays. */
+/**
+ * Close the answer of a run with the text it has. Without `content` the stored text stays.
+ *
+ * True: the row has this end. It may be given a second time, for a caller that lost the
+ * first reply. False: there is nothing to close. The conversation was deleted, and its
+ * answer with it, or the answer has another end already.
+ */
 export async function endAnswer({ runId, status, content }: {
   runId: string;
   status: "completed" | "error";
@@ -152,8 +159,9 @@ export async function endAnswer({ runId, status, content }: {
 }): Promise<boolean> {
   const [closed] = await run([
     {
+      // The reason tells this end from one that a claim wrote for it.
       text: `UPDATE ${TURNS} SET status = $2, end_reason = $3, content = COALESCE($4::jsonb, content), lease_expires_at = NULL, updated_at = now()
-              WHERE run_id = $1 AND status = 'running'`,
+              WHERE run_id = $1 AND (status = 'running' OR (end_reason = $3 AND content IS NOT DISTINCT FROM COALESCE($4::jsonb, content)))`,
       values: [runId, status, status === "completed" ? "done" : "error", content === undefined ? null : JSON.stringify(content)],
     },
   ]);

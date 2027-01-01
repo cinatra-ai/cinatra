@@ -74,7 +74,15 @@
     "vendor-name-in-docker-and-config-file",
     "vendor-name-in-docker-lock-file",
     "extension-picture-table-in-core",
-    "vendor-name-in-raw-sql-table"
+    "vendor-name-in-raw-sql-table",
+    "vendor-name-in-call-object",
+    "vendor-name-in-call-list",
+    "vendor-name-in-jsx-attribute",
+    "vendor-name-in-raw-sql-column",
+    "vendor-name-in-jsx-attribute-name",
+    "vendor-name-in-function-property",
+    "vendor-name-in-single-string-type",
+    "vendor-name-in-constant-web-link"
   ],
   "entries": [
     {
@@ -160,7 +168,7 @@
     {
       "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/campaigns/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-app-file-imports-vendor-named-module",
@@ -180,7 +188,7 @@
     {
       "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/configuration/llm/apis-page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-app-file-imports-vendor-named-module",
@@ -210,7 +218,7 @@
     {
       "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-app-file-imports-vendor-named-module",
@@ -225,17 +233,17 @@
     {
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/nango/connect/session/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/nango/connections/save/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/nango/webhook/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-page-imports-vendor-named-module",
@@ -245,7 +253,7 @@
     {
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/configuration/skills/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core page that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core page that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-page-imports-vendor-named-module",
@@ -426,25 +434,6 @@
       "rule": "pack-named-value-in-core",
       "key": "packages/skills/src/skills-store.ts::skill-prefill-generation-${}",
       "reason": "It stays: the job is core's own, core queues and runs it, and no extension brings it. It stood in core when this rule landed (cinatra#4866)."
-    },
-    {
-      "rule": "pack-named-value-in-core",
-      "key": "src/lib/dashboards/ref-swap-primitives.ts::blog_post_update",
-      "reason": "The alias under which a stored dashboard tile saves a blog post. It stood in core when this rule landed (cinatra#4866). cinatra#4866 removes it."
-    },
-    {
-      "rule": "pack-shaped-core-domain",
-      "key": "src/lib/blog",
-      "reason": "The standing host-side blog domain: generation, storage, projections and the WordPress road for a flow that belongs to the blog packs. It predates the border contract and is recorded file by file so it can only shrink. cinatra#4522 removes it.",
-      "files": {
-        "src/lib/blog/integration/asset-blog-backfill.ts": 261,
-        "src/lib/blog/integration/asset-blog-store-codec.ts": 181,
-        "src/lib/blog/integration/module.ts": 11,
-        "src/lib/blog/integration/register-object-types.ts": 200,
-        "src/lib/blog/mcp/handlers.ts": 5,
-        "src/lib/blog/mcp/registry.ts": 5,
-        "src/lib/blog/store.ts": 929
-      }
     },
     {
       "rule": "pack-short-name-set-in-core",
@@ -1502,16 +1491,6 @@
       "reason": "The repair declaration of the blog pipeline names the role of a blog post. cinatra#4865 moves it out of core."
     },
     {
-      "rule": "single-family-field-name-in-core",
-      "key": "packages/agents/src/hitl-gate-submit.ts::listName",
-      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
-    },
-    {
-      "rule": "single-family-field-name-in-core",
-      "key": "packages/agents/src/hitl-gate-submit.ts::memberCount",
-      "reason": "No pinned agent declares the final list review screen; its removal is the next step, and whoever lands second drops this entry."
-    },
-    {
       "rule": "unbounded-host-service-member",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::HostConnectorConfigService: read < T > ( connectorId : string , fallback : T ) : T",
       "reason": "The connector configuration service reads a value by a free connector ID string and accepts a fallback of a caller-chosen generic type. It stood in the SDK when this rule landed (cinatra#7329). cinatra#5346 removes it."
@@ -1580,16 +1559,6 @@
       "rule": "unbounded-port-member",
       "key": "packages/sdk-extensions/src/host-context.ts::settings.set",
       "reason": "The settings port stores a value of a caller-chosen generic type under a free key string. It stood in the SDK when this rule landed. cinatra#5346 removes it."
-    },
-    {
-      "rule": "unused-step-kind",
-      "key": "packages/agents/src/register-default-renderers.ts::final-list-review",
-      "reason": "No pinned agent declares this kind any more; its screen and submit handling stay until a later change removes them. cinatra#5849."
-    },
-    {
-      "rule": "unused-step-kind",
-      "key": "packages/agents/src/register-default-renderers.ts::scrape-schema-review",
-      "reason": "No pinned agent declares this kind any more; its screen and submit handling stay until a later change removes them. cinatra#5849."
     },
     {
       "rule": "unused-step-kind",
@@ -1948,16 +1917,6 @@
     },
     {
       "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export BlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
-      "key": "src/lib/blog/store.ts::export getDefaultBlogPostWordPressDraftState carries wordpress [vendor-short-name-in-core-export]",
-      "reason": "Draft state of one blog system in core's blog store. It stood in core when this rule landed (cinatra#7325). cinatra#4864 removes it."
-    },
-    {
-      "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/connect-provisioning.ts::drupal vs input.row.client (comparison) (occurrence 2) [vendor-short-name-decision-in-core-code]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
     },
@@ -2240,56 +2199,6 @@
       "rule": "vendor-connection-key-name-in-core",
       "key": "src/lib/wp-drupal-token-exchange-request.v2.schema.json::file wp-drupal-token-exchange-request.v2.schema carries drupal [vendor-short-name-in-core-name]",
       "reason": "Host code written for one site or video connector. It stood in core when this rule landed (cinatra#7325). cinatra#4520 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-postgres] carries twenty [vendor-name-in-docker-and-config-file]",
-      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-redis] carries twenty [vendor-name-in-docker-and-config-file]",
-      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "config/upgrade/upgrade-matrix.json::entry services[twenty-server-files] carries twenty [vendor-name-in-docker-and-config-file]",
-      "reason": "An upgrade record of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-db carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-redis carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-server carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry services.twenty-worker carries twenty [vendor-name-in-stack-file]",
-      "reason": "A service of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry volumes.cinatra-twenty-db carries twenty [vendor-name-in-stack-file]",
-      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry volumes.cinatra-twenty-redis carries twenty [vendor-name-in-stack-file]",
-      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "docker-compose.yml::entry volumes.cinatra-twenty-server carries twenty [vendor-name-in-stack-file]",
-      "reason": "A volume of the Twenty stack. It stood in core when this rule landed (cinatra#7560). cinatra#5374 removes it."
     },
     {
       "rule": "vendor-outside-system-name-in-core",
@@ -2684,7 +2593,7 @@
     {
       "rule": "vendor-named-module-import",
       "key": "src/app/campaigns/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -2699,7 +2608,7 @@
     {
       "rule": "vendor-named-module-import",
       "key": "src/app/configuration/llm/apis-page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -2729,7 +2638,7 @@
     {
       "rule": "vendor-named-module-import",
       "key": "src/app/configuration/skills/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -2739,7 +2648,7 @@
     {
       "rule": "vendor-named-module-import",
       "key": "src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -3048,11 +2957,6 @@
     },
     {
       "rule": "vendor-name-in-module-constant",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::constant APOLLO_PRICING carries apollo",
-      "reason": "A constant with the prices of one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::constant NANGO_CONNECTION_MATERIALIZER_CAPABILITY carries nango",
       "reason": "A constant of an SDK contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
     },
@@ -3129,12 +3033,7 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/app/api/nango/connect/session/route.ts::constant NANGO_UNREACHABLE_CAUSE_CODES carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/app/campaigns/actions.ts::constant AGENT_CREATION_OPENAI_MODELS carries openai",
-      "reason": "A model list of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
@@ -3529,7 +3428,7 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/external-mcp-registry.ts::constant EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
@@ -3539,17 +3438,17 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/nango-system.ts::constant CINATRA_NANGO_CONNECTION_IDS carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/nango-system.ts::constant CINATRA_NANGO_PROVIDER_CONFIG_KEYS carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/nango-system.ts::constant NANGO_CONNECTOR_DEFINITIONS carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
@@ -3740,11 +3639,6 @@
       "rule": "vendor-name-in-local-function",
       "key": "src/lib/background-jobs-registry.ts::function resolveAnthropicSkillReconcileRunner carries anthropic",
       "reason": "A function of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
-    },
-    {
-      "rule": "vendor-name-in-local-function",
-      "key": "src/lib/connection-credential-resolver.ts::function getSavedNangoConnectionRecord carries nango",
-      "reason": "A function named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-local-function",
@@ -4958,22 +4852,7 @@
     },
     {
       "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/campaigns/actions.ts::anthropic vs validAgentCreationProvider (comparison)",
-      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
       "key": "src/app/campaigns/actions.ts::openai vs agentCreationProvider (comparison)",
-      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs acInitialProvider (comparison)",
-      "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core",
-      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs acProvider (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
     {
@@ -5058,11 +4937,6 @@
     },
     {
       "rule": "vendor-short-name-decision-in-core-code",
-      "key": "packages/metric-cost-api/src/event-subscriber.ts::apollo vs event.source (comparison)",
-      "reason": "Core prices the usage events of one connector by its short name. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core-code",
       "key": "src/lib/knowledge-graph-indexing.ts::anthropic vs bound (comparison)",
       "reason": "Core branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
     },
@@ -5118,11 +4992,6 @@
     },
     {
       "rule": "vendor-short-name-decision-in-core-screen",
-      "key": "src/app/configuration/llm/_default-llm-select.tsx::anthropic vs v (comparison)",
-      "reason": "A core screen branches on one LLM provider by its short name. cinatra#5115 opens the provider list and removes it."
-    },
-    {
-      "rule": "vendor-short-name-decision-in-core-screen",
       "key": "src/app/configuration/llm/apis-page.tsx::anthropic vs modal (comparison)",
       "reason": "A core screen opens the settings dialog of one connector by its short name. cinatra#4519 removes it."
     },
@@ -5174,62 +5043,62 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export insertNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export listNangoConnectionsByConnector carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export listNangoConnectionsByOwner carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export listNangoConnectionsForScopeFilter carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export NangoConnectionIdentity carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export readNangoConnectionById carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export readNangoConnectionByNaturalKey carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export softDeleteNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/google-oauth-connection/src/index.ts::export classifyNangoSyncFailure carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4526 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/google-oauth-connection/src/index.ts::export clearGoogleOAuthNangoSyncMarker carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4526 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/google-oauth-connection/src/index.ts::export describeNangoSyncFailure carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4526 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/google-oauth-connection/src/index.ts::export NangoSyncFailureCode carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4526 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -5683,36 +5552,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-contracts/src/events.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-contracts/src/index.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::export APOLLO_PRICING carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-cost-api/src/pricing/index.ts::export computeApolloCostUsd carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-usage-api/src/index.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "packages/metric-usage-api/src/types.ts::export ApolloUsageEvent carries apollo",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5066 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-extensions/src/host-connector-services-contract.ts::export HostAnthropicConnectionService carries anthropic",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5128 removes it."
     },
@@ -5994,52 +5833,52 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/marketplace.ts::export NangoFrontendConfig carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/marketplace.ts::export NangoUserConnectButton carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango-managed-api-card.tsx::export NangoManagedApiCard carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::export NangoFrontendConfig carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::export NangoUserConnectButton carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::export NangoUserConnectCard carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango.ts::export NangoFrontendConfig carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango.ts::export NangoManagedApiCard carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango.ts::export NangoUserConnectButton carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango.ts::export NangoUserConnectCard carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -6054,17 +5893,17 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/app/api/nango/connect/session/route.ts::export isNangoServerUnreachable carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/app/campaigns/actions.ts::export saveNangoConnectionAction carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/app/campaigns/actions.ts::export saveOpenAIConnectionAction carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -6268,16 +6107,6 @@
     },
     {
       "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/store.ts::export BlogPostLinkedInDraftState carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
-      "key": "src/lib/blog/store.ts::export getDefaultBlogPostLinkedInDraftState carries linkedin",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
-    },
-    {
-      "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/connector-client-providers.ts::export GitHubConnectionClient carries github",
       "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4522 removes it."
     },
@@ -6379,27 +6208,27 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export readRawOpenAIConnectionRow carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export readStoredNangoPlatformSettingsForPreflight carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export readUnsealedOpenAIConnectionRow carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export upgradeLegacyOpenAIConnectionRow carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export writeSealedOpenAIConnectionRow carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -6424,192 +6253,192 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/extension-schema-config.ts::export NangoConnectField carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/external-mcp-registry.ts::export EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export buildBearerAuthHeaderFromNango carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export CINATRA_NANGO_CONNECTION_IDS carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export CINATRA_NANGO_PROVIDER_CONFIG_KEYS carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export clearNangoConnectionRecords carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export createNangoConnectSession carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export deleteNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export deleteNangoConnectionStrict carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export ensureNangoConnectorIntegration carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export ensureNangoIntegration carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoCredentials carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoFrontendConfig carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoOAuth2IntegrationCredentials carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoOAuthCallbackUrl carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoSettings carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoSettingsEnvManaged carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoStatus carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoSystem carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getPrimarySavedNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getPrimarySavedNangoConnections carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export importNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export isNangoConfigured carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export listNangoConnectionAddressesForPreflight carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export listSavedNangoConnections carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NANGO_CONNECTOR_DEFINITIONS carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NangoConnectionDetails carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NangoConnectorDefinition carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NangoConnectorKey carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NangoFrontendConfig carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NangoSettings carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export readNangoOAuthClientConfigurationPresenceForPreflight carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export removeNangoConnectionRecord carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export requireNangoSystem carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export SavedNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export saveNangoConnectionAction carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export saveNangoConnectionRecord carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -6769,17 +6598,17 @@
     {
       "rule": "vendor-short-name-in-core-name",
       "key": "packages/sdk-ui/src/nango-managed-api-card.tsx::file nango-managed-api-card carries nango",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::file nango-user-connect-button carries nango",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
       "key": "packages/sdk-ui/src/nango.ts::file nango carries nango",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
@@ -6789,7 +6618,7 @@
     {
       "rule": "vendor-short-name-in-core-name",
       "key": "src/app/api/nango::route nango carries nango",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
@@ -6874,7 +6703,7 @@
     {
       "rule": "vendor-short-name-in-core-name",
       "key": "src/lib/nango-system.ts::file nango-system carries nango",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
@@ -6924,7 +6753,7 @@
     {
       "rule": "vendor-short-name-key-in-core",
       "key": "src/lib/connector-config-secret-fields.ts::nango vs SECRET_CONFIG_FIELDS (object key)",
-      "reason": "A core table keyed by connector id holds one connector's secret config fields under its short name. cinatra#5067 removes it."
+      "reason": "A core table keyed by connector id holds one connector's secret config fields under its short name. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-name-in-type-union",
@@ -7295,6 +7124,896 @@
       "rule": "vendor-name-in-raw-sql-table",
       "key": "src/lib/skill-lifecycle-schema.ts::table anthropic_skill_reconcile_outbox",
       "reason": "The table of the skill sync stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/agents/src/mcp/agent-creation-request-handlers.ts::object value github of updateAgentTemplateOrigin carries github",
+      "reason": "The value names where an imported agent came from. It stays in core: core records the origin of what it imports (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/agents/src/mcp/handlers.ts::object value github of updateAgentTemplateOrigin carries github",
+      "reason": "The value names where an imported agent came from. It stays in core: core records the origin of what it imports (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/agents/src/preflight-agent-creation.ts::object value anthropic_no_skills_resolved of push carries anthropic",
+      "reason": "A preflight code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/agents/src/preflight-agent-creation.ts::object value anthropic_opt_in_off of push carries anthropic",
+      "reason": "A preflight code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/google-oauth-connection/src/disconnect.ts::object value googleOAuth of requireConnectionKeyOwner carries googleOAuth",
+      "reason": "A call of the connection logic of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "packages/objects/src/integration/register-types.ts::object value @cinatra-ai/linkedin:post-draft of register carries linkedin",
+      "reason": "The registration of the object type of one social network. It stood in core when this rule landed (cinatra#7326). cinatra#4523 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/app/api/nango/connect/session/route.ts::object value nango-connect-session-failed of json carries nango",
+      "reason": "An error code of a route named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/app/api/nango/connect/session/route.ts::object value nango-server-unreachable of json carries nango",
+      "reason": "An error code of a route named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/app/api/nango/connect/session/route.ts::object value nango-system-unavailable of json carries nango",
+      "reason": "An error code of a route named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/app/api/nango/connections/save/route.ts::object value nango-system-unavailable of json carries nango",
+      "reason": "An error code of a route named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/app/api/nango/webhook/route.ts::object value nango-system-unavailable of json carries nango",
+      "reason": "An error code of a route named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/assistant-agent-registration.ts::object value Drupal of registerAssistantAgent carries drupal",
+      "reason": "The name of a site assistant that core seeds, although an extension owns it. It stood in core when this rule landed (cinatra#7326). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/assistant-agent-registration.ts::object value WordPress of registerAssistantAgent carries wordpress",
+      "reason": "The name of a site assistant that core seeds, although an extension owns it. It stood in core when this rule landed (cinatra#7326). cinatra#5467 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/assistant-remote-target.ts::object value drupal of freeze carries drupal",
+      "reason": "A table of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/assistant-remote-target.ts::object value wordpress of freeze carries wordpress",
+      "reason": "A table of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/background-jobs-registry.ts::object value anthropic-skill-upload-reconcile-sweep of runRecurringLoop carries anthropic",
+      "reason": "The label of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/dev-instance-provisioning/provision-provider-connection.ts::object value anthropic of beginSetupProviderClaim carries anthropic",
+      "reason": "A call that names one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/dev-instance-provisioning/provision-provider-connection.ts::object value anthropic of runSetupReadinessSaga carries anthropic",
+      "reason": "A call that names one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5114 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/drupal-mcp-connection.ts::object value drupal of enforceInstanceConnectionUse carries drupal",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/drupal-mcp-connection.ts::object value drupal-mcp-connection of enforceInstanceConnectionUse carries drupal",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/register-host-connector-services.ts::object value wordpress of addManualServerRoute carries wordpress",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/register-host-connector-services.ts::object value wordpress of createConfirmationPolicySurfaceMembers carries wordpress",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/register-host-connector-services.ts::object value wordpress of createInstanceToolPolicySurfaceMembers carries wordpress",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/register-host-connector-services.ts::object value wordpress of listInstanceServersWithHealthRefresh carries wordpress",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-object",
+      "key": "src/lib/register-host-connector-services.ts::object value wordpress of removeManualServerRoute carries wordpress",
+      "reason": "A call for the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/integration/register-object-types.ts::list value anthropic of enum carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/integration/register-object-types.ts::list value gemini of enum carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/integration/register-object-types.ts::list value openai of enum carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/reserved-workspace-slugs.ts::list value google-oauth-connection of Set carries googleOAuth",
+      "reason": "A name in a hand list of reserved names. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::list value anthropic of Set carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::list value gemini of Set carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/resolve-agent-creation-dispatch.ts::list value openai of Set carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/verdaccio/package-contract.ts::list value anthropic of enum carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/verdaccio/package-contract.ts::list value gemini of enum carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/agents/src/verdaccio/package-contract.ts::list value openai of enum carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/chat/src/syntax-highlight.ts::list value github-dark of createHighlighter carries github",
+      "reason": "The name of a color theme of the highlighting library. It stays in core: the name the library gives its theme (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/chat/src/syntax-highlight.ts::list value github-light of createHighlighter carries github",
+      "reason": "The name of a color theme of the highlighting library. It stays in core: the name the library gives its theme (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/cli/src/extension-source-hosts.mjs::list value github.com of freeze carries github",
+      "reason": "The host of the public archives core downloads packages from. It stays in core: the download of public archives (cinatra#5069)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/notifications/src/recipient-policy.ts::list value anthropic-skill-upload-reconcile of Set carries anthropic",
+      "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/notifications/src/recipient-policy.ts::list value anthropic-skill-upload-reconcile-sweep of Set carries anthropic",
+      "reason": "A value of the skill sync of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/skills/src/github.ts::list value .github of Set carries github",
+      "reason": "A folder of a repository that core skips when it reads or copies skills. It stays in core: the name the format of the repository gives the folder (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/skills/src/skills-store.ts::list value .claude-plugin of Set carries claude",
+      "reason": "A folder of a repository that core skips when it reads skills. It stays in core: the name the format of the repository gives the folder (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "packages/skills/src/skills-store.ts::list value .github of Set carries github",
+      "reason": "A folder of a repository that core skips when it reads or copies skills. It stays in core: the name the format of the repository gives the folder (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value apify-connector of Map carries apify",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value apollo-connector of Map carries apollo",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value drupal-mcp-connector of Map carries drupal",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value gemini-connector of Map carries gemini",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value github-connector of Map carries github",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value gmail-connector of Map carries gmail",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value google-calendar-connector of Map carries googleCalendar",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value google-oauth-connector of Map carries googleOAuth",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value linkedin-connector of Map carries linkedin",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value linkedin-oauth-connector of Map carries linkedin",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value tailscale-connector of Map carries tailscale",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value wordpress-mcp-connector of Map carries wordpress",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/components/connector-brand-icons.tsx::list value youtube-connector of Map carries youtube",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/agents-store.ts::list value .github of Set carries github",
+      "reason": "A folder of a repository that core skips when it reads or copies skills. It stays in core: the name the format of the repository gives the folder (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/background-jobs-registry.ts::list value anthropic of Set carries anthropic",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/background-jobs-registry.ts::list value gemini of Set carries gemini",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/background-jobs-registry.ts::list value openai of Set carries openai",
+      "reason": "A value in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value getWordPressLoggingSettings of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value listWordPressInstances of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value persistLocalDevWordPressInstanceUnvalidated of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value readLatestPublishedWordPressPost of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value saveWordPressInstance of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value saveWordPressLoggingSettings of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value setWordPressInstanceBlogConnector of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/connector-client-providers.ts::list value validateWordPressInstanceConnection of hasFunctionMembers carries wordpress",
+      "reason": "A method that core asks of the connector of one site system. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/extension-capability-ownership-grants.ts::list value @cinatra-ai/google-oauth-connection of Set carries googleOAuth",
+      "reason": "The package of the connection logic of one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4526 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/extension-schema-config.ts::list value nango-connect of Set carries nango",
+      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/register-host-connector-services.ts::list value drupal of Set carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/register-host-connector-services.ts::list value wordpress of Set carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/widget-chat-resume-token.ts::list value drupal of Set carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/widget-chat-resume-token.ts::list value wordpress of Set carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/widget-mcp-actor-token.ts::list value drupal of Set carries drupal",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-call-list",
+      "key": "src/lib/widget-mcp-actor-token.ts::list value wordpress of Set carries wordpress",
+      "reason": "A value in a closed list of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/components/connector-brand-icons.tsx::list value twenty-connector of Map carries twenty [vendor-name-in-call-list]",
+      "reason": "The connector brand icon map names this connector. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-extension-screen-body.tsx::attribute value value github of TabsContent carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-extension-screen-body.tsx::attribute value value github of TabsTrigger carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute data-conformance-id value upload-github-form of form carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute data-testid value github-upload-submit of Button carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute htmlFor value github-ref of FieldLabel carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute htmlFor value github-repo-url of FieldLabel carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute id value github-ref of Input carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "packages/agents/src/upload-repository-link-form.tsx::attribute id value github-repo-url of InputGroupInput carries github",
+      "reason": "The form that takes an extension from a chosen repository. It stays in core: that road is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::attribute value value anthropic of SelectItem carries anthropic",
+      "reason": "A choice in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::attribute value value gemini of SelectItem carries gemini",
+      "reason": "A choice in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/_default-llm-select.tsx::attribute value value openai of SelectItem carries openai",
+      "reason": "A choice in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/anthropic-diagnostics-card.tsx::attribute data-testid value llm-anthropic-probe-result of Alert carries anthropic",
+      "reason": "The diagnostics card of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/anthropic-diagnostics-card.tsx::attribute data-testid value llm-anthropic-probe-run of Button carries anthropic",
+      "reason": "The diagnostics card of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute connectorKey value openai of ManagedApiCard carries openai",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute data-testid value openai-connected-key of p carries openai",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute value value /configuration/llm?modal=openai of Input carries openai",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/configuration/skills/page.tsx::attribute connectorKey value github of UserConnectButton carries github",
+      "reason": "The skills page opens the sign-in of one connector by its short name, in two buttons (connect and reconnect) with the same attribute, value and component, so they share this place. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::attribute data-testid value setup-anthropic-admin-pointer of p carries anthropic",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::attribute data-testid value setup-anthropic-consent of Checkbox carries anthropic",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::attribute htmlFor value setup-anthropic-api-key of FieldLabel carries anthropic",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::attribute id value setup-anthropic-api-key of SetupProviderKeyInput carries anthropic",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::attribute testId value setup-anthropic-api-key of SetupProviderKeyInput carries anthropic",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/openai-provider-step.tsx::attribute data-testid value setup-openai-admin-pointer of p carries openai",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/openai-provider-step.tsx::attribute htmlFor value setup-openai-api-key of FieldLabel carries openai",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/openai-provider-step.tsx::attribute id value setup-openai-api-key of SetupProviderKeyInput carries openai",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/app/setup/model/openai-provider-step.tsx::attribute testId value setup-openai-api-key of SetupProviderKeyInput carries openai",
+      "reason": "The setup step for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value apify of ApifyIcon carries apify",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value apollo of ApolloIcon carries apollo",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value drupal of SiDrupal carries drupal",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value gemini of SiGooglegemini carries gemini",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value github of SiGithub carries github",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value gmail of SiGmail carries gmail",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value google-calendar of SiGooglecalendar carries googleCalendar",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value google-oauth of SiGoogle carries googleOAuth",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value linkedin of FaLinkedin carries linkedin",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value linkedin-oauth of FaLinkedin carries linkedin",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value tailscale of TailscaleLogo carries tailscale",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value wordpress of SiWordpress carries wordpress",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value youtube of SiYoutube carries youtube",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/components/connector-brand-icons.tsx::attribute clipPath value url(#twenty-logo-clip) of g carries twenty [vendor-name-in-jsx-attribute]",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/components/connector-brand-icons.tsx::attribute id value twenty-logo-clip of clipPath carries twenty [vendor-name-in-jsx-attribute]",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/components/connector-brand-icons.tsx::attribute key value twenty of TwentyIcon carries twenty [vendor-name-in-jsx-attribute]",
+      "reason": "The connector brand icon map draws this logo. It stood in core when this rule landed (cinatra#7326). cinatra#4517 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "packages/agents/src/llm-provider-policy.ts::function property anthropic carries anthropic",
+      "reason": "A function for one provider in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "packages/agents/src/llm-provider-policy.ts::function property gemini carries gemini",
+      "reason": "A function for one provider in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "packages/agents/src/llm-provider-policy.ts::function property openai carries openai",
+      "reason": "A function for one provider in a closed list of LLM providers. It stood in core when this rule landed (cinatra#7326). cinatra#5115 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "packages/skills/src/mcp/client/deterministic-client.ts::function property installFromGitHub carries github",
+      "reason": "The name of core's tool that installs skills from a repository. It stays in core: copying skills from and to a chosen repository is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "packages/skills/src/mcp/handlers.ts::function property skills_packages_install_from_github carries github",
+      "reason": "The name of core's tool that installs skills from a repository. It stays in core: copying skills from and to a chosen repository is core's own function (cinatra#7326)."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-instance-write-authority.ts::function property drupal carries drupal",
+      "reason": "A function for one of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-instance-write-authority.ts::function property wordpress carries wordpress",
+      "reason": "A function for one of the two site systems. It stood in core when this rule landed (cinatra#7326). cinatra#4520 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property anthropic-connector carries anthropic",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property apify-connector carries apify",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property apollo-connector carries apollo",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property drupal-mcp-connector carries drupal",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property gemini-connector carries gemini",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property gmail-connector carries gmail",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property google-calendar-connector carries googleCalendar",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property google-oauth-connector carries googleOAuth",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property linkedin-connector carries linkedin",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property openai-connector carries openai",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property tailscale-connector carries tailscale",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property wordpress-assistant-connector carries wordpress",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property wordpress-mcp-connector carries wordpress",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/connector-readiness.server.ts::function property youtube-connector carries youtube",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property clearNangoConnectionRecords carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property createNangoConnectSession carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property handleNangoConnectionSaveRequest carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property handleNangoConnectSessionRequest carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property handleNangoWebhookRequest carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property importNangoConnection carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property removeNangoConnectionRecord carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-capabilities-registry.ts::function property saveNangoConnectionRecord carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-function-property",
+      "key": "src/lib/extension-host-context.ts::function property getNangoOAuthCallbackUrl carries nango",
+      "reason": "A member of the connection service contract named after its vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/development/tunnel-tab.tsx::attribute name tailscaleConnected of PublicBaseUrlForm carries tailscale",
+      "reason": "An attribute for one outside system on a core page. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/development/tunnel-tab.tsx::attribute name tailscaleUrl of PublicBaseUrlForm carries tailscale",
+      "reason": "An attribute for one outside system on a core page. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/development/tunnel-tab.tsx::attribute name tailscaleUrlReason of PublicBaseUrlForm carries tailscale",
+      "reason": "An attribute for one outside system on a core page. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute name anthropicConnected of DefaultProvidersCard carries anthropic",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute name geminiConnected of DefaultProvidersCard carries gemini",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-jsx-attribute-name",
+      "key": "src/app/configuration/llm/apis-page.tsx::attribute name openaiConnected of DefaultProvidersCard carries openai",
+      "reason": "A part of the settings page for one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::column anthropic_skill_id of anthropic_skill_lease carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::column anthropic_skill_id of anthropic_skill_sync carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::column anthropic_version of anthropic_skill_lease carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::column anthropic_version of anthropic_skill_sync carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::column nango_connection_id of external_mcp_servers carries nango",
+      "reason": "A column or an index of the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index anthropic_skill_lease_expires_idx carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index anthropic_skill_lease_skill_idx carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index anthropic_skill_sync_skill_idx carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index nango_connection_live_identity_idx carries nango",
+      "reason": "A column or an index of the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index nango_connection_org_idx carries nango",
+      "reason": "A column or an index of the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index nango_connection_owner_idx carries nango",
+      "reason": "A column or an index of the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/drizzle-store.ts::index nango_connection_package_idx carries nango",
+      "reason": "A column or an index of the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/skill-lifecycle-schema.ts::index anthropic_skill_reconcile_outbox_done_idx carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-raw-sql-column",
+      "key": "src/lib/skill-lifecycle-schema.ts::index anthropic_skill_reconcile_outbox_due_idx carries anthropic",
+      "reason": "A column or an index of the skill sync. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-single-string-type",
+      "key": "packages/agents/src/preflight-agent-creation.ts::single string type anthropic_no_skills_resolved of code carries anthropic",
+      "reason": "A preflight code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-single-string-type",
+      "key": "packages/agents/src/preflight-agent-creation.ts::single string type anthropic_opt_in_off of code carries anthropic",
+      "reason": "A preflight code of the skill upload of one LLM provider. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-single-string-type",
+      "key": "packages/sdk-extensions/src/host-context.ts::single string type apollo of source carries apollo",
+      "reason": "A value in an SDK type named after one outside system. It stood in core when this rule landed (cinatra#7326). cinatra#5128 removes it."
+    },
+    {
+      "rule": "vendor-name-in-single-string-type",
+      "key": "src/lib/extension-schema-config.ts::single string type nango-connect of kind carries nango",
+      "reason": "A value named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/connector-readiness.server.ts::function property twenty-connector carries twenty [vendor-name-in-function-property]",
+      "reason": "A readiness probe for one connector. It stood in core when this rule landed (cinatra#7326). cinatra#4518 removes it."
+    },
+    {
+      "rule": "vendor-outside-system-name-in-core",
+      "key": "src/lib/register-host-connector-services.ts::function property devAttachTwentyBearer carries twenty [vendor-name-in-function-property]",
+      "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7326). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-name-in-constant-web-link",
+      "key": "packages/llm/src/tools/anthropic-custom-skills-client.ts::web link of constant ANTHROPIC_API_BASE carries anthropic",
+      "reason": "The address that the skill sync of one LLM provider calls. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-constant-web-link",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::web link of constant ANTHROPIC_KEY_CONSOLE_URL carries anthropic",
+      "reason": "A page of one LLM provider that the setup step links to. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-constant-web-link",
+      "key": "src/app/setup/model/openai-provider-step.tsx::web link of constant OPENAI_KEY_CONSOLE_URL carries openai",
+      "reason": "A page of one LLM provider that the setup step links to. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
     }
   ]
 }
