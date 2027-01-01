@@ -42,7 +42,23 @@ const FIXED_COST = { id: "c1", provider: "openai", costType: "subscription", des
 /** The shared row that holds the button. */
 const rowElement = (name: string) => screen.getByRole("button", { name }).closest('[data-slot="form-actions"]')!;
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+/** The MCP settings page with one connected AI provider and, if given, one client. */
+const dashboard = (configured: boolean, clients: (typeof CLIENT)[] = []) => (
+  <McpClientsDashboard
+    authBasePath="/api/auth"
+    clients={clients}
+    detailBasePath="/configuration/mcp/clients"
+    defaultScope="openid"
+    connectedProviders={["openai"]}
+    llmAccessStatus={{ openai: { configured } }}
+    llmAccessPath="/configuration/mcp/llm-access"
+  />
+);
 
 describe("the main button is the last one of the shared row", () => {
   it("access for an MCP client", () => {
@@ -172,5 +188,46 @@ describe("the logging settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete all log entries" }));
     await waitFor(() => expect(clearAction).toHaveBeenCalledTimes(1));
     expect(action).not.toHaveBeenCalled();
+  });
+});
+
+describe("the access of an AI provider", () => {
+  it("Grant access stands in the shared row, which stays one line from sm", () => {
+    render(dashboard(false));
+    expect(rowOf("Grant access")).toEqual(["Grant access"]);
+    expect(rowElement("Grant access").classList.contains("sm:flex-nowrap")).toBe(true);
+  });
+
+  it("Test, Rotate secret and Revoke stand in it once access exists", () => {
+    render(dashboard(true));
+    expect(rowOf("Revoke")).toEqual(["Test", "Rotate secret", "Revoke"]);
+    expect(rowElement("Revoke").classList.contains("sm:flex-nowrap")).toBe(true);
+  });
+
+  it("Grant access does not turn into Revoke under the keyboard focus", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ clientId: "x", clientSecret: "y" }), { status: 200 })));
+    render(dashboard(false));
+    const grant = screen.getByRole("button", { name: "Grant access" });
+    grant.focus();
+    fireEvent.click(grant);
+    const revoke = await screen.findByRole("button", { name: "Revoke" });
+    expect(rowOf("Revoke")).toEqual(["Test", "Rotate secret", "Revoke"]);
+    expect(revoke).not.toBe(grant);
+    expect(document.activeElement).not.toBe(revoke);
+  });
+});
+
+describe("the card of an existing MCP client", () => {
+  it("is one control, and on a phone its Open is drawn as a full-width outline button", () => {
+    render(dashboard(false, [CLIENT]));
+    const card = screen.getByRole("link", { name: /Example/ });
+    expect(card.querySelectorAll("a, button, input, [tabindex], [role=button]")).toHaveLength(0);
+    const opens = [...card.querySelectorAll<HTMLElement>("*")].filter((el) => el.childElementCount === 0 && el.textContent === "Open");
+    const phone = opens.find((el) => el.classList.contains("sm:hidden"));
+    expect(phone, "no Open for a phone").toBeDefined();
+    expect([phone!.tagName, phone!.dataset.slot, phone!.dataset.variant]).toEqual(["SPAN", "button", "outline"]);
+    expect(phone!.classList.contains("w-full")).toBe(true);
+    // From sm on the card shows the grey text it always showed.
+    expect(opens.filter((el) => el !== phone).map((el) => el.className)).toEqual(["text-sm text-muted-foreground max-sm:hidden"]);
   });
 });

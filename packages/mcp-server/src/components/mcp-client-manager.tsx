@@ -355,27 +355,15 @@ function LlmAccessSection(props: {
                     </span>
                   )}
                 </div>
-                <div className="flex gap-2">
-                  {state.configured ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => { testAccess(id); }}
-                        disabled={state.pending}
-                      >
-                        Test
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => { grantAccess(id); }}
-                        disabled={state.pending}
-                      >
-                        {state.pending ? "Rotating…" : "Rotate secret"}
-                      </Button>
+                {/* On a phone the buttons are stacked over the full width; from
+                    `sm` on they stand in one line, as before. The two keys keep
+                    React from turning one button into another: "Grant access"
+                    must not become "Revoke" under the keyboard focus. */}
+                {state.configured ? (
+                  <FormActions
+                    key="configured"
+                    className="sm:flex-nowrap"
+                    main={
                       <Button
                         type="button"
                         variant="ghost"
@@ -386,18 +374,43 @@ function LlmAccessSection(props: {
                       >
                         Revoke
                       </Button>
-                    </>
-                  ) : (
+                    }
+                  >
                     <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => { testAccess(id); }}
+                      disabled={state.pending}
+                    >
+                      Test
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
                       size="sm"
                       onClick={() => { grantAccess(id); }}
                       disabled={state.pending}
                     >
-                      {state.pending ? "Granting…" : "Grant access"}
+                      {state.pending ? "Rotating…" : "Rotate secret"}
                     </Button>
-                  )}
-                </div>
+                  </FormActions>
+                ) : (
+                  <FormActions
+                    key="not-configured"
+                    className="sm:flex-nowrap"
+                    main={
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => { grantAccess(id); }}
+                        disabled={state.pending}
+                      >
+                        {state.pending ? "Granting…" : "Grant access"}
+                      </Button>
+                    }
+                  />
+                )}
               </div>
 
               {state.justGranted ? (
@@ -614,7 +627,13 @@ export function McpClientsDashboard(props: {
                     ))}
                   </div>
                 </div>
-                <div className="text-sm text-muted-foreground">Open</div>
+                {/* The whole card is the link, the one control. On a phone its
+                    "Open" is drawn as a full-width button; it is no control of
+                    its own. */}
+                <div className="text-sm text-muted-foreground max-sm:hidden">Open</div>
+                <Button asChild variant="outline" className="w-full sm:hidden">
+                  <span>Open</span>
+                </Button>
               </div>
             </Link>
           ))

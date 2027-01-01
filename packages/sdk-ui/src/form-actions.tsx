@@ -20,7 +20,11 @@ export type FormActionsProps = Omit<ComponentProps<"div">, "children"> & {
  * A small form that holds one of the buttons can stand in the row: its button
  * fills the width on a phone too.
  *
- * Inside a dialog, the footer of the dialog draws this row. A button that
+ * A short group of action buttons that a phone stacks the same way can use the
+ * row too (the access of an AI provider, the header actions of a skill). There
+ * `main` is the button that stands last in the line.
+ *
+ * Inside a dialog, the footer of the dialog draws this row. A single button that
  * finishes no form and no decision ("Retry", the button of an empty page) does
  * not belong here.
  */
