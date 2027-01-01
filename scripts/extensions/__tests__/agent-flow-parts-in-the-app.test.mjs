@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
 import { builtInRules, checkExtensionFiles, RULES_BY_PART } from "../../../packages/extensions/check/src/index.mjs";
+import { LLM_NEED_RULES } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { MODEL_SETTINGS_CODES, modelSettingsFindings } from "../../../packages/extensions/check/src/agent-flow-structure.mjs";
 import { validateOasAgentJson } from "../../../packages/agents/src/validate-agent-json";
 import { LLM_CAPABILITIES, LLM_PROVIDERS, OasCinatraLlmSchema } from "../../../packages/agents/src/llm-provider-policy";
@@ -69,11 +70,11 @@ function fromGate(oas) {
   }
   const result = runConformanceGate({ packageDir: at, sdkRoot: REPO_ROOT, baseline: {} });
   expect(result.infra, result.message).toBe(false);
-  expect(ofFlow(result.blocking)).toEqual([]);
-  return result.advisory;
+  expect(ofFlow(result.advisory).filter((f) => f.rule !== LLM_NEED_RULES.missing)).toEqual([]);
+  return result.blocking;
 }
 
-/** One warning: its rule, its place, its code and the begin of its sentence. */
+/** One finding: its rule, its place, its code and the begin of its sentence. */
 const settings = (code, field, words) => [SETTINGS, `metadata.cinatra.llm${field && `.${field}`}`, code, words];
 const called = (id, place) => [A2A, `${COMPONENTS}.${place}`, "OAS-RUNTIME-008", `A2AAgent "${id}" at ${COMPONENTS}.${place} targets an internal URL`];
 const form = (id, why, place = id) => [OPTIONAL, `${COMPONENTS}.${place}`, "OPTIONAL_MALFORMED", `node "${id}" declares metadata.cinatra.optional that ${why}`];
@@ -102,11 +103,11 @@ const MINE = [SETTINGS, A2A, OPTIONAL];
 const mine = (findings) => findings.filter((f) => MINE.includes(f.rule));
 
 describe("the last rules on a flow that are refused only where an agent is written", () => {
-  it.each(FAULTS)("warn with the place, in a list of files and in the gate: %s", (_, oas, expected) => {
+  it.each(FAULTS)("are reported with the place, in a list of files and in the gate: %s", (_, oas, expected) => {
     const listed = mine(fromList(oas));
     expect(listed.map((f) => [f.rule, f.item])).toEqual(expected.map(([rule, place]) => [rule, place]));
     listed.forEach((f, i) => expect(f.detail).toContain(`The application refuses this flow when an agent is written or changed there (${expected[i][2]}): ${expected[i][3]}`));
-    for (const f of listed) expect(f).toMatchObject({ severity: "advisory", file: "cinatra/oas.json" });
+    for (const f of listed) expect([f.severity, f.file]).toEqual([undefined, "cinatra/oas.json"]);
     expect(mine(fromGate(oas))).toEqual(listed);
   });
 

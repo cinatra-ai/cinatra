@@ -1,8 +1,8 @@
 import "server-only";
 // cinatra#5989: the paused conversation of a run that waits at a question. The flow runtime keeps its conversations in
 // memory only; it hands the one of a waiting run to the host (src/app/api/agents/waiting-conversation) and takes it back
-// when the answer comes, so a restarted runtime goes on from the step that asked. One row per run, encrypted, only while
-// the run waits. Nothing here logs or throws any part of the content.
+// when the answer comes, so a restarted runtime goes on from the step that asked. One row per run, encrypted. A run
+// stopped at an unanswered question keeps it, until the longest age. Nothing here logs or throws any part of the content.
 import { and, eq, notInArray, sql } from "drizzle-orm";
 import { decryptSecret, encryptSecret } from "@/lib/instance-secrets";
 import { db } from "./db";
@@ -49,6 +49,20 @@ export async function keepWaitingConversation(
   });
 }
 
+const fresh = sql<boolean>`${agentRunWaitingConversations.createdAt} > now() - make_interval(days => ${WAITING_CONVERSATION_MAX_AGE_DAYS})`;
+
+export async function hasWaitingConversation(
+  run: { id: string; orgId: string; a2aTaskId: string | null; a2aContextId: string | null },
+  tx?: typeof db,
+): Promise<boolean> {
+  if (!run.a2aTaskId || !run.a2aContextId) return false;
+  const w = agentRunWaitingConversations;
+  const query = (tx ?? db).select({ id: w.runId }).from(w).where(and(
+    eq(w.runId, run.id), eq(w.orgId, run.orgId), eq(w.taskId, run.a2aTaskId), eq(w.contextId, run.a2aContextId), fresh,
+  ));
+  return (await (tx ? query.for("share") : query)).length > 0;
+}
+
 export type TakenConversation =
   | { outcome: "none" }
   | { outcome: "changed" }
@@ -67,7 +81,7 @@ export async function takeWaitingConversation(key: WaitingConversationKey): Prom
       flowSha256: agentRunWaitingConversations.flowSha256,
       ciphertext: agentRunWaitingConversations.ciphertext,
       iv: agentRunWaitingConversations.iv,
-      fresh: sql<boolean>`${agentRunWaitingConversations.createdAt} > now() - make_interval(days => ${WAITING_CONVERSATION_MAX_AGE_DAYS})`,
+      fresh,
     });
   if (!row || !row.fresh || row.contextId !== key.contextId) return { outcome: "none" };
   const [run] = await db

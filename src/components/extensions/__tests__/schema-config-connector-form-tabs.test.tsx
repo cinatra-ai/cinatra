@@ -126,6 +126,14 @@ describe("SchemaConfigConnectorForm — tabbed surface", () => {
     expect(tabLabels).toEqual(["Setup", "Sharing", "Local shell", "Help"]);
   });
 
+  it("may be narrower than its tab row, which then scrolls inside the form (cinatra#7852)", async () => {
+    await renderForm({ installId: "i1", packageName: "@x/y", surface: surfaceOf(tabbedRaw) });
+    // A fieldset is as wide as its content unless its minimum width is taken
+    // away. jsdom does no layout, so the class that takes it away is read.
+    const form = container.querySelector('[data-testid="schema-config-form"]')!;
+    expect(form.matches("fieldset.min-w-0")).toBe(true);
+  });
+
   it("hoists the tablist ABOVE the Setup panel's two-column grid (header chrome, not content-column chrome)", async () => {
     await renderForm({
       installId: "i1",

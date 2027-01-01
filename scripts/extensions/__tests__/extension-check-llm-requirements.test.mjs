@@ -46,9 +46,9 @@ describe("a written cinatra.llmRequirements beside the flow (cinatra#7022)", () 
     ["one need too many", [A, B], [A], undefined, DIFFERS, `"llmRequirements": [${JSON.stringify(A)}]`],
     ["only half of a need", [{ preferredProvider: "example-b" }], [B], undefined, DIFFERS, `"llmRequirements": [${JSON.stringify(B)}]`],
     ["an entry although the flow states no need", [A], [{ preferredModel: "m" }], undefined, DIFFERS, "Take cinatra.llmRequirements out"],
-  ])("advises on %s and says what to write", (_, entry, blocks, root, rule, text) => {
+  ])("reports %s and says what to write", (_, entry, blocks, root, rule, text) => {
     const found = needFindings(needsOf(entry, blocks, root));
-    expect(found.map((f) => [f.rule, f.file, f.severity])).toEqual([[rule, "package.json", "advisory"]]);
+    expect(found.map((f) => [f.rule, f.file, f.severity])).toEqual([[rule, "package.json", rule === MISSING ? "advisory" : undefined]]);
     expect(found[0].detail).toContain(text);
   });
 
@@ -107,9 +107,9 @@ describe("the data of a model step that is written as template text (cinatra#702
     ["a condition", '{"note": "a"{% if more %}, "more": 1{% endif %}}'],
     ["a comment", '{"note": "a"} {# later #}'],
     ["the whole data", "{{ payload }}"],
-  ])("advises to write an object when a template is %s in the text", (_, data) => {
+  ])("says to write an object when a template is %s in the text", (_, data) => {
     const found = needFindings(flowOf({ ask: model(data) }));
-    expect(found.map((f) => [f.rule, f.file, f.item, f.severity])).toEqual([[AS_TEXT, "cinatra/oas.json", `${REFS}.ask.data`, "advisory"]]);
+    expect(found.map((f) => [f.rule, f.file, f.item, f.severity])).toEqual([[AS_TEXT, "cinatra/oas.json", `${REFS}.ask.data`, undefined]]);
     expect(found[0].detail).toContain("Write the data as an object");
   });
 
@@ -161,9 +161,9 @@ describe("the form of a written cinatra.llmRequirements (cinatra#7022)", () => {
     ["a template condition", [{ preferredProvider: "{% if a %}one{% else %}two{% endif %}" }], "has an item 0 whose preferredProvider"],
     ["a template comment", [{ preferredProvider: "one{# note #}" }], "has an item 0 whose preferredProvider"],
     ["a bad second item", [{ preferredProvider: "example" }, { preferredProvider: "one two" }], "has an item 1 whose preferredProvider"],
-  ])("advises on %s and says what form to write", (_, entry, why) => {
+  ])("reports %s and says what form to write", (_, entry, why) => {
     const found = written(entry);
-    expect(found.map((f) => [f.file, f.severity])).toEqual([["package.json", "advisory"]]);
+    expect(found.map((f) => [f.file, f.severity])).toEqual([["package.json", undefined]]);
     expect(found[0].detail).toContain(`cinatra.llmRequirements ${why}`);
     expect(found[0].detail).toContain("Write a list with at least one item");
     expect(found[0].detail).toContain("capabilityRequired (media_input, function_tools, native_mcp)");
@@ -209,11 +209,11 @@ describe("the form of a written cinatra.llmRequirements (cinatra#7022)", () => {
     ["a huge text as the capability", `[{"capabilityRequired":${LONG}}]`, "and 999960 more characters"],
     ["a huge text as a key", `[{${LONG}:1}]`, "and 999960 more characters"],
     ["a bad item after 100000 good ones", `[${'{"preferredProvider":"example"},'.repeat(100_000)}{}]`, "an item 100000 without a key"],
-  ])("gives one short advice on %s", (_, json, why) => {
+  ])("gives one short finding on %s", (_, json, why) => {
     const texts = textsOf({ llmRequirements: "ENTRY" }, ASSISTANT);
     const files = Object.entries(texts).map(([path, text]) => ({ path, bytes: Buffer.from(text.replace('"ENTRY"', () => json)) }));
     const found = checkExtensionFiles(files).findings.filter((f) => f.rule === RULE);
-    expect(found.map((f) => f.severity)).toEqual(["advisory"]);
+    expect(found.map((f) => f.severity)).toEqual([undefined]);
     expect(found[0].detail).toContain(why);
     expect(found[0].detail.length).toBeLessThan(500);
   });
@@ -228,7 +228,7 @@ describe("the form of a written cinatra.llmRequirements (cinatra#7022)", () => {
     ["a missing entry", MISSING, needsOf(undefined, [A])],
     ["another entry than the flow", DIFFERS, needsOf([B], [A])],
     ["step data as template text", AS_TEXT, flowOf({ ask: model("{{ payload }}") })],
-  ])("%s is advice in the folder gate of the extension repositories too, and never blocks", (_, rule, texts) => {
+  ])("%s is reported by the folder gate of the extension repositories too: an error, except a missing entry", (_, rule, texts) => {
     const root = mkdtempSync(join(tmpdir(), "written-requirements-"));
     try {
       for (const [rel, text] of Object.entries(texts)) {
@@ -237,8 +237,8 @@ describe("the form of a written cinatra.llmRequirements (cinatra#7022)", () => {
       }
       const result = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
       expect(result.infra, result.message).toBe(false);
-      expect(result.advisory.filter((f) => NEED_RULES.includes(f.rule)).map((f) => f.rule)).toEqual([rule]);
-      expect(result.blocking.filter((f) => NEED_RULES.includes(f.rule))).toEqual([]);
+      const [warned, refused] = [result.advisory, result.blocking].map((list) => list.filter((f) => NEED_RULES.includes(f.rule)).map((f) => f.rule));
+      expect([warned, refused]).toEqual(rule === MISSING ? [[rule], []] : [[], [rule]]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
