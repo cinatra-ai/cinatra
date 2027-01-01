@@ -12,7 +12,7 @@ import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 // The question is the signed identity (`s2`) of the step's own call and has no body. POST:
 //   200  { waiting: true | false };
 //   401  no bridge token;
-//   403  the identity is missing or does not verify, or no run runs in that conversation under that attempt;
+//   403  the identity is missing or does not verify, or the conversation has no run, or its run waits or has ended;
 //   500  the answer could not be read. This is an error of the server and says nothing about the step.
 // Only 200 with `waiting: false` lets the flow go on. It changes nothing and names no call.
 

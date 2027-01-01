@@ -54,6 +54,8 @@ vi.mock("@/lib/generated/extensions.server", () => ({
     "@fixture-org/site-connector": { load: async () => ({ register: h.register }) },
   },
   STATIC_EXTENSION_MANIFEST: {},
+  // No built-in connector here states a category (cinatra#7137).
+  GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {},
 }));
 vi.mock("@cinatra-ai/agents", () => ({ withInstallLock: async (_p: string, fn: () => Promise<unknown>) => fn() }));
 vi.mock("@cinatra-ai/extensions", () => ({

@@ -76,6 +76,7 @@ import pytest
 
 pytest.importorskip("wayflowcore")
 
+import waiting_calls  # noqa: E402
 import httpx  # noqa: E402 — wayflowcore brings it
 
 BRIDGE_TOKEN = "declared-failure-test-token"
@@ -113,6 +114,9 @@ class _CountingBridge:
         if request.url.path == "/api/agents/waiting-conversation":
             # cinatra#5989: the service's own call, never a step's. This host keeps nothing.
             return httpx.Response(404)
+        if request.url.path == waiting_calls.HOST_PATH:
+            # cinatra#6469: the service's own question after an AI step. No step here leaves a waiting call.
+            return httpx.Response(200, json={"waiting": False})
         request.read()
         self.requests.append(request)
         if self.script:
@@ -173,6 +177,7 @@ def _patch_loader(
         monkeypatch.setenv("CINATRA_CONTEXT_ATTEST_KEY", attest_key)
 
     agent_loader._patch_api_call_step_bridge_token()
+    agent_loader._patch_input_step_asks_for_waiting_calls()
     assert getattr(ApiCallStep._execute_request, "__cinatra_patched__", False)
     return ApiCallStep
 
@@ -887,6 +892,7 @@ def test_a_patch_made_with_no_token_gives_way_to_a_later_patch_with_the_token(
 
     monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", BRIDGE_TOKEN)
     agent_loader._patch_api_call_step_bridge_token()
+    agent_loader._patch_input_step_asks_for_waiting_calls()
     with_token = step_class._execute_request
 
     # Replaced over the same original, not chained on top of the first wrapper.
@@ -901,6 +907,7 @@ def test_a_patch_made_with_no_token_gives_way_to_a_later_patch_with_the_token(
     # A later call with the token unset leaves the wrapper that holds the token alone.
     monkeypatch.delenv("CINATRA_BRIDGE_TOKEN")
     agent_loader._patch_api_call_step_bridge_token()
+    agent_loader._patch_input_step_asks_for_waiting_calls()
     assert step_class._execute_request is with_token
 
 
