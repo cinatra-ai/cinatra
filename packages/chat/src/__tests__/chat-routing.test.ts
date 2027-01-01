@@ -72,6 +72,14 @@ describe("mention transforms", () => {
     expect(message.askedBy).toEqual({ "au-1": "bea", "au-2": "bea" });
   });
 
+  it("does not write the assistant of the chat, which answers here without a name: a later save could ask it from outside", () => {
+    // red-first-expect: to deeply equal
+    const own = { hostRuntimeMention: mention({ handle: "inside", assistantUserId: "au-2" }), answersForChat: "au-2" };
+    const asks = [{}, { externalMentions: [mention({ handle: "outside" })] }].map((others) =>
+      attachRoutingMentionsToMessage([userMsg()], "u1", { shouldCallLlm: true, askedBy: "bea", ...own, ...others })[0]);
+    expect(asks.map((message) => [message.mentions?.map((m) => m.handle), message.askedBy])).toEqual([[undefined, undefined], [["outside"], { "au-1": "bea" }]]);
+  });
+
   it("collects only non-empty assistantUserIds", () => {
     expect(collectNewlyTaggedIds([mention(), mention({ assistantUserId: "" })])).toEqual(["au-1"]);
     expect(collectNewlyTaggedIds(undefined)).toEqual([]);
