@@ -22,13 +22,15 @@ vi.mock("@/lib/background-jobs-notify", () => ({
   notifyJobStarted: vi.fn(async () => undefined),
 }));
 
-const { queuedJobs, readDecisionMock } = vi.hoisted(() => ({
+const { queuedJobs, readDecisionMock, readRunMock } = vi.hoisted(() => ({
   queuedJobs: [] as Array<{ name: string; data: Record<string, unknown> }>,
   readDecisionMock: vi.fn<(runId: string, decisionId: string) => Promise<unknown>>(),
+  readRunMock: vi.fn<(runId: string) => Promise<unknown>>(),
 }));
 vi.mock("@cinatra-ai/agents/store", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   readDecisionOfRun: readDecisionMock,
+  readAgentRunById: readRunMock,
 }));
 vi.mock("@/lib/auth-session", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -213,6 +215,33 @@ describe("a package job queued from an agent run carries the run and the person'
       `${REASON}:job_decision_not_released`,
       `${REASON}:action_person_decision_unavailable`,
     ]);
+  });
+
+  // red-first-expect: the job names the run
+  it("queued while the run's own execution job works: the job records the run, and its outward call needs a decision", async () => {
+    const ctx = registerOutwardWorker();
+    readRunMock.mockResolvedValueOnce({ id: "run-1", orgId: "org-person", projectId: null, resetGeneration: 0 });
+    // The second read stands inside the frame of the execution job, where the package queues.
+    readRunMock.mockImplementationOnce(async () => {
+      await ctx.jobs.enqueue(LOCAL, { n: 1 });
+      return null;
+    });
+    const { runAgentBuilderExecutionJob } = await import("../../../packages/agents/src/execution");
+    await withActorContext(person, () => runAgentBuilderExecutionJob({ runId: "run-1" }, "job-0"));
+    expect(queuedJobs[0]?.data.__agentRun, "the job names the run").toEqual({
+      runId: "run-1", orgId: "org-person", publishDecisionId: null,
+    });
+    await runQueuedJob();
+    expect(decisions).toEqual([{ allowed: false, reason: `${REASON}:job_decision_missing`, shouldBlock: true }]);
+  });
+
+  // red-first-expect: instead of rejecting
+  it("queued in the frame of an execution job without an organisation: nothing is queued", async () => {
+    const ctx = registerOutwardWorker();
+    const queue = mcpRequestContextStorage.run({ runAttempt: { runId: "run-1", resetGeneration: 0 } }, () =>
+      ctx.jobs.enqueue(LOCAL, { n: 1 }));
+    await expect(queue).rejects.toThrow(/names no organisation/);
+    expect(queuedJobs).toEqual([]);
   });
 
   it("a job queued outside any run keeps today's decision and reads no decision", async () => {

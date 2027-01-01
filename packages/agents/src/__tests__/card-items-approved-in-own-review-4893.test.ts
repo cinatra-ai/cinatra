@@ -6,7 +6,7 @@
  * The review store, the run rows and the guarded transaction are stand-ins; the function, the items answer, Allow and
  * the consumption of the decision are the real ones. Made-up fixtures only: no extension is read.
  */
-// red-first-expect: expected null to deeply equal
+// red-first-expect: expected { body: 'not on the card' } to be
 import { createHash } from "node:crypto";
 import { getTableName } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,8 @@ const h = vi.hoisted(() => ({
   tables: new Map<string, Record<string, unknown>[]>(),
   /** The revisions this run made. */
   made: [] as Array<{ id: string; artifactId: string }>,
+  /** The full text of a stored revision, by its id. */
+  texts: new Map<string, string>(),
 }));
 /** The in-memory reader and writer of both roads: Allow's locked reads and the call's guarded transaction. */
 const makeTx = vi.hoisted(() => (nameOf: (table: unknown) => string) => ({
@@ -124,6 +126,7 @@ beforeEach(() => {
   store.readable = new Set(["user-a/picture"]);
   store.outputWaits = false;
   h.made = [];
+  h.texts = new Map();
   h.tables = new Map<string, Row[]>([
     ["agent_runs", [{ id: "run-1", orgId: "org-1", status: "running", executionAttemptId: "attempt-1", a2aContextId: "ctx", resetGeneration: 0 }]],
     ["agent_run_outward_action_policies", [{ runId: "run-1", orgId: "org-1", executionAttemptId: "attempt-1",
@@ -136,6 +139,10 @@ beforeEach(() => {
       reviews: store.reviews.filter((r) => r.orgId === q.orgId && (r.targets ?? []).some((p) => same(p, t))) })),
     releaserMayReadArtifacts: async (q: { orgId: string; userId: string; artifactIds: string[] }) =>
       q.orgId === "org-1" && q.artifactIds.every((id) => store.readable.has(`${q.userId}/${id}`)),
+    readRevisionText: async (q: { orgId: string } & Target) => {
+      const text = q.orgId === "org-1" ? h.texts.get(q.representationRevisionId) : undefined;
+      return text === undefined ? null : { text };
+    },
   };
   storeMock.readAgentRunById.mockResolvedValue(RUN);
   storeMock.readAgentTemplateById.mockResolvedValue({ id: "tmpl-1", packageName: "@acme/publisher", sourceType: "internal",
@@ -396,11 +403,16 @@ describe("cinatra#4893: the card, Allow and the outward call give the same answe
       proof: { ...bound, stepId: "publish", executionAttemptId: "attempt-1" }, toolName: "example_write_with_file",
       publishDecisionId: "d1", sent: { body: "not on the card" } } as unknown as Parameters<typeof readReviewedStepArguments>[0])
       .catch((e: unknown) => (e as { code?: unknown }).code);
+    // The item holds the text, so the refusal is about who made the item.
+    h.texts.set(PICTURE.representationRevisionId, "not on the card");
     expect(await admitted()).toEqual([PICTURE]);
     expect(await read()).toBe("passthrough_step_argument_not_shown");
     // The same step beside an item the run made: the road works, so the refusal above is about the item.
     h.made = [{ id: PICTURE.representationRevisionId, artifactId: PICTURE.artifactId }];
     expect(await read()).toEqual({ body: "not on the card" });
+    // An item the run made whose text is another one serves nothing.
+    h.texts.set(PICTURE.representationRevisionId, "another text");
+    expect(await read()).toBe("passthrough_step_argument_not_shown");
   });
 
   it.each(NOT_COVERED)("sends nothing when, after Allow, %s", async (_name, arrange) => {

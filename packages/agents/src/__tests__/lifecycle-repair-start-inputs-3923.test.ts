@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { PgDialect } from "drizzle-orm/pg-core";
+import { agentRuns } from "../schema";
+import { deserializeRun } from "../agent-run-serde";
 
 // Only external persistence, queue and identity-reading ports are replaced.
 // The real dispatcher, coordinator, system authority mint, ActorContext
@@ -9,6 +11,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 // queue job exists.
 const ports = vi.hoisted(() => ({
   reads: [] as unknown[][],
+  producer: {} as Record<string, unknown>,
   updateResults: [] as unknown[][],
   writes: [] as { values: Record<string, unknown>; condition?: unknown }[],
   created: [] as { input: Record<string, unknown>; authority: unknown }[],
@@ -58,7 +61,21 @@ vi.mock("../db", () => ({
   },
   db: {
     async transaction(this: unknown, fn: (tx: unknown) => Promise<unknown>) { return fn(this); },
-    select: () => {
+    select: (fields?: Record<string, unknown>) => {
+      if (fields?.anchor) {
+        expect(fields).toEqual({ anchor: agentRuns.launchScopeAnchor });
+        return { from: (table: unknown) => {
+          expect(table).toBe(agentRuns);
+          return { where: (condition: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+            const { params } = new PgDialect().sqlToQuery(condition);
+            const id = params[0];
+            if (id !== "producer-original") throw new Error("Unexpected run read-back");
+            expect(params).toEqual([id, "repair-org"]);
+            const anchor = { v: 1, kind: "team", id: "repair-team" };
+            return { limit: async () => [{ anchor }] };
+          } };
+        } };
+      }
       const result = ports.reads.shift();
       if (!result) throw new Error("Unexpected database read");
       const query = {
@@ -87,7 +104,11 @@ vi.mock("../db", () => ({
     },
   },
 }));
-vi.mock("../store", () => ({
+vi.mock("../store", (orig) => ({
+  readAgentRunLaunchScopeAnchor: async (id: string, orgId: string) => {
+    const store = await orig<typeof import("../store")>();
+    return store.readAgentRunLaunchScopeAnchor(id, orgId);
+  },
   createAgentRun: async (input: Record<string, unknown>, authority: unknown) => {
     if (ports.createFailure) {
       const failure = ports.createFailure;
@@ -98,7 +119,10 @@ vi.mock("../store", () => ({
     return { id: input.id, orgId: input.orgId, runBy: input.runBy, status: input.initialStatus };
   },
   createAgentRunPendingInput: () => { throw new Error("Unexpected pending-input creation"); },
-  readAgentRunById: () => { throw new Error("Unexpected run read-back"); },
+  readAgentRunById: async (id: string) => {
+    if (id !== "producer-original") throw new Error("Unexpected run read-back");
+    return deserializeRun({ ...ports.producer, id, orgId: "repair-org", launchScopeAnchor: { v: 1, kind: "team", id: "repair-team" } } as typeof agentRuns.$inferSelect);
+  },
   recordRunLifecycleMoment: () => { throw new Error("Unexpected moment write"); },
   transitionRunStatus: () => { throw new Error("Unexpected transition"); },
   RunTransitionError: class extends Error {},
@@ -118,13 +142,14 @@ vi.mock("@/lib/agent-run-enqueue", () => ({
 import { dispatchPendingProducerRepairs, repairRunId } from "../lifecycle-repair-dispatch-store";
 import { resolveOrgRoleForUser } from "@/lib/auth-session";
 
-// Source-contract fixtures from the adopted producers' actual root Flow
-// descriptors. A missing default makes the ROOT input required, independently
+// Source-contract fixtures with the root Flow inputs of the two adopted
+// content producers, under made-up names. A missing default makes the ROOT
+// input required, independently
 // of StartNode setup metadata. These are small schema fixtures, not run proof.
 const producerContracts = [
   {
     "label": "Drupal",
-    "packageName": "@cinatra-ai/drupal-agent",
+    "packageName": "@example/content-node-agent",
     "rootInputs": [
       {
         "title": "instanceId",
@@ -163,7 +188,7 @@ const producerContracts = [
   },
   {
     "label": "WordPress",
-    "packageName": "@cinatra-ai/wordpress-agent",
+    "packageName": "@example/site-editor-agent",
     "rootInputs": [
       {
         "title": "instanceId",
@@ -216,9 +241,9 @@ function arrangeProducer(input: unknown, overrides: Record<string, unknown> = {}
   const row = pendingRepair();
   const template: Record<string, unknown> = { id: "template-producing", packageName: "@any-vendor/repair-producer" };
   if (lifecycleConfig !== undefined) template.lifecycleConfig = lifecycleConfig;
-  ports.reads = [[row], [{ templateId: "template-producing", runBy: "human-origin", oboCeiling: null,
-    inputParams: typeof input === "string" ? input : JSON.stringify(input), ...overrides }],
-    [template], [],
+  ports.producer = { templateId: "template-producing", runBy: "human-origin", oboCeiling: null,
+    inputParams: typeof input === "string" ? input : JSON.stringify(input), ...overrides };
+  ports.reads = [[row], [ports.producer], [template], [],
     // cinatra#6007: the end of a repair whose requester lost access reads the
     // repair run (4th read, above), then the lineage root gate and the reviewed
     // run it names. Left unread by every other path.
@@ -249,6 +274,7 @@ function schemaForRoot(contract: typeof producerContracts[number]) {
 }
 
 beforeEach(() => {
+  ports.producer = { inputParams: "{}" };
   ports.reads = []; ports.updateResults = []; ports.writes = []; ports.created = [];
   ports.role = "member"; ports.createFailure = null;
   ports.claims = new Set(); ports.claimEvents = []; ports.clientsReleased = 0; ports.carried = [];
@@ -370,12 +396,14 @@ describe("repair start inputs satisfy the actual producing root contracts", () =
 describe("input data cannot become repair authorization", () => {
   it("keeps the server's human, organization, authority, producer and OBO ceiling outside inherited input data", async () => {
     const parentCeiling = { marker: "original-parent-ceiling" };
-    arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent" },
+    arrangeProducer({ instructions: "Old", orgId: "forged-org", runBy: "forged-user", authority: "forged-authority", parentRunId: "forged-parent",
+      launchScopeAnchor: { v: 1, kind: "workspace" } },
       { oboCeiling: JSON.stringify(parentCeiling) });
     await dispatchPendingProducerRepairs();
     const created = ports.created[0];
     expect(created.input).toMatchObject({ orgId: "repair-org", runBy: "human-origin", parentRunId: "producer-original",
-      parentOboCeiling: parentCeiling, templateId: "template-producing", idempotencyKey: "lifecycle-repair:repair-current", launchProducer: "lifecycle_repair" });
+      parentOboCeiling: parentCeiling, templateId: "template-producing", idempotencyKey: "lifecycle-repair:repair-current", launchProducer: "lifecycle_repair",
+      launchScopeAnchor: { v: 1, kind: "team", id: "repair-team" } });
     const authority = created.authority as { orgId: string; can: (capability: string) => boolean };
     expect(authority.orgId).toBe("repair-org");
     expect(authority.can("run.execute")).toBe(true);
@@ -476,7 +504,8 @@ describe("input data cannot become repair authorization", () => {
   for (const invalid of ["{malformed", "[]"]) {
     it(`does not inherit authorization or arbitrary fields from unreadable recorded params: ${invalid}`, async () => {
       arrangeProducer(invalid);
-      await dispatchPendingProducerRepairs();
+      expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 1, failed: 0 });
+      expect(ports.created[0].input.launchScopeAnchor).toEqual({ v: 1, kind: "team", id: "repair-team" });
       expect(Object.keys(inputParams())).toEqual(["lifecycleRepairRequest"]);
       expect(ports.created[0].input.runBy).toBe("human-origin");
     });

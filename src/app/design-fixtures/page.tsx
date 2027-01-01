@@ -13,6 +13,7 @@ import { ComplexPrimitives } from "./fixtures-complex";
 import { SidebarFixture } from "./sidebar-fixture";
 import { LinerNotesFixture } from "./liner-notes-fixture";
 import { ReviewTargetPairsFixture } from "./review-target-pairs-fixture";
+import { ImportFileRowFixture } from "./import-file-row-fixture";
 
 export const metadata: Metadata = {
   title: "Design Fixtures — Cinatra",
@@ -72,6 +73,15 @@ export default function DesignFixturesPage() {
           </CardHeader>
           <CardContent>
             <ComplexPrimitives />
+          </CardContent>
+        </Card>
+
+        <Card className="border-line bg-surface backdrop-blur-none">
+          <CardHeader>
+            <CardTitle>Import form — chosen file row</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ImportFileRowFixture />
           </CardContent>
         </Card>
 

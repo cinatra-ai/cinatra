@@ -116,7 +116,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative, sep, posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import tsDefault from "typescript";
-import { floorComparisonBase } from "./lib/floor-base-guard.mjs";
+import { floorComparisonBase, isNotOnBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { PERMANENT_EXEMPT_FILES } from "./lib/extension-reference-classification.mjs";
 
 const ts = tsDefault;
@@ -1482,15 +1482,9 @@ export function checkStepKindGrowth(root, baseRef) {
     { requirePresent: true, registryFiles },
   );
   const base = stepKindItems((rel) => {
-    try {
-      return execFileSync("git", ["show", `${ref}:${rel}`], {
-        cwd: root,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      return null;
-    }
+    const read = readFileAtBase(root, ref, rel);
+    if (!read.ok && !isNotOnBase(read)) throw new ScannerError(read.reason);
+    return read.ok ? read.text : null;
   }, { registryFiles });
   return [...head].filter((k) => !base.has(k)).sort();
 }
@@ -2112,27 +2106,16 @@ export function checkBaseGuard(root, baseRef, committed) {
     };
   }
   const ref = floorComparisonBase(root, baseRef, BASELINE_REL);
-  let baseText = null;
-  try {
-    baseText = execFileSync("git", ["show", `${ref}:${BASELINE_REL}`], {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    baseText = null; // the reference resolves but holds no baseline: the introducing change
-  }
-  if (!baseText) return { ok: true, introducing: true };
-  const baseFloor = JSON.parse(baseText);
+  const read = readFileAtBase(root, ref, BASELINE_REL);
+  if (isNotOnBase(read)) return { ok: true, introducing: true };
+  if (!read.ok) return { ok: false, reason: `${read.reason}. Failing closed.` };
+  const baseFloor = JSON.parse(read.text);
   // A section absent from the base's baseline is seeded (taken as committed) only when the
   // base's own copy of this script does not know the section: the introducing change. When the
   // base's script knows it, an absent section is an empty one, and any entry is growth.
-  let baseScript = null;
-  try {
-    baseScript = execFileSync("git", ["show", `${ref}:${SCRIPT_REL}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    baseScript = null;
-  }
+  const script = readFileAtBase(root, ref, SCRIPT_REL);
+  if (!script.ok && !isNotOnBase(script)) return { ok: false, reason: `${script.reason}. Failing closed.` };
+  const baseScript = script.ok ? script.text : null;
   for (const s of SECTIONS) {
     if (s in baseFloor) continue;
     const known = baseScript !== null && baseScript.includes(`"${s}"`);

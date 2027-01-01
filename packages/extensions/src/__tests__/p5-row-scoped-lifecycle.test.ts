@@ -476,7 +476,7 @@ describe("F9 capability-teardown granularity (#1277)", () => {
     await extensionRegistry.uninstall("agent", ref(), platformAdmin());
     expect(handler.uninstall).toHaveBeenCalledTimes(1);
     expect(capabilityTeardownFired).toEqual([PKG]);
-    expect(dataTeardownFired).toEqual([PKG]);
+    expect(dataTeardownFired).toEqual([PKG, PKG]);
   });
 });
 
@@ -567,8 +567,9 @@ describe("cinatra#2400 UI-built actors reach the designed lifecycle branches", (
     expect(handler.archive).not.toHaveBeenCalled();
     // The removal-time cleanup the browser proof observes (the extension's own
     // teardown, e.g. a skill package's direct-assignment teardown, runs inside
-    // handler.uninstall; the durable org-scoped teardown fires right after).
-    expect(dataTeardownFired).toEqual([PKG]);
+    // handler.uninstall; the durable org-scoped teardown fires right after, and
+    // once more after the install record is gone).
+    expect(dataTeardownFired).toEqual([PKG, PKG]);
   });
 
   it("platform-admin uninstall of a USED extension takes the designed ARCHIVE path instead", async () => {

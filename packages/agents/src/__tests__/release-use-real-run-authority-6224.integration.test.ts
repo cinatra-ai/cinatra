@@ -177,6 +177,8 @@ describe.skipIf(!HAS_DB)("a running agent uses its release up with the authority
           hasPendingProducedReview: async () => false,
           listReviews: async () => [{ id: "review", status: "resolved", disposition: "approve", runGeneration: 0,
             fingerprint: "e".repeat(64), resolvedBy: "reviewer", successorGateId: null, createdAt: new Date() }],
+          listReviewsOfRevisions: async () => [],
+          releaserMayReadArtifacts: async () => true,
         };
         act = () => approvePublishDecision({ runId: run.id, decisionId: run.decision, roleHints: { actorOrganizationId: ORG },
           actorContext: { actorType: "human", source: "ui", userId: "user-6224" } });

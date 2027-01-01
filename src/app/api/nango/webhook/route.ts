@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getNangoSystem } from "@/lib/nango-system";
+import { gatewayRefusal, getNangoSystem } from "@/lib/nango-system";
 import "@/lib/register-connection-ownership-readers";
 
 export const dynamic = "force-dynamic";
@@ -17,5 +17,5 @@ export async function POST(request: Request) {
     );
   }
   const result = await nango.handleNangoWebhookRequest(request);
-  return NextResponse.json(result.body, result.status ? { status: result.status } : undefined);
+  return gatewayRefusal(result, result.body.ok === true, "The callback was not processed.") ?? NextResponse.json({ ok: true });
 }

@@ -470,7 +470,7 @@ describe("cinatra#3603 — readAdmissibleArtifactTypeIdsForOrg", () => {
 // ---------------------------------------------------------------------------
 
 const T_POST_DRAFT = "@cinatra-ai/linkedin:post-draft";
-const EXT_LINKEDIN = "@cinatra-ai/linkedin-artifacts";
+const EXT_LINKEDIN = "@cinatra-ai/social-note-artifacts";
 /** Host-shaped, claimed by EXT_SELF — a pack that owns an `isArtifact` type. */
 const T3_SELF_PACK_HOST = "@cinatra-ai/t3self:note";
 /** Its pack's manifest declares matchers. */
@@ -589,7 +589,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
       .digest("hex");
   /** The LinkedIn pack's folder in the kind-segregated store layout. */
   const liSlugDir = () =>
-    join(t3Store.dataRoot as string, "artifact", "@cinatra-ai", "linkedin-artifacts");
+    join(t3Store.dataRoot as string, "artifact", "@cinatra-ai", "social-note-artifacts");
   /** Place fixture records in the store at `<root>/artifact/<slug>/<digest>/`,
    *  where the real discovery finds them. */
   const stock = (dirs: string[]) => {
@@ -688,7 +688,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
     matcherManifestRegistry._clearForTests();
     rmSync(join(t3Store.dataRoot as string, "artifact"), { recursive: true, force: true });
     rmSync(join(t3Store.devRoot as string, "cinatra-ai"), { recursive: true, force: true });
-    rmSync(join(t3Store.devRoot as string, "linkedin-artifacts"), { recursive: true, force: true });
+    rmSync(join(t3Store.devRoot as string, "social-note-artifacts"), { recursive: true, force: true });
   });
 
   afterAll(() => {
@@ -838,7 +838,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
   };
 
   it("3319 T15 (c) a bundled install answers through the development tree the runtime registered the pack from", async () => {
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
     t3Store.rows = { [LI_INSTALL]: linkedinRow(null) };
     runtimeRegistersDevTree();
     expect(await readLinkedin("1.0.0")).toEqual([POST_DRAFT_ENTRY_AT_1]);
@@ -910,7 +910,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
     runtimeRegistersStore(recV101);
     t3Store.rows = { [LI_INSTALL]: linkedinRow(digestOf(recV101)) };
     expect(await readLinkedin("1.0.1")).toEqual([at101]);
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.1");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.1");
     rmSync(liSlugDir(), { recursive: true, force: true });
     runtimeRegistersDevTree();
     t3Store.rows = { [LI_INSTALL]: linkedinRow(null) };
@@ -919,13 +919,13 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
 
   it("3319 T26 (d) an unscoped development folder of the pack answers like a vendor folder", async () => {
     t3Store.rows = { [LI_INSTALL]: linkedinRow(null) };
-    writeDevManifest(["linkedin-artifacts"], "1.0.0");
+    writeDevManifest(["social-note-artifacts"], "1.0.0");
     runtimeRegistersDevTree();
     expect(await readLinkedin("1.0.0")).toEqual([POST_DRAFT_ENTRY_AT_1]);
   });
 
   it("3319 T26 (f) an empty or non-string activeDigest makes the reader throw: the runtime's trust gate refuses it, so the development-tree surface never answers for it", async () => {
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
     runtimeRegistersDevTree();
     for (const activeDigest of ["", 42]) {
       t3Store.rows = {
@@ -978,7 +978,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
     runtimeRegistersStore(recV101);
     t3Store.rows = { [LI_INSTALL]: linkedinRow(digestOf(recV101)) };
     await expect(readLinkedin("1.0.0")).rejects.toThrow(UNREADABLE);
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.1");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.1");
     rmSync(liSlugDir(), { recursive: true, force: true });
     runtimeRegistersDevTree();
     t3Store.rows = { [LI_INSTALL]: linkedinRow(null) };
@@ -1029,7 +1029,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
   });
 
   it("3319 T30 (d) a row with no source, or a source the runtime anchors no install from, makes the reader throw though the runtime registered the development tree", async () => {
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
     runtimeRegistersDevTree();
     for (const source of [null, { type: "t30-unknown-source" }]) {
       t3Store.rows = { [LI_INSTALL]: linkedinRow(null, { source }) };
@@ -1084,7 +1084,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
     expect(await readLinkedin("1.0.0")).toEqual([POST_DRAFT_ENTRY_AT_1]);
     // A development-tree surface is not a store install's.
     artifactPackSurfaceRegistry?._clearForTests();
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
     runtimeRegistersDevTree();
     await expect(readLinkedin("1.0.0")).rejects.toThrow(UNREADABLE);
   });
@@ -1100,13 +1100,13 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
   // cinatra#3319 T32: A SURFACE ANSWERS ONLY FOR THE PACKAGE IT NAMES.
   it("3319 T32 (b) another package's development manifest beside the pack's own does not count: the pack's own answers", async () => {
     t3Store.rows = { [LI_INSTALL]: linkedinRow(null) };
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
-    const otherDir = join(t3Store.devRoot as string, "linkedin-artifacts");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
+    const otherDir = join(t3Store.devRoot as string, "social-note-artifacts");
     mkdirSync(otherDir, { recursive: true });
     writeFileSync(
       join(otherDir, "package.json"),
       JSON.stringify({
-        name: "linkedin-artifacts",
+        name: "social-note-artifacts",
         version: "1.0.0",
         cinatra: { kind: "artifact", artifact: { accepts: { file: { mimeTypes: ["image/png"] } } } },
       }),
@@ -1282,7 +1282,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
   // package: `collectSlugDirRecords`), and the reader answers only from the
   // record or development tree the runtime registered the pack from.
   it("3319 T42 a store folder of the package that holds only current, a .tgz or a temporary entry holds no record: a bundled install answers from the development tree the runtime registered", async () => {
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
     mkdirSync(liSlugDir(), { recursive: true });
     writeFileSync(join(liSlugDir(), "current"), digestOf(rec1));
     writeFileSync(join(liSlugDir(), `${digestOf(rec1)}.tgz`), "tarball");
@@ -1325,13 +1325,13 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
     t3Store.rows = { [LI_INSTALL]: linkedinRow(null) };
     // The bridge refuses the manifest (a key an artifact manifest may not
     // carry), as it refuses any manifest it cannot register.
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0", { serverEntry: "./server.js" });
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0", { serverEntry: "./server.js" });
     runtimeRegistersDevTree();
     expect(artifactPackSurfaceRegistry?.listForPackage(EXT_LINKEDIN) ?? []).toEqual([]);
     expect(await readLinkedin("1.0.0")).toEqual([]);
     // A valid manifest the runtime never registered (no scan ran) is offered
     // nothing either.
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
     expect(await readLinkedin("1.0.0")).toEqual([]);
     // Once the runtime registers it, it is offered.
     runtimeRegistersDevTree();
@@ -1395,7 +1395,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
     t3Store.rows = { [LI_INSTALL]: linkedinRow(digestOf(rec1)) };
     await expect(readLinkedin("1.0.0")).rejects.toThrow(UNREADABLE);
     // The development tree is no store install's record.
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
     runtimeRegistersDevTree();
     await expect(readLinkedin("1.0.0")).rejects.toThrow(UNREADABLE);
     // A bundled install whose pack the runtime registered from a store record only.
@@ -1411,7 +1411,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
   // surfaces registered, in either order. Each install binds to its own record.
   it("3319 T50 a pack the runtime registered from a store record and from the development tree, in either order: a store install answers from its store record, a bundled install from the development tree", async () => {
     stock([rec1]);
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0", {
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0", {
       artifact: { accepts: { file: { mimeTypes: ["text/markdown"] } }, skills: { matchers: ["t50-dev-matcher"] } },
     });
     for (const order of ["store-then-dev", "dev-then-store"] as const) {
@@ -1435,7 +1435,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
 
   it("3319 T49 (e) a bundled install whose store folder holds a record answers from the development tree the runtime registered (the store rescan registers no record of a governed package it cannot anchor)", async () => {
     stock([rec1]);
-    writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+    writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
     runtimeRegistersDevTree();
     t3Store.rows = { [LI_INSTALL]: linkedinRow(null) };
     expect(await readLinkedin("1.0.0")).toEqual([POST_DRAFT_ENTRY_AT_1]);
@@ -1443,8 +1443,8 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
 
   it("3319 T49 (f) a development manifest that names another package, or none, registers no surface of the pack: no entry", async () => {
     t3Store.rows = { [LI_INSTALL]: linkedinRow(null) };
-    const devDir = join(t3Store.devRoot as string, "cinatra-ai", "linkedin-artifacts");
-    for (const name of ["@t32-evil/linkedin-artifacts", undefined]) {
+    const devDir = join(t3Store.devRoot as string, "cinatra-ai", "social-note-artifacts");
+    for (const name of ["@t32-evil/social-note-artifacts", undefined]) {
       artifactPackSurfaceRegistry?._clearForTests();
       mkdirSync(devDir, { recursive: true });
       writeFileSync(
@@ -1475,7 +1475,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
   // digest-less row, so the reader throws as before.
   describe("3319 T53 the development checkout's own row", () => {
     /** The folder the heal names, inside the development extension root. */
-    const checkoutDir = () => join(t3Store.devRoot as string, "cinatra-ai", "linkedin-artifacts");
+    const checkoutDir = () => join(t3Store.devRoot as string, "cinatra-ai", "social-note-artifacts");
     /** The row the development heal writes for the in-tree pack, as the
      *  canonical store persists and reads it back. */
     const checkoutRow = (over: Record<string, unknown> = {}, source: Record<string, unknown> = {}) =>
@@ -1497,7 +1497,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
 
     it("3319 T53 (a) the heal's row, and the row the development version record rewrites, answer through the development tree registered from the folder they name", async () => {
       inDevelopment();
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
       runtimeRegistersDevTree();
       for (const row of [
         checkoutRow(),
@@ -1512,7 +1512,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
     it("3319 T53 (b) the checkout row keeps the bundled row's rules: matcher skills or no file accepts give no entry, another version throws", async () => {
       inDevelopment();
       t3Store.rows = { [LI_INSTALL]: checkoutRow() };
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0", {
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0", {
         artifact: { accepts: { file: { mimeTypes: POST_DRAFT_ACCEPTS } }, skills: { matchers: ["t53-matcher"] } },
       });
       runtimeRegistersDevTree();
@@ -1520,12 +1520,12 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
       // A valid manifest that accepts no file: the surface is registered, with
       // no file MIME type.
       artifactPackSurfaceRegistry?._clearForTests();
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0", { artifact: { accepts: { dashboard: true } } });
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0", { artifact: { accepts: { dashboard: true } } });
       runtimeRegistersDevTree();
       expect(artifactPackSurfaceRegistry?.get(EXT_LINKEDIN, "bundled")?.fileMimeTypes).toEqual([]);
       expect(await readLinkedin("1.0.0")).toEqual([]);
       artifactPackSurfaceRegistry?._clearForTests();
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.1");
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.1");
       runtimeRegistersDevTree();
       await expect(readLinkedin("1.0.0")).rejects.toMatchObject({ claimReadCode: "version-mismatch" });
     });
@@ -1550,7 +1550,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
 
     it("3319 T53 (d) an organisation-scoped digest-less local row keeps the store road", async () => {
       inDevelopment();
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
       runtimeRegistersDevTree();
       t3Store.rows = {
         [LI_INSTALL]: checkoutRow({ ownerLevel: "organization", ownerId: ORG, organizationId: ORG }),
@@ -1566,7 +1566,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
 
     it("3319 T53 (d2) a local row whose tree hash neither development writer writes keeps the store road", async () => {
       inDevelopment();
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
       runtimeRegistersDevTree();
       for (const resolvedCommitOrTreeHash of [undefined, "", "in-tree@2.0.0", "in-tree@", "unknown", "upload", "ABC1234", "abc12"]) {
         t3Store.rows = { [LI_INSTALL]: checkoutRow({}, { resolvedCommitOrTreeHash }) };
@@ -1579,7 +1579,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
 
     it("3319 T53 (e) a platform local row whose path is not the folder the development tree was registered from keeps the store road", async () => {
       inDevelopment();
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
       runtimeRegistersDevTree();
       for (const path of ["/uploads/old.tgz", join(t3Store.devRoot as string, "cinatra-ai", "other-artifacts"), "", undefined]) {
         t3Store.rows = { [LI_INSTALL]: checkoutRow({}, { path }) };
@@ -1589,7 +1589,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
 
     it("3319 T53 (f) a local row with any supplied-install key, an empty contentDigest included, keeps the store road", async () => {
       inDevelopment();
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
       runtimeRegistersDevTree();
       for (const extra of [
         { contentDigest: "" },
@@ -1603,7 +1603,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
     });
 
     it("3319 T53 (g) outside a development process the heal-shaped row keeps the store road", async () => {
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
       runtimeRegistersDevTree();
       t3Store.rows = { [LI_INSTALL]: checkoutRow() };
       // The mode unset (as in production), then set to production.
@@ -1628,16 +1628,16 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
       // A record that names a folder outside the development extension root.
       // (Built as a value, not a literal, so the case also typechecks before
       // the record's `dir` field exists.)
-      const outsideRecord = { source: "bundled" as const, dir: "/elsewhere/linkedin-artifacts" };
+      const outsideRecord = { source: "bundled" as const, dir: "/elsewhere/social-note-artifacts" };
       artifactPackSurfaceRegistry.register({ ...surface, record: outsideRecord });
-      t3Store.rows = { [LI_INSTALL]: checkoutRow({}, { path: "/elsewhere/linkedin-artifacts" }) };
+      t3Store.rows = { [LI_INSTALL]: checkoutRow({}, { path: "/elsewhere/social-note-artifacts" }) };
       await expectStoreRoadRefusal();
     });
 
     it("3319 T53 (i) a supplied local row (a content digest) stays a store install: the development tree never answers for it, and its store record does", async () => {
       inDevelopment();
       stock([rec1]);
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0");
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0");
       runtimeRegistersDevTree();
       const supplied = checkoutRow({}, {
         contentDigest: "a".repeat(64),
@@ -1647,7 +1647,7 @@ describe("cinatra#3319 — readClaimBackedMeaningTypesForOrg", () => {
       t3Store.rows = { [LI_INSTALL]: supplied };
       await expect(readLinkedin("1.0.0")).rejects.toThrow(UNREADABLE);
       artifactPackSurfaceRegistry?._clearForTests();
-      writeDevManifest(["cinatra-ai", "linkedin-artifacts"], "1.0.0", {
+      writeDevManifest(["cinatra-ai", "social-note-artifacts"], "1.0.0", {
         artifact: { accepts: { file: { mimeTypes: ["text/markdown"] } }, skills: { matchers: ["t53-dev-matcher"] } },
       });
       runtimeRegistersDevTree();

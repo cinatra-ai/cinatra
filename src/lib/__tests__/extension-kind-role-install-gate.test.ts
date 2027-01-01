@@ -5,20 +5,41 @@
 // and the same extension without the fault installs. cinatra#3828 adds the agent
 // role rules, judged by the effective kind.
 
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, afterAll, vi } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { manifestRuleValues } from "@/lib/extension-kind-role-install-gate";
+import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS } from "@/lib/generated/extensions.server";
+import * as installGate from "@/lib/extension-kind-role-install-gate";
 import {
   installExtensionFromRegistry,
   makeTestInstallPipelineDeps,
   type InstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
-import { AGENT_ROLE_RULES, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS, loadLiveRules } from "../../../scripts/extensions/lib/conformance-rules.mjs";
+import { AGENT_ROLE_RULES, connectorConnectionProblems, MORE_ROLE_RULES, ROLE_RULES, SHARING_PANELS_RULES, SHARING_PANELS_SPECIFIERS, loadLiveRules } from "../../../scripts/extensions/lib/conformance-rules.mjs";
 import { runConformanceGate } from "../../../scripts/extensions/conformance-gate.mjs";
+
+// red-first-pin: every sign-in method declared by a bundled connector is known
+it("every sign-in method declared by a bundled connector is known", () => {
+  const declarations = Object.entries(GENERATED_CONNECTOR_CONNECTION_DECLARATIONS);
+  expect(declarations.length).toBeGreaterThan(0);
+  for (const [name, declaration] of declarations) {
+    if (!Object.hasOwn(declaration, "signInMethods")) continue;
+    expect(connectorConnectionProblems({ signInMethods: declaration.signInMethods }, name), name).toEqual([]);
+    expect(installGate.unknownSignInMethodFindings(declaration.signInMethods), name).toEqual([]);
+  }
+});
+
+it("reports each unknown sign-in method including inherited names", () => {
+  const { unknownSignInMethodFindings } = installGate;
+  expect(typeof unknownSignInMethodFindings).toBe("function");
+  expect(unknownSignInMethodFindings(["probe-unknown", "constructor"]).map((finding) => finding.detail)).toEqual([
+    '"probe-unknown" is not a sign-in method this Cinatra knows.',
+    '"constructor" is not a sign-in method this Cinatra knows.',
+  ]);
+});
 
 const REGISTRY = "https://registry.cinatra.ai";
 const INTEGRITY = sriForBytes(Buffer.from("made-up-tarball"));
@@ -335,6 +356,8 @@ const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 const flowWithRequest = (url: string, data: unknown) => JSON.stringify({ component_type: "Flow", nodes: [{ component_type: "ApiNode", id: "run", url, data }] });
 const STEP_CALLS_A_MODULE = flowWithRequest(PASSTHROUGH, { tool: "extension_tool", input: { name: "made_up" } });
 
+const ASKS_A_MODEL = 'export const ask = (ctx) => ctx.capabilities.resolveProviders("llm-provider-adapter")[0];\n';
+
 // cinatra#5421: the sharing panels rule and the other role rules at install, one made-up package per kind.
 const REST_CASES: { kind: string; what: string; rule: string; file: string; faulty: () => string; clean: () => string }[] = [
   {
@@ -379,7 +402,49 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
     faulty: () => madeUpPackage(base(NAME, kind), { [file]: "export const v = 1;\n" }),
     clean: () => madeUpPackage(base(NAME, kind), { "src/view.mjs": "export const v = 1;\n" }),
   })),
+  // cinatra#7999
+  {
+    kind: "connector",
+    what: "ships a skill it does not declare",
+    rule: MORE_ROLE_RULES.connectorSkill,
+    file: "skills/writer/SKILL.md",
+    faulty: () => madeUpPackage(base(NAME, "connector"), { "skills/writer/SKILL.md": "# Writer\n" }),
+    clean: () => madeUpPackage(base(NAME, "connector", { capabilities: { "widget-chat.writer": "writer" } }), { "skills/writer/SKILL.md": "# Writer\n" }),
+  },
+  {
+    kind: "connector",
+    what: "asks a model through the host",
+    rule: MORE_ROLE_RULES.connectorModel,
+    file: "src/ask.mjs",
+    faulty: () => madeUpPackage(base(NAME, "connector"), { "src/ask.mjs": ASKS_A_MODEL }),
+    // The same code in a test is not read.
+    clean: () => madeUpPackage(base(NAME, "connector"), { "src/ask.test.mjs": ASKS_A_MODEL }),
+  },
 ];
+
+// cinatra#8000: an extension of one assistant brings no chat function of its own.
+describe("install road × an assistant's chat functions (cinatra#8000)", () => {
+  const assistant = (id: string, more: Record<string, unknown> = {}) =>
+    madeUpPackage(base(NAME, "connector", { widgetStream: { agentSlug: "made-up" }, requestedHostPorts: ["capabilities"], ...more }), {
+      "src/register.mjs": `export function register(ctx) {\n  ctx.capabilities.registerProvider("${id}", { impl: {} });\n}\n`,
+    });
+  const CASES: [string, string, () => string][] = [
+    ["requests the jobs port", "[assistant.chat-port] package.json", () => assistant("email-send", { requestedHostPorts: ["capabilities", "jobs"] })],
+    ["writes into every conversation", "[assistant.chat-provider] src/register.mjs", () => assistant("chat-user-context")],
+    ["draws a view into the chat", "[assistant.chat-manifest-field] package.json", () => assistant("email-send", { views: { abiVersion: 1, entries: [] } })],
+  ];
+  it.each(CASES)("refuses a made-up assistant that %s, before any durable step", async (_, message, faulty) => {
+    const r = await install(faulty(), NAME);
+    expect(r.error).toBeInstanceOf(Error);
+    expect((r.error as Error).message).toContain(message);
+    expect(r.begun).toBe(0);
+  });
+  it("installs the same assistant without the fault, a mail connector too", async () => {
+    const r = await install(assistant("email-send"), NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+});
 
 describe("install road × the sharing panels rule and the other role rules (cinatra#5421)", () => {
   // The one rule not refused at install yet (cinatra#5107).
@@ -407,6 +472,19 @@ describe("install road × the sharing panels rule and the other role rules (cina
       expect(r.begun).toBe(1);
     });
   }
+
+  it("refuses an artifact whose type names a core record kind core does not have (cinatra#8061)", async () => {
+    const probe = (coreRecord: string) =>
+      madeUpPackage(base(NAME, "artifact", { artifact: { accepts: { dashboard: true }, objectTypes: [{ type: `${NAME}:entry`, claim: "dedicated", coreRecord, schema: { type: "object" } }] } }));
+    const refused = await install(probe("ledger"), NAME);
+    expect(String((refused.error as Error).message)).toContain(
+      `objectTypes claim '${NAME}:entry': coreRecord names "ledger", which is no record kind of this Cinatra version (known: dashboard)`,
+    );
+    expect(refused.begun).toBe(0);
+    const known = await install(probe("dashboard"), NAME);
+    expect(known.error).toBeNull();
+    expect(known.begun).toBe(1);
+  });
 
   it("a connector and an artifact keep their own code: src/components/ui and a UI dependency install", async () => {
     for (const kind of ["connector", "artifact"]) {
@@ -484,6 +562,18 @@ const ASSISTANT_DECLARATION = JSON.stringify({
   },
 });
 
+function connectorWithProvider(provider: string): string {
+  const llmProvider = {
+    abiVersion: 2,
+    provider,
+    capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+    models: { default: "made-up-model", allowed: ["made-up-model"] },
+    defaultCapable: false,
+    wizardEligible: false,
+  };
+  return madeUpPackage(base(NAME, "connector", { llmProvider }));
+}
+
 // cinatra#5421: the manifest rules of the shared conformance check run at
 // install, by the check's own code. One made-up package of each kind breaks one
 // manifest rule: the install refuses it with the rule's id, the check reports
@@ -504,6 +594,14 @@ const MANIFEST_CASES: { kind: string; what: string; rule: string; file: string; 
     file: "cinatra/oas.json",
     faulty: () => withDefinitionFolder(),
     clean: () => withDefinitionFolder({ "cinatra/config.json": ASSISTANT_DECLARATION }),
+  },
+  {
+    kind: "connector",
+    what: "declares a malformed LLM provider id",
+    rule: "manifest.llm-provider-provider",
+    file: "package.json",
+    faulty: () => connectorWithProvider("made_up"),
+    clean: () => connectorWithProvider("made-up-provider"),
   },
   {
     kind: "connector",
@@ -567,7 +665,7 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
   it("the values the rules compare with are those the check reads from the SDK sources", () => {
     const live = loadLiveRules(process.cwd());
     expect(live.ok).toBe(true);
-    const own = manifestRuleValues() as Record<string, unknown>;
+    const own = installGate.manifestRuleValues() as Record<string, unknown>;
     const plain = (v: unknown) => (v instanceof Set ? [...v].sort() : Array.isArray(v) ? [...v].sort() : v);
     for (const key of Object.keys(own)) {
       expect(plain(own[key]), key).toEqual(plain((live as Record<string, unknown>)[key]));
@@ -581,9 +679,63 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
   });
 
   it("a package installed while the app runs is judged by what it holds: a display outside its files list and without exports installs", async () => {
-    const ui = { abiVersion: manifestRuleValues().artifactUiAbiVersion, sdkAbiRange: "^2", renderers: { detail: { entry: "./bundle.js", propsApiVersion: 1 } } };
+    const ui = { abiVersion: installGate.manifestRuleValues().artifactUiAbiVersion, sdkAbiRange: "^2", renderers: { detail: { entry: "./bundle.js", propsApiVersion: 1 } } };
     const dir = madeUpPackage(base(NAME, "artifact", { artifact: { accepts: { dashboard: true }, ui } }), { "bundle.js": "export default 1;\n" });
     const r = await install(dir, NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+});
+
+// The installation reads a list of made-up names here, so that a new pin changes no result. The thread of the
+// reading has modules of its own, so the reading runs in this process.
+vi.mock("node:worker_threads", async (importOriginal) => (await import("./helpers/reading-in-place")).withReadingInPlace(await importOriginal<typeof import("node:worker_threads")>()));
+vi.mock("../../../packages/extensions/check/src/model-provider-facts.mjs", () => ({
+  PINNED_MODEL_FACTS: { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] },
+}));
+
+/** A declaration of a model provider as the manifest rules ask for it. */
+const LLM_PROVIDER = {
+  abiVersion: 2,
+  provider: "made-up",
+  capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+  models: { default: "made-up-1", allowed: ["made-up-1"] },
+  defaultCapable: false,
+  wizardEligible: false,
+};
+
+describe("install road × the connector model rule (cinatra#7999)", () => {
+  const ask = (library: string) => ({ "src/ask.ts": `// made up\nimport Client from ${JSON.stringify(library)};\nexport default Client;\n` });
+
+  it("refuses a library of the list, with the file", async () => {
+    // red-first-expect: to contain
+    const r = await install(madeUpPackage(base(NAME, "connector"), ask("@spark/sdk")), NAME);
+    expect(String((r.error as Error | null)?.message)).toContain(`[${MORE_ROLE_RULES.connectorModel}] src/ask.ts: this connector uses the library `);
+    expect(r.begun).toBe(0);
+  });
+
+  const installBroken = async (more: Record<string, unknown>) => {
+    const r = await install(madeUpPackage(base(NAME, "connector", more), { "src/broken.ts": "export const x = ;\n" }), NAME);
+    return { message: String((r.error as Error | null)?.message), begun: r.begun };
+  };
+  it("refuses a connector with a published file that does not parse, also one that nothing imports", async () => {
+    // red-first-expect: to deeply equal
+    expect(await installBroken({})).toEqual({ message: expect.stringContaining("src/broken.ts does not parse"), begun: 0 });
+  });
+  // The assistant rule parses the files of a declared provider too, so it was refused before.
+  // red-first-pin: refuses a declared provider with a published file that does not parse, also one that nothing imports
+  it("refuses a declared provider with a published file that does not parse, also one that nothing imports", async () => {
+    expect(await installBroken({ llmProvider: LLM_PROVIDER })).toEqual({ message: expect.stringContaining("src/broken.ts does not parse"), begun: 0 });
+  });
+
+  // Each installation stands alone here, so this says nothing about one installed package reaching another: it shows
+  // that both are judged by the list, which does not hold the common library.
+  // The names come from the list alone, never from the providers that are installed.
+  // red-first-pin: a provider that lists a common library installs, and so does a connector that uses it
+  it("a provider that lists a common library installs, and so does a connector that uses it: the list judges each", async () => {
+    const provider = madeUpPackage({ name: "@example-org/spark-connector", version: "1.0.0", dependencies: { zod: "^4.0.0" }, cinatra: { ...base(NAME, "connector").cinatra as object, serverExternalPackages: ["zod"], llmProvider: LLM_PROVIDER } });
+    expect((await install(provider, "@example-org/spark-connector")).error).toBeNull();
+    const r = await install(madeUpPackage(base(NAME, "connector"), ask("zod")), NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
   });

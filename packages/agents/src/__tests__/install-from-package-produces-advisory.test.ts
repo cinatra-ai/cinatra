@@ -20,9 +20,9 @@ import type { InstalledExtension, ExtensionDependency } from "@cinatra-ai/extens
 import { satisfiesVersionRange } from "../../../registries/src/version-compare";
 import { storeDigestDirV2 } from "@/lib/extension-package-store-core";
 
-const ART = "@cinatra-ai/blog-post-artifact";
-const TYPE = "@cinatra-ai/blog-post-artifact:post";
-const OTHER_TYPE = "@cinatra-ai/blog-post-artifact:comment";
+const ART = "@example/field-note-artifact";
+const TYPE = "@example/field-note-artifact:post";
+const OTHER_TYPE = "@example/field-note-artifact:comment";
 const DEV_SHA = "a1b2c3d";
 let DEV_ROOT = "";
 
@@ -548,7 +548,7 @@ async function devLocalFixture(record: "heal" | "git" = "heal") {
   DEV_ROOT = await realpath(await mkdtemp(join(tmpdir(), "cinatra-dev-local-claim-")));
   vi.spyOn(process, "cwd").mockReturnValue(DEV_ROOT);
   vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
-  const relative = "extensions/cinatra-ai/blog-post-artifact";
+  const relative = "extensions/example/field-note-artifact";
   const sourceDir = join(DEV_ROOT, relative);
   await mkdir(sourceDir, { recursive: true });
   await writeFile(join(sourceDir, "package.json"), JSON.stringify(artifactManifest(ART, [TYPE])));
@@ -598,7 +598,7 @@ describe("#3759 trusted development-local installed claims", () => {
     if (failure === "unknown-git") Object.assign(artifact.source, { resolvedCommitOrTreeHash: "unknown" });
     if (failure === "stale-git") Object.assign(artifact.source, { resolvedCommitOrTreeHash: "deadbee" });
     if (failure === "wrong-row-path") Object.assign(artifact.source, { path: ROOT_STORE_DIR });
-    if (failure === "traversal-path") Object.assign(artifact.source, { path: sourceDir + "/../blog-post-artifact" });
+    if (failure === "traversal-path") Object.assign(artifact.source, { path: sourceDir + "/../field-note-artifact" });
     if (failure === "wrong-image-path") IMAGE_RECORDS[ART].sourceDir = ".";
     if (failure === "missing-image") delete IMAGE_RECORDS[ART];
     if (failure === "unfinalized-upload") Object.assign(artifact.source, { contentDigest: ART_DIGEST, integrity: "sha512-upload" });

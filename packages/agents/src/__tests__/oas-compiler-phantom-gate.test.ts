@@ -66,7 +66,7 @@ function contextStep(slotId: string, node: ReturnType<typeof flowNode>) {
 }
 
 function buildAgentJson(): Record<string, unknown> {
-  const CTX = "@cinatra-ai/context-selection-agent:context-selector";
+  const CTX = "@example/made-up-context-agent:context-selector";
   return {
     agentspec_version: "26.1.0",
     component_type: "Flow",

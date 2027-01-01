@@ -286,6 +286,19 @@ describe("the border gates with their own base comparison, on a base that moved"
     });
   });
 
+  // red-first-pin: application-border-gate reports no problem when main shrank or removed an entry
+  // red-first-pin: connector-artifact-road-gate reports no problem when main shrank or removed an entry
+  it.each([
+    ["application-border-gate", applicationGate, GATES[0]],
+    ["connector-artifact-road-gate", connectorGate, GATES[1]],
+  ])("%s reports no problem when main shrank or removed an entry", (_name, module, gate) => {
+    for (const main of [1, 0]) {
+      const answer = module.checkBaseFloor(repo(gate, { point: 2, main }), "origin/main", gate.floor(2));
+      expect(answer.problem).toBeUndefined();
+      expect(answer.grown).toEqual([]);
+    }
+  });
+
   it("a base that does not resolve still fails closed in each gate", () => {
     const root = repo(GATES[2], { point: 1 });
     const ref = "origin/example-org-absent";

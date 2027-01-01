@@ -25,7 +25,7 @@ import {
   type PublicationOperationState,
 } from "../publication-operation-state";
 
-const DEST = { connector: "@cinatra-ai/linkedin-connector", account: "acct-1", ref: null };
+const DEST = { connector: "@example/social-note-connector", account: "acct-1", ref: null };
 
 function snap(over: Partial<PublicationOperationSnapshot> = {}): PublicationOperationSnapshot {
   return {

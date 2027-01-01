@@ -81,6 +81,11 @@ vi.mock("@/lib/project-co-owners-store", () => ({
   readProjectCoOwners: vi.fn().mockResolvedValue([]),
 }));
 
+// Who may bind which agent is decided in the agents package, on the database (its
+// own test: packages/agents/src/__tests__/project-binding-agent-access.integration.test.ts).
+const assertMayBindAgent = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("@cinatra-ai/agents/agent-start-access", () => ({ assertMayBindAgent }));
+
 // Pin the authz kernel decision surface — allow-by-default so the
 // project.read/update/manageMembers gates pass uniformly. The owner
 // short-circuit inside the project_access_grant role-escalation gate
@@ -636,6 +641,35 @@ describe("project_agent_template_bindings_update", () => {
     // Verify NO UPDATE was issued.
     expect(execCalls.length).toBe(0);
   });
+});
+
+describe("project_agent_template_bindings_create and _update follow the access setting of the agent", () => {
+  const inputs = {
+    project_agent_template_bindings_create: { projectId: PROJECT_ID, agentTemplateId: "tpl-abc", visibility: "visible" },
+    project_agent_template_bindings_update: { projectId: PROJECT_ID, agentTemplateId: "tpl-abc", visibility: "hidden" },
+  } as const;
+
+  it.each(["project_agent_template_bindings_create", "project_agent_template_bindings_update"] as const)(
+    "%s asks for the caller in the organization of the project, and writes nothing when refused",
+    async (name) => {
+      const { readProjectById } = await import("@/lib/projects-store-dao");
+      vi.mocked(readProjectById).mockResolvedValue(ownedRow as never);
+      const refusal = new Error("Template not found: tpl-abc");
+      assertMayBindAgent.mockClear();
+      assertMayBindAgent.mockRejectedValueOnce(refusal);
+
+      const answer = await handlers[name]({
+        primitiveName: name,
+        input: inputs[name],
+        actor: ownerActor,
+        mode: "agentic",
+      } as never).catch((error: unknown) => error);
+
+      expect(execCalls).toEqual([]);
+      expect(answer).toBe(refusal);
+      expect(assertMayBindAgent).toHaveBeenCalledExactlyOnceWith(ownerActor, "tpl-abc", ORG_A);
+    },
+  );
 });
 
 describe("project_agent_template_bindings_delete", () => {

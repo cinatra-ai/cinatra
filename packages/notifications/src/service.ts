@@ -101,14 +101,16 @@ function rowToRecord(row: Record<string, unknown>): NotificationRecord | null {
 // Reads
 // ---------------------------------------------------------------------------
 
-export function listNotificationsForUser(userId: string): NotificationRecord[] {
+/** The newest notifications of one person. Awaited: every page asks for this list when it
+ *  opens, and a synchronous read stops the whole server until it is answered (cinatra#9008). */
+export async function listNotificationsForUser(userId: string): Promise<NotificationRecord[]> {
   if (!userId) return [];
-  const host = getNotificationsHostAdapters();
+  const { host, runAsync } = requireAsyncRunner();
   const __tEnsure = notifPerfNow();
   host.ensurePostgresSchema();
   notifPerf("service.ensurePostgresSchema", __tEnsure);
   const __tQuery = notifPerfNow();
-  const [result] = host.runPostgresQueriesSync({
+  const [result] = await runAsync({
     connectionString: host.getPostgresConnectionString(),
     queries: [
       {

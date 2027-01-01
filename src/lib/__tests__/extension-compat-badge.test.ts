@@ -6,12 +6,10 @@
  * neutral "unknown". (The SDK checker fails closed on compound/multi-comparator
  * ranges, so the badge never reads green for one — see the MALFORMED case.)
  */
+import { SDK_EXTENSIONS_ABI_VERSION as HOST_SDK_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
 import { describe, expect, it } from "vitest";
 
-import {
-  deriveExtensionCompatState,
-  HOST_SDK_ABI_VERSION,
-} from "../extension-compat-badge";
+import { deriveExtensionCompatState } from "../extension-compat-badge";
 
 describe("deriveExtensionCompatState", () => {
   it("host ABI is the frozen SDK-extensions major 2", () => {

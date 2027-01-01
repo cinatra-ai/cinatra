@@ -76,7 +76,7 @@ import "server-only";
 // the island fell back to the app's default palette and painted a light panel
 // inside a dark widget. The card that frames it now NAMES the host's palette on
 // this URL, for every host from one read, and this page paints in exactly what
-// it was told: the palette class carries the tokens to every descendant and the
+// it was told: the wrapper's `data-mode` gives the tokens to every descendant and the
 // full-frame height keeps the document's own ground from showing around them.
 // The parameter is a closed two-word enum and authorizes nothing; a request that
 // names no palette renders exactly what it rendered before it existed.
@@ -191,8 +191,8 @@ function emptyIsland(scheme: IslandColorScheme | null) {
       data-conformance-id="review-target-island-empty"
       data-island-color-scheme={scheme ?? undefined}
       // The pack blocks of the design package match a nested frame by its
-      // own `data-mode` (cinatra#4728), so the island paints the document's
-      // pack in the host's mode; the palette class stays for the `dark:` variant.
+      // own `data-mode` (cinatra#4728), and so does the `dark:` variant, so the
+      // island paints the document's pack in the host's mode (cinatra#7928).
       data-mode={scheme ?? undefined}
       style={scheme ? { colorScheme: scheme } : undefined}
     >
@@ -243,7 +243,7 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
   // THE PUBLISH ROW THIS FRAME PAINTS, or null for a review gate (cinatra#4150
   // W4 C1b). Set from the credential on that branch (proven equal to the ref
   // there) and from the ref's own family on the cookie branch.
-  let publishRow: { decisionId: string; input: string } | null = null;
+  let publishRow: { decisionId: string; input: string; versions: string } | null = null;
   // THE ROAD THIS PAINT IS ON (wave 3). The sealed roads are set only on the
   // credential branch, because only that branch has a principal to seal
   // capabilities to: a same-site first-party frame reaching the cookie branch
@@ -362,7 +362,7 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
       if (!publish) return empty;
       runId = publish.runId;
       reviewTaskId = "";
-      publishRow = { decisionId: publish.decisionId, input: publish.input };
+      publishRow = { decisionId: publish.decisionId, input: publish.input, versions: publish.versions };
     }
     // THE SESSION DATA ROAD AND THE DASHBOARD LIVE ADDRESS READER
     // (cinatra#4311). This reader was authenticated by its session cookie, so
@@ -390,6 +390,7 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
       runId,
       decisionId: publishRow.decisionId,
       input: publishRow.input,
+      versions: publishRow.versions,
       actorCtx,
       ...(roads ? { roads } : {}),
     });
@@ -451,8 +452,8 @@ export default async function ReviewTargetIslandPage({ searchParams }: PageProps
       data-target-count={drawn.length}
       data-island-color-scheme={scheme ?? undefined}
       // The pack blocks of the design package match a nested frame by its
-      // own `data-mode` (cinatra#4728), so the island paints the document's
-      // pack in the host's mode; the palette class stays for the `dark:` variant.
+      // own `data-mode` (cinatra#4728), and so does the `dark:` variant, so the
+      // island paints the document's pack in the host's mode (cinatra#7928).
       data-mode={scheme ?? undefined}
       style={scheme ? { colorScheme: scheme } : undefined}
     >
