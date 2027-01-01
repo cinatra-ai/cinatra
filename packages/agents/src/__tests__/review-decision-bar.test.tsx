@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FieldLabel } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -55,6 +56,13 @@ describe("§I — the note field uses the shared Textarea (#2865)", () => {
     expect(sizes, "normal-size review buttons").toEqual(["default", "default", "default"]);
   });
 
+  it("has the drawn corner of a card", () => {
+    const { container } = renderBar();
+    const bar = container.querySelector('[data-conformance-id="review-decision-bar"]')!;
+    // red-first-expect: the drawn corner
+    expect(bar.classList.contains("rounded-2xl"), "the drawn corner").toBe(true);
+  });
+
   it("names itself with the §I conformance id", () => {
     const { container } = renderBar();
     const wrapper = container.querySelector(NOTE_FIELD);
@@ -76,8 +84,9 @@ describe("§I — the note field uses the shared Textarea (#2865)", () => {
       "Note (optional on Continue · the words a Regenerate works from)",
     );
     // red-first-expect: review note slot
-    expect(label.getAttribute("data-slot"), "review note slot").toBe("decision-note-label");
-    expect(label.className).toBe("mb-1.5 block font-sans text-xs normal-case tracking-normal text-muted-foreground");
+    expect(label.getAttribute("data-slot"), "review note slot").toBe("field-label");
+    const shared = render(<FieldLabel />, { container: document.createElement("div") });
+    expect(label.className).toBe(shared.container.querySelector("label")!.className);
     expect(noteField().getAttribute("placeholder")).toBe(
       "Add a note, or say what to change before Regenerate…",
     );

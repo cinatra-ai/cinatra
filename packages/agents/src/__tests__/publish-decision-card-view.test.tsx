@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 
+import { FieldLabel } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
@@ -109,15 +110,17 @@ describe("the drawn card", () => {
   it("uses muted sans labels and a medium question by default", async () => {
     const root = await rootOf(mountOn("chat_thread", okDoor()));
     const rows = [...root.querySelectorAll("dt")];
-    const noteLabel = root.querySelector("textarea")!.labels![0]!.querySelector<HTMLElement>("span[data-slot]");
-    const labels = [...rows, noteLabel];
+    const noteLabel = root.querySelector("textarea")!.labels![0]!;
     // red-first-expect: decision label slots
-    expect(labels.map((label) => label?.dataset.slot), "decision label slots").toEqual([
-      "publish-row-label", "publish-row-label", "decision-note-label",
+    expect([...rows, noteLabel].map((label) => label.dataset.slot), "decision label slots").toEqual([
+      "publish-row-label", "publish-row-label", "field-label",
     ]);
-    expect(noteLabel?.className).toBe("mb-1.5 block font-sans text-xs normal-case tracking-normal text-muted-foreground");
+    // The shared field draws the label of the note; only the words in brackets are muted.
+    const shared = render(<FieldLabel />).container.querySelector("label")!;
+    expect(noteLabel.className).toBe(shared.className);
+    expect(noteLabel.querySelector("span span")?.className).toContain("font-normal");
     for (const label of rows) {
-      expect(label.className).toContain("font-sans text-xs normal-case tracking-normal text-muted-foreground");
+      expect(label.className).toBe("mb-0.5 font-sans text-xs text-muted-foreground");
     }
     const question = root.querySelector('[data-slot="publish-question"]');
     expect(question?.textContent).toBe("Allow this change outside Cinatra?");
@@ -127,19 +130,24 @@ describe("the drawn card", () => {
   it("keeps the retro label faces, spacing and bold question", () => {
     const css = readFileSync(join(__dirname, "../../../design/src/retro.css"), "utf8");
     const slot = (name: string) => `:where([data-theme="retro"]) [data-slot="${name}"]`;
-    const note = slot("decision-note-label");
+    const note = (box: string) => `${box}[data-note="decision"] > [data-slot="field-label"]`;
+    const retro = ':where([data-theme="retro"]) ';
     // red-first-expect: retro label rules
     expect(css, "retro label rules").toContain(`${slot("publish-row-label")},
-${note} {
+:where([data-theme="retro"]) :where([data-note="decision"]) > [data-slot="field-label"] {
   font-family: var(--font-mono);
   font-size: var(--badge-text-2xs);
   line-height: inherit;
   text-transform: uppercase;
   letter-spacing: var(--kicker-tracking);`);
     // Only the note of the review card has its own spacing; the note of the publish card keeps that of the rows.
-    expect(css).toContain(`:where([data-theme="retro"]) [data-conformance-id="review-decision-bar"] [data-slot="decision-note-label"] {
+    expect(css).toContain(`${note(`${retro}[data-conformance-id="review-decision-bar"] `)} {
   letter-spacing: var(--tracking-widest, 0.1em);`);
-    expect(css.split(`${note} {`)).toHaveLength(2);
+    // The marker below a settled card keeps its own corner; only the frames of the card take the corner of a retro card.
+    expect(css).toContain(`${retro}:is([data-slot="publish-frame"], [data-slot="publish-loading"], [data-slot="publish-closed"]) {
+  border-radius: var(--r-card);`);
+    expect(css).toContain(`${slot("publish-closed")} > div {
+  display: none;`);
     expect(css).toContain(`${slot("publish-question")} {
   font-size: var(--text-row-title);
   line-height: inherit;
@@ -980,6 +988,25 @@ describe("the decide door", () => {
     await settle();
     expect((await rootOf(mounted)).getAttribute("data-lifecycle-card-state")).toBe("expired");
     expect(mounted.container.querySelector('[data-conformance-id^="publish-state-"]')).toBeNull();
+  });
+
+  it("the closed card and the loading card are drawn as the design draws them", async () => {
+    const mounted = mountOn("chat_thread", vi.fn<PublishDecisionDecide>(async () => "not_open"));
+    const root = await rootOf(mounted);
+    await act(async () => {
+      fireEvent.click(root.querySelector(APPROVE)!);
+    });
+    await settle();
+    const closed = (await rootOf(mounted)).querySelector('[data-conformance-id="publish-state-no-longer-open"]')!;
+    // red-first-expect: the mark above the closed card
+    expect(closed.firstElementChild?.querySelector("svg")?.getAttribute("aria-hidden"), "the mark above the closed card").toBe("true");
+    expect(closed.textContent).toBe("This request is no longer openIt was already answered, or the run moved on. Refresh");
+    stateMock.mockImplementation(() => new Promise(() => undefined));
+    await act(async () => {
+      fireEvent.click(closed.querySelector("button")!);
+    });
+    const loading = (await rootOf(mounted)).querySelector('[data-conformance-id="publish-state-loading"]')!;
+    expect(loading.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(4);
   });
 
   it("a Refresh whose re-read FAILS ends loading and keeps the last answer on screen", async () => {

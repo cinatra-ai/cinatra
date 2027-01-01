@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, CheckCheck, RotateCcw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { FieldError } from "@/components/ui/field";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import type { SuggestionDecisionPartition } from "@/lib/artifacts/artifact-review-decision";
 import {
@@ -196,7 +196,7 @@ export function ReviewDecisionBar({
   return (
     <div
       data-conformance-id="review-decision-bar"
-      className="overflow-hidden rounded-control border border-line bg-surface-strong"
+      className="overflow-hidden rounded-2xl border border-line bg-surface-strong"
     >
       {suggestionSummary ? (
         <p
@@ -210,15 +210,19 @@ export function ReviewDecisionBar({
       ) : null}
       {/* app-lifecycle-cards §I: one filled field in every place; beside a chat
           box the host names it subordinate, and it never carries a send control. */}
-      <div data-conformance-id={hasPrimaryChatInput ? "review-note-field-subordinate" : undefined} className="px-4 pt-3">
-        <label
-          htmlFor="review-rationale"
-          data-slot="decision-note-label"
-          className="mb-1.5 block font-sans text-xs normal-case tracking-normal text-muted-foreground"
-        >
-          Note{" "}
-          <span className="normal-case tracking-normal">(optional on Continue · the words a Regenerate works from)</span>
-        </label>
+      <Field
+        data-note="decision"
+        data-conformance-id={hasPrimaryChatInput ? "review-note-field-subordinate" : undefined}
+        className="px-4 pt-3"
+      >
+        <FieldLabel htmlFor="review-rationale">
+          <span>
+            Note{" "}
+            <span className="font-normal normal-case tracking-normal text-muted-foreground">
+              (optional on Continue · the words a Regenerate works from)
+            </span>
+          </span>
+        </FieldLabel>
         <Textarea
           id="review-rationale"
           data-testid="review-rationale"
@@ -227,7 +231,7 @@ export function ReviewDecisionBar({
           disabled={pending || settled}
           placeholder="Add a note, or say what to change before Regenerate…"
         />
-      </div>
+      </Field>
 
       {settled ? (
         outcome.kind === "decided" ? (

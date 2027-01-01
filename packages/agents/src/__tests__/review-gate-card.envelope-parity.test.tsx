@@ -92,6 +92,11 @@
 // root's own and its closing tag directly before the root's. No entry of this
 // matrix names a target form, so none carries an anchor of a reading. The 8
 // `advisory` and `absent` entries draw no DOM and are unchanged.
+//
+// TWENTY-EIGHT ENTRIES WERE REGENERATED ON PURPOSE (cinatra#7458): the card as
+// its design draws it. In the readings with an item or a decision floor, the
+// panel and the floor have the drawn corner, the note is the shared field with
+// its label, and the buttons have the normal size. No word of the card changed.
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

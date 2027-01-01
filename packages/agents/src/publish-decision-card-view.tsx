@@ -16,9 +16,12 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
 
+import { CircleX } from "lucide-react";
 import { reviewIslandAddressCredential } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
 import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Skeleton } from "@/components/ui/skeleton";
 import { StatusPill } from "@/components/ui/status-pill";
 import {
   Table,
@@ -300,8 +303,7 @@ export function publishDecisionIsSettled(read: PublishDecisionCardRead): boolean
 }
 
 const FRAME = "w-full min-w-0 overflow-hidden rounded-2xl border border-line bg-surface-strong";
-const LABEL = "font-sans text-xs normal-case tracking-normal text-muted-foreground";
-const ROW_LABEL = `mb-0.5 ${LABEL}`;
+const ROW_LABEL = "mb-0.5 font-sans text-xs text-muted-foreground";
 const MARKERS = {
   approved: ["publish-card-approved", "approved", "Allowed"],
   declined: ["publish-card-declined", "idle", "Not allowed"],
@@ -656,6 +658,7 @@ export function PublishDecisionCard({
     });
   }, []);
   const waitsLineId = useId();
+  const noteId = useId();
   const [local, setLocal] = useState<DecisionLocal>(() => blankLocal(shownId, shownResumeOnly));
   if (shownId !== null && (shownId !== local.decisionId || shownResumeOnly !== local.resumeOnly)) {
     setLocal(blankLocal(shownId, shownResumeOnly));
@@ -737,12 +740,12 @@ export function PublishDecisionCard({
     body = (
       <div data-slot="publish-loading" className={FRAME} aria-busy="true" data-conformance-id="publish-state-loading">
         <div className="grid gap-1.5 border-b border-line px-3.5 py-2.75">
-          <div className="h-2 w-2/5 rounded-sm bg-surface-muted" />
-          <div className="h-1.5 w-[30%] rounded-sm bg-surface-muted" />
+          <Skeleton className="h-2 w-2/5" />
+          <Skeleton className="h-1.5 w-[30%]" />
         </div>
         <div className="grid gap-1.75 p-3.5">
-          <div className="h-1.5 w-[70%] rounded-sm bg-surface-muted" />
-          <div className="h-1.5 w-[55%] rounded-sm bg-surface-muted" />
+          <Skeleton className="h-1.5 w-[70%]" />
+          <Skeleton className="h-1.5 w-[55%]" />
         </div>
       </div>
     );
@@ -753,9 +756,12 @@ export function PublishDecisionCard({
     };
     body = (
       <div data-slot="publish-closed" className={`${FRAME} px-4 py-4.5 text-center`} data-conformance-id="publish-state-no-longer-open">
+        <div className="mx-auto mb-2.5 grid size-9 place-items-center rounded-lg bg-destructive/10 text-destructive">
+          <CircleX aria-hidden="true" className="size-[18px]" />
+        </div>
         <p className="text-sm font-medium text-foreground">This request is no longer open</p>
         <p className="mt-1.25 text-xs leading-normal text-muted-foreground">
-          It was already answered, it expired, or the run moved on.{" "}
+          It was already answered, or the run moved on.{" "}
           <Button type="button" variant="link" size="xs" onClick={refresh}>
             Refresh
           </Button>
@@ -783,18 +789,21 @@ export function PublishDecisionCard({
         {pending ? (
           <div data-slot="publish-decision">
             {restricted || resumeOnly ? null : (
-              <label className="block px-3.5 pb-3">
-                <span data-slot="decision-note-label" className={`mb-1.5 block ${LABEL}`}>
-                  Note <span className="normal-case tracking-normal">(optional &middot; recorded with Do not allow)</span>
-                </span>
+              <Field data-note="decision" className="px-3.5 pb-3">
+                <FieldLabel htmlFor={noteId}>
+                  <span>
+                    Note <span className="font-normal normal-case tracking-normal text-muted-foreground">(optional &middot; recorded with Do not allow)</span>
+                  </span>
+                </FieldLabel>
                 <Textarea
+                  id={noteId}
                   value={note}
                   onChange={(event) => onDecision(state.decisionId, { note: event.target.value })}
                   placeholder={"Say why, if you do not allow this…"}
                   maxLength={PUBLISH_DECISION_MAX_NOTE_LENGTH}
                   disabled={disabled}
                 />
-              </label>
+              </Field>
             )}
             <div data-slot="publish-footer" className={`flex flex-wrap items-center justify-end gap-2 px-3.5 ${restricted || resumeOnly ? "" : "pb-3.25"} ${resumeOnly && !restricted && state.rows.length === 0 ? "pt-3" : ""}`}>
               {resumeOnly ? null : (
