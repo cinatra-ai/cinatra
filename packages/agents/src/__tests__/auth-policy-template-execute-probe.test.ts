@@ -140,8 +140,9 @@ describe("starting an agent applies the agent's own execute access", () => {
     const policy = executePolicy("workspace");
     await enforceRunAccess(startProbe(AGENT_OWNER, policy), human(AGENT_OWNER), "execute", roles(), read);
     expect(read).not.toHaveBeenCalled();
-    await expect(enforceRunAccess(startProbe(TEAM_MEMBER, policy), human(TEAM_MEMBER), "execute", roles(), read)
-      .then(() => "admitted", (err: Error) => err.message)).resolves.toBe("Run access denied.");
+    const outcome = await enforceRunAccess(startProbe(TEAM_MEMBER, policy), human(TEAM_MEMBER), "execute", roles(), read)
+      .then(() => "admitted", (err: Error) => err.message);
+    expect(outcome).toBe("Run access denied.");
     expect(read).toHaveBeenCalledOnce();
   });
 
