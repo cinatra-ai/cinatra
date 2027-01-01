@@ -69,7 +69,7 @@ vi.mock("../run-produced-review-hold", () => ({
 vi.mock("../run-transition", () => ({ bindResumeLegToTask: bindSpy }));
 
 const storeMock = vi.hoisted(() => ({
-  readAgentRunById: vi.fn(),
+  readAgentRunById: vi.fn(async () => null),
   readAgentTemplateById: vi.fn(async () => null),
   readAgentTemplates: vi.fn(async () => []),
   readAgentTemplateVersionBySemver: vi.fn(async () => null),

@@ -6,10 +6,12 @@ import { EventEmitter } from "node:events";
 class ReadingInPlace extends EventEmitter {
   constructor(_file: URL, { workerData }: { workerData: object }) {
     super();
-    void import("../../extension-install-check-reading.mjs").then(({ readInstalledPackage }) => {
-      const say = (message: unknown) => this.emit("message", structuredClone(message));
-      say(readInstalledPackage(workerData, (part: unknown) => say({ part })));
-    });
+    void import("../../extension-install-check-reading.mjs")
+      .then(({ readInstalledPackage }) => void this.emit("message", structuredClone(readInstalledPackage(workerData))))
+      .catch((error: unknown) => {
+        this.emit("error", error);
+        this.emit("exit");
+      });
   }
   terminate() {}
 }

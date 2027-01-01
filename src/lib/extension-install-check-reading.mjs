@@ -1,7 +1,6 @@
-// The two readings of a package at an installation (cinatra#7013), over the files of its store
-// folder: first the rules that refuse, then, for a package that they do not refuse, every rule of
-// the check. They run in a thread of their own (extension-install-check-worker.mjs) with a time limit.
-// What the application knows and the thread does not load comes in as values.
+// The reading of a package at an installation (cinatra#7013), over the files of its store folder,
+// with the rules that refuse it. It runs in a thread of its own (extension-install-check-worker.mjs)
+// with a time limit. What the application knows and the thread does not load comes in as values.
 
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -12,50 +11,20 @@ import {
   connectorConnectionProblems,
   isAgentManifest,
   isAgentPack,
-  isOwnFile,
   loadTypeScriptParser,
   MORE_ROLE_RULES,
   packageFindings,
   packageTree,
   ScannerError,
 } from "../../packages/extensions/check/src/index.mjs";
-import { formatFindings } from "../../packages/extensions/check/src/result.mjs";
-import { stripComments } from "../../scripts/audit/lib/strip-comments.mjs";
-import { OAS_RUNTIME_014_EXEMPTIONS } from "../../scripts/extensions/platform-supplied-flow-inputs.mjs";
 
-// The second reading parses what the refusing one only searches, so very large files could use up
-// the time and the memory. It reads the text of files of at most this size together.
-// Measured: 4 s for 4.4 MB of dense code; the largest of the 120 pinned packages has 1.6 MB.
-const MOST_BYTES_OPENED = 4 * 1024 * 1024;
-
-/**
- * Reads the package. `tell` gets each limit of the file list as `{ limit, name, version }`, and then,
- * before the second reading begins, `{ refusals, files, signInMethods }` or `{ failure }`. The answer is null where the
- * second reading does not run, else its findings, formatted, or `{ failedAt }` with the file and the
- * line of the failure where it says them.
- */
-export function readInstalledPackage(data, tell) {
-  let store;
+/** Reads the package. The answer is `{ refusals, signInMethods }`, or `{ failure }` where it cannot be read. */
+export function readInstalledPackage(data) {
   try {
-    store = readStorePackage(data.storeDir, data.expectedKind);
-    const refusals = store === null ? [] : refusalsOf(store, data, tell);
-    tell({ refusals, files: store?.files ?? ["package.json"], signInMethods: signInMethodsOf(store) });
-    if (refusals.length > 0 || !data.warnings) return null;
+    const store = readStorePackage(data.storeDir, data.expectedKind);
+    return store === null ? { refusals: [] } : { refusals: refusalsOf(store, data), signInMethods: signInMethodsOf(store) };
   } catch (thrown) {
-    tell({ failure: failureOf(thrown) });
-    return null;
-  }
-  return store === null ? { failedAt: { file: "package.json" } } : warningsOf(store, data);
-}
-
-/** What fails at an entry of the package says its path there. The file system says the path in the store, and JSON says none. */
-const failedAt = (rel, failure) => Object.assign(failure, { file: rel });
-
-function at(rel, read) {
-  try {
-    return read();
-  } catch (err) {
-    throw failedAt(rel, err);
+    return { failure: failureOf(thrown) };
   }
 }
 
@@ -66,15 +35,14 @@ function at(rel, read) {
  * folder.
  */
 function regularFilesUnder(storeDir, rel, sizes, out = []) {
-  const st = at(rel || ".", () => lstatSync(path.join(storeDir, rel)));
+  const st = lstatSync(path.join(storeDir, rel));
   if (st.isFile()) {
     sizes.set(rel, st.size);
     out.push(rel);
     return out;
   }
   if (!st.isDirectory()) return out;
-  // Only the names: with the types it can fail at an entry, and the failure would say the folder.
-  for (const name of at(rel || ".", () => readdirSync(path.join(storeDir, rel)))) {
+  for (const name of readdirSync(path.join(storeDir, rel))) {
     regularFilesUnder(storeDir, rel ? `${rel}/${name}` : name, sizes, out);
   }
   return out;
@@ -93,9 +61,9 @@ function readStorePackage(storeDir, expectedKind) {
     raw = readFileSync(path.join(storeDir, "package.json"), "utf8");
   } catch (err) {
     if (err?.code === "ENOENT") return null;
-    throw failedAt("package.json", err);
+    throw err;
   }
-  const pkg = at("package.json", () => JSON.parse(raw));
+  const pkg = JSON.parse(raw);
   const block = isPlain(pkg) && isPlain(pkg.cinatra) ? pkg.cinatra : null;
   // The rules read the manifest as the product treats it: with the kind the store accepted.
   const kind = expectedKind ?? textOf(block?.kind);
@@ -120,48 +88,33 @@ function isOwn(rel) {
   return !rel.split("/").includes("node_modules");
 }
 
-/**
- * The files as the rules read them. A file is opened only when a rule reads it. `count` is told before a
- * rule reads one as a text, and not when it takes the bytes: the search for names in the published files
- * takes those of every file, and needs 5 ms for 1 MB.
- */
-function treeOf({ storeDir, files, sizes }, count = () => {}) {
-  const open = (rel) => at(rel, () => readFileSync(path.join(storeDir, rel)));
-  const tree = packageTree(
+/** The files as the rules read them. A file is opened only when a rule reads it. */
+function treeOf({ storeDir, files, sizes }) {
+  return packageTree(
     files.map((rel) => ({
       path: rel,
       size: sizes.get(rel) ?? 0,
       get bytes() {
-        return open(rel);
+        return readFileSync(path.join(storeDir, rel));
       },
     })),
   );
-  const readText = (rel) => {
-    count(rel);
-    return tree.readText(rel);
-  };
-  return { ...tree, readText };
-}
-
-/** What both readings give the entry of the check as the files of its rules. */
-function filesOfTheRules({ judged, files, code, judgedAsAgent }, tree, { wholeTree }) {
-  // The shared rules use the application's own copy of the parser.
-  loadTypeScriptParser(() => ts);
-  return {
-    code,
-    // It reads and parses files, so it is a function: the limits are told before.
-    shipped: () => (wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, (rel) => tree.readText(rel)) : files),
-  };
 }
 
 /** The findings that refuse the package. */
-function refusalsOf(store, data, tell) {
-  const { judged } = store;
-  const { definitionFile, passthroughUrl, warnsOnly } = data;
+function refusalsOf(store, data) {
+  const { judged, files, code, judgedAsAgent } = store;
+  const { definitionFile, passthroughUrl } = data;
   const tree = treeOf(store);
+  // The shared rules use the application's own copy of the parser.
+  loadTypeScriptParser(() => ts);
   const found = packageFindings(tree, judged, {
-    files: filesOfTheRules(store, tree, data),
-    rules: data.refusingRules,
+    files: {
+      code,
+      // It reads and parses files, so it is a function: it is asked only when the rule runs.
+      shipped: () => (data.wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, (rel) => tree.readText(rel)) : files),
+    },
+    rules: data.rules,
     // The step rule reads the one flow the compiler reads, and its calls only, and only for an agent:
     // nothing compiles a definition of another kind. A call is an API step, among the components the
     // compiler walks, whose URL is the one form of the passthrough. A request to another address and a
@@ -174,13 +127,12 @@ function refusalsOf(store, data, tell) {
         }),
     },
     unusedRules: data.notRunAtInstall,
-    onFileList: (limits) => limits.forEach(({ rule }) => tell({ limit: rule, name: textOf(judged?.name), version: textOf(judged?.version) })),
   });
   // One fault, one finding: where the manifest rules already report a
   // definition that does not parse, the step rule does not report it again.
   const definitionReported = found.some((f) => f.rule === "manifest.agent-oas-invalid-json");
   return found
-    .filter((f) => f.severity !== "advisory" && !warnsOnly.has(f.rule))
+    .filter((f) => f.severity !== "advisory")
     .filter((f) => !(definitionReported && f.rule === MORE_ROLE_RULES.extensionToolStep && f.file === definitionFile && f.item === "json"))
     .map(({ rule, file, detail, item }) => ({ rule, file, detail, ...(item ? { item } : {}) }));
 }
@@ -190,63 +142,15 @@ function refusalsOf(store, data, tell) {
  * list of those it knows. The shared manifest rule already reports a malformed list, so none is given then.
  */
 function signInMethodsOf(store) {
-  const signInMethods = store?.kind === "connector" ? store.block?.signInMethods : undefined;
+  const signInMethods = store.kind === "connector" ? store.block?.signInMethods : undefined;
   return Array.isArray(signInMethods) && connectorConnectionProblems({ signInMethods }, undefined).length === 0 ? signInMethods : undefined;
 }
 
-/**
- * What every rule finds in a package that is not refused.
- *
- * `count` counts what the rules read as a text: each file once, by its size and before it is read
- * (package.json, which is read already, first). A rule can take a failure for a file it cannot
- * read, so the first file that went beyond the limit decides, whatever the rules made of it.
- */
-function warningsOf(store, data) {
-  let tooLarge;
-  try {
-    const opened = new Set();
-    let bytesOpened = 0;
-    const count = (rel) => {
-      if (!opened.has(rel)) bytesOpened += store.sizes.get(rel) ?? 0;
-      opened.add(rel);
-      if (bytesOpened > MOST_BYTES_OPENED) throw (tooLarge ??= failedAt(rel, new Error("the files of the package are too large for this reading")));
-    };
-    count("package.json");
-    const tree = treeOf(store, count);
-    const found = packageFindings(tree, store.judged, {
-      files: { ...filesOfTheRules(store, tree, data), isOwn: isOwnFile },
-      rules: { ...data.allRules, hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS },
-      stripComments,
-      finished: !data.wholeTree,
-      repository: data.wholeTree,
-      // Only the refusing reading runs the step rule, with the walk of the compiler. A package that comes to
-      // this one has no finding of it, and the walk that the rule has without a compiler finds others.
-      stepReading: { isFlowFile: () => false },
-    });
-    // The entry answers at once. A promise is no answer: it is not waited for, and its failure is taken.
-    void Promise.resolve(found).catch(() => {});
-    if (tooLarge) throw tooLarge;
-    return formatFindings(found);
-  } catch (thrown) {
-    return { failedAt: placeOf(tooLarge ?? thrown) };
-  }
-}
-
-/** A failure of the refusing reading, as values: a thread hands on neither the class of an error nor its own fields. */
+/** A failure of the reading, as values: a thread hands on neither the class of an error nor its own fields. */
 function failureOf(thrown) {
   try {
-    return { ...placeOf(thrown), kind: thrown instanceof ScannerError ? "scanner" : thrown instanceof RangeError ? "range" : "other", message: String(thrown.message), code: textOf(thrown.code) };
+    return { kind: thrown instanceof ScannerError ? "scanner" : thrown instanceof RangeError ? "range" : "other", message: String(thrown.message), code: textOf(thrown.code) };
   } catch {
     return { kind: "other", message: "the package could not be read" };
-  }
-}
-
-/** What a failure says of its place. Anything can be thrown, also what cannot be read. */
-function placeOf(failure) {
-  try {
-    const { file, line } = failure;
-    return { file: typeof file === "string" ? file : undefined, line: typeof line === "number" ? line : undefined };
-  } catch {
-    return {};
   }
 }

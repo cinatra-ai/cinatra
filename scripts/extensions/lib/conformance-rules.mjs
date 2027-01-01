@@ -356,6 +356,7 @@ export function loadLiveRules(sdkRepoRoot) {
     "LLM_PROVIDER_ABI_VERSION",
   );
   const llmProviderIdPattern = extractStringConst(llmProviderContractSrc, "LLM_PROVIDER_ID_PATTERN");
+  const llmProviders = extractStringArrayConst(llmProviderContractSrc, "LLM_PROVIDERS");
   const llmCapabilities = extractStringArrayConst(llmProviderContractSrc, "LLM_CAPABILITIES");
   const nativeMcpStatuses = extractStringArrayConst(llmProviderContractSrc, "NATIVE_MCP_STATUSES");
   const mcpApprovalModes = extractStringArrayConst(llmProviderContractSrc, "MCP_APPROVAL_MODES");
@@ -421,6 +422,9 @@ export function loadLiveRules(sdkRepoRoot) {
   if (!llmProviderIdPattern) {
     return { ok: false, missing: [], derivationFailed: "LLM_PROVIDER_ID_PATTERN" };
   }
+  if (!llmProviders || llmProviders.length === 0) {
+    return { ok: false, missing: [], derivationFailed: "LLM_PROVIDERS" };
+  }
   if (!llmCapabilities || llmCapabilities.length === 0) {
     return { ok: false, missing: [], derivationFailed: "LLM_CAPABILITIES" };
   }
@@ -466,6 +470,7 @@ export function loadLiveRules(sdkRepoRoot) {
     chatViewsAbiVersion,
     llmProviderAbiVersion,
     llmProviderIdPattern,
+    llmProviders,
     llmCapabilities,
     nativeMcpStatuses: new Set(nativeMcpStatuses),
     mcpApprovalModes: new Set(mcpApprovalModes),

@@ -1,6 +1,6 @@
 // The rules over the text of a package's source files: what it imports, which host ports its
 // start file uses, and that it reads neither the file system nor process.env (cinatra#7012).
-// They refuse in the gate of the repositories only; an installation warns of them (cinatra#7013).
+// They refuse in the gate of the repositories only; an installation does not run them (cinatra#7013).
 //
 // `readCode(rel)` gives the text of a file without its comments. `tree` is the package as in
 // ./package-files.mjs; only its `isFile` is asked for. The caller says which files are read.
