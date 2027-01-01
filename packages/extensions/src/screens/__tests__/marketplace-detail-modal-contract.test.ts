@@ -92,7 +92,7 @@ describe("marketplace-detail-modal source contract (cinatra#948)", () => {
 
 describe("details-only: the modal carries no INSTALL affordance (cinatra#2406 ruling, pinned by #2374)", () => {
   // The UPDATE side of the details-only ruling is already locked in
-  // update-plan-flow-contract.test.ts ("the modal footer … is gone"). This is
+  // update-one-road-contract.test.ts ("the modal footer is gone"). This is
   // its INSTALL-side twin.
   //
   // Design contract — specs/app-extensions.html, version 0.13.2, §II: "The modal is
@@ -140,7 +140,6 @@ describe("details-only: the modal carries no INSTALL affordance (cinatra#2406 ru
       "MarketplaceInstallForm",
       "InstallPanelOpenButton",
       "CardFaceSwitcher",
-      "ModalUpdatePlanFlow",
       "DialogFooter",
     ]) {
       expect(SOURCE).not.toMatch(new RegExp(`<${mount}\\b`));
