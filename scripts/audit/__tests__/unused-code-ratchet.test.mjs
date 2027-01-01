@@ -388,6 +388,8 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
           "scripts/**/*.{ts,mjs,mts,js}!",
           // Started as a process of its own by the check service.
           "docker/extension-check/follow-imports.mjs!",
+          // Started as a thread of its own by the check service.
+          "docker/extension-check/hints-worker.mjs!",
           ...withoutTests,
         ],
         project: ["src/**/*.{ts,tsx}!", "scripts/**/*.{ts,mjs,mts,js}!", ...withoutTests],
@@ -415,7 +417,7 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
         project,
       },
       "packages/extensions/check": {
-        entry: [],
+        entry: ["test-packages/*/register.mjs!"],
         project,
       },
       "packages/agents": {
