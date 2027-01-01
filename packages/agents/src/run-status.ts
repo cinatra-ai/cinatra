@@ -1570,13 +1570,14 @@ function beginsItsLine(text: string, drawnTo: number, offset: number): boolean {
   const line = earlier.pop()!;
   const opens = drawnTo > offset - line.length
     ? /^[ \t]*$/.test(text.slice(drawnTo, offset))
-    : /^ {0,3}(?:(?:[-*+•]|\d+[.)])(?: {1,4}|\t))?$/.test(line);
+    : /^ {0,3}(?:(?:[-*+•]|\d+[.)])(?: {1,4}| ?\t))?$/.test(line);
   if (!opens) return false;
   let fence = "";
   let least = 0;
   let most = 0;
   let quoted = false; // an open quote block goes on until a blank line or a fence
-  for (const before of earlier) {
+  for (const written of earlier) {
+    const before = written.replace(/^• /, "- "); // the chat draws a line that begins with a bullet as a list item
     const mark = /^(\s*(?:(?:[-*+]|\d+[.)])\s+)?)(`{3,}(?=[^`\n]*$)|~{3,})([^\n]*)$/.exec(before);
     if (fence) {
       // A closing fence has no list marker. After a fence on a list marker it stands in that item's text column

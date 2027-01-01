@@ -518,6 +518,8 @@ describe("drawRunStartSentence", () => {
     ["a fence on a list marker before an unindented fence line", "- ```\n```\n" + sentence],
     ["code after a list marker and five spaces", "-     " + sentence],
     ["code after a list marker and two tabs", "-\t\t" + sentence],
+    ["a fence on a bullet", "• ```\n  " + sentence + "\n  ```"],
+    ["a quote block on a bullet", "• > The log said:\n" + sentence],
   ])("keeps %s as written", (_case, quoted) => {
     expect(drawRunStartSentence(quoted)).toBe(quoted);
     expect(drawRunStartSentence(quoted, { plain: true })).toBe(quoted);
@@ -529,6 +531,8 @@ describe("drawRunStartSentence", () => {
     ["a line after up to three spaces", `   ${sentence}`, `   ${line}`],
     ["list items", `- ${sentence}\n2. ${sentence}`, `- ${line}\n2. ${line}`],
     ["a bullet the chat draws as a list item", "• " + sentence, "• " + line],
+    ["a line after a fence closed under a bullet", "• ```\n  code\n  ```\n\n" + sentence, "• ```\n  code\n  ```\n\n" + line],
+    ["a list item with a space and a tab after its marker", "- \t" + sentence, "- \t" + line],
     ["a line after a closed fence", "```\ncode\n```\n" + sentence, "```\ncode\n```\n" + line],
     ["a line after a closed quote block", `> quoted\n\n${sentence}`, `> quoted\n\n${line}`],
     ["a line after a fence closed inside its list item", "- ```\n  code\n  ```\n" + sentence, "- ```\n  code\n  ```\n" + line],
