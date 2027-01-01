@@ -400,15 +400,18 @@ export const CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__";
 // the agent was installed again, while the run waited, and the host kept no conversation it could use), or because the
 // flow that asked is not the one it runs now. The runtime (docker/wayflow/agent_loader.py) stores the task
 // failed with one agent message whose data part carries the refusal code under this sentinel key; the strings are
-// duplicated on both sides. Held here, beside the answer mark, so every answer road reads the refusal the same way: the
-// handler (execution.ts, for the three roads that hand it the answer) and the operator's resume of a stopped
-// orchestrator (orchestrator-actions.ts), which does not.
+// duplicated on both sides. Held here, beside the answer mark, so every answer road reads the refusal the same way, in
+// the handler (execution.ts) that every road hands its answer to.
 export const CINATRA_TASK_REFUSAL_SENTINEL = "__cinatra_task_refusal__";
 export const CONVERSATION_UNKNOWN_REFUSAL = "conversation_unknown";
 export const FLOW_CHANGED_REFUSAL = "flow_changed";
+/** cinatra#6469: no refused answer, but told on the same road: an AI step left calls that wait for a person, and the
+ *  runtime ended the task there. MUST equal STEP_LEFT_WAITING_CALLS_REFUSAL in docker/wayflow/waiting_calls.py. */
+export const STEP_LEFT_WAITING_CALLS_REFUSAL = "step_left_waiting_calls";
 /** The run's failure reason for each refusal: what the run page's failed card shows. */
 export const CONVERSATION_UNKNOWN_REASON = "The agent was restarted while this run was waiting. Start the run again.";
 export const FLOW_CHANGED_REASON = "The agent was changed while this run was waiting. Start the run again.";
+export const STEP_LEFT_WAITING_CALLS_REASON = "A step of this run left an action that waits for approval. The run ended, and the action was not carried out.";
 
 type RefusalHistoryMessage = { role?: string; parts?: readonly unknown[] };
 
@@ -422,16 +425,10 @@ export function refusedAnswerReason(history: ReadonlyArray<RefusalHistoryMessage
       const code = (part.data as Record<string, unknown>)[CINATRA_TASK_REFUSAL_SENTINEL];
       if (code === CONVERSATION_UNKNOWN_REFUSAL) return CONVERSATION_UNKNOWN_REASON;
       if (code === FLOW_CHANGED_REFUSAL) return FLOW_CHANGED_REASON;
+      if (code === STEP_LEFT_WAITING_CALLS_REFUSAL) return STEP_LEFT_WAITING_CALLS_REASON;
     }
   }
   return null;
-}
-
-/** The refusal reason of a task an answer road got back, whatever shape the client returned, or null. */
-export function refusedAnswerReasonOfTask(task: unknown): string | null {
-  if (!task || typeof task !== "object") return null;
-  const history = (task as { history?: unknown }).history;
-  return Array.isArray(history) ? refusedAnswerReason(history as ReadonlyArray<RefusalHistoryMessage>) : null;
 }
 
 const SOURCE_PROOF_KEYS = ["contextId", "stepId", "executionAttemptId", "sourceSha256", "executedSourceSha256",

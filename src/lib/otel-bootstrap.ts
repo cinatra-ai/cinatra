@@ -42,6 +42,24 @@ export async function initializeOtelTracing(): Promise<void> {
     "@cinatra-ai/metric-cost-api"
   );
 
+  const { withoutCodeAndState } = await import("@cinatra-ai/errors");
+  // The framework records each request's address, query included, on its span.
+  // The answer of a sign-in carries a one-time code there.
+  class StoredSpanExporter extends PostgresSpanExporter {
+    override export(...[spans, done]: Parameters<InstanceType<typeof PostgresSpanExporter>["export"]>) {
+      for (const span of spans) {
+        // Of what is stored, the name, the attributes and the events hold free text.
+        const named: { name: string } = span;
+        named.name = withoutCodeAndState(named.name);
+        // The filter gives copies. Both holders are the span's own objects, made
+        // by the SDK, so the copies are put back into them.
+        Object.assign(span.attributes, withoutCodeAndState(span.attributes));
+        span.events.splice(0, span.events.length, ...withoutCodeAndState(span.events));
+      }
+      return super.export(spans, done);
+    }
+  }
+
   const serviceName = process.env.OTEL_SERVICE_NAME || "cinatra-app";
 
   // ---------------------------------------------------------------------------
@@ -95,7 +113,7 @@ export async function initializeOtelTracing(): Promise<void> {
   // SDK 2.x: provider.addSpanProcessor() was removed — span processors are
   // supplied via the constructor's `spanProcessors` array.
   const spanProcessors: import("@opentelemetry/sdk-trace-base").SpanProcessor[] =
-    [new BatchSpanProcessor(new PostgresSpanExporter())];
+    [new BatchSpanProcessor(new StoredSpanExporter())];
   if (sentryProcessor) {
     spanProcessors.push(sentryProcessor);
   }

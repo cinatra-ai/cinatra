@@ -24,10 +24,11 @@ async function gate() {
 }
 
 let product;
-async function check(root, env = envWithoutBase()) {
+/** A fixture writes one or two forms of the list, so it does not ask that every entry is matched; `more` says else. */
+async function check(root, env = envWithoutBase(), more = { everyEntry: false }) {
   const g = await gate();
   product ??= await g.loadProduct();
-  return g.runCheck({ repoRoot: root, env, product });
+  return g.runCheck({ repoRoot: root, env, product, ...more });
 }
 
 const roots = [];
@@ -493,13 +494,77 @@ describe("the list and the packs", () => {
   }, 120_000);
 });
 
+// An agent that changes the words of a listed step leaves its entry behind: the check would stop reading that way.
+describe("every entry of the list is matched by a pinned step", () => {
+  const [REVIEWED_ENTRY, HTML_ENTRY, TITLE_ENTRY] = ["answer reviewApproval", "text postText, output postHtml", "text text, title recordTitle"];
+  /** No row takes the HTML or the title: the step is there all the same. */
+  const unshown = (output) => [`${output} > send.other`, "start.destination > send.body"];
+  const htmlUnshown = () => written({ edges: [...ADDRESS, `read.text > html.${WRITER.text}`, ...unshown(`html.${WRITER.output}`)] });
+  const titleUnshown = () => titled({ edges: [...LAST_ADDRESS, TITLE_TEXT, TITLE_NAME, TITLE_ASKED, ...unshown("title.title")] });
+  const other = { ...STEP, query: OWN_QUERY };
+
+  it("passes the list as it stands where the flows write its steps, also when no row takes what they give", async () => {
+    const r = await check(makeRoot({ oas: htmlUnshown(), beside: titleUnshown() }), envWithoutBase(), {});
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.unmatched, text(r)).toEqual([]);
+  }, 120_000);
+
+  it("fails each entry that no step matches, whatever its kind", async () => {
+    const list = {
+      note: "fixture",
+      steps: [STEP, other],
+      titles: [{ ...TITLE, template: `${TITLE.template} ` }],
+      html: [{ ...WRITER, system: `${WRITER.system} ` }],
+      batches: [{ answer: "reviewApproval" }],
+    };
+    const r = await check(makeRoot({ oas: htmlUnshown(), beside: titleUnshown() }), envWithoutBase(), { list });
+    expect(r.ok, text(r)).toBe(false);
+    expect(r.unmatched, text(r)).toEqual([`steps 2 (${REVIEWED_ENTRY})`, `titles 1 (${TITLE_ENTRY})`, `html 1 (${HTML_ENTRY})`, `batches 1 (${REVIEWED_ENTRY})`]);
+    expect(text(r)).toContain(`that no step of a pinned agent matches`);
+    expect(text(r)).toContain(`  - html 1 (${HTML_ENTRY})`);
+  }, 120_000);
+
+  it("takes no step of an agent without a review for a match", async () => {
+    const asked = { ...question, id: review.id, name: review.name };
+    const r = await check(makeRoot({ oas: notice({ asked }) }), envWithoutBase(), { list: { steps: [STEP] } });
+    expect(r.ok, text(r)).toBe(false);
+    expect(r.unmatched, text(r)).toEqual([`steps 1 (${REVIEWED_ENTRY})`]);
+  }, 120_000);
+
+  it("passes an unmatched entry that is given as unused with a reason, and no other mark", async () => {
+    const named = await check(makeRoot({ oas: notice({ rows: [] }) }), envWithoutBase(), { list: { steps: [STEP, { ...other, unused: "no agent writes it yet" }] } });
+    expect(named.ok, text(named)).toBe(true);
+    expect(text(named)).toContain(`  ~ steps 2 (${REVIEWED_ENTRY})  no agent writes it yet`);
+    for (const unused of ["", "  ", true]) {
+      const bare = await check(makeRoot({ oas: notice({ rows: [] }) }), envWithoutBase(), { list: { steps: [STEP, { ...other, unused }] } });
+      expect(bare.ok, String(unused)).toBe(false);
+      expect(bare.unmatched).toEqual([`steps 2 (${REVIEWED_ENTRY})`]);
+    }
+  }, 120_000);
+
+  it("fails an entry that is given as unused while a step matches it", async () => {
+    const r = await check(makeRoot({ oas: notice({ rows: [] }) }), envWithoutBase(), { list: { steps: [{ ...STEP, unused: "no agent writes it yet" }] } });
+    expect(r.ok, text(r)).toBe(false);
+    expect(text(r)).toContain("that a step of a pinned agent matches");
+    expect(text(r)).toContain(`  - steps 1 (${REVIEWED_ENTRY})`);
+  }, 120_000);
+
+  it("names an unmatched entry and does not judge it while a pinned pack is not checked out", async () => {
+    const r = await check(makeRoot({ oas: notice(), absent: true, beside: notice({ rows: [] }) }), envWithoutBase(), { list: { steps: [STEP, other] } });
+    expect(r.ok, text(r)).toBe(true);
+    expect(r.unmatched).toEqual([]);
+    expect(text(r)).toContain(`not judged while a pinned pack is not checked out: steps 2 (${REVIEWED_ENTRY})`);
+  }, 120_000);
+});
+
 describe("the real tree", () => {
-  it("no pinned agent shows the approved item's text in a row of its own, or it is recorded with its issue", async () => {
+  it("no pinned agent shows the approved item's text in a row of its own, or it is recorded with its issue, and each listed step is pinned", async () => {
     const g = await gate();
-    const r = await check(g.REPO_ROOT, process.env);
+    const r = await check(g.REPO_ROOT, process.env, {});
     const out = text(r);
     console.log(out);
     expect(r.ok, out).toBe(true);
+    expect(r.unmatched, out).toEqual([]);
     expect(r.counts.found, out).toBe(r.counts.recorded);
     const required = new Set(JSON.parse(readFileSync(join(g.REPO_ROOT, "cinatra-required-extensions.lock.json"), "utf8")).packages.map((p) => p.packageName));
     expect(r.notRead.filter((n) => required.has(n)), out).toEqual([]);

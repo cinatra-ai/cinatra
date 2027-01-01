@@ -131,3 +131,38 @@ it("the gate hands its two lists of files on, each for its own rule, and takes c
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// red-first-expect: to deeply equal
+it("an import is read in each of its written forms", async () => {
+  const { importFindings, contextPortFindings, fsAndEnvFindings } = await moved();
+  const named = (code) => importFindings(pkg, ["src/a.ts"], reader({ "src/a.ts": code }), RULES).map((f) => f.detail.match(/"@\/([^"]*)"/)[1]);
+  const exported = (code) => {
+    const files = { "src/register.ts": code, "src/a.ts": "ctx.seed;", "src/b.ts": "ctx.seed;" };
+    return contextPortFindings(tree(files), pkg, reader(files), RULES).map((f) => f.file);
+  };
+  for (const [code, names] of [
+    ['import a from "@/a"', ["a"]], ["import type { a,\n b } from\n'@/a'", ["a"]], ['import * as a from "@/a";import b from "@/b"', ["a", "b"]], ['import   from "@/a"', ["a"]],
+    ['import import a from "@/a"', ["a"]], ['import a from ""; import b from "@/b"', ["b"]], ['export {a}from "@/a"', ["a"]], ['export from "@/a"', ["a"]], ['export * from "@/a', []],
+    ['import  from "@/a"', []], ['import {a}from "@/a"', ["a"]], ['import a from"@/a"', ["a"]], ['import{a}from"@/a";import*as b from"@/b";import"@/c"', ["a", "b", "c"]], ['import afrom "@/a"', []], ['"import a from": "import { b } from \'@/b\'"', ["b"]], ['import{}from"@/a"', ["a"]], ['"import{x} from "import b from "@/b"', ["b"]],
+    ['import { a } from "./bulk-import";\nimport "@/b";', ["b"]], ['const a = b === "import" ? `@/a` : "@/c";', []], ['const a = ["import", "@/a"]', []], ['const a="bulk-import".length;import"@/b"', ["b"]], ['export{a}from"@/a";export*from"@/b"', ["a", "b"]], ['imports a from "@/a"', []], ['xexport * from "@/a"', []], ['import a; from "@/a"', []], ['import a = b from "@/a"', []],
+    ['import "@/a"; const b = require( "@/b" ), c = import("@/c")', ["a", "b", "c"]],
+  ]) expect(named(code), code).toEqual(names);
+  for (const [code, files] of [
+    ['export * from "./a"; export { b } from "./b"', ["src/a.ts", "src/b.ts"]], ['export { export { b } from "./b"', ["src/b.ts"]], ['export { a }; export { b } from "./b"', ["src/b.ts"]],
+    ['export { a } from "a"; export * from "./b"', ["src/b.ts"]], ['export {a}from "./a"', ["src/a.ts"]], ['export{a}from"./a";export*from"./b"', ["src/a.ts", "src/b.ts"]], ['export * as a from "./a"', []], ['export { a from "./a"', []],
+  ]) expect(exported(code), code).toEqual(files);
+  for (const code of ['import{readFileSync}from"node:fs";', 'import { readFileSync } from "fs/promises";']) {
+    expect(fsAndEnvFindings(pkg, ["src/a.ts"], reader({ "src/a.ts": code }), { fs: new Set(), env: new Set() }).map((f) => f.file), code).toEqual(["src/a.ts"]);
+  }
+});
+
+// red-first-expect: to be less than
+it("a long text is read in a short time", async () => {
+  const { importFindings, contextPortFindings } = await moved();
+  for (const code of [`export${" ".repeat(4_000)}const a = 1;`, `import${" ".repeat(4_000)}a;`, "import a ".repeat(40_000), "export { ".repeat(100_000), `${"export {".repeat(40_000)}}${" ".repeat(100_000)}`]) {
+    const files = { "src/register.ts": code };
+    const start = performance.now();
+    expect([importFindings(pkg, ["src/register.ts"], reader(files), RULES), contextPortFindings(tree(files), pkg, reader(files), RULES)]).toEqual([[], []]);
+    expect(performance.now() - start, code.slice(0, 20)).toBeLessThan(2_000);
+  }
+}, 180_000);

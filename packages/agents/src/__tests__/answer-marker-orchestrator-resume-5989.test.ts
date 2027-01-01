@@ -30,6 +30,8 @@ const storeMock = vi.hoisted(() => ({
 }));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));
+// The handling of the runtime's answer: resume-ends-after-review-6469.integration.test.ts.
+vi.mock("../execution", () => ({ handleWayflowTaskState: vi.fn(async () => undefined) }));
 // The carrier's two reads of the run's template and repair: neither applies to this run.
 vi.mock("../regenerate-segment", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
@@ -45,7 +47,7 @@ vi.mock("../wayflow-url", () => ({
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(async () => undefined) }));
-const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
+const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", contextId: "ctx-1", status: { state: "completed" } })));
 vi.mock("@cinatra-ai/a2a", () => ({ createExternalA2AClient: vi.fn(async () => ({ sendTask })) }));
 vi.mock("../publish-decision-store", () => ({
   readLatestDecisionForRun: vi.fn(async () => null),
@@ -104,24 +106,14 @@ describe("cinatra#5989 — the stopped-orchestrator resume is an answer", () => 
     expect(await named()).toBeUndefined();
   });
 
-  // red-first-expect: to deeply equal
-  it.each([
-    ["no conversation", "conversation_unknown", "The agent was restarted while this run was waiting. Start the run again."],
-    ["the flow was changed", "flow_changed", "The agent was changed while this run was waiting. Start the run again."],
-  ])("a runtime that refused the answer (%s) ends the run failed with the plain reason, and announces no start", async (_case, code, reason) => {
-    sendTask.mockResolvedValueOnce({
-      id: "task-2", kind: "task", status: { state: "failed" },
-      history: [
-        { role: "user", parts: [{ kind: "text", text: "[Resumed by operator after stop]" }] },
-        { role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: code } }] },
-      ],
-    } as never);
-    expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: false, error: reason });
-    const moves = storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(1, 4));
-    expect(moves.at(-1)).toEqual(["running", "failed", expect.objectContaining({ error: reason, runningAttempt: expect.any(String) })]);
-    const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
-    const events = vi.mocked(publishAgUiEvent).mock.calls.map((c) => (c[1] as { type?: string }).type);
-    expect(events).not.toContain("RUN_STARTED");
-    expect(events).toContain("RUN_ERROR");
+  it("cinatra#6469: the runtime's answer goes to the handler as it came, for the attempt this resume started", async () => {
+    const answer = { id: "task-2", contextId: "ctx-1", status: { state: "failed" } };
+    sendTask.mockResolvedValueOnce(answer);
+    await resumeStoppedOrchestratorAction("run-1");
+    const { handleWayflowTaskState } = await import("../execution");
+    const claim = (storeMock.transitionRunStatus.mock.calls as unknown[][]).find(([, , to]) => to === "running")?.[3] as { dispatch: { attemptId: string } };
+    expect(vi.mocked(handleWayflowTaskState).mock.calls.map(([handed]) => handed)).toEqual([expect.objectContaining({
+      runId: "run-1", fromStatus: "running", task: answer, claimedGate: { a2aTaskId: null, executionAttemptId: claim.dispatch.attemptId },
+    })]);
   });
 });

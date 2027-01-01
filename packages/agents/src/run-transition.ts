@@ -850,7 +850,8 @@ function assertResumeLegEdge(
 export async function bindResumeLegToTask(input: {
   runId: string;
   orgId: string;
-  claimed: ResumeGateIdentity;
+  /** The gate's task; null for a run that was stopped before it had one. */
+  claimed: { a2aTaskId: string | null; executionAttemptId: string | null };
   taskId: string;
   contextId?: string | null;
   sendFence?: SendFence;
@@ -858,7 +859,7 @@ export async function bindResumeLegToTask(input: {
   const { runId, claimed } = input;
   const bound = await bindAnswerTask(input, [
     eq(agentRuns.status, "running"),
-    eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
+    claimed.a2aTaskId === null ? isNull(agentRuns.a2aTaskId) : eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
     claimed.executionAttemptId === null
       ? isNull(agentRuns.executionAttemptId)
       : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
