@@ -9,6 +9,7 @@ import { runConformanceGate, CONFORMANCE_GATE_VERSION } from "../conformance-gat
 import { loadLiveRules } from "../lib/conformance-rules.mjs";
 import * as conformanceRules from "../lib/conformance-rules.mjs";
 import * as clientBundle from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
+import { compilableFlow } from "./compilable-flow.mjs";
 
 // A README that meets the README contract (rule readme.section-contract, cinatra#3828).
 const FIXTURE_README =
@@ -576,7 +577,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
   const cleanOf = (result) => ({ blocking: result.blocking, known: result.known, advisory: result.advisory, conform: result.conform });
   const CLEAN = { blocking: [], known: [], advisory: [], conform: true };
   /** A flow without a fault in its build (cinatra#7021). */
-  const FLOW = JSON.stringify({ component_type: "Flow", $referenced_components: { start: { component_type: "StartNode" }, end: { component_type: "EndNode" } } });
+  const FLOW = JSON.stringify(compilableFlow());
 
   it("passes a valid assistant beside a root agent.json that is not published (#4920)", () => {
     const result = gateOver(

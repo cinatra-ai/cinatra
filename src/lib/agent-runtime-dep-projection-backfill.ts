@@ -51,7 +51,8 @@ export type RuntimeDepMaps = {
  * PURE projection. MERGE the canonical edges onto the existing runtime-dep maps
  * — `kind:"agent"` edges into `agentDependencies` (REQUIRED as a bare range,
  * OPTIONAL as `{ range, requirement: "optional" }`), every `kind:"connector"`
- * edge into `connectorDependencies` (as `{ range, requirement }`). NEVER removes
+ * edge into `connectorDependencies` (as `{ range, requirement }`, a peer edge as
+ * "optional": it is never a presence requirement). NEVER removes
  * an existing entry, so a template's install-seeded legacy `agentDependencies`
  * survive untouched when the canonical row carries no kinded agent edge.
  * `changed` is true only when the merged result differs from what the template
@@ -76,7 +77,7 @@ export function projectCanonicalEdgesOntoRuntimeDeps(
     } else if (e.kind === "connector") {
       nextConnector[e.packageName] = {
         range: toRange(e.versionConstraint),
-        requirement: e.requirement,
+        requirement: e.edgeType === "peer" ? "optional" : e.requirement,
       };
     }
   }

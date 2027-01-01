@@ -1347,9 +1347,12 @@ const REFUSED_STOP: Record<StopRefused["code"], string> = {
   unverified_claim: "its claim could not be verified",
 };
 
-/** The stop the runtime reported is not recorded, and the run could not be ended either: it stands as it was, and its job fails. */
+/** What a later try of an unrecorded stop needs of the report. `report` is null when its claim is not verified. */
+export type UnrecordedStop = { report: { taskId: string; contextId: string; claim: { node: string; attestation: string } } | null; attemptGeneration: number; leg: number };
+
+/** The stop the runtime reported is not recorded, and the run could not be ended either: it stands as it was, and `stop` is tried again later. */
 export class StopNotRecordedError extends Error {
-  constructor(runId: string, cause: unknown) {
+  constructor(runId: string, readonly stop: UnrecordedStop, cause: unknown) {
     const why = cause instanceof StopRefused ? REFUSED_STOP[cause.code] : "it could not be written";
     super(`the stop of run ${runId} for held calls is not recorded: ${why}`, { cause });
     this.name = "StopNotRecordedError";
@@ -1393,13 +1396,14 @@ function readStopReport({ id, contextId, status }: StopReport, claim: unknown, s
  *
  * A stop that could not be written is tried again. A stop that is refused, or still cannot be written, ends the run as failed
  * (`endForUnrecordedStop`), and the calls that wait are closed with it. Returned is the error the run ended with now, which its
- * log has to be told, or null. Only when that end cannot be written either, a StopNotRecordedError fails the job.
+ * log has to be told, or null. Only when that end cannot be written either, a StopNotRecordedError is thrown, and the caller has
+ * the stop tried again later (`recordStopLater`).
  * A report that comes late is no error and changes nothing: the run is not where the dispatch left it any more (another
  * report or a person was first, a retry set it back, it is in another leg), or a stop of its leg or of a later one is recorded.
  */
 export async function recordStopForHeldCalls(args: {
   /** The run, with the conversation this dispatch was sent in. */
-  run: AgentRunRecord;
+  run: Pick<AgentRunRecord, "id" | "orgId" | "a2aContextId">;
   fromStatus: Parameters<typeof transitionRunStatus>[1];
   task: StopReport;
   /** What the pause claims, raw: any part of it can be missing or wrong. */
@@ -1439,6 +1443,13 @@ async function keyWritten(write: Promise<void>): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Tries a stop again that a StopNotRecordedError carried, as if its report came now. */
+export function recordStopLater(args: { run: { id: string; orgId: string }; stop: UnrecordedStop; attemptId: string | null; authority: OrgWriteAuthority }): Promise<string | null> {
+  const { run, attemptId, authority, stop: { report, attemptGeneration, leg } } = args;
+  return recordStopForHeldCalls({ run: { ...run, a2aContextId: report?.contextId ?? null }, fromStatus: "running", attemptGeneration, attemptId, leg, authority,
+    task: { id: report?.taskId, contextId: report?.contextId, status: { state: "input-required" } }, claim: report?.claim });
 }
 
 async function writeStopForHeldCalls(args: Parameters<typeof recordStopForHeldCalls>[0]): Promise<void> {
@@ -1495,6 +1506,10 @@ async function endForUnrecordedStop(args: Parameters<typeof recordStopForHeldCal
     if (isStale(err)) return null;
   }
   const parked = await parkRunForItsEnd({ runId: run.id, orgId: run.orgId, fromStatus, withheld: { status: "failed", error }, attemptGeneration, inTransaction: refuseIfLate }, authority);
-  if (isUnpersistedHold(parked)) throw new StopNotRecordedError(run.id, cause);
+  if (isUnpersistedHold(parked)) {
+    const report = readStopReport(args.task, args.claim, { contextId: run.a2aContextId, attemptId: args.attemptId });
+    const { node, attestation } = (args.claim ?? {}) as { node: string; attestation: string };
+    throw new StopNotRecordedError(run.id, { report: report && { taskId: report.taskId, contextId: report.contextId, claim: { node, attestation } }, attemptGeneration, leg }, cause);
+  }
   return null;
 }

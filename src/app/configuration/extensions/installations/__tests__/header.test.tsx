@@ -19,6 +19,7 @@ vi.mock("@/lib/instance-identity-store", async (importOriginal) => ({
 }));
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: async () => ({ user: { id: "user-admin" }, session: { activeOrganizationId: "org-1" } }),
+  getActorContext: async () => undefined,
 }));
 vi.mock("@/components/page-header-title-sync", () => ({ PageHeaderTitleSync: () => null }));
 vi.mock("../../../../../../packages/extensions/src/screens/installed-rows", async (importOriginal) => ({
