@@ -52,7 +52,6 @@ import type {
   SuppliedReplacementQuestion,
 } from "./supplied-install-replacement";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
-import type { InstallCheckAnswer, InstallChecks, NotInstalledDependencies, PackageCheck } from "@cinatra-ai/extensions/manifest-dependencies";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
 import { runtimeMountFailureReason } from "./wayflow-preflight";
@@ -113,7 +112,7 @@ export type SuppliedPackagePreview = {
 };
 
 export type SuppliedInstallResult =
-  | NotInstalledDependencies & InstallChecks & {
+  | {
       ok: true;
       kind: SuppliedPackageKind;
       packageName: string;
@@ -123,8 +122,7 @@ export type SuppliedInstallResult =
       replacedVersion?: string;
       /** Skill installs only: what the upload-consent contract decided. */
       uploadConsent?: SuppliedUploadConsentOutcome;
-      /** Non-fatal notices, which the screen shows; the install itself succeeded. What the
-       *  extension check found is not among them: no screen shows it yet (cinatra#7014). */
+      /** Non-fatal notices; the install itself succeeded. */
       warnings?: string[];
     }
   | {
@@ -501,14 +499,14 @@ type SuppliedInstallActor = {
  * A dependency installed here is an ordinary registry install: it stays
  * installed if the uploaded package's own install is refused afterwards.
  *
- * Answers a refusal to return, or the checks of what it installed to go on with the install.
+ * Answers a refusal to return, or null to go on with the install.
  */
 async function installMissingPackDependencies(
   scope: ResolvedScope,
   candidate: Candidate,
   actor: SuppliedInstallActor,
-): Promise<{ ok: false; error: string } | PackageCheck[]> {
-  if (typeof candidate.packageJson !== "string") return [];
+): Promise<{ ok: false; error: string } | null> {
+  if (typeof candidate.packageJson !== "string") return null;
   const { parseManifestDependencyEdges, versionConstraintToRange } = await import(
     "@cinatra-ai/extensions/manifest-dependencies"
   );
@@ -518,7 +516,7 @@ async function installMissingPackDependencies(
   const declared = parseManifestDependencyEdges(JSON.parse(candidate.packageJson) as unknown, {
     packageName: candidate.packageName,
   }).edges.filter((edge) => isAutoInstallableEdge(edge));
-  if (declared.length === 0) return [];
+  if (declared.length === 0) return null;
 
   const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
   const { defaultOrgPlatformChain, resolveMemberRowOwnership } = await import(
@@ -552,7 +550,7 @@ async function installMissingPackDependencies(
         !liveAt(edge.packageName, anchorFor(edge.kind ?? null).organizationId ?? null),
     )
     .sort((a, b) => (a.packageName < b.packageName ? -1 : a.packageName > b.packageName ? 1 : 0));
-  if (missing.length === 0) return [];
+  if (missing.length === 0) return null;
 
   const { fetchRegistryExtensionSummary, installExtensionWithDependencies } = await import(
     "@/lib/extension-install-batch"
@@ -592,7 +590,7 @@ async function installMissingPackDependencies(
         `does not carry: ${unresolvable.join(", ")}. Nothing was installed.`,
     };
   }
-  if (resolved.length === 0) return [];
+  if (resolved.length === 0) return null;
 
   // The saga dispatches through the extension registry, so the handler set is
   // registered in THIS worker first — the same precondition the uploaded
@@ -601,17 +599,15 @@ async function installMissingPackDependencies(
 
   // Each saga throws in its own words; the road's refusal path answers with
   // them, and the uploaded package is not installed.
-  const checks: PackageCheck[] = [];
   for (const dependency of resolved) {
-    const installed = await installExtensionWithDependencies({
+    await installExtensionWithDependencies({
       packageName: dependency.packageName,
       version: dependency.version,
       actor,
       rowOwnership: dependency.rowOwnership,
     });
-    checks.push(...installed.checks);
   }
-  return checks;
+  return null;
 }
 
 async function installAtScope(
@@ -683,8 +679,8 @@ async function installAtScope(
     // does not carry refuses the upload here, and the missing ones the registry
     // does carry are installed through the store's own road first. They share the
     // package's turn, so no other install can change one before the package has it.
-    const dependencyChecks = await installMissingPackDependencies(scope, candidate, actor);
-    if (!Array.isArray(dependencyChecks)) return dependencyChecks;
+    const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
+    if (dependencyRefusal) return dependencyRefusal;
 
     // And once more: a run of the agent can start while its dependencies are installed,
     // because a run takes no turn. Replacing the agent would lose it.
@@ -732,9 +728,8 @@ async function installAtScope(
       catalogBefore = snapshotSkillPackageIds();
     }
 
-    let check: InstallCheckAnswer;
     try {
-      check = await installSuppliedCandidate({
+      await installSuppliedCandidate({
         candidate: candidate as never,
         actor,
         rowOwnership: scope.rowOwnership,
@@ -980,7 +975,6 @@ async function installAtScope(
       }
     }
 
-    const { installChecks, readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
     return {
       ok: true,
       kind: candidate.kind,
@@ -989,13 +983,7 @@ async function installAtScope(
       observable: await resolveInstallObservable(candidate.kind, candidate.packageName),
       ...(replacedVersion ? { replacedVersion } : {}),
       ...(uploadConsent ? { uploadConsent } : {}),
-      ...installChecks(candidate.packageName, [...dependencyChecks, { packageName: candidate.packageName, check }]),
       ...(warnings.length > 0 ? { warnings } : {}),
-      ...(await readNotInstalledDependencies(
-        candidate.packageName,
-        () => JSON.parse(candidate.packageJson ?? "null") as unknown,
-        scope.rowOwnership,
-      )),
     };
   };
 

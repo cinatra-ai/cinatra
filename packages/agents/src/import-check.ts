@@ -17,6 +17,7 @@ import { parseManifestDependencyEdges, versionConstraintToRange } from "@cinatra
 import { isSdkAbiRangeSatisfied, SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
 import { builtInRules, checkExtensionFiles, loadTypeScriptParser } from "../../extensions/check/src/index.mjs";
 import { OAS_RUNTIME_014_EXEMPTIONS } from "../../../scripts/extensions/platform-supplied-flow-inputs.mjs";
+import { LLM_PROVIDERS } from "./llm-provider-policy";
 import { readZipBytes } from "./zip-helpers";
 
 export type ImportCheck = {
@@ -76,7 +77,7 @@ function checkFiles(files: Map<string, Buffer>, kind: unknown): ImportCheck {
       list,
       {
         ...(kind == null ? { expectedKind: "agent" } : {}),
-        rules: { ...builtInRules(), hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS },
+        rules: { ...builtInRules(), hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS, llmProviders: [...LLM_PROVIDERS] },
       } as object,
     );
     return {

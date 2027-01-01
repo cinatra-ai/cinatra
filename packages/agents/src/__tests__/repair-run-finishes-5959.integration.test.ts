@@ -18,8 +18,8 @@
  * automatic review gate, a typed request for changes with a producer that can
  * repair, the repair dispatch, the repair run's answer, the executor's own hold
  * before its terminal write, and the repair completer. The answer and the base
- * are of the app-owned CMS snapshot type, the fixture the generic completer's
- * own suite accepts (lifecycle-repair-cms-base-generic-completion-3862).
+ * are of a record type the suite registers, the fixture the generic completer's
+ * own suite uses too (lifecycle-repair-cms-base-generic-completion-3862).
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided. Run with:
  *   SUPABASE_DB_URL=postgres://user:pass@localhost:5432/db \
@@ -65,8 +65,8 @@ const q = (s: string) => s.replaceAll('"', '""');
 const ORG = "org-5959";
 const MEMBER_USER = "user-5959-member";
 const MANIFEST_REPAIR_CAPABLE = JSON.stringify({ repairCapable: true });
-const CMS_SNAPSHOT_TYPE = "@cinatra-ai/objects:cms-content-snapshot";
-const CMS_FIELDS_MIME = "application/vnd.cinatra.cms-fields+json";
+const RECORD_TYPE = "@acme/made-up-record-artifact:record";
+const RECORD_MIME = "application/vnd.acme.record+json";
 
 /** An org-write authority is a structural `{ orgId, can }`, the shape the host
  *  mints for the agent-run dispatcher (produced-review-ordering precedent). */
@@ -108,13 +108,13 @@ function producedEvent(over: Partial<ArtifactProducedEvent> & { producerRunId: s
 
 /** The repair run's answer: its object row, substance and representation, marked
  * with the run that wrote it, plus the outbox row that announces it. */
-async function writeRunAnswer(runId: string, mime: string = CMS_FIELDS_MIME): Promise<{ artifactId: string; representationRevisionId: string }> {
+async function writeRunAnswer(runId: string, mime: string = RECORD_MIME): Promise<{ artifactId: string; representationRevisionId: string }> {
   const artifactId = `art-${randomUUID()}`;
   const revisionId = `rev-${randomUUID()}`;
   const resourceId = `res-${randomUUID()}`;
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, $2, $3::jsonb, $4)`,
-    [artifactId, CMS_SNAPSHOT_TYPE, JSON.stringify({ artifactType: "file", mime, latestRepresentationRevisionId: revisionId }), ORG],
+    [artifactId, RECORD_TYPE, JSON.stringify({ artifactType: "file", mime, latestRepresentationRevisionId: revisionId }), ORG],
   );
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
@@ -167,7 +167,7 @@ async function gateRow(gateId: string) {
   return r.rows[0] as { status: string; pinned_targets: Array<{ artifactId: string }> } | undefined;
 }
 
-/** An automatic review of a captured CMS snapshot, a typed request for changes
+/** An automatic review of a record of the suite's type, a typed request for changes
  * with a producer that can repair, and the repair dispatch. The repair run is
  * then running, as the worker leaves it when it has claimed the run. */
 async function driveToRunningRepairRun(): Promise<{ repairId: string; repairRunId: string; baseArtifactId: string }> {
@@ -186,7 +186,7 @@ async function driveToRunningRepairRun(): Promise<{ repairId: string; repairRunI
   const base = producedEvent({ producerRunId });
   await pool(`INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, $2, '{}'::jsonb, $3)`, [
     base.artifactId,
-    CMS_SNAPSHOT_TYPE,
+    RECORD_TYPE,
     ORG,
   ]);
   await outboxStore.emitArtifactProduced(base, dbMod.db);
@@ -294,6 +294,27 @@ beforeAll(async () => {
     },
     withProducedProductionLock: orch.withProducedProductionLock,
   };
+  // The suite's own record type: a file whose one accepted form is a JSON record.
+  const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+  const { z } = await import("zod");
+  objectTypeRegistry.register(
+    {
+      type: RECORD_TYPE,
+      category: "report",
+      schema: z.object({}).passthrough(),
+      lifecycle: { sources: ["agent"], mutableBy: [] },
+      renderers: { listRow: null, card: null, detail: null },
+      isArtifact: { accepts: { file: { mimeTypes: [RECORD_MIME] } } },
+      dispositions: {
+        projection: "artifact-safe",
+        pinnable: true,
+        snapshotPolicy: "none",
+        sensitivity: "normal",
+        mutability: "record",
+      },
+    } as never,
+    "@acme/made-up-record-artifact",
+  );
 }, 120_000);
 
 beforeEach(async () => {
@@ -412,7 +433,7 @@ async function writeRevision(runId: string, artifactId: string, revision: number
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."resource" (id, org_id, kind, substance_key, mime, size_bytes, created_by, metadata)
      VALUES ($1, $2, \x27blob\x27, $3, $4, 11, NULL, \x27{}\x27::jsonb)`,
-    [resourceId, ORG, `blob:revision-${representationRevisionId}`, CMS_FIELDS_MIME],
+    [resourceId, ORG, `blob:revision-${representationRevisionId}`, RECORD_MIME],
   );
   await pool(
     `INSERT INTO "${q(TEST_SCHEMA)}"."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by_run_id)
@@ -421,7 +442,7 @@ async function writeRevision(runId: string, artifactId: string, revision: number
   );
   await pool(`UPDATE "${q(TEST_SCHEMA)}"."objects" SET data = data || $2::jsonb WHERE id = $1`, [
     artifactId,
-    JSON.stringify({ artifactType: "file", mime: CMS_FIELDS_MIME, latestRepresentationRevisionId: representationRevisionId }),
+    JSON.stringify({ artifactType: "file", mime: RECORD_MIME, latestRepresentationRevisionId: representationRevisionId }),
   ]);
 }
 

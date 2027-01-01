@@ -880,6 +880,9 @@ export async function teamMemberRoleColumnExistsStrict(): Promise<boolean> {
   return exists;
 }
 
+/** For a caller that has to tell a failed read from an empty answer: the failure is thrown on. */
+export type ReadErrorOption = { throwOnReadError?: boolean };
+
 /** A team membership row as seen by `readTeamsForUser`. `role` is `undefined`
  *  when the role column is not provisioned on this deployment (degrade =
  *  roleless membership), else `'admin' | 'member'` (`null` only for an
@@ -904,13 +907,15 @@ export async function readTeamsForUser(
   userId: string,
   orgId: string,
   exec: AuthReadExecutor = betterAuthDb,
+  opts: ReadErrorOption = {},
 ): Promise<TeamMembershipRow[]> {
   const membershipFilter = and(
     eq(betterAuthTeamMembers.userId, userId),
     eq(betterAuthTeams.organizationId, orgId),
   );
+  const probe = opts.throwOnReadError ? teamMemberRoleColumnExistsStrict : teamMemberRoleColumnExists;
   const hasRole = exec === betterAuthDb
-    ? await teamMemberRoleColumnExists()
+    ? await probe()
     : Boolean((await exec.execute<{ exists: boolean }>(sql.raw(TEAM_MEMBER_ROLE_COLUMN_PROBE))).rows[0]?.exists);
   if (!hasRole) {
     return exec

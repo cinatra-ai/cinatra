@@ -430,7 +430,7 @@ export async function loadReviewGateSurface(args: {
    * holds a broker bearer and no cookie, so every address the surface hands out
    * has to be one a subresource load can actually fetch. Naming the roads here
    * is what switches all of it at once: the media displays' byte addresses and
-   * the content the three browser fetchers stop fetching.
+   * the content the browser fetchers stop fetching.
    *
    * ABSENT IS THE UNCHANGED ANSWER, in every particular.
    */
