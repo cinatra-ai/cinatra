@@ -51,8 +51,10 @@ export async function initializeOtelTracing(): Promise<void> {
         // Of what is stored, the name, the attributes and the events hold free text.
         const named: { name: string } = span;
         named.name = withoutCodeAndState(named.name);
-        withoutCodeAndState(span.attributes);
-        withoutCodeAndState(span.events);
+        // The filter gives copies. Both holders are the span's own objects, made
+        // by the SDK, so the copies are put back into them.
+        Object.assign(span.attributes, withoutCodeAndState(span.attributes));
+        span.events.splice(0, span.events.length, ...withoutCodeAndState(span.events));
       }
       return super.export(spans, done);
     }

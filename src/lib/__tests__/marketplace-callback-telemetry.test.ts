@@ -170,6 +170,106 @@ describe("a pair in a JSON text that an error report parses", () => {
   });
 });
 
+describe("the filter works on a copy", () => {
+  const url = "/configuration/marketplace/connect/callback?code=abc&state=xyz";
+  const masked = `/configuration/marketplace/connect/callback?code=${FILTERED}&state=${FILTERED}`;
+  const load = () => import("@cinatra-ai/errors");
+  const hooks = async () => {
+    const { beforeSendFilter, beforeBreadcrumbFilter, buildSentryClientOptions, withoutCodeAndState } = await load();
+    const transaction = buildSentryClientOptions({ runtime: "node" }).beforeSendTransaction as (event: unknown) => unknown;
+    return [beforeSendFilter, transaction, beforeBreadcrumbFilter, withoutCodeAndState] as ((value: object) => unknown)[];
+  };
+  const given = () => {
+    const data = { url, query: { code: "abc", state: "xyz" }, pairs: [["code", "abc"], ["state", "xyz"]], password: "p" };
+    return {
+      data,
+      request: { url, data, headers: { authorization: "a", referer: url } },
+      extra: { data },
+      contexts: { trace: { data } },
+      user: { id: "1", other: "2" },
+      breadcrumbs: [{ data }],
+    };
+  };
+  const freeze = <T,>(value: T): T => {
+    if (typeof value === "object" && value !== null) Object.values(Object.freeze(value)).forEach(freeze);
+    return value;
+  };
+
+  it("masks a frozen input", async () => {
+    for (const hook of await hooks()) {
+      expect(JSON.stringify(hook(freeze(given())))).toContain(masked);
+      expect(JSON.stringify(hook(freeze(given())))).not.toMatch(/abc|xyz/);
+    }
+  });
+
+  it("leaves its input whole as it was", async () => {
+    for (const hook of await hooks()) {
+      const input = given();
+      hook(input);
+      expect(input).toEqual(given());
+    }
+  });
+
+  it("lets the original error go out when a part cannot be read", async () => {
+    const { beforeSendFilter } = await load();
+    const broken = (rest: object) =>
+      Object.defineProperty({ ...rest }, "broken", {
+        enumerable: true,
+        get: () => {
+          throw new Error("no");
+        },
+      });
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const exception = { values: [{ type: "RangeError", value: `failed at ${url}` }] };
+    const out = beforeSendFilter({
+      exception,
+      request: { url, headers: broken({ referer: url }), data: broken({ url }) },
+      user: broken({ id: "1" }),
+      extra: broken({ url }),
+      contexts: { revoked: revoked.proxy, kept: broken({ url }) },
+    } as Parameters<typeof beforeSendFilter>[0] & { exception: unknown });
+    expect(out).toEqual({
+      exception: { values: [{ type: "RangeError", value: `failed at ${masked}` }] },
+      request: { url: masked, headers: { referer: masked }, data: { url: masked } },
+      user: { id: "1" },
+      extra: { url: masked },
+      contexts: { revoked: FILTERED, kept: { url: masked } },
+    });
+  });
+
+  it("reads a getter once", async () => {
+    const { beforeSendFilter } = await load();
+    let reads = 0;
+    const extra = Object.defineProperty({}, "url", { enumerable: true, get: () => (reads++, url) });
+    expect(beforeSendFilter({ extra }).extra).toEqual({ url: masked });
+    expect(reads).toBe(1);
+  });
+
+  it("keeps circles and shared parts, and carries other objects over", async () => {
+    const { withoutCodeAndState } = await load();
+    const shared: Record<string, unknown> = { url };
+    shared.self = shared;
+    const when = new Date(0);
+    const map = new Map([["a", 1]]);
+    const error = new TypeError("boom");
+    const out = withoutCodeAndState({ first: shared, second: shared, when, map, error });
+    expect(out.first).not.toBe(shared);
+    expect(out.first).toBe(out.second);
+    expect(out.first.self).toBe(out.first);
+    expect(out.when).toBe(when);
+    expect(out.map).toBe(map);
+    expect(out.error).toBe(error);
+  });
+
+  it("redacts a secret key in extra also when contexts hold the same object", async () => {
+    const { beforeSendFilter } = await load();
+    const shared = { password: "p" };
+    const out = beforeSendFilter({ contexts: { shared }, extra: { shared } });
+    expect(out.extra).toEqual({ shared: { password: FILTERED } });
+  });
+});
+
 describe("the values end before a character that can close what surrounds them", () => {
   type Make = (code: string, state: string, password: string) => string;
   const address = (code: string, state: string) => `https://cinatra.example/cb?code=${code}&state=${state}`;
