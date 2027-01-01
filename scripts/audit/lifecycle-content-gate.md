@@ -284,6 +284,8 @@ no base, such as a run on `main`, does not compare with one.
 The change that introduces the check is not compared, because its base holds
 neither the check nor the list. A listed file that is renamed counts as a new place.
 `--census` prints what the check finds.
+The one road up is a record for a count under `flows`: see "A higher count of list
+rows" below.
 
 Under `returns` stands a step that a flow really has to come back to, for example
 because a refused item is made again as a new revision. An entry names the `pack`,
@@ -318,6 +320,39 @@ step is there and the entry still has the mark, the check fails. The only value 
 entry under `code` or `flows` cannot have the mark. The check does not limit how long an entry
 waits, and it does not compare its pack with the pins: an entry with a wrong name stays in
 the output as one that waits.
+
+### A higher count of list rows
+
+A count under `flows` has one road up: its record in
+`scripts/audit/lifecycle-content-gate.permits.json`, in the same change. It is the
+record road of `scripts/audit/lib/floor-base-guard.mjs`.
+
+A record is right when the list row feeds a call that takes its values from a list
+row: the tool of the step declares that the host fills an argument from a column of
+a list row, so without that row the call is refused. The email connector's send
+takes the address and the subject this way. A row that only shows values is no
+reason; show the item. The check does not read whether a row feeds such a call: a
+person reads the reason in the review.
+
+```json
+{
+  "list": "flows",
+  "row": { "pack": "@cinatra-ai/email-outreach-agent", "file": "cinatra/oas.json", "from": 1, "to": 2, "issue": "cinatra#7909" },
+  "reason": "...",
+  "pr": 1234
+}
+```
+
+- The record allows exactly that growth: that pack, that file, from the count on
+  the base to the new count. The check prints one line for it.
+- `reason` is a sentence of at least six words of three letters or more, at least
+  four of them different. `pr` is the number of the pull request that carries the
+  growth.
+- It fails when its growth is not there: when the change does not raise the count,
+  and after the count is lowered again. While the count stands at `to`, the record
+  stays unchanged; when the count changes, it goes or is rewritten for the new
+  growth.
+- A count under `code` has no such road.
 
 ## Limits
 
