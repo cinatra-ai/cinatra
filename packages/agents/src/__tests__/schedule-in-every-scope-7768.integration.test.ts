@@ -15,8 +15,12 @@
  * cases is installed for the scope itself, so no run there may have one. The second
  * limit is compared in a sixth case: a team's agent in a project.
  *
- * Only the queue, the check of the agent runtime and the sign-in of a browser are
- * replaced. The tool belongs to this test and calls no outside system.
+ * The person is in a team in every case, and the agent has an access setting that
+ * lets a run be shared, so that a started run can lose neither unnoticed.
+ *
+ * Replaced are the queue, the check of the agent runtime, the sign-in of a browser
+ * and the audit of the test's tool. The tool belongs to this test and calls no
+ * outside system.
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -43,10 +47,10 @@ type Cell = (typeof POINTS)[number] | Change;
 const everywhere: Partial<Record<Cell, number[]>> = {
   owner: [7661, 7138],
   skills: [7811],
-  "co-owners": [6437],
 };
 const shared: Partial<Record<Cell, number[]>> = {
   ...everywhere,
+  context: [7774],
   "leaves the scope": [7774],
   "leaves the organization": [7774],
   "is deleted": [7774],
@@ -56,11 +60,12 @@ const waitsFor: Record<Scope | typeof TEAM_AGENT, Partial<Record<Cell, number[]>
   workspace: {
     ...everywhere,
     owner: [7667, 7138],
+    context: [7923],
     "leaves the organization": [7923],
     "is deleted": [7923],
   },
   organization: shared,
-  team: { ...shared, context: [7774] },
+  team: shared,
   project: shared,
   personal: { ...everywhere, context: [7811], "leaves the organization": [7775], "is deleted": [7775] },
   [TEAM_AGENT]: { "second limit": [7661, 7138] },
@@ -220,7 +225,7 @@ async function callTool(runId: string, write?: string): Promise<{ notes: string[
 }
 
 /**
- * Sets a schedule up in the scope, lets it start two runs, and returns the cells that hold.
+ * Sets a schedule up in the scope, lets it start its runs, and returns the cells that hold.
  * The agent is installed for the scope itself, or with `ofTeam` for a team of the person.
  */
 async function runSchedule(scope: Scope, change: Change, ofTeam = false): Promise<Set<Cell>> {
@@ -294,12 +299,11 @@ async function runSchedule(scope: Scope, change: Change, ofTeam = false): Promis
       await db.query(`INSERT INTO public.member (id, "organizationId", "userId", role, "createdAt")
         VALUES ($1, $2, $3, 'member', now())`, [randomUUID(), orgId, id]);
     }
-    if (scope === "team" || ofTeam) {
-      await db.query(`INSERT INTO public.team (id, name, slug, "organizationId", "createdAt")
-        VALUES ($1, $1, $1, $2, now())`, [teamId, orgId]);
-      await db.query('INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt") VALUES ($1, $2, $3, now())',
-        [randomUUID(), teamId, person]);
-    }
+    // The team of the schedule or of the agent, and in every other case a team the person is in.
+    await db.query(`INSERT INTO public.team (id, name, slug, "organizationId", "createdAt")
+      VALUES ($1, $1, $1, $2, now())`, [teamId, orgId]);
+    await db.query('INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt") VALUES ($1, $2, $3, now())',
+      [randomUUID(), teamId, person]);
     if (scope === "project") {
       await db.query(`INSERT INTO ${schema}.projects (id, name, slug, owner_level, owner_id, organization_id)
         VALUES ($1, $1, $1, 'user', $2, $3)`, [scopeId, peer, orgId]);
@@ -313,6 +317,12 @@ async function runSchedule(scope: Scope, change: Change, ofTeam = false): Promis
       ownerId: ofTeam ? teamId : scope === "workspace" ? orgId : scopeId,
       sourceNl: "test", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
     });
+    // With no stored setting only the owner is admitted, and then no co-owner is carried to a started run.
+    await db.query(`INSERT INTO ${schema}.extension_access_policy (resource_kind, resource_id, policy)
+      VALUES ('agent_template', $1, $2::jsonb)`, [templateId, JSON.stringify({
+      runListVisibility: ["workspace"], runDataVisibility: ["workspace"], runExecuteVisibility: ["workspace"],
+      allowRunSharing: true,
+    })]);
 
     const launch = await launchAgentRun({
       producer: "run_page_pending", frame: { userId: person }, interactive: true,
@@ -368,10 +378,11 @@ async function runSchedule(scope: Scope, change: Change, ofTeam = false): Promis
     if (change === "is present") {
       held.add("is present");
       const [source, started] = [await readPoints(first), await readPoints(second)];
-      // The first run has every value that main can store, so equal means both empty only
-      // for the project of a run outside a project.
+      // The first run has a value for every point that main can store, the person's team in its
+      // context among them. Only the project of a run outside a project is empty on both.
       expect(source).toMatchObject({
         "start place": anchor, project: projectId, "waived reviews": expect.any(String), "co-owners": [peer],
+        context: { teamIds: [teamId] },
       });
       expect(source.skills).toHaveLength(1);
       expect(source.person).toBe(person);
@@ -413,6 +424,7 @@ async function runSchedule(scope: Scope, change: Change, ofTeam = false): Promis
     await db.query(`DELETE FROM ${schema}.extension_co_owners WHERE resource_kind = 'agent_run' AND resource_id = ANY($1)`, [await runIds()]);
     await db.query(`DELETE FROM ${schema}.artifact_review_waivers WHERE org_id = $1`, [orgId]);
     await db.query(`DELETE FROM ${schema}.agent_runs WHERE template_id = $1`, [templateId]);
+    await db.query(`DELETE FROM ${schema}.extension_access_policy WHERE resource_kind = 'agent_template' AND resource_id = $1`, [templateId]);
     await store.deleteAgentTemplate(templateId);
     await db.query(`DELETE FROM ${schema}.project_access WHERE project_id = $1`, [projectId]);
     await db.query(`DELETE FROM ${schema}.projects WHERE organization_id = $1`, [orgId]);
