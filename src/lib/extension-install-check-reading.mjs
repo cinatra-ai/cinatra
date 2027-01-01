@@ -21,6 +21,7 @@ import {
 } from "../../packages/extensions/check/src/index.mjs";
 import { formatFindings } from "../../packages/extensions/check/src/result.mjs";
 import { stripComments } from "../../scripts/audit/lib/strip-comments.mjs";
+import { OAS_RUNTIME_014_EXEMPTIONS } from "../../scripts/extensions/platform-supplied-flow-inputs.mjs";
 
 // The second reading parses what the refusing one only searches, so very large files could use up
 // the time and the memory. It reads the text of files of at most this size together.
@@ -214,7 +215,7 @@ function warningsOf(store, data) {
     const tree = treeOf(store, count);
     const found = packageFindings(tree, store.judged, {
       files: { ...filesOfTheRules(store, tree, data), isOwn: isOwnFile },
-      rules: data.allRules,
+      rules: { ...data.allRules, hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS },
       stripComments,
       finished: !data.wholeTree,
       repository: data.wholeTree,

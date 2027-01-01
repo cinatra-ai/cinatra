@@ -5,7 +5,7 @@
 // (packages/agents/src/validate-oas-runtime-invariants.ts, cinatra#7021). It takes
 // any document: a value of another type than expected is left out.
 
-import { extractDefaultedTitles, extractStartStringList, resolveComponentRef } from "./agent-flow-inputs.mjs";
+import { extractDefaultedTitles, extractStartStringList, shortened, stepNameOf } from "./agent-flow-inputs.mjs";
 
 /** What `\s` takes in a regular expression of Python; that of JavaScript takes other signs. */
 export const PYTHON_SPACE = String.raw`[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`;
@@ -53,12 +53,13 @@ const APINODE_PLACEHOLDER_SOURCES = [
  * - `startHidden`: the StartNode's `metadata.cinatra.hidden` — the fields the
  *   compiler marks `x-hidden` and the setup form never renders
  *   (`oas-compiler.ts` step 7).
- * - `endNode`: see `EndStep`; one object for all flows that end with the same step.
- * - `endNodeShared`: whether the end step stands with a flow around this one.
+ * - `endNodes`: the end steps of the flow by their names. `step` is one object for all
+ *   flows that end with the same step; `shared` says that it stands with a flow around this one.
  * - `url` of an ApiNode: null when absent/non-string — passthrough-route detection.
  * - `placeholderSourceText`: every text in which pyagentspec looks for the ApiNode's
  *   placeholders, as it stands, with a NUL between two texts.
  * - `listedNodes`: the names of the steps in the flow's `nodes`; null when it is no list.
+ * - `referencedNodes`: those of them that name a component; a step written in place names none.
  * - `tool`: the literal `data.tool` selection (null when absent/non-string/templated).
  * @typedef {{
  *   flowId: string,
@@ -67,9 +68,7 @@ const APINODE_PLACEHOLDER_SOURCES = [
  *   flowInputsDeclared: boolean,
  *   startNodeRef: string,
  *   startHidden: string[],
- *   endNodeRef: string,
- *   endNodeShared: boolean,
- *   endNode: EndStep | null,
+ *   endNodes: Array<{ ref: string, step: EndStep, shared: boolean }>,
  *   apiNodes: Array<{
  *     id: string,
  *     inputTitles: string[],
@@ -88,6 +87,7 @@ const APINODE_PLACEHOLDER_SOURCES = [
  *   }>,
  *   components: ComponentScope,
  *   listedNodes: Set<string> | null,
+ *   referencedNodes: Set<string> | null,
  * }} FlowComponent
  */
 
@@ -170,8 +170,9 @@ export function extractFlow(raw, around = null) {
     .filter((t) => typeof t === "string");
   const flowInputDefaults = extractDefaultedTitles(raw.inputs);
 
-  const startNodeRef = nameOf(raw.start_node) ?? "start";
+  const startNodeRef = stepNameOf(raw.start_node) ?? "start";
   const listedNodes = Array.isArray(raw.nodes) ? new Set(raw.nodes.flatMap(nameOfListedNode)) : null;
+  const referencedNodes = Array.isArray(raw.nodes) ? new Set(raw.nodes.map(stepNameOf).filter((name) => name !== null)) : null;
   const refs = isPlainObject(raw.$referenced_components)
     ? raw.$referenced_components
     : {};
@@ -180,7 +181,6 @@ export function extractFlow(raw, around = null) {
 
   /** @type {ComponentScope} */
   const components = { own: refs, around, calls: new Map() };
-  const [endNodeRef, endNode] = endNodeOf(components, listedNodes) ?? ["end", null];
 
   const apiNodes = Object.entries(refs).flatMap(([id, value]) => (isApiNode(value) ? [extractApiNode(id, value)] : []));
 
@@ -191,7 +191,7 @@ export function extractFlow(raw, around = null) {
     : [];
   const dfes = dfesRaw
     .map((entry) => {
-      const name = nameOf(entry);
+      const name = stepNameOf(entry);
       return name === null ? entry : componentOf(components, name)?.component;
     })
     .filter(isPlainObject)
@@ -201,10 +201,10 @@ export function extractFlow(raw, around = null) {
     .map((e) => {
       const o = e;
       return {
-        sourceNodeRef: nameOf(o.source_node) ?? "<unknown>",
-        sourceNamed: nameOf(o.source_node) !== null,
+        sourceNodeRef: stepNameOf(o.source_node) ?? "<unknown>",
+        sourceNamed: stepNameOf(o.source_node) !== null,
         sourceOutput: typeof o.source_output === "string" ? o.source_output : "",
-        destinationNodeRef: nameOf(o.destination_node) ?? "<unknown>",
+        destinationNodeRef: stepNameOf(o.destination_node) ?? "<unknown>",
         destinationInput:
           typeof o.destination_input === "string" ? o.destination_input : "",
       };
@@ -217,24 +217,13 @@ export function extractFlow(raw, around = null) {
     flowInputsDeclared: Array.isArray(raw.inputs),
     startNodeRef,
     startHidden,
-    endNodeRef,
-    endNode: endNode && endStepOf(endNode),
-    endNodeShared: endNode !== null && refs[endNodeRef] !== endNode,
+    endNodes: endNodesOf(components, referencedNodes),
     apiNodes,
     dfes,
     components,
     listedNodes,
+    referencedNodes,
   };
-}
-
-/**
- * The name that a reference to a step holds, or null. A bare id counts, as the
- * compile and the loader read it (`_component_ref_or_id` in docker/wayflow/agent_loader.py).
- * @param {unknown} value
- * @returns {string | null}
- */
-function nameOf(value) {
-  return typeof value === "string" ? value : resolveComponentRef(value);
 }
 
 /**
@@ -244,7 +233,7 @@ function nameOf(value) {
  * @returns {string[]}
  */
 function nameOfListedNode(entry) {
-  const name = nameOf(entry) ?? (isPlainObject(entry) ? entry.id : null);
+  const name = stepNameOf(entry) ?? (isPlainObject(entry) ? entry.id : null);
   return typeof name === "string" ? [name] : [];
 }
 
@@ -320,6 +309,7 @@ function edgeSourceOf(flow, name) {
   if (!node) return { kind: "missing" };
   // The name of every type of step ends so, and that of no other component.
   if (typeof node.component_type !== "string" || !node.component_type.endsWith("Node")) return { kind: "no-step" };
+  // pyagentspec compares the ids here, so a step written in place with this id counts too.
   if (flow.listedNodes && !flow.listedNodes.has(name)) return { kind: "not-listed" };
   // The flow is over when it runs, so no step gets a value from it.
   if (node.component_type === "EndNode") return { kind: "end-step" };
@@ -517,8 +507,8 @@ function componentOf(components, name) {
  * @returns {FlowComponent["apiNodes"]}
  */
 export function listedCallsOf(flow) {
-  if (!flow.listedNodes) return flow.apiNodes;
-  return [...flow.listedNodes].flatMap((name) => {
+  if (!flow.referencedNodes) return flow.apiNodes;
+  return [...flow.referencedNodes].flatMap((name) => {
     const found = componentOf(flow.components, name);
     if (!found || !isApiNode(found.component)) return [];
     const { calls } = found.scope;
@@ -529,18 +519,21 @@ export function listedCallsOf(flow) {
 }
 
 /**
- * The end step of a flow with its name: the first that the flow lists in its nodes, also
- * one that stands with a flow around it. When it lists none, the first of its own.
+ * The end steps of a flow: those that it lists in its nodes, also one that stands with a
+ * flow around it. When it lists none, all of its own.
  * @param {ComponentScope} components
- * @param {Set<string> | null} listedNodes
- * @returns {[string, Record<string, unknown>] | undefined}
+ * @param {Set<string> | null} referencedNodes
+ * @returns {FlowComponent["endNodes"]}
  */
-function endNodeOf(components, listedNodes) {
-  for (const name of [...(listedNodes ?? []), ...Object.keys(components.own)]) {
-    const node = componentOf(components, name)?.component;
-    if (node?.component_type === "EndNode") return [name, node];
-  }
-  return undefined;
+function endNodesOf(components, referencedNodes) {
+  /** @type {(names: Iterable<string>) => FlowComponent["endNodes"]} */
+  const among = (names) =>
+    [...names].flatMap((ref) => {
+      const node = componentOf(components, ref)?.component;
+      return node?.component_type === "EndNode" ? [{ ref, step: endStepOf(node), shared: components.own[ref] !== node }] : [];
+    });
+  const listed = among(referencedNodes ?? []);
+  return listed.length > 0 ? listed : among(Object.keys(components.own));
 }
 
 /**
@@ -592,16 +585,6 @@ export function inferPlaceholderSet(text) {
 }
 
 /**
- * A long place or name with its middle left out: a document can have many faults below
- * one long key, and each finding names its place.
- * @param {string} text
- * @returns {string}
- */
-export function shortened(text) {
-  return text.length <= 500 ? text : `${text.slice(0, 250)}…${text.slice(-249)}`;
-}
-
-/**
  * @param {unknown} value
  * @returns {value is Record<string, unknown>}
  */
@@ -628,14 +611,14 @@ export function walkComponentObjects(root, visit) {
   /** @type {(value: unknown, path: string) => void} */
   function go(value, path) {
     if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) go(value[i], `${path}[${i}]`);
+      for (let i = 0; i < value.length; i++) go(value[i], shortened(`${path}[${i}]`));
       return;
     }
     if (!isPlainObject(value)) return;
     if (seen.has(value)) return;
     seen.add(value);
     visit(value, path);
-    for (const [k, v] of Object.entries(value)) go(v, `${path}.${k}`);
+    for (const [k, v] of Object.entries(value)) go(v, shortened(`${path}.${k}`));
   }
   go(root, "$");
 }

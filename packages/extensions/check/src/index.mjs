@@ -12,6 +12,7 @@ import { packageTree } from "./package-files.mjs";
 import { contextPortFindings, fsAndEnvFindings, importFindings } from "./source-rules.mjs";
 import {
   AGENT_FLOW_RULES,
+  INPUT_STEP_RULES,
   AGENT_MANIFEST_RULES,
   CONNECTOR_SOURCE_RULES,
   CONNECTOR_WORK_RULES,
@@ -68,7 +69,7 @@ export const RULES_BY_PART = Object.freeze({
   manifestValues: Object.freeze([...Object.values(MANIFEST_VALUE_RULES), ...Object.values(AGENT_MANIFEST_RULES)]),
   hostPeerImport: Object.freeze([MANIFEST_SHAPE_RULES.hostPeerValueImport]),
   sdkCopy: Object.freeze([MANIFEST_SHAPE_RULES.sdkCopy]),
-  agentFlow: Object.freeze([...Object.values(AGENT_FLOW_RULES), ...Object.values(LLM_NEED_RULES)]),
+  agentFlow: Object.freeze([...Object.values(AGENT_FLOW_RULES), ...Object.values(INPUT_STEP_RULES), ...Object.values(LLM_NEED_RULES)]),
   finished: Object.freeze(Object.values(FINISHED_PACKAGE_RULES)),
   source: Object.freeze(Object.values(SOURCE_RULES)),
   connectorSource: Object.freeze(Object.values(CONNECTOR_SOURCE_RULES)),

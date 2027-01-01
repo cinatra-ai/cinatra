@@ -107,6 +107,11 @@ export interface ExtensionDetail extends ExtensionCard {
   readmeMarkdown: string | null;
   marketplaceAssets: MarketplaceAsset[];
   license: string | null;
+  /**
+   * The public address of the license's own text: a full https address, or
+   * null, as it is for a listed SPDX identifier.
+   */
+  licenseUrl?: string | null;
   /** The vendor's terms of service: a full https address, or null. */
   termsUrl?: string | null;
   /** The vendor's privacy policy: a full https address, or null. */
@@ -114,17 +119,17 @@ export interface ExtensionDetail extends ExtensionCard {
   versionHistory: Array<{ version: string; releasedAt: string; state: PackageVersionState }>;
   /**
    * The extension's declared host/SDK ABI range (`cinatra.sdkAbiRange`), surfaced
-   * so the detail header can render the in-instance 3-state compatibility badge
-   * for a NOT-installed listing without a registry read. OPTIONAL/null when the
-   * extension declares none (badge → neutral "Unknown", never green). The
+   * and copied into the details view; the catalog cards derive their
+   * compatibility verdict from the catalog's own range. OPTIONAL/null when the
+   * extension declares none (verdict "unknown", never "compatible"). The
    * http-client mapper defaults it to null so legacy fixtures stay valid.
    */
   sdkAbiRange?: string | null;
   /**
    * Sanitized hosted URL for the detail-page hero **banner** image (à la a
    * WordPress plugin banner), or null. OPTIONAL — absent until the marketplace
-   * asset-upload field ships, so the detail header falls back to the coloured
-   * accent panel. Never a raw SVG blob (the marketplace rasterizes/sanitizes).
+   * asset-upload field ships. No view of the app draws it. Never a raw SVG blob
+   * (the marketplace rasterizes/sanitizes).
    */
   bannerUrl?: string | null;
   // -------------------------------------------------------------------------
@@ -275,6 +280,7 @@ export interface MarketplaceExtensionGetWire {
   marketplace_assets?: MarketplaceAsset[] | null;
   license?: string | null;
   /** The vendor's own texts; optional/null (older answers omit them). */
+  license_url?: string | null;
   terms_url?: string | null;
   privacy_url?: string | null;
   version_history?: Array<{

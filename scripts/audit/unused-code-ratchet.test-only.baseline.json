@@ -487,11 +487,6 @@
     ],
     [
       "exports",
-      "packages/agents/src/supplied-install-actions.ts",
-      "previewSuppliedArchiveAction"
-    ],
-    [
-      "exports",
       "packages/agents/src/supplied-install-refusal-copy.ts",
       "CONNECTOR_REFUSAL_MAX_LENGTH"
     ],
@@ -3329,16 +3324,6 @@
       "files",
       "src/components/data-safety/retention-badge.tsx",
       "retention-badge.tsx"
-    ],
-    [
-      "files",
-      "src/components/extension-compat-badge.tsx",
-      "extension-compat-badge.tsx"
-    ],
-    [
-      "files",
-      "src/components/marketplace-detail-header.tsx",
-      "marketplace-detail-header.tsx"
     ],
     [
       "files",

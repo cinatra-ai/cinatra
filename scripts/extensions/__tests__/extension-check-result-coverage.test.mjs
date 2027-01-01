@@ -13,11 +13,8 @@ const sources = readdirSync(src, { recursive: true, withFileTypes: true })
 
 // These functions serve other callers. Assert below that no code here calls them, their own bodies included.
 const outside = new Set([
-  "scanOasForUntrustedUrls", "scanOasForLlmBridgeWiring",
   "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
-  "unsatisfiableHiddenInputFindings",
-  "inputGateMountFindings",
 ]);
 
 function check(condition, node) {
@@ -287,16 +284,16 @@ it("lists as serving other callers only functions that stand in the package", ()
 });
 
 it.each([
-  ["another listed one", "scanOasForLlmBridgeWiring(document);", "", true],
-  ["code that is not listed", "", "export const read = (document) => scanOasForLlmBridgeWiring(document);", true],
-  ["none but itself", "scanOasForUntrustedUrls(document);", "", false],
+  ["another listed one", "partitionAgainstBaseline(document);", "", true],
+  ["code that is not listed", "", "export const read = (document) => partitionAgainstBaseline(document);", true],
+  ["none but itself", "staleKnownFinding(document);", "", false],
 ])("sees a call of a listed function from %s", (_name, inListed, elsewhere, refused) => {
   const collect = () => collectExample({ "example.mjs": `
-    export function scanOasForUntrustedUrls(document) { ${inListed} return []; }
-    export function scanOasForLlmBridgeWiring(document) { return []; }
+    export function staleKnownFinding(document) { ${inListed} return []; }
+    export function partitionAgainstBaseline(document) { return []; }
     ${elsewhere}
   ` });
-  if (refused) expect(collect).toThrow("scanOasForLlmBridgeWiring");
+  if (refused) expect(collect).toThrow("partitionAgainstBaseline");
   else expect(collect()).toEqual(new Set());
 });
 

@@ -579,7 +579,7 @@ function DetailsTab({ detail }: { detail: MarketplaceDetailView }) {
           value={detail.compatibleUpTo ? `Cinatra v${detail.compatibleUpTo}` : "—"}
           divider
         />
-        {detail.license && <SpecRow label="License" value={<LicenseValue license={detail.license} />} divider />}
+        {detail.license && <SpecRow label="License" value={<LicenseValue license={detail.license} url={detail.licenseUrl} />} divider />}
         {detail.termsUrl && (
           <SpecRow
             label="Terms of service"
@@ -746,9 +746,15 @@ function SpecRow({ label, value, divider }: { label: string; value: ReactNode; d
   );
 }
 
-/** The declared license; a listed SPDX identifier links to its text. */
-function LicenseValue({ license }: { license: string }) {
-  return licenseLinkParts(license).map(({ text, href }, index) =>
+/**
+ * The declared license; a listed SPDX identifier links to its text. A license
+ * without such a link is linked as a whole to the vendor's own text, if the
+ * marketplace gives its address.
+ */
+function LicenseValue({ license, url }: { license: string; url?: string | null }) {
+  const parts = licenseLinkParts(license);
+  if (url && !parts.some((part) => part.href)) return <VendorTextLink href={url}>{license}</VendorTextLink>;
+  return parts.map(({ text, href }, index) =>
     href ? (
       <VendorTextLink key={index} href={href}>
         {text}
