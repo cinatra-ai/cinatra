@@ -1,5 +1,6 @@
-// A very long report of the extension check (cinatra#7021): it is given whole, and an
-// error in it stays an error. Each count here is above what one call takes as arguments.
+// A very long report of the extension check (cinatra#7021): of each flow rule it has the
+// first hundred faults and the number of the others, it is given whole, and an error in it
+// stays an error. MANY is above what one call takes as arguments.
 
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +15,7 @@ import { runConformanceGate } from "../conformance-gate.mjs";
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const GOOD_AGENT = join(REPO_ROOT, "packages/extensions/check/test-packages/agent-good");
 const MANY = 200_000;
-const WARNING = "flow.model-step-without-model";
+const RULES = ["flow.model-step-without-model", "flow.model-step-without-agent-id"];
 const ERROR = "manifest.requested-host-ports-unknown";
 
 const root = mkdtempSync(join(tmpdir(), "long-report-"));
@@ -29,7 +30,7 @@ const flowWith = (components = {}, more = {}) => {
   return { ...good, nodes, ...more, $referenced_components: { ...good.$referenced_components, ...components } };
 };
 
-/** The good test agent with `count` warnings, one for each model step, and one error: it asks for a host port that does not exist. */
+/** The good test agent with `count` model steps that break two rules each, and one error: it asks for a host port that does not exist. */
 function packageWith(count) {
   const at = mkdtempSync(join(root, "package-"));
   cpSync(GOOD_AGENT, at, { recursive: true });
@@ -37,21 +38,19 @@ function packageWith(count) {
   writeFileSync(join(at, "package.json"), JSON.stringify({ ...pkg, cinatra: { ...pkg.cinatra, requestedHostPorts: ["plum"] } }));
   const good = flowWith();
   const cinatra = { ...good.metadata?.cinatra, llm: { provider: "openai", model: "a-model" } };
-  const oas = flowWith(calls(count, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: { agent_id: "made-up-agent" } }), { metadata: { ...good.metadata, cinatra } });
+  const oas = flowWith(calls(count, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge" }), { metadata: { ...good.metadata, cinatra } });
   writeFileSync(join(at, "cinatra/oas.json"), JSON.stringify(oas));
   return at;
 }
-/** How many warnings of this rule there are, where they stand at `call0`, `call1` and on, each once and in this order. */
-const counted = (findings, rule) => {
-  const found = findings.filter((f) => f.rule === rule);
-  const other = found.find((f, i) => !f.item.endsWith(`.call${i}`));
-  return other ? `not in its place: ${other.item}` : found.length;
-};
+/** The steps that the warnings of both rules name, and the number in the last warning of each. */
+const listed = (findings) => RULES.map((rule) => findings.filter((f) => f.rule === rule).map((f) => f.item?.split(".").at(-1) ?? /\): (\d+) more of these/.exec(f.detail)?.[1]));
+const LISTED = (count) => RULES.map(() => [...Array.from({ length: 100 }, (_, i) => `call${i}`), `${count - 100}`]);
 
 describe("a very long report", () => {
-  it("of the gate holds each warning, and its one error blocks", () => {
+  it("of the gate has the first hundred warnings of each rule and the number of the others, and its one error blocks", () => {
     const result = runConformanceGate({ packageDir: packageWith(MANY), sdkRoot: REPO_ROOT, baseline: {} });
-    expect(counted(result.advisory, WARNING)).toBe(MANY);
+    // red-first-expect: to deeply equal
+    expect(listed(result.advisory)).toEqual(LISTED(MANY));
     expect(result.blocking.map((f) => f.rule)).toEqual([ERROR]);
     expect(result.conform).toBe(false);
   }, 120_000);
@@ -59,11 +58,21 @@ describe("a very long report", () => {
   it.each([["as JSON", ["--json"]], ["as lines", []]])("of the command line arrives whole through a pipe: %s", (_, options) => {
     const run = spawnSync(process.execPath, [join(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "--package", packageWith(5_000), ...options], { encoding: "utf8", maxBuffer: 2 ** 28 });
     expect(run.status, run.stderr).toBe(1);
-    if (options.length === 0) expect(run.stdout.split("\n").filter((line) => line.startsWith(`  WARN  [${WARNING}]`)).length, "the report ends early").toBe(5_000);
-    else {
+    // More than a pipe takes at once.
+    expect(run.stdout.length).toBeGreaterThan(2 ** 16);
+    // red-first-expect: to deeply equal
+    if (options.length === 0) {
+      const lines = run.stdout.split("\n");
+      expect(RULES.map((rule) => lines.filter((line) => line.startsWith(`  WARN  [${rule}]`)).length), "the report ends early").toEqual([101, 101]);
+      // The whole line on the faults left out, one of each rule (100 of 5,000 are listed); the second ends the report, with its line break.
+      const last = Object.entries({ "flow.model-step-without-agent-id": "llm_bridge_missing_agent_id", "flow.model-step-without-model": "OAS-RUNTIME-006" }).map(([rule, code]) =>
+        `  WARN  [${rule}] cinatra/oas.json: The application refuses this flow when an agent is written or changed there (${code}): 4900 more of these faults are not listed`);
+      expect(lines.filter((line) => line.includes("more of these faults")), "a last line is cut").toEqual(last);
+      expect(lines.slice(-2), "the report ends early").toEqual([last[1], ""]);
+    } else {
       expect(run.stdout.endsWith("}\n"), "the report ends early").toBe(true);
       const result = JSON.parse(run.stdout);
-      expect([counted(result.advisory, WARNING), result.blocking.map((f) => f.rule)]).toEqual([5_000, [ERROR]]);
+      expect([listed(result.advisory), result.blocking.map((f) => f.rule)]).toEqual([LISTED(5_000), [ERROR]]);
     }
   }, 120_000);
 
