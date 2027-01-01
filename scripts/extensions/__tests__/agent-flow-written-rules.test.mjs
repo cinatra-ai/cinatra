@@ -105,6 +105,8 @@ const FAULTS = [
   ["an input step with an empty list of outputs", ask({ outputs: [] }), [[INPUT_STEP, ASK_PLACE]]],
   ["an input step whose output is a number", ask({ outputs: [{ title: "reply", type: "number" }] }), [[INPUT_STEP, ASK_PLACE]]],
   ...[["string", "null"], ["string"], null].map((type) => [`an input step whose output has the type ${JSON.stringify(type)}`, ask({ outputs: [{ title: "reply", type }] }), [[INPUT_STEP, ASK_PLACE]]]),
+  ...[null, "reply", 5, ["reply"]].map((output) => [`an input step whose output is ${JSON.stringify(output)}`, ask({ outputs: [output] }), [[INPUT_STEP, ASK_PLACE]]]),
+  ...[null, "draft", 5].map((input) => [`an input step whose input is ${JSON.stringify(input)}`, ask({ inputs: [input] }), [[INPUT_STEP, ASK_PLACE]]]),
   ["an input step with inputs and a template", ask({ inputs: [text("draft")], message_template: "{{ draft }}" }), [[INPUT_STEP, ASK_PLACE]]],
   ["an input step with a title that is no name", ask({ inputs: [text("the draft")] }), [[INPUT_STEP, ASK_PLACE]]],
   ["an input step with an input without a title", ask({ inputs: [{ type: "string" }] }), [[INPUT_STEP, ASK_PLACE]]],
@@ -357,8 +359,14 @@ describe("a large flow", () => {
 
   it("with many inputs of a start step that is named by its bare id is read in a short time", () => {
     const inputs = many(150_000, (i) => text(`x${i}`));
-    const oas = flow({ inputs, start_node: "start" });
-    expect(took(() => only([REVIEW])(fromList(oas)))).toBeLessThan(15_000);
+    const asks = (id, targetsInput) => ({ [id]: node("InputMessageNode", id, { outputs: [text("reply")], metadata: { cinatra: { artifactReview: { targetsInput } } } }) });
+    const first = node("StartNode", "first", { inputs });
+    const oas = flow({ inputs, start: { inputs: [] }, steps: { first, ...asks("ask", "gone"), ...asks("sound", "x149999") }, start_node: "first" });
+    let found;
+    expect(took(() => (found = only([REVIEW])(fromList(oas))))).toBeLessThan(15_000);
+    // The step "sound" asks for an input of the start step.
+    // red-first-expect: to deeply equal
+    expect(places(found)).toEqual([[REVIEW, ASK_PLACE]]);
   }, 60_000);
 
   it("with many flows that list one saving step with many inputs is read in a short time", () => {
@@ -377,6 +385,7 @@ describe("a large flow", () => {
     let found;
     expect(took(() => (found = scanOasForArtifactParityFindings(flow({ components: { save, ...flows } })).filter((f) => f.code === "OAS-RUNTIME-010")))).toBeLessThan(10_000);
     expect(found.length).toBe(30_000);
+    expect(found.every((f) => f.message.includes('consumes input "tone"'))).toBe(true);
   }, 60_000);
 
   it("with many flows that list many end steps is read in a short time", () => {

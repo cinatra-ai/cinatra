@@ -722,8 +722,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      object with a text `agent_id` that is not empty. `flow.input-step-form`
      (OAS-RUNTIME-013, its input step part, `agent-flow-runtime.mjs`) reads each object
      of the document with the `component_type` InputMessageNode or
-     PluginInputMessageNode, at any depth. An InputMessageNode has one output, of the
-     type `string` where it says a type; with inputs it has no `message_template`, and
+     PluginInputMessageNode, at any depth. An InputMessageNode has one output, an
+     object of the type `string` where it says a type; with inputs it has no `message_template`, and
      each input has its own title, a plain name. The form PluginInputMessageNode, which
      only the loader writes, is named too. `flow.hidden-input-not-supplied`
      (OAS-RUNTIME-014, `agent-flow-inputs.mjs`) reads the inputs of the root flow that
@@ -735,7 +735,8 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      does not have it and warns. Not read: an address or a model step in a flow below the
      root or written in place, an address in another field, as in the transport of a
      toolbox, and a model step whose `url` has something behind the path; an
-     InputMessageNode without a list of outputs; a start step written in place. They warn
+     InputMessageNode without a list of outputs; a start step written in place; outside
+     an input step, an entry of a list of inputs or outputs that is no object. They warn
      for some flows that the flow service may take: a component that no step uses, and an
      object in the data of a step that has the form of an input step.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):

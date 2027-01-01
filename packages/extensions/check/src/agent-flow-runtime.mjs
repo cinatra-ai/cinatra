@@ -652,6 +652,8 @@ function walkPropertyDescriptors(obj, visit, path = "$") {
 //   a single output whose declared `type` is not
 //     "string"                                          → REJECTED ("Expected an
 //     output of type string, given `<type>` instead")
+//   a single output that is no object                   → no description of an
+//     output; the host compiler takes it and goes on without a title
 //   `PluginInputMessageNode` authored directly          → the RUNTIME accepts it.
 //     This one rule is a HOST-contract rule rather than a mount rule: the host
 //     compiler pins the `InputMessageNode` literal, so an authored
@@ -737,6 +739,18 @@ export function inputGateMountFindings(parsed) {
       });
     } else if (Array.isArray(outputs) && outputs.length === 1) {
       const only = outputs[0];
+      if (!isPlainObject(only)) {
+        findings.push({
+          code: "OAS-RUNTIME-013",
+          severity: "blocker",
+          message:
+            `InputMessageNode gate "${gateLabel(node)}" declares an output that is no ` +
+            `description of one. Write it as an object with a "title" and "type": "string". ` +
+            `${HITL_GATE_DOC}`,
+          location: path,
+          source: "deterministic",
+        });
+      }
       const type = isPlainObject(only) ? only["type"] : undefined;
       // A list of types is another type too, also one that holds "string".
       if (type !== undefined && type !== "string") {
