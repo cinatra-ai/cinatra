@@ -40,7 +40,7 @@ const TOOL = "examplemail_send";
 const code = (...values) => `const values = ${JSON.stringify(values)};\n`;
 const row = (primitiveName, road = "mcp") => ({ primitiveName, file: FILE, road });
 const entry = (count = 1, value = MODEL, kind = "model id") => ({ kind, file: FILE, value, count, issue: "cinatra#1" });
-const list = (entries) => ({ stage: 5, note: "fixture", entries });
+const list = (entries) => ({ stage: 6, note: "fixture", entries });
 const text = (result) => result.lines.join("\n");
 const unrelated = { mcpPrimitivePrefixes: ["exampleother_"] };
 const manifest = {
@@ -618,7 +618,22 @@ describe("family words", () => {
       artifact: { objectTypes: [{ type: "@example-org/example-pack:artifact", schema: { properties: { runId: { type: "string" } } } }] },
     } })));
 
-  it("reads .tsx files only", () => passes({ ...screen("const x = <p>Open</p>;"), source: 'const x = { label: "Voyage" };' }));
+  it.each([
+    ["the line before braces", "const x = <p>\n  Your voyage\n  {count}\n</p>;", "const x = <p>\n  Your profile\n  {count}\n</p>;", 2],
+    ["the line after braces", "const x = <p>\n  {count}\n  voyage emails\n</p>;", "const x = <p>\n  {count}\n  profile emails\n</p>;", 3],
+    ["a string in braces", 'const x = <p>{"A voyage"}</p>;', 'const x = <p>{"A profile"}</p>;', 1],
+    ["a template in braces", "const x = <p title={`Open ${n} voyage`} />;", "const x = <p title={`Open ${n} profile`} />;", 1],
+    ["a branch of a condition", 'const x = <p>{ready ? "Open" : "No voyage"}</p>;', 'const x = <p>{ready ? "Open" : "No profile"}</p>;', 1],
+  ])("refuses a family word and passes a general word on %s", async (_, source, general, line) => {
+    await refuses(screen(source), `${key("voyage")} at ${SCREEN}:${line} (${PACK})`);
+    await passes(screen(general, { cinatra: { kind: "artifact", displayName: "Profile" } }));
+  });
+  it("refuses a family word and passes a general word under a key in a .ts file", async () => {
+    await refuses({ ...screen("const x = <p>Open</p>;"), source: 'export const x = { label: "A voyage" };' }, `family word :: ${FILE} :: voyage at ${FILE}:1 (${PACK})`);
+    await passes({ ...screen("const x = <p>Open</p>;", { cinatra: { kind: "artifact", displayName: "Profile" } }), source: 'export const x = { label: "A profile" };' });
+  });
+  it("names both issues of the check in its last line", async () =>
+    expect(text(await check(screen("const x = <p>Open</p>;")))).toContain("(cinatra#7327, cinatra#8997)."));
 
   it("takes no word from a pack of another kind or from a required pack", async () => {
     const source = "const x = <p>A voyage</p>;";
@@ -784,10 +799,10 @@ describe("family words", () => {
 
   describe("the texts of a screen", () => {
     const words = ["voyage", "shell log", "voyage log", "copy", "log book"];
-    /** The places of the words in one `.tsx` text, as "word:line". */
-    const found = async (source) => {
+    /** The places of the words in one text, as "word:line". */
+    const found = async (source, file = SCREEN) => {
       const { familyReader } = await import("../lib/family-words.mjs");
-      return [...familyReader(new Map(words.map((word) => [word, new Set([PACK])])), new Map())(SCREEN, source)].map(({ value, line }) => `${value}:${line}`);
+      return [...familyReader(new Map(words.map((word) => [word, new Set([PACK])])), new Map())(file, source)].map(({ value, line }) => `${value}:${line}`);
     };
 
     it.each([
@@ -831,6 +846,35 @@ describe("family words", () => {
       ["a word in the run beside an entity", "const x = <p>&copy; Voyage &middot; 2026</p>;", ["voyage:1"]],
       ["a word beside an address", "const x = <p>voyage me@example.com voyage</p>;", ["voyage:1", "voyage:1"]],
       ["a word after an emoji", "const x = <p>\u26a0\ufe0fVoyage, \u2709\ufe0fShell log, voyage\u2714\ufe0f</p>;", ["voyage:1", "shell log:1", "voyage:1"]],
+      ["the lines before and after braces", "const x = <p>\n  A voyage\n  {n}\n  voyage\n  {n}\n</p>;", ["voyage:2", "voyage:4"]],
+      ["the lines beside braces, with old line ends", "const x = <p>\r  A voyage\r  {n}\r  voyage\r</p>;", ["voyage:2", "voyage:4"]],
+      ["the lines beside braces, with spaces and a tab at the line break", "const x = <p>Voyage \t\n\t {n} \t\n\t voyage</p>;", ["voyage:1", "voyage:3"]],
+      ["the lines beside braces, with no indent or a blank line between", "const x = <p>voyage\n{a}\nvoyage\n\n{a}\n\nvoyage</p>;", ["voyage:1", "voyage:3", "voyage:7"]],
+      ["the line after a comment in braces", "const x = <p>\n  {/* a */}\n  voyage\n</p>;", ["voyage:3"]],
+      ["a string in the braces of a child", 'const x = <p>{"A voyage"}</p>, y = <>{\'voyage\'}</>;', ["voyage:1", "voyage:1"]],
+      ["a string in the braces of an attribute", 'const x = <p title={"A voyage"} aria-label={\'voyage\'} />;', ["voyage:1", "voyage:1"]],
+      ["a template without a substitution", "const x = <p title={`A voyage`}>{`voyage`}</p>;", ["voyage:1", "voyage:1"]],
+      ["every fixed part of a template", "const x = <p title={`voyage ${a} copy ${b} shell log`} />;", ["voyage:1", "copy:1", "shell log:1"]],
+      ["a word beside a run that touches a substitution", "const x = <p>{`voyage #${a}, copy box${b}s shell log`}</p>;", ["voyage:1", "copy:1", "shell log:1"]],
+      ["a template over several lines", "const x = <p>{`\n  ${a}\n  voyage\n  copy ${b}\n  copy`}</p>;", ["voyage:3", "copy:4", "copy:5"]],
+      ["a template with Windows line ends", `const x = <p>{\`\r\n${"  a\r\n".repeat(20)}  voyage\`}</p>;`, ["voyage:22"]],
+      ["a template with old line ends", "const x = <p>{`a\r  a\r  voyage`}</p>;", ["voyage:3"]],
+      ["a text with escapes, at its first line", "const y = 1;\nconst x = <p title={`a\\nvoyage\n b ${a}\n\\tcopy`} />;", ["voyage:2", "copy:3"]],
+      ["both results of a condition", 'const x = <p title={a ? "voyage" : "copy"}>{a ? `copy` : `voyage`}</p>;', ["voyage:1", "copy:1", "copy:1", "voyage:1"]],
+      ["the right side of &&", 'const x = <p title={a && "voyage"}>{a && b && "copy"}</p>;', ["voyage:1", "copy:1"]],
+      ["both sides of ||", 'const x = <p title={name || "voyage"}>{"copy" || name}</p>;', ["voyage:1", "copy:1"]],
+      ["both sides of ??", 'const x = <p title={name ?? "voyage"}>{"copy" ?? name}</p>;', ["voyage:1", "copy:1"]],
+      ["conditions in conditions and in parentheses", 'const x = <p>{a ? (b ? "voyage" : c && ("copy")) : (name ?? (d ? "shell log" : ""))}</p>;', ["voyage:1", "copy:1", "shell log:1"]],
+      ["a template in a condition", "const x = <p>{a && `${n} voyage`}</p>;", ["voyage:1"]],
+      ["a string beside an element", 'const x = <p><b>a</b>{"voyage"}<b>a</b></p>;', ["voyage:1"]],
+      ["a string beside a text with a space, a line break or a space entity", 'const x = <p>a {"voyage"} a</p>, y = <p>a\n{"voyage"}\na</p>, z = <p>a&nbsp;{"voyage"}&nbsp;a</p>;', ["voyage:1", "voyage:2", "voyage:3"]],
+      ["a string with a space beside a text and braces", 'const x = <p>a{" voyage "}a</p>, y = <p>{a}{" voyage "}{a}</p>;', ["voyage:1", "voyage:1"]],
+      ["a string beside a space in braces", 'const x = <p>{a}{" "}{"voyage"}{" "}{a}</p>;', ["voyage:1"]],
+      ["the fixed part away from the text it touches at its other end", "const x = <p>a{`voyage ${n} copy`} a</p>, y = <p>a {`voyage ${n} copy`}a</p>;", ["copy:1", "voyage:1"]],
+      ["the middle part of a template that touches a text", "const x = <p>a{`${n} voyage ${n}`}a</p>;", ["voyage:1"]],
+      ["a space in braces as a template", "const x = <p>voyage{` `}voyage</p>;", ["voyage:1", "voyage:1"]],
+      ["a key in an object in the braces of an attribute", 'const x = <Box items={[{ label: "voyage" }]} />;', ["voyage:1"]],
+      ["an element in the braces of an attribute", "const x = <Box icon={<p>voyage</p>} />;", ["voyage:1"]],
       ["the first of two words that overlap", "const x = <p>A voyage log book</p>;", ["voyage log:1"]],
       ["the shorter word when the longer one does not go on", "const x = <p>A voyage logger, a shell voyage log</p>;", ["voyage:1", "voyage log:1"]],
       ["the longer of two words at one start", "const x = <p>A voyage log of a voyage</p>;", ["voyage log:1", "voyage:1"]],
@@ -844,10 +888,14 @@ describe("family words", () => {
     ])("reads the attribute and the key %s", async (name) => {
       expect(await found(`const x = <Box ${name}="A voyage" />;`)).toEqual(["voyage:1"]);
       expect(await found(`const x = { "${name}": "A voyage" };`)).toEqual(["voyage:1"]);
+      expect(await found(`const x = <Box ${name}={"A voyage"} />;`)).toEqual(["voyage:1"]);
+      expect(await found(`export const x = {\n  "${name}": "A voyage" };`, FILE)).toEqual(["voyage:2"]);
     });
     it.each(["name", "value", "href", "className", "reason", "titles", "labelled", "Titled", "Heading", "Hint", "context", "entitle"])("does not read the attribute and the key %s", async (name) => {
       expect(await found(`const x = <Box ${name}="A voyage" />;`)).toEqual([]);
       expect(await found(`const x = { ${name}: "A voyage" };`)).toEqual([]);
+      expect(await found(`const x = <Box ${name}={"A voyage"} />;`)).toEqual([]);
+      expect(await found(`const x = { ${name}: "A voyage" };`, FILE)).toEqual([]);
     });
 
     it.each([
@@ -861,15 +909,9 @@ describe("family words", () => {
       ["a name put together after @", "const x = <p>@{scope}/voyage and @{scope}-voyage</p>;"],
       ["an address put together", "const x = <p>https://{host}/voyage</p>;"],
       ["a run before braces", "const x = <p>A voyage{ending}</p>;"],
-      ["a run before braces on the next line", "const x = <p>\n  A voyage\n  {ending}\n</p>;"],
-      ["a run after braces on the line before", "const x = <p>\n  {prefix}\n  voyage\n</p>;"],
-      ["a run beside braces, with old line ends", "const x = <p>\r  A voyage\r  {ending}\r  voyage\r</p>;"],
-      ["a run before braces, with spaces and a tab at the line break", "const x = <p>Voyage \t\n\t {ending}</p>;"],
-      ["a run after braces, with spaces and a tab at the line break", "const x = <p>{prefix} \t\n\t Voyage</p>;"],
       ["a run beside a string in braces", 'const x = <p>voyage{"s"}</p>;'],
+      ["a run beside an empty string in braces", 'const x = <p>voyage{""}s</p>;'],
       ["a run beside a string that starts or ends with a space", 'const x = <p>voyage{"s "}</p>, y = <p>{" pre"}voyage</p>;'],
-      ["a run before braces with no indent or a blank line between", "const x = <p>voyage\n{a}</p>, y = <p>voyage\n\n{a}</p>, z = <p>voyage\r\r{a}</p>;"],
-      ["a run after braces with no indent or a blank line between", "const x = <p>{a}\nvoyage</p>, y = <p>{a}\n\nvoyage</p>, z = <p>{a}\r\rvoyage</p>;"],
       ["an entity in the value of a key", 'const x = { label: "Voyage&nbsp;Box" };'],
       ["a run beside a comment in braces", "const x = <p>voyage{/* a */}</p>;"],
       ["an entity", "const x = <p>&copy; 2026</p>;"],
@@ -883,15 +925,37 @@ describe("family words", () => {
       ["a phrase over an address", "const x = <p>Shell @example/pack log, shell https://example.com log</p>;"],
       ["a phrase over braces", 'const x = <p>Shell {n} log, shell{" "}log</p>;'],
       ["a phrase over an element", "const x = <p>Shell <br /> log</p>;"],
-      ["a string in braces", 'const x = <p title={"voyage"}>{"voyage"}</p>;'],
-      ["a template", "const x = <p title={`voyage`}>{`voyage`}</p>;"],
+      ["a string that touches a text or braces", 'const x = <p>a{"voyage"} a</p>, y = <p>a {"voyage"}a</p>, z = <p>{a}{"voyage"}</p>, w = <p>{"voyage"}{a}</p>;'],
+      ["a string in a condition that touches a text", 'const x = <p>a{b ? "voyage" : "copy"} a</p>, y = <p>a {b && "voyage"}s</p>;'],
+      ["a run that touches a substitution", "const x = <p title={`voyage${a}voyage${b}voyage`} />, y = <p title={`${a} voyage${b} box`} />;"],
+      ["a run that touches a substitution over other signs", "const x = <p>{`@${scope}/voyage https://${host}/voyage`}</p>;"],
+      ["a phrase over a substitution", "const x = <p>{`Shell ${n} log`}</p>;"],
+      ["a phrase over a string and a text", 'const x = <p>{"Shell"} log</p>;'],
+      ["an address in braces", 'const x = <p title={"https://example.com/voyage"}>{"me@voyage.example"}</p>;'],
+      ["an entity in a string in braces", 'const x = <p title={"voyage&nbsp;box"} />;'],
+      ["the part of a condition that is tested", 'const x = <p title={"voyage" ? a : b}>{"voyage" && a} {kind === "voyage" ? a : b} {kind === "voyage" && "box"}</p>;'],
+      ["a comparison in braces", 'const x = <p title={a === "voyage"} label={"voyage" + a} />;'],
+      ["joined strings in braces", 'const x = <p title={"A " + "voyage"}>{a ? "A " + "voyage" : ""}</p>;'],
+      ["a string in a substitution", 'const x = <p>{`a ${b ? "voyage" : "copy"} ${"voyage"}`}</p>;'],
+      ["an argument, a list and a function in braces", 'const x = <p title={t("voyage")}>{["voyage"]} {items.map(() => "voyage")} {css`voyage`}</p>;'],
+      ["a string with as or satisfies in braces", 'const x = <p title={"voyage" as string}>{"voyage" satisfies string}</p>;'],
+      ["braces of an attribute with another name", 'const x = <p className={"voyage"} id={a ? "voyage" : `voyage`} />;'],
+      ["braces in a style sheet and a script", 'const x = <><style>{"voyage"} {`voyage`}</style><script>{"voyage"} {a && "voyage"}</script></>;'],
+      ["empty braces", "const x = <p>{}</p>;"],
+      ["a condition as the value of a key", 'const x = { label: a ? "voyage" : "copy", title: a && "voyage" };'],
       ["a template as the value of a key", "const x = { label: `voyage` };"],
       ["joined strings", 'const x = { label: "A " + "voyage" };'],
       ["a value with as or in parentheses", 'const x = { label: "voyage" as const, title: ("voyage") };'],
-      ["a condition", 'const x = <p title={a ? "voyage" : "box"}>{a && "voyage"}</p>;'],
       ["a style sheet and a script", "const x = <><style>voyage</style><script>voyage</script></>;"],
       ["a comment", "const x = <p>{/* voyage */}Open</p>; // voyage"],
     ])("does not read %s", async (_, source) => expect(await found(source)).toEqual([]));
+
+    it("reads no other text of a .ts file", async () => {
+      expect(await found('// voyage\nexport const x = "voyage"; toast("voyage"); const y = { kind: "voyage", label: `voyage`, title: a ? "voyage" : b };', FILE)).toEqual([]);
+      expect(await found("const x = <string>voyage; const label = 1;", FILE)).toEqual([]);
+    });
+    it.each(["src/example.mts", "src/example.js", "src/example.jsx", "src/example.json", "src/example.tsx.txt"])("does not read %s", async (file) =>
+      expect(await found('const x = { label: "voyage" };', file)).toEqual([]));
 
     it.each(["&#9;", "&#10;", "&#13;", "&#32;", "&#x9;", "&#xA;", "&#xD;", "&#x20;"])("does not read a word that %s ties to braces", async (entity) => {
       expect(await found(`const x = <p>{id}${entity}Voyage</p>;`)).toEqual([]);
@@ -1029,7 +1093,7 @@ it.each([
 });
 
 describe("reading errors", () => {
-  it.each([undefined, 1, 2, 3, 4, 6])("refuses head stage %s", (stage) =>
+  it.each([undefined, 1, 2, 3, 4, 5, 7])("refuses head stage %s", (stage) =>
     refuses({ files: { [LIST]: { stage, entries: [] } } }, "is not well formed: stage"));
 
   it("refuses malformed entries", () =>
@@ -1105,7 +1169,7 @@ describe("against the base branch", () => {
     expect(r.counts.skillNames).toBe(0);
   });
 
-  it.each([undefined, 1, 2, 3, 4])("compares no entry with a base list of stage %s", async (stage) => {
+  it.each([undefined, 1, 2, 3, 4, 5])("compares no entry with a base list of stage %s", async (stage) => {
     const source = code(SKILL, MODEL, MODEL);
     const base = { ...floor(source), [LIST]: { stage, entries: [entry()] } };
     const r = await check({ base, source, entries: [skill, entry(2)], change: "unchanged" });
@@ -1117,7 +1181,7 @@ describe("against the base branch", () => {
     refuses({ base: { ...floor(head.source), [LIST]: { stage: 2, entries: [] } }, source: head.source }, `${MODEL} at ${FILE}:1`));
 
   it.each([
-    ["of a later stage", { stage: 6, entries: [] }, "stage must be"],
+    ["of a later stage", { stage: 7, entries: [] }, "stage must be"],
     ["of this stage with a bad entry", list([entry(0)]), "positive whole count"],
   ])("refuses a base list %s", (_, doc, message) =>
     refuses({ base: { [LIST]: doc } }, message));

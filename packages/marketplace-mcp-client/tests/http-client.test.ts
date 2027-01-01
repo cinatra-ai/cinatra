@@ -492,6 +492,38 @@ describe("createHttpMarketplaceMcpClient", () => {
     expect(callToolMock).toHaveBeenCalledWith({ name: "cinatra-extension-submission-list-self", arguments: {} });
   });
 
+  it("extensionSubmissionListSelf passes state, date and link and cuts a refused attempt to what and when", async () => {
+    const submission = {
+      namespace: "@acme",
+      extension_name: "foo",
+      version: "1.0.0",
+      state: "online",
+      since: "2026-03-04 08:00:00",
+      url: "https://mk.test/product/foo/",
+    };
+    const sent = {
+      namespace: "@acme",
+      extension_name: "foo",
+      version: "1.1.0",
+      status: "rejected",
+      submitted_at: "2026-03-05 09:30:00",
+    };
+    callToolMock.mockResolvedValue({
+      structuredContent: {
+        submissions: [submission],
+        attempts: [{ ...sent, code: "c", sentence: "s", correction: "f", file: "p" }],
+      },
+    });
+    const out = await createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" }).extensionSubmissionListSelf();
+    expect(out).toStrictEqual({ submissions: [submission], attempts: [sent] });
+  });
+
+  it("extensionSubmissionListSelf passes on no attempts where the list of them is none", async () => {
+    callToolMock.mockResolvedValue({ structuredContent: { submissions: [], attempts: { sentence: "s" } } });
+    const out = await createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" }).extensionSubmissionListSelf();
+    expect(out).toStrictEqual({ submissions: [], attempts: null });
+  });
+
   it("extensionSubmissionListAdmin forwards status filter and defaults to empty input", async () => {
     callToolMock.mockResolvedValue({ structuredContent: { submissions: [] } });
     const client = createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test" });

@@ -4,20 +4,7 @@
 import { isUint8Array } from "node:util/types";
 import { Worker } from "node:worker_threads";
 import { FILE_LIST_LIMITS } from "./list-limits.mjs";
-
-const STOPPED = "stopped-after-20-seconds";
-const REASON_LENGTH = 500;
-
-/** The fixed sentence, then the message of `error` when it is a text with more than blanks. */
-function reasonOf(sentence, error) {
-  try {
-    const { message } = error;
-    if (typeof message === "string" && message.trim() !== "") return `${sentence} ${message.slice(0, REASON_LENGTH)}`;
-  } catch {
-    // Anything can be thrown: the sentence stands alone.
-  }
-  return sentence;
-}
+import { superviseThread } from "./supervise.mjs";
 
 /**
  * One entry of a file list, each property read once, and whether a run takes it: an
@@ -76,54 +63,13 @@ function workerInput(bytes, files) {
 
 /** As `runExtensionCheck`, with its limits given. `worker` stands in for the worker in a test. */
 export function superviseRun(input, { timeoutMs, heapMb, worker }) {
-  return new Promise((resolve) => {
-    let thread;
-    let timer;
-    let deadline = Infinity;
-    let answered = false;
-    const stopped = { reason: `The check did not finish within ${timeoutMs / 1000} seconds.` };
-    // Once: what comes after the first answer is dropped. The time is judged here,
-    // by a clock that does not go back, and not by which callback runs first: from
-    // the deadline on, what the worker brings is "stopped", also a message it sent
-    // in time and this thread, being busy, takes only now. `at` is read before
-    // anything else is done with what was brought.
-    const answer = (state, rest, at = performance.now()) => {
-      if (answered) return;
-      answered = true;
-      clearTimeout(timer);
-      thread?.terminate();
-      resolve(at < deadline ? { state, ...rest } : { state: STOPPED, ...stopped });
-    };
-    const couldNotRun = (sentence, error) => {
-      const at = performance.now();
-      answer("could-not-run", { reason: reasonOf(sentence, error) }, at);
-    };
-    // The one place that waits for the time: a timer can fire before its time, so
-    // the clock is asked, and before the deadline it is set again for the rest.
-    const judge = () => {
-      const left = deadline - performance.now();
-      if (left > 0) timer = setTimeout(judge, Math.ceil(left));
-      else answer(STOPPED, stopped);
-    };
-    try {
-      if (typeof input !== "object" || input === null) throw new TypeError("The input must be an object.");
-      if (Reflect.ownKeys(input).some((key) => key !== "bytes" && key !== "files")) throw new TypeError("Only bytes or files can be given.");
-      const { bytes, files } = input;
-      const options = { ...workerInput(bytes, files), resourceLimits: { maxOldGenerationSizeMb: heapMb } };
-      // Set before the worker is constructed: its construction is inside the time.
-      deadline = performance.now() + timeoutMs;
-      // Written out, so that a bundler can find the file of the worker.
-      thread = worker ? new Worker(worker, options) : new Worker(new URL("./run-worker.mjs", import.meta.url), options);
-    } catch (error) {
-      couldNotRun("The check could not be started.", error);
-      return;
-    }
-    thread.on("message", (findings) => answer("checked", { findings }));
-    thread.on("messageerror", (error) => couldNotRun("The answer of the check could not be read.", error));
-    thread.on("error", (error) => couldNotRun(error?.code === "ERR_WORKER_OUT_OF_MEMORY" ? "The check ran out of memory." : "The check failed.", error));
-    thread.on("exit", () => couldNotRun("The check ended without an answer."));
-    // The timer gets what the construction has left; with nothing left the worker
-    // is ended at once. The listeners are on before, so no error is left unheard.
-    judge();
-  });
+  const prepare = () => {
+    if (typeof input !== "object" || input === null) throw new TypeError("The input must be an object.");
+    if (Reflect.ownKeys(input).some((key) => key !== "bytes" && key !== "files")) throw new TypeError("Only bytes or files can be given.");
+    const { bytes, files } = input;
+    const options = { ...workerInput(bytes, files), resourceLimits: { maxOldGenerationSizeMb: heapMb } };
+    // Written out, so that a bundler can find the file of the worker.
+    return () => (worker ? new Worker(worker, options) : new Worker(new URL("./run-worker.mjs", import.meta.url), options));
+  };
+  return superviseThread(prepare, { timeoutMs });
 }
