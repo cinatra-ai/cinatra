@@ -18,6 +18,8 @@ import "server-only";
 // leaves the row as it was before that write; a refused key then still waits,
 // and a later activation asks the marketplace again, which refuses it while the
 // account is staff.
+// An operation asks the marketplace once for each step; what fails stays and the
+// next operation tries it.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -250,15 +252,16 @@ async function completeAlone(lease: Lease, admin: ConnectingAdmin, answer: Callb
   if (!exchanged.ok) return exchanged.code === "invalid_grant" && exchanged.status === 400 ? "invalid_grant" : failureWord(exchanged);
 
   if (!storePendingKey(lease, exchanged.data)) {
-    // Not stored: never activated. The old connection stays as it is.
+    // Not stored: never activated. The old connection stays as it is. A key that
+    // is not stored cannot be listed, so its one try to end it is here.
     lease.assertHeld();
     await endConnection(exchanged.data.key);
     return "not_stored";
   }
-  // Asked once: whatever fails, the key waits, and a refresh is the second try.
   const outcome = await activatePendingKey(lease);
-  // A key this one displaced is ended also when the new one did not take over.
-  if (outcome !== "connected" && outcome !== "connected_old_not_ended") await endListedKeys(lease);
+  // Also what this key displaced when it did not take over.
+  await endListedKeys(lease);
+  if (outcome === "connected" && "oldNotEnded" in statusOf(readStored())) return "connected_old_not_ended";
   return outcome ?? "failed";
 }
 
@@ -308,34 +311,27 @@ async function tryEnd(stored: ConnectionKey): Promise<boolean> {
   }
 }
 
-/** Ends a stored key, which only the holder of the lease does. */
-async function endStored(lease: Lease, stored: ConnectionKey): Promise<boolean> {
-  lease.assertHeld();
-  return tryEnd(stored);
-}
-
-/** Ends these keys and gives back those that could not be ended. */
-async function keysLeft(lease: Lease, keys: ConnectionKey[]): Promise<ConnectionKey[]> {
-  const left: ConnectionKey[] = [];
-  for (const stored of keys) {
-    if (!(await endStored(lease, stored))) left.push(stored);
-  }
-  return left;
-}
-
-/** Ends what is listed to be ended, and keeps listed what could not be. */
-async function endListedKeys(lease: Lease): Promise<void> {
+/**
+ * The one place that ends a listed key, at the end of an operation: one try for
+ * each. Gives how many could not be ended; those stay listed.
+ */
+async function endListedKeys(lease: Lease): Promise<number> {
   const record = readStored();
-  if (!record?.replaced.length) return;
-  const replaced = await keysLeft(lease, record.replaced);
-  if (replaced.length < record.replaced.length) lease.write(CONNECTION_KEY, { ...record, replaced });
+  if (!record?.replaced.length) return 0;
+  const left: ConnectionKey[] = [];
+  for (const stored of record.replaced) {
+    lease.assertHeld();
+    if (!(await tryEnd(stored))) left.push(stored);
+  }
+  if (left.length < record.replaced.length) lease.write(CONNECTION_KEY, { ...record, replaced: left });
+  return left.length;
 }
 
 /** Activates the stored key, if one waits. The new one then replaces the old. */
 async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> {
   const record = readStored();
-  // Asked after the read, right before the call. Also between two tries: after a
-  // takeover the row is another operation's.
+  // Asked after the read, right before the call: after a takeover the row is
+  // another operation's.
   lease.assertHeld();
   if (!record?.pending) return null;
   const { pending } = record;
@@ -343,25 +339,19 @@ async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> 
   if (!answer.ok) {
     if (isStaff(answer)) {
       // Refused: written down as one to be ended, so it never waits again.
-      const refused = { ...record, pending: null, replaced: [...record.replaced, pending] };
-      lease.write(CONNECTION_KEY, refused);
-      if (await endStored(lease, pending)) lease.write(CONNECTION_KEY, { ...refused, replaced: record.replaced });
+      lease.write(CONNECTION_KEY, { ...record, pending: null, replaced: [...record.replaced, pending] });
       return "staff_account";
     }
     if (!isOver(answer)) return "activation_pending";
     lease.write(CONNECTION_KEY, { ...record, pending: null });
     return answer.code === "cinatra.account_ended" ? "account_ended" : "not_activated";
   }
-  const promoted: Connection = {
+  lease.write(CONNECTION_KEY, {
     active: { ...pending, ...answer.data },
     pending: null,
     replaced: [...record.replaced, ...(record.active ? [onlyKey(record.active)] : [])],
-  };
-  lease.write(CONNECTION_KEY, promoted);
-  const left = await keysLeft(lease, promoted.replaced);
-  const row = { ...promoted, replaced: left };
-  lease.write(CONNECTION_KEY, row);
-  return "oldNotEnded" in statusOf(row) ? "connected_old_not_ended" : "connected";
+  } satisfies Connection);
+  return "connected";
 }
 
 export type MarketplaceConnectionStatus = (
@@ -405,17 +395,22 @@ export const refreshMarketplaceConnection = (): Promise<MarketplaceConnectionSta
 
 async function refreshAlone(lease: Lease): Promise<MarketplaceConnectionStatus> {
   await activatePendingKey(lease);
+  const status = await readActive(lease);
   await endListedKeys(lease);
+  return statusOf(readStored(), status);
+}
+
+/** Takes what the marketplace now says about the active connection into the row. */
+async function readActive(lease: Lease): Promise<"connected" | "unreachable" | "staff_account"> {
   const record = readStored();
-  if (!record?.active) return statusOf(record);
+  if (!record?.active) return "connected";
   const answer = await readConnection(openKey(record.active));
   if (!answer.ok && !isOver(answer)) {
     // Not reached, or refused while the account is staff: the key stays.
-    return statusOf(record, isStaff(answer) ? "staff_account" : "unreachable");
+    return isStaff(answer) ? "staff_account" : "unreachable";
   }
-  const next = { ...record, active: answer.ok ? { ...onlyKey(record.active), ...answer.data } : null };
-  lease.write(CONNECTION_KEY, next);
-  return statusOf(next);
+  lease.write(CONNECTION_KEY, { ...record, active: answer.ok ? { ...onlyKey(record.active), ...answer.data } : null });
+  return "connected";
 }
 
 type EndAnswer = { ended: boolean; endedOnMarketplace: boolean; reason?: "busy" };
@@ -436,7 +431,7 @@ async function endAlone(lease: Lease): Promise<EndAnswer> {
   const keys = record ? [record.active, record.pending, ...record.replaced].filter((stored) => stored !== null) : [];
   // Written down first: from here no key of it is used or activated again.
   if (keys.length > 0) lease.write(CONNECTION_KEY, { active: null, pending: null, replaced: keys.map(onlyKey) });
-  const left = await keysLeft(lease, keys);
+  const left = await endListedKeys(lease);
   lease.write(CONNECTION_KEY, null);
-  return { ended: true, endedOnMarketplace: left.length === 0 };
+  return { ended: true, endedOnMarketplace: left === 0 };
 }

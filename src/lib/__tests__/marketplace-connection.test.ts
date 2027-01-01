@@ -498,10 +498,29 @@ describe("a connection from start to end", () => {
     market.faults.end = ["lost-before"];
     expect((await connect()).outcome).toBe("staff_account");
     expect(stored()?.pending).toBeNull();
+    // One try, and the key stays listed for the next operation.
+    expect(market.count("end")).toBe(1);
+    expect(stored()?.replaced).toHaveLength(1);
     market.staff = false;
     expect(await refresh()).toEqual({ status: "not_connected" });
+    expect(market.count("end")).toBe(2);
     expect(market.count("activate")).toBe(1);
     expect(statuses()).toEqual(["ended"]);
+  });
+
+  it("a refresh that activates asks once to end the old key; the next operation asks again", async () => {
+    await connect();
+    market.account = "account-2";
+    market.faults.activate = ["lost-before"];
+    await connect();
+    market.faults.end = [{ status: 429, code: "cinatra.rate_limited" }];
+    expect(await refresh()).toMatchObject({ status: "connected", oldNotEnded: true });
+    expect(market.count("end")).toBe(1);
+    expect(stored()?.replaced).toHaveLength(1);
+    expect(await refresh()).not.toHaveProperty("oldNotEnded");
+    expect(market.count("end")).toBe(2);
+    expect(stored()?.replaced).toEqual([]);
+    expect(statuses()).toEqual(["ended", "active"]);
   });
 
   it("finishes a new connection when a read dropped the old key while the person was away", async () => {
@@ -1088,7 +1107,7 @@ describe("an old key that is still to be ended is told by every answer that name
     const reference = await replacing();
     market.faults.activate = ["lost-before"];
     await arrive(reference);
-    market.faults.end = ["lost-before", "lost-before"];
+    market.faults.end = ["lost-before"];
     const told = { status: "connected", oldNotEnded: true, connection: { accountName: "Name of account-2" } };
     expect(await refresh()).toMatchObject(told);
     expect(await read()).toMatchObject(told);
