@@ -35,6 +35,7 @@
     "./agent-produces-reader": "./src/agent-produces-reader.ts",
     "./agent-context-slots-reader": "./src/agent-context-slots-reader.ts",
     "./purge-deps": "./src/purge-deps.ts",
+    "./tarball-uneven-part": "./src/tarball-uneven-part.ts",
     "./marketplace-submit": "./src/marketplace-submit.ts",
     "./marketplace-submit-action": "./src/marketplace-submit-action.ts",
     "./destination-resolver": "./src/destination-resolver.ts",
@@ -79,6 +80,6 @@
     "drizzle-orm": "^0.45.2",
     "pg": "^8.22.0",
     "server-only": "^0.0.1",
-    "tar": "^7.5.21"
+    "tar": "^8.2.3"
   }
 }

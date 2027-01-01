@@ -341,6 +341,21 @@ type RegistryPackument = {
   "dist-tags"?: Record<string, string>;
 };
 
+/**
+ * The gzipped tarball of a package directory, in the npm layout: every path is
+ * prefixed with "package/". pacote.tarball() on a local dir requires Arborist
+ * in v21+, so `tar` is used directly.
+ */
+async function packPackageDir(dir: string): Promise<Buffer> {
+  // `strict`: a file that is gone or cannot be packed is an error, never a
+  // package without that file.
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of tarCreate({ gzip: true, strict: true, cwd: dir, prefix: "package" }, await readdir(dir))) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 function ensureTrailingSlash(url: string): string {
   return url.endsWith("/") ? url : `${url}/`;
 }
@@ -510,15 +525,13 @@ export async function publishAgentPackage(
         const dest = path.join(tempDir, fileName);
         // File keys may be nested (e.g. "cinatra/oas.json"); ensure the parent
         // directory exists before writing. Top-level keys mkdir tempDir (a
-        // no-op). readdir(tempDir) below returns "cinatra" as a top-level entry
-        // and tar recurses into it, so the nested file is included.
+        // no-op). packPackageDir gives tar "cinatra" as a top-level entry and tar
+        // recurses into it, so the nested file is included.
         await mkdir(path.dirname(dest), { recursive: true });
         await writeFile(dest, contents, "utf8");
       }),
     );
 
-    // pacote.tarball() on a local dir requires Arborist in v21+ — use `tar` directly.
-    // npm tarballs require all paths prefixed with "package/".
     let checkRefusal: { code: string; error: string } | null | undefined;
     if (options.checkPackageDir) {
       try {
@@ -528,14 +541,7 @@ export async function publishAgentPackage(
       }
     }
 
-    const entries = await readdir(tempDir);
-    const tarballData: Buffer = await new Promise<Buffer>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      tarCreate({ gzip: true, cwd: tempDir, prefix: "package" }, entries)
-        .on("data", (chunk: Buffer) => chunks.push(chunk))
-        .on("end", () => resolve(Buffer.concat(chunks)))
-        .on("error", (err: unknown) => reject(err));
-    });
+    const tarballData = await packPackageDir(tempDir);
     // Publish directly via the npm registry HTTP protocol with an explicit
     // Bearer header (registryJson) instead of adding a libnpmpublish
     // dependency. NOTE: npm-registry-fetch DOES send credentials when given
@@ -1058,14 +1064,7 @@ export async function publishAgentPackageFromGitDir(
       }
     }
 
-    const tarEntries = await readdir(tempDir);
-    const tarballData: Buffer = await new Promise<Buffer>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      tarCreate({ gzip: true, cwd: tempDir, prefix: "package" }, tarEntries)
-        .on("data", (chunk: Buffer) => chunks.push(chunk))
-        .on("end", () => resolve(Buffer.concat(chunks)))
-        .on("error", (err: unknown) => reject(err));
-    });
+    const tarballData = await packPackageDir(tempDir);
 
     if (input.maxTarballBytes !== undefined && tarballData.byteLength > input.maxTarballBytes) {
       throw new Error(
@@ -1245,14 +1244,7 @@ export async function publishExtensionPackageFromDir(
     }
     await writeFile(path.join(tempDir, "package.json"), JSON.stringify(distManifest, null, 2) + "\n", "utf8");
 
-    const entries = await readdir(tempDir);
-    const tarballData: Buffer = await new Promise<Buffer>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      tarCreate({ gzip: true, cwd: tempDir, prefix: "package" }, entries)
-        .on("data", (chunk: Buffer) => chunks.push(chunk))
-        .on("end", () => resolve(Buffer.concat(chunks)))
-        .on("error", (err: unknown) => reject(err));
-    });
+    const tarballData = await packPackageDir(tempDir);
 
     const tarballBase64 = tarballData.toString("base64");
     const tarballName = `${packageName}-${packageVersion}.tgz`;

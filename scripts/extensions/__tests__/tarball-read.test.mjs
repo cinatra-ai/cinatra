@@ -13,7 +13,7 @@ const end = Buffer.alloc(2 * block);
 function header(path, type = "File", size = 0, linkpath) {
   const entry = new Header({ path, type, size, linkpath });
   entry.encode();
-  return entry.block;
+  return Buffer.from(entry.block);
 }
 function file(path, data) {
   const bytes = Buffer.from(data);
@@ -132,18 +132,17 @@ describe("reading a package tarball", () => {
     await refuses(archive(good, bytes), "invalid-archive", "package/a");
   });
 
-  // The library reads a name as on Windows when this variable says so.
-  it("refuses a backslash also where the library turns it into a slash", () => {
-    const module = new URL("../../../packages/extensions/check/src/read-tarball.mjs", import.meta.url).href;
-    const script = `const { readPackageTarball } = await import(${JSON.stringify(module)});
+  it("refuses a backslash also on Windows, where it divides a path", () => {
+    const reader = new URL("../../../packages/extensions/check/src/read-tarball.mjs", import.meta.url).href;
+    const script = `Object.defineProperty(process, "platform", { value: "win32" });
+      const { readPackageTarball } = await import(${JSON.stringify(reader)});
       for (const input of process.argv.slice(1)) await readPackageTarball(Buffer.from(input, "base64")).then(() => console.log("read"), (error) => console.log(error.code));`;
     const prefixed = Buffer.from(header("c"));
     prefixed.write("package/a\\b", 345);
     prefixed.fill(" ", 148, 156);
     prefixed.write(`${prefixed.reduce((sum, value) => sum + value, 0).toString(8).padStart(6, "0")}\0 `, 148);
     const inputs = [header("package/a\\b"), prefixed].map((entry) => archive(entry).toString("base64"));
-    const env = { ...process.env, TESTING_TAR_FAKE_PLATFORM: "win32" };
-    expect(execFileSync(process.execPath, ["--input-type=module", "-e", script, ...inputs], { env }).toString().trim().split(/\s+/)).toEqual(["unsafe-path", "unsafe-path"]);
+    expect(execFileSync(process.execPath, ["--input-type=module", "-e", script, ...inputs]).toString().trim().split(/\s+/)).toEqual(["unsafe-path", "unsafe-path"]);
   }, 60_000);
 
   it("requires the package prefix", async () => {
@@ -214,7 +213,7 @@ describe("reading a package tarball", () => {
     expect(Buffer.byteLength(record)).toBe(32);
     expect(Pax.parse(record).path).toBe("package/from-the-record");
     // Every block the library is given, to show which ones it never gets.
-    const write = vi.spyOn(Parser.prototype, "write");
+    const push = vi.spyOn(Parser.prototype, "push");
     try {
       const result = readPackageTarball(archive(good, metadata(record), short));
       await expect(result).rejects.toMatchObject({ code: "extended-header" });
@@ -222,9 +221,9 @@ describe("reading a package tarball", () => {
       await expect(result).rejects.not.toThrow("from-the-record");
       // The file before the extended header alone: neither the header block of
       // the extended header nor its record ever reaches the library.
-      expect(write.mock.calls.map(([block]) => Buffer.from(block))).toEqual([good]);
+      expect(push.mock.calls.map(([block]) => Buffer.from(block))).toEqual([good]);
     } finally {
-      write.mockRestore();
+      push.mockRestore();
     }
   });
 
@@ -331,8 +330,77 @@ describe("reading a package tarball", () => {
     expect(message).toContain("the file and its folders shorter names in ASCII");
   }, 60_000);
 
-  it("refuses parser warnings", async () => {
+  it("refuses a file with a link name, which the library ignores", async () => {
     await refuses(archive(good, header("package/a", "File", 0, "package/ok")), "invalid-archive", "package/a");
+  });
+
+  // Bytes of a finished header block written anew, with the checksum of the block.
+  const changed = (changes, path = "package/a") => {
+    const bytes = Buffer.from(header(path));
+    for (const [at, text] of changes) bytes.write(text, at, "latin1");
+    bytes.fill(" ", 148, 156);
+    bytes.write(`${bytes.reduce((sum, value) => sum + value, 0).toString(8).padStart(6, "0")}\0 `, 148);
+    return bytes;
+  };
+  const damaged = async (...entries) => {
+    const error = await readPackageTarball(archive(...entries)).then(() => null, (reason) => reason);
+    expect(error).toBeInstanceOf(TarballError);
+    expect([error.code, error.message]).toEqual(["invalid-archive", "The gzip tar archive is damaged or incomplete."]);
+  };
+
+  // The library gives no value for such a number, and says nothing of it.
+  describe.each([
+    ["mode", 100, 8], ["owner", 108, 8], ["group", 116, 8], ["size", 124, 12], ["time", 136, 12],
+    ["major device", 329, 8], ["minor device", 337, 8], ["access time", 476, 12], ["change time", 488, 12],
+  ])("the number of the %s in base 256", (_, at, length) => {
+    it.each([
+      ["too large to be exact", "\x80" + "\xff".repeat(length - 1)],
+      ["too far below zero to be exact", "\xff\x00" + "\x00".repeat(length - 2)],
+      ["with a start of no known kind", "\x81" + "\0".repeat(length - 1)],
+    ])("is refused when it is %s", async (_, number) => {
+      await damaged(good, changed([[at, number]]));
+    });
+    if (at !== 124) {
+      it.each([["above zero", "\x80" + "\0".repeat(length - 2) + "\x01"], ["below zero", "\xff".repeat(length)]])(
+        "is read when it is %s", async (_, number) => {
+          expect((await readPackageTarball(archive(changed([[at, number]])))).map((f) => f.path)).toEqual(["a"]);
+        },
+      );
+    }
+  });
+
+  it("refuses a checksum over the bytes as signed numbers", async () => {
+    const bytes = changed([[265, "\xe9"]]);
+    expect((await readPackageTarball(archive(bytes))).map((f) => f.path)).toEqual(["a"]);
+    const sum = parseInt(bytes.toString("latin1", 148, 154), 8) - 256;
+    bytes.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148);
+    expect(new Header(bytes).cksumValid, "the library takes it").toBe(true);
+    await damaged(good, bytes);
+  });
+
+  it("refuses a checksum whose digits run into the type", async () => {
+    const bytes = changed([]);
+    bytes.write(`00${bytes.toString("latin1", 148, 154)}`, 148);
+    expect(new Header(bytes).cksumValid, "the library takes it").toBe(true);
+    await damaged(good, bytes);
+  });
+
+  it.each([
+    ["a line break behind the end of the name", [[20, "\n"]]],
+    ["a line break behind the end of the prefix", [[345, "package/d"], [360, "\r"]]],
+    ["a line separator behind the end of the name", [[20, "\xe2\x80\xa8"]]],
+    ["a prefix with a last byte and no first one", [[475, "x"]]],
+  ])("refuses %s", async (_, changes) => {
+    await refuses(archive(good, changed(changes)), "unsafe-path");
+  });
+
+  it("refuses a line break behind the end of an empty link name", async () => {
+    await refuses(archive(good, changed([[170, "\n"]])), "invalid-archive", "package/a");
+  });
+
+  it("refuses an entry after one block of zeros, where the library stops to read", async () => {
+    await refuses(archive(good, Buffer.alloc(block), header("package/after")), "invalid-archive", "package/after");
+    await refuses(archive(Buffer.alloc(block), header("package/after")), "invalid-archive", "package/after");
   });
 
   it("refuses a broken checksum without the name of that block", async () => {

@@ -62,6 +62,7 @@ import {
   type MaterializationPlan,
   type MaterializationPlanNode,
 } from "@/lib/extension-materialization-plan-core";
+import { findUnevenPart } from "@cinatra-ai/extensions/tarball-uneven-part";
 import { sriMatches } from "@/lib/extension-package-store-core";
 import { atomicReplaceDir, isAcceptedTarEntryType } from "@/lib/fs-safety";
 import type { FetchTarball } from "@/lib/extension-package-store";
@@ -107,6 +108,8 @@ const NATIVE_BUILD_TOOL_RE = /\b(node-gyp|node-pre-gyp|prebuild-install)\b/;
  *   - entry types: ONLY File + Directory (tar-header-level — see above);
  *   - `forbidNodeModules`: any `node_modules` path segment inside the tarball
  *     is refused (plan-node tarballs must not carry bundled deps);
+ *   - no part that two versions of the library read in two ways (see
+ *     `findUnevenPart`);
  *   - no lifecycle scripts are ever executed (tar.x never does);
  *   - `..` and absolute entry paths are stripped/refused by node-tar itself.
  * Violations are COLLECTED during streaming and thrown AFTER extraction
@@ -190,6 +193,8 @@ export async function extractTarballHardened(input: {
         `(symlinks/hardlinks/devices are escape vectors${input.forbidNodeModules ? "; bundled node_modules inside a plan-node tarball is refused in plan format v1" : ""}).`,
     );
   }
+  const uneven = await findUnevenPart(input.bytes);
+  if (uneven) throw new MaterializationExecutorError(`${input.label}: refused tarball — it has ${uneven}`);
 }
 
 /**

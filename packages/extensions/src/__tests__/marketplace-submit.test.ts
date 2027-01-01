@@ -406,6 +406,38 @@ describe("submitExtensionForMarketplaceReview", () => {
     expect(h.createClient).not.toHaveBeenCalled();
   });
 
+  const manifest = Buffer.from(JSON.stringify({ name: "@acme/foo", version: "1.2.3", cinatra: {} }));
+  const broken = entry("package/a", Buffer.from("x"));
+  broken[0] = 0x71;
+  const withLinkName = Buffer.alloc(512);
+  new Header({ path: "package/a", type: "File", linkpath: "package/b", size: 0 }).encode(withLinkName);
+  // red-first-pin: refuses an archive with a manifest that stands twice
+  // red-first-pin: refuses an archive with a header whose checksum is wrong
+  // red-first-pin: refuses an archive with a file with a link name
+  // red-first-pin: refuses an archive with a second manifest behind one block of zeros
+  it.each([
+    ["a manifest that stands twice", [entry("package/package.json", manifest)]],
+    ["a header whose checksum is wrong", [broken]],
+    ["a file with a link name", [withLinkName]],
+    ["a second manifest behind one block of zeros", [Buffer.alloc(512), entry("package/package.json", manifest)]],
+  ])("refuses an archive with %s", async (_label, blocks) => {
+    const bytes = tarball({}, ...blocks);
+    const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
+    const h = makeDeps({}, async () => bytes);
+    expect(await submitExtensionForMarketplaceReview(input, h.deps as never))
+      .toEqual({ ok: false, code: "invalid-manifest" });
+    expect(h.createClient).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: refuses packed data that ends too early behind the last file
+  it("refuses packed data that ends too early behind the last file", async () => {
+    const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
+    const h = makeDeps({}, async () => tarball({}).subarray(0, -5));
+    expect(await submitExtensionForMarketplaceReview(input, h.deps as never))
+      .toEqual({ ok: false, code: "invalid-manifest" });
+    expect(h.createClient).not.toHaveBeenCalled();
+  });
+
   it("passes the notices of the answer on to the caller: code and message only, bounded", async () => {
     const { submitExtensionForMarketplaceReview } = await import("../marketplace-submit");
     const notices = [

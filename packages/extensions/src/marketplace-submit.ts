@@ -17,6 +17,7 @@ import {
 } from "@cinatra-ai/registries/src/version-compare";
 import { isInstallBlockingEdge } from "./dependency-closure";
 import { isPlainExactVersion } from "./screens/extension-settings-model";
+import { findUnevenPart } from "./tarball-uneven-part";
 import { parseManifestDependencyEdges, versionConstraintToRange } from "./manifest-dependencies";
 
 /**
@@ -175,26 +176,21 @@ function errorCode(err: unknown): string | number {
 
 // List the archive in memory. Only the single regular manifest is buffered.
 async function readNeededVersions(bytes: Buffer, packageName: string) {
-  const chunks: Buffer[] = [];
-  let found = false;
-  await new Promise<void>((resolve, reject) => {
-    const parser = tar.t({
-      strict: true,
-      onReadEntry(entry) {
-        if (entry.path !== "package/package.json") return;
-        if (found || entry.type !== "File" || entry.size > 1024 * 1024 || entry.size <= 0) {
-          reject(new Error("Invalid package manifest"));
-          return;
-        }
-        found = true;
-        entry.on("data", (chunk: Buffer) => chunks.push(chunk));
-      },
-    });
-    parser.on("error", reject);
-    parser.on("end", resolve);
-    parser.end(bytes);
+  let source: Uint8Array | undefined;
+  await tar.t({
+    strict: true,
+    input: bytes,
+    async onEntry(entry) {
+      if (entry.path !== "package/package.json") return;
+      if (source || entry.type !== "File" || entry.size > 1024 * 1024 || entry.size <= 0) {
+        throw new Error("Invalid package manifest");
+      }
+      source = await entry.bytes();
+    },
   });
-  const manifest = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const uneven = await findUnevenPart(bytes);
+  if (uneven) throw new Error(`The archive has ${uneven}`);
+  const manifest = JSON.parse(Buffer.from(source ?? []).toString("utf8"));
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return null;
   const { edges } = parseManifestDependencyEdges(manifest, { packageName });
   const needed: { name: string; value: string; exact: boolean }[] = [];
