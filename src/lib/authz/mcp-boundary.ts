@@ -15,6 +15,7 @@
  * short-circuits to `allowed: true` (audit notes the bypass).
  */
 import "server-only";
+import { EARLIER_RELEASE, SETTLED_ITEM } from "@cinatra-ai/agents/run-status";
 
 import { lookupPrimitiveClassification, type EnforcementStatus, type PrimitiveClassification } from "./inventory-augment";
 import { lookupClassification } from "./registry";
@@ -23,7 +24,9 @@ import {
   extensionToolChatClass,
   extensionToolRegistrationFor,
   getEffectiveExtensionMcpTool,
+  observeOutwardCall,
   type ExtensionToolTarget,
+  type ObserveCall,
 } from "@/lib/extension-mcp-registry";
 import {
   evaluateDelegatedChatAdmission,
@@ -185,9 +188,10 @@ export function needsRecordedDecision(
   return declaresOutward === true && ctx?.runId !== undefined && ctx?.runId !== null;
 }
 
-export type McpBoundaryDecision =
+export type McpBoundaryDecision = { observeCall?: ObserveCall } & (
   | { allowed: true; reason?: never; shouldBlock?: never }
-  | { allowed: false; reason: string; shouldBlock: boolean };
+  | { allowed: false; reason: string; message?: string; shouldBlock: boolean }
+);
 
 export type McpBoundaryRequest = {
   primitiveName: string;
@@ -337,7 +341,7 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
     try { code = refusalCodeOf(err); } catch { code = null; }
     const reason = `${RECORDED_DECISION_REQUIRED_REASON}:${code ?? "action_admission_unavailable"}`;
     await audit(req, "agent_run", "denied", { mode: "enforced", boundary: perimeter, reason });
-    return { allowed: false, reason, shouldBlock: true };
+    return { allowed: false, reason, shouldBlock: true, ...(code === EARLIER_RELEASE ? { message: SETTLED_ITEM } : {}) };
   };
   try {
     const host = await import("@/lib/extension-host-context");
@@ -348,6 +352,16 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
     // The boundary's other rules; a call they refuse never uses the decision up.
     const decision = await decideMcpBoundary(req, true);
     if (!decision.allowed && decision.shouldBlock) return decision;
+    // cinatra#6470: a held call of this run that a person confirmed carries its own release, for exactly this tool
+    // and these arguments, once. It stands in the place of the recorded decision below.
+    const { takeOutwardHoldRelease } = await import("@/lib/connector-instance-pending-call-store");
+    const releasedCallId = takeOutwardHoldRelease(req.primitiveName, req.toolArguments, req.ctx?.runId ?? undefined);
+    if (releasedCallId !== null) {
+      await audit(req, "agent_run", "allowed", {
+        mode: "enforced", boundary: perimeter, via: "held_call_release", pendingCallId: releasedCallId,
+      });
+      return decision;
+    }
     // 3: the person's decision, consumed once before the effect.
     const consumption = await host.consumeOutwardRunAction(checked);
     // 4: this one call is admitted.
@@ -355,7 +369,9 @@ export async function enforceMcpBoundary(req: McpBoundaryRequest): Promise<McpBo
       mode: "enforced", boundary: perimeter, via: "recorded_decision",
       consumptionKey: consumption.consumptionKey, stepId: consumption.stepId,
     });
-    return decision;
+    const owner = req.outwardOwner?.kind;
+    if (owner !== "extension-default" && owner !== "extension-versioned") return decision;
+    return { ...decision, observeCall: observeOutwardCall(consumption.recordOutcome) };
   } catch (err) {
     return refused(err);
   }
@@ -443,6 +459,10 @@ function admittedToDelegatedChat(req: McpBoundaryRequest, packageName: string): 
   if (req.primitiveName !== req.primitiveName.toLowerCase()) return false;
   const registration = extensionToolRegistrationFor(req.primitiveName, packageName, target);
   if (!registration) return false;
+  // cinatra#6880: an admission is an install's. The image's copy of the package has no installed version, so the
+  // record an install of the same version wrote never covers it.
+  if (target.kind === "extension-default" &&
+      (registration as { resolvedVersion?: string | null }).resolvedVersion !== target.version) return false;
   const planned = {
     name: req.primitiveName,
     registeredName: req.primitiveName,

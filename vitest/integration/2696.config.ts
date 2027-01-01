@@ -41,15 +41,23 @@ export default defineConfig({
     // Real pg round trips per assertion, plus a schema build in beforeAll.
     testTimeout: 120_000,
     hookTimeout: 180_000,
+    // The shared `public` tables, once, before the first file starts (cinatra#9021).
+    globalSetup: [path.join(__dirname, "2696.global-setup.ts")],
     // The INSTALL-SEMANTICS tier — extended per slice, never forked: S2's write
     // path, S3's connector substrate, S4's row-identity lifecycle and S5's §V
     // re-anchor share the same isolation reasoning, the same real-Postgres
     // requirement, and the same `pnpm test:install-semantics` entry point.
     include: [
+      "src/lib/__tests__/integration/extension-uninstall-order.integration.test.ts",
       "src/lib/__tests__/install-semantics-write-path.integration.test.ts",
+      "src/lib/__tests__/integration/tool-result-records-read.integration.test.ts",
+      "src/lib/__tests__/install-semantics-agent-place.integration.test.ts",
       "src/lib/__tests__/install-semantics-connector-substrate.integration.test.ts",
       "src/lib/__tests__/install-semantics-lifecycle-row-identity.integration.test.ts",
       "src/lib/__tests__/install-semantics-reanchor.integration.test.ts",
+      "src/lib/__tests__/static-bundle-anchor-version.integration.test.ts",
+      "src/lib/__tests__/integration/sign-in-use-host.integration.test.ts",
+      "src/lib/__tests__/integration/agent-uninstall-records.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
   },

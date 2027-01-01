@@ -19,7 +19,11 @@ import { contrastAgainst } from "@/lib/color-contrast";
 // because its destructive fill changes with the mode, cinatra#5902) and
 // `ring-background` (--background = the spec's --paper).
 //
-// The treatment lives at the CALL SITE, not as a Badge variant: badge.tsx is
+// The size of the pill and of the digits is the one of the shared CountBadge
+// (cinatra#7940): src/components/__tests__/count-badge.test.tsx renders the bell
+// and checks the classes of the §IV geometry and type (16px pill, 4px x-padding,
+// mono bold digits). The colours, the ring and the place live at the CALL SITE,
+// not as a Badge variant: badge.tsx is
 // a design-registry primitive vendored byte-for-byte into companion extension
 // repos (vendor-extension-primitives provenance gate), so changing it
 // obligates the multi-repo re-vendor choreography. This suite pins both the
@@ -61,7 +65,7 @@ const globalsSrc = [
   .map((rel) => readFileSync(path.join(__dirname, "../../../..", rel), "utf8"))
   .join("\n");
 
-const BELL_BADGE_CALL = /<Badge className="([^"]+)">/;
+const BELL_BADGE_CALL = /<CountBadge className="(absolute [^"]+)">/;
 
 describe("NotificationsBellTrigger badge — steady-state count (spec §IV)", () => {
   const classes = providerSrc.match(BELL_BADGE_CALL)?.[1];
@@ -74,15 +78,6 @@ describe("NotificationsBellTrigger badge — steady-state count (spec §IV)", ()
     expect(classes).not.toContain("bg-destructive/10");
     // Never the primary (navy) fill this fix removes.
     expect(classes).not.toContain("bg-primary");
-  });
-
-  it("carries the §IV geometry + type: 16px pill, mono bold digits, 4px x-padding", () => {
-    expect(classes).toContain("h-4");
-    expect(classes).toContain("min-w-4");
-    expect(classes).toContain("px-1");
-    expect(classes).toContain("font-mono");
-    expect(classes).toContain("font-bold");
-    expect(classes).toContain("text-badge-xs");
   });
 
   it("carries the §IV ring: box-shadow 0 0 0 2px var(--paper) → ring-2 ring-background", () => {

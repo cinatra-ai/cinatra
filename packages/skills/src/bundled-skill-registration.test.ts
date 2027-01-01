@@ -133,13 +133,13 @@ beforeEach(() => {
 describe("registerBundledColocatedSkills — always-on registration", () => {
   it("registers the co-located bundles of skill- and artifact-kind packages", async () => {
     const scan = [
-      ext("@cinatra-ai/web-research-skill", "web-research-skill", "skill", ["web-research"]),
+      ext("@example/desk-research-skill", "desk-research-skill", "skill", ["desk-research"]),
       ext("@acme/thing-artifact", "thing-artifact", "artifact", ["thing-matcher"]),
     ];
     h.strictScan.mockResolvedValue(scan);
     h.registerColocated.mockImplementation(async (input: { pkgName: string }) =>
-      input.pkgName === "@cinatra-ai/web-research-skill"
-        ? ["@cinatra-ai/web-research-skill:web-research"]
+      input.pkgName === "@example/desk-research-skill"
+        ? ["@example/desk-research-skill:desk-research"]
         : ["@acme/thing-artifact:thing-matcher"],
     );
 
@@ -147,7 +147,7 @@ describe("registerBundledColocatedSkills — always-on registration", () => {
 
     expect(result.registered.sort()).toEqual([
       "@acme/thing-artifact:thing-matcher",
-      "@cinatra-ai/web-research-skill:web-research",
+      "@example/desk-research-skill:desk-research",
     ]);
   });
 
@@ -156,12 +156,12 @@ describe("registerBundledColocatedSkills — always-on registration", () => {
     process.env.CINATRA_RUNTIME_MODE = "production";
     try {
       h.strictScan.mockResolvedValue([
-        ext("@cinatra-ai/web-research-skill", "web-research-skill", "skill", ["web-research"]),
+        ext("@example/desk-research-skill", "desk-research-skill", "skill", ["desk-research"]),
       ]);
-      h.registerColocated.mockResolvedValue(["@cinatra-ai/web-research-skill:web-research"]);
+      h.registerColocated.mockResolvedValue(["@example/desk-research-skill:desk-research"]);
 
       const result = await registerBundledColocatedSkills();
-      expect(result.registered).toEqual(["@cinatra-ai/web-research-skill:web-research"]);
+      expect(result.registered).toEqual(["@example/desk-research-skill:desk-research"]);
     } finally {
       if (prior === undefined) delete process.env.CINATRA_RUNTIME_MODE;
       else process.env.CINATRA_RUNTIME_MODE = prior;
@@ -170,8 +170,8 @@ describe("registerBundledColocatedSkills — always-on registration", () => {
 
   it("does NOT register connector- or agent-kind co-located bundles", async () => {
     h.strictScan.mockResolvedValue([
-      ext("@cinatra-ai/wordpress-mcp-connector", "wordpress-mcp-connector", "connector", ["w"]),
-      ext("@cinatra-ai/media-transcript-agent", "media-transcript-agent", "agent", ["t"]),
+      ext("@example/site-tools-connector", "site-tools-connector", "connector", ["w"]),
+      ext("@example/media-notes-agent", "media-notes-agent", "agent", ["t"]),
     ]);
 
     const result = await registerBundledColocatedSkills();
@@ -181,7 +181,7 @@ describe("registerBundledColocatedSkills — always-on registration", () => {
   });
 
   it("skips an extension the lifecycle store reports RETIRED", async () => {
-    const live = ext("@cinatra-ai/web-research-skill", "web-research-skill", "skill", ["web-research"]);
+    const live = ext("@example/desk-research-skill", "desk-research-skill", "skill", ["desk-research"]);
     const dead = ext("@cinatra-ai/gone-skill", "gone-skill", "skill", ["gone"]);
     h.strictScan.mockResolvedValue([live, dead]);
     h.filterRetired.mockImplementation((exts: Desc[]) => exts.filter((e) => e !== dead));
@@ -189,7 +189,7 @@ describe("registerBundledColocatedSkills — always-on registration", () => {
     await registerBundledColocatedSkills();
 
     expect(h.events.filter((e) => e.startsWith("register:"))).toEqual([
-      "register:@cinatra-ai/web-research-skill",
+      "register:@example/desk-research-skill",
     ]);
   });
 
@@ -264,16 +264,16 @@ describe("registerBundledColocatedSkills — the retirement sweep", () => {
 
   it("KEEPS a row in a namespace NO registered-kind package mints — the llm-bridge's own registrations", async () => {
     // The bridge registers a mounted bundle under a PATH-derived package name:
-    // for the provider package `@cinatra-ai/web-research-skill` shipping
-    // `skills/web-research/`, that derivation yields `@cinatra-ai/web-research`.
+    // for the provider package `@example/desk-research-skill` shipping
+    // `skills/desk-research/`, that derivation yields `@example/desk-research`.
     // The row carries extension provenance and is absent from the keep-set, and
     // it is STILL not the boot registrar's to delete.
     h.strictScan.mockResolvedValue([
-      ext("@cinatra-ai/web-research-skill", "web-research-skill", "skill", ["web-research"]),
+      ext("@example/desk-research-skill", "desk-research-skill", "skill", ["desk-research"]),
     ]);
     h.snapshot.mockResolvedValue({
       skillPackages: [],
-      skills: [bundledRow("@cinatra-ai/web-research:web-research")],
+      skills: [bundledRow("@example/desk-research:desk-research")],
     });
 
     const result = await registerBundledColocatedSkills();
@@ -282,11 +282,11 @@ describe("registerBundledColocatedSkills — the retirement sweep", () => {
 
   it("KEEPS a row under an AGENT package's namespace (agent kind is not a sweepable namespace)", async () => {
     h.strictScan.mockResolvedValue([
-      ext("@cinatra-ai/media-transcript-agent", "media-transcript-agent", "agent", []),
+      ext("@example/media-notes-agent", "media-notes-agent", "agent", []),
     ]);
     h.snapshot.mockResolvedValue({
       skillPackages: [],
-      skills: [bundledRow("@cinatra-ai/media-transcript-agent:transcribe-media")],
+      skills: [bundledRow("@example/media-notes-agent:transcribe-media")],
     });
 
     const result = await registerBundledColocatedSkills();

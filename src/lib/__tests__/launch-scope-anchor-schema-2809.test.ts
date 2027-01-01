@@ -164,7 +164,9 @@ describe("the launch fence threads it", () => {
 
   it("carries the anchor on the ONE launch input every producer goes through", () => {
     expect(coordinator).toContain("launchScopeAnchor?: unknown;");
-    const passes = coordinator.match(/launchScopeAnchor: input\.launchScopeAnchor \?\? null,/g);
+    // One reading of the start place (cinatra#7660), handed to both creators.
+    expect(coordinator.match(/const launchScopeAnchor = await startPlaceOf\(input\);/g)?.length).toBe(1);
+    const passes = coordinator.match(/launchProducer: input\.producer,\n\s+launchScopeAnchor,/g);
     expect(passes?.length).toBe(2);
   });
 });

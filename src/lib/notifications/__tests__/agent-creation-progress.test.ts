@@ -68,13 +68,13 @@ function mockInsertOk(): void {
           kind: "info",
           title: "stub",
           body: "",
-          href: "/agents/cinatra-ai/planner-agent/r-1",
+          href: "/agents/example/flow-planner-agent/r-1",
           metadata: {
             category: "agent_creation_progress",
             progress: {
               status: "running",
               runId: "r-1",
-              packageName: "@cinatra-ai/planner-agent",
+              packageName: "@example/flow-planner-agent",
               milestone: "queued",
               ts: "2026-05-17T00:00:00.000Z",
             },
@@ -114,19 +114,19 @@ describe.skip("emitAgentCreationProgress [TODO: migrate vi.mock(@/lib/database) 
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "queued",
     });
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "validating",
     });
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "review_done",
     });
     expect(runQueriesMock).toHaveBeenCalledTimes(3);
@@ -138,14 +138,14 @@ describe.skip("emitAgentCreationProgress [TODO: migrate vi.mock(@/lib/database) 
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "queued",
     });
     const v1 = lastInsertValues();
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "queued",
     });
     const v2 = lastInsertValues();
@@ -163,7 +163,7 @@ describe.skip("emitAgentCreationProgress [TODO: migrate vi.mock(@/lib/database) 
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "syncing_skills",
     });
     const v = lastInsertValues();
@@ -177,7 +177,7 @@ describe.skip("emitAgentCreationProgress [TODO: migrate vi.mock(@/lib/database) 
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "review_done",
     });
     const v = lastInsertValues();
@@ -190,11 +190,11 @@ describe.skip("emitAgentCreationProgress [TODO: migrate vi.mock(@/lib/database) 
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "queued",
     });
     const v = lastInsertValues();
-    expect(v[8]).toBe("/agents/cinatra-ai/planner-agent/r-1");
+    expect(v[8]).toBe("/agents/example/flow-planner-agent/r-1");
   });
 
   it("metadata.progress.runId carries the run id (not source_job_id)", async () => {
@@ -202,7 +202,7 @@ describe.skip("emitAgentCreationProgress [TODO: migrate vi.mock(@/lib/database) 
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "queued",
     });
     const v = lastInsertValues();
@@ -210,7 +210,7 @@ describe.skip("emitAgentCreationProgress [TODO: migrate vi.mock(@/lib/database) 
       progress: { runId: string; packageName: string; milestone: string };
     };
     expect(md.progress.runId).toBe("r-1");
-    expect(md.progress.packageName).toBe("@cinatra-ai/planner-agent");
+    expect(md.progress.packageName).toBe("@example/flow-planner-agent");
     expect(md.progress.milestone).toBe("queued");
   });
 
@@ -219,7 +219,7 @@ describe.skip("emitAgentCreationProgress [TODO: migrate vi.mock(@/lib/database) 
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "queued",
     });
     expect(lastInsertSql()).toMatch(/now\(\)/);
@@ -230,7 +230,7 @@ describe.skip("emitAgentCreationProgress [TODO: migrate vi.mock(@/lib/database) 
     await emitAgentCreationProgress({
       recipient: { kind: "user", userId: "u-1" },
       runId: "r-1",
-      packageName: "@cinatra-ai/planner-agent",
+      packageName: "@example/flow-planner-agent",
       milestone: "planner_running" as AgentCreationProgressMilestone,
     });
     const v = lastInsertValues();
@@ -251,7 +251,7 @@ describe.skip("safeEmitAgentCreationProgress [TODO: host-adapter mock migration]
       safeEmitAgentCreationProgress({
         recipient: { kind: "user", userId: "u-1" },
         runId: "r-1",
-        packageName: "@cinatra-ai/planner-agent",
+        packageName: "@example/flow-planner-agent",
         milestone: "queued",
       }),
     ).resolves.toBeUndefined();
@@ -290,7 +290,7 @@ describe.skip("emitAgentCreationProgress standing invariants [TODO: host-adapter
       await emitAgentCreationProgress({
         recipient: { kind: "user", userId: "u-1" },
         runId: "r-inv",
-        packageName: "@cinatra-ai/planner-agent",
+        packageName: "@example/flow-planner-agent",
         milestone,
       });
       const sql = lastInsertSql();

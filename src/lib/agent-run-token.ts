@@ -140,12 +140,28 @@ export async function verifyRunToken(
 // claim `{ node, attestation: "g1:<hex>" }` over
 // "g1\n<contextId>\n<taskId>\n<nodeId>" on the pause's last message.
 //
-// The version prefixes (`s1`, `s2`, `g1`) are distinct from the context-resolution
+// THE STOP FOR HELD CALLS, `h1` (cinatra#6469). The runtime tells its OWN stop after
+// an AI step that left calls for a person by the same claim in the same place, with
+// the id of that AI STEP as `node` and another form of signature:
+//
+//   { "node": "<nodeId>", "attestation": "h1:<hex>" }
+//   hex = HMAC-SHA256(key, "h1\n<contextId>\n<taskId>\n<nodeId>\n<attemptId>"), 64 characters
+//
+// <attemptId> is the execution attempt the task's own message named
+// (CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY), as in the `s2` pair. The key and the material
+// are UTF-8. "h1" and the four parts are joined by one line feed (0x0A) each, no part has
+// a line feed or a carriage return, and nothing follows the attempt. Only this form says
+// that the runtime itself stopped the run: a pause at a step of the author is signed `g1`
+// or not at all, whatever the step is called. No runtime signs `h1` today.
+//
+// The version prefixes (`s1`, `s2`, `g1`, `h1`) are distinct from the context-resolution
 // pair's (`v1`, `v2`), so material signed for one purpose never verifies for
-// another. The model never holds, sees or chooses the step: only these three
+// another. The model never holds, sees or chooses the step: only these
 // verifiers turn a signed value into a step id. The `s1` and `g1` verifiers
 // answer the verified node id or null, and a null is "no step": the caller
-// serves the call as it does without a step. The `s2` verifier answers the
+// serves the call as it does without a step. The `h1` verifier answers the id of
+// the AI step or null, and a null is no stop: nothing is recorded, and the
+// job of the dispatch fails unless the report is late. The `s2` verifier answers the
 // signed step and digests or null; each route states what a null means for a
 // call that carries source headers.
 // ---------------------------------------------------------------------------
@@ -166,9 +182,16 @@ const RUN_STEP_ATTESTATION_MAX_FUTURE_MS = 600_000;
 
 const RUN_STEP_ATTESTATION_PATTERN = /^s1:([0-9]+):([0-9a-fA-F]+)$/;
 const GATE_NODE_CLAIM_PATTERN = /^g1:([0-9a-fA-F]+)$/;
+const HELD_CALLS_STOP_PATTERN = /^h1:([0-9a-fA-F]+)$/;
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
+}
+
+/** A text that can be one part of a material whose parts are joined by line feeds. Half of a pair of surrogates has no UTF-8
+ *  of its own: it is signed as U+FFFD, and another text would then have the same signature. */
+function oneLine(value: unknown): value is string {
+  return nonEmptyString(value) && !/[\r\n]|\p{Surrogate}/u.test(value);
 }
 
 function hmacHex(key: string, material: string): string {
@@ -243,6 +266,42 @@ export function verifyGateNodeClaim(input: {
   if (!match) return null;
   const expected = hmacHex(key, `g1\n${contextId}\n${taskId}\n${node}`);
   return hexEquals(match[1]!, expected) ? node : null;
+}
+
+/**
+ * Verify the claim of the stop for held calls (`h1`, the format above). Answers the verified id of the AI step, or null.
+ * The conversation and the attempt are the ones core sent with the dispatch this is the answer to; the task is the one
+ * the answer names. A missing or blank key, a part that is no text, is empty, has a line break or half of a pair of surrogates, a claim of any other shape or
+ * form, and a signature over other parts are null. A `g1` signature is never one, and `verifyGateNodeClaim` takes no `h1`.
+ */
+export function verifyHeldCallsStopClaim(input: {
+  key: string | null | undefined;
+  contextId: unknown;
+  taskId: unknown;
+  attemptId: unknown;
+  claim: unknown;
+}): string | null {
+  const { key, contextId, taskId, attemptId, claim } = input;
+  if (!nonEmptyString(key) || key.trim() === "" || !oneLine(contextId) || !oneLine(taskId) || !oneLine(attemptId)) return null;
+  if (!claim || typeof claim !== "object" || Array.isArray(claim)) return null;
+  const { node, attestation } = claim as { node?: unknown; attestation?: unknown };
+  if (!oneLine(node) || !nonEmptyString(attestation)) return null;
+  const match = HELD_CALLS_STOP_PATTERN.exec(attestation);
+  if (!match) return null;
+  return hexEquals(match[1]!, hmacHex(key, `h1\n${contextId}\n${taskId}\n${node}\n${attemptId}`)) ? node : null;
+}
+
+/**
+ * The form a pause's claim says it has, `g1` or `h1`, or null when it says neither. Read from the raw claim and from its
+ * attestation alone, before any other field is looked at, so a claim that says `h1` but is incomplete is still known as
+ * one. It is generous (case, blanks in front, anything or nothing behind, a list by its first entry when that is a text)
+ * and proves nothing: verify the claim.
+ */
+export function gateNodeClaimForm(claim: unknown): "g1" | "h1" | null {
+  const attestation = claim && typeof claim === "object" ? (claim as { attestation?: unknown }).attestation : null;
+  const first: unknown = Array.isArray(attestation) ? attestation[0] : attestation;
+  const said = typeof first === "string" ? /^\s*(g1|h1)/i.exec(first) : null;
+  return said ? (said[1]!.toLowerCase() as "g1" | "h1") : null;
 }
 
 // cinatra#3745: the s2 pair binds the step to the source of the assistant that
@@ -393,32 +452,64 @@ function readSourceProof(value: unknown): SourceProof | null {
 }
 
 /**
- * The decision id the runtime signed for one call (`s3`), over the values of the
- * call's verified source-bound proof (the answer of verifySourceBoundRunStep for
- * the same call) and that call's own `s2` value (`stepAttestation`), or null: no
- * key, a proof that is not that answer's shape, an `s2` value that is not well
- * formed or has another expiry, a
- * missing or malformed decision id (empty, a line break, longer than 512
- * characters), a value that is not `s3` with a 64-character lower-case hex
+ * The value the runtime signed beside one call's source-bound pair, under its own
+ * prefix (`s3` a publish decision, `s4` a step call id), or null: no key, a proof
+ * that is not the answer of verifySourceBoundRunStep for the same call, an `s2`
+ * value (`stepAttestation`) that is not well formed or has another expiry, a
+ * missing or malformed value (empty, a line break, longer than 512 characters),
+ * an attestation that is not that prefix with a 64-character lower-case hex
  * signature, a signature that does not verify, or the same expiry window as `s2`.
- * It proves only what the runtime signed; whether that decision may be used is
- * the consumption's check.
+ */
+function verifySignedBesideStepPair(prefix: "s3" | "s4", input: {
+  key?: string | null; proof?: unknown; value?: string | null; attestation?: string | null;
+  stepAttestation?: string | null; nowMs?: number;
+}): string | null {
+  const { key, value, attestation } = input;
+  const proof = readSourceProof(input.proof);
+  if (typeof key !== "string" || key.trim() === "" || !proof || typeof value !== "string" ||
+      !value || value.length > RUN_SOURCE_PROOF_FIELD_MAX_CHARS || /[\r\n]/.test(value)) return null;
+  const m = /^(s[34]):([0-9]+):([a-f0-9]{64})$/.exec(attestation ?? "");
+  if (!m || m[1] !== prefix || !Number.isSafeInteger(Number(m[2]))) return null;
+  const step = /^s2:([0-9]+):([a-f0-9]{64})$/.exec(input.stepAttestation ?? "");
+  if (!step || step[1] !== m[2]) return null;
+  const expiry = Number(m[2]); const now = input.nowMs ?? Date.now();
+  if (now > expiry * 1000 + RUN_STEP_ATTESTATION_SKEW_MS || expiry * 1000 > now + RUN_STEP_ATTESTATION_MAX_FUTURE_MS) return null;
+  const material = `${prefix}\n${proof.contextId}\n${proof.stepId}\n${proof.executionAttemptId}\n${proof.sourceSha256}\n` +
+    `${proof.executedSourceSha256}\n${proof.declarationSourceSha256}\n${value}\n${step[2]}\n${expiry}`;
+  return hexEquals(m[3]!, hmacHex(key, material)) ? value : null;
+}
+
+/**
+ * The decision id the runtime signed for one call (`s3`), over the values of the
+ * call's verified source-bound proof and that call's own `s2` value, or null
+ * (verifySignedBesideStepPair). It proves only what the runtime signed; whether
+ * that decision may be used is the consumption's check.
  */
 export function verifyRunStepPublishDecision(input: {
   key?: string | null; proof?: unknown; publishDecisionId?: string | null; attestation?: string | null;
   stepAttestation?: string | null; nowMs?: number;
 }): string | null {
-  const { key, publishDecisionId, attestation } = input;
-  const proof = readSourceProof(input.proof);
-  if (typeof key !== "string" || key.trim() === "" || !proof || typeof publishDecisionId !== "string" ||
-      !publishDecisionId || publishDecisionId.length > RUN_SOURCE_PROOF_FIELD_MAX_CHARS || /[\r\n]/.test(publishDecisionId)) return null;
-  const m = /^s3:([0-9]+):([a-f0-9]{64})$/.exec(attestation ?? "");
-  if (!m || !Number.isSafeInteger(Number(m[1]))) return null;
-  const step = /^s2:([0-9]+):([a-f0-9]{64})$/.exec(input.stepAttestation ?? "");
-  if (!step || step[1] !== m[1]) return null;
-  const expiry = Number(m[1]); const now = input.nowMs ?? Date.now();
-  if (now > expiry * 1000 + RUN_STEP_ATTESTATION_SKEW_MS || expiry * 1000 > now + RUN_STEP_ATTESTATION_MAX_FUTURE_MS) return null;
-  const material = `s3\n${proof.contextId}\n${proof.stepId}\n${proof.executionAttemptId}\n${proof.sourceSha256}\n` +
-    `${proof.executedSourceSha256}\n${proof.declarationSourceSha256}\n${publishDecisionId}\n${step[2]}\n${expiry}`;
-  return hexEquals(m[2]!, hmacHex(key, material)) ? publishDecisionId : null;
+  return verifySignedBesideStepPair("s3", { ...input, value: input.publishDecisionId });
+}
+
+// cinatra#6469: the id of ONE visit of a model step. The runtime makes one id per
+// visit; its own retries of that visit's request carry the same id, the next visit
+// of the same step another one. It signs the id beside the call's s2 pair, over the
+// same values plus the id and that pair's signature, with the s2 expiry:
+//
+//   X-Cinatra-Step-Call:             <stepCallId>
+//   X-Cinatra-Step-Call-Attestation: s4:<expiryEpochSeconds>:<hex>
+//   hex = HMAC-SHA256(key, "s4\n<contextId>\n<nodeId>\n<attempt>\n<raw>\n<executed>\n<declaration>\n<stepCallId>\n<s2hex>\n<expiryEpochSeconds>")
+//
+// The s2 pair is unchanged. A call without the two headers names no visit.
+export const RUN_STEP_CALL_HEADER = "x-cinatra-step-call";
+export const RUN_STEP_CALL_ATTESTATION_HEADER = "x-cinatra-step-call-attestation";
+
+/** The step call id the runtime signed for one call (`s4`), read as verifyRunStepPublishDecision reads the decision, or
+ *  null. It names the visit the call belongs to; it grants nothing. */
+export function verifyRunStepCall(input: {
+  key?: string | null; proof?: unknown; stepCallId?: string | null; attestation?: string | null;
+  stepAttestation?: string | null; nowMs?: number;
+}): string | null {
+  return verifySignedBesideStepPair("s4", { ...input, value: input.stepCallId });
 }

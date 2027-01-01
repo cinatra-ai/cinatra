@@ -156,7 +156,7 @@ extensionRegistry.register(createSkillExtensionHandler());
 
 | Method | Calls |
 |--------|-------|
-| `install(ref, actor)` | `installSkillPackageFromGitHub(ref.packageName)` → `matchAgentsToSkills()` |
+| `install(ref, actor)` | `installSkillPackageFromRepository(ref.packageName)` → `matchAgentsToSkills()` |
 | `update(ref, actor)` | Same as install (upsert semantics — no separate path needed) |
 | `uninstall(ref, actor)` | `uninstallSkillPackage("github:<packageName>")` → `rebuildSkillsCatalog()` (the rebuilt catalog drops the removed package's skills, so the canonical `skill_matches` projection served by `readAgentSkillMatches()` filters its matches out on the next read — no separate match-store cleanup) |
 

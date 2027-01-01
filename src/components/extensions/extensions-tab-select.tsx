@@ -17,14 +17,14 @@ import {
   type InstalledTabValue,
 } from "./installed-tab-model";
 
-// URL-driven status-filter select for /configuration/extensions — the full
+// URL-driven status-filter select for /configuration/extensions/installations — the full
 // status set All / Active / Locked / Archived (cinatra#1571). Server renders the
 // body based on the URL param; this control just pushes the new URL when the
 // value changes. The options + their order and the `?tab=` value set are the
 // single source of truth in installed-tab-model.ts (INSTALLED_TABS), so the
 // control and the server-side partition can never disagree.
 //
-// `basePath` (default: the real /configuration/extensions route) lets the
+// `basePath` (default: the real /configuration/extensions/installations route) lets the
 // design-conformance seeded harness (cinatra#986) mount this SAME control on
 // its own route with its run-id query preserved — the real URL-driven
 // server-filter mechanism, not a stand-in. The real screen's behavior is
@@ -45,7 +45,7 @@ import {
 
 export function ExtensionsTabSelect({
   value,
-  basePath = "/configuration/extensions",
+  basePath = "/configuration/extensions/installations",
 }: {
   value: InstalledTabValue;
   basePath?: string;

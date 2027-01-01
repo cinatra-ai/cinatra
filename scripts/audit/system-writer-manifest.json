@@ -30,7 +30,7 @@
     {
       "file": "scripts/seed.mjs",
       "ref": "raw-sql:objects",
-      "count": 6
+      "count": 2
     },
     {
       "file": "src/lib/boot/phases/core-boot.ts",

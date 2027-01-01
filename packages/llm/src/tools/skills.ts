@@ -38,7 +38,6 @@ import type {
   SkillExposureEntry,
   LlmTool,
   LlmShellTool,
-  LlmFunctionTool,
   LlmMcpServerTool,
   LlmWebSearchTool,
   SandboxStagedSkill,
@@ -367,18 +366,24 @@ export function createLocalSkillShellTool(options: {
    */
   onSkillRead?: (skillId: string) => void;
 }): LlmShellTool {
-  const mountedSkills = options.mountedSkills;
-  const onSkillRead = options.onSkillRead;
+  return buildLocalSkillShell(skillMounts(options.mountedSkills), options.onSkillRead);
+}
 
-  // Map virtual paths (exposed to the LLM) to the mounted skill behind them.
-  // We never expose real filesystem paths to avoid confusion and privacy leakage.
-  const virtualToSkill = new Map<string, SkillSummary>();
-  for (const s of mountedSkills) {
-    if (s.directoryPath) {
-      virtualToSkill.set(`/skills/${s.slug}`, s);
-    }
+// Input order sets priority. A bundled skill precedes any assignment at its path.
+function skillMounts(skills: SkillSummary[]): Map<string, SkillSummary> {
+  const mounts = new Map<string, SkillSummary>();
+  for (const skill of skills) {
+    const mountPath = `/skills/${skill.slug}`;
+    if (skill.directoryPath && !mounts.has(mountPath)) mounts.set(mountPath, skill);
   }
+  return mounts;
+}
 
+function buildLocalSkillShell(
+  virtualToSkill: Map<string, SkillSummary>,
+  onSkillRead?: (skillId: string) => void,
+): LlmShellTool {
+  const mountedSkills = [...virtualToSkill.values()];
   return {
     type: "shell",
     skills: mountedSkills.map((s) => ({
@@ -392,16 +397,14 @@ export function createLocalSkillShellTool(options: {
     // stage time; never inlined into the request). The in-process reader
     // below still backs the restricted skill_file_read function tool for
     // skills-without-execution requests.
-    stagedSkills: mountedSkills
-      .filter((s) => s.directoryPath)
-      .map((s): SandboxStagedSkill => ({
-        skillId: s.id,
-        slug: s.slug,
-        description: s.description,
-        resolveFiles: () =>
-          resolveStagedSkillFiles(s.directoryPath as string, s.pinned, s.id),
-        ...(onSkillRead ? { onRead: onSkillRead } : {}),
-      })),
+    stagedSkills: mountedSkills.map((s): SandboxStagedSkill => ({
+      skillId: s.id,
+      slug: s.slug,
+      description: s.description,
+      resolveFiles: () =>
+        resolveStagedSkillFiles(s.directoryPath as string, s.pinned, s.id),
+      ...(onSkillRead ? { onRead: onSkillRead } : {}),
+    })),
     execute: async (action): Promise<Array<{ stdout: string; stderr: string; outcome: { type: "exit"; exitCode: number } | { type: "timeout" } }>> => {
       return Promise.all(
         action.commands.map(async (command) => {
@@ -985,7 +988,8 @@ export async function buildSkillTools(input: {
   }
 
   const skills = await resolveSkills(skillIds, { pinnedRevisions: true });
-  const mountableSkills = skills.filter((s) => s.directoryPath);
+  const mounts = skillMounts(skills);
+  const mountableSkills = [...mounts.values()];
   input.onMounted?.(mountableSkills.map((s) => s.id));
 
   // Guard: refuse to build a request when a skill file is missing on disk.
@@ -1002,14 +1006,12 @@ export async function buildSkillTools(input: {
     // skills resolved via shell but others were unresolvable. The shell-mounted
     // skills still work; the unresolvable ones are silently dropped. Operators
     // see the warning and can fix catalog records.
-    const resolvedIds = new Set(skills.map((s) => s.id));
-    const dropped = skillIds.filter(
-      (id) => !resolvedIds.has(id) || !skills.find((s) => s.id === id)?.directoryPath,
-    );
+    const mountedIds = new Set(mountableSkills.map((s) => s.id));
+    const dropped = skillIds.filter((id) => !mountedIds.has(id));
     if (dropped.length > 0) {
       console.warn(
         `[buildSkillTools] partial skill delivery — shell tool emitted for ${mountableSkills.length} skill(s); ` +
-          `dropped (catalog miss or no sourcePath): ${dropped.join(", ")}`,
+          `dropped (catalog miss, no sourcePath or duplicate mount path): ${dropped.join(", ")}`,
       );
     }
     // Exec-plane S2 (cinatra#1707): the connector-Docker `includeShell`
@@ -1017,12 +1019,7 @@ export async function buildSkillTools(input: {
     // catalog-restricted reader + staged snapshot descriptors; the adapter
     // decides the wire surface (merged native shell when execution-authorized,
     // restricted named function tool otherwise).
-    return [
-      createLocalSkillShellTool({
-        mountedSkills: mountableSkills,
-        onSkillRead: input.onSkillRead,
-      }),
-    ];
+    return [buildLocalSkillShell(mounts, input.onSkillRead)];
   }
 
   // No skill resolved with an on-disk sourcePath. The legacy

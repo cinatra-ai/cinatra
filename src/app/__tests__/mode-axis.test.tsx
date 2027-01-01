@@ -20,6 +20,7 @@ import { ThemeProvider, useTheme } from "next-themes";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { cssRules, holdsFor } from "./css-rules";
 import * as modeModule from "../../lib/mode";
 import {
   MODE_STORAGE_KEY,
@@ -284,12 +285,20 @@ describe("no class on the root follows the mode (cinatra#4728)", () => {
 });
 
 describe("the dark variant reads the mode", () => {
-  it("`@custom-variant dark` matches `[data-mode=\"dark\"]`, and `.dark` for the review island's frame", () => {
+  it("`@custom-variant dark` matches `[data-mode=\"dark\"]`, and still lists `.dark`", () => {
     const css = readFileSync(path.join(ROOT, "src/app/globals.css"), "utf8");
     const m = /@custom-variant\s+dark\s+\(([^;]*)\)\s*;/.exec(css);
     expect(m, "no `@custom-variant dark` in globals.css").not.toBeNull();
-    expect(m![1]).toContain('[data-mode="dark"] *');
-    expect(m![1]).toContain(".dark *");
+    // The variant is a selector with `&` for the element: ask the DOM what it matches.
+    const variant = m![1]!.replaceAll("&", "p");
+    const matched = (around: string) => {
+      const holder = document.createElement("div");
+      holder.innerHTML = around;
+      return holder.querySelector("p")!.matches(variant);
+    };
+    expect(matched('<div data-mode="dark"><p></p></div>')).toBe(true);
+    expect(matched('<div class="dark"><p></p></div>')).toBe(true);
+    expect(matched('<div data-mode="light"><p></p></div>')).toBe(false);
   });
 
   it("the dashboards' token block and its dark RGB rule key on the mode too", () => {
@@ -396,24 +405,26 @@ describe("the structure of a pack is a token or a rule of the retro stylesheet, 
     expect(pack!.body).not.toContain("--divider-");
   });
 
-  it("the headings and the sidebar brand read the heading role of the pack", () => {
-    const LIGHT = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
-    const rules = rulesOf(css("packages/design/src/retro.css"));
-    for (const target of ["h3", ".sidebar-brand"]) {
-      const rule = rules.find((r) => r.selector.endsWith(`${LIGHT} ${target}`));
-      expect(rule, target).toBeDefined();
-      expect(rule!.body, target).toContain("font-family: var(--font-display);");
-    }
-  });
-
-  it("the retro typography of light mode keeps its mode scope in the retro stylesheet", () => {
-    // The heading face and the sidebar brand held in light mode only in the
-    // host; the HOST rules of the retro stylesheet keep that scope.
-    const LIGHT = ':is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"])))';
-    const selectors = rulesOf(css("packages/design/src/retro.css")).map((rule) => rule.selector);
-    for (const target of ["h2", "h3", ".sidebar-brand"]) {
-      const part = `${LIGHT} ${target}`;
-      expect(selectors.some((selector) => selector === part || selector.endsWith(`, ${part}`) || selector.includes(`${part},`)), part).toBe(true);
+  it("the headings and the sidebar brand take the heading face of the retro pack in light mode only", () => {
+    const retro = cssRules("packages/design/src/retro.css");
+    /** The faces that the rules of the retro stylesheet give the element in a document of this mode. */
+    const faces = (inside: string, mode: string) => {
+      root().setAttribute("data-theme", "retro");
+      root().setAttribute("data-mode", mode);
+      document.body.innerHTML = inside;
+      const element = document.body.querySelector("h2, h3, .sidebar-brand")!;
+      return retro.filter((rule) => holdsFor(rule, element)).flatMap((rule) => rule.declarations.get("font-family") ?? []);
+    };
+    try {
+      for (const inside of ["<h2></h2>", "<h3></h3>", '<span class="sidebar-brand"></span>']) {
+        expect(faces(inside, "light"), inside).toEqual(["var(--font-display)"]);
+        expect(faces(inside, "dark"), inside).toEqual([]);
+        expect(faces(`<div data-mode="light">${inside}</div>`, "dark"), `${inside} in a light frame`).toEqual(["var(--font-display)"]);
+      }
+    } finally {
+      root().removeAttribute("data-theme");
+      root().removeAttribute("data-mode");
+      document.body.innerHTML = "";
     }
   });
 });

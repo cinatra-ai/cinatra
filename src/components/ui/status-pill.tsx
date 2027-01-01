@@ -28,7 +28,9 @@ import { cn } from "@/lib/utils";
  * status colours (the retro pack) gives each state its colours there.
  *
  * `glyph="dot"` draws a dot in place of the icon. Use it only where the
- * design draws a dot (the header of a run, the pending approval states).
+ * design draws a dot (Running, the header of a run, the pending approval
+ * states). Running draws the dot unless the caller names a glyph. The dot
+ * of Running has the primary colour, each other dot that of its label.
  */
 export type StatusPillStatus =
   | "running" | "approved" | "hold" | "needs-review"
@@ -39,12 +41,12 @@ export type StatusPillStatus =
 
 type BadgeVariant = NonNullable<React.ComponentProps<typeof Badge>["variant"]>;
 
-// The stock variant of each state: the action colour for the run in
-// progress, the secondary ground for the good end, the outline for each
-// state that waits, the muted outline for each state at rest, and the
-// destructive variant for the bad end.
+// The stock variant of each state: the secondary ground for the good end,
+// the outline for the run in progress and each state that waits, the muted
+// outline for each state at rest, and the destructive variant for the bad
+// end. No state is filled in the primary colour.
 const VARIANT: Record<StatusPillStatus, BadgeVariant> = {
-  running: "default",
+  running: "outline",
   approved: "secondary",
   hold: "outline",
   "needs-review": "outline",
@@ -101,7 +103,7 @@ export type StatusPillProps = {
   status: StatusPillStatus;
   className?: string;
   children?: React.ReactNode;
-  /** The leading mark: the icon of the state (the default), or a dot. */
+  /** The leading mark. Default: a dot for Running, else the icon of the state. */
   glyph?: "icon" | "dot";
 } & Omit<React.ComponentProps<"span">, "children" | "className">;
 
@@ -109,7 +111,7 @@ export function StatusPill({
   status,
   className,
   children,
-  glyph = "icon",
+  glyph = status === "running" ? "dot" : "icon",
   ...props
 }: StatusPillProps) {
   const Icon = ICON[status];
@@ -126,7 +128,10 @@ export function StatusPill({
         <span
           data-slot="status-pill-dot"
           aria-hidden="true"
-          className="size-1.5 shrink-0 rounded-full bg-current"
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            status === "running" ? "bg-primary" : "bg-current",
+          )}
         />
       ) : (
         <Icon aria-hidden="true" />

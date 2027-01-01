@@ -47,7 +47,13 @@ vi.mock("@/lib/better-auth-db", () => ({
   readProjectsForUser: vi.fn(async () => [{ id: "p1", name: "Project One" }]),
 }));
 vi.mock("@/lib/generated/extensions.server", () => ({
-  STATIC_EXTENSION_MANIFEST: {},
+  // The one connector of this suite that is in the image.
+  get STATIC_EXTENSION_MANIFEST() {
+    return { [TEAM_PKG]: { displayName: TEAM_PKG, logo: null } };
+  },
+  get GENERATED_CONNECTOR_PAIRED_BRANDS() {
+    return { [TEAM_PKG]: "In The Image" };
+  },
 }));
 vi.mock("../connectors-client", () => ({
   // Stub client component — the page test reads its `cards` prop off the
@@ -96,11 +102,14 @@ vi.mock("@/lib/installed-connectors.server", () => ({
     async (ids: string[]) => new Set(ids),
   ),
   listRuntimeOnlyConnectorCards: vi.fn(async () => [
-    { packageName: RT_TEAM_PKG, vendor: "x", slug: "rt-team", displayName: "RT Team", logo: null },
-    { packageName: RT_BARE_PKG, vendor: "x", slug: "rt-bare", displayName: "RT Bare", logo: null },
+    { packageName: RT_TEAM_PKG, vendor: "x", slug: "rt-team", displayName: "RT Team", logo: null, pairedBrand: "Runtime Only" },
+    { packageName: RT_BARE_PKG, vendor: "x", slug: "rt-bare", displayName: "RT Bare", logo: null, pairedBrand: null },
   ]),
-  readRuntimeInstalledCatalogLogo: vi.fn(async (packageId: string) =>
-    packageId === BARE_PKG ? "data:image/svg+xml;base64,PHN2Zy8+" : null,
+  // red-first-expect: No "readRuntimeInstalledCatalogLogo" export is defined
+  readRuntimeInstalledCatalogBrand: vi.fn(async (packageId: string) =>
+    packageId === BARE_PKG
+      ? { logo: "data:image/svg+xml;base64,PHN2Zy8+", pairedBrand: "Installed Later" }
+      : null,
   ),
 }));
 vi.mock("@/lib/connector-policy", () => ({
@@ -122,6 +131,7 @@ vi.mock("../readiness-fail-soft", () => ({
 
 import { ConnectorsPage } from "../pages";
 import { ConnectorsClient } from "../connectors-client";
+import { readRuntimeInstalledCatalogBrand } from "@/lib/installed-connectors.server";
 
 /** Walk the (un-rendered) element tree for the stubbed <ConnectorsClient>. */
 function findClientElement(node: ReactNode): ReactElement | null {
@@ -210,5 +220,21 @@ describe("the logo of a catalog connector that is not in the image (cinatra#4517
     expect(cards.filter((card) => card.logo).map((card) => [card.slug, card.logo])).toEqual([
       ["bare-connector", "data:image/svg+xml;base64,PHN2Zy8+"],
     ]);
+  });
+});
+
+describe("the paired brand of a card (cinatra#4517)", () => {
+  it("is the one each connector declares: in the image, installed later, or not in the catalog", async () => {
+    const client = findClientElement(await ConnectorsPage({ searchParams: Promise.resolve({}) }));
+    const cards = (client!.props as { cards: Array<{ slug: string; pairedBrand?: string | null }> }).cards;
+    expect(Object.fromEntries(cards.filter((card) => card.pairedBrand).map((card) => [card.slug, card.pairedBrand]))).toEqual({
+      "team-connector": "In The Image",
+      "bare-connector": "Installed Later",
+      "rt-team": "Runtime Only",
+    });
+    // A connector in the image is never read from an installed package.
+    const readAtRunTime = vi.mocked(readRuntimeInstalledCatalogBrand).mock.calls.map(([packageId]) => packageId);
+    expect(readAtRunTime).toContain(BARE_PKG);
+    expect(readAtRunTime).not.toContain(TEAM_PKG);
   });
 });

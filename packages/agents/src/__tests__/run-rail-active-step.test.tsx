@@ -143,7 +143,7 @@ const REVIEW_HREF_BASE = "/agents/example%2Foutreach-agent/run-3221/review";
 /** Two spine steps: the setup gate and one renderer gate. */
 const SPINE: PanelProps["stepperSteps"] = [
   { index: 1, stepNumber: 0, label: "Campaign setup", xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID },
-  { index: 2, stepNumber: 1, label: "Review recipients", xRenderer: "@cinatra-ai/email-recipient-selection-agent:output" },
+  { index: 2, stepNumber: 1, label: "Review recipients", xRenderer: "@example/guest-selection-agent:output" },
 ];
 
 const resolvedGate = (): RailEntry => ({
@@ -337,7 +337,7 @@ describe("a run parked on a gate elects exactly one highlighted rail entry (item
 
   it("highlights the parked gate that arrives ON the spine", async () => {
     stream.interruptContext = {
-      xRenderer: "@cinatra-ai/email-recipient-selection-agent:output",
+      xRenderer: "@example/guest-selection-agent:output",
       schema: { type: "object", properties: { subject: { type: "string" } }, required: ["subject"] },
       values: { stepNumber: 1, recipients: [] },
       reviewTaskId: "lg-run-3221",

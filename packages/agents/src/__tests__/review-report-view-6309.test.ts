@@ -26,7 +26,7 @@ const report = (findings: unknown[], extra: Record<string, unknown> = {}) => ({
 
 describe("reviewFindingLane", () => {
   it("names the fixed rule check for its two sources", () => {
-    expect(reviewFindingLane("agent-lint-policy")).toBe(FIXED_RULE_CHECK_LANE);
+    expect(reviewFindingLane("rule-check")).toBe(FIXED_RULE_CHECK_LANE);
     expect(reviewFindingLane("deterministic")).toBe(FIXED_RULE_CHECK_LANE);
   });
 
@@ -44,7 +44,7 @@ describe("groupReviewFindings", () => {
     const groups = groupReviewFindings(
       report([
         { code: "S1", severity: "suggestion", message: "Name the step.", source: "agent-code-reviewer" },
-        { code: "W1", severity: "warning", message: "The prompt is long.", source: "agent-lint-policy", location: "$.a" },
+        { code: "W1", severity: "warning", message: "The prompt is long.", source: "rule-check", location: "$.a" },
       ]),
     );
     expect(groups).toEqual([
@@ -64,8 +64,8 @@ describe("groupReviewFindings", () => {
   it("puts blockers first and keeps the report's order inside a group", () => {
     const groups = groupReviewFindings(
       report([
-        { code: "W1", severity: "warning", message: "first", source: "agent-lint-policy" },
-        { code: "B1", severity: "blocker", message: "blocked", source: "agent-lint-policy" },
+        { code: "W1", severity: "warning", message: "first", source: "rule-check" },
+        { code: "B1", severity: "blocker", message: "blocked", source: "rule-check" },
         { code: "W2", severity: "warning", message: "second", source: "agent-security-reviewer" },
       ]),
     );
@@ -85,7 +85,7 @@ describe("groupReviewFindings", () => {
   it("reads the severity buckets when the report has no findings list", () => {
     const groups = groupReviewFindings({
       blockers: [],
-      warnings: [{ code: "W", severity: "warning", message: "w", source: "agent-lint-policy" }],
+      warnings: [{ code: "W", severity: "warning", message: "w", source: "rule-check" }],
       suggestions: [{ code: "S", severity: "suggestion", message: "s", source: "agent-code-reviewer" }],
     });
     expect(groups.map((g) => [g.severity, g.findings.length])).toEqual([
@@ -95,7 +95,7 @@ describe("groupReviewFindings", () => {
   });
 
   it("leaves out an entry without a message, and reads no report as no groups", () => {
-    expect(groupReviewFindings(report([{ code: "W", severity: "warning", source: "agent-lint-policy" }]))).toEqual([]);
+    expect(groupReviewFindings(report([{ code: "W", severity: "warning", source: "rule-check" }]))).toEqual([]);
     expect(groupReviewFindings(null)).toEqual([]);
   });
 });
@@ -105,7 +105,7 @@ describe("readReviewReportView", () => {
 
   it("names the lanes that ran and adds no notice for a report that allows the approval", () => {
     const view = readReviewReportView(
-      report([{ code: "W1", severity: "warning", message: "w", source: "agent-lint-policy" }]),
+      report([{ code: "W1", severity: "warning", message: "w", source: "rule-check" }]),
       opts,
     );
     expect(view.notices).toEqual([]);
@@ -125,7 +125,7 @@ describe("readReviewReportView", () => {
 
   it("says that a blocker of the fixed rule check refuses the approval", () => {
     const view = readReviewReportView(
-      report([{ code: "B1", severity: "blocker", message: "b", source: "agent-lint-policy" }]),
+      report([{ code: "B1", severity: "blocker", message: "b", source: "rule-check" }]),
       opts,
     );
     expect(view.notices.map((n) => n.kind)).toEqual(["review-blocked"]);
