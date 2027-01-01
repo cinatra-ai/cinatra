@@ -293,6 +293,23 @@ describe("the README links in the service", () => {
     expect(hints.slice(2)).toEqual([{ code: "readme_link", file: "README.md" }]);
   });
 
+  // Built here, so that no line of this file is an address with a password.
+  const word = ["Zq9h", "unter2x"].join("");
+  const env = { ".env": `DATABASE_URL=${[["postgres://admin", word].join(":"), "db.corp.internal/app"].join("@")}\n` };
+  const SECRET = "secrets.key-in-package";
+  const UNREADABLE = "check.package-unreadable";
+  it.each([
+    ["quote no link target where the check found a password in another file", env, {}, [SECRET]],
+    ["quote no link target where a broken manifest hides the password the check found", { ...env, "sub/package.json": "{" }, {}, [UNREADABLE]],
+    ["quote no link target where a code file that does not parse ends the check", { ...env, "register.mjs": "const = (" }, {}, [UNREADABLE]],
+    ["quote the link target where the check read the package and found no key", {}, { target: `admin/${word}` }, []],
+  ])("%s", async (_label, more, quoted, rules) => {
+    const bytes = packed({ ...register, ...more, "README.md": `[panel](admin/${word})` });
+    const result = await checkWithHints({ bytes });
+    expect(result.findings.map(({ rule }) => rule).filter((rule) => rule === SECRET || rule === UNREADABLE)).toEqual(rules);
+    expect(result.hints.filter(({ code }) => code === "readme_link")).toEqual([{ code: "readme_link", file: "README.md", ...quoted }]);
+  }, 30_000);
+
   it("quote no target at all where the search finds the password of an address", async () => {
     const address = ["https://user", "word@"].join(":");
     const { hints } = await checkWithHints({ bytes: packed({ ...register, "README.md": `[a](${address}) [b](gone.md)` }) }, { check });

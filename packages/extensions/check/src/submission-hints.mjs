@@ -17,6 +17,9 @@
 // reads as code or HTML gives none. A relative target is looked for among the files and folders
 // of the list, with capitals as written, and an address is read for its form only and never
 // called. A README of more than 64 KiB is not read.
+// The hints have one thread: a README that takes longer than its time, or that the library fails
+// on, leaves the answer without `hints`, the others included, so that a README never reads as
+// looked at when it was not.
 //
 // A target is a text of the package. Where the search for tokens and keys of the check finds
 // one in the README, no target is quoted, and one readme_link says that there is a link to look
