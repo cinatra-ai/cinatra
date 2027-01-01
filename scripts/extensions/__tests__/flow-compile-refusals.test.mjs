@@ -59,7 +59,7 @@ const REFUSED = [
 describe("what the compile of an installation refuses", () => {
   it.each(REFUSED)("is reported for %s", (_case, document, message) => {
     const found = said(document);
-    expect(found.map((f) => f.severity)).toContain("advisory");
+    expect(new Set(found.map((f) => f.severity ?? "error"))).toEqual(new Set(["error"]));
     expect(found.map((f) => f.detail).join("\n")).toContain(`An installation refuses this flow: ${message}`);
   });
 
@@ -68,7 +68,7 @@ describe("what the compile of an installation refuses", () => {
   });
 
   it("refuses a submission, with a way to correct it and a day", async () => {
-    expect(ofRule(await findingsOf({ files: filesOf(without("id")) })).map((f) => f.severity)).toEqual(["error"]);
+    expect(ofRule(await findingsOf({ files: filesOf(without("id")) })).map((f) => f.severity ?? "error")).toEqual(["error"]);
     expect(FIXES[RULE]).toContain("cinatra/oas.json");
     expect(Object.values(RULE_DAYS).flat()).toContain(RULE);
   });
@@ -84,8 +84,8 @@ const SCANNED = [
 ];
 
 describe("what the installation scan refuses", () => {
-  it.each(SCANNED)("%s is an error in a submission and advice in a repository", async (rule, document) => {
-    expect(ofRule(checkExtensionFiles(filesOf(document)).findings, rule).map((f) => f.severity)).toEqual(["advisory"]);
-    expect(ofRule(await findingsOf({ files: filesOf(document) }), rule).map((f) => f.severity)).toEqual(["error"]);
+  it.each(SCANNED)("%s is an error in a submission and in a repository", async (rule, document) => {
+    expect(ofRule(checkExtensionFiles(filesOf(document)).findings, rule).map((f) => f.severity ?? "error")).toEqual(["error"]);
+    expect(ofRule(await findingsOf({ files: filesOf(document) }), rule).map((f) => f.severity ?? "error")).toEqual(["error"]);
   });
 });

@@ -6,7 +6,14 @@ import { readPackageTarball } from "../../packages/extensions/check/src/read-tar
 import { submissionHints } from "../../packages/extensions/check/src/submission-hints.mjs";
 
 const hints = await submissionHints(await readPackageTarball(workerData.bytes));
-// The answer keeps 20 links of a README, so that they do not push out the other hints. A 0 stands
-// for a hint that is only counted (server.mjs).
+// The answer keeps 20 links of a README, so that they do not push out the other hints, and 100
+// hints in all. Of the others only their number leaves this thread, for a package can give very
+// many of them, each with the path of its file: a 0 stands for each (server.mjs).
 let links = 0;
-parentPort.postMessage(hints.map((hint) => (hint.code === "readme_link" && (links += 1) > 20 ? 0 : hint)));
+let kept = 0;
+parentPort.postMessage(
+  hints.map((hint) => {
+    if (hint.code === "readme_link" && (links += 1) > 20) return 0;
+    return (kept += 1) <= 100 ? hint : 0;
+  }),
+);

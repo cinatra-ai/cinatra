@@ -15,6 +15,7 @@
  *
  *   npx vitest run src/__tests__/passthrough-dashboards-create-3092.test.ts
  */
+import { resourceWithinCeiling } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
@@ -282,6 +283,32 @@ describe("POST /api/agents/passthrough — dashboards_create (cinatra#3092)", ()
     expect(res.status).toBe(200);
     expect(mintRunWriteAuthorityForMcpMock).toHaveBeenCalledTimes(1);
     expect(dashboardsCreateMock.mock.calls[0][0].actor.oboCeiling).toEqual(ceiling);
+  });
+
+  it("admits the agent of a team that a personal run started (cinatra#7659)", async () => {
+    readAgentTemplateByIdMock.mockResolvedValue(TEAM_TEMPLATE);
+    const ceiling = [
+      { tier: "user", id: "user-1", within: [{ tier: "team", id: "team-1" }] },
+      { tier: "organization", id: "org-a" },
+    ];
+    readAgentRunByIdMock.mockResolvedValue({ ...RUN, oboCeiling: ceiling });
+    const res = await POST(post(createBody()));
+    expect(res.status).toBe(200);
+    // The write is bounded by the stored place: the person's rows, none of the team.
+    const bound = dashboardsCreateMock.mock.calls[0][0].actor.oboCeiling;
+    expect(bound).toEqual(ceiling);
+    const rowOf = (tier: "user" | "team", id: string) => resourceWithinCeiling({ orgId: "org-a", owner: { tier, id } }, bound);
+    expect([rowOf("user", "user-1"), rowOf("team", "team-1")]).toEqual([true, false]);
+  });
+
+  it("refuses the agent of another team in a run that was narrowed (cinatra#7659)", async () => {
+    readAgentTemplateByIdMock.mockResolvedValue({ ...TEAM_TEMPLATE, ownerId: "team-2" });
+    readAgentRunByIdMock.mockResolvedValue({ ...RUN, oboCeiling: [
+      { tier: "user", id: "user-1", within: [{ tier: "team", id: "team-1" }] },
+      { tier: "organization", id: "org-a" },
+    ] });
+    expect((await POST(post(createBody()))).status).toBe(403);
+    expect(dashboardsCreateMock).not.toHaveBeenCalled();
   });
 
   it("refuses when the template read fails, before the mint", async () => {

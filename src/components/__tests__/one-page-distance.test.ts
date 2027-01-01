@@ -188,16 +188,17 @@ describe("one distance between a page and the sidebar", () => {
 
   // The parts hold no side distance at all, on no element and in no argument of cn().
   it.each([
-    "src/components/page-content.tsx",
-    "src/components/page-header.tsx",
-    "packages/sdk-ui/src/page-content.tsx",
-    "packages/sdk-ui/src/page-header.tsx",
-    "src/components/agents-tab-nav.tsx",
-    "src/components/metric-api-nav.tsx",
-    "packages/agents/src/agent-page-layout.tsx",
-  ])("is not added again by %s, which stands inside Main", (file) => {
+    ["src/components/page-content.tsx", true],
+    ["src/components/page-header.tsx", true],
+    ["packages/sdk-ui/src/page-content.tsx", true],
+    ["packages/sdk-ui/src/page-header.tsx", true],
+    // It stands inside PageContent, so it has no column of its own.
+    ["src/components/agents-tab-nav.tsx", false],
+    ["src/components/metric-api-nav.tsx", true],
+    ["packages/agents/src/agent-page-layout.tsx", true],
+  ])("is not added again by %s, which stands inside Main (a column of its own: %s)", (file, column) => {
     const lists = classLists(file);
-    expect(lists.filter(isCentredColumn).length + lists.filter(({ constants }) => constants.includes("AGENT_FRAME_MAX_WIDTH")).length).toBeGreaterThan(0);
+    expect(lists.some((list) => isCentredColumn(list) || list.constants.includes("AGENT_FRAME_MAX_WIDTH"))).toBe(column);
     expect(lists.flatMap(({ classes }) => classes.filter(isSide))).toEqual([]);
     expect(lists.flatMap(({ constants }) => constants)).not.toContain("PAGE_GUTTER");
   });
