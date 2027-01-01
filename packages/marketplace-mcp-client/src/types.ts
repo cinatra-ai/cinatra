@@ -119,17 +119,17 @@ export interface ExtensionDetail extends ExtensionCard {
   versionHistory: Array<{ version: string; releasedAt: string; state: PackageVersionState }>;
   /**
    * The extension's declared host/SDK ABI range (`cinatra.sdkAbiRange`), surfaced
-   * so the detail header can render the in-instance 3-state compatibility badge
-   * for a NOT-installed listing without a registry read. OPTIONAL/null when the
-   * extension declares none (badge → neutral "Unknown", never green). The
+   * so the app can derive the in-instance 3-state compatibility verdict for a
+   * NOT-installed listing without a registry read. OPTIONAL/null when the
+   * extension declares none (verdict "unknown", never "compatible"). The
    * http-client mapper defaults it to null so legacy fixtures stay valid.
    */
   sdkAbiRange?: string | null;
   /**
    * Sanitized hosted URL for the detail-page hero **banner** image (à la a
    * WordPress plugin banner), or null. OPTIONAL — absent until the marketplace
-   * asset-upload field ships, so the detail header falls back to the coloured
-   * accent panel. Never a raw SVG blob (the marketplace rasterizes/sanitizes).
+   * asset-upload field ships. No view of the app draws it. Never a raw SVG blob
+   * (the marketplace rasterizes/sanitizes).
    */
   bannerUrl?: string | null;
   // -------------------------------------------------------------------------

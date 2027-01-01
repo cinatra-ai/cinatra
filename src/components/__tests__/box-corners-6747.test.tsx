@@ -2,7 +2,7 @@
 // cinatra#6747: the default Card now has a 24px radius. Notices follow Alert,
 // other small boxes keep their 14px, and retro restores its own card corner.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fireEvent, render } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -200,6 +200,13 @@ describe("boxes keep their 14px and their retro mark", () => {
       await SetupAnthropicProviderStep({}),
       'label:has([data-testid="setup-anthropic-consent"])',
     ));
+  });
+
+  // The detail hero left the list above with its header, which nothing drew.
+  // red-first-expect: the header of the retired detail page is still there
+  it("has no detail hero to mark: the header of the retired detail page is removed", () => {
+    const header = join(process.cwd(), "src/components/marketplace-detail-header.tsx");
+    expect(existsSync(header), "the header of the retired detail page is still there").toBe(false);
   });
 
   it("retro.css gives a marked box the retro card corner", () => {
