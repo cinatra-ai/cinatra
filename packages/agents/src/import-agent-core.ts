@@ -35,7 +35,7 @@ import {
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
 import { suppliedEntryNameRefusal } from "@cinatra-ai/extension-types";
-import { readZipEntries } from "./zip-helpers";
+import { readZipEntries, type ZipEntry } from "./zip-helpers";
 import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
 import { scanOasForInstallFindings } from "./validate-oas-runtime-invariants";
@@ -76,6 +76,19 @@ type AgentOasDocument = {
 
 /** The one definition file of an agent archive (cinatra#4920). */
 const OAS_ARCHIVE_ENTRY = "cinatra/oas.json";
+
+/** The files an import reads by name: each stands under exactly that name. */
+const READ_BY_NAME = [OAS_ARCHIVE_ENTRY, "package.json", "manifest.json", "agent.json"];
+
+/** Why the import does not read this entry, or null. `name` is the normal form of `entryName`. */
+function importEntryRefusal(entryName: string, name: string, kind: ZipEntry["kind"]): string | null {
+  const entry = `entry ${JSON.stringify(entryName)}`;
+  if (kind === "link") return `${entry} is a symlink, which is not allowed`;
+  if (kind === "other") return `${entry} is neither a file nor a folder`;
+  if (kind === "file" && name === ".") return `${entry} names no file`;
+  if (name !== entryName && READ_BY_NAME.includes(name)) return `${entry} must be written as ${JSON.stringify(name)}`;
+  return null;
+}
 
 export async function importAgentTemplateCore(
   zipBase64: string,
@@ -178,46 +191,38 @@ export async function importAgentTemplateCore(
   const effectiveOrgId =
     options?.orgId ?? agentTemplateIdentityClaimOrgToRecord(claim, options?.orgId);
   const zipBuf = Buffer.from(zipBase64, "base64");
-  // cinatra#6311: an archive has one entry per file. The name of every entry,
-  // folders and links too, is brought to its normal form and checked here, before
-  // anything is left out, read or staged, and all that follows reads this one
-  // map: the `package.json` whose name is checked is the `package.json` that is
-  // staged. Two entries that take one path refuse the archive, a folder and a
-  // file too, and nothing stands below a file or a link; so do two names that the
-  // file system of the staging does not tell apart (see below). A name that could leave the package
-  // directory is refused by the rule of the other supplied roads. The files read
-  // by name stand under exactly that name, so every reader of the archive, the
-  // import check too, sees the same ones.
-  const readByName = [OAS_ARCHIVE_ENTRY, "package.json", "manifest.json", "agent.json"];
+  // cinatra#6311: an archive has one entry per file. Every entry is a file or a
+  // folder, never a link, and every name is brought to its normal form here,
+  // before anything is read or staged; a name that could leave the package
+  // directory, as written or in that form, is refused by the rule of the other
+  // supplied roads. The files read by name stand under exactly that name, so the
+  // `package.json` whose name is checked is the `package.json` that is staged,
+  // and every reader of the archive, the import check too, sees the same one.
+  // Two names that the file system of the staging does not tell apart refuse the
+  // archive there (see below).
   const members = new Map<string, Buffer>();
+  const folders = new Set<string>();
   // Every entry by the path it takes, a folder without its trailing slash.
   const paths = new Set<string>();
-  const notFolders = new Set<string>();
-  for (const { name: entryName, isLink, content } of readZipEntries(zipBuf)) {
+  for (const { name: entryName, kind, content } of readZipEntries(zipBuf)) {
     const name = posix.normalize(entryName);
     const path = name.replace(/\/$/, "");
     const refusal =
-      suppliedEntryNameRefusal(entryName) ??
-      (name === "." ? `entry ${JSON.stringify(entryName)} names no file` : null);
+      suppliedEntryNameRefusal(entryName) ?? suppliedEntryNameRefusal(name) ?? importEntryRefusal(entryName, name, kind);
     if (refusal) throw new Error(`Invalid archive: ${refusal}.`);
     if (paths.has(path)) {
       throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} names a file the archive already carries.`);
     }
-    if (name !== entryName && readByName.includes(name)) {
-      throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} must be written as ${JSON.stringify(name)}.`);
-    }
     paths.add(path);
-    if (isLink || !entryName.endsWith("/")) notFolders.add(path);
-    // Only now is an entry left out: a folder holds nothing, and a link holds a path, not the file.
-    if (!isLink && !entryName.endsWith("/")) members.set(name, content);
+    if (kind === "file") members.set(name, content);
+    else if (path !== ".") folders.add(path);
   }
-  // A file or a link is no folder. The staging cannot see this where an entry is
-  // not staged, so it is settled here, over all entries.
+  // A file is no folder: nothing stands below it.
   for (const path of paths) {
     for (let parent = posix.dirname(path); parent !== "."; parent = posix.dirname(parent)) {
-      if (notFolders.has(parent)) {
+      if (members.has(parent)) {
         throw new Error(
-          `Invalid archive: entry ${JSON.stringify(path)} stands below ${JSON.stringify(parent)}, which is not a folder.`,
+          `Invalid archive: entry ${JSON.stringify(path)} stands below ${JSON.stringify(parent)}, which is a file.`,
         );
       }
     }
@@ -334,21 +339,27 @@ export async function importAgentTemplateCore(
   // where the file system reads two names as one (letter case, Unicode form),
   // the second write refuses the archive.
   const stagedAgentRoot = join(tmpRoot, "agents", slug);
-  for (const [name, content] of members) {
-    if (name === "agent.json" || name === OAS_ARCHIVE_ENTRY || name === "package.json") {
-      continue; // the definition and package.json are staged above
-    }
-    const stagedPath = join(stagedAgentRoot, name);
+  const stage = async (name: string, write: (stagedPath: string) => Promise<unknown>) => {
     try {
-      await mkdir(dirname(stagedPath), { recursive: true });
-      await writeFile(stagedPath, content, { flag: "wx" });
+      await write(join(stagedAgentRoot, name));
     } catch (error) {
       await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EEXIST" && code !== "ENOTDIR") throw error;
       throw new Error(`Invalid archive: entry ${JSON.stringify(name)} names a file the archive already carries.`);
     }
+  };
+  for (const [name, content] of members) {
+    if (name === "agent.json" || name === OAS_ARCHIVE_ENTRY || name === "package.json") {
+      continue; // the definition and package.json are staged above
+    }
+    await stage(name, async (stagedPath) => {
+      await mkdir(dirname(stagedPath), { recursive: true });
+      await writeFile(stagedPath, content, { flag: "wx" });
+    });
   }
+  // A folder entry is made too: one the file system reads as the name of a file refuses the archive.
+  for (const folder of folders) await stage(folder, (stagedPath) => mkdir(stagedPath, { recursive: true }));
 
   // SPDX license detection gate.
   // The license files of the ZIP are staged above, byte for byte.

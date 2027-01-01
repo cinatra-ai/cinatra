@@ -959,7 +959,7 @@ describe("the license entry at import and at publishing", () => {
     // The last central directory entry is LICENSE; its external attributes carry the file type.
     zip.writeUInt32LE((0o120777 << 16) >>> 0, zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 38);
     const outcome = await runImport(zip.toString("base64")).then((r) => String(r.error ?? "accepted"), (e: Error) => e.message);
-    expect(outcome).toMatch(/holds no license text/);
+    expect(outcome).toMatch(/entry "LICENSE" is a symlink, which is not allowed/);
   });
 });
 

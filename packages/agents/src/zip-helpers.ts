@@ -66,8 +66,20 @@ export function readZipFiles(buf: Buffer): Map<string, string> {
   return new Map([...readZipBytes(buf)].map(([name, data]) => [name, data.toString("utf8")]));
 }
 
-/** One entry of an archive's directory: a file, a folder or a link. */
-export type ZipEntry = { name: string; isLink: boolean; content: Buffer };
+/** One entry of an archive's directory. */
+export type ZipEntry = { name: string; kind: "file" | "folder" | "link" | "other"; content: Buffer };
+
+/**
+ * What an entry is. The file type of its Unix mode (the upper half of the
+ * attributes, none from a system without one) and its name have to agree.
+ */
+function entryKind(name: string, attributes: number, size: number): ZipEntry["kind"] {
+  const type = (attributes >>> 16) & 0o170000;
+  if (type === 0o120000) return "link";
+  if (name.endsWith("/")) return (type === 0 || type === 0o040000) && size === 0 ? "folder" : "other";
+  // 0x10 is the folder attribute of a system without Unix modes.
+  return (type === 0 || type === 0o100000) && (attributes & 0x10) === 0 ? "file" : "other";
+}
 
 /**
  * Every entry of an archive's directory, byte for byte. Nothing is unpacked here, so a compressed
@@ -107,8 +119,8 @@ export function readZipEntries(buf: Buffer): ZipEntry[] {
       throw new Error(`Invalid archive: entry ${JSON.stringify(filename)} names a file the archive already carries.`);
     }
     names.add(filename);
-    const isLink = ((buf.readUInt32LE(pos + 38) >>> 16) & 0o170000) === 0o120000;
-    entries.push({ name: filename, isLink, content: buf.subarray(dataOffset, dataOffset + compressedSize) });
+    const content = buf.subarray(dataOffset, dataOffset + compressedSize);
+    entries.push({ name: filename, kind: entryKind(filename, buf.readUInt32LE(pos + 38), content.length), content });
     pos += 46 + filenameLen + extraLen + commentLen;
   }
   return entries;
@@ -121,7 +133,7 @@ export function readZipEntries(buf: Buffer): ZipEntry[] {
 export function readZipBytes(buf: Buffer): Map<string, Buffer> {
   return new Map(
     readZipEntries(buf)
-      .filter((entry) => !entry.isLink)
+      .filter((entry) => entry.kind !== "link")
       .map((entry) => [entry.name, entry.content]),
   );
 }
