@@ -33,6 +33,7 @@ import { createHash } from "node:crypto";
 
 import {
   extensionMigrationNamespace,
+  migrationsFolderOf,
   runExtensionMigrationsUnderRole,
   validateNamespacedMigrationsDir,
 } from "@cinatra-ai/migrations";
@@ -115,8 +116,10 @@ export async function preflightExtensionMigrationsFromStore(input: {
 
   const rawDir = manifest.cinatra?.migrationsDir;
   if (rawDir === undefined) return null;
-  if (typeof rawDir !== "string" || rawDir.trim().length === 0) {
-    throw new Error(`[ext-migration] ${packageName ?? input.storeDir}: cinatra.migrationsDir must be a non-empty package-relative path`);
+  // The extension check reads the value with the same function.
+  const { folder: rel, problem } = migrationsFolderOf(rawDir);
+  if (rel === undefined) {
+    throw new Error(`[ext-migration] ${packageName ?? input.storeDir}: ${problem}`);
   }
   if (!packageName) {
     throw new Error("[ext-migration] cannot resolve package name from store manifest");
@@ -129,11 +132,6 @@ export async function preflightExtensionMigrationsFromStore(input: {
     throw new Error(
       `[ext-migration] store manifest name "${manifest.name}" does not match the trusted package name "${input.packageName}" — refusing to apply migrations`,
     );
-  }
-
-  const rel = rawDir.replace(/^\.\//, "");
-  if (path.isAbsolute(rel) || rel.split("/").some((seg) => seg === "..")) {
-    throw new Error(`[ext-migration] ${packageName}: unsafe migrationsDir "${rawDir}"`);
   }
 
   // Realpath-bound containment: the resolved dir must stay INSIDE the

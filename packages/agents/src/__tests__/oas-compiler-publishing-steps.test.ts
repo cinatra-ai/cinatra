@@ -156,6 +156,20 @@ describe("cinatra#4150 — publishingSteps is the set of nodes declared publishe
     expect(steps).toEqual(["publish"]);
   });
 
+  it("a risk class or an approval setting takes no publishing step off the list", async () => {
+    // When the only publishing step is off the list, a call that proves no step is served without a decision.
+    for (const other of [
+      ...["read_only", "write", "send", "approval", "unknown"].map((riskClass) => ({ riskClass })),
+      { riskClass: "read_only", tools: [] },
+      { requiresApproval: false },
+      { requiresApproval: true },
+      { requiresApproval: true, riskClass: "read_only" },
+    ]) {
+      const flow = buildFlow({ middle: [apiNode("publish", { ...other, publishes: true })] });
+      expect(await publishingStepsOf(flow), JSON.stringify(other)).toEqual(["publish"]);
+    }
+  });
+
   it("a flow with no declaration anywhere emits an empty list", async () => {
     expect(await publishingStepsOf(buildFlow({ middle: [apiNode("draft"), apiNode("publish", { riskClass: "write" })] }))).toEqual([]);
   });

@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PgDialect } from "drizzle-orm/pg-core";
+import { agentRuns } from "../schema";
+import { deserializeRun } from "../agent-run-serde";
 import type { AgentRunStatus } from "../run-status";
 
 // Only external persistence, queue and identity-reading ports are replaced.
@@ -12,6 +14,7 @@ import type { AgentRunStatus } from "../run-status";
 // run or queue job exists.
 const ports = vi.hoisted(() => ({
   reads: [] as unknown[][],
+  producer: {} as Record<string, unknown>,
   readConditions: [] as unknown[],
   updateResults: [] as unknown[][],
   writes: [] as { values: Record<string, unknown>; condition?: unknown }[],
@@ -79,7 +82,21 @@ vi.mock("../db", () => ({
   },
   db: {
     async transaction(this: unknown, fn: (tx: unknown) => Promise<unknown>) { return fn(this); },
-    select: () => {
+    select: (fields?: Record<string, unknown>) => {
+      if (fields?.anchor) {
+        expect(fields).toEqual({ anchor: agentRuns.launchScopeAnchor });
+        return { from: (table: unknown) => {
+          expect(table).toBe(agentRuns);
+          return { where: (condition: Parameters<PgDialect["sqlToQuery"]>[0]) => {
+            const { params } = new PgDialect().sqlToQuery(condition);
+            const id = params[0];
+            if (id !== "producer-original" && id !== "provenance-run") throw new Error("Unexpected run read-back");
+            expect(params).toEqual([id, "repair-org"]);
+            const anchor = { v: 1, kind: "team", id: `team-of-${id}` };
+            return { limit: async () => [{ anchor }] };
+          } };
+        } };
+      }
       let table: unknown = null;
       let ordered = false;
       const query = {
@@ -133,7 +150,11 @@ vi.mock("../db", () => ({
     },
   },
 }));
-vi.mock("../store", () => ({
+vi.mock("../store", (orig) => ({
+  readAgentRunLaunchScopeAnchor: async (id: string, orgId: string) => {
+    const store = await orig<typeof import("../store")>();
+    return store.readAgentRunLaunchScopeAnchor(id, orgId);
+  },
   createAgentRun: async (input: Record<string, unknown>, authority: unknown) => {
     if (ports.createFailure) {
       const failure = ports.createFailure;
@@ -144,8 +165,10 @@ vi.mock("../store", () => ({
     return { id: input.id, orgId: input.orgId, runBy: input.runBy, status: input.initialStatus };
   },
   createAgentRunPendingInput: () => { throw new Error("Unexpected pending-input creation"); },
-  // Read only by the strict moment clear after a stop: the repair run states no moment.
   readAgentRunById: async (id: string) => {
+    if (id === "producer-original" || id === "provenance-run") {
+      return deserializeRun({ ...ports.producer, id, orgId: "repair-org", launchScopeAnchor: { v: 1, kind: "team", id: `team-of-${id}` } } as typeof agentRuns.$inferSelect);
+    }
     if (!ports.run) throw new Error("Unexpected run read-back");
     ports.clears.push(id);
     return { id, orgId: "repair-org", lifecycleMoment: null };
@@ -233,9 +256,9 @@ function arrangeProducer(input: unknown, overrides: Record<string, unknown> = {}
   const row = pendingRepair();
   const template: Record<string, unknown> = { id: "template-producing", packageName: "@any-vendor/repair-producer" };
   if (lifecycleConfig !== undefined) template.lifecycleConfig = lifecycleConfig;
-  ports.reads = [[row], [{ templateId: "template-producing", orgId: "repair-org", runBy: "human-origin", oboCeiling: null,
-    inputParams: typeof input === "string" ? input : JSON.stringify(input), ...overrides }],
-    [template], []];
+  ports.producer = { templateId: "template-producing", orgId: "repair-org", runBy: "human-origin", oboCeiling: null,
+    inputParams: typeof input === "string" ? input : JSON.stringify(input), ...overrides };
+  ports.reads = [[row], [ports.producer], [template], []];
   ports.updateResults = [[{ id: row.id }]];
   return row;
 }
@@ -243,6 +266,7 @@ function inputParams() {
   return ports.created[0].input.inputParams as Record<string, unknown>;
 }
 beforeEach(() => {
+  ports.producer = { inputParams: "{}" };
   ports.reads = []; ports.readConditions = []; ports.updateResults = []; ports.writes = []; ports.created = [];
   ports.role = "member"; ports.createFailure = null;
   ports.run = null; ports.transitions = []; ports.transitionFailure = null; ports.raceTo = null; ports.clears = []; ports.events = [];
@@ -325,7 +349,6 @@ describe("input data cannot become repair authorization", () => {
     expect(ports.writes[0].values.status).toBe("escalated");
   });
 
-  // red-first-expect: expected [] to deeply equal
   it("cinatra#6007: a requester who lost access and started the reviewed run: that run is stopped, the repair ends owing no notice, and no decision is carried", async () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.gate = { runId: "run-reviewed" };
@@ -343,7 +366,6 @@ describe("input data cannot become repair authorization", () => {
     expect(ports.carried).toEqual([]);
   });
 
-  // red-first-expect: expected undefined to deeply equal 'none'
   it("cinatra#6007: a requester who lost access, on a reviewed run another person started: the run is not stopped and its decision is carried", async () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.gate = { runId: "run-reviewed" };
@@ -357,7 +379,6 @@ describe("input data cannot become repair authorization", () => {
     expect(ports.carried).toEqual(["lineage-current"]);
   });
 
-  // red-first-expect: expected [] to deeply equal
   it("cinatra#6007: the reviewed run is found through the lineage root, not the repair's own gate", async () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.gate = { runId: "run-reviewed" };
@@ -370,7 +391,6 @@ describe("input data cannot become repair authorization", () => {
     expect(gateReads.map((query) => query.params)).toEqual([["lineage-current", "repair-org"]]);
   });
 
-  // red-first-expect: expected [] to deeply equal
   it("cinatra#6007: an ordinary repair retried after a crash before its dispatch mark: its live run is stopped before the repair ends", async () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.reads[3] = [{ status: "queued" }];
@@ -382,7 +402,6 @@ describe("input data cannot become repair authorization", () => {
     expect(ports.queued).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: expected [] to deeply equal
   it("cinatra#6007: the requester and the reviewed run's other initiator both lost access: that run is stopped and no decision is carried", async () => {
     arrangeProducer({ custom: "retained" }); ports.role = undefined;
     ports.gate = { runId: "run-reviewed" };
@@ -438,7 +457,8 @@ describe("input data cannot become repair authorization", () => {
     expect(segmentPlan.calls[0].findings).toEqual([currentFinding]);
     expect(segmentPlan.calls[0]).not.toHaveProperty("note");
     expect(ports.created).toHaveLength(1);
-    expect(ports.created[0].input).toMatchObject({ parentRunId: "provenance-run", runBy: "human-origin", orgId: "repair-org" });
+    expect(ports.created[0].input).toMatchObject({ parentRunId: "provenance-run", runBy: "human-origin", orgId: "repair-org",
+      launchScopeAnchor: { v: 1, kind: "team", id: "team-of-provenance-run" } });
     expect(inputParams()).toEqual(segmentInputs);
     expect(ports.queued).toHaveBeenCalledOnce();
     expect(ports.writes).toHaveLength(1);
@@ -1110,10 +1130,18 @@ describe("input data cannot become repair authorization", () => {
     } finally { error.mockRestore(); }
   });
 
+  it("keeps the start place when step results are unreadable", async () => {
+    arrangeProducer({ custom: "retained" }, { stepResults: "{malformed" });
+    expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 1, failed: 0 });
+    expect(ports.created[0].input.launchScopeAnchor).toEqual({ v: 1, kind: "team", id: "team-of-producer-original" });
+    expect(inputParams().custom).toBe("retained");
+  });
+
   for (const invalid of ["{malformed", "[]", "null", "42", "\"text\""]) {
     it(`does not inherit authorization or arbitrary fields from unreadable recorded params: ${invalid}`, async () => {
       arrangeProducer(invalid);
-      await dispatchPendingProducerRepairs();
+      expect(await dispatchPendingProducerRepairs()).toMatchObject({ dispatched: 1, failed: 0 });
+      expect(ports.created[0].input.launchScopeAnchor).toEqual({ v: 1, kind: "team", id: "team-of-producer-original" });
       expect(Object.keys(inputParams())).toEqual(["lifecycleRepairRequest"]);
       expect(ports.created[0].input.runBy).toBe("human-origin");
     });

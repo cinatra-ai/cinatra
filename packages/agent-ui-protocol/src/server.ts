@@ -41,6 +41,7 @@ export {
 
 export {
   A2UiAdapter,
+  buildA2UiChoiceSurface,
   publishA2UiEvent,
   __disconnectSharedA2UiPublisher,
   A2UI_MID_RUN_TRANSLATOR_KINDS,

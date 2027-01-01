@@ -19,6 +19,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { execFileSync, execSync } from "node:child_process";
 import { resolve, join, dirname } from "node:path";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
+import { isNotOnBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 // ---------------------------------------------------------------------------
 // Contract — keep aligned with docs/developer/extension-readme.md
@@ -429,12 +430,9 @@ export async function scanExtensions(repoRoot) {
 
 export function checkNoNewDebt(repoRoot, baseRef) {
   if (!baseRef) return [];
-  try {
-    execFileSync("git", ["cat-file", "-e", `${baseRef}:${GATE_SCRIPT_REL}`], {
-      cwd: repoRoot,
-      stdio: "ignore",
-    });
-  } catch {
+  const script = readFileAtBase(repoRoot, baseRef, GATE_SCRIPT_REL);
+  if (!script.ok && !isNotOnBase(script)) return [{ kind: "error", message: `[no-new-debt] ${script.reason}` }];
+  if (!script.ok) {
     return [
       {
         kind: "info",

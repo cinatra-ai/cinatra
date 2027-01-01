@@ -90,8 +90,8 @@ function basePorts(
     },
     resolveMount: () => ({
       kind: "build-map",
-      packageName: "@cinatra-ai/markdown-artifact",
-      generatedKey: "@cinatra-ai/markdown-artifact::detail",
+      packageName: "@example/plain-note-artifact",
+      generatedKey: "@example/plain-note-artifact::detail",
     }),
     buildProps: (input) =>
       ({
@@ -149,7 +149,7 @@ describe("enabler 0.9 — the gate-authorized historical reader", () => {
     // `unknown-or-tombstoned` floor the live artifact read produces.
     expect(result.prepared[0].mount).toMatchObject({
       kind: "build-map",
-      packageName: "@cinatra-ai/markdown-artifact",
+      packageName: "@example/plain-note-artifact",
     });
     expect(result.prepared[0].props).not.toBeNull();
     expect(result.prepared[0].props?.representation?.revisionId).toBe(TARGET.representationRevisionId);
@@ -167,7 +167,7 @@ describe("enabler 0.9 — the gate-authorized historical reader", () => {
     if (!result.ok) return;
     expect(result.prepared[0].mount).toMatchObject({
       kind: "build-map",
-      packageName: "@cinatra-ai/markdown-artifact",
+      packageName: "@example/plain-note-artifact",
     });
     expect(consulted).toEqual(["artifact-historical", "member-historical"]);
   });

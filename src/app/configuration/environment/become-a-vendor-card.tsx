@@ -4,7 +4,8 @@ import { useState, type ReactNode } from "react";
 
 import Link from "next/link";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -35,7 +36,7 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { TraderQuestionField, type TraderAnswer } from "@/components/trader-question";
 
-import type { InstanceIdentity } from "@/lib/instance-identity-store";
+import type { VendorCardIdentity } from "./card-identity";
 import { applyVendorApplicationAction } from "./vendor-application-actions";
 
 /**
@@ -63,7 +64,7 @@ export function BecomeAVendorCard({
   termsUrl,
   priorRejectionReason,
 }: {
-  identity: InstanceIdentity;
+  identity: VendorCardIdentity;
   termsVersion: string;
   termsDigest: string;
   termsUrl: string;
@@ -109,12 +110,12 @@ export function BecomeAVendorCard({
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {isRejected && priorRejectionReason ? (
-          <Alert variant="default">
+          <StatusAlert>
             <AlertTitle>Previous application rejected</AlertTitle>
             <AlertDescription className="break-words">
               {priorRejectionReason}
             </AlertDescription>
-          </Alert>
+          </StatusAlert>
         ) : null}
         <p className="text-sm leading-6 text-muted-foreground">
           Free vendors are auto-approved inline. Commercial-tier applications

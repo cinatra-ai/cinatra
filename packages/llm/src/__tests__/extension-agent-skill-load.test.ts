@@ -45,12 +45,12 @@ describe("extension-agent skill load — catalog path (regression)", () => {
   it("registerExtensionSkill returns a sourcePath inside data/skills (not extensions/)", async () => {
     const { registerExtensionSkill } = await import("@cinatra-ai/skills");
     const result = await registerExtensionSkill({
-      skillId: "@cinatra-ai/web-scrape-agent:web-scrape-agent",
-      packageName: "@cinatra-ai/web-scrape-agent",
+      skillId: "@example/page-scrape-agent:page-scrape-agent",
+      packageName: "@example/page-scrape-agent",
       // Raw extension path — the bridge auto-discovers this BEFORE calling
       // the preflight. After the preflight, the returned `sourcePath` is
       // the catalog-mirrored path under data/skills.
-      skillMdPath: "/tmp/extensions/cinatra-ai/web-scrape-agent/skills/web-scrape-agent/SKILL.md",
+      skillMdPath: "/tmp/extensions/example/page-scrape-agent/skills/page-scrape-agent/SKILL.md",
     });
     // CRITICAL: the returned sourcePath is INSIDE data/skills, NOT inside
     // `extensions/`. Without this preflight, the bridge passes the raw

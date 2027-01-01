@@ -12,10 +12,7 @@
  *   1. No production module calls the retired writer.
  *   2. No production module writes the legacy table by any route — drizzle
  *      builder or raw SQL — outside the store that owns it.
- *   3. The gate-bound successor DOES have a production writer, which is the
- *      whole point of the slice: the acceptance criterion is not "nothing
- *      writes", it is "the run-scoped path stopped and the gate-bound path
- *      started".
+ *   3. The store of the gate-bound suggestion snapshots offers its reader only.
  *   4. `/api/auditor/apply` — the reader whose deletion made the legacy write
  *      pointless — is still gone.
  *
@@ -196,24 +193,9 @@ describe("the run-scoped auditor proposal writer is retired", () => {
     expect(route).toContain("Persistence: NONE");
   });
 
-  it("the gate-bound successor DOES have a production writer", () => {
-    const lane = files.find(
-      (f) => f.path === "packages/agents/src/lifecycle-suggestion-producer-lane.ts",
-    );
-    expect(lane).toBeDefined();
-    const store = readFileSync(
-      join(REPO_ROOT, "packages/agents/src/gate-suggestion-snapshot-store.ts"),
-      "utf8",
-    );
-    expect(store).toContain("export async function writeGateSuggestionSnapshot");
-    expect(store).toMatch(/\.insert\(gateSuggestionSnapshots\)/);
-  });
-
-  it("nothing UPDATES a frozen suggestion snapshot — the row is immutable", () => {
-    const updaters = files
-      .filter((f) => /\.(update|delete)\(\s*gateSuggestionSnapshots/.test(f.source))
-      .map((f) => f.path);
-    expect(updaters).toEqual([]);
+  it("the store of the gate-bound suggestion snapshots offers its reader only", async () => {
+    const store = await import("../../../packages/agents/src/gate-suggestion-snapshot-store");
+    expect(Object.keys(store)).toEqual(["readVerifiedSuggestionSnapshotForGate"]);
   });
 
   it("`/api/auditor/apply` — the deleted reader — is still gone", () => {

@@ -66,15 +66,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildInventory } from "../extensions/inventory.mjs";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
+import { isNotOnBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
 const BASELINE_PATH = join(__dirname, "extension-import-ban.baseline.json");
 
-// No whole-extension EXEMPT: anthropic-connector is decoupled to SDK-only like
-// every other connector (the "permanent in-tree exemption" was meant for the
-// VENDORED `extensions/anthropics/skills` bundle, not the connector). The set is
-// kept (empty) so the gate machinery is unchanged.
+// No whole extension is exempt from the import gate.
 const EXEMPT = new Set([]);
 
 // Documented EDGE-level carve-outs tolerated under the (now unconditional)
@@ -355,17 +353,14 @@ async function main() {
       );
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/extension-import-ban.baseline.json`], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    const read = readFileAtBase(REPO_ROOT, baseRef, "scripts/audit/extension-import-ban.baseline.json");
+    // Not on the base: the introducing change, nothing to compare.
+    if (!read.ok && !isNotOnBase(read)) {
+      console.error(`[extension-import-ban] FAIL — ${read.reason}.`);
+      process.exit(1);
     }
-    if (baseText) {
-      const grew = baselineGrowth(JSON.parse(baseText), baseline);
+    if (read.ok) {
+      const grew = baselineGrowth(JSON.parse(read.text), baseline);
       if (grew.length) {
         console.error(
           "[extension-import-ban] FAIL — the committed baseline GREW vs " +

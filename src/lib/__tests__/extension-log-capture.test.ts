@@ -44,8 +44,8 @@ afterEach(async () => {
 
 describe("resolveExtensionCaptureDirectory", () => {
   it("nests under <extension-data-root>/logs/<packageName>/<channel>, sanitized", () => {
-    const dir = resolveExtensionCaptureDirectory("@cinatra-ai/gemini-connector", "gemini-api");
-    expect(dir).toBe(path.join(dataRoot, "logs", "cinatra-ai-gemini-connector", "gemini-api"));
+    const dir = resolveExtensionCaptureDirectory("@example/third-model-connector", "gemini-api");
+    expect(dir).toBe(path.join(dataRoot, "logs", "example-third-model-connector", "gemini-api"));
   });
 
   it("never lets an untrusted packageName/channel escape via path traversal", () => {
@@ -104,12 +104,12 @@ describe("resolveExtensionCaptureDirectory", () => {
 
 describe("captureExtensionLogEntry", () => {
   it("writes a timestamped JSON file under the resolved directory", async () => {
-    await captureExtensionLogEntry("@cinatra-ai/gemini-connector", "gemini-api", {
+    await captureExtensionLogEntry("@example/third-model-connector", "gemini-api", {
       label: "generateContent",
       kind: "request",
       body: { prompt: "hi" },
     });
-    const dir = resolveExtensionCaptureDirectory("@cinatra-ai/gemini-connector", "gemini-api");
+    const dir = resolveExtensionCaptureDirectory("@example/third-model-connector", "gemini-api");
     const files = await readdir(dir);
     expect(files).toHaveLength(1);
     expect(files[0]).toMatch(/^\d{4}-\d{2}-\d{2}t[\d-]+z__generatecontent__request\.json$/i);
@@ -118,13 +118,13 @@ describe("captureExtensionLogEntry", () => {
   it("enforces the retention cap after every write", async () => {
     for (let i = 0; i < 5; i += 1) {
       await captureExtensionLogEntry(
-        "@cinatra-ai/openai-connector",
+        "@example/text-model-connector",
         "openai-api",
         { label: `call-${i}`, kind: "request", body: {} },
         3,
       );
     }
-    const dir = resolveExtensionCaptureDirectory("@cinatra-ai/openai-connector", "openai-api");
+    const dir = resolveExtensionCaptureDirectory("@example/text-model-connector", "openai-api");
     expect((await readdir(dir)).length).toBe(3);
   });
 });

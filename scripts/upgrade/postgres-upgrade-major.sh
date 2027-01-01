@@ -13,9 +13,8 @@ set -Eeuo pipefail
 # (scripts/ci/works-after/upgrade-postgres.sh) drives it with the file ledger
 # and real docker to PROVE it.
 #
-# Covers the four Postgres services (matrix ids platform-postgres /
-# nango-postgres / twenty-postgres / plane-postgres; mechanism
-# logical-dump-restore). Postgres major upgrades are NOT in-place (an N image
+# Covers the two Postgres services (matrix ids platform-postgres /
+# nango-postgres; mechanism logical-dump-restore). Postgres major upgrades are NOT in-place (an N image
 # refuses an N-1 cluster); the sanctioned path is a LOGICAL dump under the
 # source major -> a FRESH target-major volume -> restore. pg_dump crosses any
 # source major in one hop, so a skipped major (the nango 15->17 case exception,
@@ -157,8 +156,9 @@ TARGET_CREATED=0
 pg_wait() {
   # pg_wait <container> <retries> — the cluster answers pg_isready.
   local c="$1" n="${2:-45}" _
+  # Use TCP because the temporary setup server listens only on the Unix socket.
   for _ in $(seq 1 "$n"); do
-    if docker exec "$c" pg_isready -U "$SUPERUSER" -q >/dev/null 2>&1; then return 0; fi
+    if docker exec "$c" pg_isready -h 127.0.0.1 -U "$SUPERUSER" -q >/dev/null 2>&1; then return 0; fi
     sleep 2
   done
   return 1

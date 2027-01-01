@@ -30,6 +30,7 @@ const {
   mockReadAgentTemplateById,
   mockCreateZipBuffer,
   identity,
+  access,
 } = vi.hoisted(() => ({
   // Every path read through node:fs/promises readFile, in order.
   readLog: [] as string[],
@@ -41,6 +42,8 @@ const {
   mockCreateZipBuffer: vi.fn(),
   // The operator's vendor directory; null = identity unset (first-party only).
   identity: { vendor: null as string | null, failure: null as Error | null },
+  // What the check for reading a source says: null = the caller may.
+  access: { refused: null as string | null },
 }));
 
 // Observe which definition file a handler really opens: record each readFile path.
@@ -189,6 +192,11 @@ vi.mock("@/lib/authz", () => ({
     reason = "denied";
   },
 }));
+// Who may export or read a source is decided elsewhere; here everyone may, unless a test says otherwise.
+vi.mock("../agent-version-access", () => ({
+  readAgentAsCaller: async (_actor: unknown, id: string) => ({ done: await mockReadAgentTemplateById(id) }),
+  refusedSource: async () => access.refused,
+}));
 vi.mock("../auth-policy", () => ({
   enforceRunAccess: vi.fn(async () => undefined),
   actorContextFromMcpRequest: vi.fn(() => null),
@@ -226,9 +234,12 @@ const OPERATOR = "acme";
 type Canon = { tag: string; marker: string; rel: string; abs: string; dir: string; slug: string };
 
 let tmpRoot: string;
+let exported: string | null;
 let originalCwd: string;
 
 async function put(rel: string, content: string): Promise<void> {
+  if (rel.startsWith(`${OPERATOR}/`)) exported ??= OPERATOR;
+  else if (rel.startsWith(`${FIRST_PARTY}/`)) exported ??= FIRST_PARTY;
   const full = path.join(tmpRoot, rel);
   await fs.mkdir(path.dirname(full), { recursive: true });
   await fs.writeFile(full, content, "utf-8");
@@ -275,7 +286,16 @@ async function putCanonical(vendor: string): Promise<Canon> {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Result = any;
 
-function run(name: string, input: Record<string, unknown>): Promise<Result> {
+async function run(name: string, input: Record<string, unknown>): Promise<Result> {
+  // A package names itself: agent_export refuses a source package without that.
+  if (name === "agent_export") {
+    for (const vendor of [OPERATOR, FIRST_PARTY]) {
+      const directory = path.join(tmpRoot, vendor, SLUG);
+      if (await fs.stat(path.join(directory, "cinatra")).then(() => true, () => false)) {
+        await fs.writeFile(path.join(directory, "package.json"), JSON.stringify({ name: `@${vendor}/${SLUG}`, version: "1.0.0" }));
+      }
+    }
+  }
   const handler = createAgentBuilderPrimitiveHandlers()[name];
   return handler({
     primitiveName: name,
@@ -389,11 +409,72 @@ describe("by-slug source handlers read cinatra/oas.json only (cinatra#4920)", ()
     mockCreateZipBuffer.mockReset();
     mockCreateZipBuffer.mockReturnValue(Buffer.from("zip"));
     mockReadAgentTemplateById.mockReset();
-    mockReadAgentTemplateById.mockResolvedValue({ id: "template-1", name: "Export Agent", packageName: `@x/${SLUG}` });
+    // The exported agent is the one of the vendor whose files a test writes first.
+    exported = null;
+    mockReadAgentTemplateById.mockImplementation(async () => ({
+      id: "template-1", name: "Export Agent", packageName: `@${exported ?? FIRST_PARTY}/${SLUG}`,
+    }));
   });
   afterEach(async () => {
     process.chdir(originalCwd);
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  describe("a caller who may not have the source", () => {
+    afterEach(() => {
+      access.refused = null;
+    });
+
+    it.each([
+      ["agent_source_read", { error: "refused" }],
+      ["agent_source_validate", { valid: false, errors: ["refused"] }],
+    ])("gets the refusal from %s, and no file is read", async (name, refusal) => {
+      await putCanonical(FIRST_PARTY);
+      access.refused = "refused";
+      readLog.length = 0;
+      expect(await run(name, SLUG_INPUT)).toEqual(refusal);
+      expect(readLog).toEqual([]);
+    });
+  });
+
+  describe("agent_export takes the folder of the package the agent names", () => {
+    const exportOf = async (packageName: string) => {
+      mockReadAgentTemplateById.mockResolvedValue({ id: "template-1", name: "Export Agent", packageName });
+      return run("agent_export", { templateId: "template-1" });
+    };
+    const missing = { error: expect.stringMatching(/^Export unavailable: no on-disk OAS definition found/) };
+
+    it("when another vendor has one of the same name", async () => {
+      identity.vendor = OPERATOR;
+      await putCanonical(OPERATOR);
+      const canon = await putCanonical(FIRST_PARTY);
+      HANDLERS.find(({ name }) => name === "agent_export")!.processed(await exportOf(`@${FIRST_PARTY}/${SLUG}`), canon);
+    });
+
+    it("and none when only another vendor has one", async () => {
+      identity.vendor = OPERATOR;
+      await putCanonical(OPERATOR);
+      expect(await exportOf(`@${FIRST_PARTY}/${SLUG}`)).toEqual(missing);
+    });
+
+    it.each([SLUG, `@${FIRST_PARTY}/more/${SLUG}`])(
+      "and none for the name %s", async (name) => {
+        await putCanonical(FIRST_PARTY);
+        expect(await exportOf(name)).toEqual(missing);
+        expect(mockCreateZipBuffer).not.toHaveBeenCalled();
+      },
+    );
+
+    it("and none for a vendor that names a folder outside the source root", async () => {
+      await put(`${SLUG}/cinatra/oas.json`, oas("OUTSIDE"));
+      vi.mocked(resolveDevExtensionSourceRoot).mockReturnValue(path.join(process.cwd(), "inner"));
+      try {
+        expect(await exportOf(`@../${SLUG}`)).toEqual(missing);
+        expect(mockCreateZipBuffer).not.toHaveBeenCalled();
+      } finally {
+        vi.mocked(resolveDevExtensionSourceRoot).mockImplementation(() => process.cwd());
+      }
+    });
   });
 
   for (const h of HANDLERS) {

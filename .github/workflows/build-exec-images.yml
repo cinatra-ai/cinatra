@@ -64,7 +64,7 @@
 # prune / swap / prod-boot e2e / upgrade-proof). Keeping them standalone also
 # means they CANNOT disturb the app image's required status checks — none of the
 # jobs here is a required context, and build-image.yml is untouched. The org
-# Actions SHA-pin gate scans every workflow, so the `uses:` pins below are held
+# actions-pinned-gate workflow scans every workflow, so the `uses:` pins below are held
 # to the same format (40-char SHA + version comment).
 name: Build and publish exec-plane images
 

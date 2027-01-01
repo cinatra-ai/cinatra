@@ -18,7 +18,6 @@ const TARGET_FILES = [
   "packages/skills/src/actions.ts",
   "packages/skills/src/plugin-pages.tsx",
   "packages/skills/src/mcp/handlers.ts",
-  "src/lib/blog/application/use-cases.ts",
 ];
 
 /**
@@ -163,4 +162,10 @@ describe("actor.principalId threading", () => {
     // Dynamically importing ../mcp/handlers cold-transforms the real boot graph
     // (~6s first load); raise the per-test timeout above the 5s default.
   }, 30_000);
+});
+
+describe("the blog use cases", () => {
+  it("are gone, with the LOCAL_USER_ID reference they were watched for", () => {
+    expect(fs.existsSync(path.join(REPO_ROOT, "src/lib/blog/application/use-cases.ts"))).toBe(false);
+  });
 });

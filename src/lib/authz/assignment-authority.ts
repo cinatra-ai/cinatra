@@ -43,7 +43,7 @@
 // pass the wrong flag and widen a write.
 // ---------------------------------------------------------------------------
 import type { ActorContext } from "./actor-context";
-import { evaluateAssignmentScope, type AssignmentScope } from "@/lib/assignment-scope";
+import { administersScope, evaluateAssignmentScope, type AssignmentScope } from "@/lib/assignment-scope";
 
 /** How the write was authorized. Recorded on the audit envelope by callers. */
 export type AssignmentAuthorityVia =
@@ -93,50 +93,52 @@ export function resolveAssignmentWriteAuthority(
   const valid = validate(scope);
   if (!valid) return { allowed: false, reason: "invalid-scope" };
 
+  // WHO administers a scope is decided in `assignment-scope.ts`; this function
+  // says by which road, or why not.
+  const administers = administersScope(actor, valid);
   switch (valid.scopeKind) {
     case "workspace":
       // Deliberately unconditional — see the module doc.
       return { allowed: false, reason: "workspace-requires-audited-bypass" };
 
-    case "organization": {
+    case "organization":
       // The EXACT organization, not "an organization this person administers
       // somewhere": the actor context carries one active organization and the
       // roles are relative to it.
       if (actor.organizationId !== valid.scopeId) {
         return { allowed: false, reason: "scope-outside-actor-organization" };
       }
-      if (actor.orgRole === "org_owner") return { allowed: true, via: "organization_owner" };
-      if (actor.orgRole === "org_admin") return { allowed: true, via: "organization_admin" };
-      return { allowed: false, reason: "not-an-organization-admin" };
-    }
+      if (!administers) return { allowed: false, reason: "not-an-organization-admin" };
+      return {
+        allowed: true,
+        via: actor.orgRole === "org_owner" ? "organization_owner" : "organization_admin",
+      };
 
-    case "team": {
+    case "team":
       // `teamMember.role` is the axis; membership alone is not authority.
-      if (actor.teamRoles?.[valid.scopeId] === "team_admin") {
-        return { allowed: true, via: "team_admin" };
-      }
-      return { allowed: false, reason: "not-a-team-admin" };
-    }
+      return administers
+        ? { allowed: true, via: "team_admin" }
+        : { allowed: false, reason: "not-a-team-admin" };
 
     case "project": {
       // The project-access ranks are read < write < admin < owner. Only the top
       // two administer; `write` is authority over the project's WORK, not over
       // the configuration that decides what its agents carry.
+      if (!administers) return { allowed: false, reason: "not-a-project-admin" };
       const grant = actor.projectGrants?.find((g) => g.projectId === valid.scopeId);
-      if (grant?.effectiveRole === "owner") return { allowed: true, via: "project_owner" };
-      if (grant?.effectiveRole === "admin") return { allowed: true, via: "project_admin" };
-      return { allowed: false, reason: "not-a-project-admin" };
+      return {
+        allowed: true,
+        via: grant?.effectiveRole === "owner" ? "project_owner" : "project_admin",
+      };
     }
 
-    case "user": {
+    case "user":
       // An identity rule, not a permission: a person's own assignments are
       // theirs, and nobody else's — an organization admin and a platform admin
       // are both refused here (the platform admin takes the audited bypass).
-      if (actor.principalId && actor.principalId === valid.scopeId) {
-        return { allowed: true, via: "personal_self" };
-      }
-      return { allowed: false, reason: "not-self" };
-    }
+      return administers
+        ? { allowed: true, via: "personal_self" }
+        : { allowed: false, reason: "not-self" };
   }
 }
 

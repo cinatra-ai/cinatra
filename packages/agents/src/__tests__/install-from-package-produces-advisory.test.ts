@@ -20,9 +20,9 @@ import type { InstalledExtension, ExtensionDependency } from "@cinatra-ai/extens
 import { satisfiesVersionRange } from "../../../registries/src/version-compare";
 import { storeDigestDirV2 } from "@/lib/extension-package-store-core";
 
-const ART = "@cinatra-ai/blog-post-artifact";
-const TYPE = "@cinatra-ai/blog-post-artifact:post";
-const OTHER_TYPE = "@cinatra-ai/blog-post-artifact:comment";
+const ART = "@example/field-note-artifact";
+const TYPE = "@example/field-note-artifact:post";
+const OTHER_TYPE = "@example/field-note-artifact:comment";
 const DEV_SHA = "a1b2c3d";
 let DEV_ROOT = "";
 
@@ -124,11 +124,11 @@ vi.mock("@cinatra-ai/registries", () => ({
     manifest: await registryRead(packageName),
   }),
   extractAgentPackage: async () => ({
-    packageName: "@cinatra-ai/blog-draft-writer-agent",
+    packageName: "@example/draft-writer-agent",
     packageVersion: "1.0.0",
     tempDir: EXTRACT_DIR,
     manifest: {
-      name: "@cinatra-ai/blog-draft-writer-agent",
+      name: "@example/draft-writer-agent",
       version: "1.0.0",
       cinatra: {
         packageType: "agent-package",
@@ -196,7 +196,7 @@ vi.mock("../oas-compiler", () => ({
       inputSchema: { type: "object", properties: {} },
       outputSchema: null,
       prompt: null,
-      packageName: "@cinatra-ai/blog-draft-writer-agent",
+      packageName: "@example/draft-writer-agent",
       packageVersion: "1.0.0",
       agentDependencies: {},
       type: "orchestrator",
@@ -234,7 +234,7 @@ vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: async () => (
 import { installAgentFromPackage } from "../install-from-package";
 
 const install = (extra?: Record<string, unknown>) =>
-  installAgentFromPackage({ packageName: "@cinatra-ai/blog-draft-writer-agent", orgId: "org-1", ...extra });
+  installAgentFromPackage({ packageName: "@example/draft-writer-agent", orgId: "org-1", ...extra });
 
 beforeEach(async () => {
   EXTRACT_DIR = await mkdtemp(join(tmpdir(), "cinatra-typed-claim-extract-"));
@@ -334,7 +334,7 @@ describe("installAgentFromPackage — cinatra#1788 typed-production preflight", 
 });
 
 
-const ROOT_PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const ROOT_PACKAGE = "@example/draft-writer-agent";
 const ROOT_DIGEST = "a".repeat(64);
 const ART_DIGEST = "b".repeat(64);
 const suppliedClaimContext = {
@@ -548,7 +548,7 @@ async function devLocalFixture(record: "heal" | "git" = "heal") {
   DEV_ROOT = await realpath(await mkdtemp(join(tmpdir(), "cinatra-dev-local-claim-")));
   vi.spyOn(process, "cwd").mockReturnValue(DEV_ROOT);
   vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
-  const relative = "extensions/cinatra-ai/blog-post-artifact";
+  const relative = "extensions/example/field-note-artifact";
   const sourceDir = join(DEV_ROOT, relative);
   await mkdir(sourceDir, { recursive: true });
   await writeFile(join(sourceDir, "package.json"), JSON.stringify(artifactManifest(ART, [TYPE])));
@@ -598,7 +598,7 @@ describe("#3759 trusted development-local installed claims", () => {
     if (failure === "unknown-git") Object.assign(artifact.source, { resolvedCommitOrTreeHash: "unknown" });
     if (failure === "stale-git") Object.assign(artifact.source, { resolvedCommitOrTreeHash: "deadbee" });
     if (failure === "wrong-row-path") Object.assign(artifact.source, { path: ROOT_STORE_DIR });
-    if (failure === "traversal-path") Object.assign(artifact.source, { path: sourceDir + "/../blog-post-artifact" });
+    if (failure === "traversal-path") Object.assign(artifact.source, { path: sourceDir + "/../field-note-artifact" });
     if (failure === "wrong-image-path") IMAGE_RECORDS[ART].sourceDir = ".";
     if (failure === "missing-image") delete IMAGE_RECORDS[ART];
     if (failure === "unfinalized-upload") Object.assign(artifact.source, { contentDigest: ART_DIGEST, integrity: "sha512-upload" });

@@ -279,7 +279,7 @@ describe("installExtensionPackageFormAction — access selector", () => {
     expect(setAccessMock).not.toHaveBeenCalled();
     expect(uninstallMock).not.toHaveBeenCalled();
     expect(tenantGateMock).not.toHaveBeenCalled();
-    expect(redirectMock).toHaveBeenCalledWith("/configuration/extensions");
+    expect(redirectMock).toHaveBeenCalledWith("/configuration/extensions/installations");
   });
 
   it("1602e. absent target + access-target kind + NO active org → still REFUSED (org-agnostic kind resolution closes the fail-open gap)", async () => {
@@ -365,7 +365,7 @@ describe("installExtensionPackageFormAction — access selector", () => {
       resourceId: "iext_abc123",
       installedByUserId: "admin-1",
     });
-    expect(redirectMock).toHaveBeenCalledWith("/configuration/extensions");
+    expect(redirectMock).toHaveBeenCalledWith("/configuration/extensions/installations");
   });
 
   it("3. team target → policy scoped to team:<id> on all three tiers", async () => {

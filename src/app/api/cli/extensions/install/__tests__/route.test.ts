@@ -24,6 +24,7 @@ vi.mock("@/lib/extension-install-batch", async (importOriginal) => ({
     seams.installsBegun++;
     return seams.install(input);
   },
+  fetchRegistryExtensionSummary: async () => ({ manifest: {} }),
 }));
 
 import { isAutoInstallableEdge } from "@cinatra-ai/extensions/dependency-closure";
@@ -37,6 +38,7 @@ const POST = async (request: Request): Promise<Response> => (await import("../ro
 
 const PACKAGE = "@example-org/planner-agent";
 const INPUT = { packageName: PACKAGE, version: "1.2.3" };
+const CHECK = { state: "checked", total: 1, warnings: [{ rule: "manifest.license-missing", file: "package.json", sentence: "Set license in package.json to the package’s license and include its matching text in LICENSE." }], note: "a note" };
 const RESULT = {
   rootPackage: PACKAGE,
   rootVersion: "1.2.3",
@@ -44,6 +46,7 @@ const RESULT = {
   updated: [],
   installedSideBySide: [],
   alreadyInstalled: ["@example-org/skill"],
+  checks: [{ packageName: PACKAGE, check: CHECK }],
   batchId: "batch-1",
 };
 function post(body: unknown, headers: Record<string, string> = {}): Request {
@@ -237,6 +240,8 @@ describe("the install", () => {
       updated: [],
       installedSideBySide: [],
       alreadyInstalled: ["@example-org/skill"],
+      checkWarnings: CHECK,
+      notInstalledDependencies: [],
     });
   });
 

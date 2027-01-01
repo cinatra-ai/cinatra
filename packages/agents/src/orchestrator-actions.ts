@@ -330,7 +330,11 @@ export async function resumeStoppedOrchestratorAction(
     choiceRefusal = paused ? await checks.choiceAnswerRefusalForPause(paused) : null;
     if (choiceRefusal === null && paused) {
       const decisionRefused = await checks.decisionAnswerRefusalForPause(paused);
-      if (decisionRefused !== null) choiceRefusal = checks.decisionRefusalMessage(decisionRefused);
+      if (decisionRefused !== null) {
+        choiceRefusal = decisionRefused === checks.DECISION_STOP_RESUME_REFUSAL
+          ? decisionRefused
+          : checks.decisionRefusalMessage(decisionRefused);
+      }
     }
   } catch (err) {
     console.error("[resumeStoppedOrchestratorAction] the paused step's choice could not be checked for run", runId, err);
@@ -429,9 +433,23 @@ export async function resumeStoppedOrchestratorAction(
   // or the agent was installed again, while the run was stopped): nothing ran. The run ends failed with the plain
   // reason a person reads on its failed card, from the state this road put it in (running, under the attempt it
   // claimed: running -> failed is a legal edge), and no start is announced. Failed, not stopped: a stopped run's
-  // Resume would only send into the forgotten conversation again.
+  // Resume would only send into the forgotten conversation again. cinatra#6469: a step that ran after this resume and
+  // left a call that waits ends the run here the same way, with its own reason.
   const refused = refusedAnswerReasonOfTask(answered);
+  let waitsForReview = false;
   if (refused !== null) {
+    // The question every road asks before it ends a run: an open review of something the run filed comes first. The run
+    // then waits for it, and the decision ends the run with this reason. For the person who resumed it, it went on.
+    const { holdRunForProducedReview, isUnpersistedHold } = await import("./run-produced-review-hold");
+    const hold = await holdRunForProducedReview(
+      { runId, orgId: run.orgId, fromStatus: "running", stepResults: [], withheld: { status: "failed", error: refused }, runningAttempt: attemptId },
+      authority,
+    );
+    if (isUnpersistedHold(hold)) console.error("[resumeStoppedOrchestratorAction] the wait for a review could not be recorded for run", runId);
+    if (isUnpersistedHold(hold) || (hold.held && hold.reason === "stale-from-status")) return { ok: false, error: refused };
+    waitsForReview = hold.held;
+  }
+  if (refused !== null && !waitsForReview) {
     let ended = true;
     await transitionRunStatus(runId, "running", "failed", { error: refused, runningAttempt: attemptId }, authority).catch((endErr) => {
       ended = false;

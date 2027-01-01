@@ -3,7 +3,7 @@
  *
  * The epic's rule in one line: **every route under `/configuration` requires the
  * platform-admin session.** This file is the enumerated fixture that holds it —
- * all 33 page routes and all 6 route-handler methods, named one by one.
+ * all 35 page routes and all 12 route-handler methods, named one by one.
  *
  * Two properties are asserted together, and the pairing is the point:
  *
@@ -70,7 +70,7 @@ type RouteEntry = {
 };
 
 /**
- * All 33 page routes, keyed by their path under `src/app/configuration`.
+ * All 35 page routes, keyed by their path under `src/app/configuration`.
  * The entries cinatra#2700 changed are marked SWEPT.
  */
 const PAGE_ROUTES: Record<string, RouteEntry> = {
@@ -126,15 +126,23 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
     gateFile: "src/app/configuration/execution/page.tsx",
     gate: "requireAdminSession",
   },
-  // SWEPT — the list was session-only (its screen used requireAuthSession).
   "extensions/page.tsx": {
     gateFile: "src/app/configuration/extensions/page.tsx",
+    gate: "requireAdminSession",
+  },
+  // SWEPT — the list was session-only (its screen used requireAuthSession).
+  "extensions/installations/page.tsx": {
+    gateFile: "src/app/configuration/extensions/installations/page.tsx",
     gate: "requireAdminSession",
   },
   "extensions/settings/[kind]/[...pkg]/page.tsx": {
     gateFile: "packages/extensions/src/screens/extension-settings-screen.tsx",
     gate: "requireAdminSession",
     note: "the route renders ExtensionSettingsScreen, which gates itself",
+  },
+  "extensions/submissions/page.tsx": {
+    gateFile: "src/app/configuration/extensions/submissions/page.tsx",
+    gate: "requireAdminSession",
   },
   "extensions/upload/page.tsx": {
     gateFile: "src/app/configuration/extensions/upload/page.tsx",
@@ -216,7 +224,7 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
 };
 
 /**
- * The 6 route-handler methods. Handlers bypass BOTH the segment layout and the
+ * The 12 route-handler methods. Handlers bypass BOTH the segment layout and the
  * page gates, so each denies in its own body — and it denies the way its caller
  * can act on: a `fetch()` caller gets JSON, a browser form POST gets a 303 to
  * the sign-in / not-authorized page.
@@ -231,6 +239,27 @@ type HandlerEntry = {
 };
 
 const ROUTE_HANDLERS: Record<string, HandlerEntry> = {
+  // marketplace#519: the match here only says that the gate is in the file. Each
+  // handler's refusals are proven by behaviour, in
+  // src/lib/__tests__/marketplace-connection.test.ts.
+  "marketplace/connect/route.ts": {
+    routeFile: "src/app/configuration/marketplace/connect/route.ts",
+    methods: ["GET", "POST", "DELETE"],
+    gateFile: "src/app/configuration/marketplace/connect/route.ts",
+    denials: [/isPlatformAdmin\(session\)/],
+  },
+  "marketplace/connect/refresh/route.ts": {
+    routeFile: "src/app/configuration/marketplace/connect/refresh/route.ts",
+    methods: ["GET", "POST"],
+    gateFile: "src/app/configuration/marketplace/connect/refresh/route.ts",
+    denials: [/isPlatformAdmin\(session\)/],
+  },
+  "marketplace/connect/callback/route.ts": {
+    routeFile: "src/app/configuration/marketplace/connect/callback/route.ts",
+    methods: ["GET"],
+    gateFile: "src/app/configuration/marketplace/connect/callback/route.ts",
+    denials: [/isPlatformAdmin\(session\)/],
+  },
   "mcp/connectivity-check/route.ts": {
     routeFile: "src/app/configuration/mcp/connectivity-check/route.ts",
     methods: ["POST"],
@@ -321,13 +350,13 @@ describe("cinatra#2700 — the /configuration route table is complete", () => {
     expect(discovered.handlers.sort()).toEqual(Object.keys(ROUTE_HANDLERS).sort());
   });
 
-  it("covers the 33 page routes and the 6 handler methods of the table", () => {
-    expect(Object.keys(PAGE_ROUTES)).toHaveLength(33);
+  it("covers the 35 page routes and the 12 handler methods of the table", () => {
+    expect(Object.keys(PAGE_ROUTES)).toHaveLength(35);
     const methodCount = Object.values(ROUTE_HANDLERS).reduce(
       (total, handler) => total + handler.methods.length,
       0,
     );
-    expect(methodCount).toBe(6);
+    expect(methodCount).toBe(12);
   });
 });
 
@@ -392,11 +421,6 @@ const ACTION_EXCEPTIONS: Record<string, string> = {
     "gated in the shared decide helper's primitive (not_admin refusal)",
   "src/app/configuration/agents/approvals/[id]/actions.ts::rejectAgentCreationRequest":
     "gated in the shared decide helper's primitive (not_admin refusal)",
-  // The whole body is `redirect("/configuration/llm")` — retired stubs kept for
-  // their signature. There is no effect to guard, and the destination is gated.
-  "src/app/campaigns/actions.ts::saveAnthropicPromptCachingAction": "no-op redirect stub",
-  "src/app/campaigns/actions.ts::setDefaultClaudeModelAction": "no-op redirect stub",
-  "src/app/campaigns/actions.ts::setAnthropicMcpModeAction": "no-op redirect stub",
   // Surface is `/connectors/...`, not `/configuration` — out of the epic's
   // scope, and each carries its own connector-manage authorization.
   "src/app/campaigns/actions.ts::saveNangoConnectionAction": "connector surface, gated in the connector",
@@ -425,6 +449,7 @@ const ACTION_MODULES = [
   "src/app/configuration/network/actions.ts",
   "src/app/configuration/permissions/actions.ts",
   "src/app/configuration/skills/actions.ts",
+  "src/app/configuration/telemetry/actions.ts",
 ];
 
 /**
@@ -472,7 +497,7 @@ describe("cinatra#2700 — the action sweep: every /configuration server action 
     for (const [key, reason] of Object.entries(ACTION_EXCEPTIONS)) {
       expect(reason.length, `${key} needs a reason`).toBeGreaterThan(10);
     }
-    expect(Object.keys(ACTION_EXCEPTIONS)).toHaveLength(9);
+    expect(Object.keys(ACTION_EXCEPTIONS)).toHaveLength(6);
   });
 
   it("names every `use server` module in the segment — a NEW action file fails until it is listed", () => {
@@ -499,7 +524,7 @@ describe("cinatra#2700 — the action sweep: every /configuration server action 
   });
 });
 
-describe("cinatra#2700 — the MCP route handlers keep their own denials (handlers bypass layouts)", () => {
+describe("cinatra#2700 — the route handlers keep their own denials (handlers bypass layouts)", () => {
   for (const [route, handler] of Object.entries(ROUTE_HANDLERS)) {
     it(`${route} (${handler.methods.join(", ")}) denies in its own body`, () => {
       const routeSource = read(handler.routeFile);

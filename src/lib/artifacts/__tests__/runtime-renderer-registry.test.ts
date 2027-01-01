@@ -18,7 +18,7 @@ const DIGEST_B = "b".repeat(128);
 
 function tuple(over: Partial<AdmittedClientBundleTuple> = {}): AdmittedClientBundleTuple {
   return {
-    packageName: "@cinatra-ai/json-artifact",
+    packageName: "@example/structured-note-artifact",
     slot: "detail",
     digest: DIGEST_A,
     entry: "client/detail.js",
@@ -114,7 +114,7 @@ describe("atomic materialize → verify → activate", () => {
 
 describe("monotonic generation (ABA-safe)", () => {
   it("a higher generation supersedes; a lower/equal one is rejected stale", async () => {
-    const key = runtimeAssetRegistry.keyFor("@cinatra-ai/json-artifact", "detail");
+    const key = runtimeAssetRegistry.keyFor("@example/structured-note-artifact", "detail");
     await runtimeAssetRegistry.admitAndActivate({ tuple: tuple({ digest: DIGEST_A }), generation: 5, ...ok });
     // equal generation on a live binding → stale
     expect((await runtimeAssetRegistry.admitAndActivate({ tuple: tuple({ digest: DIGEST_B }), generation: 5, ...ok })).ok).toBe(false);
@@ -129,7 +129,7 @@ describe("monotonic generation (ABA-safe)", () => {
 
 describe("concurrent-overwrite prevention (re-check after async)", () => {
   it("a SLOW lower-generation admission cannot overwrite a committed higher generation", async () => {
-    const key = runtimeAssetRegistry.keyFor("@cinatra-ai/json-artifact", "detail");
+    const key = runtimeAssetRegistry.keyFor("@example/structured-note-artifact", "detail");
     let releaseSlow!: () => void;
     const slow = new Promise<void>((r) => {
       releaseSlow = r;
@@ -175,7 +175,7 @@ describe("digest-specific quarantine (3-strike, ruling 8 containment)", () => {
 
 describe("DB-authoritative reconstruct on cache miss (cross-process convergence)", () => {
   it("resolveActive rebuilds from the authority hook and warms the cache", () => {
-    const key = runtimeAssetRegistry.keyFor("@cinatra-ai/json-artifact", "detail");
+    const key = runtimeAssetRegistry.keyFor("@example/structured-note-artifact", "detail");
     const authority = vi.fn((): RuntimeRendererActivation | null => ({ tuple: tuple(), generation: 7 }));
     expect(runtimeAssetRegistry.inRuntimeAssetRegistry(key)).toBe(false);
     const resolved = runtimeAssetRegistry.resolveActive(key, authority);
@@ -187,16 +187,16 @@ describe("DB-authoritative reconstruct on cache miss (cross-process convergence)
   });
 
   it("does NOT warm a reconstructed binding whose digest is quarantined", async () => {
-    const key = runtimeAssetRegistry.keyFor("@cinatra-ai/json-artifact", "detail");
+    const key = runtimeAssetRegistry.keyFor("@example/structured-note-artifact", "detail");
     for (let i = 0; i < RUNTIME_RENDERER_QUARANTINE_THRESHOLD; i++) runtimeAssetRegistry.recordDigestFailure(DIGEST_A);
     const resolved = runtimeAssetRegistry.resolveActive(key, () => ({ tuple: tuple({ digest: DIGEST_A }), generation: 1 }));
     expect(resolved).toBeNull();
   });
 
   it("reconstruct at the tombstoned floor generation cannot resurrect a retired epoch", async () => {
-    const key = runtimeAssetRegistry.keyFor("@cinatra-ai/json-artifact", "detail");
+    const key = runtimeAssetRegistry.keyFor("@example/structured-note-artifact", "detail");
     await runtimeAssetRegistry.admitAndActivate({ tuple: tuple(), generation: 5, ...ok }); // floor 5
-    runtimeAssetRegistry.retireByPackage("@cinatra-ai/json-artifact"); // byKey cleared, floor 5 tombstone
+    runtimeAssetRegistry.retireByPackage("@example/structured-note-artifact"); // byKey cleared, floor 5 tombstone
     // A stale authority view still reporting the retired binding at gen 5 (== floor)
     // must NOT resurrect it.
     expect(runtimeAssetRegistry.resolveActive(key, () => ({ tuple: tuple(), generation: 5 }))).toBeNull();

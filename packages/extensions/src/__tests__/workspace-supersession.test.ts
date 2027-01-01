@@ -76,6 +76,8 @@ vi.mock("../canonical-store", () => ({
 }));
 
 vi.mock("../permissions-store", () => ({ deleteExtensionPermissions: vi.fn(async () => {}) }));
+// A restore asks which category the served version states (cinatra#7137). No version here states one.
+vi.mock("@/lib/extension-install-ops", () => ({ readInstallCategory: async () => null, readInstallOpForVersion: async () => null }));
 
 const ACTOR = { source: "dispatcher", userId: "u-2698" };
 

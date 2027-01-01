@@ -6,8 +6,8 @@
  * rejection resumes the workflow with a TYPED REJECT payload the workflow branches
  * on — NOT an implicit success, and NEVER travelling the approve path. The
  * alternative (an authorized terminal-reject that fails the run outright) is kept
- * ONLY as the fallback for a gate with no resumable workflow context (a `setup-`
- * gate, or a WayFlow gate whose A2A context is gone): a run that cannot branch on
+ * ONLY as the fallback for a gate with no resumable workflow context (a
+ * WayFlow gate whose A2A context is gone): a run that cannot branch on
  * a reject is failed rather than left pending forever.
  *
  * WHY typed-resume over terminal-reject as the primary: the epic boundary is

@@ -35,15 +35,12 @@ platform secrets in the platform DB).
 | `cinatra-redis` | `redis` (default) | `redis:8-alpine@sha256:9d317178…` | cache | discard-recreate |
 | `cinatra-verdaccio-storage` | `verdaccio` (default) | `verdaccio/verdaccio:6@sha256:bcd0dc5f…` | package-storage | discard-recreate (re-publish repopulates) |
 | `cinatra-neo4j-data` | `neo4j` (default) | `neo4j:2026.05-community@sha256:6c162e24…` | canonical-data | in-place store-format (one-way; dump first) |
-| — (no volume) | `graphiti` (default) | BUILT — `docker/graphiti/Dockerfile` (upstream `425bf248` + graphiti-core `0.29.3`) | derived-index | rebuild (state lives in Neo4j) |
+| — (no volume) | `graphiti` (default) | BUILT — `docker/graphiti/Dockerfile` (upstream `425bf248` + graphiti-core `0.32.1`) | derived-index | rebuild (state lives in Neo4j) |
 | — (no volume) | `kg-embedder` (default) | BUILT — `docker/kg-embedder/Dockerfile` (bge-small-en-v1.5, baked) | stateless | rebuild |
 | `cinatra-wordpress-db` | `wordpress-db` (wordpress) | `mariadb:11.4` | canonical-data | in-place store-format (sequential majors) |
 | `cinatra-wordpress` | `wordpress` (wordpress) | `cinatra-wordpress-dev:6.9-php8.3` | object-store (uploads/plugins tree) | app-managed boot migration |
 | `cinatra-drupal-db` | `drupal-db` (drupal) | `mariadb:11.4` | canonical-data | in-place store-format (sequential majors) |
 | `cinatra-drupal` | `drupal` (drupal) | locally built (`docker/drupal`) | object-store (site files tree) | app-managed boot migration |
-| `cinatra-twenty-db` | `twenty-db` (twenty) | `postgres:16` | canonical-data | logical dump→fresh-volume→restore |
-| `cinatra-twenty-server` | `twenty-server` + `twenty-worker` (twenty) | `twentycrm/twenty:v2.7.3` | object-store (.local-storage uploads) | app-managed boot migration |
-| `cinatra-twenty-redis` | `twenty-redis` (twenty) | `redis:7` | cache | discard-recreate |
 
 Bind mounts (source checkouts, generated configs, the cinatra WP plugin dir) carry no
 engine state and are out of scope. `nango-server` owns **no volume** but
@@ -52,12 +49,11 @@ runs implicit DB migrations at boot, so it is tracked under `coupledAppImages` (
 (`cinatra.devServices`) live in that connector's repository and are not listed here.
 The gate additionally enforces a **repo-level net**: any compose service whose image
 repo is tracked by any matrix pin must carry a matrix pin string exactly — so
-`twenty-worker` or `nango-server` cannot drift off while its siblings
-stay pinned.
+`nango-server` cannot drift off its pin.
 
 ## Bundled apps run their OWN schema migrations
 
-Twenty, WordPress and Drupal each run their own schema migrations at boot, **on
+WordPress and Drupal each run their own schema migrations at boot, **on
 top of** their engine data dir. The platform's drizzle migration ledger
 (`packages/migrations`) covers **only** the platform DB (`cinatra-postgres`); Nango
 likewise migrates its own DB at boot. The matrix records this per service as
@@ -66,7 +62,7 @@ and app-image majors must arrive as reviewable pin diffs too.
 
 ## Per-family skipped-major rules (summary — the matrix is normative)
 
-- **Postgres (×3: platform 18, nango 17, twenty 16):** logical
+- **Postgres (×2: platform 18, nango 17):** logical
   dump→fresh-volume→restore crosses any span in one hop (`skippedMajor: allowed`).
   Mount layout is dictated by the **target** major: `≤17` mounts at
   `/var/lib/postgresql/data`, `≥18` at the parent `/var/lib/postgresql`
@@ -104,6 +100,6 @@ and app-image majors must arrive as reviewable pin diffs too.
    whose contents are disposable. The name is not about durability: the fail-closed
    recreate preflight identifies each service's data volume from the resolved compose
    config, so an anonymous mount reads as "data volume could not be identified" and
-   BLOCKS the bring-up (cinatra#2329 — `twenty-redis` blocked a fresh isolated install
+   BLOCKS the bring-up (cinatra#2329 — a demo Redis blocked a fresh isolated install
    from a profile the install never even activates). `graphiti` is the sole volume-less
    entry, and only because it is derived state that lives entirely in Neo4j.

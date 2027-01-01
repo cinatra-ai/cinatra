@@ -38,7 +38,7 @@ const q = (s: string) => s.replaceAll('"', '""');
 const ORG = "org-3080-context-inherit";
 const SLOT = "draftContext";
 const PACKAGE = "@cinatra-ai/context-inherit-fixture-agent";
-const OTHER_PACKAGE = "@cinatra-ai/web-research-agent";
+const OTHER_PACKAGE = "@example/desk-research-agent";
 
 let inheritance: typeof import("@/lib/artifacts/context-repair-inheritance");
 let finalize: typeof import("@/lib/artifacts/context-selection-finalize");
@@ -51,7 +51,7 @@ function candidate(over: Partial<ContextCandidate> = {}): ContextCandidate {
     artifactId: `art-${randomUUID()}`,
     representationRevisionId: `rev-${randomUUID()}`,
     semanticAssertionId: `sem-${randomUUID()}`,
-    extension: "@cinatra-ai/brand-voice-artifact",
+    extension: "@example/house-style-artifact",
     sourceScope: "organization",
     ownerId: ORG,
     ...over,

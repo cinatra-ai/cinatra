@@ -143,8 +143,6 @@ const USER_INITIATED_JOBS = new Set<string>([
   // The retired blog text-generation jobs (idea / draft / linkedin-draft
   // creation) were removed: they are replaced by the blog pipeline agents and
   // are no longer enqueued, so their names never reach this policy.
-  "blog-post-wordpress-draft-creation",
-  "blog-post-linkedin-draft-publish",
   "agent-builder-execution",
   "skill-prefill-generation",
   "skill-match-inline-for-skill",
@@ -152,7 +150,7 @@ const USER_INITIATED_JOBS = new Set<string>([
 ]);
 
 const SYSTEM_JOBS = new Set<string>([
-  "litellm-pricing-sync",
+  "model-price-list-sync",
   "graphiti-projection-repair",
   // Periodic self-rescheduling maintenance loops (boot-seeded, canonical-id
   // re-delay). Silent on success; unhandled failure fans out to admins.

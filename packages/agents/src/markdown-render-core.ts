@@ -26,6 +26,8 @@
 // ---------------------------------------------------------------------------
 import { Marked, type Token, type Tokens } from "marked";
 
+/** The attributes of an app link that opens in a new tab. */
+export const APP_LINK_NEW_TAB = ' target="_blank" rel="noopener noreferrer"';
 export const LINK_CLASSES = "text-muted-foreground underline underline-offset-4 hover:text-foreground";
 
 // Markdown rendered here is injected via dangerouslySetInnerHTML, and the source
@@ -90,6 +92,11 @@ export type CoreMarkedHooks = {
    * whose buttons nothing is listening to is a control that lies.
    */
   tablePageSize?: number;
+  /**
+   * Open links to app pages in a new tab. For a conversation in a frame on
+   * somebody else's site, where the app page would replace the conversation.
+   */
+  appLinksInNewTab?: boolean;
 };
 
 /**
@@ -154,8 +161,9 @@ export function createCoreMarked(hooks: CoreMarkedHooks) {
         if (/^https?:\/\//i.test(safe)) {
           return `<a href="${safeAttr}" target="_blank" rel="noreferrer" class="${LINK_CLASSES}">${text}</a>`;
         }
-        // mailto: or internal app link.
-        return `<a href="${safeAttr}" class="${LINK_CLASSES}">${text}</a>`;
+        // mailto:, a same-page anchor, or an internal app link.
+        const newTab = hooks.appLinksInNewTab && !/^(#|mailto:)/i.test(safe) ? APP_LINK_NEW_TAB : "";
+        return `<a href="${safeAttr}"${newTab} class="${LINK_CLASSES}">${text}</a>`;
       },
       image({ href, title, text }: Tokens.Image) {
         // marked's `image` renderer is NOT overridden by the other custom
@@ -191,11 +199,13 @@ export function createCoreMarked(hooks: CoreMarkedHooks) {
           // Strip the first <p> wrapper (loose-list items wrap content in <p class="my-2">,
           // whose top margin detaches the number/bullet from its text).
           const inner = content.replace(/^<p[^>]*>([\s\S]*?)<\/p>/, "$1");
+          // `min-w-0`: without it this flex child is never narrower than its
+          // longest word, and a long address pushes the chat sideways (#6942).
           if (token.ordered) {
             const num = (typeof token.start === "number" ? token.start : 1) + i;
-            return `<div class="flex gap-2 my-0.5"><span class="text-muted-foreground shrink-0">${num}.</span><span>${inner}</span></div>`;
+            return `<div class="flex gap-2 my-0.5"><span class="text-muted-foreground shrink-0">${num}.</span><span class="min-w-0">${inner}</span></div>`;
           }
-          return `<div class="flex gap-2 my-0.5"><span class="text-muted-foreground shrink-0">&bull;</span><span>${inner}</span></div>`;
+          return `<div class="flex gap-2 my-0.5"><span class="text-muted-foreground shrink-0">&bull;</span><span class="min-w-0">${inner}</span></div>`;
         });
         return items.join("");
       },

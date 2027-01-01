@@ -26,7 +26,7 @@ const { POST } = await import("../route");
 function makeSlot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
   return {
     slotId: "draftContext",
-    acceptedArtifactExtensions: ["@cinatra-ai/blog-idea-artifact"],
+    acceptedArtifactExtensions: ["@example/topic-idea-artifact"],
     selectionMode: "interactive",
     resolutionMode: "override",
     minItems: 1,
@@ -41,7 +41,7 @@ function makeCandidate(id: string): ContextCandidate {
     artifactId: id,
     representationRevisionId: `${id}-rev`,
     semanticAssertionId: `${id}-sem`,
-    extension: "@cinatra-ai/blog-idea-artifact",
+    extension: "@example/topic-idea-artifact",
     sourceScope: "user",
     ownerId: "user-1",
   };
@@ -53,7 +53,7 @@ function makeRequest(): Request {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       parentRunId: "run-1",
-      parentPackageName: "@cinatra-ai/blog-draft-writer-agent",
+      parentPackageName: "@example/draft-writer-agent",
       slotId: "draftContext",
     }),
   });
@@ -70,8 +70,8 @@ describe("/api/context-resolve response shape", () => {
       run: { id: "run-1", orgId: "org-1", runBy: "user-1" },
       servedBy: "context_id",
       projectId: undefined,
-      trustedPackageName: "@cinatra-ai/blog-draft-writer-agent",
-      trustedSlotPackageName: "@cinatra-ai/blog-draft-writer-agent",
+      trustedPackageName: "@example/draft-writer-agent",
+      trustedSlotPackageName: "@example/draft-writer-agent",
     });
   });
 

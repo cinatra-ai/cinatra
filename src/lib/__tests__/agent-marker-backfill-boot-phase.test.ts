@@ -107,8 +107,8 @@ describe("engineering #418 — agent-marker-backfill prod boot phase (real surfa
 
   it("self-heals missing + stale markers so the wayflow loader mounts them, while never publishing an in-progress draft", async () => {
     // (a) MISSING marker — fresh install (the ossflywheel 5-of-6 case).
-    const oasA = { openapi: "3.1.0", metadata: { cinatra: { packageName: "@cinatra-ai/author-agent", packageVersion: "1.2.0" } } };
-    const dirA = await makeAgentDir("cinatra-ai", "author-agent", oasA);
+    const oasA = { openapi: "3.1.0", metadata: { cinatra: { packageName: "@cinatra-ai/flow-author-agent", packageVersion: "1.2.0" } } };
+    const dirA = await makeAgentDir("cinatra-ai", "flow-author-agent", oasA);
 
     // (b) STALE marker — oas.json edited after the marker (re-install / OAS change).
     const oasB = { openapi: "3.1.0", metadata: { cinatra: { packageName: "@cinatra-ai/blog-agent", packageVersion: "2.0.0" } } };
@@ -162,7 +162,7 @@ describe("engineering #418 — agent-marker-backfill prod boot phase (real surfa
     // The freshly-written marker for A carries the live oas.json hash + derived name.
     const markerA = JSON.parse(await readFile(join(dirA, PUBLISHED), "utf-8"));
     expect(markerA.oasSha256).toBe(sha256(await readFile(join(dirA, "cinatra", "oas.json"))));
-    expect(markerA.packageName).toBe("@cinatra-ai/author-agent");
+    expect(markerA.packageName).toBe("@cinatra-ai/flow-author-agent");
 
     // The in-progress draft was NOT published (no marker minted for it).
     expect(existsSync(join(dirC, PUBLISHED))).toBe(false);
@@ -173,8 +173,8 @@ describe("engineering #418 — agent-marker-backfill prod boot phase (real surfa
   });
 
   it("is idempotent + non-fatal on a second boot (re-install / restart): no further repairs, reload not re-triggered", async () => {
-    const oas = { openapi: "3.1.0", metadata: { cinatra: { packageName: "@cinatra-ai/author-agent", packageVersion: "1.0.0" } } };
-    const dir = await makeAgentDir("cinatra-ai", "author-agent", oas);
+    const oas = { openapi: "3.1.0", metadata: { cinatra: { packageName: "@cinatra-ai/flow-author-agent", packageVersion: "1.0.0" } } };
+    const dir = await makeAgentDir("cinatra-ai", "flow-author-agent", oas);
     expect(await loaderMarkerStatus(dir)).toBe("missing");
 
     // First boot heals it.
@@ -205,8 +205,8 @@ describe("engineering #418 — agent-marker-backfill prod boot phase (real surfa
     // agents and the widget-stream relay 404'd on the agent card.
     vi.stubEnv("CINATRA_RUNTIME_MODE", "development");
     DEV_FIXTURE_ROOT = await mkdtemp(join(tmpdir(), "dev-source-markers-"));
-    const oas = { openapi: "3.1.0", metadata: { cinatra: { packageName: "@cinatra-ai/wordpress-agent", packageVersion: "1.0.0" } } };
-    const devSlugDir = join(DEV_FIXTURE_ROOT, "cinatra-ai", "wordpress-agent");
+    const oas = { openapi: "3.1.0", metadata: { cinatra: { packageName: "@cinatra-ai/site-editor-agent", packageVersion: "1.0.0" } } };
+    const devSlugDir = join(DEV_FIXTURE_ROOT, "cinatra-ai", "site-editor-agent");
     await mkdir(join(devSlugDir, "cinatra"), { recursive: true });
     await writeFile(join(devSlugDir, "cinatra", "oas.json"), JSON.stringify(oas, null, 2));
     expect(await loaderMarkerStatus(devSlugDir)).toBe("missing");
@@ -221,8 +221,8 @@ describe("engineering #418 — agent-marker-backfill prod boot phase (real surfa
   it("outside development runtime the dev source tree is NOT touched", async () => {
     vi.stubEnv("CINATRA_RUNTIME_MODE", "production");
     DEV_FIXTURE_ROOT = await mkdtemp(join(tmpdir(), "dev-source-untouched-"));
-    const oas = { openapi: "3.1.0", metadata: { cinatra: { packageName: "@cinatra-ai/wordpress-agent", packageVersion: "1.0.0" } } };
-    const devSlugDir = join(DEV_FIXTURE_ROOT, "cinatra-ai", "wordpress-agent");
+    const oas = { openapi: "3.1.0", metadata: { cinatra: { packageName: "@cinatra-ai/site-editor-agent", packageVersion: "1.0.0" } } };
+    const devSlugDir = join(DEV_FIXTURE_ROOT, "cinatra-ai", "site-editor-agent");
     await mkdir(join(devSlugDir, "cinatra"), { recursive: true });
     await writeFile(join(devSlugDir, "cinatra", "oas.json"), JSON.stringify(oas, null, 2));
 

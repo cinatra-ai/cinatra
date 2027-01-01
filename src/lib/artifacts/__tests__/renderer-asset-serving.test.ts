@@ -18,7 +18,7 @@ const DIGEST = "a".repeat(128);
 
 function tuple(over: Partial<AdmittedClientBundleTuple> = {}): AdmittedClientBundleTuple {
   return {
-    packageName: "@cinatra-ai/json-artifact",
+    packageName: "@example/structured-note-artifact",
     slot: "detail",
     digest: DIGEST,
     entry: "client/detail.js",
@@ -44,7 +44,7 @@ describe("parseRendererAssetPath — round-trips the URL builder, fail-closed", 
       expect(res.parsed).toEqual({
         digest: DIGEST,
         slot: "detail",
-        packageName: "@cinatra-ai/json-artifact",
+        packageName: "@example/structured-note-artifact",
         entry: "client/detail.js",
       });
     }

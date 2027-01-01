@@ -70,7 +70,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
           "onCheckedChange={(checked) => autosave.onToggle?.(checked === true)}",
           "onSelect={(e) => e.preventDefault()}",
         ],
-        fileIncludes: ['<Switch checked={autosave.enabled} tabIndex={-1} aria-hidden="true" />'],
+        fileIncludes: ['<Switch checked={autosave.enabled} tabIndex={-1} aria-hidden="true" className="ml-auto" />'],
         evidence: [
           { file: "packages/chat/src/brokered-composer-inputs.tsx", text: "void patchChatCaptureConfig(enabled, transport);" },
         ],
@@ -221,7 +221,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 3,
     sites: [
       {
-        anchor: "name={`${provider.id}LoggingEnabled`}",
+        anchor: "name={loggingFieldName(provider.id)}",
         tag: "Checkbox",
         drawn: "checkbox",
         effect: "confirmed",
@@ -817,7 +817,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 0,
     sites: [
       {
-        anchor: 'placeholder="e.g. Q3 outbound campaign"',
+        anchor: "<Input",
         tag: "Input",
         drawn: "no checkbox",
         effect: "none",
@@ -922,6 +922,11 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         fileIncludes: ['const mod = (await import("cron-parser")) as unknown as CronParserModule;', "const candidates = [mod.CronExpressionParser, mod.default?.CronExpressionParser, mod.default];"],
       },
     ],
+    loads: {
+      count: 1,
+      modules: "cron-parser",
+      reading: "the parser of repeated times, loaded where the list of schedules works out the next start and handed to resolveCronParser: it draws nothing",
+    },
   },
   {
     file: "packages/agents/src/verdaccio/client.ts",
@@ -990,10 +995,11 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
   { file: "src/lib/better-auth-org-hooks.ts", tokens: 0, sites: [], loads: { count: 1, modules: "drizzle-orm", reading: "the database query library loaded beside the auth database for its eq operator, read by name: it draws nothing" } },
   { file: "src/lib/organization-archive-guard.ts", tokens: 0, sites: [], loads: { count: 1, modules: "drizzle-orm", reading: "the database query library loaded beside the auth database for its eq operator, read by name: it draws nothing" } },
   { file: "src/lib/organization-dispatch-policy.ts", tokens: 0, sites: [], loads: { count: 3, modules: "drizzle-orm", reading: "the database query library loaded beside the auth database for its sql template tag, read by name in three queries: it draws nothing" } },
-  { file: "src/lib/generated/artifact-renderers.ts", tokens: 0, sites: [], loads: { count: 41, modules: "@cinatra-ai/[a-z0-9-]+-artifacts?/src/renderers/[a-z-]+", reading: EXTENSION_LOADS } },
+  { file: "src/lib/generated/artifact-renderers.ts", tokens: 0, sites: [], loads: { count: 43, modules: "@cinatra-ai/[a-z0-9-]+-artifacts?/src/renderers/[a-z-]+", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/chat-views.ts", tokens: 0, sites: [], loads: { count: 1, modules: "@cinatra-ai/[a-z0-9-]+-artifact/src/views/[a-z-]+", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/connector-setup-pages.ts", tokens: 0, sites: [], loads: { count: 23, modules: "@cinatra-ai/[a-z0-9-]+-connector/(?:setup|settings)-page", reading: EXTENSION_LOADS } },
-  { file: "src/lib/generated/extensions.server.ts", tokens: 0, sites: [], loads: { count: 88, modules: "@cinatra-ai/[a-z0-9-]+(?:/[a-z0-9-]+)*", reading: EXTENSION_LOADS } },
+  { file: "src/lib/generated/extensions.client.tsx", tokens: 0, sites: [], loads: { count: 1, modules: "@cinatra-ai/[a-z0-9-]+-connector/connect-window", reading: EXTENSION_LOADS } },
+  { file: "src/lib/generated/extensions.server.ts", tokens: 0, sites: [], loads: { count: 90, modules: "@cinatra-ai/[a-z0-9-]+(?:/[a-z0-9-]+)*", reading: EXTENSION_LOADS } },
   { file: "src/lib/generated/webhooks.server.ts", tokens: 0, sites: [], loads: { count: 2, modules: "@cinatra-ai/[a-z0-9-]+-connector/src/webhooks/[a-z-]+", reading: EXTENSION_LOADS } },
 ];
 

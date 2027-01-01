@@ -161,7 +161,7 @@ describe("the shipped files read from a whole tree without npm", () => {
 
   it.each([
     [["cinatra"]], [["cinatra/"]], [["./cinatra", "./lib"]], [["/cinatra", "/lib/"]], [["cinatra", "lib/**"]], [["cinatra", "lib/*"]],
-    [["cinatra", "lib/deep"]], [["cinatra", "run.mjs"]], [["cinatra", "Tools"]],
+    [["cinatra", "lib/deep"]], [["cinatra", "run.mjs"]], [["cinatra", "Tools"]], [[]],
   ])("the same verdict as CI for files %j", (files) => {
     const r = readings({ files });
     expect(r.install).toEqual(r.ci);

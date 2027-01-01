@@ -28,7 +28,7 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  */
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
-const PKG = "@cinatra-ai/blog-idea-generator-agent";
+const PKG = "@example/topic-finder-agent";
 
 /** The fan-out declaration the fixture compile returns (the shape the real
  * blog-idea-generator agent declares: one member-mode fan-out binding). */
@@ -38,14 +38,14 @@ const FAN_OUT_DECLARATION = {
       nodeId: "endNode",
       outputId: "ideas",
       binding: {
-        extension: "@cinatra-ai/blog-idea-artifact",
+        extension: "@example/topic-idea-artifact",
         contentFrom: "ideas",
         declaredMime: "text/plain",
         fanOut: { mode: "member", titleFrom: "first-line", titlePrefix: "Title:" },
       },
     },
   ],
-  producesRefs: [{ extension: "@cinatra-ai/blog-idea-artifact" }],
+  producesRefs: [{ extension: "@example/topic-idea-artifact" }],
 };
 
 /** Swapped per-case so a compile with no readable sibling manifest can be driven. */

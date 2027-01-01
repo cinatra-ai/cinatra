@@ -2,10 +2,8 @@ import { Suspense, type ReactNode } from "react";
 import { ConnectorSetupPage } from "@cinatra-ai/sdk-ui/connector-setup-page";
 import type { SchemaConfigSurface } from "@/lib/extension-schema-config";
 import { SchemaConfigConnectorForm } from "@/components/extensions/schema-config-connector-form";
-import {
-  ConnectorStatusProbeCard,
-  type ConnectorReadinessReading,
-} from "@/components/extensions/connector-status-probe-card";
+import { ConnectorStatusProbeCard } from "@/components/extensions/connector-status-probe-card";
+import type { ConnectorReadinessReading } from "@/components/extensions/connector-connection-state";
 import { InstallActivateCta } from "@/components/extensions/install-activate-cta";
 import { SearchParamToast, type SearchParamToastConfig } from "@/components/search-param-toast";
 
@@ -80,10 +78,8 @@ export type SchemaConfigConnectorSetupProps = {
   initialValues: React.ComponentProps<typeof SchemaConfigConnectorForm>["initialValues"];
   /** The connector's OWN declared status-probe action id, when it declares one. */
   statusProbeActionId?: string;
-  /** Host readiness seed — `resolveConnectorBadgeState().connected`. */
-  connected: boolean;
-  /** Host readiness seed — the richer connected label (e.g. a count). */
-  connectedLabel?: string;
+  /** What `resolveConnectorBadgeState` read for this load or refresh. */
+  reading: ConnectorReadinessReading;
   /** The host readiness road Check re-runs for a connector with no declared probe. */
   recheck?: () => Promise<ConnectorReadinessReading>;
   /**
@@ -123,8 +119,7 @@ export function SchemaConfigConnectorSetup({
   isAdmin,
   initialValues,
   statusProbeActionId,
-  connected,
-  connectedLabel,
+  reading,
   recheck,
   sharing,
   sharingStandalone,
@@ -152,13 +147,11 @@ export function SchemaConfigConnectorSetup({
           // card lifts it out of the fields column so the same probe never
           // renders twice.
           {...(statusProbeActionId ? { omitFieldKinds: ["status-probe" as const] } : {})}
-          initialConnected={connected}
+          reading={reading}
           aside={
             <ConnectorStatusProbeCard
               installId={installId}
               actionId={statusProbeActionId}
-              initialConnected={connected}
-              connectedLabel={connectedLabel}
               recheck={recheck}
             />
           }
