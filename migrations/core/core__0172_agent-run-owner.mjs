@@ -1,4 +1,4 @@
-// core__0173 — whom an agent run belongs to, and its second limit (cinatra#7661).
+// core__0172 — whom an agent run belongs to, and its second limit (cinatra#7661).
 // Operator-upgrade twin of `agentRunOwnerSchemaQueries`
 // (src/lib/agent-run-created-at-schema.ts), shipped in the SAME change.
 //

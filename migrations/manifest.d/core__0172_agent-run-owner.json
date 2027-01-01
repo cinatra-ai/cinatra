@@ -1,6 +1,6 @@
 {
-  "seq": "0173",
-  "file": "core/core__0173_agent-run-owner.mjs",
+  "seq": "0172",
+  "file": "core/core__0172_agent-run-owner.mjs",
   "summary": "Add the nullable owner and second limit of a run to agent_runs, and a trigger that refuses a later change (cinatra#7661). Existing rows remain unchanged.",
   "destructive": false,
   "tables": ["agent_runs"]

@@ -237,7 +237,7 @@ type RunPlace = { level: (typeof RUN_PLACES)[number]; id: string | null };
 
 /** The stored owner of a run and its second limit (cinatra#7661). All null: the run has no stored owner. */
 export type RunOwner = {
-  ownerLevel: "organization" | "team" | "project" | "user" | null;
+  ownerLevel: RunPlace["level"] | null;
   ownerId: string | null;
   limitLevel: "workspace_admins" | "team" | null;
   limitId: string | null;
@@ -263,8 +263,8 @@ export function readRunStartPlace(raw: unknown): RunPlace | null {
  * agent installed for "Workspace: Admins only", and the team for an agent of a
  * team whose run belongs to a project: a project has members from outside it.
  *
- * A run without a start place gets no owner, and so does a run that would belong
- * to the workspace. A place in another organization lies outside. Who may see or
+ * A run without a start place gets no owner. A run that would belong to the
+ * workspace gets none yet. A place in another organization lies outside. Who may see or
  * start the agent is a setting and no part of this.
  */
 export function deriveRunOwner(input: {

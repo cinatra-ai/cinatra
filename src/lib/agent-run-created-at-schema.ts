@@ -275,7 +275,7 @@ export function agentRunModelSchemaQueries(schemaName: string): { text: string }
 // Whom a run belongs to, and its second limit (cinatra#7661): written with the run
 // and fixed from then on. Nullable, no backfill. The trigger refuses a change of any
 // of the four; an update that writes the same value again passes.
-// Operator-upgrade twin: migrations/core/core__0173.
+// Operator-upgrade twin: migrations/core/core__0172.
 export function agentRunOwnerSchemaQueries(schemaName: string): { text: string }[] {
   const s = schemaName.replaceAll('"', '""');
   return [

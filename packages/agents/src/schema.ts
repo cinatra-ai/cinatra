@@ -497,7 +497,7 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // Whom the run belongs to, and its second limit (cinatra#7661), decided once
   // when the run is created (decideRunOwner); a trigger refuses a change. All four
   // NULL: no stored owner. limit_level is `workspace_admins` (no id) or `team`.
-  // DDL: agentRunOwnerSchemaQueries + core__0173.
+  // DDL: agentRunOwnerSchemaQueries + core__0172.
   ownerLevel: text("owner_level"),
   ownerId: text("owner_id"),
   limitLevel: text("limit_level"),
