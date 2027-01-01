@@ -84,6 +84,8 @@ describe("readNotInstalledDependencies", () => {
   it.each([
     { kind: "git-ref", ref: "https://someone:made-up-token@git.example/repo.git" },
     { kind: "git-ref", ref: "main" },
+    { kind: "git-ref", ref: "1234567" },
+    { kind: "semver-range", range: `1.0.0${" || 1.0.0".repeat(60)}` },
     { kind: "semver-range", range: "git+https://someone:made-up-token@git.example/repo.git" },
     { kind: "exact", version: "made-up-token" },
   ])("names a missing dependency without the text that is no version: %j", async (versionConstraint) => {
@@ -92,7 +94,7 @@ describe("readNotInstalledDependencies", () => {
     });
   });
 
-  it.each(["https://someone:made-up-token@git.example/repo.git", "/srv/made-up/store", "../made-up", "@acme/wish\nmade up"])(
+  it.each(["https://someone:made-up-token@git.example/repo.git", "/srv/made-up/store", "../made-up", "@acme/wish\nmade up", `@acme/${"a".repeat(209)}`])(
     "says that nobody could look when the name of a missing dependency is no package name: %j",
     async (name) => {
       expect(await read(manifestOf(edge(name, "runtime", "optional"), edge("@acme/wish", "runtime", "optional")))).toEqual({

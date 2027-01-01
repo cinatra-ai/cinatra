@@ -391,7 +391,7 @@ export type NotInstalledDependencies = {
   notInstalledDependencies?: Array<
     Pick<ExtensionDependency, "packageName" | "edgeType" | "requirement"> & {
       kind: string | null;
-      /** The version or range the package asks for. Absent for a Git reference and any other text. */
+      /** The version or range the package asks for. Absent for a Git reference, and for a text that is neither or has more than 500 characters. */
       version?: string;
     }
   >;
@@ -434,11 +434,13 @@ export async function readNotInstalledDependencies(
     const missing = edges.filter((edge) => !installed(edge.packageName));
     if (anchor.ownerLevel === "workspace" && missing.some((edge) => (edge.kind ?? "agent") === "agent")) return notRead;
     // Name and version are text of the package, which can be an address with a credential or a path.
-    if (missing.some((edge) => !NPM_PACKAGE_NAME_RE.test(edge.packageName))) throw new Error("the name of a dependency is no package name");
+    if (missing.some((edge) => edge.packageName.length > 214 || !NPM_PACKAGE_NAME_RE.test(edge.packageName))) throw new Error("the name of a dependency is no package name");
     const { isValidVersionRange } = await import("@cinatra-ai/registries");
     const versionOf = (edge: ExtensionDependency) => {
+      // A commit id of digits only reads as a version.
+      if (edge.versionConstraint.kind === "git-ref") return {};
       const version = versionConstraintToRange(edge.versionConstraint);
-      return isValidVersionRange(version) ? { version } : {};
+      return version.length <= 500 && isValidVersionRange(version) ? { version } : {};
     };
     return {
       notInstalledDependencies: missing.map((edge) => ({
