@@ -105,6 +105,7 @@ const UNREADABLE: [string, Record<string, unknown>, Record<string, string>, stri
   ["a file that only the old field names", { license: null, licenses: "SEE LICENSE IN terms.txt" }, { LICENSE: HEADER_TEXT, "terms.txt": TERMS }, "terms.txt", ["LICENSE"], "takes"],
   ["a file after the header the old field UNLICENSED stands beside", { licenses: "UNLICENSED" }, { COPYING: TERMS, LICENSE: HEADER_TEXT }, "COPYING", ["LICENSE"], "takes"],
   ["a license file before a good header", { licenses: "MIT" }, { LICENSE: TERMS, COPYING: HEADER_TEXT }, "LICENSE", ["LICENSE"], "refuses"],
+  ["a license file before a good header, without any license field", {}, { LICENSE: TERMS, COPYING: HEADER_TEXT }, "LICENSE", ["LICENSE"], "refuses"],
   ["a license file behind a good header", { licenses: "MIT" }, { LICENSE: HEADER_TEXT, "LICENSE.md": TERMS }, "LICENSE.md", ["LICENSE"], "takes"],
   ["a license file beside an entry that needs none", { license: "MIT" }, { LICENSE: TERMS }, "LICENSE", [], "takes"],
 ];

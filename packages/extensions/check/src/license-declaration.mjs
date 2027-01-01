@@ -38,8 +38,7 @@ function declaredFindings(pkg) {
  * is the one way a file of it is read, and gives its bytes. A read that fails is thrown on.
  */
 export function licenseDeclarationFindings(pkg, paths, readBytes) {
-  // A package without any license field is asked for one, whatever its files say.
-  if (pkg?.cinatra?.kind === "agent" && (pkg.license !== undefined || pkg.licenses !== undefined)) return agentFindings(pkg, paths, readBytes);
+  if (pkg?.cinatra?.kind === "agent") return agentFindings(pkg, paths, readBytes);
   const declared = declaredFindings(pkg);
   if (declared.length > 0) return declared;
 
@@ -66,11 +65,14 @@ function agentFindings(pkg, paths, readBytes) {
     isFile: (name) => names.includes(name),
     bytes: (name) => Buffer.from(readBytes(name)),
   });
+  const declared = declaredFindings(pkg);
+  // A package without any license field is asked for one, also where the import takes a header.
+  // The decision is taken first all the same: a file it cannot read ends the run, as it ends the import.
+  if (pkg.license === undefined && pkg.licenses === undefined) return declared;
   if (verdict.tier !== "reject") return [];
   const refused = (rule) => finding(rule, `The import of an agent file refuses this package. ${verdict.message}`);
   if (verdict.reason === "no-text") return refused("manifest.license-file-missing");
   // What package.json alone shows stands where it says why.
-  const declared = declaredFindings(pkg);
   if (pkg.license === undefined || pkg.license === null || pkg.license === "") {
     // No license header the import takes, and it never reads the old field "licenses".
     return declared.some(({ rule }) => rule === "manifest.license-missing") ? declared : refused("manifest.license-missing");
