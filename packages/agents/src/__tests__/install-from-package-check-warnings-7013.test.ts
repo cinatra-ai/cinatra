@@ -28,6 +28,12 @@ vi.mock("../materialize-agent-package", () => ({
 }));
 vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: async () => ({ ok: true }) }));
 
+const limit = vi.hoisted(() => ({ ms: null as null | number }));
+vi.mock("../../../extensions/check/src/supervise.mjs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../../extensions/check/src/supervise.mjs")>();
+  return { ...real, superviseThread: ((prepare, { timeoutMs }) => real.superviseThread(prepare, { timeoutMs: limit.ms ?? timeoutMs })) as typeof real.superviseThread };
+});
+
 import { captureOutput } from "../../../../src/lib/__tests__/helpers/captured-output";
 import { installAgentFromPackage } from "../install-from-package";
 
@@ -133,6 +139,18 @@ describe("the direct install of an agent from the registry (cinatra#7013)", () =
       serve({ "README.md": "a".repeat(4 * 1024 * 1024) });
       expect(await install()).toEqual({ state: "could-not-run" });
       expect(output.ofTheCheck()).toEqual([line("could not run at README.md; this is no clean result")]);
+    });
+
+    // red-first-expect: to deeply equal { state: 'stopped-after-20-seconds' }
+    it("says that the look was stopped, and installs the agent", async () => {
+      serve({}, (manifest) => void delete manifest.license);
+      limit.ms = 1;
+      try {
+        expect(await install()).toEqual({ state: "stopped-after-20-seconds" });
+      } finally {
+        limit.ms = null;
+      }
+      expect(output.ofTheCheck()).toEqual([line("stopped after 20 seconds; this is no clean result")]);
     });
 
     // A line says what the check found. It is no word about the installation, which a later step can still refuse.

@@ -386,6 +386,8 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
           "src/lib/__tests__/support/connector-behaviour/child.ts",
           "src/lib/__tests__/support/connector-behaviour/headers.ts",
           "scripts/**/*.{ts,mjs,mts,js}!",
+          // Started as a process of its own by the check service.
+          "docker/extension-check/follow-imports.mjs!",
           ...withoutTests,
         ],
         project: ["src/**/*.{ts,tsx}!", "scripts/**/*.{ts,mjs,mts,js}!", ...withoutTests],

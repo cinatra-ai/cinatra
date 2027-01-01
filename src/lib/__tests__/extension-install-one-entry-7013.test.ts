@@ -2,7 +2,7 @@
 // package, and what does not refuse there stands in one list. That each refusal is
 // the same as before is held by the tests beside this one.
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
@@ -35,8 +35,10 @@ describe("the rules that refuse no install", () => {
   });
 });
 
-/** All that the install gate may take from the check package. Of the rules it is `packageFindings` alone. */
+/** All that the install gate, with the reading it starts in a thread, may take from the check package. Of the rules it is `packageFindings` alone. */
 const TAKEN_FROM_THE_CHECK: Record<string, string> = {
+  HEAP_LIMIT_MB: "the limit for the memory of the thread",
+  RUN_TIME_LIMIT_MS: "the time after which the thread is ended",
   FILE_LIST_RULES: "names of rules, for the list of settings",
   MORE_ROLE_RULES: "names of rules, for the list of settings",
   RULES_BY_PART: "names of rules, for the list of settings",
@@ -49,10 +51,11 @@ const TAKEN_FROM_THE_CHECK: Record<string, string> = {
   loadTypeScriptParser: "hands the application's parser to the rules",
   packageFindings: "the one entry",
   packageTree: "the files of the package: an input of the entry",
+  superviseThread: "ends the thread and gives its one answer; it runs no rule",
 };
 
 /**
- * Every name that a source takes from the shared rules by a named import. A string that names
+ * Every name, once, that a source takes from the shared rules by a named import. A string that names
  * one of their files anywhere else (`require`, `import()`, a re-export, a namespace) counts as all of it.
  */
 function takenFromTheRules(source: string): string[] {
@@ -66,11 +69,16 @@ function takenFromTheRules(source: string): string[] {
     ts.forEachChild(node, visit);
   };
   visit(ts.createSourceFile("source.ts", source, ts.ScriptTarget.Latest, true));
-  return names.sort();
+  return [...new Set(names)].sort();
 }
 
 describe("the one entry", () => {
-  const gateSource = readFileSync(new URL("../extension-kind-role-install-gate.ts", import.meta.url), "utf8");
+  // The gate and the two files of its thread. Without the file of the reading, `formatFindings` is not found below.
+  const gateSource = ["extension-kind-role-install-gate.ts", "extension-install-check-worker.mjs", "extension-install-check-reading.mjs"]
+    .map((file) => new URL(`../${file}`, import.meta.url))
+    .filter((file) => existsSync(file))
+    .map((file) => readFileSync(file, "utf8"))
+    .join("\n");
 
   // red-first-expect: to deeply equal [ 'FILE_LIST_RULES'
   it("is the only one of the names that the install gate imports from the check package that runs its rules", () => {

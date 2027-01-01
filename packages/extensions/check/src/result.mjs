@@ -1,3 +1,5 @@
+import { IMPORT_STEP_FIXES } from "./import-findings.mjs";
+
 // These declarations are checked even on packages that must omit them.
 const viewFix = (action) => `Remove cinatra.views from agents and assistants. Elsewhere ${action}`;
 const providerFix = (action) => `Remove cinatra.llmProvider from artifacts. Elsewhere ${action}`;
@@ -5,6 +7,7 @@ const uiFix = (action) => `In a connector or artifact, remove the stray cinatra/
 
 // Some rules report several faults. Their detail names the affected field or file.
 export const FIXES = Object.freeze({
+  ...IMPORT_STEP_FIXES,
   "files.too-many-entries": "Reduce the package to at most 20,000 files.",
   "files.file-too-large": "Shrink each oversized file to at most 64 MiB or omit it if unused.",
   "files.total-too-large": "Reduce the combined size of the files to at most 128 MiB.",
@@ -55,6 +58,9 @@ export const FIXES = Object.freeze({
   "flow.model-step-without-model": "In cinatra/oas.json, write the data of the named step as an object and add cinatra_llm to it, an object with the preferredProvider, the preferredModel and any capabilityRequired that metadata.cinatra.llm of the flow states.",
   "flow.model-step-without-toolboxes": "In cinatra/oas.json, write the data of the named step as an object and add toolbox_ids to it, a list of the toolboxes that metadata.cinatra.toolboxes of the flow names.",
   "flow.step-tools-invalid": "In cinatra/oas.json, keep metadata.cinatra.tools only on steps that call the model, as a list of different tool names in lower case without blanks, and give each of these steps its own id. Remove it from every other step.",
+  "flow.step-inputs-not-as-used": "In cinatra/oas.json, let the inputs of the named step hold each name that a plain placeholder like {{ name }} uses in its address, data, query or headers, and no other name. Connect each input you add with a DataFlowEdge or give it a default. For a value used only in a longer expression, add the comment {# pyagentspec-input-hint: {{ name }} #} beside it.",
+  "flow.placeholder-condition-form": "In cinatra/oas.json, write the condition in the named placeholder as {{ a if c else b }}, without a question mark and a colon. For a name used only there that the step lists in its inputs, add the comment {# pyagentspec-input-hint: {{ name }} #} beside it.",
+  "flow.number-default-whole": "In cinatra/oas.json, give the named property the type integer, or a default with a fraction such as 0.5.",
   "flow.old-field": "In cinatra/oas.json, remove the named field. At the root, component_type names the kind of the document. Write the instructions of an agent in the system_prompt of its Agent component.",
   "flow.agent-step-field-invalid": "In cinatra/oas.json, correct the named field in metadata.cinatra of the step. hitlOwnedBy is childAgent or self, requiresApproval is true or false without quotation marks, and a2uiSurfaceIdOverride stands only beside hitlOwnedBy with the value childAgent.",
   "flow.reference-without-target": "In cinatra/oas.json, correct the name in $component_ref, or add the named component to the $referenced_components of the innermost flow around the reference that has its own $referenced_components. Such a flow does not see the components of a flow around it.",
@@ -132,12 +138,13 @@ export const FIXES = Object.freeze({
   "manifest.agent-field-invalid": "Write the named field in the cinatra block of package.json with a value of the form that the finding states.",
   "manifest.agent-graph-not-in-package": "Leave cinatra.executionProvider out, and describe what the agent does as a flow in cinatra/oas.json.",
   "manifest.agent-top-level-dependencies": "Take dependencies out of package.json, and list the extensions that the agent needs in cinatra.dependencies.",
-  "manifest.agent-missing-oas": "Move an old definition in cinatra/agent.json or agent.json to cinatra/oas.json; do not only delete it. With no definition at all, ship valid JSON at cinatra/oas.json or declare an assistant in cinatra/config.json.",
+  "manifest.agent-missing-oas": "Move an old definition in cinatra/agent.json or agent.json to cinatra/oas.json; do not only delete it. With no definition at all, ship valid JSON at cinatra/oas.json.",
   "manifest.agent-oas-invalid-json": "Write cinatra/oas.json as a valid JSON file.",
   "manifest.agent-oas-unpublished": "Include cinatra/oas.json in the published files and remove any matching exclusion.",
   "manifest.agent-assistant-config-unpublished": "Include cinatra/config.json in the published files and remove any matching exclusion.",
   "manifest.agent-assistant-config-invalid": "Repair the JSON in cinatra/config.json. For an assistant adapt {\"formatVersion\":1,\"assistant\":{\"abiVersion\":1,\"displayName\":\"Helper\",\"preferredTag\":\"helper\",\"persona\":\"Help\",\"skillBundle\":[],\"launch\":{\"kind\":\"local\"},\"delivery\":{\"kind\":\"host-runtime\"}}}.",
   "manifest.agent-assistant-executor-exclusive": "Remove the access block from the assistant’s cinatra/config.json.",
+  "manifest.agent-assistant-without-oas": "Ship the flow of the agent as cinatra/oas.json in the published files. An assistant without a flow cannot be installed yet.",
   "manifest.agent-llm-requirements-malformed": "List one or more objects in cinatra.llmRequirements with only preferredProvider (a lowercase id like example-ai), capabilityRequired from the listed options, or both.",
   "manifest.agent-llm-requirements-missing": "Add cinatra.llmRequirements to package.json with one item for each different need the flow states in metadata.cinatra.llm or in the cinatra_llm settings of a model step, holding the preferredProvider, the capabilityRequired or both as they stand there.",
   "manifest.agent-llm-requirements-differs": "Make cinatra.llmRequirements in package.json state the needs that cinatra/oas.json states, one item for each different pair of preferredProvider and capabilityRequired, or remove it if the flow states none.",

@@ -498,21 +498,27 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     }
   });
 
-  it("passes a valid config-only assistant that publishes cinatra/config.json, fully clean (#4920)", () => {
+  // An agent that declares an assistant and publishes no flow also gets this warning (cinatra#7704).
+  const NOT_INSTALLABLE = "manifest.agent-assistant-without-oas";
+  /** The clean result of such an agent: the warning and nothing else. */
+  const withWarningOnly = (result) => ({
+    blocking: result.blocking,
+    known: result.known,
+    advisory: result.advisory.map((f) => f.rule),
+    conform: result.conform,
+  });
+  const WARNING_ONLY = { blocking: [], known: [], advisory: [NOT_INSTALLABLE], conform: true };
+
+  it("passes a valid config-only assistant that publishes cinatra/config.json, with the warning that it cannot be installed (#4920, #7704)", () => {
     const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG) }));
-    expect({ blocking: result.blocking, known: result.known, advisory: result.advisory, conform: result.conform }).toEqual({
-      blocking: [],
-      known: [],
-      advisory: [],
-      conform: true,
-    });
+    expect(withWarningOnly(result)).toEqual(WARNING_ONLY);
   });
 
   it("fails an assistant block the product's schema rejects (#4920)", () => {
     const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }) }));
     expect(result.conform).toBe(false);
     const found = agentFindings(result);
-    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-invalid"]);
+    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-invalid", NOT_INSTALLABLE]);
     expect(found[0].detail).toContain("assistant.abiVersion");
   });
 
@@ -521,7 +527,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
       agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG) }, ["README.md"]),
     );
     expect(result.conform).toBe(false);
-    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-unpublished"]);
+    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-unpublished", NOT_INSTALLABLE]);
   });
 
   it("fails an agent package whose cinatra/config.json does not parse and has no cinatra/oas.json (#4920)", () => {
@@ -538,18 +544,14 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify({ ...VALID_ASSISTANT_CONFIG, access: ACCESS }) }));
     expect(result.conform).toBe(false);
     const found = agentFindings(result);
-    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-executor-exclusive"]);
+    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-executor-exclusive", NOT_INSTALLABLE]);
     expect(found[0].detail).toContain("both an assistant block and an access block");
   });
 
   it("keeps an assistant config clean when its access block is null or absent (#4920)", () => {
     for (const config of [{ ...VALID_ASSISTANT_CONFIG, access: null }, VALID_ASSISTANT_CONFIG]) {
       const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify(config) }));
-      expect({ blocking: result.blocking, known: result.known, advisory: result.advisory }).toEqual({
-        blocking: [],
-        known: [],
-        advisory: [],
-      });
+      expect(withWarningOnly(result)).toEqual(WARNING_ONLY);
     }
   });
 
@@ -577,7 +579,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     const result = gateOver(
       agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG), "agent.json": JSON.stringify({ formatVersion: 2 }) }),
     );
-    expect(cleanOf(result)).toEqual(CLEAN);
+    expect(withWarningOnly(result)).toEqual(WARNING_ONLY);
   });
 
   // Catches a rule that judges a draft in the folder that does not ship.
@@ -586,7 +588,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
       "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG),
       "cinatra/oas.json": JSON.stringify({ metadata: { cinatra: { contextSlots: "no list" } } }),
     };
-    expect(cleanOf(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(CLEAN);
+    expect(withWarningOnly(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(WARNING_ONLY);
     const published = gateOver(agentFixture(files));
     expect(published.conform).toBe(false);
     expect(published.blocking.map((f) => f.rule)).toContain("manifest.context-slots-invalid");
@@ -599,7 +601,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
       "cinatra/oas.json": FLOW.replace('"Flow"', '"Flow","note":"{{INTERNAL_URL}}"'),
     };
     // red-first-expect: to deeply equal
-    expect(cleanOf(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(CLEAN);
+    expect(withWarningOnly(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(WARNING_ONLY);
     const published = cleanOf(gateOver(agentFixture(files)));
     expect({ ...published, advisory: published.advisory.map((f) => f.rule) }).toEqual({ ...CLEAN, advisory: ["flow.environment-placeholder"] });
   });
@@ -636,10 +638,10 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     expect(cleanOf(result)).toEqual(CLEAN);
   });
 
-  it("reports only the unpublished finding for an unpublished, invalid assistant block (#4920)", () => {
+  it("reports the unpublished finding, and none of the schema, for an unpublished, invalid assistant block (#4920)", () => {
     const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }) }, ["README.md"]));
     expect(result.conform).toBe(false);
-    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-unpublished"]);
+    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-unpublished", NOT_INSTALLABLE]);
   });
 
   it("fails a published cinatra/config.json that does not parse, also beside a published cinatra/oas.json (#4920)", () => {

@@ -486,16 +486,19 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      about a finished package judge no repository and no uploaded archive. What
      that finds is returned as warnings (`checkWarnings`). A reading that fails,
      and one that would open more than 4 MiB of files, are returned as
-     `could-not-run`. None of it stops an installation. When that
+     `could-not-run`. The rules run in a thread of their own
+     (`src/lib/extension-install-check-worker.mjs`), which is ended after 20
+     seconds; that is returned as `stopped-after-20-seconds`. None of these
+     answers stops an installation. When that
      reading ends, the server log has one line for each warning, with the package
      name and version, the rule id and, where the warning names a file of the
      package, that file (a warning about the limits of the file list has none, and
-     is written for a refused package too), and one for `could-not-run`, with the
-     file or the folder it stopped at where the failure says it. A line says what the check found: it
+     is written for a refused package too), one for `could-not-run`, with the
+     file or the folder it stopped at where the failure says it, and one for a
+     reading that was stopped. A line says what the check found: it
      stands also when a later step refuses the package. The sentence of a rule,
      which can quote a file of the package, is only in the result. No screen shows
-     `checkWarnings` yet. A time limit for that reading is a later step of
-     cinatra#7013.
+     `checkWarnings` yet.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
@@ -654,6 +657,34 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      component of the flow around it, a reference from a component that is no `Flow` but holds its own
      `$referenced_components`, and an object in the data of a step that looks like a
      reference.
+     Three more (cinatra#7021, `agent-flow-runtime.mjs`) name what the flow service
+     does not load or run, and what only the roads on which an agent is written refuse
+     before that. `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) reads the root flow
+     and each flow below it, in `$referenced_components` or `subflow`: it compares the
+     declared inputs of each ApiNode in the flow's own `$referenced_components` with
+     the names of its plain placeholders, in each text and key of its `url`,
+     `http_method`, `api_spec_uri`, `data`, `query_params` and `headers`. It takes
+     placeholders in quoted texts, comments and raw blocks too, as the flow service
+     does. `flow.placeholder-condition-form` (OAS-RUNTIME-002) reads each text and key
+     of the document. A question mark or a colon in a quoted text, a comment or a raw
+     block is no part of a condition. A condition is also found when it holds braces
+     or a quoted brace, as in `{{ ready ? {} : fallback }}`.
+     `flow.number-default-whole` (OAS-RUNTIME-003) reads each object with a title and
+     a type. Limits: an ApiNode without a list of inputs is right by itself; one
+     written in place, one in a flow that a step written in place in `nodes` holds,
+     and one in a flow of another type than `Flow` are not compared (a later stage); a
+     title that stands twice in a list is not named. `{{CINATRA_BASE_URL}}` written
+     with a JSON escape for one of its letters passes, although the loader does not
+     fill it in. A condition whose text between backticks holds further backticks is
+     not always found, nor one behind a part of the template that never ends or that
+     holds an apostrophe or quote sign outside a quoted text; one in a statement (`{%
+     … %}`) is not looked for. They warn for some flows that the flow service may
+     take: an ApiNode that no flow lists in its `nodes`, a condition in a text that no
+     step fills in, such as a description, an object in a payload that has the form of
+     such a property, and a default written `10.0`, which is read as the whole number
+     10. The next stage is OAS-RUNTIME-004 (the run id of a step) and OAS-RUNTIME-005
+     (the outputs of the end step), which today only the roads on which an agent is
+     written run.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item`, `flow.publish-item-not-sent`,
@@ -1910,6 +1941,16 @@ functions of its own; the check says it before.
 Only the first of these rules says something about a field that is not there. Another
 `cinatra.executionProvider` is not judged: which ones an installation runs is a matter of the
 instance. The members of `produces`, `consumes` and `lifecycle` are not read.
+
+**An agent that only declares an assistant** (`cinatra/config.json` with an `assistant`
+block and no published `cinatra/oas.json`). No install road makes an agent of it: an upload
+and a repository refuse the package at intake (`resolveSuppliedPackageTree`), and an
+install from the registry fails when the agent is built from its flow
+(`buildAgentTemplateInstallSeed`). The check says
+`manifest.agent-assistant-without-oas`: a warning in a repository check, an error in a
+submission. The gate of an installation refuses nothing for it and writes it to the server
+log with its other warnings; the refusal stays where it was. The rule goes, or narrows,
+when the installation learns the form (cinatra#1876).
 
 **Stated limits.**
 
