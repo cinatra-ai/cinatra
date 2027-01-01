@@ -4,6 +4,9 @@
 
 const LICENSE_TEXT = "Terms of the made-up license.\n";
 const HEADER = "SPDX-License-Identifier: MIT\n";
+const UNKNOWN = "SPDX-License-Identifier: Made-Up\n";
+// "SEE LICENSE IN" a file of a name that never holds the text, beside that file.
+const never = (name, connector) => [`SEE LICENSE IN ${name}, which never holds the text`, { license: `SEE LICENSE IN ${name}` }, { [name]: LICENSE_TEXT }, ["manifest.license-file-missing"], connector, "refuses"];
 
 /**
  * [case, the license fields of package.json, further files, the rules the check reports for an agent, and for a connector,
@@ -31,6 +34,11 @@ export const LICENSE_CASES = [
   ["SEE LICENSE IN a file that is not there", { license: "SEE LICENSE IN terms.txt" }, {}, ["manifest.license-file-missing"], ["manifest.license-file-missing"], "refuses"],
   ["SEE LICENSE IN a blank file", { license: "SEE LICENSE IN terms.txt" }, { "terms.txt": " \n\n" }, ["manifest.license-file-missing"], ["manifest.license-file-missing"], "refuses"],
   ["SEE LICENSE IN a file that never holds the text", { license: "SEE LICENSE IN .gitignore" }, { ".gitignore": LICENSE_TEXT }, ["manifest.license-file-missing"], [], "refuses"],
+  never("manifest.json", ["manifest.license-file-missing"]),
+  never("Manifest.JSON", ["manifest.license-file-missing"]),
+  never("agent.json", ["manifest.license-file-missing"]),
+  never(".env", ["manifest.license-file-missing"]),
+  never(".cinatra-marker", []),
   ["UNLICENSED with a LICENSE file", { license: "UNLICENSED" }, { LICENSE: LICENSE_TEXT }, [], [], "takes"],
   ["UNLICENSED with a text in capitals", { license: "UNLICENSED" }, { "COPYING": LICENSE_TEXT }, [], [], "takes"],
   ["UNLICENSED with a blank LICENSE file", { license: "UNLICENSED" }, { LICENSE: " \n\n" }, ["manifest.license-file-missing"], ["manifest.license-file-missing"], "refuses"],
@@ -74,6 +82,13 @@ export const LICENSE_CASES = [
   ["a header in a file that is not read for one", { licenses: "MIT" }, { "license.txt": HEADER }, ["manifest.license-missing"], [], "refuses"],
   ["a header after other words of its line", { licenses: "MIT" }, { LICENSE: `// ${HEADER}` }, ["manifest.license-missing"], [], "refuses"],
   ["a header of two licenses", { licenses: "MIT" }, { LICENSE: "SPDX-License-Identifier: MIT OR ISC\n" }, ["manifest.license-missing"], [], "refuses"],
+  ["an unknown header in LICENSE before a good one in LICENSE.md", { licenses: "MIT" }, { "LICENSE": UNKNOWN, "LICENSE.md": HEADER }, ["manifest.license-missing"], [], "refuses"],
+  ["a good header in LICENSE before an unknown one in LICENSE.md", { licenses: "MIT" }, { "LICENSE": HEADER, "LICENSE.md": UNKNOWN }, [], [], "takes"],
+  ["an unknown header in LICENSE.md before a good one in COPYING", { licenses: "MIT" }, { "LICENSE.md": UNKNOWN, "COPYING": HEADER }, ["manifest.license-missing"], [], "refuses"],
+  ["a good header in LICENSE.md before an unknown one in COPYING", { licenses: "MIT" }, { "LICENSE.md": HEADER, "COPYING": UNKNOWN }, [], [], "takes"],
+  ["an unknown header in COPYING before a good one in .spdx", { licenses: "MIT" }, { "COPYING": UNKNOWN, ".spdx": HEADER }, ["manifest.license-missing"], [], "refuses"],
+  ["a good header in COPYING before an unknown one in .spdx", { licenses: "MIT" }, { "COPYING": HEADER, ".spdx": UNKNOWN }, [], [], "takes"],
+  ["a header near the end of the part the import reads", { licenses: "MIT" }, { LICENSE: `${"x".repeat(10200)}\n${HEADER}` }, [], [], "takes"],
   ["an empty license beside a header and no old field", { license: "" }, { LICENSE: HEADER }, [], ["manifest.license-missing"], "takes"],
   ["a null license beside a header and no old field", { license: null }, { LICENSE: HEADER }, [], ["manifest.license-missing"], "takes"],
   ["no license at all beside a header", {}, { LICENSE: HEADER }, ["manifest.license-missing"], ["manifest.license-missing"], "takes, the check asks for the entry"],
