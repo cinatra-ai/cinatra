@@ -20,6 +20,7 @@
     "./package-contract": "./src/verdaccio/package-contract.ts",
     "./auth-policy": "./src/auth-policy.ts",
     "./frame-role-hints": "./src/frame-role-hints.ts",
+    "./agent-start-access": "./src/agent-start-access.ts",
     "./reconcile-template-org-ownership": "./src/reconcile-template-org-ownership.ts",
     "./ensure-agent-package": "./src/ensure-agent-package.ts",
     "./execution-config": "./src/execution-config.ts",

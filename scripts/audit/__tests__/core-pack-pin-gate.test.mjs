@@ -5,7 +5,8 @@
 // the TEST OF RECORD: it runs the check over the real tree, with the list
 // compared with the base branch on a pull request's run, so the root suite
 // (`pnpm test:root`, job "Perpetual core invariants") refuses a raised count,
-// a stale count or a grown list on every pull request.
+// a stale count, a grown list or a listed file without a reason on every pull
+// request.
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -78,6 +79,11 @@ function tree(files, { links = {}, untracked = {} } = {}) {
 }
 
 const T = "packages/agents/src/__tests__/";
+/** A list whose every file has a reason. */
+const floor = (files) => {
+  const named = Object.keys(files).sort();
+  return named.length ? { note: "test", reasons: { "It reads the pack.": named }, files } : { note: "test", files };
+};
 const F = "docker/wayflow/tests/fixtures/";
 const scan = (files, opts) => scanCorePins(tree(files, opts));
 /** One file's findings: `{ package: count }`. */
@@ -196,9 +202,33 @@ describe("which files: tracked core tests and JSON fixtures, as git lists them",
     expect(isCoreTestPath("src/lib/thing.spec.tsx")).toBe(true);
     expect(isCoreTestPath(`${F}f.json`)).toBe(true);
     expect(isCoreTestPath("src/lib/thing.ts")).toBe(false);
-    expect(isCoreTestPath("src/lib/__tests__/types.d.ts")).toBe(false);
+    // A fixture file beside the code it feeds: its name ends in "fixture" or "fixtures", alone or followed by "data", in any case and whatever stands before it.
+    for (const name of ["fixtures.ts", "fixture.json", "conformance-fixtures.ts", "card-fixture.tsx", "a.fixtures.mjs", "card-fixture-data.ts", "a.fixture.oas.json", "card fixtures.ts", "cardFixtures.ts", "cardFixtureData.ts", "card-FIXTURES.ts", "card-FiXtures.ts", "FIXTURE_DATA.json", "fixtures.data.ts", "fixtures.d.ts", "cardFixtures.d.mts"]) {
+      expect([name, isCoreTestPath(`packages/chat/src/views/${name}`)]).toEqual([name, true]);
+    }
+    for (const name of ["fixture-seeder.ts", "dev-fixture-secret.ts", "cardFixturesPanel.tsx", "fixtures.md"]) {
+      expect([name, isCoreTestPath(`packages/chat/src/views/${name}`)]).toEqual([name, false]);
+    }
+    // The word stands between two dots, whatever follows it.
+    for (const name of ["card.test.d.ts", "card.spec.d.mts", "card.test.unit.ts", "card.fixture.d.ts"]) expect([name, isCoreTestPath(`src/lib/${name}`)]).toEqual([name, true]);
+    for (const name of ["test.ts", "card-test.ts", "cardtest.d.ts"]) expect([name, isCoreTestPath(`src/lib/${name}`)]).toEqual([name, false]);
+    // A declaration file of a test folder is TypeScript like any other; one of the product is not a test.
+    for (const end of ["d.ts", "d.mts", "d.cts"]) expect([end, isCoreTestPath(`src/lib/__tests__/types.${end}`)]).toEqual([end, true]);
+    expect(isCoreTestPath("src/types/css-modules.d.ts")).toBe(false);
     expect(isCoreTestPath("extensions/example-org/demo-agent/__tests__/a.test.ts")).toBe(false);
     expect(isCoreTestPath("docker/wayflow/tests/test_demo.py")).toBe(false);
+  });
+
+  it("finds a pinned pack in a fixture file beside the code it feeds", () => {
+    expect(scan({ "packages/chat/src/views/fixtures.ts": `export const A = "${DEMO}";\n`, "packages/chat/src/views/view.ts": `export const B = "${DEMO}";\n` })).toEqual({
+      [`packages/chat/src/views/fixtures.ts :: ${DEMO}`]: 1,
+    });
+  });
+
+  it("finds a pinned pack in the declaration file of a test folder", () => {
+    expect(scan({ "src/lib/__tests__/support/pack.d.ts": `declare module "${DEMO}" {\n  export const A: string;\n}\n` })).toEqual({
+      [`src/lib/__tests__/support/pack.d.ts :: ${DEMO}`]: 1,
+    });
   });
 
   it("reads tracked files only; a tracked symbolic link is a finding by itself, never followed", () => {
@@ -250,19 +280,56 @@ describe("which files: tracked core tests and JSON fixtures, as git lists them",
 describe("the list: per file, a count per pinned package", () => {
   const PIN_TEST = `${T}demo.test.ts`;
   const PIN_SRC = `const d = "${DEMO}";\n`;
-  const floor = (files) => ({ note: "test", files });
   const held = floor({ [PIN_TEST]: { [DEMO]: 1 } });
 
-  it("passes a list without reasons and writes it without a reasons key", () => {
-    const root = tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: held });
-    expect(runGate({ root, env: {} }).ok).toBe(true);
-    expect(writeBaseline({ root, env: {} }).ok).toBe(true);
-    expect(JSON.parse(readFileSync(join(root, BASELINE_REL), "utf8"))).not.toHaveProperty("reasons");
+  describe("a listed file without a reason fails (cinatra#7621)", () => {
+    const other = `${T}other.test.ts`;
+    const third = `${T}third.test.ts`;
+    const tracked = { [PIN_TEST]: PIN_SRC, [other]: `const o = "${OTHER}";\n`, [third]: PIN_SRC };
+    const files = { [PIN_TEST]: { [DEMO]: 1 }, [other]: { [OTHER]: 1 }, [third]: { [DEMO]: 1 } };
+    const reads = "It reads the pack.";
+    const checks = "The name of the pack is what the test checks.";
+    it.each([
+      ["no reasons at all", undefined, [PIN_TEST, other, third]],
+      ["an empty reasons object", {}, [PIN_TEST, other, third]],
+      ["a reason for one file of three", { [reads]: [other] }, [PIN_TEST, third]],
+      ["one file left over beside two reasons", { [reads]: [PIN_TEST], [checks]: [other] }, [third]],
+      ["one reason for all", { [reads]: [PIN_TEST, other, third] }, []],
+      ["all files spread over two reasons", { [reads]: [PIN_TEST, third], [checks]: [other] }, []],
+    ])("%s", (_name, reasons, unreasoned) => {
+      const root = tree({ ...tracked, [BASELINE_REL]: { note: "test", ...(reasons && { reasons }), files } });
+      const r = runGate({ root, env: {} });
+      expect({ unreasoned: r.unreasoned, ok: r.ok, added: r.added, stale: r.stale }).toEqual({ unreasoned, ok: unreasoned.length === 0, added: [], stale: [] });
+      const failed = r.lines.filter((l) => l.includes("has no reason"));
+      expect(failed.map((l) => unreasoned.find((f) => l.includes(f)))).toEqual(unreasoned);
+    });
+
+    it("the writer adds no reason: it writes the counts of such a list, and the check still fails", () => {
+      const root = tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: { note: "test", files: held.files } });
+      expect(writeBaseline({ root, env: {} }).ok).toBe(true);
+      const written = JSON.parse(readFileSync(join(root, BASELINE_REL), "utf8"));
+      expect(written).not.toHaveProperty("reasons");
+      expect(written.files).toEqual(held.files);
+      const r = runGate({ root, env: {} });
+      expect({ ok: r.ok, unreasoned: r.unreasoned, added: r.added, stale: r.stale }).toEqual({ ok: false, unreasoned: [PIN_TEST], added: [], stale: [] });
+    });
+
+    it("a listed file without any count fails too, with a reason and without one", () => {
+      const empty = { [PIN_TEST]: {} };
+      const without = runGate({ root: tree({ [BASELINE_REL]: { note: "test", files: empty } }), env: {} });
+      expect({ ok: without.ok, unreasoned: without.unreasoned }).toEqual({ ok: false, unreasoned: [PIN_TEST] });
+      const withOne = runGate({ root: tree({ [BASELINE_REL]: { note: "test", reasons: { [reads]: [PIN_TEST] }, files: empty } }), env: {} });
+      expect({ ok: withOne.ok, unlisted: withOne.unlisted }).toEqual({ ok: false, unlisted: [PIN_TEST] });
+    });
+
+    it("an empty list needs no reason", () => {
+      expect(runGate({ root: tree({ [BASELINE_REL]: { note: "test", files: {} } }), env: {} }).ok).toBe(true);
+    });
   });
 
   it("fails a reason for a file the committed list does not hold", () => {
     const other = `${T}other.test.ts`;
-    const reasons = { "It reads the pack.": [other] };
+    const reasons = { "It reads the pack.": [PIN_TEST, other] };
     // An entry without a count holds nothing either.
     for (const files of [held.files, { ...held.files, [other]: {} }]) {
       const root = tree({ [PIN_TEST]: PIN_SRC, [BASELINE_REL]: { ...held, files, reasons } });
@@ -365,7 +432,6 @@ describe("the list writer only shrinks (--write-baseline)", () => {
   const PIN_SRC = `const d = "${DEMO}";\n`;
   const OTHER_TEST = `${T}other.test.ts`;
   const OTHER_SRC = `const d = "extensions/example-org/other-artifact";\n`;
-  const floor = (files) => ({ note: "test", files });
   const env = { CORE_PACK_PIN_BASE: "origin/main" };
   const repo = (base, head) => {
     const r = makeFloorRepo({ base: { ...LOCKS, ...base }, head });
@@ -531,7 +597,7 @@ describe("a stale count of a generated file is set aside only for a pack a lock 
 });
 
 describe("test of record: no core test or fixture names a pinned pack beyond the list", () => {
-  it("the real tree holds no raised count, no stale count, and the list did not grow", () => {
+  it("the real tree holds no raised count, no stale count and no listed file without a reason, and the list did not grow", () => {
     const r = runGate({ root: REPO_ROOT, env: process.env });
     const absent = readAbsentPinnedPackages(REPO_ROOT);
     const guard = checkBaseGuard({
@@ -540,6 +606,6 @@ describe("test of record: no core test or fixture names a pinned pack beyond the
       headFloor: parseFloor(readFileSync(join(REPO_ROOT, BASELINE_REL), "utf8")),
     });
     const stale = staleCountsExcusingAbsentPins(r.stale ?? [], absent, readGeneratedFileRule(REPO_ROOT));
-    expect({ guard: guard.ok, added: r.added, stale, unlisted: r.unlisted }, r.lines.join("\n")).toEqual({ guard: true, added: [], stale: [], unlisted: [] });
+    expect({ guard: guard.ok, added: r.added, stale, unlisted: r.unlisted, unreasoned: r.unreasoned }, r.lines.join("\n")).toEqual({ guard: true, added: [], stale: [], unlisted: [], unreasoned: [] });
   }, 120_000);
 });
