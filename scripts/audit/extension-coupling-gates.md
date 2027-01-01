@@ -634,15 +634,18 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      step, a wait for a trigger and an `InputMessageNode` without outputs. The
      compiler calls these functions (`compileOasAgentJson`,
      `packages/agents/src/oas-compiler.ts`); it asks them one after another, and the
-     check lists every one once the shape passes. A submission refuses this rule and
-     the five above; a repository check gives them as warnings. An installation does
-     not run them and refuses by itself. The other refusals of the compile are
+     check lists every one once the shape passes. A submission and the check of a
+     repository refuse by this rule, by the five above and by every rule named below
+     (cinatra#7019). No installation refuses by them; it does not run them and refuses
+     by itself. The other refusals of the compile are
      not read. The same
-     reading compares `cinatra.llmRequirements` with the flow (cinatra#7022), as
-     warnings too: `manifest.agent-llm-requirements-missing` and
-     `manifest.agent-llm-requirements-differs`. `flow.model-step-data-as-text`, a
-     warning as well, names each model step whose `data` is a text with `{{`, `{%`
-     or `{#`, since a need stated there is not read. Three more warnings (cinatra#7021)
+     reading compares `cinatra.llmRequirements` with the flow (cinatra#7022):
+     `manifest.agent-llm-requirements-differs` is an error, and
+     `manifest.agent-llm-requirements-missing` is a warning in a repository check and
+     an error in a submission, until core's pin of the author agent states its need
+     (cinatra#6409). `flow.model-step-data-as-text`
+     names each model step whose `data` is a text with `{{`, `{%`
+     or `{#`, since a need stated there is not read. Three more rules (cinatra#7021)
      name what no installation refuses, only the roads on which an agent is written
      (`agent-flow-model-steps.mjs`): `flow.model-step-without-model` (OAS-RUNTIME-006)
      and `flow.model-step-without-toolboxes` (OAS-RUNTIME-007) read the `data` of each
@@ -651,13 +654,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      each component, one written in place in `nodes` too. A model step written in
      place is left to `flow.model-step-not-read`. None of these rules reads a model
      step of a flow written in place under `flows` or `context_providers`.
-     Six more warnings (cinatra#7021, `agent-flow-structure.mjs`) name the faults in the
+     Six more rules (cinatra#7021, `agent-flow-structure.mjs`) name the faults in the
      build of `cinatra/oas.json` by which those roads refuse, whatever kind of
      document its root is. The rules stop no installation; the compile that follows
      there refuses some of these flows by itself, for example one without an end step.
      In CI all rules of `agentFlowFindings` read the file only when the package
-     publishes it, so a draft beside an assistant gives no warning. Of each of these rules
-     the check lists the first 100 warnings of a flow and then one with the number of the
+     publishes it, so a draft beside an assistant gives no finding. Of each of these rules
+     the check lists the first 100 findings of a flow and then one with the number of the
      others. A sentence is cut after 4,000 characters, one on the build of the flow after
      1,000, and a place after 1,000. The roads on which an agent is written name every fault.
      `flow.old-field` reads `componentType` at the root and eight
@@ -670,7 +673,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      of the root; `flow.start-step-not-one` and `flow.end-step-not-one` count the
      StartNodes and EndNodes in the `$referenced_components` at the top. They judge as
      those roads do. So they do not read the old fields, the agent steps, the `nodes` or
-     the count of start and end steps of an inner flow, and they warn for some flows
+     the count of start and end steps of an inner flow, and they report some flows
      that the flow service may take: a start or end step written in place, a second end
      step, a reference of an inner flow with its own `$referenced_components` to a
      component of the flow around it, a reference from a component that is no `Flow` but holds its own
@@ -697,7 +700,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      fill it in. A condition whose text between backticks holds further backticks is
      not always found, nor one behind a part of the template that never ends or that
      holds an apostrophe or quote sign outside a quoted text; one in a statement (`{%
-     … %}`) is not looked for. They warn for some flows that the flow service may
+     … %}`) is not looked for. They report some flows that the flow service may
      take: an ApiNode that no flow lists in its `nodes`, a condition in a text that no
      step fills in, such as a description, an object in a payload that has the form of
      such a property, and a default written `10.0`, which is read as the whole number
@@ -729,7 +732,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      is written out whole under two names counts as two: an edge to one gives nothing to
      the other. Not judged is
      whether the source of an edge runs before the step that takes the value, whether
-     the types at both ends fit, and whether a list has a title twice. They warn for
+     the types at both ends fit, and whether a list has a title twice. They report
      some flows that the flow service may take: a value from a start step that is written in place, a flow
      without any data edge, which the flow service connects by the names, an edge from
      one end step to another, and a step
@@ -758,13 +761,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      the package in `OAS_RUNTIME_014_EXEMPTIONS`, by the package name that the document
      states. The gate, the installation and the
      import of an archive give that record to the check; a run of the package by itself
-     does not have it and warns. Not read: an address in a flow below the
+     does not have it and reports the input. Not read: an address in a flow below the
      root or written in place, a model step written in place, an address in another
      field, as in the transport of a
      toolbox, and a model step whose `url` has something behind the path; an
      InputMessageNode without a list of outputs; a start step written in place; outside
-     an input step, an entry of a list of inputs or outputs that is no object. They warn
-     for some flows that the flow service may take: a component that no step uses, and an
+     an input step, an entry of a list of inputs or outputs that is no object. They report
+     some flows that the flow service may take: a component that no step uses, and an
      object in the data of a step that has the form of an input step.
      Three more (cinatra#7021) end the list. `flow.model-settings-form`
      (`agent-flow-structure.mjs`) reads `metadata.cinatra.llm` of the root: an object
@@ -780,7 +783,7 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      reads `metadata.cinatra.optional` of each component below the root. Not read:
      `cinatra_llm` in the data of a step; whether the provider offers the model and has
      media input; where an optional step may stand, its defaults beside its outputs, and
-     whether it only reads. They warn for an object in the data of a step that has the
+     whether it only reads. They report an object in the data of a step that has the
      form of such an A2AAgent. What of the validator stays in the application, and
      why, is named in `scripts/extensions/__tests__/agent-flow-parts-in-the-app.test.mjs`.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
@@ -1955,9 +1958,10 @@ server entry does not import and of one below `node_modules` are not read. A tar
 name only in other capitals is refused as `manifest.artifact-ui-entry-not-exported`.
 
 A package, or an entry of `cinatra.dependencies`, that names the retired kind
-`workflow` is a warning and refuses nothing (`manifest.kind-retired`,
-`manifest.dependency-kind-retired`, cinatra#7017); the role rules still judge
-such a package, and a row stored earlier is read as before.
+`workflow` is an error in a repository check and in a submission
+(`manifest.kind-retired`, `manifest.dependency-kind-retired`, cinatra#7017,
+cinatra#7019). No installation refuses it; the role rules still judge such a
+package, and a row stored earlier is read as before.
 
 **What stands today** is recorded per finding, with the issue that removes it,
 in `scripts/audit/extension-conformance-known-findings.json`. A finding the list
@@ -1969,7 +1973,8 @@ same crossings (`checkBaselineAgainstBase`).
 
 An agent, a connector or a skill that states no SDK version (`cinatra.sdkAbiRange`)
 gets a warning that says what to write and refuses nothing
-(`manifest.sdk-abi-range-missing`, cinatra#7023).
+(`manifest.sdk-abi-range-missing`, cinatra#7023). It stays a warning until core's pins of the author agent and of the
+chat assistant's skill state the version (cinatra#6409, cinatra#7019).
 
 **What only the finished package shows** (cinatra#7704,
 `packages/extensions/check/src/finished-package.mjs`). These rules run when the caller says that

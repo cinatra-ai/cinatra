@@ -33,25 +33,25 @@ describe("the model need of an agent in a run", () => {
     ["is missing", "missing", { preferredProvider: "example-ai" }, undefined],
     ["differs", "differs", { preferredProvider: "example-ai" }, [{ preferredProvider: "other-ai" }]],
     ["is malformed", "malformed", undefined, []],
-  ])("is an error when it %s, and stays advice outside a run", async (_label, kind, stated, written) => {
+  ])("is an error in a run when it %s", async (_label, kind, stated, written) => {
     const rule = `manifest.agent-llm-requirements-${kind}`;
-    expect(needs(checkExtensionFiles(agent(stated, written)).findings)).toEqual([[rule, "advisory"]]);
+    // Outside a run a missing entry is advice until core's pin of the author agent states its need (cinatra#6409).
+    expect(needs(checkExtensionFiles(agent(stated, written)).findings)).toEqual([[rule, kind === "missing" ? "advisory" : undefined]]);
     const result = await runExtensionCheck({ files: agent(stated, written) });
     expect(result.state).toBe("checked");
     expect(needs(result.findings)).toEqual([[rule, "error"]]);
   });
 
   it("leaves other advice of the same run a warning", async () => {
-    // A dependency of a retired kind is advice of another rule.
-    const dependency = { packageName: "@example-org/made-up-workflow", kind: "workflow", edgeType: "runtime", requirement: "required", versionConstraint: { kind: "semver-range", range: "^1.0.0" } };
+    // A missing SDK version statement is advice of another rule.
     const pkg = read("package.json");
     const files = agent(NEED, undefined).map((file) =>
-      file.path === "package.json" ? { path: file.path, bytes: json({ ...pkg, cinatra: { ...pkg.cinatra, dependencies: [dependency] } }) } : file,
+      file.path === "package.json" ? { path: file.path, bytes: json({ ...pkg, cinatra: { ...pkg.cinatra, sdkAbiRange: undefined } }) } : file,
     );
     const result = await runExtensionCheck({ files });
     expect(result.findings.map((finding) => [finding.rule, finding.severity])).toEqual([
       ["manifest.agent-llm-requirements-missing", "error"],
-      ["manifest.dependency-kind-retired", "warning"],
+      ["manifest.sdk-abi-range-missing", "warning"],
     ]);
   });
 

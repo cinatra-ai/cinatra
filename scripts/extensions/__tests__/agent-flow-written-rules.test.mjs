@@ -80,8 +80,9 @@ function folderOf(oas, name) {
 function fromGate(oas, name) {
   const result = runConformanceGate({ packageDir: folderOf(oas, name), sdkRoot: REPO_ROOT, baseline: {} });
   expect(result.infra, result.message).toBe(false);
-  expect([result.blocking, result.conform]).toEqual([[], true]);
-  return result.advisory;
+  expect(ofGroups(result.advisory)).toEqual([]);
+  expect(result.blocking.filter((f) => !f.rule.startsWith("flow."))).toEqual([]);
+  return result.blocking;
 }
 /** The output that a finding of OAS-RUNTIME-005 names, and the input that one of OAS-RUNTIME-010 does. */
 const outputOf = (sentence) => /declares output "(\w+)"/.exec(sentence)?.[1];
@@ -181,12 +182,12 @@ const SOUND = [
   ["a component that is null", flow({ components: { gone: null } })],
 ];
 
-describe("what is refused only where an agent is written is a warning of the check", () => {
+describe("what is refused only where an agent is written is an error of the check", () => {
   it.each(FAULTS)("with its place, in a list of files and in the gate: %s", (_, oas, expected) => {
     const listed = ofGroups(fromList(oas));
     expect(places(listed)).toEqual(expected.map(([rule, place]) => [rule, place]));
     listed.forEach((f, i) => expect(f.detail).toContain(expected[i][2]));
-    for (const f of listed) expect(f).toMatchObject({ severity: "advisory", file: "cinatra/oas.json" });
+    for (const f of listed) expect([f.severity, f.file]).toEqual([undefined, "cinatra/oas.json"]);
     expect(ofGroups(fromGate(oas))).toEqual(listed);
   });
 
@@ -237,7 +238,7 @@ describe("the hidden inputs that a known caller fills", () => {
     expect(gateRules.HIDDEN_INPUTS_FILLED_BY_CALLERS).toEqual(OAS_RUNTIME_014_EXEMPTIONS);
   });
 
-  it("give no warning for the agent and the input that are recorded, and one for each other", () => {
+  it("give no finding for the agent and the input that are recorded, and one for each other", () => {
     expect(ofGroups(fromGate(written(NAMED), NAMED))).toEqual([]);
     expect(places(ofGroups(fromGate(written(NAME))))).toEqual([[HIDDEN, FILLED_PLACE]]);
     expect(places(ofGroups(fromGate(written(NAMED, "topic"), NAMED)))).toEqual([[HIDDEN, TOPIC_PLACE]]);

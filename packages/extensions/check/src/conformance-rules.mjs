@@ -2190,7 +2190,7 @@ function firstOfEach(findings) {
 }
 
 /**
- * What the app refuses in the flow document of an agent package, as warnings: at an
+ * What the app refuses in the flow document of an agent package: at an
  * installation (cinatra#7020), or only where an agent is written (cinatra#7021), by the
  * same functions. A package of another kind, one without the document (an
  * assistant) and a document that is no JSON object give nothing here; the manifest
@@ -2215,12 +2215,9 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     }
     // What the compile of an installation says of the shape and the steps of the flow, one finding each.
     const refusals = compileShapeRefusals(document, textOrEmpty(pkg.name));
-    const compile = refusals.slice(0, LISTED_FLOW_FAULTS).map((message) => ({
-      ...finding(COMPILE_RULES.refused, rel, `An installation refuses this flow: ${cutText(message)}`),
-      severity: "advisory",
-    }));
+    const compile = refusals.slice(0, LISTED_FLOW_FAULTS).map((message) => finding(COMPILE_RULES.refused, rel, `An installation refuses this flow: ${cutText(message)}`));
     if (refusals.length > LISTED_FLOW_FAULTS) {
-      compile.push({ ...finding(COMPILE_RULES.refused, rel, `${refusals.length - LISTED_FLOW_FAULTS} more of these faults are not listed`), severity: "advisory" });
+      compile.push(finding(COMPILE_RULES.refused, rel, `${refusals.length - LISTED_FLOW_FAULTS} more of these faults are not listed`));
     }
     if (document === null || typeof document !== "object" || Array.isArray(document)) return compile;
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
@@ -2266,23 +2263,19 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     const refused = [
       ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),
       ...whereWritten.map((f) => ({ ...f, by: "The application refuses this flow when an agent is written or changed there" })),
-    ].map((f) => ({
-      ...finding(f.inputStep ? INPUT_STEP_RULES.form : AGENT_FLOW_RULES[f.code], rel, `${f.by} (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
-      severity: "advisory",
-    }));
+    ].map((f) => finding(f.inputStep ? INPUT_STEP_RULES.form : AGENT_FLOW_RULES[f.code], rel, `${f.by} (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location));
     const texts = templateTextDataPlaces(document);
-    const unread = texts.slice(0, LISTED_FLOW_FAULTS).map(cutPlace).map((place) => ({
-      ...finding(
+    const unread = texts.slice(0, LISTED_FLOW_FAULTS).map(cutPlace).map((place) =>
+      finding(
         LLM_NEED_RULES.dataAsText,
         rel,
         `The data at ${place} is written as a text with a sign of a template ({{, {% or {#), so a need for a model that it states is not read. ` +
           "Write the data as an object, with the provider and the capability in cinatra_llm written out; a template can stand in its other values.",
         place,
       ),
-      severity: "advisory",
-    }));
+    );
     if (texts.length > LISTED_FLOW_FAULTS) {
-      unread.push({ ...finding(LLM_NEED_RULES.dataAsText, rel, `${texts.length - LISTED_FLOW_FAULTS} more places with data written as such a text are not listed`), severity: "advisory" });
+      unread.push(finding(LLM_NEED_RULES.dataAsText, rel, `${texts.length - LISTED_FLOW_FAULTS} more places with data written as such a text are not listed`));
     }
     return [...compile, ...refused, ...unread, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
@@ -2361,7 +2354,7 @@ export const LLM_NEED_RULES = Object.freeze({
 });
 
 /**
- * The written entry beside what the flow states, as warnings. The flow is the
+ * The written entry beside what the flow states. The flow is the
  * source of truth. A badly formed entry has its own rule (`checkWrittenLlmRequirements`)
  * and is not compared; neither is a flow with a need that cannot be read.
  * @param {unknown} written
@@ -2380,9 +2373,11 @@ function needFindings(written, flow, rules) {
   if (written === undefined ? needs.length === 0 : sameNeeds(written, needs)) return [];
   const list = JSON.stringify(needs);
   const write = `Write into "cinatra" of package.json: "llmRequirements": ${list.length > 400 ? `a list of the ${needs.length} different needs of the flow (longer than the 400 signs that are shown here)` : list}.`;
-  const advice = (rule, detail) => [{ ...finding(rule, "package.json", detail), severity: "advisory" }];
-  if (written === undefined) return advice(LLM_NEED_RULES.missing, `The flow states a need for a model that cinatra.llmRequirements does not. ${write}`);
-  return advice(LLM_NEED_RULES.differs, `cinatra.llmRequirements does not state what the flow states. ${needs.length === 0 ? "The flow states no need. Take cinatra.llmRequirements out." : write}`);
+  if (written === undefined) {
+    // A warning until core's pin of the author agent states its need (cinatra#6409, cinatra#7019).
+    return [{ ...finding(LLM_NEED_RULES.missing, "package.json", `The flow states a need for a model that cinatra.llmRequirements does not. ${write}`), severity: "advisory" }];
+  }
+  return [finding(LLM_NEED_RULES.differs, "package.json", `cinatra.llmRequirements does not state what the flow states. ${needs.length === 0 ? "The flow states no need. Take cinatra.llmRequirements out." : write}`)];
 }
 
 // ---------------------------------------------------------------------------
@@ -2442,20 +2437,19 @@ export const KNOWN_KINDS = Object.freeze(["agent", "connector", "artifact", "ski
 
 /**
  * The kinds the product had once and no longer has (cinatra#7017). A package or
- * a dependency entry that names one gets a warning, never an error. The product
+ * a dependency entry that names one is refused at a submission and fails its own
+ * repository; no installation refuses it (cinatra#7019). The product
  * still reads its stored rows (`EXTENSION_KINDS` in
  * packages/extensions/src/canonical-types.ts), and the role rules still judge
  * such a package (`ROLE_KINDS`).
  */
 export const RETIRED_KINDS = Object.freeze(["workflow"]);
 
-/** The warning that a retired kind is named. */
-const retiredKindFinding = (rule, what, item) => ({
-  ...finding(rule, "package.json", `${what}. This kind is retired: the product has no such extension any more. The kinds are: ${KNOWN_KINDS.join(", ")}.`, item),
-  severity: "advisory",
-});
+/** The finding that a retired kind is named. */
+const retiredKindFinding = (rule, what, item) =>
+  finding(rule, "package.json", `${what}. This kind is retired: the product has no such extension any more. The kinds are: ${KNOWN_KINDS.join(", ")}.`, item);
 
-/** RULE: a manifest names its extension kind, one the product knows; a retired kind is a warning. */
+/** RULE: a manifest names its extension kind, one the product knows; a retired kind has a rule of its own. */
 export function extensionKindFindings(pkg) {
   const kind = kindOf(pkg);
   if (KNOWN_KINDS.includes(kind)) return [];
@@ -3554,7 +3548,7 @@ export function dependencyEntryProblems(dep, ownName) {
   return problems;
 }
 
-/** RULE: `cinatra.dependencies`, when present, is an array of well-formed entries, each package once; an entry of a retired kind is a warning. */
+/** RULE: `cinatra.dependencies`, when present, is an array of well-formed entries, each package once; an entry of a retired kind has a rule of its own. */
 export function dependenciesFindings(pkg) {
   const deps = pkg.cinatra.dependencies;
   if (deps === undefined) return [];
@@ -4638,7 +4632,8 @@ export function checkManifest(tree, pkg, rules, options = {}) {
   // cinatra#7023: no statement, an empty one, `*` and a value that is no text let
   // the package run on every host (`isSdkAbiRangeSatisfied`; the loader reads
   // only a text), so nobody learns that a new major version of the SDK breaks
-  // it. A warning, never an error: such packages install and load as before.
+  // it. A warning until core's pins of the author agent and of the chat
+  // assistant's skill state it (cinatra#6409, cinatra#7019).
   const range = cinatra.sdkAbiRange;
   if (["agent", "connector", "skill"].includes(kind) && (typeof range !== "string" || ["", "*"].includes(range.trim()))) {
     const major = rules.sdkAbiVersion.split(".")[0];
@@ -5962,7 +5957,6 @@ function checkWrittenLlmRequirements(cinatra, rules) {
     {
       rule: "manifest.agent-llm-requirements-malformed",
       file: "package.json",
-      severity: "advisory",
       detail:
         `cinatra.llmRequirements ${problem}. Write a list with at least one item; each item holds preferredProvider ` +
         `(a provider name of 1–64 characters in lowercase kebab case), capabilityRequired (${rules.llmCapabilities.join(", ")}) or both, and no other key.`,
