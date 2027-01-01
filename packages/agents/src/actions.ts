@@ -36,7 +36,6 @@ import {
   readActorRolesForInstall,
 } from "./install-target-authz";
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
-import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 import { approveReviewTaskInternal } from "./review-task-actions";
 import { withInstallLock } from "./materialize-agent-package";
 // cinatra#1061: close the agent-catalog removal-path gate bypass. The gate
@@ -64,9 +63,6 @@ import {
   updateShareBinding,
   createAgentTemplateVersionIfChanged,
   rollbackAgentTemplateToVersion,
-  // The run-start path at the end of this file drives the canonical CAS itself.
-  transitionRunStatus,
-  RunTransitionError,
 } from "./store";
 import type {
   CompiledStep,
@@ -1217,15 +1213,11 @@ export async function rollbackAgentTemplate(
 // THE RUN-START PATH THAT CONSULTS THE HOLD
 // ---------------------------------------------------------------------------
 //
-// Placed in THIS module rather than a new one, and the two constraints that
-// pick the home also agree with each other. `createAgentRun` and
-// `transitionRunStatus` sit inside the org-write perimeter, whose registry
-// enumerates their legitimate callers — this file is already one of them, and a
-// new importer is a reviewed design event, not something a slice decides on the
-// way past. The locked dev-perf routes are budget-pinned on reachable
-// first-party module count, so a new file would have raised four ceilings.
-// This module already owns a create-and-enqueue run-start (`runFromRegistry`
-// below); the sequence here is the same act, generalized over the launch frame.
+// Placed in THIS module rather than a new one: the locked dev-perf routes are
+// budget-pinned on reachable first-party module count, so a new file would have
+// raised four ceilings, and this module already owns a run-start
+// (`runFromRegistry` above). Both start their run through `launchAgentRun`
+// (`./lifecycle-coordinator`), so neither creates nor moves a run itself.
 //
 // PART 1 — the SERVER-DERIVED chat launch origin for the `agent_run` primitive.
 //
