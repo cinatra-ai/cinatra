@@ -33,9 +33,18 @@ export function namedLicenseFile(pkg) {
   return name && !name.includes("/") && !/^(?:\.env|(?:package|manifest|agent)\.json$)/i.test(name) ? name : null;
 }
 
-export function licenseDeclarationFindings(pkg, paths, readText, readBytes) {
+/** Whether the old field `licenses` names a license, as one text or as a list. */
+const namesOldLicense = (old) => (Array.isArray(old) ? old.some(licenseText) : licenseText(old) !== "");
+
+/**
+ * The findings about the license entry of `pkg`. `paths` are the files of the package;
+ * `readBytes` is the one way a file of it is read, and gives its bytes.
+ */
+export function licenseDeclarationFindings(pkg, paths, readBytes) {
+  const bytesOf = (path) => Buffer.from(readBytes(path));
+  const readText = (path) => bytesOf(path).toString("utf8");
   const found = declarationFindings(pkg, paths, readText);
-  return pkg?.cinatra?.kind === "agent" ? agentImportFindings(pkg, paths, readText, readBytes, found) : found;
+  return pkg?.cinatra?.kind === "agent" ? agentImportFindings(pkg, paths, readText, bytesOf, found) : found;
 }
 
 /** What the header of the first license file that has one says, as the import reads it. */
@@ -53,13 +62,15 @@ function headerAccepts(paths, readText) {
  * packages/extensions/src/license-detection.ts). `found` are the findings of the
  * rules of every kind, which stand where they say why.
  */
-function agentImportFindings(pkg, paths, readText, readBytes, found) {
+function agentImportFindings(pkg, paths, readText, bytesOf, found) {
   const refused = (rule, detail) => [{ rule, file: "package.json", detail: `The import of an agent file refuses this package. ${detail}` }];
   const entry = pkg.license;
   if (entry === undefined || entry === null || entry === "") {
-    // Without "license" the import reads only the header of a license file, not the old field "licenses".
-    if (found.length > 0 || headerAccepts(paths, readText)) return found;
-    return refused("manifest.license-missing", NO_LICENSE_ENTRY);
+    // Without "license" the import reads only the header of a license file, not the old field
+    // "licenses". So a header it accepts answers what the rules say about that field. A package
+    // that names no license in either field is still asked for one.
+    if (headerAccepts(paths, readText)) return namesOldLicense(pkg.licenses) ? [] : found;
+    return found.length > 0 ? found : refused("manifest.license-missing", NO_LICENSE_ENTRY);
   }
   const verdict = judgeLicenseEntry(entry);
   if (!verdict.ok) {
@@ -69,7 +80,7 @@ function agentImportFindings(pkg, paths, readText, readBytes, found) {
   if (!verdict.text) return [];
   const { file } = verdict.text;
   const counts = file === null ? (path) => TEXT_FILES.includes(path.toLowerCase()) : (path) => path === file && !isReservedName(path);
-  if (paths.some((path) => counts(path) && holdsText(readBytes(path)))) return [];
+  if (paths.some((path) => counts(path) && holdsText(bytesOf(path)))) return [];
   return refused("manifest.license-file-missing", noTextMessage(file));
 }
 

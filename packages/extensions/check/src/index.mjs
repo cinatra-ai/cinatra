@@ -108,7 +108,7 @@ export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules
     ...checkManifest(tree, manifest, rules, { unusedRules }),
     ...checkManifestShape(pkg, regular, rules),
     ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
-    ...ifUsed("license", () => [...licenseDeclarationFindings(pkg, tree.paths, readText, (rel) => tree.readBytes(rel)), ...licenseTextFindings(pkg, tree.paths, readText)]),
+    ...ifUsed("license", () => [...licenseDeclarationFindings(pkg, tree.paths, (rel) => tree.readBytes(rel)), ...licenseTextFindings(pkg, tree.paths, readText)]),
     ...checkAgentKindRoles(pkg),
     ...ifUsed("readme", () => readmeFindings(pkg, readText)),
     ...uiImportFindings(pkg, read, readText),

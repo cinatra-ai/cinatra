@@ -292,14 +292,24 @@ describe("license declarations", () => {
   it("reads only candidate files", () => {
     const paths = [".env", "package.json", "dir/LICENSE", "terms", "LICENSE"];
     const reads = [];
-    const readText = (path) => {
+    const readBytes = (path) => {
       reads.push(path);
-      return "terms";
+      return Buffer.from("terms");
     };
     for (const license of ["MIT", "SEE LICENSE IN .env", "SEE LICENSE IN package.json", "SEE LICENSE IN terms", "UNLICENSED"]) {
-      licenseDeclarationFindings({ license }, paths, readText);
+      licenseDeclarationFindings({ license }, paths, readBytes);
     }
     expect(reads).toEqual(["terms", "LICENSE"]);
+  });
+
+  it.each([
+    ["UNLICENSED", "LICENSE", Buffer.from("terms")],
+    ["SEE LICENSE IN terms.txt", "terms.txt", Buffer.from("terms")],
+    ["UNLICENSED", "LICENSE", new TextEncoder().encode("terms").buffer],
+  ])("reads the license file of an agent through the one reader (%s, %s)", (license, path, content) => {
+    const call = () => licenseDeclarationFindings({ license, cinatra: { kind: "agent" } }, [path], () => content);
+    expect(call).not.toThrow();
+    expect(call()).toEqual([]);
   });
 });
 

@@ -3,34 +3,44 @@
 // table. Every package is made up.
 
 const LICENSE_TEXT = "Terms of the made-up license.\n";
+const HEADER = "SPDX-License-Identifier: MIT\n";
 
 /**
- * [case, the license fields of package.json, further files, the rules the check reports for an agent, and for a connector]
- * @type {Array<[string, Record<string, unknown>, Record<string, string>, string[], string[]]>}
+ * [case, the license fields of package.json, further files, the rules the check reports for an agent, and for a connector,
+ * the answer of the import of an agent file: "takes", "refuses", or "takes, the check asks for the entry" (a stated limit)]
+ * @type {Array<[string, Record<string, unknown>, Record<string, string>, string[], string[], string]>}
  */
 export const LICENSE_CASES = [
-  ["a short expression", { license: "MIT OR Apache-2.0" }, {}, [], []],
-  ["the old object form", { license: { type: "MIT" } }, {}, [], []],
-  ["another license name", { license: "Made Up Commercial License" }, {}, [], []],
-  ["255 bytes", { license: "A".repeat(255) }, {}, [], []],
-  ["256 bytes", { license: "A".repeat(256) }, {}, ["manifest.license-entry-refused"], []],
-  ["SEE LICENSE IN among other words", { license: "MIT or SEE LICENSE IN terms.txt" }, { "terms.txt": LICENSE_TEXT }, ["manifest.license-entry-refused"], []],
-  ["UNLICENSED among other words", { license: "UNLICENSED for now" }, {}, ["manifest.license-entry-refused"], []],
-  ["a name of letters nobody sees", { license: "\u200b\u200b" }, {}, ["manifest.license-entry-refused"], []],
-  ["SEE LICENSE IN a folder", { license: "SEE LICENSE IN docs/terms.txt" }, { "docs/terms.txt": LICENSE_TEXT }, ["manifest.license-entry-refused"], ["manifest.license-file-missing"]],
-  ["SEE LICENSE IN with a letter nobody sees", { license: "SEE\u200bLICENSE IN terms.txt" }, {}, ["manifest.license-file-missing"], []],
-  ["SEE LICENSE IN a file that is there", { license: "SEE LICENSE IN terms.txt" }, { "terms.txt": LICENSE_TEXT }, [], []],
-  ["SEE LICENSE IN a file that is not there", { license: "SEE LICENSE IN terms.txt" }, {}, ["manifest.license-file-missing"], ["manifest.license-file-missing"]],
-  ["SEE LICENSE IN a blank file", { license: "SEE LICENSE IN terms.txt" }, { "terms.txt": " \n\n" }, ["manifest.license-file-missing"], ["manifest.license-file-missing"]],
-  ["SEE LICENSE IN a file that never holds the text", { license: "SEE LICENSE IN .gitignore" }, { ".gitignore": LICENSE_TEXT }, ["manifest.license-file-missing"], []],
-  ["UNLICENSED with a LICENSE file", { license: "UNLICENSED" }, { LICENSE: LICENSE_TEXT }, [], []],
-  ["UNLICENSED with a text in capitals", { license: "UNLICENSED" }, { "COPYING": LICENSE_TEXT }, [], []],
-  ["UNLICENSED without a text", { license: "UNLICENSED" }, {}, ["manifest.license-file-missing"], ["manifest.license-file-missing"]],
-  ["a list", { license: ["MIT"] }, {}, ["manifest.license-list"], ["manifest.license-list"]],
-  ["no license at all", {}, {}, ["manifest.license-missing"], ["manifest.license-missing"]],
-  ["an empty license", { license: "" }, {}, ["manifest.license-missing"], ["manifest.license-missing"]],
-  ["only the old field licenses", { licenses: "MIT" }, {}, ["manifest.license-missing"], []],
-  ["the old field beside a header the import reads", { licenses: "MIT" }, { LICENSE: "SPDX-License-Identifier: MIT\n" }, [], []],
-  ["the old field beside a header in .spdx", { licenses: "MIT" }, { ".spdx": "SPDX-License-Identifier: Apache-2.0\n" }, [], []],
-  ["the old field beside a header of an unknown license", { licenses: "MIT" }, { LICENSE: "SPDX-License-Identifier: Made-Up\n" }, ["manifest.license-missing"], []],
+  ["a short expression", { license: "MIT OR Apache-2.0" }, {}, [], [], "takes"],
+  ["the old object form", { license: { type: "MIT" } }, {}, [], [], "takes"],
+  ["another license name", { license: "Made Up Commercial License" }, {}, [], [], "takes"],
+  ["255 bytes", { license: "A".repeat(255) }, {}, [], [], "takes"],
+  ["256 bytes", { license: "A".repeat(256) }, {}, ["manifest.license-entry-refused"], [], "refuses"],
+  ["SEE LICENSE IN among other words", { license: "MIT or SEE LICENSE IN terms.txt" }, { "terms.txt": LICENSE_TEXT }, ["manifest.license-entry-refused"], [], "refuses"],
+  ["UNLICENSED among other words", { license: "UNLICENSED for now" }, {}, ["manifest.license-entry-refused"], [], "refuses"],
+  ["a name of letters nobody sees", { license: "\u200b\u200b" }, {}, ["manifest.license-entry-refused"], [], "refuses"],
+  ["SEE LICENSE IN a folder", { license: "SEE LICENSE IN docs/terms.txt" }, { "docs/terms.txt": LICENSE_TEXT }, ["manifest.license-entry-refused"], ["manifest.license-file-missing"], "refuses"],
+  ["SEE LICENSE IN with a letter nobody sees", { license: "SEE\u200bLICENSE IN terms.txt" }, {}, ["manifest.license-file-missing"], [], "refuses"],
+  ["SEE LICENSE IN a file that is there", { license: "SEE LICENSE IN terms.txt" }, { "terms.txt": LICENSE_TEXT }, [], [], "takes"],
+  ["SEE LICENSE IN a file that is not there", { license: "SEE LICENSE IN terms.txt" }, {}, ["manifest.license-file-missing"], ["manifest.license-file-missing"], "refuses"],
+  ["SEE LICENSE IN a blank file", { license: "SEE LICENSE IN terms.txt" }, { "terms.txt": " \n\n" }, ["manifest.license-file-missing"], ["manifest.license-file-missing"], "refuses"],
+  ["SEE LICENSE IN a file that never holds the text", { license: "SEE LICENSE IN .gitignore" }, { ".gitignore": LICENSE_TEXT }, ["manifest.license-file-missing"], [], "refuses"],
+  ["UNLICENSED with a LICENSE file", { license: "UNLICENSED" }, { LICENSE: LICENSE_TEXT }, [], [], "takes"],
+  ["UNLICENSED with a text in capitals", { license: "UNLICENSED" }, { "COPYING": LICENSE_TEXT }, [], [], "takes"],
+  ["UNLICENSED without a text", { license: "UNLICENSED" }, {}, ["manifest.license-file-missing"], ["manifest.license-file-missing"], "refuses"],
+  ["a list", { license: ["MIT"] }, {}, ["manifest.license-list"], ["manifest.license-list"], "refuses"],
+  ["no license at all", {}, {}, ["manifest.license-missing"], ["manifest.license-missing"], "refuses"],
+  ["an empty license", { license: "" }, {}, ["manifest.license-missing"], ["manifest.license-missing"], "refuses"],
+  ["only the old field licenses", { licenses: "MIT" }, {}, ["manifest.license-missing"], [], "refuses"],
+  ["the old field beside a header the import reads", { licenses: "MIT" }, { LICENSE: "SPDX-License-Identifier: MIT\n" }, [], [], "takes"],
+  ["the old field beside a header in .spdx", { licenses: "MIT" }, { ".spdx": "SPDX-License-Identifier: Apache-2.0\n" }, [], [], "takes"],
+  ["the old field beside a header of an unknown license", { licenses: "MIT" }, { LICENSE: "SPDX-License-Identifier: Made-Up\n" }, ["manifest.license-missing"], [], "refuses"],
+  ["an empty license beside the old field and a header the import reads", { license: "", licenses: "MIT" }, { LICENSE: HEADER }, [], ["manifest.license-missing"], "takes"],
+  ["an empty license beside the old field and no header", { license: "", licenses: "MIT" }, {}, ["manifest.license-missing"], ["manifest.license-missing"], "refuses"],
+  ["a null license beside the old field and a header", { license: null, licenses: "MIT" }, { LICENSE: HEADER }, [], [], "takes"],
+  ["the old field as a list beside a header", { licenses: ["MIT"] }, { LICENSE: HEADER }, [], ["manifest.license-list"], "takes"],
+  ["the old field naming a file that is not there beside a header", { licenses: "SEE LICENSE IN terms.txt" }, { LICENSE: HEADER }, [], ["manifest.license-file-missing"], "takes"],
+  ["the old field UNLICENSED beside a header in .spdx", { licenses: "UNLICENSED" }, { ".spdx": HEADER }, [], ["manifest.license-file-missing"], "takes"],
+  ["an empty license beside a header and no old field", { license: "" }, { LICENSE: HEADER }, ["manifest.license-missing"], ["manifest.license-missing"], "takes, the check asks for the entry"],
+  ["no license at all beside a header", {}, { LICENSE: HEADER }, ["manifest.license-missing"], ["manifest.license-missing"], "takes, the check asks for the entry"],
 ];
