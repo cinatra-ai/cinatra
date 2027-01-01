@@ -29,10 +29,11 @@
  * Allow is tried in a run of its own, by the card's real action, with the resume
  * of the flow stood in. The same call is then delivered, and a second one is
  * not. What arrives is compared where the host builds or fills the arguments: a
- * passthrough step gets exactly its written input with the card's values, and a
- * tool that declares `bind` gets exactly the item, the card's values and the
- * item's text. Before that call each such argument, and the item a tool declares
- * as its subject, is sent changed, and nothing is delivered. What a model step
+ * passthrough step gets exactly its written input with the card's values, a JSON
+ * text as the host writes it, and a tool that declares `bind` gets exactly the
+ * item, the card's values and the item's text. Before that call each such
+ * argument, and the item a tool declares as its subject, is sent changed, a JSON
+ * text as other JSON, and nothing is delivered. What a model step
  * writes itself, through a tool that binds
  * nothing, is not judged: only that it arrives once. A value of a passthrough
  * step that no text row shows has to be held by the approved item
@@ -442,6 +443,31 @@ function asSent(written: unknown, values: Values): unknown {
   });
 }
 
+/** Whether a written value is handed over as JSON text (`| tojson`). */
+const isJsonText = (written: unknown) => typeof written === "string" &&
+  [...written.replace(COMMENT, "").matchAll(VARIABLE)].some(match => match[2]);
+
+/** What has to arrive of a passthrough step: what was sent, each JSON text as the host writes it. */
+function asArriving(written: unknown, sent: unknown): unknown {
+  if (written && typeof written === "object") {
+    const entries = Object.entries(written).map(([name, entry]) =>
+      [name, asArriving(entry, (sent as Values)[name])] as const);
+    return Array.isArray(written) ? entries.map(([, value]) => value) : Object.fromEntries(entries);
+  }
+  return isJsonText(written) ? JSON.stringify(JSON.parse(sent as string)) : sent;
+}
+
+/** The sent input once for each written value, with that value alone changed. A JSON text stays JSON: another text is
+ * refused for its form, before any value is compared. */
+function changedInputs(written: unknown, sent: unknown): unknown[] {
+  if (written && typeof written === "object") {
+    return Object.entries(written).flatMap(([name, entry]) => changedInputs(entry, (sent as Values)[name])
+      .map(value => Array.isArray(sent)
+        ? sent.map((old, index) => String(index) === name ? value : old) : { ...(sent as Values), [name]: value }));
+  }
+  return [isJsonText(written) ? JSON.stringify({ changed: JSON.parse(sent as string) }) : "changed-value"];
+}
+
 /** The values a written input takes that no text row shows: the approved item has to hold them (cinatra#7714). */
 function heldByItem(written: unknown, values: Values, rows: PublishRowsMap[string]): string | undefined {
   const drawn = new Set(rows.flatMap(row => row.kind === "artifacts" || row.kind === "list" ? [] : [row.input]));
@@ -456,13 +482,15 @@ function filledByHost(config: unknown, values: Values, args: Values, item: Item,
   const bind = readOutwardStatement(config).declaration?.bind;
   if (!bind) return undefined;
   const filled: Values = { ...args };
+  // A number or a boolean of a row reaches the tool as text.
+  const asText = (value: unknown) => typeof value === "number" || typeof value === "boolean" ? String(value) : value;
   for (const [name, source] of Object.entries(bind.fromRow)) {
-    filled[name] = source.key
+    filled[name] = asText(source.key
       ? (values[source.input] as Values[]).find(record => record[source.key!] === item.artifactId)?.[source.field!]
-      : values[source.input];
+      : values[source.input]);
   }
   if (bind.revisionText) filled[bind.revisionText] = text;
-  if (bind.belongsTo && values[bind.belongsTo.input]) filled.belongsTo = values[bind.belongsTo.input];
+  if (bind.belongsTo && values[bind.belongsTo.input]) filled.belongsTo = asText(values[bind.belongsTo.input]);
   return filled;
 }
 
@@ -604,16 +632,20 @@ async function exercise(t: Trial, answer: "decline" | "approve") {
   // included, nor an argument of a passthrough step.
   const filled = written === undefined
     ? filledByHost(config, values, args, items[0]!, content ?? wordsOf(runId, 0)) : undefined;
+  const changed = written !== undefined ? changedInputs(written, own)
+    : Object.keys(filled ?? own).map(name => ({ ...own, [name]: "changed-value" }));
   // Changed calls first: a refusal uses up nothing, so the approved call still has to arrive after them.
-  for (const name of Object.keys(filled ?? own)) {
-    const answered = await call({ ...own, [name]: "changed-value" });
-    expect(answered.refused, `a changed ${name}: ${answered.said}`).toBe(true);
-    expect(calls, `a changed ${name}`).toEqual([]);
+  for (const input of changed) {
+    const answered = await call(input);
+    const what = `a changed call ${JSON.stringify(input)}`;
+    expect(answered.refused, `${what}: ${answered.said}`).toBe(true);
+    expect(calls, what).toEqual([]);
   }
   const first = await call(own);
   expect(first.refused, first.said).toBe(false);
   expect(calls).toEqual([t.tool]);
-  if (written !== undefined || filled) expect(received).toEqual([filled ?? own]);
+  if (written !== undefined) expect(received).toEqual([asArriving(written, own)]);
+  else if (filled) expect(received).toEqual([filled]);
   const second = await call(own);
   expect(calls, second.said).toEqual([t.tool]);
 }
@@ -711,14 +743,26 @@ function madeUpFlow(parts: Record<string, Part>): Flow {
 const passing = (tool: string): Part =>
   ({ component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", data: { tool, input: {} } });
 
-it("sends a passthrough step its written input, and puts into the item what no text row shows", () => {
-  const written = { title: "{{ title }}", body: "{# hint: {{ other }} #}{{ body | tojson }}", road: "made/write" };
+it("sends a passthrough step its written input, knows what arrives, and changes one value at a time", () => {
+  const written = { title: "{{ title }}", whole: "{# hint: {{ other }} #}{\"page\": {{ body | tojson }}}",
+    road: "made/write" };
   const values = { title: "Words", body: "a \"quoted\" text", other: "unused" };
-  expect(asSent(written, values)).toEqual({ title: "Words", body: "\"a \\\"quoted\\\" text\"", road: "made/write" });
+  const sent = asSent(written, values) as Values;
+  expect(sent).toEqual({ title: "Words", whole: "{\"page\": \"a \\\"quoted\\\" text\"}", road: "made/write" });
+  expect(asArriving(written, sent)).toEqual({ ...sent, whole: JSON.stringify({ page: values.body }) });
+  expect(changedInputs(written, sent)).toEqual([
+    { ...sent, title: "changed-value" },
+    { ...sent, whole: JSON.stringify({ changed: { page: values.body } }) },
+    { ...sent, road: "changed-value" },
+  ]);
   expect(heldByItem(written, values, [{ input: "title" }] as PublishRowsMap[string]))
-    .toBe(JSON.stringify({ cinatraCall: { body: "a \"quoted\" text" } }));
+    .toBe(JSON.stringify({ cinatraCall: { body: values.body } }));
   expect(heldByItem(written, values, [{ input: "title" }, { input: "body" }] as PublishRowsMap[string]))
     .toBeUndefined();
+  expect(filledByHost({ outward: { subject: { artifactId: "item", representationRevisionId: "revision" },
+    bind: { fromRow: { count: { input: "total" } }, revisionText: "text" } } },
+  { total: 8 }, { item: "a", revision: "a-1" }, { artifactId: "a", representationRevisionId: "a-1" }, "words"))
+    .toEqual({ item: "a", revision: "a-1", count: "8", text: "words" });
   expect(() => asSent("{% if title %}x{% endif %}", values)).toThrow("a form this test cannot read");
   expect(() => asSent("{{ missing }}", values)).toThrow("froze no value for");
 });
