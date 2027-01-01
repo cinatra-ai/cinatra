@@ -61,6 +61,13 @@ async function call<T>(
     // answered below as unreadable
   }
   const { status } = response;
+  // The one check of whose connection an answer is about, for every call made
+  // with a key: one that names another is unreadable, whatever else it says. The
+  // routes name it in the view; a refusal or an end names none today.
+  const named = [body?.connection_id, (body?.data as { connection_id?: unknown } | undefined)?.connection_id];
+  if (options.key && named.some((id) => id !== undefined && id !== connectionOf(options.key!))) {
+    return { ok: false, status, code: "unreadable" };
+  }
   if (response.ok) {
     const data = body ? read(body) : null;
     return data === null ? { ok: false, status, code: "unreadable" } : { ok: true, data };
@@ -85,6 +92,7 @@ function readView(body: Record<string, unknown>): MarketplaceConnectionDetails |
   const { account_name: accountName, vendor_state: state, vendor_namespace: namespace, connected_at: connectedAt } = body;
   const vendorState = VENDOR_STATES.find((known) => known === state);
   if (
+    typeof body.connection_id !== "string" ||
     typeof accountName !== "string" ||
     !vendorState ||
     (namespace !== null && typeof namespace !== "string") ||
@@ -121,16 +129,12 @@ export function exchangeConnectionCode(input: {
   });
 }
 
-/** A view of another connection than the key's own is an unreadable answer. */
-const readViewOf = (key: string) => (body: Record<string, unknown>) =>
-  typeof body.connection_id === "string" && body.connection_id === connectionOf(key) ? readView(body) : null;
-
 export function activateConnection(key: string) {
-  return call("POST", "/connection/activate", { key }, readViewOf(key));
+  return call("POST", "/connection/activate", { key }, readView);
 }
 
 export function readConnection(key: string) {
-  return call("GET", "/connection", { key }, readViewOf(key));
+  return call("GET", "/connection", { key }, readView);
 }
 
 export function endConnection(key: string) {

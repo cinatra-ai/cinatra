@@ -49,7 +49,9 @@ import {
 
 /**
  * The connection, in a metadata row of its own. Writing the instance record
- * never touches it, and nothing here writes it into that record.
+ * does not touch it, and it is not written into that record. A start adds the
+ * identity fields the record still lacks (the instance id and the attach secret,
+ * `ensureInstanceId`) and writes nothing else there.
  */
 const CONNECTION_KEY = "marketplace_connection";
 /** With the issuer in it, a key is opened only for the marketplace that issued it. */

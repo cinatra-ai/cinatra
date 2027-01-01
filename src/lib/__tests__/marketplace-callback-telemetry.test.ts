@@ -98,6 +98,34 @@ describe.each(["beforeSend", "beforeSendTransaction"] as const)("the Sentry even
     expect(await scrubbed(event("one-time-code", "some-state"))).toEqual(event(FILTERED, FILTERED));
   });
 
+  it("reaches a pair however deep it lies", async () => {
+    const deep = (code: string, state: string) => {
+      const vars = { payload: { request: { query: { code, state } } } };
+      let value: unknown = { exception: { values: [{ stacktrace: { frames: [{ vars }] } }] } };
+      for (let level = 0; level < 30; level += 1) value = { level: value };
+      return { contexts: { deep: value } };
+    };
+    expect(await scrubbed(deep("one-time-code", "some-state"))).toEqual(deep(FILTERED, FILTERED));
+  });
+
+  it("ends on an event that holds itself, and masks it", async () => {
+    const circle: Record<string, unknown> = { code: "one-time-code", state: "some-state" };
+    circle.again = circle;
+    const event = await scrubbed({ contexts: { circle } });
+    expect(event.contexts).toMatchObject({ circle: { code: FILTERED, state: FILTERED } });
+  }, 5_000);
+
+  it("does not enter what the SDK drops before sending", async () => {
+    const live = () => ({ sdkProcessingMetadata: { scope: { code: "abc", state: "xyz" } } });
+    expect(await scrubbed(live())).toEqual(live());
+  });
+
+  it("does not assign to a value it does not change", async () => {
+    const read = Object.defineProperty({}, "url", { enumerable: true, get: () => "/a?page=1" });
+    const event = await scrubbed({ contexts: { read } });
+    expect((event.contexts as { read: { url: string } }).read.url).toBe("/a?page=1");
+  });
+
   it("leaves a query or an object with only one of the two as it is", async () => {
     const one = () => ({
       message: "GET /a?code=abc&page=1 then /b?state=xyz",

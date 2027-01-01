@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const db = vi.hoisted(() => ({
   rows: new Map<string, string>(),
+  /** Every key a write went to. */
+  written: [] as string[],
   refuseWriteOf: null as string | null,
   failRelease: false,
   afterRead: null as ((key: string) => void) | null,
@@ -25,7 +27,10 @@ vi.mock("@/lib/database", () => ({
   getPostgresConnectionString: () => "unused",
   readMetadataValueFromDatabase: (key: string, fallback: unknown) =>
     db.rows.has(key) ? JSON.parse(db.rows.get(key)!) : fallback,
-  writeMetadataValueToDatabase: (key: string, value: unknown) => void db.rows.set(key, JSON.stringify(value)),
+  writeMetadataValueToDatabase: (key: string, value: unknown) => {
+    db.written.push(key);
+    db.rows.set(key, JSON.stringify(value));
+  },
   readRawMetadataStringFromDatabase: (key: string) => {
     const raw = db.rows.get(key) ?? null;
     db.afterRead?.(key);
@@ -33,6 +38,7 @@ vi.mock("@/lib/database", () => ({
   },
   writeMetadataValueIfAbsentToDatabase: (key: string, value: unknown) => {
     if (db.rows.has(key)) return false;
+    db.written.push(key);
     db.rows.set(key, JSON.stringify(value));
     if ((value as { token?: unknown } | null)?.token) db.onLeaseTaken?.();
     return true;
@@ -41,6 +47,7 @@ vi.mock("@/lib/database", () => ({
     if (db.refuseWriteOf === key) throw new Error("the database refuses the write");
     db.beforeWrite?.(key, value);
     if (JSON.parse(db.rows.get(guard) ?? "null")?.token !== token) return false;
+    db.written.push(key);
     db.rows.set(key, JSON.stringify(value));
     db.afterWrite?.(key);
     return true;
@@ -48,9 +55,25 @@ vi.mock("@/lib/database", () => ({
   compareAndSwapMetadataValueFromDatabase: (key: string, value: unknown, expected: string) => {
     if (db.failRelease && (value as { token?: unknown }).token === null) throw new Error("connection lost");
     if (db.rows.get(key) !== expected) return false;
+    db.written.push(key);
     db.rows.set(key, JSON.stringify(value));
     if ((value as { token?: unknown }).token) db.onLeaseTaken?.();
     return true;
+  },
+}));
+
+/** The two updates that add missing identity fields: the id, and the attach secret. */
+vi.mock("@/lib/postgres-sync", () => ({
+  quotePostgresIdentifier: (name: string) => name,
+  runPostgresQueriesSync: ({ queries }: { queries: { values: string[] }[] }) => {
+    for (const { values } of queries) {
+      const key = values[values.length - 1];
+      const row = JSON.parse(db.rows.get(key)!) as Record<string, string>;
+      if (values.length === 2) row.instanceId ??= values[0];
+      else [row.instanceAttachSecretCiphertext, row.instanceAttachSecretIv, row.instanceAttachSecretAlgo] = values;
+      db.written.push(key);
+      db.rows.set(key, JSON.stringify(row));
+    }
   },
 }));
 
@@ -69,6 +92,7 @@ vi.mock("@/lib/auth-session", () => {
   };
 });
 
+import { buildSignInPath } from "@/lib/auth-redirect-target";
 import { invalidateInstanceIdentityCache } from "@/lib/instance-identity-cache";
 import { readInstanceIdentity, writeInstanceIdentity } from "@/lib/instance-identity-store";
 
@@ -105,8 +129,14 @@ const market = {
   calls: [] as { route: Route; url: string; authorization?: string; redirect?: string }[],
   account: "account-1",
   vendorState: "approved",
-  /** A view that names this connection, whatever key asked. */
+  /** A view, an end or a refusal that names this connection, whatever key asked. */
   viewId: null as string | null,
+  /** A view that names no connection. */
+  viewUnnamed: false,
+  /** What the exchange names instead of the id of the key it hands out. */
+  tokenId: null as string | null,
+  /** What the request route answers instead of a well-formed reference. */
+  reference: null as string | null,
   staff: false,
   accountEnded: false,
   /** Runs once while the next start is on its way. */
@@ -142,6 +172,9 @@ const market = {
     this.account = "account-1";
     this.vendorState = "approved";
     this.viewId = null;
+    this.viewUnnamed = false;
+    this.tokenId = null;
+    this.reference = null;
     this.staff = false;
     this.accountEnded = false;
   },
@@ -172,7 +205,7 @@ const market = {
     if (fault && fault !== "lost-after") {
       return "html" in fault
         ? new Response("<p>no</p>", { status: fault.status })
-        : error(fault.status, fault.code);
+        : error(fault.status, fault.code, this.viewId);
     }
     const body = init.body ? (JSON.parse(init.body as string) as Record<string, string>) : {};
     const response = this.answer(route, body, authorization);
@@ -200,7 +233,7 @@ const market = {
     if (route === "request") {
       const reference = randomBytes(32).toString("base64url");
       this.requests.set(reference, body);
-      return json({ request: reference, expires_in: 600 });
+      return json({ request: this.reference ?? reference, expires_in: 600 });
     }
     if (route === "token") {
       const started = [...this.requests.values()].find((r) => r.code && r.code === body.code);
@@ -216,7 +249,7 @@ const market = {
       const id = randomUUID();
       const key = `cmk_${id}_${randomBytes(32).toString("hex")}`;
       this.connections.set(id, { key, status: "issued", account: this.account, instance: started.instance_id });
-      return json({ connection_id: id, key, activate_within: 600 });
+      return json({ connection_id: this.tokenId ?? id, key, activate_within: 600 });
     }
     const key = authorization?.replace(/^Bearer /, "") ?? "";
     const id = key.split("_")[1];
@@ -228,7 +261,7 @@ const market = {
     if (this.accountEnded) return error(403, "cinatra.account_ended");
     if (route === "end") {
       connection.status = "ended";
-      return json({ ended: true });
+      return json({ ended: true, ...(this.viewId ? { connection_id: this.viewId } : {}) });
     }
     if (route === "show" && connection.status !== "active") return error(403, "cinatra.connection_not_active");
     if (route === "activate") {
@@ -240,7 +273,7 @@ const market = {
       connection.status = "active";
     }
     return json({
-      connection_id: this.viewId ?? id,
+      ...(this.viewUnnamed ? {} : { connection_id: this.viewId ?? id }),
       account_name: `Name of ${connection.account}`,
       vendor_state: this.vendorState,
       vendor_namespace: "@acme",
@@ -250,8 +283,8 @@ const market = {
 };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-const error = (status: number, code: string) =>
-  json({ code, message: "Message of the marketplace.", data: { status, ...(status === 429 || status === 503 ? { retry_after: 30 } : {}) } }, status);
+const error = (status: number, code: string, names: string | null = null) =>
+  json({ ...(names ? { connection_id: names } : {}), code, message: "Message of the marketplace.", data: { status, ...(status === 429 || status === 503 ? { retry_after: 30 } : {}) } }, status);
 
 // ---------------------------------------------------------------------------
 // The instance
@@ -367,6 +400,7 @@ beforeEach(() => {
   db.onLeaseTaken = null;
   db.afterWrite = null;
   db.rows.clear();
+  db.written = [];
   db.rows.set(
     IDENTITY_KEY,
     JSON.stringify({
@@ -464,12 +498,28 @@ describe("a connection from start to end", () => {
     expect(readInstanceIdentity()?.instanceDisplayName).toBe("Renamed");
   });
 
-  it("connecting, reading and ending never write the instance record", async () => {
-    const row = db.rows.get(IDENTITY_KEY);
-    await connect();
-    await refresh();
-    await disconnect();
-    expect(db.rows.get(IDENTITY_KEY)).toBe(row);
+  async function connectReadAndEnd() {
+    expect((await connect()).outcome).toBe("connected");
+    expect((await refresh()).status).toBe("connected");
+    expect(await disconnect()).toEqual({ ended: true, endedOnMarketplace: true });
+  }
+
+  it("connecting, reading and ending write nothing to an instance record that has its identity fields", async () => {
+    await connectReadAndEnd();
+    expect(db.written).toContain(CONNECTION_KEY);
+    expect(db.written).not.toContain(IDENTITY_KEY);
+  });
+
+  it("they add the identity fields an instance record lacks, and nothing of the connection", async () => {
+    const added = ["instanceId", "instanceAttachSecretCiphertext", "instanceAttachSecretIv", "instanceAttachSecretAlgo"];
+    const whole = JSON.parse(db.rows.get(IDENTITY_KEY)!) as Record<string, unknown>;
+    const lacking = Object.fromEntries(Object.entries(whole).filter(([name]) => !added.includes(name)));
+    db.rows.set(IDENTITY_KEY, JSON.stringify(lacking));
+    invalidateInstanceIdentityCache();
+    await connectReadAndEnd();
+    const after = JSON.parse(db.rows.get(IDENTITY_KEY)!) as Record<string, unknown>;
+    expect(Object.keys(after).sort()).toEqual([...Object.keys(lacking), ...added].sort());
+    expect(after).toMatchObject(lacking);
   });
 
   it("removes the key when the marketplace says it has ended already", async () => {
@@ -1253,6 +1303,128 @@ describe("an answer that names another connection than the key's own", () => {
   });
 });
 
+describe("a refusal or an end that names another connection", () => {
+  const ENDED: Fault = { status: 401, code: "cinatra.connection_ended" };
+
+  it("does not clear the key a refresh asked with, and one that names its own does", async () => {
+    await connect();
+    const before = stored();
+    market.viewId = randomUUID();
+    market.faults.show = [ENDED];
+    expect((await refresh()).status).toBe("unreachable");
+    expect(stored()).toEqual(before);
+    market.viewId = stored()!.active!.connectionId;
+    market.faults.show = [ENDED];
+    expect((await refresh()).status).toBe("not_connected");
+  });
+
+  it("does not drop a waiting key", async () => {
+    await connect();
+    market.account = "account-2";
+    const reference = await start();
+    market.viewId = randomUUID();
+    market.faults.activate = [ENDED];
+    expect((await arrive(reference)).outcome).toBe("activation_pending");
+    expect(stored()!.pending).not.toBeNull();
+  });
+
+  it.each<[string, Fault[]]>([
+    ["an end", []],
+    ["a refusal of the end", [ENDED]],
+  ])("%s does not count as the end of this connection", async (_name, faults) => {
+    await connect();
+    market.viewId = randomUUID();
+    market.faults.end = [...faults];
+    expect(await disconnect()).toEqual({ ended: true, endedOnMarketplace: false });
+  });
+});
+
+describe("an answer that is not in the form of its route", () => {
+  it.each(["short", "a".repeat(42) + "&", "a".repeat(44)])("a reference %s gives no address", async (reference) => {
+    market.reference = reference;
+    const { connect: route } = await routes();
+    const response = await route.POST(request("POST", { origin: OWN }));
+    expect([response.status, await response.json()]).toEqual([409, { reason: "unreachable" }]);
+    expect(db.rows.get(REQUEST_KEY) ?? "null").toBe("null");
+  });
+
+  it("an exchange that names another connection than its key stores nothing", async () => {
+    market.tokenId = randomUUID();
+    expect((await connect()).outcome).toBe("unreachable");
+    expect(holdsNoKey()).toBe(true);
+  });
+
+  it("a view that names no connection is not taken", async () => {
+    await connect();
+    const before = stored();
+    market.viewUnnamed = true;
+    market.vendorState = "suspended";
+    expect((await refresh()).status).toBe("unreachable");
+    expect(stored()).toEqual(before);
+  });
+
+  it("the instance's name is sent without control characters and cut to 190 characters", async () => {
+    const identity = readInstanceIdentity()!;
+    writeInstanceIdentity({ ...identity, instanceDisplayName: "A\u0000c\u2028m\u2029e\u200B" + "\u{1F600}".repeat(200) });
+    await start();
+    const [sent] = [...market.requests.values()] as unknown as { instance_name: string }[];
+    expect(sent.instance_name).toBe("Acme" + "\u{1F600}".repeat(186));
+  });
+
+  it("a session without an id neither starts nor finishes a connection", async () => {
+    const reference = await start();
+    const started = db.rows.get(REQUEST_KEY);
+    const calls = market.calls.length;
+    auth.current = { user: ADMIN.user } as unknown as typeof ADMIN;
+    const { connect: route } = await routes();
+    const response = await route.POST(request("POST", { origin: OWN }));
+    expect([response.status, await response.json()]).toEqual([409, { reason: "failed" }]);
+    expect((await arrive(reference)).outcome).toBe("other_session");
+    expect(db.rows.get(REQUEST_KEY)).toBe(started);
+    expect(market.count("token")).toBe(0);
+    expect(market.calls.length).toBe(calls);
+  });
+});
+
+describe("an answer that arrives after the lease is lost", () => {
+  const take = () => {
+    db.rows.set("marketplace_connection_lease", JSON.stringify({ token: "another", until: Date.now() + 60_000 }));
+  };
+  const onCallOf = (route: Route) => {
+    market.onCall = () => {
+      if (market.calls.at(-1)!.route === route) take();
+    };
+  };
+
+  it.each<[string, Route, () => Promise<() => Promise<unknown>>]>([
+    ["the exchange", "token", async () => {
+      const reference = await start();
+      return () => arrive(reference);
+    }],
+    ["the activation", "activate", async () => {
+      const reference = await start();
+      return () => arrive(reference);
+    }],
+    ["the reading", "show", async () => {
+      await connect();
+      market.vendorState = "suspended";
+      return refresh;
+    }],
+  ])("writes nothing with the answer of %s", async (_name, route, prepare) => {
+    const run = await prepare();
+    let before: string | undefined;
+    onCallOf(route);
+    const seen = market.onCall!;
+    market.onCall = () => {
+      if (market.calls.at(-1)!.route === route) before = db.rows.get(CONNECTION_KEY);
+      seen();
+    };
+    await run();
+    expect(market.count(route)).toBe(1);
+    expect(db.rows.get(CONNECTION_KEY)).toBe(before);
+  });
+});
+
 describe("the two old links that now reach these routes", () => {
   type Handler = (request: Request) => Promise<unknown>;
 
@@ -1320,21 +1492,51 @@ describe("refreshing a connection", () => {
 });
 
 describe("who may call the routes", () => {
-  it.each(["GET", "POST", "DELETE"] as const)("%s refuses a person who is no administrator", async (method) => {
+  const USER = { user: { id: "user-1", role: "user" }, session: { id: "session-1" } };
+  const answered = async (response: Response) => [response.status, await response.json()];
+  const sentTo = (response: Response) => [response.status, response.headers.get("location")];
+  const thrown = (run: () => Promise<unknown>) =>
+    run().then(
+      () => "answered",
+      (error: { digest?: string; message: string }) => error.digest ?? error.message,
+    );
+  const jsonRefusals = { nobody: [401, { error: "Unauthorized" }], user: [403, { error: "Forbidden" }] };
+  // The gate of a page throws by itself, before the redirect of the old link (which carries a digest).
+  const pageRefusals = { nobody: "NEXT_REDIRECT", user: "NEXT_REDIRECT" };
+  const CALLBACK = `${OWN}/configuration/marketplace/connect/callback`;
+  const back = async (url: string) => (await routes()).callback.GET(new Request(url));
+
+  const handlers: [string, () => Promise<unknown>, { nobody: unknown; user: unknown }][] = [
+    ["GET connect", async () => answered(await (await routes()).connect.GET()), jsonRefusals],
+    ["POST connect", async () => answered(await (await routes()).connect.POST(request("POST", { origin: OWN }))), jsonRefusals],
+    ["DELETE connect", async () => answered(await (await routes()).connect.DELETE(request("DELETE", { origin: OWN }))), jsonRefusals],
+    ["POST refresh", () => refreshAnswer(), jsonRefusals],
+    ["GET refresh", () => thrown(async () => (await refreshRoute()).GET()), pageRefusals],
+    [
+      "GET callback from the marketplace",
+      async () => sentTo(await back(`${CALLBACK}?state=s&code=c`)),
+      {
+        nobody: [303, `${OWN}${buildSignInPath("/configuration/environment")}`],
+        user: [303, `${OWN}/not-authorized`],
+      },
+    ],
+    ["GET callback as the old link", () => thrown(() => back(CALLBACK)), pageRefusals],
+  ];
+
+  it.each(handlers)("%s refuses nobody and a person who is no administrator", async (_name, call, refusals) => {
     await connect();
+    await start();
     const calls = market.calls.length;
     const rows = new Map(db.rows);
-    auth.current = { user: { id: "user-1", role: "user" }, session: { id: "session-1" } };
-    const { connect: route } = await routes();
-    const refused = await route[method](request(method, { origin: OWN }));
-    expect([refused.status, await refused.json()]).toEqual([403, { error: "Forbidden" }]);
+    const read: string[] = [];
+    db.afterRead = (key) => void read.push(key);
     auth.current = null;
-    expect((await route[method](request(method, { origin: OWN }))).status).toBe(401);
-    expect((await refreshAnswer())[0]).toBe(401);
-    auth.current = { user: { id: "user-1", role: "user" }, session: { id: "session-1" } };
-    expect((await refreshAnswer())[0]).toBe(403);
+    expect(await call()).toEqual(refusals.nobody);
+    auth.current = USER;
+    expect(await call()).toEqual(refusals.user);
     expect(market.calls.length).toBe(calls);
     expect(db.rows).toEqual(rows);
+    expect(read).toEqual([]);
   });
 
   it.each(["POST", "DELETE"] as const)("%s refuses a request from another site", async (method) => {

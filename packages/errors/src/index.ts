@@ -97,34 +97,46 @@ function isData(value: unknown): value is object {
 /**
  * Takes the values of such a pair out of a telemetry record (a span's name,
  * attributes and events, a Sentry event): every text in its plain objects and
- * arrays, in place, as deep as the other scrubbing goes. Returns the value. A
- * Sentry event also holds the SDK's live scope and client under
- * `sdkProcessingMetadata`, which is dropped before it is sent: that is not
- * entered.
+ * arrays, however deep, in place. Returns the value. A Sentry event also holds
+ * the SDK's live scope and client under `sdkProcessingMetadata`, which is
+ * dropped before it is sent: that is not entered.
  */
-export function withoutCodeAndState<T>(value: T, depth = 0, seen: Set<object> = new Set()): T {
-  if (typeof value === "string") {
-    return value.replace(WORD, (word) =>
-      hasParameter(word, "code") && hasParameter(word, "state")
-        ? word.replace(VALUE_OF_PAIR, `$1${REDACTED_PLACEHOLDER}`)
-        : word,
-    ) as T;
-  }
-  if (depth > 8 || !isData(value) || seen.has(value)) return value;
-  seen.add(value);
-  const record = value as Record<string, unknown>;
-  if (Array.isArray(value) && value.every(isPair) && isBoth(value.map(([name]) => name))) {
-    for (const pair of value) if (pair[0] === "code" || pair[0] === "state") pair[1] = REDACTED_PLACEHOLDER;
-  } else if (!Array.isArray(value) && isBoth(Object.keys(record))) {
-    record.code = record.state = REDACTED_PLACEHOLDER;
-  }
-  for (const [key, entry] of Object.entries(record)) {
-    if (key === "sdkProcessingMetadata") continue;
-    const next = withoutCodeAndState(entry, depth + 1, seen);
-    // Written only when changed: a getter without a setter must not be assigned.
-    if (next !== entry) record[key] = next;
+export function withoutCodeAndState<T>(value: T): T {
+  if (typeof value === "string") return withoutValuesOfPair(value) as T;
+  // Walked with a list, not by recursion: no depth is too much for it.
+  const open: unknown[] = [value];
+  const seen = new Set<object>();
+  while (open.length > 0) {
+    const next = open.pop();
+    if (!isData(next) || seen.has(next)) continue;
+    seen.add(next);
+    const record = next as Record<string, unknown>;
+    if (Array.isArray(next) && next.every(isPair) && isBoth(next.map(([name]) => name))) {
+      for (const pair of next) if (pair[0] === "code" || pair[0] === "state") pair[1] = REDACTED_PLACEHOLDER;
+    } else if (!Array.isArray(next) && isBoth(Object.keys(record))) {
+      record.code = record.state = REDACTED_PLACEHOLDER;
+    }
+    for (const [key, entry] of Object.entries(record)) {
+      if (key === "sdkProcessingMetadata") continue;
+      if (typeof entry !== "string") {
+        open.push(entry);
+        continue;
+      }
+      const masked = withoutValuesOfPair(entry);
+      // Written only when changed: a getter without a setter must not be assigned.
+      if (masked !== entry) record[key] = masked;
+    }
   }
   return value;
+}
+
+/** A text with the values of a pair taken out of each query it holds. */
+function withoutValuesOfPair(text: string): string {
+  return text.replace(WORD, (word) =>
+    hasParameter(word, "code") && hasParameter(word, "state")
+      ? word.replace(VALUE_OF_PAIR, `$1${REDACTED_PLACEHOLDER}`)
+      : word,
+  );
 }
 
 export function buildSentryClientOptions(

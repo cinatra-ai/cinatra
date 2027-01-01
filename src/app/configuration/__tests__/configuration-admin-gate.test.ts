@@ -235,50 +235,30 @@ type HandlerEntry = {
   gateFile: string;
   /** Fragments the denial arm must contain, in the handler's own body. */
   denials: RegExp[];
-  /** Methods held one by one: what each one's own body must contain, instead of `denials`. */
-  own?: Record<string, RegExp[]>;
   scope?: [string, string];
 };
 
-const JSON_DENIALS = [
-  /if \(!session\) return NextResponse\.json\(\{ error: "Unauthorized" \}, \{ status: 401 \}\);/,
-  /if \(!isPlatformAdmin\(session\)\) return NextResponse\.json\(\{ error: "Forbidden" \}, \{ status: 403 \}\);/,
-];
-
-/** One exported handler, from its own line to the next export. */
-const methodBody = (source: string, method: string) =>
-  source.split(/^export /m).find((part) => part.startsWith(`async function ${method}(`)) ?? "";
-
 const ROUTE_HANDLERS: Record<string, HandlerEntry> = {
-  // marketplace#519: fetch() callers, so JSON. Each method is held by itself.
+  // marketplace#519: the match here only says that the gate is in the file. Each
+  // handler's refusals are proven by behaviour, in
+  // src/lib/__tests__/marketplace-connection.test.ts.
   "marketplace/connect/route.ts": {
     routeFile: "src/app/configuration/marketplace/connect/route.ts",
     methods: ["GET", "POST", "DELETE"],
     gateFile: "src/app/configuration/marketplace/connect/route.ts",
-    denials: [],
-    own: { GET: JSON_DENIALS, POST: JSON_DENIALS, DELETE: JSON_DENIALS },
+    denials: [/isPlatformAdmin\(session\)/],
   },
   "marketplace/connect/refresh/route.ts": {
     routeFile: "src/app/configuration/marketplace/connect/refresh/route.ts",
     methods: ["GET", "POST"],
     gateFile: "src/app/configuration/marketplace/connect/refresh/route.ts",
-    denials: [],
-    // GET is the old in-app link: a browser, behind the gate of the page it replaced.
-    own: { GET: [/await requireAdminSession\(\);\s*redirect\(/], POST: JSON_DENIALS },
+    denials: [/isPlatformAdmin\(session\)/],
   },
-  // The browser comes back here, so 303.
   "marketplace/connect/callback/route.ts": {
     routeFile: "src/app/configuration/marketplace/connect/callback/route.ts",
     methods: ["GET"],
     gateFile: "src/app/configuration/marketplace/connect/callback/route.ts",
-    denials: [],
-    own: {
-      GET: [
-        /await requireAdminSession\(\);\s*redirect\(/,
-        /if \(!session\) return goTo\(buildSignInPath\(SETTINGS_PATH\)\);/,
-        /if \(!isPlatformAdmin\(session\)\) return goTo\("\/not-authorized"\);/,
-      ],
-    },
+    denials: [/isPlatformAdmin\(session\)/],
   },
   "mcp/connectivity-check/route.ts": {
     routeFile: "src/app/configuration/mcp/connectivity-check/route.ts",
@@ -555,9 +535,6 @@ describe("cinatra#2700 — the route handlers keep their own denials (handlers b
       const body = handler.scope ? sliceScope(gateSource, handler.scope) : gateSource;
       for (const denial of handler.denials) {
         expect(body).toMatch(denial);
-      }
-      for (const [method, denials] of Object.entries(handler.own ?? {})) {
-        for (const denial of denials) expect(methodBody(routeSource, method), method).toMatch(denial);
       }
     });
   }
