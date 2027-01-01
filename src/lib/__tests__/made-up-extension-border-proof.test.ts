@@ -2429,8 +2429,7 @@ async function expectRefusedAtUpload(agent: PackageFiles, finding: string): Prom
 // intake (re-read, the kind's validator, pack, stage), then the one dispatcher.
 async function upload({ manifest, files }: PackageFiles): Promise<void> {
   const zip = buildStoredZip([
-    // Its `files` list names what it ships, as `complete` gives it to the packed ones.
-    { name: "package.json", content: JSON.stringify({ files: files.map((f) => f.name), ...manifest }) },
+    { name: "package.json", content: JSON.stringify(manifest) },
     ...files.map((f) => ({ name: f.name, content: String(f.content) })),
   ]);
   const prepared = await prepareSuppliedArchiveSnapshot({ archive: zip });

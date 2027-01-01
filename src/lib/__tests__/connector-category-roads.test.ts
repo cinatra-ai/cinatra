@@ -131,7 +131,7 @@ afterAll(() => {
 function folder(packageName: string, is: string, over: Record<string, unknown> = { kind: "connector" }): string {
   const dir = mkdtempSync(path.join(tmpdir(), "connector-category-roads-"));
   roots.push(dir);
-  writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: packageName, version: "2.0.0", files: ["cinatra"], cinatra: { ...over, category: states(is) } }));
+  writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: packageName, version: "2.0.0", cinatra: { ...over, category: states(is) } }));
   mkdirSync(path.join(dir, "cinatra"));
   writeFileSync(path.join(dir, "cinatra", "config.json"), JSON.stringify({ formatVersion: 1, access: { scope: { default: "admin" } } }));
   return dir;

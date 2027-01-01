@@ -57,8 +57,7 @@ const ACCESS_DECLARATION = JSON.stringify({ formatVersion: 1, access: { scope: {
  * breaks only the rule its case names: an agent ships its definition file, a
  * connector its access declaration, an artifact its descriptor. A case that
  * gives one of them keeps its own; `kind` names the kind the install treats the
- * package as when the manifest names none. Its `files` list names what it ships,
- * so the look for warnings does not ask for one.
+ * package as when the manifest names none.
  */
 function conforming(manifest: Record<string, unknown>, files: Record<string, string>, kind?: string) {
   const block = (manifest.cinatra ?? {}) as Record<string, unknown>;
@@ -67,8 +66,7 @@ function conforming(manifest: Record<string, unknown>, files: Record<string, str
   if (k === "agent") more["cinatra/oas.json"] = "{}\n";
   if (k === "connector") more["cinatra/config.json"] = ACCESS_DECLARATION;
   const m = k === "artifact" && !("artifact" in block) ? { ...manifest, cinatra: { ...block, artifact: { accepts: { dashboard: true } } } } : manifest;
-  const shipped = { ...more, ...files };
-  return { manifest: { files: Object.keys(shipped), ...m }, files: shipped };
+  return { manifest: m, files: { ...more, ...files } };
 }
 
 /** A made-up extension unpacked on disk, as the store holds it. */
