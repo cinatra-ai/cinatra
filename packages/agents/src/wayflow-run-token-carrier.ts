@@ -137,8 +137,8 @@ async function readPublishDecisionMetadataForRun(runId: string): Promise<Record<
 }
 
 /**
- * cinatra#3745: a resume that claimed its own attempt (the stopped-orchestrator
- * resume's `queued -> running` claim) names THAT attempt, never the run's attempt
+ * cinatra#3745: a caller that claimed its own attempt (the first dispatch's
+ * pass of a waived review step) names THAT attempt, never the run's attempt
  * at the read. A delayed resume whose run was stopped and resumed again under a
  * newer attempt would otherwise label its stale task with the newer attempt, and
  * its still-valid run credential would be admitted under it. So the claimed
@@ -166,9 +166,8 @@ async function confirmClaimedExecutionAttemptForRun(
 /**
  * cinatra#3745: the execution attempt the resumed leg runs under, read from the
  * run row at the mint, on the gate resume roads: a gate resume's
- * `pending_approval -> running` edge keeps the run's attempt (the
- * stopped-orchestrator resume passes the attempt its claim minted instead,
- * above). The runtime signs this attempt in its `s2` pair, and the
+ * `pending_approval -> running` edge keeps the run's attempt (a
+ * caller that claimed its own attempt passes that one instead, above). The runtime signs this attempt in its `s2` pair, and the
  * routes admit the pair only while it is the run's running attempt, so a value
  * that went stale before the send is refused, never widened. A missing attempt or
  * a read fault names none (logged): the leg then signs no source, and the routes'

@@ -365,8 +365,8 @@ export const LEGAL_TRANSITIONS = new Set<`${AgentRunStatus}->${AgentRunStatus}`>
 
   // User-driven resets / resumes
   "failed->pending_input",        // run-actions.ts: resetAgentRun
-  "stopped->queued",              // orchestrator-actions.ts: resumeStoppedOrchestratorAction
-  "queued->stopped",              // orchestrator-actions.ts:165 (compensation) + mcp/handlers.ts + orchestrator-execution.ts cancel
+  "stopped->queued",              // run-transition.ts: resumeStoppedRun
+  "queued->stopped",              // mcp/handlers.ts: agent_run_stop + orchestrator-execution.ts cancel
 
   // Cancel paths — user-press-Stop must work from any non-terminal state (Pitfall 3)
   "pending_approval->stopped",    // mcp/handlers.ts: agent_run_stop + orchestrator-execution.ts cancel

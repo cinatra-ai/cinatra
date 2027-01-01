@@ -217,6 +217,12 @@ describe("links of the README", () => {
   });
 });
 
+describe("a README with a byte order mark", () => {
+  it("is read without it, so that a code fence in its first line stays a fence", async () => {
+    expect(await targets("\uFEFF```\nnpm i\n```\n\nSee [a](gone.md)")).toEqual(["gone.md"]);
+  });
+});
+
 describe("the README links in the service", () => {
   const entry = (path, text) => {
     const bytes = Buffer.from(text);
@@ -283,7 +289,7 @@ describe("the README links in the service", () => {
   it("quote no target where a token stands in the README, also of a package that the check cannot read", async () => {
     const bytes = packed({ "register.mjs": "const = (", "README.md": `[a](setup.html?key=${token}) [b](gone.md)` });
     const { hints } = await checkWithHints({ bytes }, { check });
-    expect(hints).toEqual([{ code: "rights", asked: ["nango"], unused: ["nango"] }, { code: "no_support_address" }, { code: "readme_link", file: "README.md" }]);
+    expect(hints).toEqual([{ code: "rights", asked: ["nango"], unused: ["nango"] }, { code: "no_support_address" }, { code: "readme_link", file: "README.md" }, { code: "hard_to_read", file: "register.mjs" }]);
     expect(JSON.stringify(hints)).not.toContain(token);
   });
 
@@ -310,6 +316,17 @@ describe("the README links in the service", () => {
     expect(result.hints.filter(({ code }) => code === "readme_link")).toEqual([{ code: "readme_link", file: "README.md", ...quoted }]);
   }, 30_000);
 
+  it.each([
+    ["name no code file where the check found a password in another file", env, [{ code: "loaded_later" }, { code: "hard_to_read" }], [SECRET]],
+    ["name no code file where the check could not read the package", { "sub/package.json": "{" }, [{ code: "loaded_later" }, { code: "hard_to_read" }], [UNREADABLE]],
+    ["name the code files where the check read the package and found no key", {}, [{ code: "loaded_later", file: `admin/${word}.mjs`, line: 1 }, { code: "hard_to_read", file: `admin/${word}-2.mjs` }], []],
+  ])("%s", async (_label, more, expected, rules) => {
+    const bytes = packed({ ...register, ...more, [`admin/${word}.mjs`]: "eval(a);", [`admin/${word}-2.mjs`]: "x=1;".repeat(1500) });
+    const result = await checkWithHints({ bytes });
+    expect(result.findings.map(({ rule }) => rule).filter((rule) => rule === SECRET || rule === UNREADABLE)).toEqual(rules);
+    expect(result.hints.filter(({ code }) => code === "loaded_later" || code === "hard_to_read")).toEqual(expected);
+  }, 30_000);
+
   it("quote no target at all where the search finds the password of an address", async () => {
     const address = ["https://user", "word@"].join(":");
     const { hints } = await checkWithHints({ bytes: packed({ ...register, "README.md": `[a](${address}) [b](gone.md)` }) }, { check });
@@ -321,6 +338,7 @@ describe("the README links in the service", () => {
     ["that holds a number sign", ["https://user:pa#ss", "example.com"].join("@")],
     ["in an address without its slashes", ["https:user:word", "example.com"].join("@")],
     ["in an address without a scheme", ["//user:pa?ss", "example.com"].join("@")],
+    ["behind a scheme of one letter", ["u:word", "example.com"].join("@")],
   ])("quote no target with a password %s", async (_label, address) => {
     const { hints } = await checkWithHints({ bytes: packed({ ...register, "README.md": `[a](${address}) [b](gone.md)` }) }, { check });
     expect(hints.slice(2)).toEqual([{ code: "readme_link", file: "README.md" }, { code: "readme_link", file: "README.md", target: "gone.md" }]);
