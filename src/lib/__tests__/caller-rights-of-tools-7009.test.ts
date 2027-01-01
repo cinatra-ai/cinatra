@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   teams: vi.fn(async (user: string, org: string): Promise<{
     teamIds: string[]; teamRoles?: Record<string, string>; orgRole?: string;
   }> => ({ teamIds: [`${user}/${org}`] })),
-  install: vi.fn(async (_run: { actor: { userId?: string } }) => {}),
+  install: vi.fn(async (_run: { actor: { userId?: string } }) => ({ checks: [] })),
   audit: vi.fn(async (_row: { actorId: string; operation: string }) => { throw new Error("stop after the record"); }),
   access: vi.fn(async (_resource: unknown, _actor: unknown) => {}),
 }));
