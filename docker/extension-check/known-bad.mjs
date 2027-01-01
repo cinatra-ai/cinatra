@@ -208,8 +208,7 @@ export async function knownBadFindings({ installed, unread, omitted }, list, { h
   }
   notCompared += installed.length - compared;
   const leftOut = matches.size - findings.length;
-  // First, so that the limit of the answer never leaves it out.
-  if (omitted > 0 || compared < installed.length) findings.unshift(tooManyToCompare());
+  if (omitted > 0 || compared < installed.length) findings.push(tooManyToCompare());
   return { findings, notCompared, ...(leftOut ? { leftOut } : {}) };
 }
 
