@@ -4,10 +4,10 @@
 // the store's rows, the audit and the vault are stubbed. No pack is named.
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Row = { id: string; status: string; organizationId: string | null; ownerId: string | null; ownerLevel: string; isDefault: boolean };
-const store = vi.hoisted(() => ({ rows: new Map<string, unknown[]>(), down: false, account: true }));
+const store = vi.hoisted(() => ({ rows: new Map<string, unknown[]>(), down: false }));
 vi.mock("@cinatra-ai/extensions/canonical-store", async (original) => ({
   ...(await original<object>()),
   readInstalledExtensionsByPackageName: async (name: string) => {
@@ -17,11 +17,19 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (original) => ({
 }));
 const audit = vi.hoisted(() => vi.fn(async (_event: { resourceId?: string; decision?: string }) => undefined));
 vi.mock("@/lib/authz/audit", () => ({ logAuditEvent: audit }));
+const declared = vi.hoisted(() => ({ access: null as object | null }));
 vi.mock("@/lib/connector-access-resolver", () => ({
-  resolveConnectorCanonicalAccessSync: () => ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: null } }),
+  // As the real query selects: the organization's own row or the one of the workspace. Any other row is absent.
+  resolveConnectorCanonicalAccessSync: (organizationId: string, name: string) => !((store.rows.get(name) ?? []) as Row[]).some((r) =>
+    (r.organizationId === organizationId && r.ownerLevel === "organization" && r.ownerId === organizationId)
+    || (r.organizationId === null && r.ownerLevel === "workspace" && r.ownerId === "__platform__")) ? { status: "absent" } : ({ status: "found", access: { resourceId: "r", owner: { ownerLevel: "workspace", ownerId: null, organizationId: null }, policy: null, coOwnerUserIds: [], installedByUserId: null, accessDeclaration: declared.access } }),
 }));
-vi.mock("@/lib/connection-use-gate", () => ({ hasRequiredConnectorConnectionForUse: async () => store.account }));
+// No older policy row is stored, so without an install the access file that is shipped decides.
+vi.mock("@/lib/connector-policy-store", async (original) => ({ ...(await original<object>()), readConnectorAccessPolicy: () => undefined }));
+const connected = vi.hoisted(() => vi.fn(async (_input: { packageId: string }) => true));
+vi.mock("@/lib/connection-use-gate", () => ({ hasRequiredConnectorConnectionForUse: connected }));
 
+import { PLATFORM_OWNER_SENTINEL } from "@cinatra-ai/extensions/canonical-types";
 import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { asActionablePreflightError } from "../../../packages/agents/src/actionable-preflight-error";
 import { ConnectorNotConfiguredError, runConnectorPreflight } from "@/lib/agent-run-enqueue";
@@ -44,8 +52,9 @@ async function refusalOf(deps: Record<string, unknown>, actor = person()): Promi
 beforeEach(() => {
   store.rows.clear();
   store.down = false;
-  store.account = true;
   audit.mockClear();
+  declared.access = null;
+  connected.mockReset().mockResolvedValue(true);
 });
 
 // The pinned agents, by the two pin files, with what the generated manifest says they require.
@@ -68,7 +77,7 @@ describe("pinned agents that require a connector outside the catalog", () => {
 
   it.each(affected)("%s starts when its connectors are installed, and is refused by name when one is not", async (name) => {
     const unlisted = requiredConnectors(name).filter((c) => !catalog.has(c));
-    for (const c of unlisted) store.rows.set(c, [row()]);
+    for (const c of requiredConnectors(name)) store.rows.set(c, [row()]);
     expect(await refusalOf(depsOf(name))).toBeNull();
     for (const missing of unlisted) {
       store.rows.delete(missing);
@@ -81,7 +90,7 @@ describe("pinned agents that require a connector outside the catalog", () => {
 describe("a required connector outside the catalog", () => {
   const PKG = "@acme/letters-connector";
   const required = { [PKG]: { range: "*", requirement: "required" } };
-  const ACTIONABLE = { code: "CONNECTOR_NOT_CONFIGURED", packageId: PKG, settingsHref: "/connectors" };
+  const ACTIONABLE = { code: "CONNECTOR_NOT_CONFIGURED", packageId: PKG, settingsHref: "/connectors/acme/letters-connector/setup" };
 
   it.each([
     ["installed for everybody", [row()], person()],
@@ -107,6 +116,7 @@ describe("a required connector outside the catalog", () => {
   });
 
   it("is refused with its name and link when the install cannot be read", async () => {
+    store.rows.set(PKG, [row()]);
     store.down = true;
     expect(asActionablePreflightError(await refusalOf(required))).toMatchObject(ACTIONABLE);
   });
@@ -118,20 +128,66 @@ describe("a required connector outside the catalog", () => {
     store.rows.set(foreign, [row()]);
     expect(await refusalOf({ [foreign]: "*" })).toBeNull();
   });
+});
 
-  it("does not take an installation row for a catalog connector's account", async () => {
-    const own = [...catalog][0]!;
-    store.rows.set(own, [row()]);
-    store.account = false;
-    expect(await refusalOf({ [own]: "*" }, person({ platformRole: "platform_admin" }))).toMatchObject({ packageId: own, reason: "no_usable_connection" });
+// The build adds a connector with a setup form and a connection key to the catalog (cinatra#5317).
+describe("a required built-in connector without a hand entry", () => {
+  const PKG = "@acme/ledger-connector";
+  const required = { [PKG]: { range: "*", requirement: "required" } };
+  const host = globalThis as Record<symbol, unknown>;
+  const key = Symbol.for("cinatra.built-in-connector-descriptors");
+  const published = host[key];
+  async function build(connectionKeys?: string[], packageName = PKG) {
+    // red-first-expect: Cannot find module '/scripts/extensions/lib/built-in-connectors.mjs'
+    const { builtInConnectorDescriptors } = await import("../../../scripts/extensions/lib/built-in-connectors.mjs");
+    host[key] = builtInConnectorDescriptors([
+      { packageName, kind: "connector", hasSetupPage: false, uiSurface: "schema-config", connectorConnectionDeclaration: connectionKeys && { connectionKeys } },
+    ]);
+    // Nobody has a saved connection here.
+    connected.mockResolvedValue(false);
+  }
+  afterEach(() => {
+    host[key] = published;
   });
 
+  it.each([["says that it has no connection key", []], ["says nothing of a connection key", undefined]])("asks for no connection when it %s: installed is enough", async (_name, keys) => {
+    await build(keys);
+    expect(await refusalOf(required)).toMatchObject({ packageId: PKG, reason: "unknown_connector" });
+    store.rows.set(PKG, [row()]);
+    expect(await refusalOf(required)).toBeNull();
+    expect(connected).not.toHaveBeenCalled();
+    // The refusal and the start are both recorded.
+    expect(audit.mock.calls.map(([e]) => [e.resourceId, e.decision])).toEqual([[PKG, "denied"], [PKG, "allowed"]]);
+  });
+
+  const OPEN = { mode: "default", scope: "workspace" };
+  const ADMINS = { mode: "only", scope: "admin" };
+  // The image ships an access file, and an install keeps its own reading of it. Each case has a name of its own, because
+  // the shipped file is read once per name.
   it.each([
-    ["not installed", []],
-    ["installed", [row()]],
-  ])("is skipped and recorded, never refused, when the edge is optional: %s", async (_name, rows) => {
-    store.rows.set(PKG, rows);
-    const result = await runConnectorPreflight({ [PKG]: { range: "*", requirement: "optional" } }, person(), "use");
-    expect(result.skippedOptional).toEqual([{ packageId: PKG, reason: "unknown_connector" }]);
+    ["not installed, open by the shipped file", "ledger-a", OPEN, null, "no_usable_connection"],
+    ["not installed, for administrators by the shipped file", "ledger-b", ADMINS, null, "admin_only_connector"],
+    ["installed, open by the install", "ledger-c", ADMINS, OPEN, "no_usable_connection"],
+    ["installed, for administrators by the install", "ledger-d", OPEN, ADMINS, "admin_only_connector"],
+  ])("with a connection key: %s", async (_name, short, shipped, installed, reason) => {
+    const name = `@acme/${short}-connector`;
+    const manifest = STATIC_EXTENSION_MANIFEST as Record<string, unknown>;
+    manifest[name] = { kind: "connector", accessConfig: { formatVersion: 1, access: { scope: { [shipped.mode]: shipped.scope } } } };
+    try {
+      await build(["ledger"], name);
+      if (installed) {
+        store.rows.set(name, [row({ ownerLevel: "workspace", ownerId: PLATFORM_OWNER_SENTINEL })]);
+        declared.access = { formatVersion: 1, ...installed, source: "declared" };
+      }
+      const needed = { [name]: { range: "*", requirement: "required" } };
+      expect(await refusalOf(needed)).toMatchObject({ packageId: name, reason });
+      // A connection is asked for only where the person may use the connector, and then it is enough.
+      const permitted = reason === "no_usable_connection";
+      expect(connected.mock.calls.map(([input]) => input.packageId)).toEqual(permitted ? [name] : []);
+      connected.mockResolvedValue(true);
+      expect((await refusalOf(needed))?.reason).toBe(permitted ? undefined : reason);
+    } finally {
+      delete manifest[name];
+    }
   });
 });

@@ -227,7 +227,7 @@ function makeTemplate(step: Record<string, unknown>) {
     outputSchema: null,
     taskSpec: null,
     status: "published",
-    packageName: "@cinatra-ai/web-research-agent",
+    packageName: "@example/desk-research-agent",
     packageVersion: null,
     gatedSteps: [],
     triggerMode: "none",
@@ -243,7 +243,7 @@ const MARKED_STEP = {
   nodeType: "input_message",
   requiresApproval: true,
   hitlOwnedBy: "self",
-  xRenderer: "@cinatra-ai/web-research-agent:output",
+  xRenderer: "@example/desk-research-agent:output",
   artifactReviewTargetsInput: "reviewTargets",
 };
 const UNMARKED_STEP = {
@@ -251,7 +251,7 @@ const UNMARKED_STEP = {
   nodeType: "input_message",
   requiresApproval: true,
   hitlOwnedBy: "self",
-  xRenderer: "@cinatra-ai/web-research-agent:output",
+  xRenderer: "@example/desk-research-agent:output",
 };
 
 const TARGETS = [
@@ -409,7 +409,7 @@ describe("the declared review asks the one core before it pins anything", () => 
     expect(emitSpy).not.toHaveBeenCalled();
     expect(onInterruptSpy).toHaveBeenCalledTimes(1);
     const [, xRenderer] = onInterruptSpy.mock.calls[0]!;
-    expect(xRenderer).toBe("@cinatra-ai/web-research-agent:output");
+    expect(xRenderer).toBe("@example/desk-research-agent:output");
     expect(xRenderer).not.toBe(ARTIFACT_REVIEW_REDIRECT_RENDERER_ID);
   });
 
@@ -435,7 +435,7 @@ describe("the declared review asks the one core before it pins anything", () => 
     expect(decideSpy).toHaveBeenCalledTimes(1);
     expect(emitSpy).not.toHaveBeenCalled();
     const [, xRenderer] = onInterruptSpy.mock.calls[0]!;
-    expect(xRenderer).toBe("@cinatra-ai/web-research-agent:output");
+    expect(xRenderer).toBe("@example/desk-research-agent:output");
   });
 
   it("a DECLINED review still routes to a gate this run already pinned — never a second decision path", async () => {

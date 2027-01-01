@@ -13,7 +13,7 @@
 // by a harness action that mutates the installed-state input and lets the
 // real resolver re-derive the CTA. So "click Install → the card reaches the
 // Installed state" exercises the same state machine + presentation the live
-// /configuration/extensions screen renders; the server-side install effect is
+// /configuration/extensions/installations screen renders; the server-side install effect is
 // owned by the seeded-fixture gate (cinatra#986).
 //
 // Kept OFF the pixel-diffed /design-fixtures index page (same convention as

@@ -1,0 +1,10 @@
+{
+  "name": "@example-org/made-up-skill",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "cinatra": {
+    "apiVersion": "cinatra.ai/v1",
+    "kind": "skill",
+    "sdkAbiRange": "^2"
+  }
+}

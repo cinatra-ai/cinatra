@@ -28,7 +28,7 @@ import {
 // Chrome parity: matches the bell's control-row treatment exactly — a ghost,
 // icon-sized, rounded-full button wrapping a link, with an h-5 w-5 glyph — so
 // sizing / spacing / hover read identically to its neighbour. Self-contained
-// TooltipProvider (same pattern as ExtensionCompatBadge) so it renders correctly
+// TooltipProvider so it renders correctly
 // without depending on an ancestor provider.
 //
 // Active state (a11y): reflects the current route with aria-current="page" when

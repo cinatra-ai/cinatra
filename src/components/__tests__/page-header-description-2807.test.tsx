@@ -54,3 +54,18 @@ describe("PageHeader description (#2807 — the drawing's one-line description)"
     expect(without).not.toContain("line-clamp-1");
   });
 });
+
+describe("PageHeader descriptionWraps", () => {
+  const description = "Extensions built in the chat that wait for approval.";
+  const line = (html: string) => html.match(/<p class="([^"]*)">Extensions built in the chat/)?.[1]?.split(" ") ?? [];
+
+  it("keeps the description on one line by default", () => {
+    expect(line(renderToStaticMarkup(<PageHeader title="Submissions" description={description} />))).toContain("line-clamp-1");
+  });
+
+  it("lets the description take more lines when the page asks for it", () => {
+    const classes = line(renderToStaticMarkup(<PageHeader title="Submissions" description={description} descriptionWraps />));
+    expect(classes).toContain("max-w-[64ch]");
+    expect(classes.join(" ")).not.toContain("line-clamp");
+  });
+});

@@ -16,6 +16,28 @@ import { buildDashboardCubeMcpSecurityContext } from "../security-context";
 describe("buildDashboardCubeMcpSecurityContext", () => {
   const identity = { userId: "u-admin", organizationId: "org-a" };
 
+  it.each([false, true])("resolves readable runs after scoping (delegated %s)", async (agentRunObo) => {
+    const getReadableRunIds = vi.fn(async () => ["r1"]);
+    const sc = await buildDashboardCubeMcpSecurityContext(
+      identity, async () => ["org-a", "org-b"], async () => true,
+      { agentRunObo, getReadableRunIds },
+    );
+    expect(getReadableRunIds).toHaveBeenCalledWith(expect.objectContaining({
+      accessibleOrgIds: agentRunObo ? ["org-a"] : ["org-a", "org-b"],
+      isPlatformAdmin: !agentRunObo,
+    }));
+    expect(sc?.readableRunIds).toEqual(["r1"]);
+  });
+
+  it("leaves readable runs undefined when the resolver fails", async () => {
+    const getReadableRunIds = vi.fn().mockRejectedValue(new Error("unavailable"));
+    const sc = await buildDashboardCubeMcpSecurityContext(
+      identity, async () => ["org-a"], async () => false, { getReadableRunIds },
+    );
+    expect(getReadableRunIds).toHaveBeenCalledOnce();
+    expect(sc!.readableRunIds).toBeUndefined();
+  });
+
   it("returns null when identity is incomplete", async () => {
     const sc = await buildDashboardCubeMcpSecurityContext(
       { userId: "", organizationId: "" },

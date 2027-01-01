@@ -1,0 +1,429 @@
+{
+  "agentspec_version": "26.1.0",
+  "component_type": "Flow",
+  "id": "example-save-each-contact",
+  "name": "Example: save each contact",
+  "description": "A made-up flow: a model step finds contacts, and a MapNode saves the pointer of each one with one objects_save call.",
+  "metadata": {
+    "madeUpFlow": true,
+    "cinatra": {
+      "type": "flow",
+      "packageName": "@example-org/example-agent",
+      "hitlScreens": [],
+      "llm": {
+        "preferredProvider": "openai",
+        "preferredModel": "gpt-5.5"
+      }
+    }
+  },
+  "inputs": [
+    {
+      "title": "cinatra_run_id",
+      "type": "string",
+      "default": ""
+    }
+  ],
+  "outputs": [
+    {
+      "title": "pointerIds",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  ],
+  "start_node": {
+    "$component_ref": "start"
+  },
+  "nodes": [
+    {
+      "$component_ref": "start"
+    },
+    {
+      "$component_ref": "find_contacts"
+    },
+    {
+      "$component_ref": "save_each"
+    },
+    {
+      "$component_ref": "end"
+    }
+  ],
+  "control_flow_connections": [
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "start_to_find_contacts",
+      "from_node": {
+        "$component_ref": "start"
+      },
+      "to_node": {
+        "$component_ref": "find_contacts"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "find_contacts_to_save_each",
+      "from_node": {
+        "$component_ref": "find_contacts"
+      },
+      "to_node": {
+        "$component_ref": "save_each"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "save_each_to_end",
+      "from_node": {
+        "$component_ref": "save_each"
+      },
+      "to_node": {
+        "$component_ref": "end"
+      }
+    }
+  ],
+  "data_flow_connections": [
+    {
+      "component_type": "DataFlowEdge",
+      "name": "start_cinatra_run_id_to_find_contacts_agent_run_id",
+      "source_node": {
+        "$component_ref": "start"
+      },
+      "source_output": "cinatra_run_id",
+      "destination_node": {
+        "$component_ref": "find_contacts"
+      },
+      "destination_input": "agent_run_id"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "find_contacts_contacts_to_save_each_iterated_contact",
+      "source_node": {
+        "$component_ref": "find_contacts"
+      },
+      "source_output": "contacts",
+      "destination_node": {
+        "$component_ref": "save_each"
+      },
+      "destination_input": "iterated_contact"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "start_cinatra_run_id_to_save_each_iterated_agent_run_id",
+      "source_node": {
+        "$component_ref": "start"
+      },
+      "source_output": "cinatra_run_id",
+      "destination_node": {
+        "$component_ref": "save_each"
+      },
+      "destination_input": "iterated_agent_run_id"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "save_each_collected_objectId_to_end_pointerIds",
+      "source_node": {
+        "$component_ref": "save_each"
+      },
+      "source_output": "collected_objectId",
+      "destination_node": {
+        "$component_ref": "end"
+      },
+      "destination_input": "pointerIds"
+    }
+  ],
+  "$referenced_components": {
+    "start": {
+      "component_type": "StartNode",
+      "id": "start",
+      "name": "Inputs",
+      "metadata": {
+        "cinatra": {
+          "required": [],
+          "hidden": [
+            "cinatra_run_id"
+          ]
+        }
+      },
+      "inputs": [
+        {
+          "title": "cinatra_run_id",
+          "type": "string",
+          "default": ""
+        }
+      ]
+    },
+    "find_contacts": {
+      "component_type": "ApiNode",
+      "id": "find_contacts",
+      "name": "Find contacts",
+      "url": "{{CINATRA_BASE_URL}}/api/llm-bridge",
+      "http_method": "POST",
+      "data": {
+        "agent_id": "example-agent",
+        "system": "Return the contacts you found, each with its id and its name.",
+        "user": "Find contacts.",
+        "agent_run_id": "{{ agent_run_id }}",
+        "cinatra_llm": {
+          "preferredProvider": "openai",
+          "preferredModel": "gpt-5.5"
+        }
+      },
+      "inputs": [
+        {
+          "title": "agent_run_id",
+          "type": "string"
+        }
+      ],
+      "outputs": [
+        {
+          "title": "contacts",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ]
+          }
+        }
+      ],
+      "metadata": {
+        "cinatra": {
+          "riskClass": "read_only",
+          "requiresApproval": false,
+          "tools": []
+        }
+      }
+    },
+    "save_each": {
+      "component_type": "MapNode",
+      "id": "save_each",
+      "name": "Save each contact",
+      "subflow": {
+        "$component_ref": "save_one_contact"
+      }
+    },
+    "save_one_contact": {
+      "component_type": "Flow",
+      "id": "save_one_contact",
+      "name": "Save one contact",
+      "inputs": [
+        {
+          "title": "contact",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ]
+        },
+        {
+          "title": "agent_run_id",
+          "type": "string"
+        }
+      ],
+      "outputs": [
+        {
+          "title": "objectId",
+          "type": "string"
+        }
+      ],
+      "start_node": {
+        "$component_ref": "one_start"
+      },
+      "nodes": [
+        {
+          "$component_ref": "one_start"
+        },
+        {
+          "$component_ref": "save_pointer"
+        },
+        {
+          "$component_ref": "one_end"
+        }
+      ],
+      "control_flow_connections": [
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "one_start_to_save_pointer",
+          "from_node": {
+            "$component_ref": "one_start"
+          },
+          "to_node": {
+            "$component_ref": "save_pointer"
+          }
+        },
+        {
+          "component_type": "ControlFlowEdge",
+          "name": "save_pointer_to_one_end",
+          "from_node": {
+            "$component_ref": "save_pointer"
+          },
+          "to_node": {
+            "$component_ref": "one_end"
+          }
+        }
+      ],
+      "data_flow_connections": [
+        {
+          "component_type": "DataFlowEdge",
+          "name": "one_start_contact_to_save_pointer_contact",
+          "source_node": {
+            "$component_ref": "one_start"
+          },
+          "source_output": "contact",
+          "destination_node": {
+            "$component_ref": "save_pointer"
+          },
+          "destination_input": "contact"
+        },
+        {
+          "component_type": "DataFlowEdge",
+          "name": "one_start_agent_run_id_to_save_pointer_agent_run_id",
+          "source_node": {
+            "$component_ref": "one_start"
+          },
+          "source_output": "agent_run_id",
+          "destination_node": {
+            "$component_ref": "save_pointer"
+          },
+          "destination_input": "agent_run_id"
+        },
+        {
+          "component_type": "DataFlowEdge",
+          "name": "save_pointer_objectId_to_one_end_objectId",
+          "source_node": {
+            "$component_ref": "save_pointer"
+          },
+          "source_output": "objectId",
+          "destination_node": {
+            "$component_ref": "one_end"
+          },
+          "destination_input": "objectId"
+        }
+      ],
+      "$referenced_components": {
+        "one_start": {
+          "component_type": "StartNode",
+          "id": "one_start",
+          "name": "One contact",
+          "inputs": [
+            {
+              "title": "contact",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            {
+              "title": "agent_run_id",
+              "type": "string"
+            }
+          ]
+        },
+        "save_pointer": {
+          "component_type": "ApiNode",
+          "id": "save_pointer",
+          "name": "Save the pointer",
+          "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+          "http_method": "POST",
+          "data": {
+            "tool": "objects_save",
+            "agent_run_id": "{{ agent_run_id }}",
+            "input": {
+              "typeHint": "@example-org/example-crm:contact",
+              "rawData": {
+                "type": "contact",
+                "external_id": "{{ contact.id }}",
+                "name": "{# pyagentspec-input-hint (do not remove): {{ contact }} #}{{ contact.name }}"
+              }
+            }
+          },
+          "inputs": [
+            {
+              "title": "contact",
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ]
+            },
+            {
+              "title": "agent_run_id",
+              "type": "string"
+            }
+          ],
+          "outputs": [
+            {
+              "title": "objectId",
+              "type": "string"
+            }
+          ],
+          "metadata": {
+            "cinatra": {
+              "riskClass": "write_safe",
+              "requiresApproval": false
+            }
+          }
+        },
+        "one_end": {
+          "component_type": "EndNode",
+          "id": "one_end",
+          "name": "Saved",
+          "outputs": [
+            {
+              "title": "objectId",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    "end": {
+      "component_type": "EndNode",
+      "id": "end",
+      "name": "End",
+      "outputs": [
+        {
+          "title": "pointerIds",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    }
+  }
+}

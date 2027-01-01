@@ -259,3 +259,34 @@ describe("agent_source_write_files in-memory credential scan", () => {
     }
   });
 });
+
+describe("each road that writes the other files of a package finds a key beside a placeholder (cinatra#8339)", () => {
+  const key = ["gh", "p_"].join("") + "Qz7Lm2Xc9Rv4Tn8Bw3Ks6Yd1Hf5Jg0Pa";
+
+  it.each([
+    ["agent_source_write_files", "package.json:1", "package.json"],
+    ["artifact_source_write", "package.json:1", "package.json"],
+    ["artifact_source_write", `skills/${TEST_SLUG}/SKILL.md:4`, "SKILL.md"],
+    ["skill_source_write", "package.json:1", "package.json"],
+    ["skill_source_write", `skills/${TEST_SLUG}/SKILL.md:4`, "SKILL.md"],
+  ])("%s refuses it at %s and writes nothing", async (primitiveName, location, file) => {
+    const beside = "Send ${TOKEN} " + key;
+    const input = {
+      packageSlug: TEST_SLUG,
+      packageJson: JSON.stringify({ name: `@cinatra/${TEST_SLUG}`, version: "0.1.0", description: file === "package.json" ? beside : "Send ${TOKEN}" }),
+      ...(primitiveName === "agent_source_write_files" ? {} : { skillMd: `---\nname: x\n---\n${file === "SKILL.md" ? beside : "Send ${TOKEN}"}` }),
+      ...(primitiveName === "skill_source_write" ? { skillSlug: TEST_SLUG } : {}),
+    };
+    const handler = createAgentBuilderPrimitiveHandlers()[primitiveName]!;
+    const result = (await handler({ ...buildRequest(input), primitiveName } as never)) as {
+      code?: string;
+      blockers?: Array<{ code: string; location?: string; message?: string }>;
+    };
+
+    expect(result.code).toBe("review_blocked");
+    expect(result.blockers!.map((b) => [b.code, b.location])).toEqual([["literal_credential_in_sibling_file", location]]);
+    expect(result.blockers![0]!.message).toContain("pattern=github-pat");
+    expect(JSON.stringify(result)).not.toContain(key);
+    expect(await fs.readdir(tmpRoot)).toEqual([]);
+  });
+});

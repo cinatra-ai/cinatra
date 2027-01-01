@@ -124,7 +124,7 @@ import {
   __resetRunPackageBindingsCacheForTests,
 } from "../run-artifact-materializer";
 
-const EXT = "@cinatra-ai/blog-post-artifact";
+const EXT = "@example/field-note-artifact";
 
 function packageFixture(opts?: {
   binding?: Record<string, unknown> | null;

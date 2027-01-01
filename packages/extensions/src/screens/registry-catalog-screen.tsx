@@ -406,10 +406,12 @@ export async function RegistryCatalogScreen({
           : { rows: activeOnlyRows, emptyState: <ActiveEmptyState /> };
 
   return (
-    <Main className="min-h-screen">
+    <Main className="min-h-screen" data-conformance-id="installations-page-header">
       <PageHeader
-        title="Extensions"
+        label="Extensions"
+        title="Installations"
         description="Manage installed agents, skills, connectors, and artifacts."
+        descriptionWraps
         divider={false}
       />
       <PageContent className="flex flex-col gap-6 pb-8">

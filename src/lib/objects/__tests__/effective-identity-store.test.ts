@@ -32,7 +32,7 @@ const EMAIL_TYPE = "@cinatra-ai/email:body";
 const EMAIL_EXT = "@cinatra-ai/email";
 const PACK_TYPE = "@acme/pack-artifact:thing";
 const PACK_EXT = "@acme/pack-artifact";
-const ICP_EXT = "@cinatra-ai/marketing-icp-artifact";
+const ICP_EXT = "@example/buyer-profile-artifact";
 
 type Row = Record<string, unknown>;
 

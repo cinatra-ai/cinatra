@@ -11,8 +11,6 @@
  * property the step does not declare, or answers a declaration that cannot be
  * read, with its reason. Setup follows stop-resume-choice-step-5290.test.ts;
  * the agent, its flow and its step are made up.
- *
- * red-first-expect: expected true to be false
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
@@ -38,6 +36,8 @@ const storeMock = vi.hoisted(() => ({
 }));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));
+// The handling of the runtime's answer: resume-ends-after-review-6469.integration.test.ts.
+vi.mock("../execution", () => ({ handleWayflowTaskState: vi.fn(async () => undefined) }));
 vi.mock("../regenerate-segment", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   refuseRegenerateSegmentResume: async () => undefined,
@@ -52,7 +52,7 @@ vi.mock("../wayflow-url", () => ({
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(async () => undefined) }));
-const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
+const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", contextId: "ctx-1", status: { state: "completed" } })));
 vi.mock("@cinatra-ai/a2a", () => ({
   createExternalA2AClient: vi.fn(async () => ({ sendTask })),
   resolveWayflowGateNodeClaim: vi.fn(async () => null),
@@ -81,7 +81,7 @@ import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 import * as resumeChecks from "../run-resume-under-claim";
 
 /** A made-up review step: two facts shown read-only, a required decision and a note. */
-function reviewSchema(): Record<string, unknown> {
+function reviewSchema() {
   return {
     type: "object",
     properties: {
@@ -141,12 +141,16 @@ beforeEach(() => {
 const lastMove = () => storeMock.transitionRunStatus.mock.calls.map((c) => (c as unknown[]).slice(1, 3)).at(-1);
 
 describe("cinatra#6455 — the resume after a stop runs the decision check", () => {
-  it("refuses a run stopped at a step that still waits for its decision, puts it back to stopped and sends nothing", async () => {
-    useSteps(reviewSchema());
-    pause.gate = { inputSchema: reviewSchema(), values: { ...GIVEN, stepNumber: 2 } };
+  it.each([
+    { fields: "one optional field", schema: { type: "object", properties: { verdict: { ...reviewSchema().properties.verdict, "x-required": false } } } },
+    { fields: "one required field", schema: { type: "object", properties: { verdict: reviewSchema().properties.verdict } } },
+    { fields: "several fields", schema: reviewSchema() },
+  ])("returns a run stopped at a decision with $fields to stopped and sends nothing", async ({ schema }) => {
+    useSteps(schema);
+    pause.gate = { inputSchema: schema, values: { ...GIVEN, stepNumber: 2 } };
     const outcome = await resumeStoppedOrchestratorAction("run-1");
     expect(outcome.ok).toBe(false);
-    expect((outcome as { error?: string }).error).toBe('Decision answer rejected: "verdict" has no answer');
+    expect((outcome as { error?: string }).error).toBe("This run was stopped while a step waited for a decision. Start a new run to answer it.");
     expect(sendTask).not.toHaveBeenCalled();
     expect(lastMove()).toEqual(["queued", "stopped"]);
   });
@@ -198,6 +202,11 @@ describe("cinatra#6455 — the one decision check every road calls reads the fac
   it("accepts a declared answer, with or without the facts sent back unchanged", async () => {
     expect(await check({ verdict: "keep", note: "fine" })).toBeNull();
     expect(await check({ ...GIVEN, verdict: "discard" })).toBeNull();
+  });
+
+  it("keeps the missing and invalid answer reasons outside a stop", async () => {
+    expect(await check({})).toBe('"verdict" has no answer');
+    expect(await check({ verdict: "other" })).toBe('"verdict" is not one of its declared answers');
   });
 
   it("refuses an answer that changes a fact shown read-only", async () => {

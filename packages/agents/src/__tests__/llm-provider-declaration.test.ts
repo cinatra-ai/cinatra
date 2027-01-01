@@ -24,13 +24,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   ALLOWED_MODEL_IDS,
-  DEFAULT_OPENAI_MODEL_ID,
   LLM_CAPABILITIES,
   LLM_PROVIDER_ABI_VERSION,
   LLM_PROVIDERS,
   LlmProviderDeclarationSchema,
   canProviderSatisfyCapability,
   declarationSatisfiesCapability,
+  defaultModelIdFor,
   resolveEffectiveProviderCapability,
   type EffectiveCapabilityFactors,
   type LlmProvider,
@@ -40,7 +40,6 @@ import {
 import {
   madeUpLlmProviderCatalog,
   recordLlmProviderDeclarations,
-  requiredGeneratedLlmProviderDeclarationEntries,
 } from "./helpers/activated-llm-provider-declarations";
 
 // cinatra#5115: core keeps no hand-written copy. Made-up declarations (one per
@@ -130,16 +129,14 @@ describe("derived llm-provider-policy exports agree with the current catalog", (
     }
   });
 
-  // The openai connector is a REQUIRED extension, so its declaration is in the
-  // generated map in every installation; core's default must be one of its models.
-  // red-first-pin: DEFAULT_OPENAI_MODEL_ID stays "gpt-5.5" and is a member of the required openai connector's allowlist
-  it('DEFAULT_OPENAI_MODEL_ID stays "gpt-5.5" and is a member of the required openai connector\'s allowlist', async () => {
-    expect(DEFAULT_OPENAI_MODEL_ID).toBe("gpt-5.5");
-    const openai = (await requiredGeneratedLlmProviderDeclarationEntries()).filter(
-      (e) => e.declaration.provider === "openai",
-    );
-    expect(openai).toHaveLength(1);
-    expect(openai[0].declaration.models.allowed).toContain(DEFAULT_OPENAI_MODEL_ID);
+  // cinatra#5115: core keeps no default model id; the default is the one the
+  // provider's active connector declares.
+  it("defaultModelIdFor answers each provider's declared default, a member of its allowed models", () => {
+    expect(typeof defaultModelIdFor).toBe("function");
+    for (const provider of LLM_PROVIDERS) {
+      expect(defaultModelIdFor(provider)).toBe(EXPECTED_DEFAULTS[provider]);
+      expect(ALLOWED_MODEL_IDS[provider]).toContain(defaultModelIdFor(provider));
+    }
   });
 });
 
@@ -152,6 +149,7 @@ describe("core keeps no hand-written copy (cinatra#5115)", () => {
           expect(canProviderSatisfyCapability(provider, capability)).toBe(false);
         }
         expect(ALLOWED_MODEL_IDS[provider]).toEqual([]);
+        expect(defaultModelIdFor(provider)).toBeUndefined();
       }
     } finally {
       clearDeclarations = recordLlmProviderDeclarations(ENTRIES);

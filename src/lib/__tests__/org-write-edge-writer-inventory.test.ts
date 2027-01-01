@@ -123,14 +123,8 @@ describe("CLI import/reconcile — organization axis accounted for", () => {
     expect(src).toMatch(/\(row\.organizationId\s*\?\?\s*null\)\s*!==\s*null\)\s*continue;/);
   });
 
-  it("agent import (agent-transfer.ts) inserts agent_templates with no org_id column — a platform-admin-only, org-less draft import by design", () => {
-    const src = readFileSync("src/lib/cli-api/agent-transfer.ts", "utf-8");
-    const insertMatch = src.match(/INSERT INTO \$\{schema\}\.agent_templates\s*\(([^)]*)\)/);
-    expect(insertMatch, "expected to find the agent_templates INSERT column list").not.toBeNull();
-    const columns = insertMatch![1];
-    expect(columns).not.toMatch(/\borg_id\b/i);
-    // The file's own comment states the deliberate design; keep the two in lockstep.
-    expect(src).toMatch(/NO org predicate/);
+  it("the command-line agent transfer stays retired (cinatra#4920: its org-less agent_templates INSERT was deleted)", () => {
+    expect(existsSync("src/lib/cli-api/agent-transfer.ts")).toBe(false);
   });
 });
 
@@ -185,6 +179,7 @@ describe("newly registered stores — writer-set lockstep", () => {
     "src/lib/connect-sites-store.ts",
     "src/lib/widget-user-auth.ts",
     "src/lib/assistant-thread-store.ts",
+    "src/lib/assistant-thread-snapshot.ts",
     "src/lib/assistant-thread-dormant-content-purge.ts",
     "src/lib/assistant-turn-supersede.ts",
   ];
@@ -226,7 +221,12 @@ describe("newly registered stores — writer-set lockstep", () => {
       // set-once UPDATE that records a thread's container at its first persist.
       // Deliberately re-pinned.
       // cinatra#2815 S3: the set-once assignment-scope freeze adds the eleventh.
-      "src/lib/assistant-thread-store.ts": 11,
+      // 11 -> 12 (cinatra#7807): renameAssistantThread's one title-only UPDATE.
+      // 12 -> 16 (cinatra#7877): the numbers of older messages; then the mark, the
+      // conversation and the answer of an outside assistant, in one statement.
+      // 16 -> 15 (cinatra#9008): the binding repair moved to the awaited module below.
+      "src/lib/assistant-thread-store.ts": 15,
+      "src/lib/assistant-thread-snapshot.ts": 1,
       "src/lib/assistant-thread-dormant-content-purge.ts": 1,
       // cinatra#2823 S9j: the truncation tombstone's ONE statement — the whole
       // reason this module exists. A second org-axis statement here is a
@@ -317,25 +317,44 @@ describe("newly registered stores — writer-set lockstep", () => {
   });
 
   it("assistant-thread-store: exactly the raw-DML executors are registered", () => {
+    // red-first-expect: to deeply equal
+    const helpers = privateDmlHelpers("src/lib/assistant-thread-store.ts");
+    // Pinned, as in widget-user-auth above. cinatra#7877: the conditional container bind,
+    // which the creation seam runs by itself and the save of a chat in its own transaction.
+    expect(helpers, "the module's private DML helpers").toEqual(["threadContainerBindQuery"]);
+    const callsDmlHelper = (body: string) => helpers.some((h) => new RegExp(`\\b${h}\\(`).test(body));
     const detected = exportedSegments("src/lib/assistant-thread-store.ts")
-      .filter((s) => RAW_VERBS.test(s.body))
+      .filter((s) => RAW_VERBS.test(s.body) || callsDmlHelper(s.body))
       .map((s) => s.name)
       .sort();
     expect(detected).toEqual([
+      // cinatra#7877: the answer of an outside assistant.
+      "answerWaitingMention",
       "appendAssistantTurn",
       "bindAssistantThread",
       // cinatra#2650 — the creation-seam container bind (registered below).
       "bindThreadContainerIfUnbound",
+      // cinatra#7877: the same bind as a statement for the save of a chat (registered).
+      "buildThreadHomeQuery",
       "createAssistantThread",
       "ensureThreadSlug",
       // cinatra#2815 S3: the set-once assignment-scope freeze (registered).
       "freezeAssistantThreadAssignmentScopeIfAbsent",
-      "repairImplicitDefaultThreadBinding",
+      "renameAssistantThread",
       "setAssistantThreadPauseParticipant",
       "touchAssistantThread",
       "updateAssistantTurn",
     ]);
     expect(registryWriters("src/lib/assistant-thread-store.ts")).toEqual(detected);
+  });
+
+  it("assistant-thread-snapshot: the binding repair is its module's only raw-DML export and stays registered", () => {
+    const detected = exportedSegments("src/lib/assistant-thread-snapshot.ts")
+      .filter((s) => RAW_VERBS.test(s.body))
+      .map((s) => s.name)
+      .sort();
+    expect(detected).toEqual(["repairImplicitDefaultThreadBinding"]);
+    expect(registryWriters("src/lib/assistant-thread-snapshot.ts")).toEqual(detected);
   });
 
   it("assistant-turn-supersede: the tombstone builder is its module's only DML export and stays registered", () => {

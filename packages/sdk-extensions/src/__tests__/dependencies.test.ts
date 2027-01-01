@@ -27,15 +27,15 @@ describe("normalizeLegacyDependencies", () => {
   it("normalizes the legacy agentDependencies map (the real email-outreach shape)", () => {
     const out = normalizeLegacyDependencies({
       agentDependencies: {
-        "@cinatra-ai/email-drafting-agent": "^0.1.0",
-        "@cinatra-ai/web-research-agent": "^0.1.0",
+        "@example/letter-draft-agent": "^0.1.0",
+        "@example/page-research-agent": "^0.1.0",
       },
     });
     expect(out).toHaveLength(2);
     // sorted by packageName
     expect(out.map((d) => d.packageName)).toEqual([
-      "@cinatra-ai/email-drafting-agent",
-      "@cinatra-ai/web-research-agent",
+      "@example/letter-draft-agent",
+      "@example/page-research-agent",
     ]);
     expect(out[0]).toMatchObject({
       edgeType: "runtime",
@@ -46,7 +46,7 @@ describe("normalizeLegacyDependencies", () => {
 
   it("resolves kind via the resolver", () => {
     const out = normalizeLegacyDependencies(
-      { agentDependencies: { "@cinatra-ai/web-research-agent": "^0.1.0" } },
+      { agentDependencies: { "@example/page-research-agent": "^0.1.0" } },
       (pkg) => (pkg.endsWith("-agent") ? "agent" : undefined),
     );
     expect(out[0].kind).toBe("agent");
@@ -54,15 +54,15 @@ describe("normalizeLegacyDependencies", () => {
 
   it("normalizes connectorDependencies (cross-kind connector→connector)", () => {
     const out = normalizeLegacyDependencies(
-      { connectorDependencies: { "@cinatra-ai/email-connector": "^0.1.0" } },
+      { connectorDependencies: { "@example/mail-connector": "^0.1.0" } },
       () => "connector",
     );
-    expect(out[0]).toMatchObject({ packageName: "@cinatra-ai/email-connector", kind: "connector" });
+    expect(out[0]).toMatchObject({ packageName: "@example/mail-connector", kind: "connector" });
   });
 
   it("gives an already-canonical edge precedence over a legacy shim for the same package", () => {
     const canonical: ExtensionDependency = {
-      packageName: "@cinatra-ai/email-connector",
+      packageName: "@example/mail-connector",
       kind: "connector",
       edgeType: "peer",
       versionConstraint: { kind: "exact", version: "0.2.0" },
@@ -70,7 +70,7 @@ describe("normalizeLegacyDependencies", () => {
     };
     const out = normalizeLegacyDependencies({
       dependencies: [canonical],
-      connectorDependencies: { "@cinatra-ai/email-connector": "^0.1.0" },
+      connectorDependencies: { "@example/mail-connector": "^0.1.0" },
     });
     expect(out).toHaveLength(1);
     // canonical's optional/peer/exact wins — the legacy shim does NOT overwrite

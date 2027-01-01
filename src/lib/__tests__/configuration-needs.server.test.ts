@@ -5,47 +5,47 @@
 //     its OWN readiness probe (per-connector-authoritative; a facade's probe
 //     reflects its whole chain — the resolver never descends into probe-less
 //     base/oauth deps that would perpetually read not-connected),
-//   - skip unlisted connectors when no actor is available,
+//   - drop a required connector with no catalog descriptor (no setup surface),
 //   - surface each connector's HUMAN-READABLE manifest displayName (the SAME
 //     name the /connectors card grid renders), never the bare package name,
 //     falling back to the slug only when a descriptor omits displayName.
 // This pins the resolver boundary (`configuration-needs.server.ts`),
 // complementing the pure-derivation and component-render tests.
 //
-// The registry and install statuses are mocked.
-// `server-only` is aliased to a stub by vitest.config, so importing the
-// `.server` module works.
+// Both dependencies are mocked (the established pattern): the connector-catalog
+// descriptor source and the readiness/setup-href registry. `server-only` is
+// aliased to a stub by vitest.config, so importing the `.server` module works.
 import { describe, expect, it, vi } from "vitest";
 
-const readStatuses = vi.hoisted(() => vi.fn(async (_names: string[]) => new Map<string, string>()));
-vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
-  readEffectiveStatusByPackageNames: readStatuses,
-}));
-
 const DESCRIPTORS: Record<string, { packageId: string; slug: string; displayName: string }> = {
-  "linkedin-connector": {
-    packageId: "@cinatra-ai/linkedin-connector",
-    slug: "linkedin-connector",
-    displayName: "LinkedIn",
+  "social-note-connector": {
+    packageId: "@example/social-note-connector",
+    slug: "social-note-connector",
+    displayName: "NoteBoard",
   },
-  "linkedin-oauth-connector": {
-    packageId: "@cinatra-ai/linkedin-oauth-connector",
-    slug: "linkedin-oauth-connector",
-    displayName: "LinkedIn OAuth",
+  "social-note-login-connector": {
+    packageId: "@example/social-note-login-connector",
+    slug: "social-note-login-connector",
+    displayName: "NoteBoard Login",
   },
-  "apollo-connector": {
-    packageId: "@cinatra-ai/apollo-connector",
-    slug: "apollo-connector",
-    displayName: "Apollo",
+  "contact-source-connector": {
+    packageId: "@example/contact-source-connector",
+    slug: "contact-source-connector",
+    displayName: "ContactSource & Co.",
   },
   // a (hypothetical) descriptor with an EMPTY displayName — exercises the slug
   // fallback so a name is ALWAYS rendered, never a blank primary label.
   "mystery-connector": {
-    packageId: "@cinatra-ai/mystery-connector",
+    packageId: "@example/mystery-connector",
     slug: "mystery-connector",
     displayName: "",
   },
 };
+
+vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", () => ({
+  getConnectorDescriptorBySlug: (slug: string) => DESCRIPTORS[slug],
+  getConnectorDescriptorByPackageId: (id: string) => Object.values(DESCRIPTORS).find((d) => d.packageId === id),
+}));
 
 // Hoisted so the spy is available both to the (hoisted) vi.mock factory and to
 // the assertions below (`not.toHaveBeenCalled` for the non-agent short-circuit).
@@ -60,10 +60,7 @@ const { resolveConnectorBadgeState, connectedPackageIds } = vi.hoisted(() => {
 });
 vi.mock("@/lib/connectors-registry.server", () => ({
   resolveConnectorBadgeState,
-  getConnectorRegistryEntryByPackageId: (packageId: string) => {
-    const descriptor = Object.values(DESCRIPTORS).find((d) => d.packageId === packageId);
-    return descriptor && { ...descriptor, setupHref: `/connectors/${packageId.slice(1)}/setup` };
-  },
+  getConnectorSetupHref: (slug: string) => `/connectors/example/${slug}/setup`,
 }));
 
 import {
@@ -96,24 +93,24 @@ describe("resolveAgentConfigurationNeeds — human-readable connector name", () 
   it("uses the manifest displayName as the connector's name, not the package id", async () => {
     connectedPackageIds.clear();
     const summary = await resolveAgentConfigurationNeeds(
-      agent("@cinatra-ai/list-curator-agent", [
-        dep({ packageName: "@cinatra-ai/linkedin-oauth-connector" }),
+      agent("@example/list-keeper-agent", [
+        dep({ packageName: "@example/social-note-login-connector" }),
       ]),
       { userId: null },
     );
 
     const need = summary.needs.find(
-      (n) => n.packageName === "@cinatra-ai/linkedin-oauth-connector",
+      (n) => n.packageName === "@example/social-note-login-connector",
     );
     expect(need).toBeDefined();
-    expect(need!.displayName).toBe("LinkedIn OAuth");
+    expect(need!.displayName).toBe("NoteBoard Login");
     expect(need!.displayName).not.toBe(need!.packageName);
   });
 
   it("falls back to the slug only when a descriptor omits displayName", async () => {
     connectedPackageIds.clear();
     const summary = await resolveAgentConfigurationNeeds(
-      agent("@cinatra-ai/mystery-agent", [dep({ packageName: "@cinatra-ai/mystery-connector" })]),
+      agent("@example/mystery-agent", [dep({ packageName: "@example/mystery-connector" })]),
       { userId: null },
     );
 
@@ -128,8 +125,8 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
     const summary = await resolveAgentConfigurationNeeds(
       {
         kind: "connector",
-        packageName: "@cinatra-ai/linkedin-oauth-connector",
-        dependencies: [dep({ packageName: "@cinatra-ai/social-media-connector" })],
+        packageName: "@example/social-note-login-connector",
+        dependencies: [dep({ packageName: "@example/feed-post-connector" })],
       },
       { userId: null },
     );
@@ -141,9 +138,9 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
   it("skips OPTIONAL and PEER connector dependencies", async () => {
     connectedPackageIds.clear();
     const summary = await resolveAgentConfigurationNeeds(
-      agent("@cinatra-ai/list-curator-agent", [
-        dep({ packageName: "@cinatra-ai/linkedin-oauth-connector", requirement: "optional" }),
-        dep({ packageName: "@cinatra-ai/mystery-connector", edgeType: "peer" }),
+      agent("@example/list-keeper-agent", [
+        dep({ packageName: "@example/social-note-login-connector", requirement: "optional" }),
+        dep({ packageName: "@example/mystery-connector", edgeType: "peer" }),
       ]),
       { userId: null },
     );
@@ -154,15 +151,39 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
   it("skips a required dependency that is not a catalog connector", async () => {
     connectedPackageIds.clear();
     const summary = await resolveAgentConfigurationNeeds(
-      agent("@cinatra-ai/list-curator-agent", [
+      agent("@example/list-keeper-agent", [
         dep({ packageName: "@cinatra-ai/some-skill", kind: "skill" }),
-        dep({ packageName: "@cinatra-ai/linkedin-oauth-connector" }),
+        dep({ packageName: "@example/social-note-login-connector" }),
       ]),
       { userId: null },
     );
     expect(summary.needs.map((n) => n.packageName)).toEqual([
-      "@cinatra-ai/linkedin-oauth-connector",
+      "@example/social-note-login-connector",
     ]);
+  });
+});
+
+describe("resolveAgentConfigurationNeeds — another package with the short name of a connector", () => {
+  const needsOf = async (...dependencies: ExtensionDependency[]) =>
+    (await resolveAgentConfigurationNeeds(agent("@one/agent", dependencies), { userId: null })).needs.map((n) => n.packageName);
+
+  it.each([
+    ["a skill", { packageName: "@one/mystery-connector", kind: "skill" as const }],
+    ["a skill without a stored kind", { packageName: "@one/mystery-connector", kind: undefined }],
+    ["a connector of another vendor", { packageName: "@one/mystery-connector" }],
+    ["an edge that says skill for the connector's own name", { packageName: "@example/mystery-connector", kind: "skill" as const }],
+  ])("asks for no setup because of %s", async (_name, edge) => {
+    connectedPackageIds.clear();
+    expect(await needsOf(dep(edge))).toEqual([]);
+  });
+
+  it("asks for the setup of the connector itself, also beside such a skill or without a stored kind", async () => {
+    connectedPackageIds.clear();
+    expect(await needsOf(
+      dep({ packageName: "@one/mystery-connector", kind: "skill" }),
+      dep({ packageName: "@example/mystery-connector" }),
+    )).toEqual(["@example/mystery-connector"]);
+    expect(await needsOf(dep({ packageName: "@example/mystery-connector", kind: undefined }))).toEqual(["@example/mystery-connector"]);
   });
 });
 
@@ -171,37 +192,49 @@ describe("resolveAgentConfigurationNeeds — per-connector-authoritative (direct
     // The agent requires two connector facades directly. One is connected (its
     // OWN probe is authoritative for its whole chain), the other is not.
     connectedPackageIds.clear();
-    connectedPackageIds.add("@cinatra-ai/linkedin-connector");
+    connectedPackageIds.add("@example/social-note-connector");
 
     const summary = await resolveAgentConfigurationNeeds(
-      agent("@cinatra-ai/list-curator-agent", [
-        dep({ packageName: "@cinatra-ai/linkedin-connector" }),
-        dep({ packageName: "@cinatra-ai/apollo-connector" }),
+      agent("@example/list-keeper-agent", [
+        dep({ packageName: "@example/social-note-connector" }),
+        dep({ packageName: "@example/contact-source-connector" }),
       ]),
       { userId: null },
     );
 
     // The connected facade is NOT surfaced; only the unconfigured one is.
-    expect(summary.needs.map((n) => n.packageName)).toEqual(["@cinatra-ai/apollo-connector"]);
-    expect(summary.needs[0].displayName).toBe("Apollo");
-    expect(summary.needs[0].settingsHref).toBe("/connectors/cinatra-ai/apollo-connector/setup");
+    expect(summary.needs.map((n) => n.packageName)).toEqual(["@example/contact-source-connector"]);
+    expect(summary.needs[0].displayName).toBe("ContactSource & Co.");
+    expect(summary.needs[0].settingsHref).toBe("/connectors/example/contact-source-connector/setup");
   });
 
   it("does NOT descend into a facade's transitive base/oauth deps (they are not the agent's direct edges)", async () => {
-    // linkedin-oauth-connector is linkedin-connector's OWN required base, NOT a
+    // social-note-login-connector is social-note-connector's OWN required base, NOT a
     // direct edge of the agent. The agent card keys on the direct facade only —
     // descending into the probe-less base would leave it perpetually not-ready.
+    // The facade's own row, with that edge, stands beside the agent's.
     connectedPackageIds.clear(); // nothing connected
-    const summary = await resolveAgentConfigurationNeeds(
-      agent("@cinatra-ai/list-curator-agent", [
-        dep({ packageName: "@cinatra-ai/linkedin-connector" }),
-      ]),
+    resolveConnectorBadgeState.mockClear();
+    const facade = {
+      kind: "connector" as const,
+      packageName: "@example/social-note-connector",
+      dependencies: [dep({ packageName: "@example/social-note-login-connector" })],
+    };
+    const map = await resolveConfigurationNeedsForAgents(
+      [
+        agent("@example/list-keeper-agent", [
+          dep({ packageName: "@example/social-note-connector" }),
+        ]),
+        facade,
+      ],
       { userId: null },
     );
-    expect(summary.needs.map((n) => n.packageName)).toEqual(["@cinatra-ai/linkedin-connector"]);
-    expect(summary.needs.map((n) => n.packageName)).not.toContain(
-      "@cinatra-ai/linkedin-oauth-connector",
-    );
+    expect(map["@example/list-keeper-agent"]?.needs.map((n) => n.packageName)).toEqual([
+      "@example/social-note-connector",
+    ]);
+    expect(resolveConnectorBadgeState.mock.calls.map(([packageId]) => packageId)).toEqual([
+      "@example/social-note-connector",
+    ]);
   });
 });
 
@@ -211,13 +244,13 @@ describe("resolveConfigurationNeedsForAgents — keyed map for the card grid", (
     const map = await resolveConfigurationNeedsForAgents(
       [
         {
-          packageName: "@cinatra-ai/list-curator-agent",
+          packageName: "@example/list-keeper-agent",
           kind: "agent",
-          dependencies: [dep({ packageName: "@cinatra-ai/linkedin-oauth-connector" })],
+          dependencies: [dep({ packageName: "@example/social-note-login-connector" })],
         },
         // a connector row — never keyed (out of scope)
         {
-          packageName: "@cinatra-ai/linkedin-oauth-connector",
+          packageName: "@example/social-note-login-connector",
           kind: "connector",
           dependencies: [],
         },
@@ -231,8 +264,8 @@ describe("resolveConfigurationNeedsForAgents — keyed map for the card grid", (
       { userId: null },
     );
 
-    expect(Object.keys(map)).toEqual(["@cinatra-ai/list-curator-agent"]);
-    expect(map["@cinatra-ai/list-curator-agent"].needs[0].displayName).toBe("LinkedIn OAuth");
+    expect(Object.keys(map)).toEqual(["@example/list-keeper-agent"]);
+    expect(map["@example/list-keeper-agent"].needs[0].displayName).toBe("NoteBoard Login");
   });
 });
 
@@ -249,67 +282,48 @@ describe("resolveConfigurationNeedsForAgents — keyed map for the card grid", (
 // one pass must probe each distinct connector exactly once, concurrently.
 // ---------------------------------------------------------------------------
 describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#2539)", () => {
-  // red-first-expect: No "getConnectorSetupHref" export is defined
   it("a rejected check leaves the other connection missing -6981", async () => {
     resolveConnectorBadgeState
       .mockRejectedValueOnce(new Error("store is down"))
       .mockResolvedValueOnce({ connected: false });
-    const dependencies = ["apollo", "linkedin"].map((name) => dep({ packageName: `@cinatra-ai/${name}-connector` }));
+    const dependencies = ["contact-source", "social-note"].map((name) => dep({ packageName: `@example/${name}-connector` }));
     const summary = await resolveAgentConfigurationNeeds(agent("@test/agent", dependencies), { userId: null });
     expect(summary.needs.map(({ slug, unknown }) => [slug, unknown])).toEqual([
-      ["apollo-connector", true],
-      ["linkedin-connector", undefined],
+      ["contact-source-connector", true],
+      ["social-note-connector", undefined],
     ]);
-  });
-
-  it("names an archived connector as missing without asking its unreadable probe", async () => {
-    const { packageId } = Object.values(DESCRIPTORS)[0]!;
-    readStatuses.mockResolvedValueOnce(new Map([[packageId, "archived"]]));
-    resolveConnectorBadgeState.mockClear();
-    await resolveConnectorBadgeState.withImplementation(async () => {
-      throw new Error("unreadable");
-    }, async () => {
-      const summary = await resolveAgentConfigurationNeeds(
-        agent("@test/agent", [dep({ packageName: packageId })]), { userId: null },
-      );
-      expect(summary.needs.map((need) => need.packageName)).toEqual([packageId]);
-      expect(summary.needs[0]).not.toHaveProperty("unknown");
-      expect(resolveConnectorBadgeState).not.toHaveBeenCalled();
-    });
   });
 
   it("probes each distinct connector ONCE across all agents, not once per agent", async () => {
     connectedPackageIds.clear();
     resolveConnectorBadgeState.mockClear();
 
-    readStatuses.mockClear();
     // Twelve agents, all requiring the SAME two connectors: 24 probes before,
     // 2 after.
     const agents = Array.from({ length: 12 }, (_, i) => ({
       packageName: `@cinatra-ai/agent-${i}`,
       kind: "agent" as ExtensionKind,
       dependencies: [
-        dep({ packageName: "@cinatra-ai/linkedin-connector" }),
-        dep({ packageName: "@cinatra-ai/apollo-connector" }),
+        dep({ packageName: "@example/social-note-connector" }),
+        dep({ packageName: "@example/contact-source-connector" }),
       ],
     }));
 
     const map = await resolveConfigurationNeedsForAgents(agents, { userId: null });
 
-    expect(readStatuses).toHaveBeenCalledExactlyOnceWith(agents[0]!.dependencies.map((dep) => dep.packageName));
     expect(resolveConnectorBadgeState).toHaveBeenCalledTimes(2);
     expect(
       new Set(resolveConnectorBadgeState.mock.calls.map((c) => c[0])),
     ).toEqual(
-      new Set(["@cinatra-ai/linkedin-connector", "@cinatra-ai/apollo-connector"]),
+      new Set(["@example/social-note-connector", "@example/contact-source-connector"]),
     );
     // Every agent still gets its full needs list, in the summarizer's own
     // package-name order (unchanged by the batching).
     expect(Object.keys(map)).toHaveLength(12);
     for (const a of agents) {
       expect(map[a.packageName].needs.map((n) => n.packageName)).toEqual([
-        "@cinatra-ai/apollo-connector",
-        "@cinatra-ai/linkedin-connector",
+        "@example/contact-source-connector",
+        "@example/social-note-connector",
       ]);
     }
   });
@@ -335,14 +349,14 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
           packageName: "@cinatra-ai/a",
           kind: "agent",
           dependencies: [
-            dep({ packageName: "@cinatra-ai/linkedin-connector" }),
-            dep({ packageName: "@cinatra-ai/apollo-connector" }),
+            dep({ packageName: "@example/social-note-connector" }),
+            dep({ packageName: "@example/contact-source-connector" }),
           ],
         },
         {
           packageName: "@cinatra-ai/b",
           kind: "agent",
-          dependencies: [dep({ packageName: "@cinatra-ai/mystery-connector" })],
+          dependencies: [dep({ packageName: "@example/mystery-connector" })],
         },
       ],
       { userId: null },
@@ -367,12 +381,12 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
         {
           packageName: "@cinatra-ai/some-connector",
           kind: "connector",
-          dependencies: [dep({ packageName: "@cinatra-ai/apollo-connector" })],
+          dependencies: [dep({ packageName: "@example/contact-source-connector" })],
         },
         {
           packageName: "@cinatra-ai/an-agent",
           kind: "agent",
-          dependencies: [dep({ packageName: "@cinatra-ai/linkedin-connector" })],
+          dependencies: [dep({ packageName: "@example/social-note-connector" })],
         },
       ],
       { userId: null },
@@ -380,7 +394,7 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
 
     expect(resolveConnectorBadgeState).toHaveBeenCalledTimes(1);
     expect(resolveConnectorBadgeState).toHaveBeenCalledWith(
-      "@cinatra-ai/linkedin-connector",
+      "@example/social-note-connector",
       { userId: null },
     );
   });

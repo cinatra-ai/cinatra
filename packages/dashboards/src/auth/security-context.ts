@@ -3,11 +3,8 @@
  * components and route handlers that need to query cubes scoped to the
  * caller's org.
  *
- * Cubes filter visibility by every org the user is a member of, not just
- * the active org. The `WithAccessibleOrgIds` variants are async because
- * they query Better Auth's `member` table for the user's full org
- * membership. The sync helpers fall back to `[organizationId]` only to
- * preserve back-compat for callers that have not wired the async path.
+ * The sync helpers start with the active organization. The async helpers
+ * add the user's memberships from Better Auth's `member` table.
  */
 import "server-only";
 import type { SecurityContext } from "@cinatra-ai/sdk-dashboard";
@@ -79,8 +76,9 @@ export function buildSecurityContextFromSession(
  * Better Auth membership query at
  * `src/lib/better-auth-db.ts:listOrganizationMembershipsForUser`). The
  * helper widens the base SecurityContext's `accessibleOrgIds` to the full
- * set returned. Always includes the active `organizationId` (defensive
- * union so the active org is never silently dropped).
+ * set returned. The active `organizationId` stays in the union for
+ * `agent_runs` even when the caller has no membership there. Membership
+ * lookup errors propagate to the transport.
  *
  * Used by both transports:
  * - HTTP cubejs route: awaits this in `resolveSecurityContext()`.
@@ -95,15 +93,8 @@ export async function buildSecurityContextWithAccessibleOrgIds(
 ): Promise<SecurityContext | null> {
   const base = buildSecurityContextFromIdentity(identity);
   if (!base) return null;
-  let extra: readonly string[];
-  try {
-    extra = await getAccessibleOrgIds(base.userId);
-  } catch {
-    // Fail-closed to the active org only — never amplify visibility if
-    // the membership query errors. Caller can retry on a future request.
-    return base;
-  }
-  const union = new Set<string>([base.organizationId, ...extra]);
+  const memberships = await getAccessibleOrgIds(base.userId);
+  const union = new Set<string>([base.organizationId, ...memberships]);
   return { ...base, accessibleOrgIds: Array.from(union) };
 }
 
@@ -152,8 +143,8 @@ export type VisibilityResolvers = {
  * `visibleArtifactIds`) pre-computed. Used by the
  * dashboard screens before they mount `<DashboardsClientShell>`.
  *
- * Resolver failures fail closed for THAT resolver only — the matching
- * visibility field stays `undefined` so the cube renders zero rows.
+ * Membership errors propagate. If a per-cube resolver fails, its
+ * visibility field stays `undefined` so that cube renders zero rows.
  * The other resolvers and `accessibleOrgIds` widening still apply.
  * This keeps a single misbehaving resolver from collapsing the entire
  * SecurityContext, while never widening visibility past what

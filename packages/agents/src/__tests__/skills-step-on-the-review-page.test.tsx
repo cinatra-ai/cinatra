@@ -58,7 +58,7 @@ import {
 } from "../run-recommendation-chip-row";
 
 const RUN_ID = "run-3047-review";
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 
 /** The run's question, answered: two skills kept, two dropped — the shape the
  *  re-shoot's own decision readback recorded for its completed run. */

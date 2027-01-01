@@ -246,7 +246,7 @@ describe("cinatra#3029 — the terminal seam of the default road", () => {
         ledgerOutputId: "cinatra:end-node-output:report",
         rung: "structure",
         mime: "text/markdown",
-        extension: "@cinatra-ai/markdown-artifact",
+        extension: "@example/plain-note-artifact",
         artifactId: "art-1",
         bytes: 2048,
       },

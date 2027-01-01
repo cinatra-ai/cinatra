@@ -30,11 +30,8 @@ import "server-only";
 // rows nothing read. The route is now a PURE COMPUTE endpoint: it returns
 // `{ preview, edited }` and stores nothing.
 //
-// The suggestions a reviewer acts on are minted GATE-BOUND against the exact
-// pinned `{artifactId, representationRevisionId}` by
-// `packages/agents/src/lifecycle-suggestion-producer-lane.ts`, frozen into
-// `gate_suggestion_snapshots`. `auditor_proposal_snapshots` is inert (dropping
-// it is an owner-gated migration) and its writer refuses.
+// `auditor_proposal_snapshots` is inert (dropping it is an owner-gated
+// migration) and its writer refuses.
 //
 // Auth: bridge shared-secret OR requireAuthSession + run-ownership guard.
 // ---------------------------------------------------------------------------
@@ -62,6 +59,7 @@ import {
   type InjectionSkillRef,
 } from "@cinatra-ai/skills/injection";
 import { readRunSelectedSkillRevisions } from "@/lib/run-selected-skill-revisions";
+import { readRevisionBundleFromDatabase } from "@/lib/skill-bundle-store";
 import { listSkillsUsedForRun } from "@/lib/agent-run-skills-used";
 import { buildActorContextFromRun } from "@/lib/authz/build-actor-context-from-run";
 import {
@@ -360,6 +358,7 @@ export async function POST(request: Request): Promise<Response> {
         system,
         user,
         injectedSkills,
+        readSkillRevisionFiles: readRevisionBundleFromDatabase,
         outputSchema: RUN_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
         logLabel: "auditor.run-skills",
         declaredToolboxIds: [],
@@ -421,13 +420,9 @@ export async function POST(request: Request): Promise<Response> {
   // no reader, still costing every audit run a write and a fail-closed conflict
   // branch.
   //
-  // The suggestions a reviewer acts on are now minted GATE-BOUND, against the
-  // exact pinned revision, by `lifecycle-suggestion-producer-lane` — a snapshot
-  // that binds to `{artifactId, representationRevisionId}` instead of to a run
-  // id, and that S6b's decision partition can validate `accepted ⊆ surfaced`
-  // against. The legacy table stays in place and INERT (dropping it is a
-  // migration, and migrations are owner-gated); the writer itself now refuses,
-  // so a resurrected caller fails loudly instead of quietly re-opening the path.
+  // The legacy table stays in place and INERT (dropping it is a migration, and
+  // migrations are owner-gated); the writer itself now refuses, so a resurrected
+  // caller fails loudly instead of quietly re-opening the path.
   //
   // The response is UNCHANGED: the WayFlow auditor OAS consumes `preview` and
   // branches its review HITL on `edited`, and both still come back exactly as

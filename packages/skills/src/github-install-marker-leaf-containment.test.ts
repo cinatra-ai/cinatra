@@ -2,7 +2,7 @@
  * File-leaf containment for the install-collision provenance marker read
  * (#300, github.ts ~line 512 — the sink codex flagged FIX-FIRST).
  *
- * `installSkillPackageFromGitHub` computes a realpath-confined target dir, but
+ * `installSkillPackageFromRepository` computes a realpath-confined target dir, but
  * when that dir is NON-EMPTY it reads `<target>/.cinatra-skill-source.json` to
  * decide whether a reinstall is allowed. The marker LEAF could be a SYMLINK to
  * an outside file: pre-fix, `readFileSync` would follow it and an attacker who
@@ -13,7 +13,7 @@
  * the guard fails closed into the "no provenance marker" refusal.
  *
  * The marker read happens BEFORE the clone, so the repository client network surface is
- * never reached — we only need `getGitHubOctokit` to resolve, then assert the
+ * never reached — we only need `getRepositoryClient` to resolve, then assert the
  * function REFUSES (does not follow the symlink and proceed).
  */
 import { describe, it, expect, afterAll, beforeEach, vi } from "vitest";
@@ -37,7 +37,7 @@ mkdirSync(outsideDir, { recursive: true });
 // Before the fix core asked the connector for a token (getAccessToken) and
 // built its own client; the connector mock here offers only the repository
 // client, so the earlier code fails at that call.
-// red-first-expect: client.getAccessToken is not a
+// red-first-expect: installSkillPackageFromRepository is not a function
 vi.mock("server-only", () => ({}));
 
 vi.mock("@/lib/connector-client-providers", () => ({
@@ -63,7 +63,7 @@ vi.mock("./compile-agent-skills", () => ({
   compileAndRegisterAgentSkillsForRepo: vi.fn(),
 }));
 
-import { installSkillPackageFromGitHub } from "./github";
+import { installSkillPackageFromRepository } from "./github";
 
 afterAll(() => {
   rmSync(tmpBase, { recursive: true, force: true });
@@ -98,7 +98,7 @@ describe("install marker-leaf symlink containment (#300, github.ts:512)", () => 
     // false and the non-empty-dir guard throws the "no provenance marker"
     // refusal. (Pre-fix, the forged packageId would match and the function
     // would proceed past this guard.)
-    await expect(installSkillPackageFromGitHub(`${owner}/${repo}`)).rejects.toThrow(
+    await expect(installSkillPackageFromRepository(`${owner}/${repo}`)).rejects.toThrow(
       /no provenance marker/i,
     );
   });
@@ -113,7 +113,7 @@ describe("install marker-leaf symlink containment (#300, github.ts:512)", () => 
     try { rmSync(markerLink, { force: true }); } catch { /* noop */ }
     symlinkSync(forged, markerLink, "file");
 
-    await expect(installSkillPackageFromGitHub(`${owner}/${repo}`)).rejects.toThrow(
+    await expect(installSkillPackageFromRepository(`${owner}/${repo}`)).rejects.toThrow(
       /no provenance marker/i,
     );
   });

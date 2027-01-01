@@ -15,7 +15,7 @@
  *   - BOOT-TIME resolution for a required systemExtension: when the env var is
  *     set, `settings.get`/`secrets.get` succeed even with NO resolvable actor/
  *     org (the webhook/boot-time call shape a required system extension like
- *     nango-connector needs) — proving the env-first check runs BEFORE the
+ *     vault-connector needs) — proving the env-first check runs BEFORE the
  *     org-scoped DB path, never after.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -61,7 +61,7 @@ vi.mock("@/lib/instance-secrets", () => ({
 
 import { createExtensionHostContext } from "@/lib/extension-host-context";
 
-const REQUIRED_PKG = "@cinatra-ai/nango-connector";
+const REQUIRED_PKG = "@example/vault-connector";
 const GUARDED_PKG = "@cinatra-ai/some-marketplace-connector";
 // Every env var any test below actually sets — kept in sync deliberately (a
 // stale/incomplete list here would leak an unrestored value across test

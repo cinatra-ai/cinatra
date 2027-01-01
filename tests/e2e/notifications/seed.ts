@@ -377,6 +377,41 @@ export async function cleanupNotificationFixtures(opts: SeedOptions): Promise<vo
   }
 }
 
+const PROMOTION_ID = "apr-uat-1";
+export const PROMOTION_TITLE = "Spring campaign outline";
+
+/** Someone else's request to share an artifact with the organization, which this viewer decides. */
+export async function seedPromotionFixture(opts: {
+  databaseUrl: string;
+  schema: string;
+  orgId: string;
+}): Promise<void> {
+  await clearPromotionFixture(opts);
+  const pool = new Pool({ connectionString: opts.databaseUrl });
+  try {
+    await pool.query(
+      `INSERT INTO "${opts.schema.replaceAll('"', '""')}".artifact_promotion_request
+        (id, org_id, object_id, object_title, requested_by, from_visibility, to_visibility, to_owner_level, to_owner_id, row_version)
+        VALUES ($1, $2, $1, $3, $4, 'private', 'organization', 'organization', $2, 1)`,
+      [PROMOTION_ID, opts.orgId, PROMOTION_TITLE, OTHER_AUTHOR_ID],
+    );
+  } finally {
+    await pool.end();
+  }
+}
+
+export async function clearPromotionFixture(opts: { databaseUrl: string; schema: string }): Promise<void> {
+  const pool = new Pool({ connectionString: opts.databaseUrl });
+  try {
+    await pool.query(
+      `DELETE FROM "${opts.schema.replaceAll('"', '""')}".artifact_promotion_request WHERE id = $1`,
+      [PROMOTION_ID],
+    );
+  } finally {
+    await pool.end();
+  }
+}
+
 export async function cleanupApprovalFixtures(opts: {
   databaseUrl: string;
   schema: string;

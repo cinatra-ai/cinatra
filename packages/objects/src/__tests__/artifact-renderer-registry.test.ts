@@ -38,19 +38,19 @@ describe("generatedArtifactRendererKey", () => {
 describe("semantic-type renderer registry — per-claimant winner binding", () => {
   it("derives the generated key from the package (never caller-supplied)", () => {
     semanticRendererRegistry.register({
-      objectTypeId: "@cinatra-ai/contract-artifact:artifact",
-      packageName: "@cinatra-ai/contract-artifact",
+      objectTypeId: "@example/agreement-artifact:artifact",
+      packageName: "@example/agreement-artifact",
     });
     expect(
       semanticRendererRegistry.resolve(
-        "@cinatra-ai/contract-artifact:artifact",
-        winner("@cinatra-ai/contract-artifact"),
+        "@example/agreement-artifact:artifact",
+        winner("@example/agreement-artifact"),
       ),
     ).toEqual({
-      objectTypeId: "@cinatra-ai/contract-artifact:artifact",
-      packageName: "@cinatra-ai/contract-artifact",
+      objectTypeId: "@example/agreement-artifact:artifact",
+      packageName: "@example/agreement-artifact",
       slot: "detail",
-      generatedKey: "@cinatra-ai/contract-artifact::detail",
+      generatedKey: "@example/agreement-artifact::detail",
     });
   });
 
@@ -143,6 +143,16 @@ describe("representationMatchSpecificity", () => {
     expect(representationMatchSpecificity("image/*", "video/mp4")).toBe(-1);
     expect(representationMatchSpecificity("application/pdf", "application/json")).toBe(-1);
   });
+
+  it("reads a wildcard in type and subtype alone, never in a parameter", () => {
+    const named = "application/x-report; profile=image/*";
+    expect(representationMatchSpecificity(named, named)).toBe(3);
+    expect(representationMatchSpecificity(named, "application/x-report; profile=image/png")).toBe(-1);
+    expect(representationMatchSpecificity('image/*; note="A"', 'image/png; note="A"')).toBe(-1);
+    expect(representationMatchSpecificity("text; profile=/*", "text; profile=/png")).toBe(-1);
+    expect(representationMatchSpecificity("application/*", named)).toBe(2);
+    expect(representationMatchSpecificity("*/*", named)).toBe(1);
+  });
 });
 
 describe("representation-provider registry — unified specificity precedence", () => {
@@ -179,6 +189,14 @@ describe("representation-provider registry — unified specificity precedence", 
       tier: "extension",
       packageName: "@cinatra-ai/any-viewer",
     });
+  });
+
+  it("resolves a form whose parameter ends like a wildcard for itself, and no other form", () => {
+    // red-first-expect: to be null
+    const named = "application/x-report; profile=image/*";
+    representationProviderRegistry.registerProvider("org_1", provider("@example/report-viewer", named));
+    expect(representationProviderRegistry.resolve("org_1", named, "preview")).toMatchObject({ packageName: "@example/report-viewer" });
+    expect(representationProviderRegistry.resolve("org_1", "application/x-report; profile=image/png", "preview")).toBeNull();
   });
 
   it("an extension provider outranks a first-party default at EQUAL specificity", () => {
@@ -301,8 +319,8 @@ describe("representation-provider registry — activation generation + teardown"
 
 describe("the two registries never share a keyspace", () => {
   it("a semantic key is an object-type id; a representation key is a MIME pattern — disjoint by construction", () => {
-    expect(isSemanticTypeKey("@cinatra-ai/contract-artifact:artifact")).toBe(true);
-    expect(isRepresentationPatternKey("@cinatra-ai/contract-artifact:artifact")).toBe(false);
+    expect(isSemanticTypeKey("@example/agreement-artifact:artifact")).toBe(true);
+    expect(isRepresentationPatternKey("@example/agreement-artifact:artifact")).toBe(false);
 
     expect(isRepresentationPatternKey("application/pdf")).toBe(true);
     expect(isRepresentationPatternKey("image/*")).toBe(true);

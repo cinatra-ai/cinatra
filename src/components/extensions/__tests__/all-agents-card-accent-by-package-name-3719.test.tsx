@@ -80,9 +80,9 @@ afterAll(() => {
 // each hand it to their card.
 // ---------------------------------------------------------------------------
 
-const PACKAGE_NAME = "@cinatra-ai/web-research-agent";
+const PACKAGE_NAME = "@example/desk-research-agent";
 /** The All Agents loader keys a local row as `local:${id}` (packages/agents/src/pages.tsx). */
-const ROW_KEY = "local:web-research-agent-1";
+const ROW_KEY = "local:desk-research-agent-1";
 
 const LIST_SCOPE = {
   renderStatus: (row: InstalledCardRow) => <InstalledStatusIndicator status={row.status} />,
@@ -112,10 +112,10 @@ function allAgentsRow(overrides: Partial<AgentAllCardRow> = {}): AgentAllCardRow
     name: "Research Assistant",
     description: "Gathers sources, summarises, and cites answers grounded in your team's own documents.",
     host: "local",
-    runHref: "/agents/web-research-agent/new",
+    runHref: "/agents/desk-research-agent/new",
     packageName: PACKAGE_NAME,
     detailHref: `/configuration/marketplace/${PACKAGE_NAME}`,
-    settingsHref: "/workspace/agents/cinatra-ai/web-research-agent/settings?tab=skills",
+    settingsHref: "/workspace/agents/example/desk-research-agent/settings?tab=skills",
     unavailable: null,
     ...overrides,
   };

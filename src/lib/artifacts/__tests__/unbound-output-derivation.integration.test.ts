@@ -30,10 +30,11 @@
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided
  * (CINATRA_DB_INTEGRATION_TESTS=1). Run with:
- *   CINATRA_DB_INTEGRATION_TESTS=1 SUPABASE_DB_URL=<live> \
+ *   CINATRA_DB_INTEGRATION_TESTS=1 SUPABASE_DB_URL=<live> REDIS_URL=<own Redis url> \
  *     pnpm exec vitest run --config vitest.config.ts \
  *       src/lib/artifacts/__tests__/unbound-output-derivation.integration.test.ts
  */
+import "@/lib/test-support/own-queue";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -43,6 +44,7 @@ import { Client } from "pg";
 import { z } from "zod";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { requireOwnRedisUrl, scheduleCleanup } from "@/lib/test-support/own-redis-url";
 
 // The produces SOURCE (a registry manifest read) is controlled per-template so
 // the seam sees a validated `produces` without a live registry. The typing seam
@@ -74,7 +76,7 @@ vi.mock("@/lib/notifications", () => ({
   createNotificationForRecipient: createNotificationForRecipientMock,
 }));
 
-const TEST_SCHEMA = "cinatra_test_unbound_derivation_1893";
+const TEST_SCHEMA = `cinatra_1893_${randomUUID().replaceAll("-", "")}`;
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const HAS_DB =
   DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
@@ -83,6 +85,10 @@ const ORG = "org-1893-deriv";
 const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 
 let client: Client;
+let createdSchema = false;
+let artifactRoot: string | undefined;
+let registryInitialized = false;
+let previousSchemaInitialized: boolean | undefined;
 let deriveMod: typeof import("../unbound-output-derivation");
 let materializerMod: typeof import("../run-artifact-materializer");
 
@@ -192,39 +198,39 @@ async function seedActiveClaim(input: { typeId: string; extension: string }) {
 
 beforeAll(async () => {
   if (!HAS_DB) return;
+  requireOwnRedisUrl("unbound-output-derivation");
+  previousSchemaInitialized = globalThis.__cinatraPostgresSchemaInitialized;
   process.env.SUPABASE_SCHEMA = TEST_SCHEMA; // BEFORE any dynamic import that reads it
-  process.env.CINATRA_ARTIFACT_DATA_ROOT = mkdtempSync(path.join(tmpdir(), "cin-1893-"));
-
-  const admin = new Client({ connectionString: DB_URL });
-  await admin.connect();
-  await admin.query(`DROP SCHEMA IF EXISTS "${q(TEST_SCHEMA)}" CASCADE`);
-  await admin.query(`CREATE SCHEMA "${q(TEST_SCHEMA)}"`);
-  const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
-  const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
-  await replayStoreSchema(admin, buildCreateStoreSchemaQueries(TEST_SCHEMA));
-  await admin.end();
-  (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized =
-    true;
+  artifactRoot = mkdtempSync(path.join(tmpdir(), "cin-1893-"));
+  process.env.CINATRA_ARTIFACT_DATA_ROOT = artifactRoot;
 
   client = new Client({ connectionString: DB_URL });
   await client.connect();
+  await client.query(`CREATE SCHEMA "${S()}"`);
+  createdSchema = true;
+  const { buildCreateStoreSchemaQueries } = await import("@/lib/drizzle-store");
+  const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
+  await replayStoreSchema(client, buildCreateStoreSchemaQueries(TEST_SCHEMA));
+  globalThis.__cinatraPostgresSchemaInitialized = true;
   deriveMod = await import("../unbound-output-derivation");
   materializerMod = await import("../run-artifact-materializer");
   objectTypeRegistry._clearForTests();
+  registryInitialized = true;
 }, 90_000);
 
 afterAll(async () => {
-  if (!HAS_DB) return;
-  objectTypeRegistry._clearForTests();
-  await client?.end().catch(() => {});
-  const admin = new Client({ connectionString: DB_URL });
-  await admin.connect();
-  await admin.query(`DROP SCHEMA IF EXISTS "${q(TEST_SCHEMA)}" CASCADE`).catch(() => {});
-  await admin.end().catch(() => {});
-  const root = process.env.CINATRA_ARTIFACT_DATA_ROOT;
-  if (root) rmSync(root, { recursive: true, force: true });
-  delete (globalThis as { __cinatraPostgresSchemaInitialized?: boolean })
-    .__cinatraPostgresSchemaInitialized;
+  const { attempt, finish } = scheduleCleanup();
+  if (registryInitialized) {
+    await attempt("artifact registry", () => objectTypeRegistry._clearForTests());
+  }
+  if (createdSchema) {
+    globalThis.__cinatraPostgresSchemaInitialized = previousSchemaInitialized;
+    await attempt("artifact schema", () => client.query(`DROP SCHEMA "${S()}" CASCADE`));
+  }
+  if (client) await attempt("artifact connection", () => client.end());
+  const root = artifactRoot;
+  if (root) await attempt("artifact folder", () => rmSync(root, { recursive: true, force: true }));
+  finish();
 });
 
 describe.skipIf(!HAS_DB)(

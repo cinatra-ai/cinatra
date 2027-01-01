@@ -41,11 +41,13 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Label } from "@/components/ui/label";
 import { AccessCombobox, resolveFlatAccessOption } from "@/components/access-combobox";
 import { toast } from "@/lib/cinatra-toast";
 import type { InstallTarget } from "@cinatra-ai/agents/install-targets";
+import type { MarketplaceDetailLoadResult } from "@/lib/marketplace-detail-view";
 import { useCardFace, InstallPanelCancelButton } from "./card-face-switcher";
 import { isRedirectError } from "./is-redirect-error";
 import {
@@ -94,6 +96,11 @@ export type InstallPanelScopeContextValue = {
   /** Discriminated availability state, resolved server-side in fixed order. */
   availability: InstallPanelAvailability;
   installAction: ExtensionScopedInstallAction;
+  /**
+   * Reads a listing's detail from the marketplace, for the vendor's terms and
+   * privacy links. A mounting without marketplace data leaves it out.
+   */
+  loadDetail?: (packageName: string) => Promise<MarketplaceDetailLoadResult>;
 };
 
 const InstallPanelScopeContext = createContext<InstallPanelScopeContextValue | null>(null);
@@ -130,6 +137,8 @@ export type ExtensionInstallScopePanelProps = {
   packageVersion: string;
   /** Display name for panel copy + toasts (falls back to packageName). */
   displayName: string;
+  /** The vendor's terms and privacy line, above "Install for". */
+  vendorLinks?: ReactNode;
 };
 
 /**
@@ -157,6 +166,7 @@ export function ExtensionInstallScopePanel({
   packageName,
   packageVersion,
   displayName,
+  vendorLinks,
 }: ExtensionInstallScopePanelProps) {
   const { installTargets, ownerEntityNames, activeOrgId, availability, installAction } =
     useInstallPanelScope();
@@ -304,6 +314,8 @@ export function ExtensionInstallScopePanel({
       aria-labelledby={labelId}
       className="flex min-h-0 flex-1 flex-col justify-center gap-2.5"
     >
+      {vendorLinks}
+
       {/* Fixed panel heading (spec §I.1: the mono "Install for" eyebrow). */}
       <div
         id={labelId}
@@ -340,12 +352,12 @@ export function ExtensionInstallScopePanel({
           </p>
         ) : availability.state === "no-installable-scope" ? (
           // Existing role-oriented empty state — copy unchanged.
-          <Alert variant="destructive">
+          <StatusAlert tone="destructive">
             <AlertDescription>
               You need org admin, team admin, or project ownership to install
               extensions.
             </AlertDescription>
-          </Alert>
+          </StatusAlert>
         ) : (
           // Stable picker hook on a wrapper (the shared AccessCombobox owns its
           // own prop contract and does not spread unknown attributes).

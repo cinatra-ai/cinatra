@@ -78,10 +78,10 @@ import {
 // drawn from a candidate carrying it in
 // `skills-step-pill-names-its-vendor.test.tsx`.
 const CANDIDATES = [
-  { skillId: "@cinatra-ai/blog-image-matcher-skill:blog-image-matcher", name: "Blog Image Matcher Skill" },
-  { skillId: "@cinatra-ai/blog-writing-skill:blog-writing", name: "Blog Writing Skill" },
-  { skillId: "@cinatra-ai/brand-voice-matcher-skill:brand-voice-matcher", name: "Brand Voice Matcher Skill" },
-  { skillId: "@cinatra-ai/web-research-skill:web-research", name: "Web Research Skill" },
+  { skillId: "@example/cover-picture-matcher-skill:blog-image-matcher", name: "Blog Image Matcher Skill" },
+  { skillId: "@example/article-writing-skill:blog-writing", name: "Blog Writing Skill" },
+  { skillId: "@example/house-style-matcher-skill:brand-voice-matcher", name: "Brand Voice Matcher Skill" },
+  { skillId: "@example/desk-research-skill:web-research", name: "Web Research Skill" },
 ].map((c, i) => ({
   ...c,
   vendorName: null,
@@ -119,7 +119,7 @@ function mount(host: (typeof HOSTS)[number], candidates = CANDIDATES) {
     >
       <RunRecommendationChipRow
         runId="run-3062-chiprow"
-        agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+        agentPackageName="@example/draft-writer-agent"
         decision={HELD}
         holdRef="hold-ref-3062"
         initialRecommendations={candidates}

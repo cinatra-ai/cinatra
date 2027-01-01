@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * AN AGENT INSTALLED THROUGH THE UPLOAD EXTENSION SCREEN IS LOADED BY THE FLOW
  * RUNTIME (cinatra#5461).
@@ -40,6 +41,7 @@ const session = vi.hoisted(() => ({
 }));
 const authState = vi.hoisted(() => ({
   requireAdminSession: vi.fn(async () => session),
+  getAuthSession: vi.fn(async () => session),
   isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
@@ -150,9 +152,9 @@ vi.mock("../wayflow-reload-client", () => ({
 const mockFetch = vi.fn();
 
 import {
-  installSuppliedArchiveAction,
   installSuppliedRepositoryAction,
 } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 
 const ZIP = Buffer.from("zip").toString("base64");
 const TARGET = { level: "workspace", id: "org-1" } as const;
@@ -206,7 +208,7 @@ afterEach(() => {
 
 describe("a supplied agent install asks the flow runtime to reload (cinatra#5461)", () => {
   it("reloads exactly once after an agent is installed on the FILE road", async () => {
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
@@ -224,7 +226,7 @@ describe("a supplied agent install asks the flow runtime to reload (cinatra#5461
       return RELOADED;
     });
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(heldAtReload).toEqual([true]);
@@ -250,7 +252,7 @@ describe("a supplied agent install asks the flow runtime to reload (cinatra#5461
       status: "active",
     } as never);
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
@@ -261,7 +263,7 @@ describe("a supplied agent install asks the flow runtime to reload (cinatra#5461
       preparedOf("artifact", "@acme/thing-artifact") as never,
     );
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(mockTriggerWayflowReload).not.toHaveBeenCalled();
@@ -276,7 +278,7 @@ describe("a supplied agent install asks the flow runtime to reload (cinatra#5461
     } as never);
     access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result).toEqual({
       ok: false,
@@ -290,7 +292,7 @@ describe("a supplied agent install asks the flow runtime to reload (cinatra#5461
   it("does not reload a FRESH install whose access write fails", async () => {
     access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("access store down") as never);
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(false);
     expect(mockTriggerWayflowReload).not.toHaveBeenCalled();
@@ -305,7 +307,7 @@ describe("a reload that cannot be delivered never fails the completed install", 
       detail: "connect ECONNREFUSED",
     });
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);
@@ -318,7 +320,7 @@ describe("a reload that cannot be delivered never fails the completed install", 
   it("answers ok with a warning when the reload throws", async () => {
     mockTriggerWayflowReload.mockRejectedValueOnce(new Error("unexpected client error"));
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(registry.extensionRegistry.uninstall).not.toHaveBeenCalled();
@@ -346,7 +348,7 @@ describe("a reload that cannot be delivered never fails the completed install", 
       },
     });
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(registry.extensionRegistry.uninstall).not.toHaveBeenCalled();
@@ -365,7 +367,7 @@ describe("a reload that cannot be delivered never fails the completed install", 
       },
     });
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(result.ok && result.warnings).toBeFalsy();
@@ -384,7 +386,7 @@ describe("the verdict reads the runtime, not this install's row", () => {
       report: { ...EMPTY_DELTA, changed: ["acme-agents/list-organizer-agent"] },
     });
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(result.ok && result.warnings).toBeFalsy();
@@ -395,7 +397,7 @@ describe("the verdict reads the runtime, not this install's row", () => {
     mockTriggerWayflowReload.mockResolvedValueOnce({ ok: true, report: EMPTY_DELTA });
     mockFetch.mockResolvedValueOnce(new Response("{}", { status: 200 }));
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(true);
     expect(result.ok && result.warnings).toBeFalsy();
@@ -410,7 +412,7 @@ describe("the verdict reads the runtime, not this install's row", () => {
     mockTriggerWayflowReload.mockResolvedValueOnce({ ok: true, report: EMPTY_DELTA });
     mockFetch.mockResolvedValue(new Response("not found", { status: 404 }));
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     // The card read only asks: one reload in total, never a second one.
     expect(mockTriggerWayflowReload).toHaveBeenCalledTimes(1);

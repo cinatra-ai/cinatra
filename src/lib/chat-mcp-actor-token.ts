@@ -45,6 +45,12 @@ export type ChatMcpActor = {
   userId: string;
   orgId: string | null;
   platformRole: ChatMcpPlatformRole;
+  /**
+   * The assistant that answers the turn (cinatra#7915), as the server names it
+   * (`AssistantRuntimeConfig.assistant`). REQUIRED and FAIL-CLOSED: a token
+   * without it is refused.
+   */
+  assistant: string;
 };
 
 type ChatMcpActorTokenClaims = {
@@ -52,6 +58,7 @@ type ChatMcpActorTokenClaims = {
   sub: string;
   org: string | null;
   prole: ChatMcpPlatformRole;
+  asst: string; // the assistant that answers the turn — REQUIRED (cinatra#7915)
   scope: "mcp:connect";
   aud: string;
   iss: string;
@@ -185,6 +192,7 @@ export function issueChatMcpActorToken(
     sub: input.userId,
     org: input.orgId,
     prole: input.platformRole,
+    asst: input.assistant,
     scope: TOKEN_SCOPE,
     aud: audience,
     iss: issueIssuer(audience),
@@ -264,6 +272,7 @@ export function verifyChatMcpActorToken(input: {
     if (typeof payload.sub !== "string" || payload.sub.length === 0) return null;
     if (!(typeof payload.org === "string" || payload.org === null)) return null;
     if (!isPlatformRole(payload.prole)) return null;
+    if (typeof payload.asst !== "string" || payload.asst.trim().length === 0) return null;
     // Exact aud + iss binding to THIS request's canonical
     // origin (passed by the MCP transport). Membership-in-trusted-set is
     // NOT enough: it would let a token minted for the public funnel URL be
@@ -294,6 +303,7 @@ export function verifyChatMcpActorToken(input: {
       userId: payload.sub,
       orgId: payload.org,
       platformRole: payload.prole,
+      assistant: payload.asst,
     };
   } catch {
     return null;

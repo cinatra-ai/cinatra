@@ -252,8 +252,11 @@ async function asksForItsInput(page: Page, version: string): Promise<void> {
 
 const settings = (kind: string) =>
   `/configuration/extensions/settings/${kind}/${encodeURIComponent(`@${VENDOR}`)}/${SLUG}-${kind}`;
-const onInstalledList = (url: URL) => url.pathname.replace(/\/$/, "") === "/configuration/extensions";
-const onAgentsList = (url: URL) => /^\/agents\/?$/.test(url.pathname);
+/** Is the page at this address, path and query? */
+const at = (address: string) => (url: URL) => url.pathname.replace(/\/$/, "") + url.search === address;
+const onInstalledList = at("/configuration/extensions/installations");
+const onArchivedList = at("/configuration/extensions/installations?tab=archived");
+const onAgentsList = at("/agents");
 
 async function archive(page: Page, kind: string): Promise<void> {
   await page.goto(settings(kind));
@@ -269,7 +272,7 @@ async function remove(page: Page, kind: string): Promise<void> {
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel(/^Reason/).fill("The made-up extension of a test.");
   await dialog.getByRole("button", { name: "Force-delete", exact: true }).click();
-  await page.waitForURL(onInstalledList, { timeout: 60_000 });
+  await page.waitForURL(onArchivedList, { timeout: 60_000 });
 }
 
 test("a made-up extension is uploaded, upgraded, archived and removed", async ({ page }) => {

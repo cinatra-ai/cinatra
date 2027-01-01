@@ -21,6 +21,13 @@ import { applyExternalMentionsToMessages } from "./chat-routing";
 import { buildTruncationIntent, buildRemovedRunIntent } from "./truncation-intent";
 import type { UiMessage as Message, UiThreadSummary as ThreadSummary, Mention } from "./types";
 
+/** The messages that an edit removes, from the moment it is submitted: they stay in
+ *  the list until the edit is saved. Outside the page, which can be built anew. */
+const editedAway = new Set<string>();
+
+/** Whether an edit removes this message (cinatra#8188). */
+export const isEditedAway = (messageId: string) => editedAway.has(messageId);
+
 /** Everything the flow reads from the page, handed in explicitly so the slice
  *  stays testable without mounting the page. */
 export type EditAndResendDeps = {
@@ -133,6 +140,7 @@ export async function editAndResend(
   // (`buildTruncationIntent`, `./turn-stream-registry`).
   const removedMessageIds = buildTruncationIntent(messages, idx, deps.removableTurnIds());
   const removedIdSet = new Set(removedMessageIds);
+  removedIdSet.forEach((id) => editedAway.add(id));
   // THE PRE-`RUN_STARTED` HOLD. The page registers a turn BEFORE it dispatches
   // and learns the server's name for it only at `RUN_STARTED`, and Slack mode is
   // exactly the mode that lets a reader edit while a turn streams. An edit
@@ -330,6 +338,7 @@ export async function editAndResend(
   // Cinatra regeneration; stays false if routing threw (legacy always-stream).
   let editDeclined = false;
   let editPending: Mention[] | undefined;
+  let editAskedBy: string | undefined;
 
   try {
     const routing = await resolveMessageRouting(
@@ -358,6 +367,7 @@ export async function editAndResend(
     // No host reply and no in-band host-runtime target ⇒ nothing streams here.
     editDeclined = !routing.shouldCallLlm && !routing.hostRuntimeMention;
     editPending = routing.externalMentions;
+    editAskedBy = routing.askedBy;
   } catch {
     // Routing failed — proceed with current assistant context (legacy stream).
     // The switch can have landed during a routing await that REJECTED too, and
@@ -369,7 +379,7 @@ export async function editAndResend(
     // Attach any pending push mentions for the connector poll (send-path parity).
     if (editPending && editPending.length > 0) {
       const pending = editPending;
-      setMessages((prev) => applyExternalMentionsToMessages(prev, editedMessage.id, pending));
+      setMessages((prev) => applyExternalMentionsToMessages(prev, editedMessage.id, pending, editAskedBy));
     }
     return;
   }

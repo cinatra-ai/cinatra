@@ -28,7 +28,7 @@ function claim(mutability: "draftable" | "record" | "external" | undefined): Arb
     objectTypeId: TYPE,
     claimKind: "dedicated",
     status: "active",
-    extensionPackage: "@cinatra-ai/linkedin-artifacts",
+    extensionPackage: "@example/social-note-artifacts",
     extensionVersion: "0.1.0",
     generation: 1,
     // A real claim's dispositions carry the required `projection` discriminant;
@@ -44,7 +44,7 @@ function op(state: PublicationOperationState): PublicationOperationRow {
     artifactId: ART,
     objectTypeId: TYPE,
     pinnedRepresentationRevisionId: "rev-1",
-    destination: { connector: "@cinatra-ai/linkedin-connector", account: "acct-1", ref: null },
+    destination: { connector: "@example/social-note-connector", account: "acct-1", ref: null },
     dueAt: new Date().toISOString(),
     state,
     attempt: 0,

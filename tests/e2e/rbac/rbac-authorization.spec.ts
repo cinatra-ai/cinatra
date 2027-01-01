@@ -181,15 +181,15 @@ test.describe("RBAC — nav visibility + access clarity + role gate", () => {
  * live half.
  */
 const SWEPT_ROUTES: Array<[route: string, what: string]> = [
-  ["/configuration/extensions", "the extensions list (was session-only)"],
+  ["/configuration/extensions", "the overview of the extension pages"],
+  ["/configuration/extensions/installations", "the installed extensions (was session-only)"],
+  ["/configuration/extensions/submissions", "the submissions of all kinds"],
   ["/configuration/llm", "the LLM APIs page"],
   ["/configuration/llm/anthropic", "an LLM connector setup page"],
   ["/configuration/development", "Development"],
   ["/configuration/telemetry", "Telemetry"],
   ["/configuration/apps", "the apps → llm redirect shim"],
-  ["/configuration/apps/gmail", "the gmail redirect shim"],
-  ["/configuration/apps/openai", "the openai redirect shim"],
-  ["/configuration/apps/openai-skills", "the openai-skills redirect shim"],
+  ["/configuration/apps/some-connector", "the apps slug redirect shim"],
   [
     "/configuration/agents/approvals/rbac-uat-no-such-request",
     "the agent-approval detail (was author-readable)",
