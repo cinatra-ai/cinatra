@@ -11,7 +11,7 @@ const RUNNER_NAMES = new Set([
   "eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "constructor", "Worker", "SharedWorker", "Blob", "Bun", "Deno",
   "runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile", "getBuiltinModule",
 ]);
-// or names a timer other than to call it there, or calls one with a text,
+// or names a timer other than to call it there, or calls one with what by its look may be a text,
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 // or writes the name of a module that runs code or writes files that can then be loaded, or of a path
 // below it,
@@ -34,11 +34,15 @@ function scriptKind(ts, rel) {
   return ts.ScriptKind.TS;
 }
 
-/** `node` without the brackets, types and commas around it: `(0, x)`, `x as T`, `x!`. */
+/** Brackets or a type around an expression: what stands inside is the same value. */
+const isWrapper = (ts, node) =>
+  ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node) || ts.isExpressionWithTypeArguments(node);
+
+/** `node` without the brackets, types and commas around it: `(0, x)`, `x as T`, `x!`, `x<T>`. */
 function unwrapped(ts, node) {
   let inner = node;
   for (;;) {
-    if (ts.isParenthesizedExpression(inner) || ts.isAsExpression(inner) || ts.isSatisfiesExpression(inner) || ts.isNonNullExpression(inner) || ts.isTypeAssertionExpression(inner)) inner = inner.expression;
+    if (isWrapper(ts, inner)) inner = inner.expression;
     else if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.CommaToken) inner = inner.right;
     else return inner;
   }
@@ -69,15 +73,16 @@ function walk(ts, roots, visit) {
   }
 }
 
-/** Whether a text stands in `root`, outside a function: as the whole of it, as one of two choices, as a part. */
-function holdsText(ts, root) {
-  let found = false;
-  walk(ts, [root], (node) => {
-    if (ts.isFunctionLike(node)) return false;
-    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) found = true;
-    return !found;
-  });
-  return found;
+/** Operators whose result is a number. */
+const countedBy = (ts) => [ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken, ts.SyntaxKind.MinusToken];
+
+/** What by its look is no text to run: a function, a number, or a name or member (`done`, `this.tick`). */
+function isNoText(ts, node) {
+  let at = unwrapped(ts, node);
+  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isNumericLiteral(at)) return true;
+  if (ts.isBinaryExpression(at)) return countedBy(ts).includes(at.operatorToken.kind);
+  while (ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at)) at = unwrapped(ts, at.expression);
+  return ts.isIdentifier(at) || at.kind === ts.SyntaxKind.ThisKeyword;
 }
 
 /** Whether `node`, the name of a timer, is what is called right there (`f(…)`, `a.f(…)`, `a["f"](…)`), or stands in a type. */
@@ -87,7 +92,7 @@ function calledOrTyped(ts, node) {
   if ((ts.isPropertyAccessExpression(owner) && owner.name === at) || (ts.isElementAccessExpression(owner) && owner.argumentExpression === at)) at = owner;
   while (ts.isQualifiedName(at.parent)) at = at.parent;
   if (ts.isTypeQueryNode(at.parent)) return true;
-  while (ts.isParenthesizedExpression(at.parent) || ts.isAsExpression(at.parent) || ts.isSatisfiesExpression(at.parent) || ts.isNonNullExpression(at.parent) || ts.isTypeAssertionExpression(at.parent)) at = at.parent;
+  while (isWrapper(ts, at.parent)) at = at.parent;
   return ts.isCallExpression(at.parent) && at.parent.expression === at;
 }
 
@@ -184,7 +189,7 @@ function readTree(ts, sf, code) {
         moduleName(args[0]);
         if (args[0] && !ts.isStringLiteralLike(unwrapped(ts, args[0]))) runsText = true;
       }
-      if (TIMERS.has(name) && args[0] && holdsText(ts, args[0])) runsText = true;
+      if (TIMERS.has(name) && args[0] && !isNoText(ts, args[0])) runsText = true;
     } else if (ts.isIdentifier(node)) {
       if (RUNNER_NAMES.has(node.text) || (TIMERS.has(node.text) && !calledOrTyped(ts, node))) runsText = true;
     } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {

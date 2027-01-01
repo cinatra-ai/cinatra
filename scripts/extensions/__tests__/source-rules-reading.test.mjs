@@ -46,6 +46,11 @@ describe("a text that is only shown is no use", () => {
     ["a key in quotes", 'export const a = { "process.env.A": "x" };'],
     ["a text in a file whose timer is called right there", 'setTimeout(done, 1);\nexport const a = "process.env";'],
     ["a text beside a type that names a timer", 'let t: ReturnType<typeof setTimeout> | typeof window.setInterval;\nexport const a = "process.env";'],
+    ["a text beside a timer whose function writes a text", 'setTimeout(() => log("done"), 1);\nexport const a = "process.env";'],
+    ["a text beside a timer given a member that holds its function", 'window.setTimeout(this.handlers["start"], 1);\nexport const a = "process.env";'],
+    ["a text beside a timer whose function has a type that holds a text", 'setTimeout(done as Handlers["done"], 1);\nexport const a = "process.env";'],
+    ["a text beside a socket's time limit written as a number", 'socket.setTimeout(5000);\nexport const a = "process.env";'],
+    ["a text beside a socket's time limit that is counted", 'socket.setTimeout(seconds * 1000);\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
   });
@@ -122,6 +127,7 @@ describe("what the start file exports from", () => {
     ["an import exported under another name", 'import { a } from "./boot";\nexport { a as register };'],
     ["an import exported as the default", 'import a from "./boot";\nexport default a;'],
     ["an import exported as the default in brackets", 'import a from "./boot";\nexport default (a);'],
+    ["an import exported as the default with its type given", 'import a from "./boot";\nexport default a<Ctx>;'],
     ["an import exported as the default with a check of its type", 'import a from "./boot";\nexport default a satisfies unknown;'],
     ["all of a file imported and then exported", 'import * as life from "./boot";\nexport { life };'],
     ["an import by require that the file then exports", 'import register = require("./boot");\nexport { register };'],
@@ -202,6 +208,9 @@ describe("a text that is run is not only shown", () => {
     ["a module written to a file and loaded by its path", 'import { writeFile } from "node:fs/promises";\nawait writeFile(target, "export default process.env.A");\nawait import("./generated.mjs");', only({ uses: ["fs", "env"] })],
     ["a file written by Bun and loaded by its path", 'await Bun.write("./generated.mjs", "export default process.env.A");\nawait import("./generated.mjs");', ENV],
     ["a timer that chooses between two texts", 'window.setTimeout(debug ? "process.env.A" : "start()", 0);', ENV],
+    ["a timer given texts that a function builds", 'window.setTimeout(keys.map((key) => `process.env[${key}]`).join(), 0);', ENV],
+    ["a timer given what a call builds", 'setTimeout(build(), 1);\nexport const a = "process.env";', ENV],
+    ["a timer given a text that is joined", 'setTimeout("run(" + name, 1);\nexport const a = "process.env";', ENV],
     ["a timer called through call", 'setTimeout.call(window, "process.env.A", 1);', ENV],
     ["a timer bound to its text", 'window.setTimeout.bind(window, "process.env.A", 1)();', ENV],
     ["a timer given its text through apply", 'setTimeout.apply(window, ["process.env.A", 1]);', ENV],

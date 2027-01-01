@@ -2102,14 +2102,15 @@ pattern and the text between tags is not read. A module name in quotes after
 In a file that can run a text every text is read, as before: which text reaches
 the run cannot be told from the syntax tree. A file can run a text when it
 
-- names, as a name or as a text of its own, `eval`, `Function` or one of its
+- names, as a name (in a type too) or as a text of its own, `eval`, `Function` or one of its
   async and generator forms, a `constructor`, `Worker`, `SharedWorker`, `Blob`,
   `Bun`, `Deno`, `runInContext`, `runInNewContext`, `runInThisContext`,
   `compileFunction`, `Script`, `SourceTextModule`, `_compile` or
   `getBuiltinModule`;
 - names `setTimeout` or `setInterval` other than to call it right there (an alias,
-  `bind`, `call`, `apply`), or calls one with a text as its first argument, also
-  as one of two choices;
+  `bind`, `call`, `apply`, an import of the name), or calls one with a first
+  argument that by its look is no function, number, name or member (a text, a
+  choice between two, what a call builds);
 - loads a module whose name is not written out;
 - writes the name of `child_process`, `vm`, `worker_threads`, `module`,
   `cluster`, `inspector`, `repl` or `fs` (with or without `node:`), or of
