@@ -114,6 +114,9 @@ const ALLOWED_FILES = [
   // real dispatcher, authorization and lifecycle primitive run above them. The
   // undo under test goes through the primitive; this file never really writes.
   "packages/agents/src/__tests__/supplied-install-undo.test.ts",
+  // One category connector (cinatra#7137) — the same fixture class: it replaces the canonical
+  // store's read and move functions (vi.mock) and records what the move is given. Never a write.
+  "src/lib/__tests__/connector-category.test.ts",
 ];
 
 function findFilesWithPattern(pattern: RegExp): string[] {

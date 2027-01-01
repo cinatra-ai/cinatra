@@ -1020,9 +1020,9 @@ async function syncCanonicalManifestInstall(
       // installed under the same name.
       const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
       let takeBack: (() => Promise<void>) | undefined;
-      // cinatra#7137: no installation over a package that has an archived record of a taken
-      // category, whatever version or upload it brings: a record is live before the new package is
-      // read. Every record is asked before any of them changes.
+      // cinatra#7137: this brings the archived records back, and a record is live before the new
+      // package is read. One of a taken category refuses the installation, whatever version or
+      // upload it brings, and every record is asked before any of them changes.
       for (const row of existing) {
         if (row.status !== "archived") continue;
         const { recordCategoryProblem } = await import("./connector-category");
@@ -1287,7 +1287,7 @@ async function putArchivedRowBack(row: InstalledExtension, actor: Actor): Promis
   if (now && now.status !== "archived") await transitionExtensionLifecycle(row.id, "archive", opts);
   // cinatra#7137: the failed install may have written the new package's fields, its category among
   // them. They go back before the source, so the old version is never recorded under them.
-  if (row.connectorConnectionDeclaration !== undefined) {
+  if (row.kind === "connector" && row.connectorConnectionDeclaration !== undefined) {
     await recordExtensionConnectorConnectionDeclaration(row.id, row.connectorConnectionDeclaration, opts);
   }
   await sourceSwitchExtension(row.id, row.source, { ...opts, version: row.version });
