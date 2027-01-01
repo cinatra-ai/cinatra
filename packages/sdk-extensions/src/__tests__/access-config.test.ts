@@ -9,7 +9,7 @@ import {
   isResolvedConnectorAccessDeclaration,
 } from "../access-config";
 
-const PKG = { packageName: "@cinatra-ai/github-connector" };
+const PKG = { packageName: "@example/tracker-connector" };
 const wrap = (scope: Record<string, unknown>) => ({
   formatVersion: 1,
   access: { scope },

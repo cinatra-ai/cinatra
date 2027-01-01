@@ -21,7 +21,7 @@ function connector(name: string) {
   return {
     displayName: name.replace(/^@[^/]+\//, "").replace(/-connector$/, ""),
     packageName: name,
-    settingsHref: `/connectors/cinatra-ai/${name
+    settingsHref: `/connectors/example/${name
       .replace(/^@[^/]+\//, "")
       .replace(/-connector$/, "")}/setup`,
   };
@@ -56,7 +56,7 @@ function existingEntry(agent: GatedAgent, id = agent.agentPackageName): AppNotif
 describe("buildConfigurationNeedsNotificationInput — ruling (c) copy + links", () => {
   it('titles the entry `Set up connections for "<displayName>":`', () => {
     const input = buildConfigurationNeedsNotificationInput(
-      gated("@cinatra-ai/sales-agent", "Sales Agent", ["@cinatra-ai/apollo-connector"]),
+      gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/contact-source-connector"]),
     );
     expect(input.title).toBe('Set up connections for "Sales Agent":');
     expect(input.kind).toBe("warning");
@@ -65,8 +65,8 @@ describe("buildConfigurationNeedsNotificationInput — ruling (c) copy + links",
   it("carries each required connector's displayName + setup link in metadata", () => {
     const input = buildConfigurationNeedsNotificationInput(
       gated("@cinatra-ai/sales-agent", "Sales Agent", [
-        "@cinatra-ai/apollo-connector",
-        "@cinatra-ai/linkedin-connector",
+        "@example/contact-source-connector",
+        "@example/social-note-connector",
       ]),
     );
     const meta = (input.metadata as { configurationNeeds: unknown })
@@ -75,10 +75,10 @@ describe("buildConfigurationNeedsNotificationInput — ruling (c) copy + links",
       connectors: { displayName: string; settingsHref: string | null }[];
     };
     expect(meta.agentDisplayName).toBe("Sales Agent");
-    expect(meta.connectors.map((c) => c.displayName)).toEqual(["apollo", "linkedin"]);
+    expect(meta.connectors.map((c) => c.displayName)).toEqual(["contact-source", "social-note"]);
     expect(meta.connectors.map((c) => c.settingsHref)).toEqual([
-      "/connectors/cinatra-ai/apollo/setup",
-      "/connectors/cinatra-ai/linkedin/setup",
+      "/connectors/example/contact-source/setup",
+      "/connectors/example/social-note/setup",
     ]);
     // The metadata round-trips through the shared browser-safe extractor.
     const extracted = getConfigurationNeedsMetadata({
@@ -101,7 +101,7 @@ describe("buildConfigurationNeedsNotificationInput — ruling (c) copy + links",
       "agent-config-needs:@cinatra-ai/sales-agent",
     );
     const input = buildConfigurationNeedsNotificationInput(
-      gated("@cinatra-ai/sales-agent", "Sales Agent", ["@cinatra-ai/apollo-connector"]),
+      gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/contact-source-connector"]),
     );
     expect(input.dedupeKey).toBe("agent-config-needs:@cinatra-ai/sales-agent");
   });
@@ -111,7 +111,7 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
   it("APPEARS: a newly-gated agent with no existing entry → one create, no clear", () => {
     const { toCreateInputs, toClearDedupeKeys } =
       reconcileConfigurationNeedsNotifications({
-        gatedAgents: [gated("@cinatra-ai/sales-agent", "Sales Agent", ["@cinatra-ai/apollo-connector"])],
+        gatedAgents: [gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/contact-source-connector"])],
         existing: [],
       });
     expect(toClearDedupeKeys).toEqual([]);
@@ -120,7 +120,7 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
   });
 
   it("STAYS: a gated agent that already has a matching entry → no-op", () => {
-    const agent = gated("@cinatra-ai/sales-agent", "Sales Agent", ["@cinatra-ai/apollo-connector"]);
+    const agent = gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/contact-source-connector"]);
     const { toCreateInputs, toClearDedupeKeys } =
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [agent],
@@ -131,7 +131,7 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
   });
 
   it("CLEARS: an agent that became runnable (no longer gated) → clear its entry, no create", () => {
-    const agent = gated("@cinatra-ai/sales-agent", "Sales Agent", ["@cinatra-ai/apollo-connector"]);
+    const agent = gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/contact-source-connector"]);
     const { toCreateInputs, toClearDedupeKeys } =
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [], // every required connection now configured
@@ -143,10 +143,10 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
 
   it("RECREATES on content change: one of two connectors configured → clear stale + create accurate", () => {
     const before = gated("@cinatra-ai/sales-agent", "Sales Agent", [
-      "@cinatra-ai/apollo-connector",
-      "@cinatra-ai/linkedin-connector",
+      "@example/contact-source-connector",
+      "@example/social-note-connector",
     ]);
-    const after = gated("@cinatra-ai/sales-agent", "Sales Agent", ["@cinatra-ai/linkedin-connector"]);
+    const after = gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/social-note-connector"]);
     const { toCreateInputs, toClearDedupeKeys } =
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [after],
@@ -160,8 +160,8 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
   });
 
   it("MULTIPLE affected agents → one create each, one entry per agent", () => {
-    const a = gated("@cinatra-ai/sales-agent", "Sales Agent", ["@cinatra-ai/apollo-connector"]);
-    const b = gated("@cinatra-ai/support-agent", "Support Agent", ["@cinatra-ai/zendesk-connector"]);
+    const a = gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/contact-source-connector"]);
+    const b = gated("@cinatra-ai/support-agent", "Support Agent", ["@example/zendesk-connector"]);
     const { toCreateInputs, toClearDedupeKeys } =
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [a, b],
@@ -175,9 +175,9 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
   });
 
   it("mixed transition: one agent still gated (stays), one runnable (clears), one new (creates)", () => {
-    const stays = gated("@cinatra-ai/a-agent", "A", ["@cinatra-ai/x-connector"]);
-    const cleared = gated("@cinatra-ai/b-agent", "B", ["@cinatra-ai/y-connector"]);
-    const created = gated("@cinatra-ai/c-agent", "C", ["@cinatra-ai/z-connector"]);
+    const stays = gated("@cinatra-ai/a-agent", "A", ["@example/x-connector"]);
+    const cleared = gated("@cinatra-ai/b-agent", "B", ["@example/y-connector"]);
+    const created = gated("@cinatra-ai/c-agent", "C", ["@example/z-connector"]);
     const { toCreateInputs, toClearDedupeKeys } =
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [stays, created],
@@ -208,7 +208,7 @@ describe("reconcileConfigurationNeedsNotifications — entry lifecycle", () => {
       sourceJobId: "job-1",
       metadata: { category: "background_process" },
     };
-    const agent = gated("@cinatra-ai/sales-agent", "Sales Agent", ["@cinatra-ai/apollo-connector"]);
+    const agent = gated("@cinatra-ai/sales-agent", "Sales Agent", ["@example/contact-source-connector"]);
     const { toCreateInputs, toClearDedupeKeys } =
       reconcileConfigurationNeedsNotifications({
         gatedAgents: [agent],

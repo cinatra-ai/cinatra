@@ -77,7 +77,7 @@ vi.mock("@/lib/cinatra-toast", () => ({
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: nav.refresh }),
-  usePathname: () => "/agents/cinatra-ai/blog-pipeline-agent/run-3035",
+  usePathname: () => "/agents/example/story-pipeline-agent/run-3035",
 }));
 
 vi.mock("../orchestrator-actions", () => ({
@@ -129,15 +129,15 @@ vi.mock("../use-ag-ui-run-stream", () => ({
 
 // --- The pipeline's four spine steps and its two first gates ------------------
 
-const IDEA_RENDERER_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
+const IDEA_RENDERER_ID = "@example/story-pipeline-agent:idea-selection";
 
 type PanelProps = import("../orchestrator-stepper-panel").OrchestratorStepperPanelProps;
 
 const SPINE: PanelProps["stepperSteps"] = [
   { index: 1, stepNumber: 1, label: "Select blog idea", xRenderer: IDEA_RENDERER_ID },
-  { index: 2, stepNumber: 2, label: "Pick the brand voice", xRenderer: "@cinatra-ai/blog-pipeline-agent:brand-voice" },
-  { index: 3, stepNumber: 3, label: "Review blog draft", xRenderer: "@cinatra-ai/blog-pipeline-agent:draft-review" },
-  { index: 4, stepNumber: 4, label: "Approve the LinkedIn post", xRenderer: "@cinatra-ai/blog-pipeline-agent:linkedin-review" },
+  { index: 2, stepNumber: 2, label: "Pick the brand voice", xRenderer: "@example/story-pipeline-agent:house-style" },
+  { index: 3, stepNumber: 3, label: "Review blog draft", xRenderer: "@example/story-pipeline-agent:draft-review" },
+  { index: 4, stepNumber: 4, label: "Approve the LinkedIn post", xRenderer: "@example/story-pipeline-agent:note-review" },
 ];
 
 const IDEAS = [
@@ -175,7 +175,7 @@ const IDEA_GATE = {
 
 /** Gate B: the brand-voice step, another review task. */
 const BRAND_VOICE_GATE = {
-  xRenderer: "@cinatra-ai/blog-pipeline-agent:brand-voice",
+  xRenderer: "@example/story-pipeline-agent:house-style",
   schema: {
     type: "object",
     properties: { brandVoice: { type: "string", title: "Brand voice" } },
@@ -190,13 +190,13 @@ function panelProps(overrides: Partial<PanelProps> = {}): PanelProps {
     initialStatus: "pending_approval",
     initialError: null,
     agUiEnabled: false as boolean | null,
-    agentPackageName: "@cinatra-ai/blog-pipeline-agent",
+    agentPackageName: "@example/story-pipeline-agent",
     inputParams: {},
     stepperSteps: SPINE,
-    agentId: "cinatra-ai/blog-pipeline-agent",
+    agentId: "example/story-pipeline-agent",
     lgThreadId: null,
     templateId: "tmpl-3035",
-    templateName: "Blog Pipeline Agent",
+    templateName: "Story Pipeline Agent",
     ...overrides,
   };
 }
@@ -320,7 +320,7 @@ describe("a live advance to a new gate asks the router for one server render ins
       schema: { type: "object" },
       xRenderer: ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
       values: {
-        reviewSurfaceUrl: `/agents/cinatra-ai/blog-pipeline-agent/run-3035/review/${encodeURIComponent(reviewTaskId)}`,
+        reviewSurfaceUrl: `/agents/example/story-pipeline-agent/run-3035/review/${encodeURIComponent(reviewTaskId)}`,
         reviewTaskId,
         targetCount: 1,
         agentSummary: "",

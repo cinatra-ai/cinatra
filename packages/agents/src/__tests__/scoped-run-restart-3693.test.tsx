@@ -128,6 +128,9 @@ vi.mock("../review-gate-card", () => ({
   ReviewGateCard: () => <div data-testid="review-gate-card" />,
 }));
 
+import { toast } from "@/lib/cinatra-toast";
+import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
+import { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL } from "../hitl-gate-submit";
 import { RunCompletionCard } from "../run-completion-affordances";
 import { OrchestratorStepperPanel, type OrchestratorStepperPanelProps } from "../orchestrator-stepper-panel";
 import { AgenticRunPanel } from "../agentic-run-panel";
@@ -314,5 +317,42 @@ describe("D3: a personal run's next run starts at the personal launcher (cinatra
     await press(/start new run/i);
     await waitFor(() => expect(routerPush).toHaveBeenCalledWith(PERSONAL_LAUNCHER));
     expect(createAndTriggerRun).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(["stopped card", "inline pause"])("resume from the %s", (surface) => {
+  it.each([
+    ["a decision", DECISION_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL],
+    ["a step that waited for a pick", CHOICE_STOP_RESUME_REFUSAL, CHOICE_STOP_RESUME_REFUSAL],
+    ["another error", "other error", "Could not resume this run. Try again or start fresh."],
+  ])("shows the expected toast for %s", async (_stop, error, message) => {
+    vi.mocked(resumeStoppedOrchestratorAction).mockResolvedValueOnce({ ok: false, error });
+    const props = stepperProps({
+      initialStatus: surface === "inline pause" ? "running" : "stopped",
+      initialError: null,
+      lgThreadId: "thread-1",
+    });
+    render(<OrchestratorStepperPanel {...props} />);
+    if (surface === "inline pause") fireEvent.click(await screen.findByRole("button", { name: "Pause" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
+  });
+});
+
+describe("a step the host refused", () => {
+  const sentence = "The tool does not accept the arguments of this call.";
+  const refused = "error executing POST request to {{CINATRA_BASE_URL}}/api/agents/passthrough: 403, " +
+    JSON.stringify({ error: sentence, code: "passthrough_step_arguments_invalid" });
+  const other = refused.replace("passthrough_step_arguments_invalid", "unknown");
+
+  it.each([["the host's sentence", refused, sentence], ["any other error as it is", other, other]])("the run panel shows %s", async (_what, initialError, shown) => {
+    render(<AgenticRunPanel {...agenticProps("failed")} initialError={initialError} />);
+    await waitFor(() => expect(Array.from(document.querySelectorAll("pre"), (el) => el.textContent)).toContain(shown));
+  });
+
+  it.each([["the host's sentence", refused, sentence], ["any other error as it is", other, other]])("the step view shows %s", async (_what, initialError, shown) => {
+    render(<OrchestratorStepperPanel {...stepperProps({ initialError })} />);
+    await waitFor(() => expect(document.body.textContent).toContain(shown));
+    expect(document.body.textContent?.includes("error executing")).toBe(shown === other);
   });
 });

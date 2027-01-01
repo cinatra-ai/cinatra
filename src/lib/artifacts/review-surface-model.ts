@@ -584,6 +584,8 @@ export function mapSubmitResultToOutcome(
     // are stale" from "that id does not exist" (the epic's non-enumerating
     // refusal contract; the offending ids stay in the server's typed error).
     case "suggestion-not-surfaced":
+    // Likewise a ticked row that is no row of the reviewed version (cinatra#7947).
+    case "row-not-in-item":
       return { kind: "blocked", reason: "targets-mismatch" };
     case "revision-not-member":
       return { kind: "blocked", reason: "revision-not-live" };

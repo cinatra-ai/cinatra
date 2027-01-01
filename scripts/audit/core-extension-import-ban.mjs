@@ -62,6 +62,7 @@ import { execFileSync } from "node:child_process";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertExtensionsPresent } from "./lib/assert-extensions-cloned.mjs";
+import { isNotOnBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
 import { stripComments } from "./lib/strip-comments.mjs";
 import { classifyFile } from "./lib/extension-reference-classification.mjs";
 import { GENERATED_MANIFEST_FILES } from "../extensions/generated-manifest-files.mjs";
@@ -330,18 +331,14 @@ function main() {
       );
       process.exit(1);
     }
-    let baseText = null;
-    try {
-      baseText = execFileSync("git", ["show", `${baseRef}:scripts/audit/core-extension-import-ban.baseline.json`], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-    } catch {
-      baseText = null; // ref resolves but file absent → introducing PR, no constraint
+    const read = readFileAtBase(REPO_ROOT, baseRef, "scripts/audit/core-extension-import-ban.baseline.json");
+    // Not on the base: the introducing change, nothing to compare.
+    if (!read.ok && !isNotOnBase(read)) {
+      console.error(`[core-extension-import-ban] FAIL — ${read.reason}.`);
+      process.exit(1);
     }
-    if (baseText) {
-      const baseEdges = JSON.parse(baseText).edges ?? {};
+    if (read.ok) {
+      const baseEdges = JSON.parse(read.text).edges ?? {};
       const grew = baselineGrowth(baseEdges, baseline);
       if (grew.length) {
         console.error(

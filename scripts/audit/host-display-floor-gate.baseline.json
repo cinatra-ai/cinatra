@@ -3,9 +3,6 @@
   "handlerKinds": {},
   "displays": {},
   "stepRenderers": {
-    "campaign-recipients-review :: packages/agents/src/campaign-recipients-review-renderer.tsx": {
-      "owner": "@cinatra-ai/email-artifacts"
-    },
     "context-selector :: packages/agents/src/context-selector-renderer.tsx": {
       "owner": "application generic context selector (cinatra#3470 ruled the kind generic on 2026-11-18; no package draws it)"
     },
@@ -14,22 +11,6 @@
     }
   },
   "ceilings": {
-    "packages/agents/src/campaign-recipients-review-renderer.tsx": {
-      "topLevel": 2,
-      "imports": [
-        "@cinatra-ai/sdk-ui",
-        "lucide-react",
-        "packages/agents/src/email-outreach-stage-actions",
-        "packages/agents/src/output-extract",
-        "packages/agents/src/use-edit-history",
-        "react",
-        "src/components/ui/button",
-        "src/components/ui/paginated-table",
-        "src/components/ui/table",
-        "src/lib/cinatra-toast"
-      ],
-      "owner": "@cinatra-ai/email-artifacts"
-    },
     "packages/agents/src/context-selector-renderer.tsx": {
       "topLevel": 6,
       "imports": [
@@ -88,18 +69,6 @@
     "id-case :: packages/agents/src/hitl-gate-submit.ts :: !endsWith \":context-selector\"": {
       "owner": "application generic context selector (ruled a generic kind in cinatra#3470 on 2026-11-18); kept"
     },
-    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":final-list-review\"": {
-      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "id-case :: packages/agents/src/hitl-gate-submit.ts :: endsWith \":scrape-schema-review\"": {
-      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":final-list-review\"": {
-      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "id-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: endsWith \":scrape-schema-review\"": {
-      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
     "id-count :: packages/agents/src/hitl-gate-submit.ts :: == #1": {
       "owner": "application generic setup form: the comparison with its own renderer id; kept"
     },
@@ -126,18 +95,6 @@
     },
     "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :context-selector": {
       "owner": "application generic context selector (ruled a generic kind in cinatra#3470 on 2026-11-18); kept"
-    },
-    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :final-list-review": {
-      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "suffix-case :: packages/agents/src/hitl-gate-submit.ts :: :scrape-schema-review": {
-      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :final-list-review": {
-      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
-    },
-    "suffix-case :: packages/agents/src/orchestrator-mid-run-hitl.ts :: :scrape-schema-review": {
-      "owner": "cinatra#3470 (the agent declares its screen and the product draws it; the special case leaves core)"
     }
   }
 }

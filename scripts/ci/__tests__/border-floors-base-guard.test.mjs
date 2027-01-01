@@ -290,6 +290,10 @@ describe("gates-pnpm — the border floors are compared with the base branch", (
     }
     const unmatched = files.filter((f) => !f.startsWith(`${MIGRATION_FRAGMENT_DIR}/`) && !matchers.some((re) => re.test(f)));
     expect(unmatched).toEqual([]);
+    // cinatra#7328, stage 5: the pin records and the `<name>.Dockerfile` files under docker/.
+    for (const f of ["docker/x/pins.lock", "docker/x/y/made-up.Dockerfile"]) {
+      expect(matchers.some((re) => re.test(f)), f).toBe(true);
+    }
     // The root-only YAML pattern does not match YAML in a subfolder the gate does not read.
     expect(matchers.some((re) => re.test("scripts/fixtures/made-up.yml"))).toBe(false);
     // The reverse direction for YAML: every tracked file the two YAML filter lines match is a file the

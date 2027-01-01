@@ -121,13 +121,13 @@ describe("probeInstalledOasPathForRead — dev source root (cinatra#2297)", () =
   it("REGRESSION: a dev-ingested agent (dev tree only, empty mount) resolves in dev", () => {
     // The exact shape of the bug: nothing in the mount, the agent present only
     // in the git-native dev tree. Mount-only resolution returns null here.
-    const devPath = writeDevOas("cinatra-ai", "blog-draft-writer-agent", "dev");
+    const devPath = writeDevOas("example", "draft-writer-agent", "dev");
     expect(
-      resolveInstalledOasPathForRead("@cinatra-ai/blog-draft-writer-agent"),
+      resolveInstalledOasPathForRead("@example/draft-writer-agent"),
     ).toBeNull();
 
     stubDevRuntime();
-    const probe = probeInstalledOasPathForRead("@cinatra-ai/blog-draft-writer-agent");
+    const probe = probeInstalledOasPathForRead("@example/draft-writer-agent");
     expect(probe.path).toBe(devPath);
     expect(probe.servedBy).toBe("dev-source");
   });

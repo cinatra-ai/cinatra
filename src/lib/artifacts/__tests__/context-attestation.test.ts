@@ -21,7 +21,7 @@ const KEY = "attest-key-under-test";
 const CTX = "conv-ctx-id-123";
 
 // ---------------------------------------------------------------------------
-// Realistic orchestrator OAS fixture — mirrors blog-pipeline-agent's compiled
+// Realistic orchestrator OAS fixture — in a pipeline's compiled
 // shape: each composed child slot inlines a context-resolution subflow DEF
 // (holding ctx-<slot>-{resolve_context,finalize_*} ApiNodes) referenced by a
 // marker FlowNode; the child package identity lives on the outer referencer.
@@ -149,7 +149,12 @@ describe("attestation signature", () => {
     expect(parseContextAttestationHeader("v2:-5:" + sig)).toBeNull();
     expect(parseContextAttestationHeader("v2:1.5:" + sig)).toBeNull();
     expect(parseContextAttestationHeader(`v2:1760000300:not-hex!!`)).toBeNull();
-    expect(parseContextAttestationHeader("v3:1760000300:" + sig)).toBeNull();
+    expect(parseContextAttestationHeader("v4:1760000300:" + sig)).toBeNull();
+    expect(parseContextAttestationHeader("v3:1760000300:" + sig)).toEqual({
+      version: "v3",
+      sigHex: sig,
+      expiryEpochSeconds: 1_760_000_300,
+    });
     expect(parseContextAttestationHeader("v1:not-hex!!")).toBeNull();
     expect(parseContextAttestationHeader("no-colon")).toBeNull();
     expect(parseContextAttestationHeader(":" + sig)).toBeNull();
@@ -192,14 +197,13 @@ describe("resolveContextNodeProvenance", () => {
     expect(resolveContextNodeProvenance(oas, "ctx-slotA-resolve_context")).toEqual({
       slotId: "slotA",
       kind: "resolve",
-      anchor: "marker",
     });
     expect(
       resolveContextNodeProvenance(oas, "ctx-slotA-finalize_interactive"),
-    ).toEqual({ slotId: "slotA", kind: "finalize", anchor: "marker" });
+    ).toEqual({ slotId: "slotA", kind: "finalize" });
     expect(
       resolveContextNodeProvenance(oas, "ctx-slotB-finalize_autonomous"),
-    ).toEqual({ slotId: "slotB", kind: "finalize", anchor: "marker" });
+    ).toEqual({ slotId: "slotB", kind: "finalize" });
   });
 
   it("returns null for an unknown node id (fail closed)", () => {
@@ -288,7 +292,7 @@ describe("resolveContextNodeProvenance", () => {
 // tracked in the run-identity-spine epic #1192; the immediate unblock is a
 // re-import of a current build). This suite is a REGRESSION GUARD for that
 // boundary, not a change to product behavior:
-//   1. `blogPipelineCompiledOas()` mirrors the REAL compiled grammar (the actual
+//   1. `storyPipelineCompiledOas()` mirrors the REAL compiled grammar (the actual
 //      `<child-agent>__context-<slot>-subflow` def naming, the marker sibling in
 //      the child subflow, `{{CINATRA_BASE_URL}}` url templating, 3 composed
 //      children) so a future verifier over-tightening that breaks the shipped
@@ -300,12 +304,12 @@ describe("resolveContextNodeProvenance", () => {
 //      against a future fail-OPEN regression (which would let a composed child
 //      resolve a sibling's slot on any marker-bearing build).
 // ---------------------------------------------------------------------------
-function blogPipelineCompiledOas(): Record<string, unknown> {
-  // Real composed children, faithful to blog-pipeline-agent's compiled OAS.
+function storyPipelineCompiledOas(): Record<string, unknown> {
+  // Three composed children, in the compiled grammar of a pipeline with one context slot each.
   const children: Array<{ agent: string; slot: string }> = [
-    { agent: "blog-idea-generator-agent", slot: "ideaContext" },
-    { agent: "blog-draft-writer-agent", slot: "draftContext" },
-    { agent: "blog-image-prompt-agent", slot: "imagePromptContext" },
+    { agent: "topic-idea-agent", slot: "ideaContext" },
+    { agent: "draft-writer-agent", slot: "draftContext" },
+    { agent: "picture-prompt-agent", slot: "imagePromptContext" },
   ];
   const apiNode = (agent: string, slot: string, suffix: string, kind: "resolve" | "finalize") => ({
     component_type: "ApiNode",
@@ -351,36 +355,33 @@ function blogPipelineCompiledOas(): Record<string, unknown> {
       component_type: "FlowNode",
       id: `${slot}_flow`,
       subflow: { $component_ref: `${agent}-subflow` },
-      metadata: { cinatra: { packageName: `@cinatra-ai/${agent}` } },
+      metadata: { cinatra: { packageName: `@example/${agent}` } },
     };
   }
   return {
     component_type: "Flow",
-    id: "blog-pipeline-agent",
+    id: "story-pipeline-agent",
     start_node: "start",
-    metadata: { cinatra: { packageName: "@cinatra-ai/blog-pipeline-agent" } },
+    metadata: { cinatra: { packageName: "@example/story-pipeline-agent" } },
     $referenced_components: refs,
   };
 }
 
 describe("cinatra#1151 — real-grammar re-anchor + drifted-build fail-closed boundary", () => {
-  it("re-anchors every context node of the canonical blog-pipeline grammar", () => {
-    const oas = blogPipelineCompiledOas();
+  it("re-anchors every context node of the canonical story-pipeline grammar", () => {
+    const oas = storyPipelineCompiledOas();
     for (const slot of ["ideaContext", "draftContext", "imagePromptContext"]) {
       expect(resolveContextNodeProvenance(oas, `ctx-${slot}-resolve_context`)).toEqual({
         slotId: slot,
         kind: "resolve",
-        anchor: "marker",
       });
       expect(resolveContextNodeProvenance(oas, `ctx-${slot}-finalize_interactive`)).toEqual({
         slotId: slot,
         kind: "finalize",
-        anchor: "marker",
       });
       expect(resolveContextNodeProvenance(oas, `ctx-${slot}-finalize_autonomous`)).toEqual({
         slotId: slot,
         kind: "finalize",
-        anchor: "marker",
       });
     }
   });
@@ -392,7 +393,7 @@ describe("cinatra#1151 — real-grammar re-anchor + drifted-build fail-closed bo
     // between the installed build and the verifier's ground truth). The re-anchor
     // MUST reject it — accepting a marker-bearing-but-unanchorable build would
     // reopen the #907 sibling-slot hole.
-    const oas = blogPipelineCompiledOas();
+    const oas = storyPipelineCompiledOas();
     let markerCount = 0;
     const severRefs = (node: unknown): void => {
       if (Array.isArray(node)) return node.forEach(severRefs);
@@ -435,13 +436,13 @@ describe("cinatra#1151 — real-grammar re-anchor + drifted-build fail-closed bo
     // call-site (rather than sharing one $referenced_components def) makes the
     // ctx node id occur in two enclosing defs — an id-collision the re-anchor
     // must reject as ambiguous.
-    const oas = blogPipelineCompiledOas();
+    const oas = storyPipelineCompiledOas();
     const refs = oas["$referenced_components"] as Record<string, unknown>;
-    const orig = (refs["blog-idea-generator-agent-subflow"] as Record<string, unknown>)[
+    const orig = (refs["topic-idea-agent-subflow"] as Record<string, unknown>)[
       "$referenced_components"
     ] as Record<string, unknown>;
     const dupDef = JSON.parse(
-      JSON.stringify(orig["blog-idea-generator-agent__context-ideaContext-subflow"]),
+      JSON.stringify(orig["topic-idea-agent__context-ideaContext-subflow"]),
     ) as Record<string, unknown>;
     dupDef["id"] = "some-other-agent__context-ideaContext-subflow"; // different def id, SAME ctx node id inside
     refs["duplicate-inline-subflow"] = {
@@ -501,13 +502,11 @@ describe("evaluateContextAttestation — fail-closed matrix", () => {
       ok: true,
       slotId: "slotA",
       kind: "resolve",
-      anchor: "marker",
     });
     expect(evaluateContextAttestation(goodInput("slotB", "finalize"))).toEqual({
       ok: true,
       slotId: "slotB",
       kind: "finalize",
-      anchor: "marker",
     });
   });
 
@@ -654,7 +653,7 @@ describe("#1192 — v2 expiry + legacy v1 acceptance", () => {
 
   it("ACCEPTANCE: a fresh v2 attestation passes (and is NOT flagged legacy)", () => {
     const res = evalV2(NOW_S + 60);
-    expect(res).toEqual({ ok: true, slotId: "slotA", kind: "resolve", anchor: "marker" });
+    expect(res).toEqual({ ok: true, slotId: "slotA", kind: "resolve" });
     // no legacyV1 marker on a v2 accept
     if (res.ok) expect(res.legacyV1).toBeUndefined();
   });
@@ -728,7 +727,6 @@ describe("#1192 — v2 expiry + legacy v1 acceptance", () => {
       ok: true,
       slotId: "slotA",
       kind: "resolve",
-      anchor: "marker",
       legacyV1: true,
     });
   });

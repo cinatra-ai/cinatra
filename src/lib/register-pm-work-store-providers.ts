@@ -16,12 +16,11 @@ import "server-only";
 // and a capability teardown is reflected immediately. Adding/removing a PM
 // work-store provider requires no host edit.
 //
-// This is the W1 (#1031) foundation seam. The CONSUMER — the generic project
-// manager agent + its dispatch primitive, lease, and ledger — is W2 (#1032); it
-// resolves providers through `lookupPmWorkStore` / `listPmWorkStores` and owns
-// the resolution POLICY (which provider to pick, and the fail-closed-when-absent
-// behavior at dispatch time). This bridge is deliberately POLICY-FREE: it only
-// binds the resolver and structurally guards each impl.
+// Core holds no project setup or dispatch of its own (cinatra#6285): projects
+// run in extensions, and this bridge keeps the tool-neutral store contract
+// resolvable through `lookupPmWorkStore` / `listPmWorkStores`. It is
+// deliberately POLICY-FREE: it only binds the resolver and structurally guards
+// each impl; which provider to use is the consumer's decision.
 
 import {
   setPmWorkStoreExternalResolver,

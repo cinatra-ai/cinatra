@@ -24,7 +24,7 @@ import { TEST_RUN_CONTEXT } from "./__fixtures__/run-context";
 const NOW = new Date("2026-05-11T12:00:00Z");
 
 const agent: AgentForMatching = {
-  packageId: "@cinatra-ai/email-outreach-agent",
+  packageId: "@example/outreach-agent",
   name: "Email Outreach Agent",
   description: "Drafts cold emails to leads in a contact list.",
   tags: ["email", "outreach", "cold-email", "sales"],
@@ -130,7 +130,7 @@ describe("evaluate-pair grounding guard", () => {
           !!m && m.event === "skill-match-ungrounded-rationale",
       );
     expect(events.length).toBe(1);
-    expect(events[0].agentId).toBe("@cinatra-ai/email-outreach-agent");
+    expect(events[0].agentId).toBe("@example/outreach-agent");
     expect(events[0].skillId).toBe("skill-cold-email-template");
     // PII-safe: verbatim rationale must NOT appear; hash + length must.
     expect(events[0].originalRationale).toBeUndefined();

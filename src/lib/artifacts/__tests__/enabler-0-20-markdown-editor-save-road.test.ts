@@ -522,7 +522,7 @@ describe("the props say which surface this is", () => {
   const artifact = {
     artifactId: "artifact-1",
     title: "A draft",
-    objectType: "@cinatra-ai/markdown-artifact:artifact",
+    objectType: "@example/plain-note-artifact:artifact",
     mime: "text/markdown",
     size: 12,
     createdAt: "2026-01-01T00:00:00.000Z",
@@ -530,7 +530,7 @@ describe("the props say which surface this is", () => {
     ownerLevel: "user" as const,
     visibility: "private" as const,
     sourceUrl: null,
-    effectiveIdentity: { kind: "extension" as const, extension: "@cinatra-ai/markdown-artifact" },
+    effectiveIdentity: { kind: "extension" as const, extension: "@example/plain-note-artifact" },
   };
 
   it("carries a NAMED refusal when a surface does not mint an edit", () => {

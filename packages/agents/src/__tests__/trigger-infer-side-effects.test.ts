@@ -212,7 +212,7 @@ describe("collectGatedSteps — walks approvalPolicy.steps[] (single-level only)
 
   it("22: agentPath uses oas.packageName when available", () => {
     const oas: InferenceCompiledOas = {
-      packageName: "@cinatra-ai/email-outreach-agent",
+      packageName: "@example/outreach-agent",
       approvalPolicy: {
         steps: [
           {
@@ -223,7 +223,7 @@ describe("collectGatedSteps — walks approvalPolicy.steps[] (single-level only)
       },
     };
     const out = collectGatedSteps(oas);
-    expect(out[0]?.agentPath).toEqual(["@cinatra-ai/email-outreach-agent"]);
+    expect(out[0]?.agentPath).toEqual(["@example/outreach-agent"]);
   });
 
   it("handles a mixed list (gated + non-gated + opaque) deterministically and preserves stepNumber", () => {

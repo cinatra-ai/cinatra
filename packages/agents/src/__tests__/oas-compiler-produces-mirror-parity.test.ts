@@ -20,7 +20,7 @@ import {
 // copy that contradicts the authority does not.
 // ---------------------------------------------------------------------------
 
-const PRODUCES_EXT = "@cinatra-ai/email-artifacts";
+const PRODUCES_EXT = "@example/letter-artifacts";
 const PRODUCES_TYPE = "@cinatra-ai/email:body";
 
 function buildOas(mirror: unknown): Record<string, unknown> {
@@ -105,14 +105,14 @@ async function compile(oasPath: string) {
 describe("the service-description produces mirror (cinatra#3095)", () => {
   it("REFUSES a mirror that names a different extension than the manifest", async () => {
     const oasPath = writeFixture({
-      mirror: [{ extension: "@cinatra-ai/text-artifact" }],
+      mirror: [{ extension: "@example/plain-text-artifact" }],
       manifestProduces: [{ extension: PRODUCES_EXT, objectTypeId: PRODUCES_TYPE }],
     });
     const res = await compile(oasPath);
     expect(res.ok).toBe(false);
     if (res.ok) return;
     expect(res.error).toContain("produces-mirror validation failed");
-    expect(res.error).toContain("@cinatra-ai/text-artifact");
+    expect(res.error).toContain("@example/plain-text-artifact");
     expect(res.error).toContain(PRODUCES_TYPE);
   });
 

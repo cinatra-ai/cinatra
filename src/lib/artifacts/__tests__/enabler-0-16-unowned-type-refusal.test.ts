@@ -83,7 +83,7 @@ describe("0.16 — the save boundary's named reason", () => {
   });
 
   it("names a non-namespaced id", () => {
-    for (const id of ["invoice", "", "@cinatra-ai/blog-post-artifact"]) {
+    for (const id of ["invoice", "", "@example/field-note-artifact"]) {
       const own = classifyArtifactTypeOwnership(id, ports({}));
       expect(own.owned === false && own.reason).toBe("not-namespaced");
     }
@@ -91,17 +91,17 @@ describe("0.16 — the save boundary's named reason", () => {
 
   it("names a missing definer — and suggests the install only when the package is not installed", () => {
     const absent = classifyArtifactTypeOwnership(
-      "@cinatra-ai/blog-post-artifact:post",
+      "@example/field-note-artifact:post",
       ports({}),
     );
     expect(absent.owned === false && absent.reason).toBe("no-installed-definer");
     expect(absent.owned === false && absent.suggestedExtension).toBe(
-      "@cinatra-ai/blog-post-artifact",
+      "@example/field-note-artifact",
     );
 
     const installedButUndeclared = classifyArtifactTypeOwnership(
-      "@cinatra-ai/blog-post-artifact:draft",
-      ports({ installedPackages: ["@cinatra-ai/blog-post-artifact"] }),
+      "@example/field-note-artifact:draft",
+      ports({ installedPackages: ["@example/field-note-artifact"] }),
     );
     expect(installedButUndeclared.owned === false && installedButUndeclared.suggestedExtension)
       .toBeNull();
@@ -117,10 +117,10 @@ describe("0.16 — the save boundary's named reason", () => {
 
   it("admits an installed artifact type and names its definer", () => {
     const own = classifyArtifactTypeOwnership(
-      "@cinatra-ai/blog-post-artifact:post",
-      ports({ writable: ["@cinatra-ai/blog-post-artifact:post"] }),
+      "@example/field-note-artifact:post",
+      ports({ writable: ["@example/field-note-artifact:post"] }),
     );
-    expect(own).toEqual({ owned: true, definer: "@cinatra-ai/blog-post-artifact" });
+    expect(own).toEqual({ owned: true, definer: "@example/field-note-artifact" });
   });
 
   it("every reason token carries a message of its own — the set is closed and total", () => {
@@ -140,8 +140,8 @@ describe("0.16 — the save boundary's named reason", () => {
   });
 
   it("derives the definer package from a namespaced id", () => {
-    expect(definerPackageOfObjectTypeId("@cinatra-ai/blog-post-artifact:post")).toBe(
-      "@cinatra-ai/blog-post-artifact",
+    expect(definerPackageOfObjectTypeId("@example/field-note-artifact:post")).toBe(
+      "@example/field-note-artifact",
     );
     expect(definerPackageOfObjectTypeId("invoice")).toBeNull();
   });

@@ -77,9 +77,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
-  # fails and the checkout action tries it again.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  # End a git transfer that stays under 1000 bytes a second for 60 seconds, so
+  # that a dead fetch fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "60"
 
 jobs:
@@ -753,7 +753,7 @@ jobs:
       # design port", cinatra#3416), unchanged: a runner runs ONE job at a
       # time, so a port derived from the runner's own name cannot be held by a
       # job running beside this one, and every job that derives its port this
-      # way addresses a different port per runner. The range (3101 to 3999)
+      # way addresses a different port per runner. The range (3101 to 4000 except 3659)
       # never reaches the literal 3000 of the jobs above. Written to
       # $GITHUB_ENV before the build, because NEXT_PUBLIC_* are baked into the
       # client bundle there.
@@ -768,6 +768,8 @@ jobs:
             digits="$(printf '%s' "${sum}" | tail -c 6)"
           fi
           port="$(( 3101 + (10#${digits} % 899) ))"
+          # Browsers block port 3659.
+          if (( port == 3659 )); then port=4000; fi
           {
             echo "E2E_PORT=${port}"
             echo "E2E_BASE_URL=http://127.0.0.1:${port}"

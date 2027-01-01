@@ -7,16 +7,10 @@
     "@cinatra-ai/host:anthropic-skill-config": {
       "createsArtifact": false
     },
-    "@cinatra-ai/host:blog-routing": {
-      "createsArtifact": false
-    },
     "@cinatra-ai/host:connector-config": {
       "createsArtifact": false
     },
     "@cinatra-ai/host:connector-instance-invoker": {
-      "createsArtifact": false
-    },
-    "@cinatra-ai/host:content-editor-dispatch": {
       "createsArtifact": false
     },
     "@cinatra-ai/host:drupal-mcp": {
@@ -68,9 +62,6 @@
       "createsArtifact": false
     },
     "@cinatra-ai/host:youtube-connection": {
-      "createsArtifact": false
-    },
-    "nango-connection-materializer": {
       "createsArtifact": false
     },
     "sign-in-client": {

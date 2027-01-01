@@ -25,7 +25,6 @@ export {
   createShareBinding,
   readShareBindingsForEntry,
   updateShareBinding,
-  createAgentFork,
   readForksByEntry,
   readForkedTemplates,
   readTemplatesWithActivity,
@@ -70,7 +69,6 @@ export type {
   ShareBindingRecord,
   CreateShareBindingInput,
   AgentForkRecord,
-  CreateAgentForkInput,
   AgentRunMessageRecord,
   AgentRunMessageBody,
   CreateAgentRunMessageInput,
@@ -93,8 +91,10 @@ export {
 export { jsonSchemaToZod } from "./json-schema-to-zod";
 
 export { createAgentsModule, createAgentsModule as createAgentBuilderModule } from "./integration/module";
+export { readReadableRunIds } from "./readable-run-ids";
+export { resolveCallerPlatformRole, resolveStartProbeRoleHints, roleHintsFromActorEnvelope } from "./frame-role-hints";
 export { withRunAccess } from "./run-access";
-export { createAgentsPrimitiveHandlers, createAgentBuilderPrimitiveHandlers } from "./mcp/handlers";
+export { createAgentsPrimitiveHandlers, createAgentBuilderPrimitiveHandlers, handleAgentRunTriggerGet } from "./mcp/handlers";
 export { registerAgentBuilderPrimitives } from "./mcp/registry";
 export { sanitizePackageNameToToolName, setLiveAgentManifestProvider } from "./mcp/agent-tools-registry";
 export type { LiveAgentManifestProvider } from "./mcp/agent-tools-registry";
@@ -118,7 +118,6 @@ export type {
 // notification builder uses to stay off this index's import graph.
 export {
   classifyRunWaitInterrupt,
-  waitNotificationLandsInConversation,
   isSetupInterruptTaskId,
   runStatusBadgeLabel,
   AWAITING_INPUT_BADGE_LABEL,
@@ -173,7 +172,6 @@ export type { PinnedRunSnapshotFields, PinnedVersionRow } from "./execution";
 // wire (initial message text for a dispatch, message metadata for a resume).
 export {
   mintResumeRunTokenMetadata,
-  buildInitialMessagePayloadWithRunToken,
 } from "./wayflow-run-token-carrier";
 // Compile-time side-effects inference for the trigger gate and UI.
 export {
@@ -218,12 +216,10 @@ export type {
 // run-actions.ts.
 export {
   setRunTriggerForActor,
-  getRunTriggerForActor,
   deleteRunTriggerForActor,
   type TriggerActorContext,
   type SetTriggerForActorArgs,
   type SetTriggerForActorResult,
-  type GetTriggerForActorResult,
   type DeleteTriggerForActorResult,
 } from "./trigger-service";
 export {
@@ -240,8 +236,6 @@ export type {
 export { compileWorkflow } from "./compiler";
 export {
   approveReviewTask,
-  rejectReviewTask,
-  forkRegistryEntry,
   runFromRegistry,
   updateBindingPermission,
   addShareBinding,
@@ -396,7 +390,7 @@ export { readAgentTemplateByPackageName, setAgentTemplatePackageName, seedCodeBa
 // Built-in assistant-agent registration (#1037 P1.3).
 export {
   upsertBuiltInAssistantAgentTemplate,
-  readAssistantConfigByPrincipalId,
+  readAssistantRecordByPrincipalId,
   BUILT_IN_CINATRA_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_WORDPRESS_ASSISTANT_TEMPLATE_ID,
   BUILT_IN_WORDPRESS_ASSISTANT_PACKAGE_NAME,
@@ -463,6 +457,7 @@ export {
   type ResolvedAgentEnvironment,
 } from "./execution-config";
 export { writeAgentExecutionConfig } from "./execution-config-store";
+export { readAgentRunInput } from "./agent-run-input";
 export {
   createAgentRunPendingInput,
   updateAgentRunInputParams,
@@ -489,7 +484,6 @@ export {
 } from "./run-actions";
 export { StartNewRunButton } from "./run-completion-affordances";
 export type { StartNewRunButtonProps } from "./run-completion-affordances";
-export { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 export {
   sendAgentBuilderMessage,
   getAgentBuilderTask,

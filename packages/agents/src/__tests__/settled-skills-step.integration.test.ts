@@ -344,7 +344,7 @@ describe.skipIf(!HAS_DB)("cinatra#3047 point C — the SETTLED Skills step, on a
       `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
          (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [templateId, ORG_ID, "Blog draft writer", "write a blog draft", "[]", "{}", "{}", "@cinatra-ai/blog-draft-writer-agent"],
+      [templateId, ORG_ID, "Blog draft writer", "write a blog draft", "[]", "{}", "{}", "@example/draft-writer-agent"],
     );
     const runId = `run-${randomUUID()}`;
     await c.query(

@@ -1181,6 +1181,11 @@ export type LifecycleTargetHeader = {
    *  `targetHeaderRenderers`), a key such a client ignores, and the parser
    *  folds it back onto its header. */
   drawnBy?: string;
+  /** The address of the reviewed item's own record in the system it belongs to
+   *  (cinatra#3092): the ONE address this card may open for the item. Read by the
+   *  server from the pinned revision, at the field the item's type names. Never
+   *  drawn. Absent when the type names none or the content holds none. */
+  recordAddress?: string;
 };
 
 /** Ceilings on one header. Bounded like every other field on this wire. */
@@ -1216,6 +1221,8 @@ export const LIFECYCLE_TARGET_HEADER_FACTS_MAX =
  * a key such a client ignores.
  */
 export const LIFECYCLE_TARGET_HEADER_WIRE_FACTS_MAX = 8;
+/** Ceiling on a header's record address, the bound its server read applies. */
+export const LIFECYCLE_TARGET_RECORD_ADDRESS_MAX_LENGTH = 2048;
 
 const boundedText = z.string().min(1).max(LIFECYCLE_TARGET_HEADER_MAX_TEXT);
 
@@ -1948,6 +1955,7 @@ export const lifecycleTargetHeaderSchema: z.ZodType<LifecycleTargetHeader> = z
     objectType: z.string().max(LIFECYCLE_TARGET_HEADER_MAX_TEXT),
     revisionId: boundedText,
     facts: z.array(boundedText).max(LIFECYCLE_TARGET_HEADER_WIRE_FACTS_MAX),
+    recordAddress: z.string().min(1).max(LIFECYCLE_TARGET_RECORD_ADDRESS_MAX_LENGTH).optional(),
   })
   .strict();
 
@@ -2088,6 +2096,45 @@ function readTargetHeaders(
     return { ...header, revisionId: revision.revisionId };
   });
   return { headers, inexact };
+}
+
+/** The headers with their renderer names and further facts, as `reviewTargetHeadersWire` sends them. */
+function readTargetHeadersWire(record: {
+  readonly targetHeaders?: unknown;
+  readonly targetHeaderRenderers?: unknown;
+  readonly targetHeaderMoreFacts?: unknown;
+}): ReturnType<typeof readTargetHeaders> {
+  const carried = readTargetHeaders(record.targetHeaders);
+  if (carried === undefined) return undefined;
+  const plain = carried === null ? null : carried.headers;
+  const renderers = readTargetHeaderRenderers(record.targetHeaderRenderers, plain);
+  const moreFacts = readTargetHeaderMoreFacts(record.targetHeaderMoreFacts, plain);
+  if (renderers === undefined || moreFacts === undefined) return undefined;
+  if (carried === null) return null;
+  // Each name and each overflow is folded back onto its own header, and only
+  // where there is one: any other header keeps exactly its shape.
+  const headers = carried.headers.map((header, index) => {
+    const drawnBy = renderers === null ? null : renderers.at(index);
+    const more = moreFacts === null ? null : moreFacts.at(index);
+    const withFacts = more === null || more === undefined ? header : { ...header, facts: [...header.facts, ...more] };
+    return drawnBy === null || drawnBy === undefined ? withFacts : { ...withFacts, drawnBy };
+  });
+  return { headers, inexact: carried.inexact };
+}
+
+/** Headers that carry their renderer name and all their facts themselves, read by the same rules. */
+export function readWholeTargetHeaders(raw: unknown): ReturnType<typeof readTargetHeaders> {
+  if (!Array.isArray(raw)) return readTargetHeaders(raw);
+  // The values are checked as they came: the wire form below leaves out a name that is not one and cuts facts
+  // past the bound, so checked after it such a header would pass.
+  const whole = (header: unknown) => {
+    if (typeof header !== "object" || header === null) return false;
+    const { drawnBy, facts } = header as { drawnBy?: unknown; facts?: unknown };
+    return (drawnBy === undefined || isRendererNameText(drawnBy))
+      && Array.isArray(facts) && facts.length <= LIFECYCLE_TARGET_HEADER_FACTS_MAX;
+  };
+  if (!raw.every(whole)) return undefined;
+  return readTargetHeadersWire(reviewTargetHeadersWire(raw as LifecycleTargetHeader[]));
 }
 
 
@@ -2331,29 +2378,9 @@ export function parseLifecycleResolveEnvelope<K extends LifecycleDataPartViewTyp
       readIslandSrc,
     );
     if (islandSrcByRevision === undefined) return null;
-    const carriedHeaders = readTargetHeaders(record.targetHeaders);
+    const carriedHeaders = readTargetHeadersWire(record);
     if (carriedHeaders === undefined) return null;
-    const renderers = readTargetHeaderRenderers(
-      record.targetHeaderRenderers,
-      carriedHeaders === null ? null : carriedHeaders.headers,
-    );
-    if (renderers === undefined) return null;
-    const moreFacts = readTargetHeaderMoreFacts(
-      record.targetHeaderMoreFacts,
-      carriedHeaders === null ? null : carriedHeaders.headers,
-    );
-    if (moreFacts === undefined) return null;
-    // Each name and each overflow is folded back onto its own header, and only
-    // where there is one: any other header keeps exactly its shape.
-    const targetHeaders =
-      carriedHeaders === null
-        ? null
-        : carriedHeaders.headers.map((header, index) => {
-            const drawnBy = renderers === null ? null : renderers.at(index);
-            const more = moreFacts === null ? null : moreFacts.at(index);
-            const withFacts = more === null || more === undefined ? header : { ...header, facts: [...header.facts, ...more] };
-            return drawnBy === null || drawnBy === undefined ? withFacts : { ...withFacts, drawnBy };
-          });
+    const targetHeaders = carriedHeaders === null ? null : carriedHeaders.headers;
     const carriedComplete = readTargetHeadersComplete(record.targetHeadersComplete);
     if (carriedComplete === null) return null;
     // A COMPLETE SET OF NO HEADERS is not an answer this build composes: the

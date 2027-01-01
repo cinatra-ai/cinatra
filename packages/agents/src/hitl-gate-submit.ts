@@ -6,7 +6,7 @@
  * (HitlApprovalCard) — each re-implemented overlapping resume-payload
  * construction: gate classification (setup / grouped-setup / mid-run),
  * the setup-loop primitive wrap, the #817 context-selector envelope
- * synthesis, the renderer-specific approvalNote lifts, and the WayFlow
+ * synthesis, the setup form's empty approvalNote, and the WayFlow
  * `userResponse` metadata. This module is the single, PURE home for that
  * logic so both panels submit byte-identical payloads and the branches
  * are unit-testable without mounting either panel.
@@ -25,10 +25,10 @@ import {
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 import { GROUPED_SETUP_FORM_RENDERER_ID, SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "./agent-builder-ids";
 import { hasSetupFormBinding } from "./field-renderer-registry";
-import { GATE_KEYS_NOT_FROM_RUN_INPUTS, GATE_OF_REVIEW_STEP } from "./gate-keys-not-from-run-inputs";
+import { GATE_KEYS_NOT_FROM_RUN_INPUTS, GATE_OF_REVIEW_STEP, GATE_SIGNED_CHOICE_NODE } from "./gate-keys-not-from-run-inputs";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 import { isSetupInterruptTaskId } from "./run-surface-status";
-import { tryParseWrappedUserResponse, wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
+import { wrapUserResponseWithAttachments } from "./wayflow-user-response-envelope";
 
 // ---------------------------------------------------------------------------
 // Gate classification
@@ -403,74 +403,20 @@ export function withContextSelectorEnvelope(
 }
 
 // ---------------------------------------------------------------------------
-// Renderer-specific approvalNote lifts (orchestrator handleContinue +
+// The setup form's empty approvalNote (orchestrator handleContinue +
 // grouped-setup inline submit)
 // ---------------------------------------------------------------------------
 
 /**
- * Lift renderer-buffered values into a structured `approvalNote` snapshot
- * for the gates whose downstream continuation re-reads exactly what was
- * approved. Returns `{ approvalNote }` to merge into the resume payload,
- * or `null` when the renderer has no lift. The client-side fields are
- * advisory, not trusted. The cinatra server does not re-resolve them:
- * `approveReviewTaskInternal` (review-task-actions.ts) forwards the note as
- * the resume text. Resolving each id (e.g. via crm_list_get) is left to the
- * later workflow step that reads the note.
- *
- * `now` is injectable for tests; defaults to the current time.
+ * Return the empty approval note for a declared setup form, or null for
+ * any other renderer.
  */
 export function liftRendererApprovalNote(
   xRenderer: string,
-  buffered: Record<string, unknown>,
-  now: string = new Date().toISOString(),
 ): { approvalNote: string } | null {
   // A step whose binding declares the setup form kind (cinatra#5445). Its note
   // is empty: core names no field of an agent's form (cinatra#5700).
   if (hasSetupFormBinding(xRenderer)) return { approvalNote: "{}" };
-  // Gate 1: scrape-schema-review — snapshot the operator-edited
-  // instructions + outputSchema + seedUrls exactly as approved.
-  if (xRenderer.endsWith(":scrape-schema-review")) {
-    const {
-      instructions = "",
-      outputSchema = { type: "object", properties: {} },
-      seedUrls = [],
-    } = buffered as {
-      instructions?: string;
-      outputSchema?: Record<string, unknown>;
-      seedUrls?: string[];
-    };
-    return {
-      approvalNote: JSON.stringify({
-        type: "scrape-schema",
-        instructions,
-        outputSchema,
-        seedUrls,
-        snapshotAt: now,
-      }),
-    };
-  }
-  // Gate 2: final-list-review — snapshot listName + LLM-built memberRefs;
-  // the server re-resolves members during crm_list_member_add.
-  if (xRenderer.endsWith(":final-list-review")) {
-    const {
-      listName = "",
-      memberRefs = [],
-      memberCount = 0,
-    } = buffered as {
-      listName?: string;
-      memberRefs?: Array<{ objectType: string; objectId: string }>;
-      memberCount?: number;
-    };
-    return {
-      approvalNote: JSON.stringify({
-        type: "final-list",
-        listName,
-        memberRefs,
-        memberCount,
-        snapshotAt: now,
-      }),
-    };
-  }
   return null;
 }
 
@@ -736,12 +682,8 @@ export function createGateValidityStore(): GateValidityStore {
  * verbatim, so a pack declares it in its step's `inputMessageSchema` and no
  * other place has to change.
  *
- * The object-level `required` list is NOT read. Three mid-run gates of the
- * email packs declare `required: ["decision"]`, and no renderer of theirs writes
- * `decision` (the drafts and recipients reviews write `userResponse`, the send
- * confirmation writes `campaignId`). The Continue's payload carries `approved`
- * and `approvedAt` beside what the renderer wrote, so a rule over that list
- * would hold those gates with a Continue that never comes back.
+ * Ignore the object-level required list. Some gates require fields that
+ * the renderer never writes, which would leave Continue disabled.
  *
  * The same reading of "nothing" as the setup road (`isBlankSubValue` in
  * schema-field-renderer.tsx, `isBlankSetupValue` in review-task-actions.ts):
@@ -1119,6 +1061,7 @@ const FORM_GATE_SCHEMA_KEYS: ReadonlySet<string> = new Set([
   "x-renderer",
   GATE_KEYS_NOT_FROM_RUN_INPUTS,
   GATE_OF_REVIEW_STEP,
+  GATE_SIGNED_CHOICE_NODE,
 ]);
 
 /**
@@ -1276,7 +1219,7 @@ export function readSchemaFieldGateForm(gate: {
   const required = reading.renderSchema.required as string[];
   // The facts first, read before anything is asked, then the generic form's order.
   const isFact = (name: string) => ownValue(ownValue(properties, name) as Record<string, unknown>, "readOnly") === true;
-  const asked = [...required, ...reading.fields.filter((name) => !required.includes(name))];
+  const asked = [...reading.fields.filter((name) => required.includes(name)), ...reading.fields.filter((name) => !required.includes(name))];
   const order = [...reading.fields.filter(isFact), ...asked.filter((name) => !isFact(name))];
   const fields: FormStepEntry[] = [];
   for (const name of order) {
@@ -1399,7 +1342,7 @@ function declaredDecisions(schema: unknown): { reading: { fields: string[]; requ
  * `oneOf` is not a list of answers, or an answer is not an object whose
  * `const` is a text.
  */
-function decisionDeclarationFault(schema: unknown): string | null {
+export function decisionDeclarationFault(schema: unknown): string | null {
   if (!isPlainSchemaObject(schema) || !isPlainSchemaObject(schema.properties)) return null;
   // The members are read by position; their names only name a reason.
   const names = Object.keys(schema.properties);
@@ -1459,30 +1402,18 @@ export function pausedStepSchema(
   return step?.schema ?? step?.inputMessageSchema ?? null;
 }
 
-/**
- * The text inside an attachment envelope, or null when `text` is not one
- * (cinatra#6390). An envelope is `{ text, attachments? }`. When the step's
- * schema declares no field named `text`, an object of that shape can only be
- * an envelope. When it declares one, the form's own answer can have that shape
- * (`{"text":"approve"}`), so the object is an envelope only when it carries
- * attachments: the envelope is made only to carry them
- * (`wrapUserResponseWithAttachments` sends the text unchanged when there are
- * none). A schema that declares both `text` and `attachments` is answered by
- * such an object too, so it is read as the answer; a wrapped answer of such a
- * step then answers nothing and is refused.
- */
-function attachmentEnvelopeText(text: string, properties: Record<string, unknown>): string | null {
-  const envelope = tryParseWrappedUserResponse(text);
-  if (envelope === null) return null;
-  if (ownValue(properties, "text") === undefined) return envelope.text;
-  if (envelope.attachments.length === 0 || ownValue(properties, "attachments") !== undefined) return null;
-  return envelope.text;
-}
-
 /** Whether a step's schema declares a decision: a field whose `oneOf` declares answers (cinatra#6390). */
 export function schemaDeclaresDecision(schema: unknown): boolean {
   return declaredDecisions(schema) !== null || decisionDeclarationFault(schema) !== null;
 }
+
+/** The refusal of a resume after a stop at a step that still waits for a pick, with what a person can do. */
+export const CHOICE_STOP_RESUME_REFUSAL =
+  "This run was stopped while a step waited for a pick, and resuming it would answer that step with no pick. Start the run again to answer it.";
+
+/** The same for a step that still waits for a decision. */
+export const DECISION_STOP_RESUME_REFUSAL =
+  "This run was stopped while a step waited for a decision. Start a new run to answer it.";
 
 /**
  * Why the text a road sends into a paused step does not answer the step's
@@ -1490,10 +1421,9 @@ export function schemaDeclaresDecision(schema: unknown): boolean {
  * schema; `resumeText` is the text the flow receives.
  *
  * It reads, in the schema, each field that declares answers
- * (`readDeclaredAnswers`), whatever screen draws the step. The text is
- * unwrapped from its attachment envelope (`attachmentEnvelopeText`) and read
- * as the JSON object of the answered fields, or as the one field's text when
- * the gate has one field. Any
+ * (`readDeclaredAnswers`), whatever screen draws the step. The text is read
+ * as it is: as the JSON object of the answered fields, or as the one field's
+ * text when the gate has one field. Any
  * other text (the approval marker, a plain note) answers nothing. Then a
  * declared decision takes exactly one of its declared answers: a value that is
  * not a text, is blank once trimmed (also when it is declared) or is not one
@@ -1514,8 +1444,7 @@ export function declaredDecisionRefusal(schema: unknown, resumeText: string | nu
   const declared = declaredDecisions(schema);
   if (declared === null) return null;
   const { reading, decisions } = declared;
-  let text = typeof resumeText === "string" && resumeText.trim() !== "" ? resumeText : null;
-  if (text !== null) text = attachmentEnvelopeText(text, reading.properties) ?? text;
+  const text = typeof resumeText === "string" && resumeText.trim() !== "" ? resumeText : null;
   let answer: Record<string, unknown> = {};
   if (text !== null) {
     let parsed: unknown = undefined;
@@ -1667,7 +1596,8 @@ export function carryGateAnswer(args: {
  * never the caller's copy.
  *
  *  - Words (`userResponse`, or an `approvalNote`) are an answer. The approval
- *    marker is not, in either field, alone or beside attachments.
+ *    marker is not, in either field. The words are read as they are: a text
+ *    that is JSON is a text (cinatra#7570).
  *  - Values that hold an answer to a declared field, without words, are refused
  *    on every gate: the answer would be lost and the marker sent in its place.
  *    So is a value that is not an object on a question without fields: it can
@@ -1686,10 +1616,8 @@ export function carryGateAnswer(args: {
  */
 export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?: unknown): unknown {
   const given = isPlainSchemaObject(values) ? values : {};
-  const envelope = typeof given.userResponse === "string" ? tryParseWrappedUserResponse(given.userResponse) : null;
-  const words = envelope === null ? given.userResponse : envelope.text;
-  if (isAnswerText(words)) return values;
-  if (!isText(words) && isAnswerText(given.approvalNote)) return values;
+  if (isAnswerText(given.userResponse)) return values;
+  if (!isText(given.userResponse) && isAnswerText(given.approvalNote)) return values;
   const { userResponse: _marker, ...answer } = given;
   void _marker;
   let carried: unknown;
@@ -1710,7 +1638,63 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
   const isAsked = (name: string) => !isFactProperty(reading.renderSchema.properties, name) && !isDecisionProperty(reading.renderSchema.properties, name);
   if (!reading.fields.some(isAsked)) return values;
   if ((reading.renderSchema.required as string[]).some(isAsked)) throw new GateAnswerMissingError();
-  return { ...given, userResponse: wrapUserResponseWithAttachments("{}", envelope?.attachments).userResponse };
+  const { userResponseFieldName: _named, ...unnamed } = given;
+  void _named;
+  // The `{}` is no typed text, so it is not named as one (cinatra#8711).
+  return { ...(holdsFormsMark(given, schema, xRenderer) ? unnamed : given), userResponse: "{}" };
+}
+
+/**
+ * The name of the question's text field when that is all the question declares,
+ * else null (cinatra#8711). It is decided from the question alone, before any
+ * answer is read. Every declared property counts, a hidden field and a read-only
+ * fact too. A text with a list of answers is no plain text. A question that
+ * names a component of its own (`xRenderer`, else its schema's key), or that is
+ * drawn by a drawing hint, is not a form.
+ */
+function soleTextField(schema: unknown, xRenderer?: unknown): string | null {
+  if (!isPlainSchemaObject(schema) || namesItsComponent(schema, xRenderer) || (ownValue(schema, GATE_DRAWING_HINT) ?? null) !== null) return null;
+  const reading = readSchemaFieldGate(schema);
+  if (reading.kind !== "fields" || Object.keys(schema.properties as object).length !== 1) return null;
+  const name = reading.fields[0]!;
+  const { properties } = schema as { properties: Record<string, unknown> };
+  const field = ownValue(properties, name) as Record<string, unknown>;
+  if (field.type !== "string" || hasAnyKey(field, ["enum", "oneOf"]) || isFactProperty(properties, name)) return null;
+  return name;
+}
+
+/**
+ * What a surface sends when the person answers in the form: where the question's
+ * one field is a text named `userResponse`, that text is named as the answer
+ * (`userResponseFieldName`, cinatra#8711), so the server records it as it was
+ * typed. Every other payload is returned as it is. Only the form's own press goes
+ * through here: words that a surface builds itself (a pick, a fill from the
+ * conversation, a rejection) are never named.
+ */
+export function nameTypedText<T>(gate: { reviewTaskId: string; schema: unknown; xRenderer: string }, payload: T): T {
+  if (isSetupGateTaskId(gate.reviewTaskId) || !isPlainSchemaObject(payload) || !isAnswerText(payload.userResponse)) return payload;
+  return soleTextField(gate.schema, gate.xRenderer) === "userResponse" ? { ...payload, userResponseFieldName: "userResponse" } : payload;
+}
+
+/**
+ * Whether the values hold the mark that `nameTypedText` sets. The question the
+ * server stored decides it: in any other question the name can be a field of its
+ * own. Another name on that question is another sender's (a Try again of a choice).
+ */
+function holdsFormsMark(values: Record<string, unknown>, schema: unknown, xRenderer: unknown): boolean {
+  return soleTextField(schema, xRenderer) === "userResponse" && ownValue(values, "userResponseFieldName") === "userResponse";
+}
+
+/** Whether a text is one with files packed around it, exactly as `wrapUserResponseWithAttachments` writes it. */
+function holdsPackedFiles(text: string): boolean {
+  try {
+    const read: unknown = JSON.parse(text);
+    if (!isPlainSchemaObject(read) || typeof read.text !== "string" || !Array.isArray(read.attachments)) return false;
+    const packed = wrapUserResponseWithAttachments(read.text, read.attachments);
+    return packed.wrapped && packed.userResponse === text;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1729,6 +1713,10 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
  *     alone - even when the text reads as JSON (`42`, `{"tone":"warm"}`), which
  *     the reading below would otherwise take for the submitted values. A name
  *     whose value is not the resume text is not believed.
+ *     A field that is itself named `userResponse` cannot be told that way, so its
+ *     name is believed only when `question`, the one the server stored at the
+ *     pause, declares that text and nothing else (`soleTextField`, cinatra#8711).
+ *     A text with files packed around it is not that case.
  *  2. Otherwise, as before: a `userResponse` that parses as a JSON object is the
  *     submitted values; one that is not JSON leaves the values without
  *     `userResponse`; no `userResponse` leaves the values themselves; nothing
@@ -1739,12 +1727,19 @@ export function requireGivenAnswer(schema: unknown, values: unknown, xRenderer?:
  * every locked route of the route-graph ratchet. The server imports it from
  * this pure module.
  */
-export function readWayflowSubmittedValues(values: unknown): Record<string, unknown> | null {
-  const valuesObj =
-    values !== null && typeof values === "object" && !Array.isArray(values)
-      ? (values as Record<string, unknown>)
-      : null;
-  if (!valuesObj) return null;
+export function readWayflowSubmittedValues(
+  values: unknown,
+  question: { schema: unknown; xRenderer: string } | null = null,
+): Record<string, unknown> | null {
+  if (values === null || typeof values !== "object" || Array.isArray(values)) return null;
+  let valuesObj = values as Record<string, unknown>;
+  if (question !== null && holdsFormsMark(valuesObj, question.schema, question.xRenderer)) {
+    const { userResponseFieldName: _mark, ...others } = valuesObj;
+    void _mark;
+    const text = others.userResponse;
+    if (isAnswerText(text) && !holdsPackedFiles(text)) return { userResponse: text };
+    valuesObj = others;
+  }
   const own = (key: string): unknown =>
     Object.prototype.hasOwnProperty.call(valuesObj, key) ? valuesObj[key] : undefined;
   const userResponseRaw = own("userResponse");

@@ -14,8 +14,8 @@ function finding(
 describe("mergeReviewLanes", () => {
   it("lists lint findings first, then each advisory lane in the given order", () => {
     const lint = [
-      finding("L1", "blocker", "agent-lint-policy"),
-      finding("L2", "suggestion", "agent-lint-policy"),
+      finding("L1", "blocker", "rule-check"),
+      finding("L2", "suggestion", "rule-check"),
     ];
     const laneA = [finding("A1", "warning", "agent-alpha")];
     const laneB = [
@@ -50,7 +50,7 @@ describe("mergeReviewLanes", () => {
 
   it("splits findings by severity and downgrades advisory blockers", () => {
     const report = mergeReviewLanes({
-      lintFindings: [finding("L1", "blocker", "agent-lint-policy")],
+      lintFindings: [finding("L1", "blocker", "rule-check")],
       advisoryFindings: [
         [
           finding("A1", "blocker", "agent-alpha"),
@@ -68,8 +68,8 @@ describe("mergeReviewLanes", () => {
 
   it("returns the lint findings only when there are no advisory lanes", () => {
     const lint = [
-      finding("L1", "blocker", "agent-lint-policy"),
-      finding("L2", "warning", "agent-lint-policy"),
+      finding("L1", "blocker", "rule-check"),
+      finding("L2", "warning", "rule-check"),
     ];
     const report = mergeReviewLanes({
       lintFindings: lint,
@@ -81,14 +81,13 @@ describe("mergeReviewLanes", () => {
     expect(report.suggestions).toEqual([]);
   });
 
-  // red-first-expect: expected [Function] to throw an error
   it("reads only the declared advisoryFindings list, not per-reviewer named lanes", () => {
     // The form of the route's three former request fields. Each named lane
     // would have to be read by name; the merge takes the declared list only,
     // so a call that passes the named lanes instead of it is refused rather
     // than merged without their findings.
     const named = {
-      lintFindings: [finding("L1", "suggestion", "agent-lint-policy")],
+      lintFindings: [finding("L1", "suggestion", "rule-check")],
       securityFindings: [finding("S1", "warning", "agent-security-reviewer")],
       codeFindings: [finding("C1", "warning", "agent-code-reviewer")],
       plannerFindings: [finding("P1", "suggestion", "agent-planner")],
@@ -100,7 +99,7 @@ describe("mergeReviewLanes", () => {
 describe("restampLaneSource", () => {
   it("overwrites the source of every finding", () => {
     const out = restampLaneSource(
-      [finding("A1", "blocker", "agent-lint-policy")],
+      [finding("A1", "blocker", "rule-check")],
       "agent-alpha",
     );
     expect(out[0].source).toBe("agent-alpha");

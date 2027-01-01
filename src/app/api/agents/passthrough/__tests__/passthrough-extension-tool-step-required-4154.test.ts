@@ -218,8 +218,8 @@ describe("cinatra#4154 — extension_tool needs a proven step", () => {
     const res = await POST(
       req("extension_tool", {}, {
         name: "recipient_records",
-        packageName: "@cinatra-ai/email-delivery-agent",
-        input: { package: "@cinatra-ai/email-delivery-agent" },
+        packageName: "@example/letter-delivery-agent",
+        input: { package: "@example/letter-delivery-agent" },
       }),
     );
     expect(res.status).toBe(403);

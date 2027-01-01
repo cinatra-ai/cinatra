@@ -53,12 +53,13 @@ import {
   type PublishDecisionCardRead,
 } from "./publish-decision-card-view";
 import { StatusPill } from "@/components/ui/status-pill";
-import { continueAwaitsAPick, fieldRendererRegistry } from "./field-renderer-registry";
-import { GateBoxContext, GateContinueHoldContext, readGateBox, RendererFloorReportContext, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
+import { fieldRendererRegistry } from "./field-renderer-registry";
+import { GateBoxContext, GateContinueHoldContext, readGateBox, useGateBoxSlot } from "./schema-field-renderer";
 import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-registry";
 import { ArrowRight } from "lucide-react";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
 import {
+  AppRouteLink,
   LifecycleCardSurfaceProvider,
   answeredHitlQuestionKey,
   runCardOwnsLifecycleCopy,
@@ -86,7 +87,7 @@ import { LIFECYCLE_VIEW_SCHEMA_VERSION, ReviewGateCard } from "./review-gate-car
 // (cinatra#3007) from that same module.
 import { ReviewGateBlocked, ReviewGatePlaceholder, shortRunReference } from "./review-gate-states";
 import { toast } from "@/lib/cinatra-toast";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 // Shared gate-submit payload builders (cinatra#853) — the WayFlow
 // user_envelope attachment wrap, the setup/grouped/mid-run resume-payload
 // discrimination, and the #817 context-selector envelope synthesis all
@@ -113,10 +114,12 @@ import {
   setupFieldRendererValue,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
+  nameTypedText,
   withGateBoxAnswer,
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
 } from "./hitl-gate-submit";
+import { readPassthroughStepRefusal } from "./run-status";
 import {
   applyJustSubmittedSuppression,
   mapInterruptToHitlContext,
@@ -157,7 +160,7 @@ import { getAgentBuilderTask, type TaskSnapshot } from "./a2a-actions";
 import { useAgUiRunStream } from "./use-ag-ui-run-stream";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { agentUIOverrideRegistry } from "./agent-ui-override-registry";
-import { getFieldRendererContextForAgentBuilderAction, getSkillsForAgentAction, type SkillForChip } from "./server-actions";
+import { getSkillsForAgentAction, type SkillForChip } from "./server-actions";
 import { HitlSkillChips } from "./hitl-skill-chips";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 
@@ -199,9 +202,7 @@ export type AgenticRunPanelProps = {
   // and DispatchRenderer is used.
   agentPackageName?: string;
   traceId?: string | null;    // OTel trace ID; when present, show "View trace" link
-  // Run inputParams forwarded into allFieldValues so mid-run HITL renderers
-  // (e.g. CampaignRecipientsReviewRenderer) can read setup values
-  // (senderEmail, offeringCompanyWebsite, etc.) when creating campaigns.
+  // Make setup values available to mid-run renderers through allFieldValues.
   inputParams?: Record<string, unknown>;
   // Agent template ID for HITL renderers POSTing to
   // the fill road (cinatra#2934). Threaded into the
@@ -498,11 +499,15 @@ function ThreadRow({ message }: { message: SerializedAgentRunMessage }) {
   const containerClass = isTool
     ? "rounded-control border border-line bg-surface-muted px-4 py-3"
     : isFinal
-      ? "rounded-card border border-line bg-surface-strong px-4 py-3"
+      ? "rounded-xl border border-line bg-surface-strong px-4 py-3"
       : "rounded-control border border-line bg-surface px-4 py-3";
 
   return (
-    <div className={containerClass} data-run-transcript-row={message.messageType}>
+    <div
+      className={containerClass}
+      data-corner={isFinal ? "box" : undefined}
+      data-run-transcript-row={message.messageType}
+    >
       <div
         data-run-transcript-label=""
         className={
@@ -751,8 +756,7 @@ export function AgenticRunPanel({
   // its own visible-state copy.
   const pendingAttachmentsRef = useRef<LlmAttachmentRef[]>([]);
   // State-backed so onApply merges trigger re-render, matching HitlApprovalCard.
-  // Accumulates renderer-produced values (e.g. campaignId from recipients renderer)
-  // so the Continue button can include them in the resume payload.
+  // Include values from the renderer when the user clicks Continue.
   const [bufferedHitlValue, setBufferedHitlValue] = useState<Record<string, unknown>>({});
   // The AI-assist prompt window's state.
   // aiSuggestions is the stable suggestion payload threaded into renderers — it
@@ -789,9 +793,7 @@ export function AgenticRunPanel({
   const handleApply = useCallback((suggestions: Record<string, unknown>) => {
     setBufferedHitlValue(prev => ({ ...prev, ...suggestions }));
   }, []);
-  // After clicking Approve/Reject, suppress re-showing the same HITL screen while the
-  // server processes the resume. Prevents "Loading recipients" loop caused by the poll
-  // returning pending_approval with the old context before the server advances the graph.
+  // While the server resumes, a poll can still return the gate just answered.
   // The suppression reads one answered-gate ledger (cinatra#3080,
   // answered-gate-ledger.ts), kept in this ref, not in React state. Its
   // `pair` is the gate of the last armed submit (renderer and review task,
@@ -851,30 +853,11 @@ export function AgenticRunPanel({
         answeredQuestionShape) ||
       (siblingAnsweredKey !== null && answeredHitlQuestionKey(question) === siblingAnsweredKey));
 
-  // Load connectedApps once on mount so the HITL field renderer registry and its
-  // renderers can read the reader's connectivity. Kept in @cinatra-ai/agents to
-  // avoid a reverse @cinatra-ai/agents -> @cinatra-ai/chat dependency.
-  const [fieldRendererContext, setFieldRendererContext] = useState<FieldRendererContext>({
+  // The context of the HITL field renderers, taken once on mount.
+  const [fieldRendererContext] = useState<FieldRendererContext>({
     connectedApps: [],
     runId,
   });
-  useEffect(() => {
-    getFieldRendererContextForAgentBuilderAction()
-      .then((data) => {
-        setFieldRendererContext({
-          connectedApps: data.connectedApps,
-          runId,
-        });
-      })
-      .catch((err) => {
-        if (err?.message !== "Unauthorized") {
-          console.error(
-            "[AgenticRunPanel] Failed to load field renderer context:",
-            err,
-          );
-        }
-      });
-  }, []);
 
   // HITL skill chips — fetch assigned skills once per pending_approval gate.
   // Only fires when isPendingApproval to avoid unnecessary fetch cost.
@@ -1200,9 +1183,7 @@ export function AgenticRunPanel({
   }, [parkedOnProducedReview]);
 
 
-  // Suppress re-showing the same HITL screen after Approve/Reject while the server
-  // processes the resume. Prevents "Loading recipients" flash caused by the poll
-  // returning pending_approval with the stale context before the graph advances.
+  // Ignore stale polls for the gate just answered.
   // Clear the pair when a different xRenderer arrives (next step's HITL), or
   // the same renderer with a review task that names one gate, is not claimed
   // and differs from the armed one (cinatra#3080: two context gates in a
@@ -1323,9 +1304,14 @@ export function AgenticRunPanel({
       clearAttachmentsOnSuccess: boolean;
       errorMode: "rethrow" | "toast";
       holdKey?: string | null;
+      automatic?: boolean;
     }) => {
       // Reported unsendable: nothing is sent and nothing is changed.
       if (args.holdKey !== undefined && gateValidity.isHeld(args.holdKey)) return;
+      if (args.automatic) {
+        const outcome = await readListAgain(args.reviewTaskId).catch(() => null);
+        if (!outcome?.ok || latestHitlContextRef.current?.reviewTaskId !== args.reviewTaskId) return;
+      }
       if (args.trackApproving) setIsApproving(true);
       // This submit's own token: a failure below releases only what it added,
       // never the pair or the claim of another submit (cinatra#3080).
@@ -1355,6 +1341,7 @@ export function AgenticRunPanel({
           }),
         );
       }
+      if (args.automatic) return;
       // The person's answer is put into the text the run resumes with
       // (cinatra#5649), for every road into this submit; an answer put into
       // words here takes the pending attachments with it.
@@ -1589,7 +1576,8 @@ export function AgenticRunPanel({
         reviewTaskId: ctx.reviewTaskId,
         xRenderer: ctx.xRenderer,
         payload: send.payload,
-        trackApproving: true,
+        automatic: send.automatic,
+        trackApproving: !send.automatic,
         suppressGate: true,
         clearAttachmentsOnSuccess: send.clearAttachmentsOnSuccess,
         errorMode: "toast",
@@ -1817,9 +1805,6 @@ export function AgenticRunPanel({
   const bufferedHitlValueKey = effectiveHitlContext
     ? hitlGateIdentityKey(effectiveHitlContext)
     : null;
-  // cinatra#3035: the mounted gate renderer reports here when it settles on the
-  // floor, for this gate only: a later gate reads its own hold from its first frame.
-  const [rendererFloored, setRendererFloored] = useGateRendererFloor(bufferedHitlValueKey);
   // cinatra#6168: the form drawn for the gate answers the Continue below here.
   const [gateBoxRef, putGateBox] = useGateBoxSlot();
   const [prevBufferedHitlValueKey, setPrevBufferedHitlValueKey] = useState<string | null>(null);
@@ -2153,7 +2138,7 @@ export function AgenticRunPanel({
     };
     const context: FieldRendererContext = {
       ...fieldRendererContext,
-      runId,  // lets HITL renderers resolve campaignId via DB lookup when absent from interrupt payload
+      runId,
       // inputParams (run setup values) come first so currentValues can override if needed.
       allFieldValues: { ...(inputParams ?? {}), ...(effectiveHitlContext.currentValues ?? {}) },
       templateId,
@@ -2319,13 +2304,11 @@ export function AgenticRunPanel({
         // Unavailable while the gate's renderer reports its value unsendable
         // (see `gateValidity`; a renderer that never reports changes nothing,
         // cinatra#3562), while the gate's declared renderer value is unwritten
-        // (cinatra#3380), or while a gate whose kind declares the hold has no
-        // pick (cinatra#3035).
+        // (cinatra#3380).
         disabled={
           isApproving ||
           activeGateReportedInvalid ||
-          opts?.awaitingRendererValue === true ||
-          (!rendererFloored && continueAwaitsAPick(hitlRendererEntry?.entry, bufferedHitlValue))
+          opts?.awaitingRendererValue === true
         }
         className="gap-1.5"
         // THE HITL SCREEN'S ONE DECISION (cinatra#2930). Named on the row this
@@ -3013,9 +2996,18 @@ export function AgenticRunPanel({
   // THE PUBLISH CARD (cinatra#4150), keyed by the run under this panel's own `run_card` declaration. It stands down
   // inside a conversation host for the hitl screen's reason, and draws nothing with no decision. ONE element, drawn by
   // exactly one of the two arms below.
+  // UNTIL THE FIRST PUBLISH READ ENDS, a wait with no screen of its own may be a publish gate or an ordinary approval
+  // (cinatra#7876). The run page draws the card's loading reading, which names no decision, and holds back the general
+  // approval box until the read answers or fails.
+  const awaitingPublishRead =
+    panelMountsHitlScreenCard &&
+    publishRead.firstReadPending === true &&
+    isPendingApproval &&
+    !effectiveHitlContext?.xRenderer &&
+    !(parkedWithNoGate && gateGoneOnResume);
   const publishCard = panelMountsHitlScreenCard ? (
     <LifecycleCardSurfaceProvider host="run_card">
-      <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} />
+      <PublishDecisionCard runId={runId} read={publishRead} decide={publishDecide} awaitingFirstRead={awaitingPublishRead} />
     </LifecycleCardSurfaceProvider>
   ) : null;
 
@@ -3110,8 +3102,12 @@ export function AgenticRunPanel({
     );
   }
 
+  // The closed card stands above the box in which the run goes on and ends, as in a conversation (cinatra#7954).
+  const publishCardIsClosed = publishDecisionIsSettled(publishRead);
+
   return (
     <>
+    {publishCardIsClosed ? publishCard : null}
     <section
       className={
         railDrawsTheFrame
@@ -3168,8 +3164,8 @@ export function AgenticRunPanel({
           of what the panel still takes from that interaction, is above the
           review-screen mount. */}
 
-      {/* THE PUBLISH CARD (cinatra#4150): the one element above, open or settled, in this plate. */}
-      {publishCard}
+      {/* THE PUBLISH CARD (cinatra#4150): the one element above, open in this plate, closed above it. */}
+      {publishCardIsClosed ? null : publishCard}
 
       {parkedAtPublishGate ? (
         // The publish card above is this pause's one surface (cinatra#4150): no hitl screen and no generic approval
@@ -3346,7 +3342,6 @@ export function AgenticRunPanel({
                     <GateBoxContext.Provider
                       value={isSetupGateTaskId(effectiveHitlContext.reviewTaskId) ? null : putGateBox}
                     >
-                    <RendererFloorReportContext.Provider value={setRendererFloored}>
                     {/* The renderer reports this gate's validity as its own. */}
                     <GateValidityOwner
                       renderer={RendererComponent}
@@ -3468,7 +3463,7 @@ export function AgenticRunPanel({
                         await performGateSubmit({
                           reviewTaskId: effectiveHitlContext.reviewTaskId,
                           xRenderer: effectiveHitlContext.xRenderer,
-                          payload,
+                          payload: nameTypedText({ reviewTaskId: effectiveHitlContext.reviewTaskId, schema: effectiveHitlContext.inputSchema, xRenderer: effectiveHitlContext.xRenderer }, payload),
                           payloadFieldName,
                           trackApproving: false,
                           suppressGate: false,
@@ -3508,7 +3503,6 @@ export function AgenticRunPanel({
                           : undefined
                       }
                     />
-                    </RendererFloorReportContext.Provider>
                     </GateBoxContext.Provider>
                     </GateContinueHoldContext.Provider>
                     {/* Show the external Continue button only for non-grouped-setup midrun renderers.
@@ -3572,7 +3566,7 @@ export function AgenticRunPanel({
         // that can never resolve, because the gate it waits for is decided and
         // gone. The surface draws its blocked state instead.
         <ReviewGateBlocked reason="no-longer-pending" />
-      ) : isPendingApproval ? (
+      ) : isPendingApproval && !awaitingPublishRead ? (
         // Standard HITL approval banner (tool-call gate without x-renderer).
         // cinatra#2444 — the decision for an actively-watched run is taken
         // INLINE: the shared renderApprovalActionsRow (the same machinery the
@@ -3608,9 +3602,9 @@ export function AgenticRunPanel({
                     the viewer on the generic list to hunt for it. Degrades
                     gracefully: if the gate already resolved and left no row
                     behind, the query param simply matches nothing. */}
-                <Link href={`/notifications?run=${encodeURIComponent(runId)}`}>
+                <AppRouteLink href={`/notifications?run=${encodeURIComponent(runId)}`}>
                   Review approval
-                </Link>
+                </AppRouteLink>
               </Button>
             </div>
             {renderApprovalActionsRow({
@@ -3687,7 +3681,7 @@ export function AgenticRunPanel({
               break-all wrapping. Linkify provider URLs in the message so they are
               actionable, and link to the in-app key settings. (#498) */}
           <pre className="text-xs text-foreground whitespace-pre-wrap break-all">
-            {linkifyErrorText(error).map((seg, i) =>
+            {linkifyErrorText(readPassthroughStepRefusal(error)?.sentence ?? error).map((seg, i) =>
               seg.kind === "link" ? (
                 <Link
                   key={i}
@@ -3709,12 +3703,12 @@ export function AgenticRunPanel({
               link that ends on the not-authorized panel (cinatra#2701). */}
           {isOpenAiKeyError(error) &&
             (viewerIsAdmin ? (
-              <Link
+              <AppRouteLink
                 href={LLM_PROVIDER_SETTINGS_HREF}
                 className="mt-2 inline-flex text-xs font-medium text-primary underline underline-offset-2"
               >
                 Update your OpenAI API key →
-              </Link>
+              </AppRouteLink>
             ) : (
               <p className="mt-2 text-xs text-muted-foreground">
                 Ask an administrator to update the OpenAI API key.
@@ -3726,12 +3720,12 @@ export function AgenticRunPanel({
           {isMcpUnreachableError(error) &&
             !isOpenAiKeyError(error) &&
             (viewerIsAdmin ? (
-              <Link
+              <AppRouteLink
                 href={MCP_CONFIG_HREF}
                 className="mt-2 inline-flex text-xs font-medium text-primary underline underline-offset-2"
               >
                 Check your MCP server configuration →
-              </Link>
+              </AppRouteLink>
             ) : (
               <p className="mt-2 text-xs text-muted-foreground">
                 Ask an administrator to check the MCP server configuration.

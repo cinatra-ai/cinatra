@@ -64,7 +64,7 @@ If `sourcePath` is recorded but the file has been deleted, `skills.installed.get
 
 ### Slug derivation gotcha
 
-`upsertSkill` derives `skillSlug` from `skillId` by stripping the computed `packageId` prefix (`custom:<packageSlug>:`). If the stored `skillId` uses a different namespace (e.g. `@cinatra-ai/agent-builder:…` instead of `custom:agent-builder:…`), the prefix length mismatch produces a wrong slug and a garbled disk path. The function guards against this by falling back to stripping any `@scope/name:` prefix when the skillId doesn't start with the expected `packageId:` prefix. If you observe a skill directory with an unexpected `r:` or similar prefix, re-upsert the skill via `skills_installed_upsert` MCP tool after restarting the server — the fixed derivation will write to the correct path and update `sourcePath` in the catalog.
+`upsertSkill` derives `skillSlug` from `skillId` by stripping the computed `packageId` prefix (`custom:<packageSlug>:`). If the stored `skillId` uses a different namespace (e.g. `@cinatra-ai/agent-builder:…` instead of `custom:agent-builder:…`), the prefix length mismatch produces a wrong slug and a garbled disk path. The function guards against this by falling back to stripping any `@scope/name:` prefix when the skillId doesn't start with the expected `packageId:` prefix. If you observe a skill directory with an unexpected `r:` or similar prefix, register the skill again under its id: that derives the path anew and updates `sourcePath` in the catalog. An edit via the `skills_installed_upsert` MCP tool keeps the stored path of a skill in the skill store.
 
 > Note: the `@cinatra-ai/agent-builder:` prefix shown above is the **legacy renderer-ID format** intentionally preserved because changing it would require a DB migration of `agent_templates.payload`. The literal string lives on in stored skill records — leave it untouched in code and docs that document the on-disk / DB shape.
 
@@ -156,7 +156,7 @@ extensionRegistry.register(createSkillExtensionHandler());
 
 | Method | Calls |
 |--------|-------|
-| `install(ref, actor)` | `installSkillPackageFromGitHub(ref.packageName)` → `matchAgentsToSkills()` |
+| `install(ref, actor)` | `installSkillPackageFromRepository(ref.packageName)` → `matchAgentsToSkills()` |
 | `update(ref, actor)` | Same as install (upsert semantics — no separate path needed) |
 | `uninstall(ref, actor)` | `uninstallSkillPackage("github:<packageName>")` → `rebuildSkillsCatalog()` (the rebuilt catalog drops the removed package's skills, so the canonical `skill_matches` projection served by `readAgentSkillMatches()` filters its matches out on the next read — no separate match-store cleanup) |
 

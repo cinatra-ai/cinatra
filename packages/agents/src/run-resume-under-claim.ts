@@ -35,7 +35,18 @@ import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, ty
 import { readAgentTemplateById, readRunPauseSteps, transitionRunStatus } from "./store";
 import { verifyGateNodeClaim } from "@/lib/agent-run-token";
 import { choiceAnswerRefusal, isContextSelectorInterruptPayload, readPausedStepChoice } from "./orchestrator-gate-predicate";
-import { declaredDecisionRefusal, pausedStepSchema, schemaDeclaresDecision } from "./hitl-gate-submit";
+import { readChoiceRows, type ChoiceRow } from "@cinatra-ai/agent-ui-protocol/choice-translator";
+import { GATE_SIGNED_CHOICE_NODE } from "./gate-keys-not-from-run-inputs";
+import {
+  CHOICE_STOP_RESUME_REFUSAL,
+  DECISION_STOP_RESUME_REFUSAL,
+  decisionDeclarationFault,
+  declaredDecisionRefusal,
+  pausedStepSchema,
+  schemaDeclaresDecision,
+} from "./hitl-gate-submit";
+
+export { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL };
 
 type ClaimRef = { runId: string; orgId: string; token: string };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -43,9 +54,32 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** The refusal when the paused step cannot be identified, with what a person can do. */
 export const CHOICE_STEP_UNKNOWN_REFUSAL =
   "Choice answer rejected: the step this run waits at cannot be identified, so the answer cannot be checked against its choice. Start the run again.";
-/** The refusal of a resume after a stop at a step that still waits for a pick, with what a person can do. */
-export const CHOICE_STOP_RESUME_REFUSAL =
-  "This run was stopped while a step waited for a pick, and resuming it would answer that step with no pick. Start the run again to answer it.";
+
+type ChoiceRun = { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
+
+const CHOICE_AUTO_READ_MIN_AGE_MS = 30_000;
+
+/**
+ * cinatra#7457 — the retry answer to send by itself for the open pause, or null. Only for a list step whose signed
+ * message, kept in the pause's record and marked with the node the host proved, holds an empty list; the step must
+ * declare a retry answer and the pause must be 30 seconds old.
+ */
+export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templateSteps: unknown) {
+  const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
+  const node = gate?.inputSchema?.[GATE_SIGNED_CHOICE_NODE];
+  if (!gate || typeof node !== "string" || node === "") return null;
+  const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
+  const steps = bound
+    ? (bound.approvalPolicy as { steps?: unknown }).steps
+    : templateSteps !== undefined || !run.templateId
+      ? templateSteps
+      : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
+  const choice = readPausedStepChoice(steps, { node });
+  if (!choice?.declaration.retryValue) return null;
+  const age = Date.now() - Date.parse(gate.materializedAt);
+  if (!Number.isFinite(age) || age < CHOICE_AUTO_READ_MIN_AGE_MS) return null;
+  return readChoiceRows(gate.values?.output, choice.declaration).state === "empty" ? choice.declaration.retryValue : null;
+}
 
 /**
  * cinatra#5290 — why an answer does not fit the choice the paused step declares,
@@ -61,10 +95,10 @@ export const CHOICE_STOP_RESUME_REFUSAL =
  * logs a record it could not write), the pause may have shown a choice that
  * cannot be told now: the answer is refused, except at a context ask (core's
  * context step, which never shows a choice). A record that cannot be read
- * throws. The rows are those of the gate's own message, kept in its durable
- * values, and only when the verified node is the step's gate node (the pause's
- * own rule); else they are not known here, and the picks are checked against
- * the declaration only.
+ * throws. A pick is checked against the rows the screen offered: those of the
+ * signed message the record marks, and none when the record marks none, or the
+ * list cannot be read, or is too large to be shown. Without a record the rows
+ * are not known here, and the picks are checked against the declaration only.
  *
  * `afterStop`: the resume of a stopped run, which answers whatever the run's
  * last task waits at. A task with no gate record never paused (a run stopped
@@ -108,12 +142,20 @@ export async function choiceAnswerRefusalForPause(input: {
     node !== null ? { node } : { stepNumber: recordedStep as number },
   );
   if (!choice) return null;
-  const gateValues = gate?.values;
-  const rowsFrom = choice.declaration.rowsFrom;
-  const rows =
-    node !== null && node === choice.gateNode && gateValues && Object.prototype.hasOwnProperty.call(gateValues, rowsFrom)
-      ? (gateValues[rowsFrom] ?? [])
-      : undefined;
+  // cinatra#7457 — a pick fits only a row the screen offered. It offers the rows of the step's signed message, which the
+  // record marks: none without that mark, none of a list it could not read, and none of one too large to show.
+  let rows: ChoiceRow[] | undefined;
+  if (gate) {
+    const signed = gate.inputSchema?.[GATE_SIGNED_CHOICE_NODE] === choice.gateNode;
+    const listed = readChoiceRows(signed ? gate.values?.output : undefined, choice.declaration);
+    rows = [];
+    if (listed.state === "rows") {
+      const { buildA2UiChoiceSurface } = await import("@cinatra-ai/agent-ui-protocol/server");
+      const { a2uiGateSurfaceId } = await import("@cinatra-ai/agent-ui-protocol");
+      const surfaceId = a2uiGateSurfaceId(run.id, `wayflow-${taskId}`);
+      if (!buildA2UiChoiceSurface(surfaceId, { declaration: choice.declaration, rows: listed.rows }).tooLarge) rows = listed.rows;
+    }
+  }
   const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
   if (refusal === null) return null;
   return input.afterStop ? CHOICE_STOP_RESUME_REFUSAL : `Choice answer rejected: ${refusal}.`;
@@ -175,7 +217,10 @@ export async function decisionAnswerRefusalForPause(input: {
   }
   if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
   if (gate === null) return "the paused step has no record, so its decision cannot be checked; stop the run and start it again";
-  return declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
+  const refusal = declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
+  return input.afterStop && refusal !== null && decisionDeclarationFault(gate.inputSchema) === null
+    ? DECISION_STOP_RESUME_REFUSAL
+    : refusal;
 }
 
 /**
@@ -293,6 +338,10 @@ export async function resumeWayflowUnderPauseClaim(args: {
   recheckPublishHold?: boolean;
 }): Promise<Record<string, unknown>> {
   const { run, client, resumeText, prompt, authority, readRun } = args;
+  // A run that waits for the review of its output has given its answer; only that review lets it go on. A run parked after
+  // this read has another pause generation, so the claim below refuses it.
+  const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
+  if (isParkedOnProducedReview(run)) return { error: REFUSALS["moved-on"] };
   // cinatra#5290: the resume tool answers a paused step with its text alone, so
   // a step that declares a choice reads its picks from that text; the step's
   // retry answer needs its own key, which this text does not carry. Refused
@@ -377,6 +426,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
     submittedValues: prompt.submittedValues,
     schemaSnapshot: null, // MCP path: the schema is not available at resume time.
     excluded: prompt.message.length === 0,
+    answeredBy: "service", // cinatra#6472: a tool call, also when a person's own assistant makes it
   }).catch((e) => {
     console.warn("[resumeWayflowUnderPauseClaim] the prompt capture failed", { runId: run.id }, e);
   });

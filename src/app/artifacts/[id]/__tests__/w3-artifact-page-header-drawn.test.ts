@@ -48,6 +48,7 @@ import {
   artifactRevisionLabel,
 } from "../artifact-detail-header";
 import type { ArtifactSummary } from "@/lib/artifacts/artifact-service";
+import { DASHBOARD_ARTIFACT_OBJECT_TYPE } from "@/lib/dashboards/dashboard-artifact-surface";
 
 const NOW = new Date("2026-09-02T18:00:00.000Z");
 
@@ -55,7 +56,7 @@ function row(over: Partial<ArtifactSummary> = {}): ArtifactSummary {
   return {
     artifactId: "9c0dfce6-b2cb-4dab-8a01-661ca3288b9a",
     latestRepresentationRevisionId: "rev_11b8c4d2-7a10-4d1f-9a02-2f4b6c8d0e11",
-    objectType: "@cinatra-ai/image-artifact:image",
+    objectType: "@example/picture-artifact:image",
     artifactType: "file",
     title: "quarterly-chart.png",
     mime: "image/png",
@@ -69,14 +70,14 @@ function row(over: Partial<ArtifactSummary> = {}): ArtifactSummary {
     organizationId: "org_1",
     projectId: null,
     eligibleExtensions: [],
-    primaryExtension: "@cinatra-ai/image-artifact",
+    primaryExtension: "@example/picture-artifact",
     effectiveIdentity: {
       kind: "extension",
-      extension: "@cinatra-ai/image-artifact",
+      extension: "@example/picture-artifact",
     },
     presentationIdentity: {
       kind: "extension",
-      extension: "@cinatra-ai/image-artifact",
+      extension: "@example/picture-artifact",
     },
     presentationSuggestions: [],
     sourceUrl: null,
@@ -133,7 +134,7 @@ describe("the header model the artifact's own page draws", () => {
     });
 
     expect(model.metaCells).toEqual([
-      "@cinatra-ai/image-artifact:image",
+      "@example/picture-artifact:image",
       "revision rev_11b8…",
       "Team",
       "Private",
@@ -149,7 +150,7 @@ describe("the header model the artifact's own page draws", () => {
       revisionId: "rev_11b8c4d2",
       now: NOW,
     });
-    expect(model.kindLabel).toBe("Image");
+    expect(model.kindLabel).toBe("Picture");
   });
 
   it("names the floor rather than an extension where the row has no defining extension", () => {
@@ -184,7 +185,7 @@ describe("the header model the artifact's own page draws", () => {
       now: NOW,
     });
     expect(model.metaCells.slice(0, 3)).toEqual([
-      "@cinatra-ai/image-artifact:image",
+      "@example/picture-artifact:image",
       "revision rev_11b8…",
       "pinned",
     ]);
@@ -232,7 +233,7 @@ describe("the header model the artifact's own page draws", () => {
       now: NOW,
     });
     expect(model.metaCells).toEqual([
-      "@cinatra-ai/image-artifact:image",
+      "@example/picture-artifact:image",
       "Team",
       "Private",
       "unknown",
@@ -273,9 +274,11 @@ describe("the page draws the model, and nothing of the old header survives", () 
     expect(modelAt).toBeLessThan(source.indexOf("<PageHeader"));
     expect(source.indexOf("<PageHeader")).toBeGreaterThan(source.indexOf("resolveArtifactDisplayMount("));
     expect(source).not.toContain('title="Dashboard"');
+    expect(DASHBOARD_ARTIFACT_OBJECT_TYPE).toContain(":");
     for (const objectType of [
-      "@cinatra-ai/image-artifact:image",
-      "@cinatra-ai/dashboard-artifact:dashboard",
+      "@example/picture-artifact:image",
+      // The type the product itself takes for a dashboard row.
+      DASHBOARD_ARTIFACT_OBJECT_TYPE,
       "@fixture/notes:note",
     ]) {
       const extension = objectType.slice(0, objectType.indexOf(":"));

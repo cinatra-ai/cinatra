@@ -82,7 +82,7 @@ describe("parseSemanticArtifactManifest — cinatra.artifact.ui tolerance", () =
   it("a LEGACY manifest (no ui) parses exactly as before — no ui, no diagnostics", () => {
     const legacy = {
       accepts: { file: { mimeTypes: ["text/markdown"] } },
-      satisfies: ["@cinatra-ai/marketing-icp-artifact"],
+      satisfies: ["@example/buyer-profile-artifact"],
       objectTypes: [{ type: "@vendor/pkg:thing", claim: "dedicated" }],
     };
     const r = parseSemanticArtifactManifest(legacy);

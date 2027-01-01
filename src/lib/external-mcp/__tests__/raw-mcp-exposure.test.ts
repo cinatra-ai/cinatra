@@ -1,5 +1,4 @@
-// red-first-expect: Cannot find package '@/lib/external-mcp/catalog-tool-allowlist'
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect } from "vitest";
 
 // Raw-MCP-exposure proofs.
 //
@@ -17,25 +16,13 @@ import { describe, it, expect, vi } from "vitest";
 // resolve `@/` from the package sandbox), so the move also makes the proof
 // actually run, under the root vitest include.
 //
-// The registry row lookup (`getExternalMcpServerById`) reads Postgres through
-// `runPostgresQueriesSync`; the mock below answers with zero rows so the
-// pure-validation branches run DB-free — an unknown serverId is exactly the
-// "no matching row" case. A real Twenty row (DB connectivity + the registry
-// CRUD helpers) stays out of scope for this unit test.
-
-vi.mock("@/lib/postgres-sync", () => ({
-  runPostgresQueriesSync: vi.fn(() => [{ rows: [] }]),
-}));
-
-// The module is loaded inside each test (red-first: on main the import fails in
-// the test, not at file load).
-const load = async () => await import("@/lib/external-mcp/catalog-tool-allowlist");
+import { validateExecuteToolCall } from "@/lib/external-mcp/catalog-tool-allowlist";
 
 describe("catalog-tool-allowlist — Layer B catalog allowlist", () => {
-  it("rejects calls to unknown servers", async () => {
-    const { validateExecuteToolCall } = await load();
-    const verdict = validateExecuteToolCall({
-      serverId: "definitely-not-a-real-server-id",
+  it("rejects a tool outside the decided catalog", () => {
+    // red-first-expect: Expected catalog refusal
+    const validate = () => validateExecuteToolCall({
+      server: { label: "catalog", serverUrl: "", allowedCatalogTools: [] },
       jsonRpc: {
         jsonrpc: "2.0",
         id: 1,
@@ -43,10 +30,12 @@ describe("catalog-tool-allowlist — Layer B catalog allowlist", () => {
         params: { name: "execute_tool", arguments: { toolName: "find_companies" } },
       },
     });
+    expect(validate, "Expected catalog refusal").not.toThrow();
+    const verdict = validate();
     expect(verdict.ok).toBe(false);
     if (!verdict.ok) {
-      expect(verdict.code).toBe(-32600);
-      expect(verdict.message).toMatch(/not found/);
+      expect(verdict.code, "Expected catalog refusal").toBe(-32602);
+      expect(verdict.message).toMatch(/not in the allowed catalog/);
     }
   });
 });

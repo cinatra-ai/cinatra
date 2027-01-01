@@ -4,8 +4,8 @@
  * A tool that declares `outward.bind` beside `outward.subject` takes from the
  * model only the item and its revision. Before the boundary, in the run call's
  * preparation (where its arguments are frozen), the host refuses any other
- * argument, reads the decision the frame names, takes each bound value from a
- * row the publish card draws, reads the pinned revision's text, and hands the
+ * argument, reads the decision the frame names, takes the drawn row values
+ * and optional reference, reads the pinned revision's text, and hands the
  * tool exactly those arguments. A tool without `bind` is prepared as before.
  *
  * These cases drive the real `createMcpRuntimeServer` choke point, the real
@@ -37,7 +37,7 @@ const store = vi.hoisted(() => {
   return { RunStepToolPolicyRefusal, consume: vi.fn(), readBound: vi.fn(), used: new Set<string>() };
 });
 vi.mock("@cinatra-ai/agents/store", () => ({
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: () => ({ kind: "declared" }),
   RunStepToolPolicyRefusal: store.RunStepToolPolicyRefusal,
@@ -51,6 +51,7 @@ vi.mock("@/lib/artifacts/artifact-representation-text", () => ({
 
 const BOUND = "example_bound_send";
 const UNBOUND = "example_subject_send";
+const CONNECTOR_TOOL = "example_connector_send";
 const REASON = "outward_effect_requires_recorded_decision";
 const FIXTURE_CLASSIFICATION = { resourceType: "agent_run", action: "execute", status: "enforced" } as const;
 const SUBJECT = { artifactId: "itemId", representationRevisionId: "revisionId" };
@@ -74,9 +75,24 @@ type ToolResult = { content?: Array<{ type?: string; text?: string }>; isError?:
 
 /** One runtime server with the made-up bound tool and the made-up subject-only tool (host built-ins). The server is
  *  loaded here, inside the case, so the preparation cases of this file run where its SDK is not installed. */
-async function buildServer(options: { failBound?: true } = {}) {
+async function buildServer(options: { failBound?: true; connectorStops?: boolean; versioned?: boolean; hostCallsConnector?: true } = {}) {
   const { createMcpRuntimeServer } = await import("../../../packages/mcp-server/src/runtime-server");
   const received: Array<{ name: string; args: unknown }> = [];
+  // A connector's own tool, planned and dispatched as the host's replay does it.
+  const { recordLoadedExtensionIdentity } = await import("@/lib/extension-capabilities-registry");
+  const { dispatchPlannedExtensionMcpTool } = await import("@/lib/extension-edge-bound-serving");
+  const [packageName, version] = ["@example-org/mail-connector", "1.0.0"];
+  extensionRegistryModule.registerExtensionMcpTool(packageName, { name: CONNECTOR_TOOL, outward: { subject: SUBJECT },
+    handler: async (args: unknown) => {
+      received.push({ name: CONNECTOR_TOOL, args });
+      return { content: [{ type: "text", text: "sent" }] };
+    } } as unknown as Parameters<typeof extensionRegistryModule.registerExtensionMcpTool>[1], { resolvedVersion: version,
+    loadedIdentity: recordLoadedExtensionIdentity({ packageName, version, installId: "install-1", digest: "sha256:abc" }) });
+  extensionRegistryModule.markEffectiveExtensionMcpTools([{ name: CONNECTOR_TOOL, packageName }]);
+  const connectorTool = extensionRegistryModule.listExtensionMcpTools().find((tool) => tool.name === CONNECTOR_TOOL)!;
+  const dispatchConnector = (args: unknown) => dispatchPlannedExtensionMcpTool(
+    options.versioned ? { expected: "versioned", packageName, name: CONNECTOR_TOOL, version } : { expected: "default", tool: connectorTool }, args,
+    options.connectorStops ? { getDependentInstallId: () => "install-2", readInstalledExtensionById: async () => { throw new Error("connection lost"); } } : {});
   const runtime = await createMcpRuntimeServer({
     name: "bound-outward-test",
     version: "0.0.0",
@@ -86,9 +102,14 @@ async function buildServer(options: { failBound?: true } = {}) {
         register(name, { title: name, description: name, outward }, async (args: unknown) => {
           received.push({ name, args });
           if (options.failBound && name === BOUND) throw new Error("the provider refused the send");
+          if (options.hostCallsConnector) return dispatchConnector(args);
           return { content: [{ type: "text", text: "sent" }] };
         });
       }
+      register(CONNECTOR_TOOL, extensionRegistryModule.buildReplayedExtensionToolConfig(CONNECTOR_TOOL, connectorTool, {
+        ownerPackage: packageName, resolvedVersion: version,
+        dispatchTarget: { kind: options.versioned ? "extension-versioned" : "extension-default", packageName, version, name: CONNECTOR_TOOL } }),
+      dispatchConnector);
     },
   });
   const registry = (runtime as unknown as {
@@ -155,6 +176,40 @@ describe("a bound outward run call gets its arguments from the released decision
     vi.restoreAllMocks();
   });
 
+  // cinatra#7272
+  it("tells the model that the item was already sent before the retry, and does not run the tool", async () => {
+    const server = await buildServer();
+    store.consume.mockRejectedValueOnce(new store.RunStepToolPolicyRefusal("action_already_used_in_run"));
+    expect(await server.call(BOUND, runFrame(), { ...ITEM })).toEqual({ isError: true, content: [{ type: "text",
+      text: "This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run." }] });
+    expect(server.received).toEqual([]);
+  });
+
+  it.each([
+    { name: "records a connector tool that stopped before its handler ran", stopped: true, ran: 0 },
+    { name: "records a connector tool of a pinned version that stopped before its handler ran", stopped: true, ran: 0, versioned: true },
+    { name: "records nothing when the handler of the connector tool ran", stopped: false, ran: 1 },
+  ])("$name", async ({ stopped, ran, versioned }) => {
+    vi.mocked(extensionRegistryModule.getEffectiveExtensionMcpTool).mockRestore();
+    const recordOutcome = vi.fn(async () => undefined);
+    store.consume.mockResolvedValueOnce({ recordOutcome });
+    const server = await buildServer({ connectorStops: stopped, versioned });
+    const sent = server.call(CONNECTOR_TOOL, runFrame(), { ...ITEM });
+    if (stopped) await expect(sent).rejects.toThrow("connection lost");
+    else await expect(sent).resolves.toMatchObject({ content: [{ type: "text", text: "sent" }] });
+    expect(server.received).toHaveLength(ran);
+    expect(recordOutcome).toHaveBeenCalledTimes(stopped ? 1 : 0);
+  });
+
+  it("records nothing for a tool of the host whose handler passes on the refusal of a connector tool", async () => {
+    const recordOutcome = vi.fn(async () => undefined);
+    store.consume.mockResolvedValueOnce({ recordOutcome });
+    const server = await buildServer({ connectorStops: true, hostCallsConnector: true });
+    await expect(server.call(UNBOUND, runFrame(), { ...ITEM })).rejects.toThrow("connection lost");
+    expect(server.received).toEqual([{ name: UNBOUND, args: ITEM }]);
+    expect(recordOutcome).not.toHaveBeenCalled();
+  });
+
   it("prepares a call that carries only the item and its revision as the filled, frozen arguments", async () => {
     const prepared = await prepareBound({ ...ITEM });
     expect(prepared).toEqual({ itemId: "item-2", revisionId: "rev-2", heading: "A plain heading",
@@ -164,7 +219,6 @@ describe("a bound outward run call gets its arguments from the released decision
   });
 
   // Before per-item use, the repeat of the item is refused as a used decision, with the other code.
-  // red-first-expect: expected [] to deeply equal [ Array(1) ]
   it("fills a call that carries only the item and its revision from the drawn rows and the revision text", async () => {
     const server = await buildServer();
     const result = await server.call(BOUND, runFrame(), { ...ITEM });
@@ -186,7 +240,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // cinatra#4860: the boundary consumes a call the host filled per item (`perItem`), and a repeat for the item is
   // refused before the tool's code runs.
-  // red-first-expect: expected true to be falsy
   it("consumes a filled call per drawn item, and refuses a repeat for that item before the tool runs", async () => {
     const server = await buildServer();
     expect((await server.call(BOUND, runFrame(), { ...ITEM })).isError).toBeFalsy();
@@ -200,7 +253,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // The reference is the single consumption: it commits before the tool runs and nothing gives it back. A tool that
   // fails after it leaves the item used, and a retry of the item is refused without running the tool again.
-  // red-first-expect: expected [] to have a length of 1 but got +0
   it("leaves the item used when the tool fails after the consumption, and refuses the retry before the tool runs", async () => {
     const server = await buildServer({ failBound: true });
     await server.call(BOUND, runFrame(), { ...ITEM }).catch(() => undefined);
@@ -211,7 +263,6 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(store.consume).toHaveBeenCalledTimes(2);
   });
 
-  // red-first-expect: expected 'Authorization denied for example_boun…' to contain 'outward_effect_requires_recorded_deci…'
   it("consumes an unbound call whole, and a decision used one way refuses the other way", async () => {
     const server = await buildServer();
     const args = { ...ITEM, heading: "The model's own heading" };
@@ -228,7 +279,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // Only the host's own filled arguments are consumed per item: an equal copy is not, and filled arguments under a
   // frame that names another decision are refused.
-  // red-first-expect: expected false to be true // Object.is equality
   it("consumes per item only the arguments the host filled, for the decision the frame names", async () => {
     const { checkOutwardRunAction } = await import("@/lib/extension-host-context");
     const owner = { kind: "host", packageName: "@cinatra-ai/host", version: "1.0.0" };
@@ -298,7 +348,6 @@ describe("a bound outward run call gets its arguments from the released decision
 
   // A list row's record at the item's position that names another item (a list built in another order than the items)
   // is refused by the store with its own code: nothing of the revision is read and the handler does not run.
-  // red-first-expect: expected null to be 'action_bound_record_not_item' // Object.is equality
   it("passes on the refusal of a record that names another item, before the revision is read", async () => {
     store.readBound.mockRejectedValue(new store.RunStepToolPolicyRefusal("action_bound_record_not_item"));
     expect(await prepareRefusal({ ...ITEM })).toBe("action_bound_record_not_item");
@@ -364,5 +413,95 @@ describe("a bound outward run call gets its arguments from the released decision
     expect(server.received).toEqual([{ name: UNBOUND, args }]);
     expect(store.readBound).not.toHaveBeenCalled();
     expect(texts.read).not.toHaveBeenCalled();
+  });
+});
+
+describe("a bound call's optional belongsTo reference (cinatra#6809)", () => {
+  const belongsTo = { input: "reference" };
+  const outward = { subject: SUBJECT, bind: { ...BIND, belongsTo } };
+  const drawn = { heading: "Heading", target: "second" };
+  const handler = vi.fn(async (_args: unknown) => ({ content: [{ type: "text", text: "sent" }] }));
+
+  beforeEach(() => {
+    handler.mockClear();
+    store.readBound.mockReset().mockResolvedValue(drawn);
+    store.consume.mockReset().mockImplementation(async ({ action }: { action: unknown }) => ({
+      consumptionKey: "key-1", decisionId: "decision-1", decidedBy: "person-1",
+      stepId: SOURCE.stepId, decisionNodeId: SOURCE.stepId, action,
+    }));
+    texts.read.mockReset().mockResolvedValue(textRead());
+    vi.spyOn(auditModule, "logAuditEvent").mockResolvedValue(undefined);
+    vi.spyOn(augmentModule, "lookupPrimitiveClassification").mockReturnValue({ ...FIXTURE_CLASSIFICATION });
+    vi.spyOn(extensionRegistryModule, "getEffectiveExtensionMcpTool").mockReturnValue(undefined);
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  async function call(args: unknown) {
+    const { createMcpRuntimeServer } = await import("../../../packages/mcp-server/src/runtime-server");
+    const runtime = await createMcpRuntimeServer({
+      name: "reference-test", version: "test",
+      registerCapabilities: (server) => {
+        const register = server.registerTool as unknown as (name: string, config: unknown, fn: typeof handler) => unknown;
+        register(BOUND, { title: BOUND, description: BOUND, outward }, handler);
+      },
+    });
+    const registry = (runtime as unknown as {
+      _registeredTools: Record<string, { handler: (...args: unknown[]) => unknown }>;
+    })._registeredTools;
+    return await mcpRequestContextStorage.run(runFrame(), () => registry[BOUND]!.handler(args, {})) as ToolResult;
+  }
+
+  async function refusal(args: unknown) {
+    try {
+      await mcpRequestContextStorage.run(runFrame(), () =>
+        prepareDeclaredRunToolArguments(BOUND, args, { outward: readDeclaredOutward({ outward }) }));
+      return null;
+    } catch (err) {
+      return runActionRefusalClassCode(err);
+    }
+  }
+
+  it("asks the store for belongsTo and hands the reference to the tool", async () => {
+    store.readBound.mockResolvedValue({ ...drawn, belongsTo: "ref-2" });
+    expect((await call(ITEM)).isError).toBeFalsy();
+    expect(store.readBound).toHaveBeenCalledWith(expect.objectContaining({ belongsTo }),
+      { contentFromRevision: true, onContentRevision: expect.any(Function) });
+    expect(handler.mock.calls[0]?.[0]).toEqual({ ...ITEM, ...drawn, content: REVISION_TEXT, belongsTo: "ref-2" });
+  });
+
+  it("leaves belongsTo out of the tool arguments when the store omits it", async () => {
+    expect((await call(ITEM)).isError).toBeFalsy();
+    expect(handler).toHaveBeenCalledOnce();
+    expect(handler.mock.calls[0]?.[0]).not.toHaveProperty("belongsTo");
+  });
+
+  it("refuses a non-string belongsTo from the store", async () => {
+    store.readBound.mockResolvedValue({ ...drawn, belongsTo: 1 });
+    expect(await refusal(ITEM)).toBe("action_bound_value_not_text");
+  });
+
+  // red-first-pin: refuses an undeclared belongsTo from the store
+  it("refuses an undeclared belongsTo from the store", async () => {
+    store.readBound.mockResolvedValue({ ...drawn, belongsTo: "ref-2" });
+    expect(await prepareRefusal(ITEM)).toBe("action_bound_value_not_text");
+  });
+
+  it("refuses a model-supplied belongsTo with the declaration before the handler runs", async () => {
+    const args = { ...ITEM, belongsTo: "other" };
+    expect(await refusal(args)).toBe("action_bound_argument_refused");
+    expect((await call(args)).isError).toBe(true);
+    expect(handler).not.toHaveBeenCalled();
+    expect(store.readBound).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: refuses a model-supplied belongsTo without the declaration before the handler runs
+  it("refuses a model-supplied belongsTo without the declaration before the handler runs", async () => {
+    const args = { ...ITEM, belongsTo: "other" };
+    expect(await prepareRefusal(args)).toBe("action_bound_argument_refused");
+    const server = await buildServer();
+    expect((await server.call(BOUND, runFrame(), args)).isError).toBe(true);
+    expect(server.received).toEqual([]);
+    expect(store.readBound).not.toHaveBeenCalled();
   });
 });

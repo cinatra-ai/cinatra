@@ -1,11 +1,13 @@
-"use server";
-
 // ---------------------------------------------------------------------------
 // supplied-install-actions.ts — the Upload screen's SERVER boundary
 // (cinatra#3204 leg 3, criteria 9-15, 17-22).
 //
 // Both tabs submit here, and everything that decides anything happens on this
-// side of the wire:
+// side of the wire. The File tab sends its ZIP to the route
+// /api/extensions/upload (cinatra#7230); the other calls are the server actions
+// of supplied-install-server-actions.ts. This module is not itself a module of
+// server actions, so nothing here is reachable from a browser except through
+// those two:
 //
 //   - the archive is RE-READ from the bytes (the browser's parse is a preview,
 //     never evidence): the kind, the identity and the digest are resolved again —
@@ -31,7 +33,10 @@
 // store road calls. There is no second installer on this road.
 // ---------------------------------------------------------------------------
 
+import "server-only";
+
 import { requireAdminSession } from "@/lib/auth-session";
+import { agentInstallPlace } from "./auth-policy-types";
 import {
   accessTargetToInstallPolicyForKind,
   InstallAccessTargetSchema,
@@ -144,7 +149,7 @@ export type SuppliedPreviewResult =
 const KIND_OBSERVABLE: Record<SuppliedPackageKind, SuppliedInstallObservable> = {
   agent: { label: "See it in the agents list", href: "/agents" },
   skill: { label: "See it in the skills catalog", href: "/skills" },
-  artifact: { label: "See it in installed extensions", href: "/configuration/extensions" },
+  artifact: { label: "See it in installed extensions", href: "/configuration/extensions/installations" },
   connector: { label: "Open its configuration", href: "/connectors" },
 };
 
@@ -153,7 +158,7 @@ const KIND_OBSERVABLE: Record<SuppliedPackageKind, SuppliedInstallObservable> = 
  *  picker does not carry. */
 const INSTALLED_EXTENSIONS_OBSERVABLE: SuppliedInstallObservable = {
   label: "See it in installed extensions",
-  href: "/configuration/extensions",
+  href: "/configuration/extensions/installations",
 };
 
 /**
@@ -647,13 +652,6 @@ async function installAtScope(
     orgId: scope.orgId,
   };
 
-  // The package's declared pack dependencies, BEFORE anything of the package
-  // itself is written (cinatra#3204 criterion 24): a dependency the registry
-  // does not carry refuses the upload here, and the missing ones the registry
-  // does carry are installed through the store's own road first.
-  const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
-  if (dependencyRefusal) return dependencyRefusal;
-
   const { installSuppliedCandidate } = await import("@/lib/supplied-package-install");
   const { readInstalledExtensionByIdentity } = await import(
     "@cinatra-ai/extensions/canonical-store"
@@ -670,7 +668,22 @@ async function installAtScope(
   const isSkill = candidate.kind === "skill";
 
   const installUnderLock = async (): Promise<SuppliedInstallResult> => {
-    // Decided again now that no other install can come between.
+    // Decided again now that no other install can come between, before a dependency is
+    // written.
+    const early = await decide();
+    if (early.answer === "refuse") return { ok: false, error: early.error };
+    if (early.answer === "ask") return askToReplace(candidate.packageName, early.question);
+
+    // The package's declared pack dependencies, BEFORE anything of the package
+    // itself is written (cinatra#3204 criterion 24): a dependency the registry
+    // does not carry refuses the upload here, and the missing ones the registry
+    // does carry are installed through the store's own road first. They share the
+    // package's turn, so no other install can change one before the package has it.
+    const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
+    if (dependencyRefusal) return dependencyRefusal;
+
+    // And once more: a run of the agent can start while its dependencies are installed,
+    // because a run takes no turn. Replacing the agent would lose it.
     const now = await decide();
     if (now.answer === "refuse") return { ok: false, error: now.error };
     if (now.answer === "ask") return askToReplace(candidate.packageName, now.question);
@@ -891,6 +904,7 @@ async function installAtScope(
         kind: accessKind,
         resourceId,
         ...(policy ? { policy } : {}),
+        ...(accessKind === "agent_template" ? { installedFor: agentInstallPlace(scope.target) } : {}),
         installedByUserId: session.user?.id ?? null,
       });
     } catch (accessErr) {
@@ -1155,40 +1169,9 @@ function failure(err: unknown): { ok: false; error: string } {
 // THE FILE ROAD
 // ---------------------------------------------------------------------------
 
-function decodeBase64(text: string): Uint8Array {
-  return new Uint8Array(Buffer.from(text, "base64"));
-}
-
-/** Read a supplied archive server-side and report what it is. Writes nothing. */
-export async function previewSuppliedArchiveAction(
-  zipBase64: string,
-): Promise<SuppliedPreviewResult> {
-  await requireAdminSession();
-  try {
-    const { previewSuppliedArchive } = await import("@/lib/archive-supplied-install");
-    const preview = await previewSuppliedArchive(decodeBase64(zipBase64));
-    const consentPrompt = await buildSuppliedConsentPrompt({
-      kind: preview.kind,
-      packageName: preview.packageName,
-      provenanceType: "local",
-    });
-    return {
-      ok: true,
-      preview: {
-        kind: preview.kind,
-        packageName: preview.packageName,
-        version: preview.version,
-        contentDigest: preview.contentDigest,
-        ...(consentPrompt ? { consentPrompt } : {}),
-      },
-    };
-  } catch (err) {
-    return failure(err);
-  }
-}
-
-export async function installSuppliedArchiveAction(input: {
-  zipBase64: string;
+export async function installSuppliedArchive(input: {
+  /** The packed file, as it was uploaded. */
+  archive: Uint8Array;
   expectedContentDigest?: string;
   accessTarget?: { level: string; id: string };
   /** The operator's explicit upload consent, when they were asked and ticked it. */
@@ -1208,7 +1191,7 @@ export async function installSuppliedArchiveAction(input: {
       "@/lib/supplied-package-install"
     );
     const prepared = await prepareSuppliedArchiveSnapshot({
-      archive: decodeBase64(input.zipBase64),
+      archive: input.archive,
       ...(input.expectedContentDigest
         ? { expectedContentDigest: input.expectedContentDigest }
         : {}),
@@ -1251,8 +1234,8 @@ async function resolveArchiveTarget(
   repoUrl: string,
   ref?: string,
 ): Promise<{ host: string; owner: string; repo: string; ref: string | null; archiveUrl: string }> {
-  const { gitHubArchiveZipUrl, parseGitHubArchiveLink } = await import("@cinatra-ai/skills");
-  const link = parseGitHubArchiveLink(repoUrl);
+  const { repositoryArchiveZipUrl, parseRepositoryArchiveLink } = await import("@cinatra-ai/skills");
+  const link = parseRepositoryArchiveLink(repoUrl);
   if (!link) {
     throw new Error(
       "That is not a github.com repository link. Paste the repository page, a branch, a release page " +
@@ -1262,14 +1245,14 @@ async function resolveArchiveTarget(
   const override = ref?.trim();
   // A ref typed by hand is a branch, a tag or a commit and the screen cannot
   // tell which — the archive endpoint accepts all three under the bare ref, so
-  // that is what is asked for. `parseGitHubArchiveLink` re-checks it: a ref it
+  // that is what is asked for. `parseRepositoryArchiveLink` re-checks it: a ref it
   // will not splice into a path comes back as a refusal here, not as a 404
   // three steps later.
   const typedRef = override
     ? override.split("/").map(encodeURIComponent).join("/")
     : null;
   const reparsed = typedRef
-    ? parseGitHubArchiveLink(`https://${link.host}/${link.owner}/${link.repo}/tree/${typedRef}`)
+    ? parseRepositoryArchiveLink(`https://${link.host}/${link.owner}/${link.repo}/tree/${typedRef}`)
     : link;
   // A TYPED REF NAMES A REF, NEVER ANOTHER REPOSITORY. The re-parse runs through
   // a URL, and a URL normalizes its own path: a typed "../../evil" would resolve
@@ -1294,7 +1277,7 @@ async function resolveArchiveTarget(
     owner: resolved.owner,
     repo: resolved.repo,
     ref: resolved.ref,
-    archiveUrl: gitHubArchiveZipUrl(resolved),
+    archiveUrl: repositoryArchiveZipUrl(resolved),
   };
 }
 

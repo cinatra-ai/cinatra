@@ -22,8 +22,8 @@ import { useState } from "react";
 
 import { PageContent } from "@/components/page-content";
 import {
-  ImportPackageFromGitHubForm,
-  type UploadGitHubFormHarness,
+  ImportPackageFromRepositoryForm,
+  type UploadRepositoryFormHarness,
 } from "@cinatra-ai/agents/upload-repository-link-form";
 import { UploadExtensionScreenBody } from "@cinatra-ai/agents/upload-extension-screen-body";
 
@@ -36,7 +36,7 @@ import {
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The lookup the harness serves in place of the bound server action. */
-const previewPackage: NonNullable<UploadGitHubFormHarness["previewPackage"]> = async () => {
+const previewPackage: NonNullable<UploadRepositoryFormHarness["previewPackage"]> = async () => {
   await wait(UPLOAD_CONFORMANCE_LATENCY_MS);
   return { ok: true, preview: UPLOAD_CONFORMANCE_PREVIEW };
 };
@@ -51,7 +51,7 @@ const previewPackage: NonNullable<UploadGitHubFormHarness["previewPackage"]> = a
  */
 function harnessInstall(
   onInstalled: () => void,
-): NonNullable<UploadGitHubFormHarness["installPackage"]> {
+): NonNullable<UploadRepositoryFormHarness["installPackage"]> {
   return async (input) => {
     await wait(UPLOAD_CONFORMANCE_LATENCY_MS);
     // The substitution stands in for the bound server call, so it holds the
@@ -114,7 +114,7 @@ function UploadGitHubFormMount() {
     <div data-surface-id="upload-github-form" data-variant="populated">
       <PageContent>
         <div className="soft-panel rounded-card px-6 py-5 max-w-2xl">
-          <ImportPackageFromGitHubForm
+          <ImportPackageFromRepositoryForm
             installScope={UPLOAD_CONFORMANCE_INSTALL_SCOPE}
             harness={{ previewPackage }}
           />
@@ -140,7 +140,7 @@ function UploadResolvedPanelMount() {
     >
       <PageContent>
         <div className="soft-panel rounded-card px-6 py-5 max-w-2xl">
-          <ImportPackageFromGitHubForm
+          <ImportPackageFromRepositoryForm
             installScope={UPLOAD_CONFORMANCE_INSTALL_SCOPE}
             harness={{
               initialPreview: UPLOAD_CONFORMANCE_PREVIEW,

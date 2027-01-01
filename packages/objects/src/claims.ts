@@ -273,6 +273,18 @@ export function tombstonedClaimedTypeMessage(id: string): string {
   );
 }
 
+/** The kinds of record core keeps that the rows of an artifact type may stand
+ * for (cinatra#8061). A claim names one in `coreRecord`. Mirrored, value-equal,
+ * by the extension check (packages/extensions/check/src/conformance-rules.mjs). */
+export const CORE_RECORD_KINDS = ["dashboard"] as const;
+
+/** Why a claim's `coreRecord` is refused, or null for a kind core has. */
+function coreRecordKindProblem(value: string): string | null {
+  return (CORE_RECORD_KINDS as readonly string[]).includes(value)
+    ? null
+    : `coreRecord names ${JSON.stringify(value)}, which is no record kind of this Cinatra version (known: ${CORE_RECORD_KINDS.join(", ")})`;
+}
+
 export const artifactObjectTypeClaimManifestSchema = z.strictObject({
   /** The claimed object type id (`@scope/package:local-id`). Rejected when it
    * falls under a permanently-tombstoned dynamic namespace (cinatra#1789) — a
@@ -290,6 +302,16 @@ export const artifactObjectTypeClaimManifestSchema = z.strictObject({
     }),
   /** Claim kind — arbitration is kind-over-scope (see claimPrecedenceRank). */
   claim: z.enum(ARTIFACT_CLAIM_KINDS),
+  /** The kind of core record the rows stand for (cinatra#8061); the access rule
+   * of that record holds for the row. A kind core does not have is refused. That
+   * only the owner of a type declares it is judged where the package is known. */
+  coreRecord: z
+    .string()
+    .superRefine((kind, ctx) => {
+      const problem = coreRecordKindProblem(kind);
+      if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+    })
+    .optional(),
   /** Per-claim disposition payload (projection/pinnable/snapshot/redaction/
    * sensitivity) — the same strict union the claim registry validates at
    * reserve time. Optional: an absent payload defers to platform defaults. */
@@ -445,8 +467,96 @@ export function publishedFieldDeclarationProblem(field: string, kind: unknown): 
   return null;
 }
 
+/**
+ * A stored address as a reader may open it: an absolute http or https URL, with
+ * no user name or password, as its canonical parsed href, at most
+ * PUBLISHED_FIELD_VALUE_MAX_CHARS characters before and after the parse. Anything
+ * else is null. ONE rule, for a published field of kind `address` and for a
+ * type's record address.
+ */
+export function readableAddressHref(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > PUBLISHED_FIELD_VALUE_MAX_CHARS) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  return parsed.href.length > PUBLISHED_FIELD_VALUE_MAX_CHARS ? null : parsed.href;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// ---------------------------------------------------------------------------
+// The record address of a type (cinatra#3092).
+//
+// A type whose items are JSON documents names, inside the inline JSON Schema of
+// the claim over a type its pack OWNS, the ONE field of that JSON content that
+// holds the address of the item's own record in the system it belongs to: the
+// keyword `x-cinatra-record-address`, a dotted path such as `page.address`. The
+// review card opens that address and no other. Core names no field itself, and a
+// JSON Schema validator ignores the unknown keyword.
+//
+// The value is ONE string, so a type cannot declare two. The path is one to
+// RECORD_ADDRESS_PATH_MAX_KEYS plain keys (PUBLISHED_FIELD_NAME_RE: letters and
+// digits, starting with a letter, so never an array index), none of them a
+// property of `Object.prototype`. The read holds the path to the same bound
+// again and takes each step only as an own key of a plain object.
+//
+// Mirrored value-identical in scripts/extensions/lib/conformance-rules.mjs.
+// ---------------------------------------------------------------------------
+
+/** The JSON Schema keyword of a claim that names its type's record address. */
+export const CLAIM_RECORD_ADDRESS_KEYWORD = "x-cinatra-record-address";
+
+/** The most keys a record address path has. */
+export const RECORD_ADDRESS_PATH_MAX_KEYS = 3;
+
+/** The keys of a record address path, or null when it is outside the bound. */
+export function recordAddressPathKeys(path: unknown): readonly string[] | null {
+  if (typeof path !== "string") return null;
+  const keys = path.split(".");
+  if (keys.length > RECORD_ADDRESS_PATH_MAX_KEYS) return null;
+  return keys.every((key) => PUBLISHED_FIELD_NAME_RE.test(key) && !(key in Object.prototype)) ? keys : null;
+}
+
+/**
+ * The record address path a claim's inline JSON Schema declares. `path` is null
+ * when the schema declares none; a declaration outside the bound is an error.
+ */
+export function parseClaimRecordAddress(
+  schema: unknown,
+): { ok: true; path: string | null } | { ok: false; error: string } {
+  if (!isPlainRecord(schema) || !Object.hasOwn(schema, CLAIM_RECORD_ADDRESS_KEYWORD)) {
+    return { ok: true, path: null };
+  }
+  const declared = schema[CLAIM_RECORD_ADDRESS_KEYWORD];
+  if (recordAddressPathKeys(declared) === null) {
+    return {
+      ok: false,
+      error:
+        `${CLAIM_RECORD_ADDRESS_KEYWORD} must be one string: a dotted path of at most ` +
+        `${RECORD_ADDRESS_PATH_MAX_KEYS} plain keys (letters and digits, starting with a letter)`,
+    };
+  }
+  return { ok: true, path: declared as string };
+}
+
+/** The value at a declared path of parsed JSON content, or undefined. Each step
+ *  is an own key of a plain object; a list is never entered. */
+export function valueAtRecordAddressPath(content: unknown, path: unknown): unknown {
+  const keys = recordAddressPathKeys(path);
+  if (keys === null) return undefined;
+  let value = content;
+  for (const key of keys) {
+    if (!isPlainRecord(value) || !Object.hasOwn(value, key)) return undefined;
+    value = value[key];
+  }
+  return value;
 }
 
 /**

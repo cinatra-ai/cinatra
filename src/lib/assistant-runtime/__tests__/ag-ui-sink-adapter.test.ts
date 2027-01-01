@@ -37,14 +37,14 @@ describe("the run-card pin, once a start's answer carries the platform's report"
   // Minted by the platform rather than copied, so this pin tracks the real
   // sentence a queued start answers with (cinatra#3147).
   const REPORT = describeStartedRun({
-    packageName: "@cinatra-ai/blog-draft-writer-agent",
+    packageName: "@example/draft-writer-agent",
     runId: RUN_ID,
     status: "queued",
   });
 
   it("carries the platform's TRUE sentence for a queued run, not a claim that it started", () => {
     expect(REPORT).toBe(
-      "Dispatched `@cinatra-ai/blog-draft-writer-agent` " +
+      "Dispatched `@example/draft-writer-agent` " +
         `(runId: \`${RUN_ID}\`, status: \`queued\`). ` +
         "The run is queued and will start on its own.",
     );

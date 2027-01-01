@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// CI guard, three directions over the SAME run-block parser:
+// CI guard, six directions. The first five read the SAME run blocks. The sixth
+// (lib/db-runner-coverage.mjs) compares the database tests under src/ with the
+// files Vitest lists for the configs that direction 4 finds wired.
 //
 // WHERE A COMMAND CAN STAND (cinatra#5528).
 // Reads: the `run` of every block-style step of every block-style job.
@@ -141,9 +143,13 @@
 // with `[ ]` or `( )`, a vitest option not listed here) is NEXT STAGE: what the
 // checker answers for it is not claimed.
 //
-// Residuals it does NOT model, named rather than hidden. None is used by any
-// workflow in this repo today, and all but the last degrade toward NOT
-// CREDITED — a false RED a human fixes, never a false green:
+// Residuals it does NOT model, named rather than hidden. All but the last
+// degrade toward NOT CREDITED — a false RED a human fixes, never a false green.
+// Anchors and aliases are in use, in `.github/workflows/build-image.yml`: the
+// `services` mapping and the port export step of `chat-hitl-held-turn-e2e`
+// carry an anchor, and the two `chat-hitl-db-tiers-*` jobs read both through an
+// alias. So that export step is read in the first job and not in the two
+// others. It runs no test, and every tier step is written out in its job.
 //   - job `strategy`/matrix expansion;
 //   - YAML anchors and aliases (an aliased `on:` reads as no trigger, and a
 //     step `run` given as an alias, `run: *cmd`, is not read);
@@ -226,6 +232,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, posix } from "node:path";
 import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { compareFloorWithBase, newKeys, reportFloorGuard } from "./lib/floor-base-guard.mjs";
+import { dbTestLedger, reportDbTestRunners } from "./lib/db-runner-coverage.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = join(__dirname, "..", "..");
@@ -2966,7 +2973,7 @@ export function readRootTierExceptions(repoRoot = REPO_ROOT, text) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       throw new Error(`${at}: expected an object.`);
     }
-    const { config, slice, reason } = entry;
+    const { config, slice, reason, files } = entry;
     if (typeof config !== "string" || !ROOT_TIER_CONFIG_RE.test(config)) {
       throw new Error(`${at}: \`config\` must be a vitest/integration/<slice>.config.ts tier config, got ${JSON.stringify(config)}.`);
     }
@@ -2980,7 +2987,11 @@ export function readRootTierExceptions(repoRoot = REPO_ROOT, text) {
     if (typeof reason !== "string" || reason.trim().length < 20) {
       throw new Error(`${at}: \`reason\` must be a written sentence (>= 20 chars).`);
     }
-    out.push({ config, slice, reason });
+    if (files !== undefined) {
+      const named = Array.isArray(files) && files.every((f) => typeof f === "string" && f.trim());
+      if (!named || new Set(files).size !== files.length) throw new Error(`${at}: \`files\` must be an array that names each file of the tier once.`);
+    }
+    out.push({ config, slice, reason, files });
   }
   return out;
 }
@@ -2989,19 +3000,26 @@ export function readRootTierExceptions(repoRoot = REPO_ROOT, text) {
 export const LEDGER_BASE_VAR = "CI_PINNED_TESTS_BASE";
 
 /**
- * The floor base guard over both exception files (cinatra#3832): growth is an
- * item (a `file` in direction 3's file, a `config` in direction 4's) that the
- * base branch's copy does not hold. Each file is read, in the checkout and at
- * the base, by its own validating reader; a checkout copy that does not
- * validate fails the guard with the reader's reason. Returns one guard result
- * per file.
+ * The floor base guard over the exception files (cinatra#3832): growth is an
+ * item (a `file` in directions 3 and 6, a `config` in direction 4 or one of the
+ * `files` recorded for it) that the base branch's copy does not hold. An empty
+ * `files` is a record too. Direction 6 refuses a checkout entry without one, so
+ * only a base from before that rule has none; its config is judged by name
+ * alone. Each file is read, in the checkout and at the base, by its own
+ * validating reader; a checkout copy that does not validate fails the guard
+ * with the reader's reason. Returns one guard result per file.
  */
 export function checkLedgersAgainstBase({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const ledgers = [
     { file: PACKAGE_EXCEPTIONS_FILE, keys: (text) => readPackageSuiteExceptions(repoRoot, text).map((e) => e.file) },
-    { file: ROOT_TIER_EXCEPTIONS_FILE, keys: (text) => readRootTierExceptions(repoRoot, text).map((e) => e.config) },
+    {
+      file: ROOT_TIER_EXCEPTIONS_FILE,
+      keys: (text) => readRootTierExceptions(repoRoot, text).flatMap((e) => [e.config, ...(e.files ? ["", ...e.files] : []).map((f) => `${e.config}: ${f}`)]),
+      isNew: (key, base) => !key.includes(": ") || base.includes(key.slice(0, key.indexOf(": ") + 2)),
+    },
+    dbTestLedger,
   ];
-  return ledgers.map(({ file, keys }) => {
+  return ledgers.map(({ file, keys, isNew = () => true }) => {
     let head;
     try {
       const abs = join(repoRoot, file);
@@ -3019,7 +3037,7 @@ export function checkLedgersAgainstBase({ repoRoot = REPO_ROOT, env = process.en
       floorPath: file,
       headFloor: head,
       parse: keys,
-      grown: (base, current) => newKeys(base, current),
+      grown: (base, current) => newKeys(base, current).filter((key) => isNew(key, base)),
       repoRoot,
       env,
     });
@@ -3291,7 +3309,7 @@ export function auditSection6Gates(repoRoot = REPO_ROOT, workflowDir = WORKFLOW_
   return { gates, enforced, unwired };
 }
 
-// Run as a CLI gate — all five directions, all findings reported before
+// Run as a CLI gate — all six directions, all findings reported before
 // exiting so one run tells the whole truth.
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   let failed = false;
@@ -3502,6 +3520,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         `${suites} suite${suites === 1 ? "" : "s"})`,
     );
   }
+
+  if (!reportDbTestRunners(REPO_ROOT, trackedTestPaths(), tier)) failed = true;
 
   if (failed) process.exit(1);
 }

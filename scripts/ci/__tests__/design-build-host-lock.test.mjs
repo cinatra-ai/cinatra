@@ -31,6 +31,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
 const SCRIPT = path.join(REPO_ROOT, "scripts", "ci", "design-build-host-lock.sh");
@@ -671,20 +672,25 @@ describe("scripts/ci/design-build-host-lock.sh without a lock", () => {
   );
 });
 
+const jobOf = (file, job) => parse(readFileSync(path.join(REPO_ROOT, ".github", "workflows", file), "utf8")).jobs[job];
+
 /** The Build step of a workflow as text, and the timeout of the job that holds it. */
 function buildStep(file) {
   const lines = readFileSync(path.join(REPO_ROOT, ".github", "workflows", file), "utf8").split("\n");
   const at = lines.findIndex((l) => /^\s*- name: Build \(standalone production server\)$/.test(l));
+  // The limit is read from the parsed job that holds the step, wherever that job is.
+  const { jobs } = parse(readFileSync(path.join(REPO_ROOT, ".github", "workflows", file), "utf8"));
+  const holders = Object.values(jobs).filter((j) => j.steps?.some((s) => s.name === "Build (standalone production server)"));
+  expect(holders, `${file}: one job holds the Build step`).toHaveLength(1);
   expect(at, `${file} has a Build (standalone production server) step`).toBeGreaterThan(-1);
   const indent = lines[at].match(/^(\s*)-/)[1];
   let end = at + 1;
   while (end < lines.length && !lines[end].startsWith(`${indent}- `) && (lines[end] === "" || lines[end].startsWith(`${indent} `))) {
     end += 1;
   }
-  const timeouts = lines.slice(0, at).filter((l) => /^\s+timeout-minutes: \d+$/.test(l));
   return {
     text: lines.slice(at, end).join("\n"),
-    jobTimeoutMinutes: Number(timeouts.at(-1)?.match(/(\d+)$/)[1]),
+    jobTimeoutMinutes: holders[0]["timeout-minutes"],
     others: lines.filter((l, i) => (i < at || i >= end) && l.includes("design-build-host-lock.sh") && !/^\s*#/.test(l)),
   };
 }
@@ -712,4 +718,36 @@ describe("the PIXEL Build steps run under the machine's design build lock", () =
       expect(wait).toBeLessThanOrEqual((step.jobTimeoutMinutes * 60) / 2);
     });
   }
+});
+
+// cinatra#8270: a silent checkout or test step ends at its own limit. Only the steps named here are read.
+describe("the step limits of the silent checkout and test steps (cinatra#8270)", () => {
+  const AGAIN = "Check out again (the first try did not finish)";
+  const CHECKOUTS = [
+    ["build-image.yml", "image"],
+    ["build-image.yml", "presence-degraded-agents-suite-2"],
+    ["dashboard-live-verify.yml", "smoke"],
+    ["design-visual-verify.yml", "pixel-diff"],
+  ];
+  const ROOT = "with only the required extensions (listed files must still fail)";
+  const TEST_STEPS = [
+    ["presence-degraded-root-suite-1", `Root unit suite, shard 1 of 2, ${ROOT}`, 25],
+    ["presence-degraded-root-suite-2", `Root unit suite, shard 2 of 2, ${ROOT}`, 25],
+    ["presence-degraded-agents-suite-1", "Agents unit suite with only the required extensions", 20],
+    ["presence-degraded-agents-suite-2", "Agents unit suite with only the required extensions", 20],
+  ];
+
+  it("the four named checkouts have a 2-minute limit and a repeat, and the four shard test steps 25 or 20 minutes", () => {
+    for (const [file, key] of CHECKOUTS) {
+      const job = jobOf(file, key);
+      expect(job.steps.find((s) => s.id === "checkout")?.["timeout-minutes"], `${file} ${key}: first try`).toBe(2);
+      expect(job.steps.find((s) => s.name === AGAIN), `${file} ${key}: repeat`).toBeDefined();
+      expect(job["timeout-minutes"], `${file} ${key}: job`).toBeGreaterThan(2);
+    }
+    for (const [key, name, minutes] of TEST_STEPS) {
+      const job = jobOf("build-image.yml", key);
+      expect(job.steps.find((s) => s.name === name)?.["timeout-minutes"], `${key}: ${name}`).toBe(minutes);
+      expect(job["timeout-minutes"], `${key}: job`).toBeGreaterThan(minutes);
+    }
+  });
 });

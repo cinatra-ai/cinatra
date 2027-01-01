@@ -53,8 +53,8 @@ if (typeof window !== "undefined" && typeof window.localStorage?.getItem !== "fu
 
 const THREAD_ID = "7a3c9e21-4b6d-4f80-9a12-3062a11c1ea5";
 const RUN_ID = "3062c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6e";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
-const SKILL_ID = "@cinatra-ai/blog-writing-skill:blog-writing";
+const PACKAGE = "@example/draft-writer-agent";
+const SKILL_ID = "@example/article-writing-skill:blog-writing";
 
 /** The run row, the park, the decision and the thread read, as the tape drives them. */
 const tape = vi.hoisted(() => ({
