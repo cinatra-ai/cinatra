@@ -647,7 +647,7 @@ describe("a step that fails after the callback was accepted", () => {
     expect((await arrive(reference)).outcome).toBe("activation_pending");
     expect(statuses()).toEqual(["ended", "active"]);
     market.faults.activate = [{ status: 503, code: "cinatra.temporarily_unavailable" }];
-    expect(await refresh()).toEqual({ status: "activation_pending" });
+    expect(await refresh()).toEqual({ status: "activation_pending", activationPending: true });
     expect((await refresh()).status).toBe("connected");
   });
 
@@ -858,7 +858,7 @@ describe("whoever writes holds the lease, and answers success only from its last
     takenOver();
     const rows = new Map(db.rows);
     const calls = market.calls.length;
-    expect(await read()).toEqual({ status: "activation_pending" });
+    expect(await read()).toEqual({ status: "activation_pending", activationPending: true });
     expect(db.rows).toEqual(rows);
     expect(market.calls.length).toBe(calls);
   });
@@ -1098,6 +1098,51 @@ describe("an old key that is still to be ended is told by every answer that name
     expect(await refresh()).toMatchObject({ status: "unreachable", oldNotEnded: true });
     expect(await refresh()).not.toHaveProperty("oldNotEnded");
     expect(await read()).not.toHaveProperty("oldNotEnded");
+  });
+});
+
+describe("the answer about the connection says everything the row still has open", () => {
+  /** A stored key of the kind asked for, made by the real flow on an emptied row. */
+  async function mint(account: string, activates: boolean) {
+    db.rows.delete(CONNECTION_KEY);
+    market.account = account;
+    market.faults.activate = activates ? [] : ["lost-before", "lost-before"];
+    await connect();
+    return (activates ? stored()!.active : stored()!.pending)!;
+  }
+
+  const yes = [false, true];
+  const rows = yes.flatMap((active) => yes.flatMap((waiting) => yes.map((listed) => ({ active, waiting, listed }))));
+
+  it.each(rows)("active $active, waiting $waiting, to be ended $listed", async ({ active, waiting, listed }) => {
+    const row = {
+      active: await mint("account-1", true),
+      pending: await mint("account-2", false),
+      replaced: [await mint("account-3", false)],
+    };
+    db.rows.set(
+      CONNECTION_KEY,
+      JSON.stringify({
+        active: active ? row.active : null,
+        pending: waiting ? row.pending : null,
+        replaced: listed ? row.replaced : [],
+      }),
+    );
+    const connection = {
+      accountName: "Name of account-1",
+      vendorState: "approved",
+      vendorNamespace: "@acme",
+      connectedAt: "2027-01-01T10:00:00Z",
+    };
+    const whole = {
+      ...(active ? { status: "connected", connection } : { status: waiting ? "activation_pending" : "not_connected" }),
+      ...(listed ? { oldNotEnded: true } : {}),
+      ...(waiting ? { activationPending: true } : {}),
+    };
+    expect(await read()).toEqual(whole);
+    // The marketplace takes neither the activation nor the end: the row stays as it is.
+    market.faults = { activate: ["lost-before"], end: ["lost-before"] };
+    expect(await refresh()).toEqual(whole);
   });
 });
 

@@ -365,14 +365,15 @@ async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> 
   return "oldNotEnded" in statusOf(row) ? "connected_old_not_ended" : "connected";
 }
 
-export type MarketplaceConnectionStatus =
+export type MarketplaceConnectionStatus = (
   | { status: "not_connected" | "activation_pending" }
-  | {
-      status: "connected" | "unreachable" | "staff_account";
-      connection: MarketplaceConnectionDetails;
-      /** A replaced or refused key is still to be ended. */
-      oldNotEnded?: true;
-    };
+  | { status: "connected" | "unreachable" | "staff_account"; connection: MarketplaceConnectionDetails }
+) & {
+  /** A replaced or refused key is still to be ended. */
+  oldNotEnded?: true;
+  /** A key is still waiting to be activated; a refresh may switch to its account. */
+  activationPending?: true;
+};
 
 const details = ({ accountName, vendorState, vendorNamespace, connectedAt }: MarketplaceConnectionDetails) => ({
   accountName,
@@ -381,14 +382,17 @@ const details = ({ accountName, vendorState, vendorNamespace, connectedAt }: Mar
   connectedAt,
 });
 
-/** The one answer about a row: every road that names the connection says this. */
+/** The one answer about a row, with everything it still has open. */
 function statusOf(
   record: Connection | null,
   status: "connected" | "unreachable" | "staff_account" = "connected",
 ): MarketplaceConnectionStatus {
-  if (!record?.active) return { status: record?.pending ? "activation_pending" : "not_connected" };
-  const oldNotEnded = record.replaced.length > 0 ? ({ oldNotEnded: true } as const) : {};
-  return { status, connection: details(record.active), ...oldNotEnded };
+  const open: Pick<MarketplaceConnectionStatus, "oldNotEnded" | "activationPending"> = {
+    ...(record?.replaced.length ? { oldNotEnded: true } : {}),
+    ...(record?.pending ? { activationPending: true } : {}),
+  };
+  if (!record?.active) return { status: record?.pending ? "activation_pending" : "not_connected", ...open };
+  return { status, connection: details(record.active), ...open };
 }
 
 /** The stored connection. Only reads: no lease, no write, no call to the marketplace. */
