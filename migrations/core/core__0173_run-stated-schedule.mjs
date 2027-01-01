@@ -1,4 +1,4 @@
-/** The time a person stated for a run, until they confirm a schedule (cinatra#7454).
+/** The time a person stated when a run was started (cinatra#7454). It is kept and sets nothing.
  *  Idempotent, like its twin in src/lib/drizzle-store.ts. */
 export const runStatedScheduleDdlSql = `
   ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS stated_schedule jsonb;

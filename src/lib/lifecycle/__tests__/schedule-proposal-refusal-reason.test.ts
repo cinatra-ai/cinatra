@@ -196,12 +196,12 @@ describe("every refusal records its stage, and still says only the one sentence"
 });
 
 it("names the open fields and the start tool of the conversation, and no words for the person -7454", async () => {
-  const proposeResult = { ok: false, reason: "needs_inputs", agent: "@example-org/sample-agent", open: ["topic"] };
+  const proposeResult = { ok: false, reason: "needs_inputs", agent: { packageName: "@example-org/sample-agent" }, open: ["topic"] };
   for (const [store, startTool] of [[GRANTED_WIDGET, "agent_named_start"], [{ userId: "person", orgId: "org" }, "agent_run"]] as const) {
     const { sentence } = await driveHandler({ store, toolInput: GOOD_INPUT, proposeResult });
     expect(JSON.parse(sentence)).toEqual({
-      reason: "needs_inputs", agent: "@example-org/sample-agent", openInputs: ["topic"], scheduled: false,
-      startTool, startArguments: ["packageName", "inputParams", "schedule"],
+      reason: "needs_inputs", openInputs: ["topic"], scheduled: false,
+      start: { tool: startTool, packageName: "@example-org/sample-agent", alsoPass: ["inputParams", "schedule"] },
     });
   }
 });

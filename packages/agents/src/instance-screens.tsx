@@ -4300,7 +4300,8 @@ export async function TriggerScreen({
         schedule they cannot currently see.
       */}
       <TriggerScreenClient
-        statedSchedule={run?.statedSchedule ?? null}
+        // A schedule on file is not the time that was stated first (cinatra#7454).
+        statedSchedule={trigger === null ? (run?.statedSchedule ?? null) : null}
         agentId={agentId}
         instanceId={instanceId}
         templateId={template.id}

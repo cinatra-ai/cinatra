@@ -243,11 +243,9 @@ export async function handleScheduleProposalRender(
       const widget = mcpRequestContextStorage.getStore()?.delegatedActor?.delegation === "public_site_widget";
       const facts = {
         reason: proposed.reason,
-        agent: proposed.agent,
         openInputs: proposed.open,
         scheduled: false,
-        startTool: widget ? "agent_named_start" : "agent_run",
-        startArguments: ["packageName", "inputParams", "schedule"],
+        start: { tool: widget ? "agent_named_start" : "agent_run", ...proposed.agent, alsoPass: ["inputParams", "schedule"] },
       };
       console.warn(`${SCHEDULE_PROPOSAL_REFUSAL_LOG_PREFIX} stage=${proposed.reason}`);
       return { content: [{ type: "text", text: JSON.stringify(facts) }], structuredContent: facts };

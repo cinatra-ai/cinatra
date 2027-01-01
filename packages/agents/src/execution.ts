@@ -5227,8 +5227,9 @@ async function runAgentBuilderExecutionJobInner(
   //
   // ONE MORE RUN OWES THE STEP (cinatra#7454): one that carries a stated time and
   // has no trigger row. Nobody has confirmed that time, so the run never starts
-  // without the step, also when no input was missing. Once a row exists the
-  // schedule has been answered, and its fire goes past this hand-off.
+  // without the step, also when no input was missing. A row that did not fire yet
+  // goes through the hand-off too, which arms the run for it. The fire itself, and
+  // "right after setup", go past it.
   //
   // THE ROW DECIDES, AND ONLY UNDER THE TRIGGER CLAIM (cinatra#6940). A schedule can
   // be set while the setup form is still open. The run is `pending_approval` then,
@@ -5237,8 +5238,11 @@ async function runAgentBuilderExecutionJobInner(
   // beside it can show a time that is already replaced. A save, a delete, a stop and
   // the schedule's own fire all decide under the same claim, so each comes wholly
   // before this hand-off, and the row it left decides, or wholly after it.
-  const owesStatedSchedule =
-    !segmentPlan && run.statedSchedule != null && (await readRunTriggerByRunId(runId)) === null;
+  let owesStatedSchedule = false;
+  if (!segmentPlan && run.statedSchedule != null) {
+    const row = await readRunTriggerByRunId(runId);
+    owesStatedSchedule = row === null || (row.triggerType !== "immediate" && row.releasedAt === null);
+  }
   if (data.resumedFromSetup === true || owesStatedSchedule) {
     const setupEnd: { runGoesOn?: boolean } = {};
     try {

@@ -88,7 +88,7 @@ export type ProposeScheduleResult =
   /** The assistant of the turn cannot start this agent; `sentence` says so. */
   | { ok: false; reason: "assistant_refused"; sentence: string }
   /** The agent asks for fields, so its form comes before any schedule (cinatra#7454). */
-  | { ok: false; reason: "needs_inputs"; agent: string; open: string[] }
+  | { ok: false; reason: "needs_inputs"; agent: { packageName: string } | { templateId: string }; open: string[] }
   | { ok: false; reason: ProposeRefusalReason };
 
 /**
@@ -149,7 +149,7 @@ async function mintProposal(
   const { resolveTemplateInputSchema, inputsWithoutAForm } = await import("./input-schema-resolver");
   const { open } = inputsWithoutAForm(await resolveTemplateInputSchema(template));
   if (open.length > 0 && (await mayStart(template, input))) {
-    return { ok: false, reason: "needs_inputs", agent: template.packageName ?? template.name, open };
+    return { ok: false, reason: "needs_inputs", agent: template.packageName ? { packageName: template.packageName } : { templateId: template.id }, open };
   }
 
   // A schedule with a past `runAt` would be refused at Confirm by the trigger
