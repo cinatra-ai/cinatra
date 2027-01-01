@@ -563,6 +563,9 @@ export interface HoldRunInput {
   waitGeneration?: number;
   /** cinatra#6469: the generation of the first dispatch this park belongs to; its edge carries it in the CAS. */
   attemptGeneration?: number;
+  /** cinatra#6469: runs in the transaction of the edge that parks a running run, while its row is locked. A
+   *  `stale_from_status` it throws refuses the park as a move of the run by another writer does. */
+  inTransaction?: (tx: typeof db) => Promise<void>;
   /** cinatra#5983: the park handles a sender's reply; its edge lands only while the run still holds that sender's
    *  token (`sendFence`, in the CAS). */
   sendFence?: import("./run-status").SendFence;
@@ -732,6 +735,13 @@ export async function holdRunForProducedReview(
   }
 }
 
+/** cinatra#6469: parks a running run with the end it is owed and asks nothing first. The release ends it once no review of
+ *  what it produced is open, also when there never was one. */
+export const parkRunForItsEnd = (
+  input: Omit<HoldRunInput, "stepResults" | "drain">,
+  authority: OrgWriteAuthority | undefined,
+): Promise<HoldRunOutcome> => parkRun({ ...input, stepResults: [] }, authority, "hold-check-failed");
+
 /** The run's own recorded step results, for a park whose caller carries none.
  *  Unreadable ⇒ null: the park still has to happen. It then leaves the column
  *  as it is, and the park's own column alone records the hold. */
@@ -874,6 +884,7 @@ async function parkRun(
           ...(input.resumeLeg ? { resumeLeg: input.resumeLeg } : {}),
           ...(input.attemptGeneration !== undefined ? { attemptGeneration: input.attemptGeneration } : {}),
           ...(input.sendFence ? { sendFence: input.sendFence } : {}),
+          ...(input.inTransaction ? { inTransaction: input.inTransaction } : {}),
         },
         authority,
       ),

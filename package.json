@@ -3,6 +3,10 @@
   "version": "0.1.8",
   "private": true,
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cinatra-ai/cinatra.git"
+  },
   "cinatra": {
     "apiVersion": "cinatra.ai/v1",
     "installProfiles": [
@@ -446,12 +450,14 @@
     "eslint-config-next": "16.5.3",
     "jsdom": "^30.0.0",
     "knip": "6.17.1",
+    "semver": "7.8.0",
     "server-only": "^0.0.1",
     "tailwindcss": "^4.3.1",
     "tar": "^8.2.3",
     "tsx": "^4.22.4",
     "typescript": "^6.0.3",
     "typescript7": "npm:typescript@7.0.2",
+    "validate-npm-package-name": "6.0.2",
     "vitest": "^4.1.10",
     "yaml": "^2.9.0"
   },
