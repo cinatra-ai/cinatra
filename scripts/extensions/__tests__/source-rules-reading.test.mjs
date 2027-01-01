@@ -60,6 +60,11 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a timer given one of two functions", 'setTimeout(onDone ?? noop, 1);\nexport const a = "process.env";'],
     ["a text beside a timer given a function that it keeps", 'setTimeout((pending = resolve), 1);\nexport const a = "process.env";'],
     ["a text beside a timer given nothing", 'setTimeout(null);\nsetTimeout(void 0);\nexport const a = "process.env";'],
+    ["a text beside a time limit made by shifting bits", 'socket.setTimeout(1000 << retry);\nexport const a = "process.env";'],
+    ["a text beside a time limit made by joining bits", 'socket.setTimeout(ms | 0);\nexport const a = "process.env";'],
+    ["a text beside a timer given a function bound on what a call returns", 'setTimeout(getHandlers().tick.bind(null), 1);\nexport const a = "process.env";'],
+    ["a text beside a time limit worked out by Math", 'socket.setTimeout(Math.min(30000, ms));\nexport const a = "process.env";'],
+    ["a text beside a time limit turned into a number", 'socket.setTimeout(Number(limit));\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
   });
@@ -148,6 +153,10 @@ describe("what the start file exports from", () => {
     ["an import given a name that is exported", 'import boot from "./boot";\nexport const register = boot;'],
     ["a member of an import given a name first", 'import * as boot from "./boot";\nconst register = boot.register;\nexport { register };'],
     ["a member taken out of an import", 'import * as boot from "./boot";\nexport const { register } = boot;'],
+    ["a member taken out of a member", 'import * as boot from "./boot";\nexport const { hooks: { register } } = boot;'],
+    ["a name given above its import", 'export const register = boot.register;\nimport * as boot from "./boot";'],
+    ["a member of an import named with import", 'import * as boot from "./boot";\nexport import register = boot.register;'],
+    ["a member named with import and then exported", 'import * as boot from "./boot";\nimport register = boot.hooks.register;\nexport { register };'],
     ["a re-export that a running file writes", 'await writeFile(target, \'export { register } from "./boot";\');\nawait import(target);'],
     ["a re-export of all under a name in a running file", 'export * as life from "./boot";\neval(source);'],
   ])("is read: %s", (_, entry) => {
@@ -230,6 +239,8 @@ describe("a text that is run is not only shown", () => {
     ["a timer that chooses between a function and a text", 'setTimeout(ready ? done : "process.env.A", 1);', ENV],
     ["a timer given a function or else a text", 'setTimeout(done ?? "process.env.A", 1);', ENV],
     ["a timer given what is made of a name", 'setTimeout(script.trim(), 1);\nexport const a = "process.env";', ENV],
+    ["a timer given a text that it keeps if it has none", 'setTimeout((code ||= "process.env.A"), 1);', ENV],
+    ["a timer given what a function named bind returns", 'setTimeout(bind(script), 1);\nexport const a = "process.env";', ENV],
     ["a timer called through call", 'setTimeout.call(window, "process.env.A", 1);', ENV],
     ["a timer bound to its text", 'window.setTimeout.bind(window, "process.env.A", 1)();', ENV],
     ["a timer given its text through apply", 'setTimeout.apply(window, ["process.env.A", 1]);', ENV],

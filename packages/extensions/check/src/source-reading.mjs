@@ -73,7 +73,10 @@ function walk(ts, roots, visit) {
   }
 }
 
-/** What by its look is no text to run: a function, a number, a name or member (`done`, `this.tick`), a `bind` of one, or a choice between these. */
+// Functions whose result is a number.
+const NUMBER_CALLS = new Set(["Number", "parseInt", "parseFloat"]);
+
+/** What by its look is no text to run: a function, a bound one too, a number or truth value, a name or member (`done`, `this.tick`), or a choice between these. */
 function isNoText(ts, node) {
   const at = unwrapped(ts, node);
   const kind = ts.SyntaxKind;
@@ -82,13 +85,17 @@ function isNoText(ts, node) {
   if ([kind.ThisKeyword, kind.SuperKeyword, kind.NullKeyword, kind.TrueKeyword, kind.FalseKeyword].includes(at.kind)) return true;
   if (ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at)) return isNoText(ts, at.expression);
   if (ts.isConditionalExpression(at)) return isNoText(ts, at.whenTrue) && isNoText(ts, at.whenFalse);
-  if (ts.isCallExpression(at)) return lastName(ts, at.expression) === "bind" && isNoText(ts, at.expression);
+  if (ts.isCallExpression(at)) {
+    const of = unwrapped(ts, at.expression);
+    if (ts.isIdentifier(of)) return NUMBER_CALLS.has(of.text);
+    return lastName(ts, of) === "bind" || (ts.isPropertyAccessExpression(of) && lastName(ts, of.expression) === "Math");
+  }
   if (!ts.isBinaryExpression(at)) return false;
   const operator = at.operatorToken.kind;
   if (operator === kind.EqualsToken) return isNoText(ts, at.right);
   if ([kind.QuestionQuestionToken, kind.BarBarToken, kind.AmpersandAmpersandToken].includes(operator)) return isNoText(ts, at.left) && isNoText(ts, at.right);
-  // These give a number; `+` may join texts.
-  return [kind.AsteriskToken, kind.AsteriskAsteriskToken, kind.SlashToken, kind.PercentToken, kind.MinusToken].includes(operator);
+  // `+` may join texts, and an assignment of a choice keeps one; every other operator gives a number or a truth value.
+  return ![kind.PlusToken, kind.PlusEqualsToken, kind.QuestionQuestionEqualsToken, kind.BarBarEqualsToken, kind.AmpersandAmpersandEqualsToken].includes(operator);
 }
 
 /** Whether `node`, the name of a timer, is what is called right there (`f(…)`, `a.f(…)`, `(0, a["f"])(…)`), or stands in a type. */
@@ -147,8 +154,8 @@ function importOf(ts, bound, node) {
   return ts.isIdentifier(at) ? bound.get(at.text) : undefined;
 }
 
-/** The names that a declaration of variables binds: `a`, or those taken out of it (`{ a, b }`). */
-const namesOf = (ts, name) => (ts.isIdentifier(name) ? [name.text] : name.elements.filter((e) => ts.isBindingElement(e) && ts.isIdentifier(e.name)).map((e) => e.name.text));
+/** The names that a declaration of variables binds: `a`, or those taken out of it (`{ a, b: { c } }`). */
+const namesOf = (ts, name) => (ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((e) => (ts.isBindingElement(e) ? namesOf(ts, e.name) : [])));
 
 /**
  * The names that `import … from "./…"` and `import … = require("./…")` bind, without those of types,
@@ -156,11 +163,8 @@ const namesOf = (ts, name) => (ts.isIdentifier(name) ? [name.text] : name.elemen
  */
 function relativeImports(ts, sf) {
   const bound = new Map();
+  // An import is bound before any statement runs, wherever it stands.
   for (const statement of sf.statements) {
-    for (const declaration of ts.isVariableStatement(statement) ? statement.declarationList.declarations : []) {
-      const from = declaration.initializer && importOf(ts, bound, declaration.initializer);
-      if (from !== undefined) for (const name of namesOf(ts, declaration.name)) bound.set(name, from);
-    }
     const required = requiredName(ts, statement);
     if (required !== null && RELATIVE_RE.test(required)) bound.set(statement.name.text, required);
     if (!ts.isImportDeclaration(statement) || !RELATIVE_RE.test(statement.moduleSpecifier.text ?? "")) continue;
@@ -169,6 +173,18 @@ function relativeImports(ts, sf) {
     const named = clause.namedBindings;
     const names = [clause.name, ...(!named ? [] : ts.isNamespaceImport(named) ? [named.name] : named.elements.filter((e) => !e.isTypeOnly).map((e) => e.name))];
     for (const name of names) if (name) bound.set(name.text, statement.moduleSpecifier.text);
+  }
+  for (const statement of sf.statements) {
+    // `import a = b.c`
+    if (ts.isImportEqualsDeclaration(statement) && !statement.isTypeOnly && !ts.isExternalModuleReference(statement.moduleReference)) {
+      let first = statement.moduleReference;
+      while (ts.isQualifiedName(first)) first = first.left;
+      if (bound.has(first.text)) bound.set(statement.name.text, bound.get(first.text));
+    }
+    for (const declaration of ts.isVariableStatement(statement) ? statement.declarationList.declarations : []) {
+      const from = declaration.initializer && importOf(ts, bound, declaration.initializer);
+      if (from !== undefined) for (const name of namesOf(ts, declaration.name)) bound.set(name, from);
+    }
   }
   return bound;
 }
@@ -196,10 +212,10 @@ function readTree(ts, sf, code) {
 
   walk(ts, [sf], (node) => {
     if (ts.isImportDeclaration(node)) moduleName(node.moduleSpecifier);
-    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      moduleName(node.moduleReference.expression);
-      // `export import a = require("./…")`
-      if (isExported(node)) reexport(requiredName(ts, node) ?? undefined);
+    else if (ts.isImportEqualsDeclaration(node)) {
+      if (ts.isExternalModuleReference(node.moduleReference)) moduleName(node.moduleReference.expression);
+      // `export import a = require("./…")`, `export import a = b.c`.
+      if (isExported(node)) reexport(imported.get(node.name.text));
     }
     // `export const a = b` of an import.
     else if (ts.isVariableStatement(node) && isExported(node)) {
