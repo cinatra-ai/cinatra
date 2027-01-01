@@ -60,6 +60,7 @@ const LAYERS = [
   '[data-slot="alert-dialog-content"]',
   '[data-slot="sheet-overlay"]',
   '[data-slot="sheet-content"]',
+  '[data-slot="sidebar"][data-mobile="true"]',
 ];
 
 /**
@@ -71,6 +72,7 @@ const HEADER_BAND = [
   '[data-slot="alert-dialog-overlay"]:where([data-state])',
   '[data-slot="sheet-overlay"]:where([data-state])',
   '[data-slot="sheet-content"]:where([data-side="left"], [data-side="right"])',
+  '[data-slot="sidebar"][data-mobile="true"]:where([data-side="left"], [data-side="right"])',
 ];
 
 /**
@@ -79,6 +81,13 @@ const HEADER_BAND = [
  * each pack.
  */
 const BANNER = '[data-slot="sidebar-container"]:where([data-side])';
+
+/**
+ * The header edge of the host: a page with the app shell has the header, so its
+ * lower edge is a value of the root. The rule sets that value and draws nothing
+ * on the slot.
+ */
+const HEADER_EDGE = ':root:has([data-slot="sidebar-inset"])';
 
 /**
  * The sidebar edge of the host: the state of the shell's sidebar sets the edge
@@ -221,7 +230,7 @@ describe("a host rule outside a layer on a component slot", () => {
     for (const part of parts(selector)) {
       if (part.includes('[data-theme="retro"]')) continue;
       if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
-      if (part === BANNER) continue;
+      if (part === BANNER || part === HEADER_EDGE) continue;
       if (part.includes(PLACED)) continue;
       if (parts(DIALOGS_CENTRED).includes(part) || parts(DIALOGS_LIMITED).includes(part)) continue;
       if (LAYERS.includes(part) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
@@ -273,6 +282,17 @@ describe("a host rule outside a layer on a component slot", () => {
     expect(faults).toEqual([]);
   });
 
+  // red-first-expect: holds no rule for
+  it("the lower edge of the app header is a value of the root, and a page without the app shell has no header in it", () => {
+    const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
+    for (const rule of [
+      "@layer base { :where(:root) { --app-header-edge: var(--banner-height, 0px); } }",
+      `${HEADER_EDGE} { --app-header-edge: calc(4rem + var(--banner-height, 0px)); }`,
+    ]) {
+      expect(css, `${HOST} holds no rule for ${rule}`).toContain(` ${rule}`);
+    }
+  });
+
   // red-first-expect: Object.is equality
   it("a header band rule of the host holds the top offset, the height of a panel, and nothing more", () => {
     const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "");
@@ -282,8 +302,8 @@ describe("a host rule outside a layer on a component slot", () => {
       const body = css.slice(css.indexOf("{", at) + 1, css.indexOf("}", at)).replace(/\s+/g, " ").trim();
       expect(body, rule).toBe(
         rule.includes("-overlay")
-          ? "top: calc(4rem + var(--banner-height, 0px));"
-          : "top: calc(4rem + var(--banner-height, 0px)); height: auto;",
+          ? "top: var(--app-header-edge);"
+          : "top: var(--app-header-edge); height: auto;",
       );
     }
   });
@@ -319,8 +339,8 @@ describe("a host rule outside a layer on a component slot", () => {
     const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
     for (const [rule, body] of [
       [DIALOGS, "left: calc(50% + var(--app-sidebar-edge, 0px) / 2); transition: left 200ms linear, width 200ms linear; overflow-wrap: break-word;"],
-      [DIALOGS_CENTRED, "top: calc(50% + (4rem + var(--banner-height, 0px)) / 2);"],
-      [DIALOGS_LIMITED, "max-height: calc(100% - 4rem - var(--banner-height, 0px) - 2rem); overflow-y: auto;"],
+      [DIALOGS_CENTRED, "top: calc(50% + var(--app-header-edge) / 2);"],
+      [DIALOGS_LIMITED, "max-height: calc(100% - var(--app-header-edge) - 2rem); overflow-y: auto;"],
       [
         `@media (width >= 48rem) { :root:has([data-slot="sidebar"][data-state] + [data-slot="sidebar-inset"]) :is(${DIALOGS})`,
         "width: calc(100% - var(--app-sidebar-edge) - 2rem);",
@@ -334,7 +354,7 @@ describe("a host rule outside a layer on a component slot", () => {
     }
     // The one dialog that is left out for its padding scrolls inside by itself.
     const upload = read("src/components/artifacts/library-upload.tsx");
-    expect(upload).toMatch(/<DialogContent className="flex max-h-\[calc\(100%-4rem-var\(--banner-height,0px\)-2rem\)\] max-w-xl flex-col gap-0 p-0">\s*\{dialog === "marketplace" \? <MarketplaceTabPanel \/>/);
+    expect(upload).toMatch(/<DialogContent className="flex max-h-\[calc\(100%-var\(--app-header-edge,0px\)-2rem\)\] max-w-xl flex-col gap-0 p-0">\s*\{dialog === "marketplace" \? <MarketplaceTabPanel \/>/);
     expect(upload).toContain('<div className="max-h-[50vh] overflow-y-auto">');
     // The auth library draws its dialogs from its own file, in the same slot.
     const library = "node_modules/@daveyplate/better-auth-ui/dist";

@@ -72,6 +72,8 @@ const registry = vi.hoisted(() => {
   };
 });
 vi.mock("../index", () => ({ extensionRegistry: registry }));
+// The reading of the new package before a reinstall has a test of its own (src/lib/__tests__/extension-reinstall-reading-7013.test.ts).
+vi.mock("@/lib/extension-reinstall-check", () => ({ withPackageReadBeforeReinstall: (_read: unknown, reinstall: () => Promise<unknown>) => reinstall() }));
 
 const installBatchMock = vi.hoisted(() =>
   vi.fn<(input: { packageName: string; version: string; actor: unknown }) => Promise<unknown>>(

@@ -426,7 +426,7 @@ describe("the pressed half of a segmented pair keeps its drawing while the contr
   ] as const;
 
   for (const pair of PAIRS) {
-    it(`${pair.name}: both halves are disabled and the pressed one is indigo with white ink`, async () => {
+    it(`${pair.name}: both halves are disabled and the pressed one uses the primary pair`, async () => {
       const { rows } = await renderCard(SETTLED, settled(pair.schedule, { canSave: false }));
       const halves = Array.from(rows.querySelectorAll(`[data-field="${pair.field}"]`)) as HTMLButtonElement[];
       expect(halves).toHaveLength(2);
@@ -434,20 +434,20 @@ describe("the pressed half of a segmented pair keeps its drawing while the contr
       const pressed = rows.querySelector(`[data-field="${pair.field}"][aria-pressed="true"]`);
       expect(pressed, "no pressed half").not.toBeNull();
       // The stock default variant has a hover fill of its own. The pressed
-      // half names the same indigo under `hover:`, so nothing paints over it.
-      expect(fills(pressed!)).toEqual(["bg-indigo-ink", "hover:bg-indigo-ink"]);
-      expect(pressed!.getAttribute("class")).toMatch(/(^|\s)text-indigo-ink-foreground(\s|$)/);
+      // half names the same primary fill under `hover:`, so nothing paints over it.
+      expect(fills(pressed!)).toEqual(["bg-primary", "hover:bg-primary"]);
+      expect(pressed!.getAttribute("class")).toMatch(/(^|\s)text-primary-foreground(\s|$)/);
       expect(modifiedInks(pressed!)).toEqual([]);
     });
 
-    it(`${pair.name}: the other half stands on the reserved surface while disabled`, async () => {
+    it(`${pair.name}: the other half is transparent while disabled`, async () => {
       const { rows } = await renderCard(SETTLED, settled(pair.schedule, { canSave: false }));
       const other = rows.querySelector(`[data-field="${pair.field}"][aria-pressed="false"]`);
       expect(other, "no unpressed half").not.toBeNull();
       expect((other as HTMLButtonElement).disabled).toBe(true);
       const f = fills(other!);
-      expect(f).toContain("bg-surface-strong");
-      expect(f).toContain("dark:bg-surface-strong");
+      expect(f).toContain("bg-transparent");
+      expect(f).toContain("dark:bg-transparent");
     });
 
     it(`${pair.name}: pressing a disabled half moves nothing`, async () => {

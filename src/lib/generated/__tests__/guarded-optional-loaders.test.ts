@@ -168,8 +168,6 @@ const EXPECTED: ReadonlyArray<{ map: string; key: string; resolution: "required"
   { map: "GENERATED_ARTIFACT_RENDERERS", key: "@cinatra-ai/audio-artifact::preview", resolution: "required" },
   { map: "GENERATED_ARTIFACT_RENDERERS", key: "@cinatra-ai/binary-artifact::detail", resolution: "required" },
   { map: "GENERATED_ARTIFACT_RENDERERS", key: "@cinatra-ai/binary-artifact::listRow", resolution: "required" },
-  { map: "GENERATED_ARTIFACT_RENDERERS", key: "@cinatra-ai/cms-snapshot-artifact::detail", resolution: "guardedOptional" },
-  { map: "GENERATED_ARTIFACT_RENDERERS", key: "@cinatra-ai/cms-snapshot-artifact::preview", resolution: "guardedOptional" },
   { map: "GENERATED_ARTIFACT_RENDERERS", key: "@cinatra-ai/crm-artifacts::detail", resolution: "guardedOptional" },
   { map: "GENERATED_ARTIFACT_RENDERERS", key: "@cinatra-ai/crm-artifacts::listRow", resolution: "guardedOptional" },
   { map: "GENERATED_ARTIFACT_RENDERERS", key: "@cinatra-ai/crm-artifacts::preview", resolution: "guardedOptional" },

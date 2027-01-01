@@ -18,18 +18,20 @@ export async function proxy(request: NextRequest) {
 
 // REQUEST BODIES. For an address the proxy runs for, Next.js keeps a copy of the
 // body and cuts it, without an error, at `experimental.proxyClientMaxBodySize`
-// (10 MB by default); the route handler then reads the cut body. The two upload
+// (10 MB by default); the route handler then reads the cut body. The three upload
 // addresses named first take larger bodies, so the proxy leaves them out. That
-// removes no protection: `guardAppRoute` passes both on untouched (they are on
+// removes no protection: `guardAppRoute` passes them on untouched (they are on
 // its public list), and such a route checks its caller itself.
 //
-// NO TEST FINDS A NEW ROUTE THAT ACCEPTS MORE THAN 10 MB. Whoever adds one has to
-// add its exact address, ending in `$`, to the matcher below and to the public
-// list of `guardAppRoute`, to check the caller in the route, and to enter the
-// address in src/lib/__tests__/proxy-body-limit.test.ts, which compares the
-// matcher as a whole. Otherwise the route reads a cut body.
+// Whoever adds a route that accepts more than that has to add its exact address,
+// ending in `$`, to the matcher below and to the public list of `guardAppRoute`,
+// to check the caller in the route, and to enter the address in
+// src/lib/__tests__/proxy-body-limit.test.ts, which compares the matcher as a
+// whole. Otherwise the route reads a cut body. That test fails for a whole number
+// of MiB above the proxy's limit, written in such a route or in a module it
+// imports; its header says what it does not read.
 //
 // The matcher has to stay a literal in this file: Next.js reads it at build time.
 export const config = {
-  matcher: ["/((?!api/artifacts/upload$|api/cli/extensions/submit$|_next/static|_next/image|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|txt|xml)$).*)"],
+  matcher: ["/((?!api/artifacts/upload$|api/cli/extensions/submit$|api/extensions/upload$|_next/static|_next/image|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|txt|xml)$).*)"],
 };

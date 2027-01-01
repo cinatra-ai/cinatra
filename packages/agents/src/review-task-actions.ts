@@ -3,7 +3,7 @@ import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { randomUUID } from "node:crypto";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
 import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
-import { assertNoOpenPublishDecision, publishHoldFault } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, publishHoldFault, runWaitsAtPublishDecision } from "./publish-decision-actions";
 
 import { sql, type SQL } from "drizzle-orm";
 
@@ -42,7 +42,7 @@ import {
   givePauseBackOnHoldFault,
   settleSendOrDescribe,
 } from "./run-resume-under-claim";
-import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest } from "./agent-run-hitl-prompts";
+import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest, type AnswerGiver } from "./agent-run-hitl-prompts";
 // cinatra#1939 wave 2 (§7.1): the guarded setup-resume writer — the setup-*
 // inputParams-merge + pending_approval->queued CAS now runs inside the org-write
 // kernel guard instead of directly on the module `db` (owner ruling 2026-07-26,
@@ -287,6 +287,8 @@ export async function approveReviewTaskInternal(
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
   options?: { readListAgain: true },
+  /** cinatra#6472: only an entry that a person in Cinatra answers through says `person`. */
+  answeredBy: AnswerGiver = "service",
 ): Promise<void> {
   // When an `actorContext` is supplied the helper is reached from a
   // caller-class-only authenticated entry point (the A2A resume route), so it
@@ -388,6 +390,19 @@ export async function approveReviewTaskInternal(
         runId,
         currentStatus: run.status,
         message: `Setup approval rejected: run ${runId} is not pending_approval (current status: ${run.status})`,
+      });
+    }
+
+    // cinatra#6469: the status alone does not say that the run waits at its setup. A run that waits for the review of its
+    // output, or at a publish decision, asks no setup question: only that review or that decision lets it go on.
+    const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
+    const waitsElsewhere = isParkedOnProducedReview(run)
+      || await runWaitsAtPublishDecision(run).catch((err: unknown) => { throw publishHoldFault(err); });
+    if (waitsElsewhere) {
+      throw new GateNotPendingError({
+        runId,
+        currentStatus: run.status,
+        message: `Setup approval rejected: run ${runId} does not wait at its setup (current status: ${run.status})`,
       });
     }
 
@@ -800,6 +815,7 @@ export async function approveReviewTaskInternal(
       runId,
       inputParamsMerge,
       sessionAuthorityFromResolvedRole(run.orgId, setupRole),
+      { readAt: { pauseGeneration: run.pauseGeneration } },
     );
 
     // cinatra#3585 — A FRESH JOB ID PER CONFIRMATION, NEVER ONE A RUN CAN
@@ -958,6 +974,16 @@ export async function approveReviewTaskInternal(
         runId: run.id,
         currentStatus: run.status,
         message: `WayFlow approval rejected: run ${run.id} is not pending_approval (status: ${run.status})`,
+      });
+    }
+    // A run that waits for the review of its output still names the task of its last question. That question is answered,
+    // and only the review lets the run go on. A run parked after this read has another pause generation: the claim refuses it.
+    const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
+    if (isParkedOnProducedReview(run)) {
+      throw new GateNotPendingError({
+        runId: run.id,
+        currentStatus: run.status,
+        message: `WayFlow approval rejected: gate ${taskId} on run ${run.id} is no longer the pause the run waits at`,
       });
     }
     // cinatra#2485 C — same install-scope gate as the setup- branch above, and
@@ -1282,6 +1308,7 @@ export async function approveReviewTaskInternal(
         submittedValues,                                // null when no structured payload at all
         schemaSnapshot: schemaSnapshot ?? null,
         excluded: trimmedNote.length === 0,             // Pattern 4(b): autosave skips bare-approval rows
+        answeredBy,
       }).catch((e) => {
         // The first argument of a console call is a CONSTANT: a caller-derived
         // value in it is read as a format string, not as text (cinatra#3423).

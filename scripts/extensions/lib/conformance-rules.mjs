@@ -29,6 +29,20 @@ setTypeScriptParserLoader(() => createRequire(import.meta.url)("typescript"));
 // ---------------------------------------------------------------------------
 
 /**
+ * The agents whose caller always fills a hidden input, for `flow.hidden-input-not-supplied`:
+ * a copy of OAS_RUNTIME_014_EXEMPTIONS (scripts/extensions/platform-supplied-flow-inputs.mjs,
+ * which gives the reason of each). The check of an extension repository checks out this file
+ * and not that one; scripts/extensions/__tests__/agent-flow-written-rules.test.mjs fails when the
+ * two differ.
+ */
+export const HIDDEN_INPUTS_FILLED_BY_CALLERS = Object.freeze({
+  "@cinatra-ai/email-drafting-agent": Object.freeze(["campaignId", "confirmedRecipients"]),
+  "@cinatra-ai/email-follow-up-agent": Object.freeze(["campaignId"]),
+  "@cinatra-ai/email-test-delivery-agent": Object.freeze(["campaignId"]),
+  "@cinatra-ai/context-selection-agent": Object.freeze(["parentPackageName", "parentRunId", "slotId"]),
+});
+
+/**
  * Deny-by-default source rules (cinatra#981 node:fs ban, cinatra#982
  * process.env ban). Each entry is `"<packageName>:<posix-relative-path>"` —
  * an explicit, auditable, single-place exception list rather than a
@@ -342,6 +356,7 @@ export function loadLiveRules(sdkRepoRoot) {
     "LLM_PROVIDER_ABI_VERSION",
   );
   const llmProviderIdPattern = extractStringConst(llmProviderContractSrc, "LLM_PROVIDER_ID_PATTERN");
+  const llmProviders = extractStringArrayConst(llmProviderContractSrc, "LLM_PROVIDERS");
   const llmCapabilities = extractStringArrayConst(llmProviderContractSrc, "LLM_CAPABILITIES");
   const nativeMcpStatuses = extractStringArrayConst(llmProviderContractSrc, "NATIVE_MCP_STATUSES");
   const mcpApprovalModes = extractStringArrayConst(llmProviderContractSrc, "MCP_APPROVAL_MODES");
@@ -407,6 +422,9 @@ export function loadLiveRules(sdkRepoRoot) {
   if (!llmProviderIdPattern) {
     return { ok: false, missing: [], derivationFailed: "LLM_PROVIDER_ID_PATTERN" };
   }
+  if (!llmProviders || llmProviders.length === 0) {
+    return { ok: false, missing: [], derivationFailed: "LLM_PROVIDERS" };
+  }
   if (!llmCapabilities || llmCapabilities.length === 0) {
     return { ok: false, missing: [], derivationFailed: "LLM_CAPABILITIES" };
   }
@@ -452,12 +470,14 @@ export function loadLiveRules(sdkRepoRoot) {
     chatViewsAbiVersion,
     llmProviderAbiVersion,
     llmProviderIdPattern,
+    llmProviders,
     llmCapabilities,
     nativeMcpStatuses: new Set(nativeMcpStatuses),
     mcpApprovalModes: new Set(mcpApprovalModes),
     llmSkillDeliveryTransports: new Set(llmSkillDeliveryTransports),
     sdkExtensionsExports: Object.keys(sdkExtensionsPkg.exports ?? {}),
     sdkUiExports: Object.keys(sdkUiPkg.exports ?? {}),
+    hiddenInputsFilledByCallers: HIDDEN_INPUTS_FILLED_BY_CALLERS,
   };
 }
 

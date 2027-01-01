@@ -163,6 +163,11 @@ vi.mock("../../../packages/skills/src/agent-skill-assignment-sources", () => ({
   readPackageKindSource: async (name: string) => (bridge.installed.includes(name) ? "agent" : packs().has(name) ? "skill" : null),
   isAssistantPackageSource: async () => false,
 }));
+// cinatra#5957: this file has no table of picks; nothing was picked as context for the runs here.
+vi.mock("@/lib/artifacts/run-context-selections-store", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readRunContextAnswers: () => [],
+}));
 vi.mock("@/lib/database", async () => ({
   ...(await vi.importActual<Record<string, unknown>>("@/lib/database")),
   // By the conditions of its query: the agent's name as it was saved, and the scopes asked for.

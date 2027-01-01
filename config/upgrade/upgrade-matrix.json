@@ -64,9 +64,9 @@
       "migrationMechanism": "logical-dump-restore",
       "appManagedSchema": true,
       "upstreamDictated": true,
-      "baselinePin": { "image": "postgres:17-alpine@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73", "major": "17", "digest": "sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73" },
+      "baselinePin": { "image": "postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325", "major": "17", "digest": "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325" },
       "coupledAppImages": [
-        { "image": "nangohq/nango-server:hosted@sha256:d37c3d60d5114658865ade5e1dc243e0bf994c27e9938935386dc9174d7c43f7", "major": "hosted", "digest": "sha256:d37c3d60d5114658865ade5e1dc243e0bf994c27e9938935386dc9174d7c43f7" }
+        { "image": "nangohq/nango-server:hosted@sha256:333cd06e3618e147f53662bdf530321eadaaca1122dbcc81709f9d059ec77de4", "major": "hosted", "digest": "sha256:333cd06e3618e147f53662bdf530321eadaaca1122dbcc81709f9d059ec77de4" }
       ],
       "notes": "Nango's own Postgres. Nango runs its OWN schema migrations at boot; the platform ledger does not cover it. nango-server is therefore a coupled app image: it owns no volume but migrates THIS data dir at boot, so its pin is drift-checked alongside the engine. HELD at 17 (Nango upstream reference compose pins 16, so 17 is already a validated divergence; 18 is unvalidated by upstream). Keeps the legacy .../data mount while <=17. The pre-baseline pg15 nango volume is a case exception (cinatra#1417), not a widening of the general baseline.",
       "transitions": [
@@ -205,7 +205,7 @@
       "migrationMechanism": "discard-recreate",
       "appManagedSchema": false,
       "upstreamDictated": false,
-      "baselinePin": { "image": "verdaccio/verdaccio:6@sha256:fcd45478bff37ec37100eb328fcb4d034cff3e904868d4f30e10a3db14a80ab9", "major": "6", "digest": "sha256:fcd45478bff37ec37100eb328fcb4d034cff3e904868d4f30e10a3db14a80ab9" },
+      "baselinePin": { "image": "verdaccio/verdaccio:6@sha256:c6b0554b572ab2a4a31c15858912cbe84dab5969f7613b96bd65ec038468fa93", "major": "6", "digest": "sha256:c6b0554b572ab2a4a31c15858912cbe84dab5969f7613b96bd65ec038468fa93" },
       "notes": "Dev npm registry (package storage). Ephemeral dev cache of published extension tarballs; discard-recreate on any bump (re-publish repopulates it). 6.7.4 is the latest stable line; 7 is prerelease-only, so no major is offered.",
       "transitions": [
         { "from": "6", "to": "6", "supported": true, "mechanism": "discard-recreate", "skippedMajor": "n-a", "downgrade": false, "notes": "Baseline hold; digest-pinned. A future 7 major re-enters its own lane." }

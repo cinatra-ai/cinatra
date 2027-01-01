@@ -50,6 +50,7 @@ type Resolver = typeof import("@/lib/chat-route-resolver");
 
 let admin: Client;
 let store: Store;
+let snapshot: typeof import("@/lib/assistant-thread-snapshot");
 let resolver: Resolver;
 
 function entry(over: Partial<AssistantRegistryEntry> & { packageName: string }): AssistantRegistryEntry {
@@ -81,19 +82,19 @@ function depsFor(actor: UnboundThreadActor): ChatRouteResolverDeps {
     readVisibleRegistry: async () => REGISTRY,
     authorizeInstance: async () => true,
     resolveThreadIdBySlug: async (pkg, instanceId, titleSlug) =>
-      store.getAssistantThreadBySlug(pkg, instanceId, titleSlug)?.id ?? null,
+      (await snapshot.getAssistantThreadBySlug(pkg, instanceId, titleSlug))?.id ?? null,
     resolveThreadIdById: async (pkg, instanceId, threadId) =>
-      store.getAssistantThreadByIdInContainer(pkg, instanceId, threadId)?.id ?? null,
+      (await snapshot.getAssistantThreadByIdInContainer(pkg, instanceId, threadId))?.id ?? null,
     resolveUnboundThreadIdById: async (threadId) => {
-      const t = store.getOwnedUnboundAssistantThreadById(threadId, actor);
+      const t = await snapshot.getOwnedUnboundAssistantThreadById(threadId, actor);
       if (!t) return null;
-      store.repairImplicitDefaultThreadBinding(t.id, actor);
+      await snapshot.repairImplicitDefaultThreadBinding(t.id, actor);
       return t.id;
     },
     resolveUnboundThreadIdBySlug: async (titleSlug) => {
-      const t = store.getOwnedUnboundAssistantThreadBySlug(titleSlug, actor);
+      const t = await snapshot.getOwnedUnboundAssistantThreadBySlug(titleSlug, actor);
       if (!t) return null;
-      store.repairImplicitDefaultThreadBinding(t.id, actor);
+      await snapshot.repairImplicitDefaultThreadBinding(t.id, actor);
       return t.id;
     },
   };
@@ -140,6 +141,7 @@ beforeAll(async () => {
     true;
 
   store = await import("@/lib/assistant-thread-store");
+  snapshot = await import("@/lib/assistant-thread-snapshot");
   resolver = await import("@/lib/chat-route-resolver");
 }, 60_000);
 
@@ -293,8 +295,8 @@ describeDb("AC3 — the container-security property holds", () => {
     expect((await row(id)).assistant_package).toBe("");
 
     // The direct store primitives refuse them too (not just the route).
-    expect(store.getOwnedUnboundAssistantThreadById(id, STRANGER)).toBeNull();
-    expect(store.repairImplicitDefaultThreadBinding(id, STRANGER)).toBe(false);
+    expect(await snapshot.getOwnedUnboundAssistantThreadById(id, STRANGER)).toBeNull();
+    expect(await snapshot.repairImplicitDefaultThreadBinding(id, STRANGER)).toBe(false);
     expect((await row(id)).assistant_package).toBe("");
   });
 
@@ -417,7 +419,7 @@ describeDb("AC3b — what the repair DELIBERATELY changes (codex round-1)", () =
     expect(afterStranger.kind).toBe("resolved");
     if (afterStranger.kind === "resolved") expect(afterStranger.threadId).toBe(id);
     // The stranger still cannot CLAIM or re-point anything.
-    expect(store.repairImplicitDefaultThreadBinding(id, STRANGER)).toBe(false);
+    expect(await snapshot.repairImplicitDefaultThreadBinding(id, STRANGER)).toBe(false);
     expect((await row(id)).assistant_package).toBe(DEFAULT_PACKAGE);
   });
 });
@@ -441,7 +443,7 @@ describeDb("AC4 — the repair is idempotent and hands over to the ordinary path
     expect(second.kind).toBe("resolved");
     if (second.kind === "resolved") expect(second.threadId).toBe(id);
 
-    expect(store.repairImplicitDefaultThreadBinding(id, OWNER)).toBe(false); // no-op now
+    expect(await snapshot.repairImplicitDefaultThreadBinding(id, OWNER)).toBe(false); // no-op now
     expect(await row(id)).toEqual(first);
   });
 });

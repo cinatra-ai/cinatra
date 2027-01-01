@@ -39,6 +39,7 @@ import { recordServingImplementation } from "@/lib/extension-capabilities-regist
 import {
   mintLoadedExtensionIdentity,
   promoteBundledExtensionIdentity,
+  recordBundledCopyStarted,
   type LoadedExtensionIdentity,
 } from "@/lib/extension-capabilities-registry";
 // cinatra#4893: when a load attempt counts as registered.
@@ -299,12 +300,15 @@ async function activateBundledRecords(records: readonly LoaderRecord[]): Promise
       }
     }),
   );
-  for (const [packageName, identity] of minted) {
+  for (const { packageName } of records) {
     const own = results.filter((r) => r.packageName === packageName);
     const activated =
       own.some((r) => r.status === "registered" || r.status === "bootstrapped") &&
       !own.some((r) => r.status === "failed");
-    if (activated) promoteBundledExtensionIdentity(identity);
+    if (!activated) continue;
+    recordBundledCopyStarted(packageName);
+    const identity = minted.get(packageName);
+    if (identity) promoteBundledExtensionIdentity(identity);
   }
   return results;
 }
@@ -392,6 +396,12 @@ export async function reactivateBundledFallbackInProcess(
     if (!record) {
       return { ok: false as const, reason: "this package does not ship in the image" };
     }
+    // cinatra#7137: the built-in version is served again, so its category is asked first.
+    const { builtInCategoryProblem } = await import("@cinatra-ai/extensions/dependency-closure");
+    const taken = await builtInCategoryProblem(packageName).catch(
+      (err) => `its category could not be checked (${err instanceof Error ? err.message : String(err)})`,
+    );
+    if (taken) return { ok: false as const, reason: taken };
     if (typeof record.serverEntry !== "string" || record.serverEntry.length === 0) {
       // Nothing to register: a metadata-only bundled record is served from the
       // manifest, so archiving the override already restored it.

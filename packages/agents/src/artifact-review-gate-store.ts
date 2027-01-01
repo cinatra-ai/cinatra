@@ -752,7 +752,7 @@ export async function readRunReviewSlot(
   // the marker, so the reading and the writing cannot drift into two ideas of
   // what a park is.
   const [run] = await db
-    .select({ status: agentRuns.status, stepResults: agentRuns.stepResults })
+    .select({ status: agentRuns.status, stepResults: agentRuns.stepResults, producedReviewPark: agentRuns.producedReviewPark })
     .from(agentRuns)
     .where(eq(agentRuns.id, runId))
     .limit(1);
@@ -1127,6 +1127,8 @@ export async function commitReviewDecision(
             rendererKind: r.rendererProvenance.kind,
             rendererPackage: r.rendererProvenance.packageName,
             rendererDigest: r.rendererProvenance.digest,
+            // A text column cannot store U+0000, and no note may make the decision fail on it.
+            note: plan.comment?.replaceAll("\u0000", "").trim() || null,
           })),
         )
         .onConflictDoNothing({
@@ -1140,9 +1142,8 @@ export async function commitReviewDecision(
     }
 
     // THE NOTE ITSELF (cinatra#3080: "Comment records the note and changes
-    // nothing else"). The audit row records THAT a comment was filed; it has no
-    // body column, so once the Comment→changes_requested overload is gone a note
-    // filed from the floor would land nowhere. It is recorded here, on the gate's
+    // nothing else"). The audit row keeps the words with the decision
+    // (cinatra#7513). A comment is also recorded here, on the gate's
     // own zero-authority advisory seam: gate-bound, provenance-stamped,
     // STRUCTURALLY decision-free (the table carries no disposition), idempotent
     // per (gate, key). The key IS the decision fingerprint, which already covers
@@ -1587,6 +1588,55 @@ export async function clearOtherResumeClaimsInRunTx(
 }
 
 /**
+ * The latest decision of these gates, when the flow never received it: its
+ * intent has no recorded task. The delivery closes an intent when it finds the
+ * run stopped, so a closed intent without a task is one of them (cinatra#7462).
+ */
+export async function readUndeliveredDecision(
+  gateIds: readonly string[],
+  executor: GateStoreExecutor = db,
+): Promise<string | null> {
+  if (gateIds.length === 0) return null;
+  const [latest] = await executor
+    .select({ gateId: artifactReviewResumeOutbox.gateId, result: artifactReviewResumeOutbox.resumeTaskResult })
+    .from(artifactReviewResumeOutbox)
+    .where(inArray(artifactReviewResumeOutbox.gateId, [...gateIds]))
+    .orderBy(desc(artifactReviewResumeOutbox.createdAt), desc(artifactReviewResumeOutbox.gateId))
+    .limit(1);
+  return latest && latest.result === null ? latest.gateId : null;
+}
+
+/**
+ * Hand such a decision to the delivery again, in the transaction that reopens
+ * the run (cinatra#7462). The lease goes, so a delivery that still holds the old
+ * one can neither send nor close it.
+ */
+export async function rearmUndeliveredDecision(executor: GateStoreExecutor, gateId: string): Promise<boolean> {
+  const rearmed = await executor
+    .update(artifactReviewResumeOutbox)
+    .set({
+      status: "pending", attempts: 0, leaseToken: null, leaseExpiresAt: null,
+      runClaimedAt: null, deadLetteredAt: null, updatedAt: sql`now()`,
+    })
+    .where(and(eq(artifactReviewResumeOutbox.gateId, gateId), isNull(artifactReviewResumeOutbox.resumeTaskResult)))
+    .returning({ gateId: artifactReviewResumeOutbox.gateId });
+  return rearmed.length === 1;
+}
+
+/**
+ * Close the leased intent of a run that is still stopped, under the lock on the
+ * run's row that Resume takes before it reads the review (cinatra#7462). So
+ * either Resume sees the closed intent and arms it again, or this sees the
+ * reopened run and closes nothing. Null when the run is no longer stopped.
+ */
+export async function closeIntentOfStoppedRun(runId: string, gateId: string, leaseToken: string): Promise<boolean | null> {
+  return withRunDecisionLock(runId, async (tx) => {
+    const [run] = await tx.select({ status: agentRuns.status }).from(agentRuns).where(eq(agentRuns.id, runId));
+    return run?.status === "stopped" ? markResumeIntentDelivered(gateId, leaseToken, tx) : null;
+  });
+}
+
+/**
  * Leave a leased intent for a later lease (cinatra#3745). The delivery found
  * another driver holding the run with no witness that this gate's resume was
  * delivered, so it decides nothing now: a claim that fails before its dispatch
@@ -1969,6 +2019,8 @@ export interface ReviewAuditRowRead {
   rendererKind: string;
   rendererPackage: string | null;
   rendererDigest: string | null;
+  /** The reviewer's note; null when none was written or the row is older than the column. */
+  note: string | null;
 }
 
 export async function readGateAuditRows(gateId: string): Promise<ReviewAuditRowRead[]> {
@@ -1988,6 +2040,7 @@ export async function readGateAuditRows(gateId: string): Promise<ReviewAuditRowR
     rendererKind: r.rendererKind,
     rendererPackage: r.rendererPackage,
     rendererDigest: r.rendererDigest,
+    note: r.note,
   }));
 }
 

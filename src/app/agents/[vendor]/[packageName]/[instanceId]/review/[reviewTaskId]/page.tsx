@@ -303,8 +303,8 @@ export default async function AgentRunReviewPage({
     reviewTaskId,
     actorCtx,
     // WAVE 3 of `PLAN: Agents Lifecycle (D) — Review` (cinatra#3091): the
-    // content channel, so "the json, cms-snapshot and text displays draw
-    // through the content channel on EVERY host" — this one included. The byte
+    // content channel, so the json and text displays draw through the content
+    // channel on EVERY host — this one included. The byte
     // road stays the session routes here: they work under a cookie and they are
     // the narrower grant.
     roads: firstPartyReviewSurfaceRoads(),

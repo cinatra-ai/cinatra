@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 import { codeKey, flowKey, readRecorded, REASONED, SECTIONS } from "../../packages/extensions/check/src/agent-flow-recorded.mjs";
-import { listRows, readSteps, stepsWithoutItem } from "../../packages/extensions/check/src/agent-flow-steps.mjs";
+import { itemRowFaults, listRows, readSteps, stepsWithoutItem } from "../../packages/extensions/check/src/agent-flow-steps.mjs";
 import { ScannerError } from "../../packages/extensions/check/src/conformance-rules.mjs";
 import { packCheckout, packFiles, pinnedPacks, readPinnedJson } from "./lib/assert-extensions-cloned.mjs";
 import { compareFloorWithBase, readFileAtBase } from "./lib/floor-base-guard.mjs";
@@ -38,6 +38,7 @@ export const ISSUE = "cinatra#7909";
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const GATE_REL = "scripts/audit/lifecycle-content-gate.mjs";
 export const RECORDED_REL = "scripts/audit/lifecycle-content-gate.recorded.json";
+export const PERMITS_REL = "scripts/audit/lifecycle-content-gate.permits.json";
 export const BASE_VAR = "LIFECYCLE_CONTENT_BASE";
 const TAG = `[${GATE}]`;
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
@@ -174,7 +175,8 @@ export function scanCode(root) {
  * The pinned packs' flow files that declare list rows, `{ pack, file, count }`; the
  * review and publish steps a flow comes back to, `{ pack, file, step }`; two such
  * steps of one kind in one run, `{ pack, file, first, second }`; the publish
- * steps that show no item, `{ pack, file, step }`; and the packs not read.
+ * steps that show no item, `{ pack, file, step }`; the item rows that nothing fills, as text, and
+ * those whose item the step does not send, `{ pack, file, step, input }`; and the packs not read.
  */
 export function scanFlows(root) {
   if (!existsSync(join(root, "extensions"))) throw new ScannerError("no extensions/ tree: run `node scripts/ci/sync-dev-extensions.mjs --pinned` first");
@@ -184,6 +186,8 @@ export function scanFlows(root) {
   const returns = [];
   const pairs = [];
   const withoutItem = [];
+  const notFilled = [];
+  const notSent = [];
   const twice = [];
   const notRead = [];
   const packs = pinnedPacks(root);
@@ -207,21 +211,65 @@ export function scanFlows(root) {
       for (const step of steps.returns) returns.push({ pack: name, file: e.rel, step });
       for (const two of steps.pairs) pairs.push({ pack: name, file: e.rel, ...two });
       for (const step of stepsWithoutItem(parsed)) withoutItem.push({ pack: name, file: e.rel, step });
+      const rows = itemRowFaults(parsed);
+      for (const { step, input, why } of rows.notFilled) notFilled.push(`${name} :: ${e.rel} :: ${step}, row input ${input} (${why})`);
+      for (const row of rows.notSent) notSent.push({ pack: name, file: e.rel, ...row });
     }
   }
-  return { items, returns, pairs, withoutItem, twice, notRead: notRead.sort(), counts };
+  return { items, returns, pairs, withoutItem, notFilled, notSent, twice, notRead: notRead.sort(), counts };
 }
+
+const growthLine = (section, key, from, to) => `${section} ${key} (${from} on the base, ${to} now)`;
+
+const PERMIT_ROW_KEYS = "file,from,issue,pack,to";
+
+/**
+ * The one growth the row of a record allows, as the line `recordedGrowth` prints
+ * for it: this pack, this file, this old and this new count of list rows. Only a
+ * count under `flows` has this road. Throws for a row that is not of the form.
+ */
+export function permittedGrowth(row) {
+  if (row === null || typeof row !== "object" || Array.isArray(row) || Object.keys(row).sort().join() !== PERMIT_ROW_KEYS) {
+    throw new Error("a row carries exactly pack, file, from, to and issue");
+  }
+  const { pack, file, from, to, issue } = row;
+  if (typeof pack !== "string" || !pack || typeof file !== "string" || !file) throw new Error("a row names its pack and its file");
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to <= from) {
+    throw new Error('"from" and "to" are counts, and "to" is the higher one');
+  }
+  if (typeof issue !== "string" || !/^cinatra#[1-9]\d*$/.test(issue)) throw new Error('"issue" names the issue as cinatra#<n>');
+  return growthLine("flows", flowKey(row), from, to);
+}
+
+/** The growths a record may still stand for: every way up to the count an entry under `flows` has now. */
+const standingGrowth = (recorded) =>
+  (Array.isArray(recorded?.flows) ? recorded.flows : []).flatMap((e) =>
+    Array.from({ length: e.count }, (_, from) => growthLine("flows", flowKey(e), from, e.count)),
+  );
+
+/** The record road of `floor-base-guard.mjs` for the counts of list rows. */
+const FLOW_PERMITS = Object.freeze({
+  path: PERMITS_REL,
+  list: "flows",
+  rowKey: permittedGrowth,
+  keyOfGrowth: (line) => line,
+  rowsOf: standingGrowth,
+  road:
+    `A count under "flows" grows only with its record in ${PERMITS_REL}, ` +
+    `{ "list": "flows", "row": { "pack", "file", "from", "to", "issue" }, "reason", "pr" }, ` +
+    `and only for a list row that feeds a call which takes its values from a list row. A count under "code" never grows.`,
+});
 
 /**
  * The growth of the recorded list against the base's copy: a new entry or a higher
- * count. `returns`, `pairs` and `withoutItem` are not compared: a new entry there needs a reason instead.
+ * count. `returns`, `pairs`, `withoutItem` and `notSent` are not compared: a new entry there needs a reason instead.
  */
 export function recordedGrowth(base, head) {
   const out = [];
   for (const [s, keyOf] of SECTIONS) {
     const have = new Map((Array.isArray(base?.[s]) ? base[s] : []).map((e) => [keyOf(e), e.count]));
     for (const e of Array.isArray(head?.[s]) ? head[s] : []) {
-      if (!(e.count <= have.get(keyOf(e)))) out.push(`${s} ${keyOf(e)} (${have.get(keyOf(e)) ?? 0} on the base, ${e.count} now)`);
+      if (!(e.count <= have.get(keyOf(e)))) out.push(growthLine(s, keyOf(e), have.get(keyOf(e)) ?? 0, e.count));
     }
   }
   return out.sort();
@@ -256,6 +304,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
     grown: recordedGrowth,
     repoRoot,
     env,
+    permits: FLOW_PERMITS,
   });
   let guardOk = guard.ok;
   if (!guard.ok && guard.status === "unreadable" && guard.ref) {
@@ -309,6 +358,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
   fail("one name of a flow leads to two different components. The runtime refuses a name that it loads twice", flows.twice, "+");
   const [returned, paired] = [unlisted(REASONED[0], "comes back to one review or publish step"), unlisted(REASONED[1], "one run can pass both")];
   const noItem = unlisted(REASONED[2], "shows no item");
+  const unsent = unlisted(REASONED[3], "the step does not send it");
   fail(
     "a flow can reach one review or publish step more than once. One item gets one review and one publish card, in one whole revision. " +
       `When the flow has to come back, for example with a new revision after a refusal, record the step with its reason under "returns" in ${RECORDED_REL}`,
@@ -327,6 +377,18 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
     noItem,
     "+",
   );
+  fail(
+    "the publish card shows no item in its item row. The stop in front of a publish step takes the values of the card from the data edges into the step, and the row reads a list of items: " +
+      "declare the input as a list and lead a data edge into it",
+    flows.notFilled,
+    "+",
+  );
+  fail(
+    "a publish step does not send the item that its card shows. Use the input of the item row in the call of the step: in data.input of a passthrough call, in data.user or data.system of a call of the model. " +
+      `When the call names the item in another way, record the row with its reason under "notSent" in ${RECORDED_REL}`,
+    unsent,
+    "+",
+  );
   fail(`the lifecycle draws or is handed the content of an item in a place that is not on the list. ${WHAT_TO_DO}`, more.sort(), "+");
   fail(`a listed place is gone (lower or remove its entry in ${RECORDED_REL})`, fewer.sort(), "-");
   fail(`a step recorded ahead is at the pin now (remove "ahead" from its entry in ${RECORDED_REL}; the entry stays)`, arrived.sort(), "!");
@@ -342,9 +404,9 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env, requiredOnly
 
 /** What is found, as list entries (`--census`). */
 export function census(repoRoot = REPO_ROOT) {
-  const { items, returns, pairs, withoutItem } = scanFlows(repoRoot);
+  const { items, returns, pairs, withoutItem, notSent } = scanFlows(repoRoot);
   const withIssue = (e) => ({ ...e, issue: ISSUE });
-  return { code: scanCode(repoRoot).items.map(withIssue), flows: items.map(withIssue), returns: returns.map(withIssue), pairs: pairs.map(withIssue), withoutItem: withoutItem.map(withIssue) };
+  return { code: scanCode(repoRoot).items.map(withIssue), flows: items.map(withIssue), returns: returns.map(withIssue), pairs: pairs.map(withIssue), withoutItem: withoutItem.map(withIssue), notSent: notSent.map(withIssue) };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

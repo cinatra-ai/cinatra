@@ -545,6 +545,30 @@ describe("cinatra#4762 — a publishing step calls only the host routes that che
     expect(await compileError(doc)).toMatch(/^PUBLISH_CALL_UNCHECKED: node "publish" of publishing step "publish" references a component /);
   });
 
+  it("a reference written as a bare id is read like the object form", () => {
+    const byId = (id: string) => buildFlow({ middle: [agentNode(id as unknown as Node)] });
+    expect(checkPublishingCallRoutes(byId("missing_agent"), ["publish"], {}))
+      .toEqual({ ok: false, error: expect.stringMatching(/^PUBLISH_CALL_UNCHECKED: node "publish" of publishing step "publish" references a component that resolves nowhere/) });
+    const peer = { component_type: "A2AAgent", id: "shared_peer", name: "shared_peer", agent_url: "https://peer.example.invalid/api/a2a" };
+    expect(checkPublishingCallRoutes(byId("shared_peer"), ["publish"], { shared_peer: peer }))
+      .toEqual({ ok: false, error: expect.stringMatching(/^PUBLISH_CALL_UNCHECKED: node "shared_peer" of publishing step "publish" calls a remote agent/) });
+    const child = { component_type: "Agent", id: "shared_child", name: "shared_child", system_prompt: "write", tools: [] };
+    expect(checkPublishingCallRoutes(byId("shared_child"), ["publish"], { shared_child: child })).toEqual({ ok: true });
+  });
+
+  it("a string in the data of a publishing step is no reference, whatever the object around it says", () => {
+    const content = { component_type: "Agent", name: "made up", tools: ["web_search"] };
+    const step = apiNode("publish", { publishes: true }, { data: { input: { content } } });
+    expect(checkPublishingCallRoutes(buildFlow({ middle: [step] }), ["publish"], {})).toEqual({ ok: true });
+  });
+
+  it.each(["flows", "context_providers"])("follows a bare id under %s like a reference object", (key) => {
+    const helper = { component_type: "ExtendedAgent", id: "helper", name: "helper", [key]: ["missing_part"] };
+    const doc = buildFlow({ middle: [agentNode({ $component_ref: "helper" })], extraRefs: { helper } });
+    expect(checkPublishingCallRoutes(doc, ["publish"], {}))
+      .toEqual({ ok: false, error: expect.stringMatching(/references a component that resolves nowhere/) });
+  });
+
   it("a publishing AgentNode whose child agent is a local or global Agent still compiles", async () => {
     const child = { component_type: "Agent", id: "child", name: "child", system_prompt: "write", tools: [] };
     writeFileSync(path.join(tempDir, "components.json"), JSON.stringify({ components: { shared_child: { ...child, id: "shared_child", name: "shared_child" } } }));

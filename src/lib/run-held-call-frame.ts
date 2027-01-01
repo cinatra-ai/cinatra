@@ -1,7 +1,7 @@
 import "server-only";
 
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
-import { deriveOboCeilingChain, oboCeilingContains } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { deriveOboCeilingChain, runPlaceHoldsAgent } from "@cinatra-ai/mcp-server/obo-ceiling";
 import type { DelegatedMcpActor, McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 import type { AgentRunRecord } from "@cinatra-ai/agents";
 
@@ -34,7 +34,7 @@ export async function resolveRunCallActor(
   const template = await readAgentTemplateById(run.templateId);
   const scope = deriveOboCeilingChain({ ownerLevel: template?.ownerLevel ?? null, ownerId: template?.ownerId ?? null,
     orgId: run.orgId, projectId: run.projectId });
-  if (!run.oboCeiling || !scope || !oboCeilingContains(run.oboCeiling, scope)) return null;
+  if (!run.oboCeiling || !scope || !runPlaceHoldsAgent(run.oboCeiling, scope)) return null;
   return { ...actor, oboCeiling: run.oboCeiling, executionAttemptId: source.executionAttemptId,
     verifiedStepId: source.stepId, verifiedExecutedSource: source, ...(stepCallId ? { verifiedStepCallId: stepCallId } : {}),
     ...(run.connectorInstanceBinding ? { connectorInstancePin: run.connectorInstanceBinding } : {}) };

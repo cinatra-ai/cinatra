@@ -29,13 +29,8 @@ import {
 import {
   enforceSkillPackagingGateInertly,
 } from "@/lib/skill-packaging-install-gate";
-import { enforceKindRoleRulesInertly } from "@/lib/extension-kind-role-install-gate";
-import { resolveSignatureVerdict } from "@/lib/extension-signature";
-import {
-  computeClosureHash,
-  parseMaterializationPlan,
-  type MaterializationPlan,
-} from "@/lib/extension-materialization-plan-core";
+import { categoryOfPackage, enforceKindRoleRulesInertly } from "@/lib/extension-kind-role-install-gate";
+import { acquireRegistryPackage } from "@/lib/extension-registry-package";
 import { computeRequestedPortsHash } from "@/lib/extension-host-port-grants";
 // cinatra#3204 D1/D2 — the supplied road: the leaf provenance grammar and the
 // store SRI helper (a supplied SRI is COMPUTED over the delivered bytes).
@@ -204,79 +199,10 @@ export async function installExtensionFromRegistry(
   input: InstallPipelineInput,
   deps: InstallPipelineDeps,
 ): Promise<InstallPipelineResult> {
-  const { integrity, registryUrl, sha256, signature, resolvedVersion: resolvedFromRegistry, materializationPlan } = await deps.resolveIntegrity(input.packageName, input.version);
-  // The signature payload + provenance MUST bind the RESOLVED concrete version, not
-  // the caller's input (which may be a dist-tag). Fall back to the input only when
-  // the resolver doesn't surface one (legacy/test deps).
-  const resolvedVersion = resolvedFromRegistry ?? input.version;
-
-  // cinatra#181 — SIGNED MATERIALIZATION PLAN (library dependency closure).
-  // Parse the raw packument transport FAIL-CLOSED (any malformed plan throws —
-  // normalizing to "no plan" would silently downgrade the package to v1
-  // semantics), bind the plan's self-declared identity to the RESOLVED
-  // (name, version), and recompute the closureHash the v2 signature must bind.
-  let plan: MaterializationPlan | null = null;
-  let closureHash: string | null = null;
-  if (materializationPlan !== null && materializationPlan !== undefined) {
-    plan = parseMaterializationPlan(materializationPlan);
-    if (plan.package.name !== input.packageName || plan.package.version !== resolvedVersion) {
-      throw new Error(
-        `[install-pipeline] ${input.packageName}@${resolvedVersion}: the served materialization plan ` +
-          `identifies as ${plan.package.name}@${plan.package.version} — a plan must bind the exact ` +
-          `resolved package; refusing`,
-      );
-    }
-    closureHash = computeClosureHash(plan);
-  }
-
-  // SIGNATURE VERDICT — computed BEFORE materialize (PR-4 review HIGH 1): a
-  // plan-bearing package whose v2 signature does not verify against the
-  // host-recomputed closureHash is REFUSED before ANY fetch/write — the plan
-  // must never EXECUTE (per-node fetches + store writes) on unverified trust.
-  // The downgrade matrix makes the verdict hard boolean whenever a plan is
-  // present (v1/absent/no-key/invalid all === false), and a closure package
-  // could never activate anyway — installing it would only burn bytes and
-  // leave an inert store dir. Closure-LESS packages keep today's semantics
-  // byte-for-byte (the same verdict value feeds classifyExtensionTrust below;
-  // untrusted closure-less installs still finalize with a pending grant).
-  const signatureVerified = resolveSignatureVerdict({
-    packageName: input.packageName,
-    version: resolvedVersion,
-    integrity,
-    signature,
-    closureHash,
-  });
-  if (plan && signatureVerified !== true) {
-    throw new Error(
-      `[install-pipeline] ${input.packageName}@${resolvedVersion}: carries a materialization plan but no ` +
-        `VERIFIED v2 signature binding its closureHash (v1/absent/unknown-prefix signatures and missing ` +
-        `trusted keys are hard refusals — cinatra#181 downgrade refusal). Refusing BEFORE any fetch or ` +
-        `write: the signed plan must verify before it may execute.`,
-    );
-  }
-
-  const mat = await deps.materialize({
-    packageName: input.packageName,
-    // The RESOLVED concrete version (a dist-tag input would otherwise name the
-    // store dir + sidecar + plan-identity check against the tag, while the
-    // signature/provenance bind the resolved version — codex round-0 finding 6).
-    version: resolvedVersion,
-    expectedIntegrity: integrity,
-    registryUrl,
-    storeRoot: input.storeRoot, expectedKind: input.expectedKind, // cinatra#791
-    plan,
-    expectedClosureHash: closureHash,
-  });
+  const acquired = await acquireRegistryPackage(input, deps);
 
   return runInstallPipelineCore(input, deps, {
-    resolvedVersion,
-    registryUrl,
-    integrity,
-    ...(sha256 ? { sha256 } : {}),
-    ...(signature ? { signature } : {}),
-    closureHash,
-    signatureVerified,
-    mat,
+    ...acquired,
     writeProvenance: (provenance) => deps.recordProvenance(provenance),
     // The registry road's behaviour is unchanged: an untrusted registry install
     // is refused exactly as it always was.
@@ -703,9 +629,9 @@ async function runInstallPipelineCore(
 
   // KIND ROLE RULES (cinatra#5304) — the role rules CI runs for every extension
   // repository, over this package; same inert window and GC contract.
-  const checkWarnings = await enforceKindRoleRulesInertly(deps, {
+  await enforceKindRoleRulesInertly(deps, {
     storeDir: mat.storeDir,
-    packageName: input.packageName,
+    packageName: input.packageName, contentHash: mat.contentHash, orgId: input.orgId,
     isLiveDigest: materializedDirIsLive,
     // cinatra#3828: judged by the kind the product treats the package as.
     ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),
@@ -997,7 +923,8 @@ async function runInstallPipelineCore(
     // after the pre-finalize gate above has PROVEN the new digest activatable (for
     // a superseding update), so a failed update never resets the previous install's
     // `finalized` journal row. For a fresh install the gate was a no-op.
-    await deps.beginInstallOp?.({ installOpId, packageName: input.packageName, orgId: input.orgId, digest: mat.digest });
+    // cinatra#7137: the category belongs to the version, so it is journaled with the digest.
+    await deps.beginInstallOp?.({ installOpId, packageName: input.packageName, orgId: input.orgId, digest: mat.digest, category: await categoryOfPackage(mat.storeDir, input.expectedKind) });
 
     // Record the requested grant + auto-approve AFTER the gate proved the new
     // digest activatable, so a failed update never resets/re-approves the previous
@@ -1576,7 +1503,7 @@ async function runInstallPipelineCore(
     assistantDeclaration,
     requestedPorts,
     grantStatus,
-    installed: true, checkWarnings,
+    installed: true,
     activated,
     ...(rolledBack ? { rolledBack: true, rollbackComplete } : {}),
     ...(activationReason ? { reason: activationReason } : {}),

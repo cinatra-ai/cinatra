@@ -49,6 +49,7 @@
       "crossesNone": "Names the list a person picks from inside the run; it reads no setting made on a lifecycle screen."
     },
     "contextSlots": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "context",
@@ -97,6 +98,33 @@
             {
               "file": "src/lib/__tests__/schedule-setting-takes-effect.test.ts",
               "name": "the runs start at the person's times when the published provider stands in for a missing runtime"
+            }
+          ]
+        }
+      ]
+    },
+    "filesAfterAnswer": {
+      "remark": "not read by stage 1",
+      "crosses": [
+        {
+          "function": "publish-decision",
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/author-draft-filed-after-answer-6472.integration.test.ts",
+              "name": "is filed after the person's send, as a proposal that waits"
+            },
+            {
+              "file": "packages/agents/src/__tests__/author-draft-filed-after-answer-6472.integration.test.ts",
+              "name": "is not filed when %s"
+            }
+          ]
+        },
+        {
+          "function": "stop",
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/author-draft-filed-after-answer-6472.integration.test.ts",
+              "name": "is not filed when, while the proposal was reviewed, %s"
             }
           ]
         }
@@ -295,6 +323,7 @@
       "crossesNone": "The version a definition or a copy says it has; it selects no setting."
     },
     "parentSatisfiedContextSlots": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "context",
@@ -392,6 +421,10 @@
           ]
         }
       ]
+    },
+    "rewriteStep": {
+      "remark": "not read by stage 1",
+      "crossesNone": "Names the model step that wrote a filed item; it is checked when the flow is compiled, and no setting of a person is read with it."
     },
     "riskClass": {
       "remark": "not read by stage 1",

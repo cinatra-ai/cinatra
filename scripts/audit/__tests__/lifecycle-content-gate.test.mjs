@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { RECORDED_REL, REPO_ROOT, isLifecycleFile, placesIn, recordedGrowth, runCheck } from "../lifecycle-content-gate.mjs";
+import { PERMITS_REL, RECORDED_REL, REPO_ROOT, isLifecycleFile, permittedGrowth, placesIn, recordedGrowth, runCheck } from "../lifecycle-content-gate.mjs";
 import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 import { envWithoutBase } from "./floor-base-fixture.mjs";
 
@@ -34,8 +34,18 @@ const flow = (publishRows = []) => ({
 });
 const TEXT_ROW = { label: "Title", input: "title" };
 const LIST_ROW = { kind: "list", label: "Rows", input: "rows", columns: [{ label: "Name", field: "name" }] };
-const EMPTY = { note: "fixture", code: [], flows: [], returns: [], pairs: [], withoutItem: [] };
+const EMPTY = { note: "fixture", code: [], flows: [], returns: [], pairs: [], withoutItem: [], notSent: [] };
 const CARD = "packages/agents/src/publish-decision-card-view.tsx";
+
+/** `doc` with a data edge into each item row of its publish steps, unless it says itself what its data edges are. */
+const fed = (doc) => {
+  if (doc.component_type !== "Flow" || doc.data_flow_connections) return doc;
+  const rows = Object.entries(doc.$referenced_components ?? {}).flatMap(([step, c]) => (c.metadata?.cinatra?.publishRows ?? []).filter((r) => r.kind === "artifacts").map((r) => [step, r.input]));
+  return { ...doc, data_flow_connections: rows.map(([step, input]) => dataEdge(step, input)) };
+};
+const dataEdge = (step, input, source = "gather") => ({
+  component_type: "DataFlowEdge", name: `${source}_to_${step}_${input}`, source_node: { $component_ref: source }, source_output: "items", destination_node: { $component_ref: step }, destination_input: input,
+});
 
 /** A tree with one pinned pack and its flow `doc`; `otherFile` is a second flow file of it, `otherPack` the flow of a second pack. */
 function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW], doc = flow(rows), otherFile, otherPack } = {}) {
@@ -49,7 +59,7 @@ function makeRoot({ files = {}, recorded = EMPTY, rows = [TEXT_ROW], doc = flow(
     const name = `@example-org/${slug}`;
     const base = join(at, "extensions", "example-org", slug);
     writeFile(join(base, "package.json"), { name, version: "1.0.0", cinatra: { kind: "agent" } });
-    for (const [file, held] of Object.entries(flows)) writeFile(join(base, "cinatra", file), held);
+    for (const [file, held] of Object.entries(flows)) writeFile(join(base, "cinatra", file), fed(held));
     git(base, "init", "-q");
     git(base, "add", "-A");
     git(base, "commit", "-qm", "pin");
@@ -241,7 +251,7 @@ const BRANCH = { component_type: "BranchingNode" };
 const ASK = { component_type: "InputMessageNode" };
 const REVIEW = { component_type: "InputMessageNode", metadata: { cinatra: { artifactReview: { targetsInput: "reviewTargets" } } } };
 const ITEM_ROW = { kind: "artifacts", label: "Post", input: "posts" };
-const PUBLISH = { component_type: "ApiNode", metadata: { cinatra: { publishes: true, publishRows: [ITEM_ROW] } } };
+const PUBLISH = { component_type: "ApiNode", data: { user: "Publish {{ posts }}" }, metadata: { cinatra: { publishes: true, publishRows: [ITEM_ROW] } } };
 const WAY = [["make", "step"], ["step", "more"], ["more", "end"]];
 const BACK = ["more", "make"];
 /** `make`, then `step`, then a branch that goes on, or back to `make`. */
@@ -573,7 +583,7 @@ describe("a publish step shows the item it releases", () => {
     id: "f",
     nodes: [{ $component_ref: "write" }, { $component_ref: "send" }],
     control_flow_connections: [{ component_type: "ControlFlowEdge", name: "write_to_send", from_node: { $component_ref: "write" }, to_node: { $component_ref: "send" } }],
-    $referenced_components: { write: { component_type: "ApiNode", id: "write" }, send: { component_type: "ApiNode", id: "send", metadata: { cinatra } } },
+    $referenced_components: { write: { component_type: "ApiNode", id: "write" }, send: { component_type: "ApiNode", id: "send", data: { user: "Publish {{ posts }}" }, metadata: { cinatra } } },
   });
   const LINE = `+ ${FLOW_ITEM} :: send (shows no item)`;
   const TEXT = { label: "Text", input: "postText" };
@@ -644,6 +654,140 @@ describe("a publish step shows the item it releases", () => {
   });
 });
 
+describe("the item on the publish card is the item that the step sends", () => {
+  const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+  const MODEL = "{{CINATRA_BASE_URL}}/api/llm-bridge";
+  const POSTS = { title: "posts", type: "array" };
+  /** A flow with the publish step `send` and these fields of it, and these data edges. */
+  const sends = (send, edges = [dataEdge("send", "posts")]) => ({
+    ...graph({ write: STEP, send: { ...PUBLISH, url: MODEL, inputs: [POSTS], ...send } }, [["write", "send"]]),
+    ...(edges ? { data_flow_connections: edges } : { data_flow_connections: undefined }),
+  });
+  const NO_EDGE = `+ ${FLOW_ITEM} :: send, row input posts (no data edge fills it)`;
+  const NO_LIST = `+ ${FLOW_ITEM} :: send, row input posts (it is not declared as a list)`;
+  const NOT_SENT = `+ ${FLOW_ITEM} :: send, row input posts (the step does not send it)`;
+  const found = (doc, recorded = EMPTY) => refusals(check({ doc, recorded }));
+
+  it.each([
+    ["an edge into the input", [dataEdge("send", "posts")]],
+    ["two edges into the input, one for each way of a branch", [dataEdge("send", "posts"), dataEdge("send", "posts", "other")]],
+    ["an edge beside those of other inputs", [dataEdge("send", "title"), dataEdge("send", "posts")]],
+  ])("takes the row as filled by %s", (_name, edges) => {
+    expect(found(sends({}, edges))).toEqual([]);
+  });
+
+  it.each([
+    ["no edge", []],
+    ["an edge into another input only", [dataEdge("send", "title")]],
+    ["an edge into that input of another step only", [dataEdge("write", "posts")]],
+    ["an edge that leaves the step only", [{ ...dataEdge("write", "posts", "send"), source_output: "posts" }]],
+  ])("refuses a row with %s", (_name, edges) => {
+    expect(found(sends({}, edges))).toEqual([NO_EDGE]);
+  });
+
+  it("refuses a row of a flow without a list of data edges", () => {
+    const doc = sends({});
+    doc.data_flow_connections = {};
+    expect(found(doc)).toEqual([NO_EDGE]);
+  });
+
+  it.each([
+    ["an object", { type: "object" }, [NO_LIST]],
+    ["a text", { type: "string" }, [NO_LIST]],
+    ["a list", { type: "array" }, []],
+    ["a list or nothing", { type: ["array", "null"] }, []],
+    ["something that names no type", {}, []],
+  ])("reads an input declared as %s", (_name, declared, lines) => {
+    expect(found(sends({ inputs: [{ title: "title", type: "string" }, { title: "posts", ...declared }] }))).toEqual(lines);
+  });
+
+  it("judges each item row of a step, and no text row", () => {
+    const rows = [{ label: "Title", input: "title" }, ITEM_ROW, { kind: "artifacts", label: "Pictures", input: "pictures" }];
+    const doc = sends({ metadata: { cinatra: { publishes: true, publishRows: rows } } });
+    expect(found(doc)).toEqual([NO_EDGE, NOT_SENT].map((line) => line.replace("posts", "pictures")));
+  });
+
+  const MODEL_CALLS = {
+    "a placeholder": "Publish {{ posts }}",
+    "a placeholder with a filter": "{# pyagentspec-input-hint: {{ posts }} #}{{ posts | tojson }}",
+    "a placeholder over lines": "{{\n  posts\n}}",
+    "a placeholder that trims": "{{-posts-}}",
+    "a part of it": "{{ posts[0].artifactId }}",
+    "a value inside an object": '{{ {"a": {"b": posts}} | tojson }}',
+    "a value after an object and a quoted end": '{{ {"a": {"b": 1}, "c": "}}", "d": "it\\"s", "e": posts} }}',
+    "a value after two ends of an object": '{{ {"a": {"b": {"c": 1}}, "d": posts} | tojson }}',
+    "a placeholder after inputs named like a statement": "{{ raw }}{{ if_empty }}{{ posts }}",
+    "a loop": "{% for p in posts %}{{ p.artifactId }}{% endfor %}",
+    "a loop that trims": "{%- for p in posts -%}{{ p.artifactId }}{%- endfor -%}",
+    "a name set for it": "{% set all = posts %}{{ all }}",
+    "a placeholder inside a condition": "{% if posts %}{{ posts }}{% endif %}",
+    "a placeholder after a raw block": "{% raw %}{{ x }}{% endraw %}{{ posts }}",
+  };
+  it.each(Object.entries(MODEL_CALLS))("takes %s in the call of the model as sent", (_name, user) => {
+    expect(found(sends({ data: { user } }))).toEqual([]);
+  });
+
+  const NOT_USED = {
+    "in a comment only": "{# pyagentspec-input-hint: {{ posts }} #}Publish {{ postText }}",
+    "in a comment and an empty condition": "{# {{ posts }} #}{% if posts is defined %}{% endif %}Publish it.",
+    "in a condition only": "{% if posts %}Publish it.{% endif %}",
+    "in a second condition only": "{% if title %}a{%- elif posts %}b{% endif %}",
+    "to count it only": "Publish the {{ posts | length }} posts, {{ posts|count }} in all.",
+    "in the plain text only": "posts: the posts a person approved. {{ postText }}",
+    "in a quoted text only": "{{ 'posts' }}{{ \"posts\" }}",
+    "in a raw block only": "{% raw %}{{ posts }}{% endraw %}",
+    "as a field of another value only": "{{ page.posts }}",
+    "as a part of other names only": "{{ my_posts }}{{ posts_text }}",
+    "in a comment without an end only": "Publish {# {{ posts }}",
+  };
+  it.each(Object.entries(NOT_USED))("refuses a call of the model that has the input %s", (_name, user) => {
+    expect(found(sends({ data: { user } }))).toEqual([NOT_SENT]);
+  });
+
+  const PLACES = [
+    ["the system text of a model call", MODEL, { system: "{{ posts }}", user: "Go." }, []],
+    ["the attachments of a model call", MODEL, { user: "Go.", attachments: [{ artifactId: "{{ posts[0].artifactId }}" }] }, []],
+    ["the arguments of a passthrough call", PASSTHROUGH, { tool: "page_publish", input: { page: [{ items: "{{ posts | tojson }}" }] } }, []],
+    ["the arguments of a passthrough call written as one text, which the host drops", PASSTHROUGH, { tool: "page_publish", input: "{{ posts | tojson }}" }, [NOT_SENT]],
+    ["a data that is one text", MODEL, '{"user":{{ posts | tojson }}}', []],
+    ["a field of a model call that the host drops", MODEL, { user: "Go.", posts: "{{ posts }}" }, [NOT_SENT]],
+    ["a field beside the arguments of a passthrough call", PASSTHROUGH, { tool: "page_publish", input: { id: "{{ id }}" }, posts: "{{ posts }}" }, [NOT_SENT]],
+    ["the user text of a passthrough call", PASSTHROUGH, { tool: "page_publish", user: "{{ posts }}" }, [NOT_SENT]],
+    ["no data at all", MODEL, undefined, [NOT_SENT]],
+  ];
+  it.each(PLACES)("reads %s", (_name, url, data, lines) => {
+    expect(found(sends({ url, data }))).toEqual(lines);
+  });
+
+  it("reads of a step that holds a flow only whether its row is filled", () => {
+    const step = { component_type: "FlowNode", subflow: graph({ inner: STEP }, []), data: undefined };
+    expect(found(sends(step))).toEqual([]);
+    expect(found(sends(step, []))).toEqual([NO_EDGE]);
+  });
+
+  it("judges no step that does not publish", () => {
+    expect(found(sends({ data: { user: "Go." }, metadata: { cinatra: { publishes: false, publishRows: [ITEM_ROW] } } }, []))).toEqual([]);
+  });
+
+  const entry = { pack: "@example-org/plain-agent", file: "cinatra/oas.json", step: "send", input: "posts", issue: "cinatra#1", reason: "The call names the draft that is on the site." };
+  const listed = (...notSent) => ({ ...EMPTY, notSent });
+  const unsent = sends({ data: { user: "Go." } });
+
+  it("accepts a recorded row that is not sent, and no other row", () => {
+    expect(found(unsent, listed(entry))).toEqual([]);
+    expect(found(unsent, listed({ ...entry, input: "pages" }))).toEqual([NOT_SENT, `- ${FLOW_ITEM} :: send, row input pages (0 found, 1 listed)`]);
+  });
+
+  it("fails when a recorded row is sent now, and wants a reason", () => {
+    expect(found(sends({}), listed(entry))).toEqual([`- ${FLOW_ITEM} :: send, row input posts (0 found, 1 listed)`]);
+    expect(found(unsent, listed({ ...entry, reason: " " }))).toEqual(["! notSent[0] needs a reason"]);
+  });
+
+  it("a recorded row does not excuse one that nothing fills", () => {
+    expect(found(sends({ data: { user: "Go." } }, []), listed(entry))).toEqual([NO_EDGE]);
+  });
+});
+
 // An entry with "ahead": true is recorded before the pin that brings its step.
 describe("an entry recorded ahead of the pin", () => {
   const at = { pack: "@example-org/plain-agent", file: "cinatra/oas.json", issue: "cinatra#1", reason: "A made-up reason." };
@@ -653,6 +797,7 @@ describe("an entry recorded ahead of the pin", () => {
     returns: [{ ...at, step: "step" }, around(REVIEW), around(REVIEW, WAY), `${FLOW_ITEM} :: step`],
     pairs: [{ ...at, first: "a", second: "b" }, graph({ a: REVIEW, b: REVIEW }, [["a", "b"]]), graph({ a: REVIEW, b: STEP }, [["a", "b"]]), `${FLOW_ITEM} :: a, then b`],
     withoutItem: [{ ...at, step: "send" }, graph({ send: BARE }, []), graph({ send: STEP }, []), `${FLOW_ITEM} :: send`],
+    notSent: [{ ...at, step: "send", input: "posts" }, graph({ send: { ...PUBLISH, data: { user: "Publish it." } } }, []), graph({ send: PUBLISH }, []), `${FLOW_ITEM} :: send, row input posts`],
   };
 
   it.each(Object.entries(PARTS))("under %s passes before the pin, fails with the pin until the mark is removed, and then passes", (part, [entry, after, before, key]) => {
@@ -1459,4 +1604,119 @@ describe("the real tree", () => {
     expect(r.ok, text(r)).toBe(true);
     if (!requiredOnly) expect(r.counts.packsRead, text(r)).toBe(r.counts.pinned);
   }, 120_000);
+});
+
+// A count of list rows only shrinks. The one road up is a record beside the list
+// (the record road of floor-base-guard.mjs): it names the pack, the file, the old
+// and the new count, the issue and a reason, and allows that growth alone.
+describe("a recorded count of list rows grows only with its record", () => {
+  const PACK = "@example-org/plain-agent";
+  const FILE = "cinatra/oas.json";
+  const SECOND = { ...LIST_ROW, label: "More rows", input: "more" };
+  const counts = (count) => ({ ...EMPTY, flows: count ? [{ pack: PACK, file: FILE, count, issue: "cinatra#7909" }] : [] });
+  const record = (over = {}, row = {}) => ({
+    list: "flows",
+    row: { pack: PACK, file: FILE, from: 1, to: 2, issue: "cinatra#7909", ...row },
+    reason: "The second row feeds the call that takes its values from a list row.",
+    pr: 12,
+    ...over,
+  });
+  const permits = (...records) => ({ note: "fixture", permits: records });
+
+  /** A tree whose base records `base` list rows (with `baseRecords`) and whose change records `now` (with `records`). */
+  function grown({ base = 1, now = 2, baseRecords, records, code = [], rows = now === 2 ? [LIST_ROW, SECOND] : [LIST_ROW] } = {}) {
+    const at = makeRoot({ rows, recorded: counts(base) });
+    if (baseRecords) writeFile(join(at, PERMITS_REL), permits(...baseRecords));
+    git(at, "init", "-q");
+    git(at, "add", "-A", "--", ".", ":!extensions");
+    git(at, "commit", "-qm", "base");
+    writeFile(join(at, RECORDED_REL), { ...counts(now), code });
+    rmSync(join(at, PERMITS_REL), { force: true });
+    if (records) writeFile(join(at, PERMITS_REL), permits(...records));
+    return runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
+  }
+
+  it("refuses the growth without a record", () => {
+    const r = grown();
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ flows ${PACK} :: ${FILE} (1 on the base, 2 now)`);
+  });
+
+  it("passes the growth its record names, and says so", () => {
+    const r = grown({ records: [record()] });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toContain(`ADDITION ABSORBED: flows ${PACK} :: ${FILE} (1 on the base, 2 now)`);
+  });
+
+  it.each([
+    ["another new count", { to: 3 }],
+    ["another old count", { from: 0 }],
+    ["another file", { file: "cinatra/other.json" }],
+    ["another pack", { pack: "@example-org/other-agent" }],
+  ])("refuses the growth when the record names %s", (_name, row) => {
+    const r = grown({ records: [record({}, row)] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ flows ${PACK} :: ${FILE} (1 on the base, 2 now)`);
+  });
+
+  it("refuses a record whose growth is not there", () => {
+    const r = grown({ base: 1, now: 1, records: [record()] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("orphan record");
+  });
+
+  it("refuses a record for a count the base already had", () => {
+    const r = grown({ base: 2, now: 2, records: [record()] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("this change does not add the row");
+  });
+
+  it("keeps a record, unchanged, while its count stands", () => {
+    const r = grown({ base: 2, now: 2, baseRecords: [record()], records: [record()] });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("refuses a record that is altered or removed while its count stands", () => {
+    const altered = grown({ base: 2, now: 2, baseRecords: [record()], records: [record({ pr: 13 })] });
+    expect(altered.ok).toBe(false);
+    expect(text(altered)).toContain("the record is altered");
+    const removed = grown({ base: 2, now: 2, baseRecords: [record()] });
+    expect(removed.ok).toBe(false);
+    expect(text(removed)).toContain("the record is deleted");
+  });
+
+  it("refuses a record that stays after its growth is gone, and passes once it goes", () => {
+    const left = grown({ base: 2, now: 1, baseRecords: [record()], records: [record()] });
+    expect(left.ok).toBe(false);
+    expect(text(left)).toContain("orphan record");
+    const gone = grown({ base: 2, now: 1, baseRecords: [record()] });
+    expect(gone.ok, text(gone)).toBe(true);
+  });
+
+  it("takes a first row the same way, with 0 as the count on the base", () => {
+    const refused = grown({ base: 0, now: 1 });
+    expect(refused.ok).toBe(false);
+    expect(text(refused)).toContain(`+ flows ${PACK} :: ${FILE} (0 on the base, 1 now)`);
+    const passed = grown({ base: 0, now: 1, records: [record({}, { from: 0, to: 1 })] });
+    expect(passed.ok, text(passed)).toBe(true);
+  });
+
+  it("refuses a higher count under code also beside a record", () => {
+    const code = [{ file: "packages/agents/src/run-panel.tsx", what: "<pre>", count: 1, issue: "cinatra#7909" }];
+    const r = grown({ records: [record()], code });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("+ code ");
+    expect(text(r)).toContain("(0 on the base, 1 now)");
+  });
+
+  it("has no road for a count under code, and refuses a row of another form", () => {
+    expect(() => permittedGrowth({ file: "a", what: "<pre>", from: 1, to: 2, issue: "cinatra#7909" })).toThrow("exactly pack, file, from, to and issue");
+    expect(() => permittedGrowth(record({}, { to: 1 }).row)).toThrow('"to" is the higher one');
+    for (const issue of ["", "cinatra#0", "design#7909", "7909"]) {
+      expect(() => permittedGrowth(record({}, { issue }).row), issue).toThrow("cinatra#<n>");
+    }
+    const r = grown({ records: [record({ reason: "Needed." })] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("needs a reason");
+  });
 });

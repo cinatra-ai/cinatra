@@ -15,7 +15,7 @@ export function ConnectorSettingsDialog({ children, closeHref }: ConnectorSettin
       open={true}
       onOpenChange={(open) => { if (!open) router.push(closeHref); }}
       maxWidth="max-w-5xl"
-      className="max-h-[calc(100%-4rem-var(--banner-height,0px))] overflow-y-auto"
+      className="max-h-[calc(100%-var(--app-header-edge,0px)-2rem)] overflow-y-auto"
     >
       {children}
     </AppDialog>

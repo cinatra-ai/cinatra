@@ -10,7 +10,7 @@ vi.mock("@/lib/agent-run-actor-resolve", () => ({ resolveAgentRunMcpActor: (...a
 vi.mock("@/lib/auth-session", () => ({ resolveOrgRoleForUser: (...a: unknown[]) => h.orgRole(...a) }));
 vi.mock("@/lib/org-write/run-authority-mint", () => ({ mintRunWriteAuthorityForMcp: (...a: unknown[]) => h.mint(...a) }));
 
-import { deriveOboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { deriveOboCeilingChain, resourceWithinCeiling } from "@cinatra-ai/mcp-server/obo-ceiling";
 
 // Loaded inside the tests: where the module is not there, each test fails by its own assertion.
 let buildHeldRunCallFrame: typeof import("@/lib/run-held-call-frame").buildHeldRunCallFrame;
@@ -52,6 +52,18 @@ describe("the frame of a released held call", () => {
     expect(h.resolveActor).toHaveBeenCalledWith({ runId: "run-1", runBy: "user-1", orgId: "org-1", sourceType: "manual" });
     expect(h.mint).toHaveBeenCalledWith({ runId: "run-1", orgId: "org-1", executionAttemptId: "attempt-1" });
     expect(h.orgRole).toHaveBeenCalledWith("org-1", "user-1");
+  });
+
+  it("is there for the agent of a team that a personal run started (cinatra#7659)", async () => {
+    const oboCeiling = [{ tier: "user", id: "user-1", within: [{ tier: "team", id: "team-1" }] }, { tier: "organization", id: "org-1" }];
+    h.run = { ...run(), oboCeiling };
+    const frame = await buildHeldRunCallFrame(row());
+    expect(frame).toMatchObject({ runId: "run-1", oboCeiling, delegatedActor: { oboCeiling } });
+    // The call is bounded by the stored place: what is the person's, nothing of the team.
+    const reaches = (tier: "user" | "team", id: string) => resourceWithinCeiling({ orgId: "org-1", owner: { tier, id } }, frame!.oboCeiling);
+    expect([reaches("user", "user-1"), reaches("team", "team-1")]).toEqual([true, false]);
+    h.template = { ownerLevel: "team", ownerId: "team-2" };
+    expect(await buildHeldRunCallFrame(row())).toBeNull();
   });
 
   it("names no organization role when it cannot be read", async () => {

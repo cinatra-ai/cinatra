@@ -111,10 +111,11 @@ describe.each(MODALS)(
     const overlayClasses = fromHost ? withHostRules(slotClasses(source, overlay), overlay) : slotClasses(source, overlay);
     const contentClasses = fromHost ? withHostRules(slotClasses(source, content), content) : slotClasses(source, content);
 
-    // The impersonation banner moves the header down by `--banner-height`.
-    // red-first-expect: calc(4rem + var(--banner-height, 0px))
-    it("has a header rule that starts its ground below the navbar, with the banner on too", () => {
-      expect(headerRuleTop(overlay)).toBe("calc(4rem + var(--banner-height, 0px))");
+    // The value holds the navbar and the impersonation banner; on a page without
+    // the app shell it holds no navbar (host-slot-rules-pack-scope.test.ts).
+    // red-first-expect: var(--app-header-edge)
+    it("has a header rule that starts its ground at the lower edge of the navbar", () => {
+      expect(headerRuleTop(overlay)).toBe("var(--app-header-edge)");
     });
 
     // red-first-pin: the layers of a shared dialog — 'Dialog' lies above the sidebar, because a dialog can be wider than the content part

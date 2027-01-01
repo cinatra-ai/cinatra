@@ -162,7 +162,12 @@ function folderFiles(folder, inside = "") {
 const version = rulesVersion(folderFiles(CHECK).filter(({ path }) => !path.startsWith("node_modules/")));
 const withFile = (findings) => findings.map((finding) => ({ file: "", ...finding }));
 const small = () => packed(folderFiles(join(CHECK, "test-packages/skill-good")));
-const clean = { state: "checked", version, findings: [] };
+const NOT_RUN = { state: "not-run" };
+const clean = { state: "checked", version, lists: NOT_RUN, findings: [] };
+// The run of the service itself also has the hints (extension-check-hints.test.mjs).
+// The test packages name no support address.
+const noSupport = [{ code: "no_support_address" }];
+const served = { ...clean, hints: noSupport };
 
 describe("POST /check", () => {
   const BAD = { agent: "roles.program-file-in-agent", artifact: "manifest.artifact-extraneous-keys", connector: "manifest.connector-missing-access-config", skill: "roles.hitl-declaration-outside-agent" };
@@ -173,7 +178,7 @@ describe("POST /check", () => {
       const files = folderFiles(join(CHECK, "test-packages", name));
       const answer = await ask(port, { body: packed(files) });
       expect(answer).toEqual(reply(200, answer.body));
-      expect(answer.body).toEqual({ state: "checked", version, findings: withFile((await runExtensionCheck({ files })).findings) });
+      expect(answer.body).toEqual({ state: "checked", version, lists: NOT_RUN, findings: withFile((await runExtensionCheck({ files })).findings), hints: noSupport });
       expect(answer.body.findings.map((finding) => finding.rule)).toEqual(rules);
     }
   });
@@ -215,9 +220,9 @@ describe("POST /check", () => {
     const bytes = body();
     const answer = await ask(port, { body: bytes });
     expect(answer).toEqual(reply(200, answer.body));
-    expect(answer.body).toEqual({ state: "checked", version, findings: withFile((await runExtensionCheck({ bytes })).findings) });
+    expect(answer.body).toEqual({ state: "checked", version, lists: NOT_RUN, findings: withFile((await runExtensionCheck({ bytes })).findings) });
     expect(answer.body.findings.map((finding) => [finding.rule, finding.severity, finding.file])).toEqual([[rule, "error", ""]]);
-    expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
+    expect(await ask(port, { body: small() })).toEqual(reply(200, served));
   });
 
   it("gives the run a body of 16 MiB as it was sent, byte for byte", async () => {
@@ -586,7 +591,7 @@ describe("POST /check", () => {
     });
     const answer = await ask(port, { body: small() });
     expect(results).toEqual([{ state, reason }]);
-    expect(answer).toEqual(reply(200, { state, version }));
+    expect(answer).toEqual(reply(200, { state, version, lists: NOT_RUN }));
     expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
     expect(logged).toEqual([`The run answered ${state}.`]);
   }, 90_000);
@@ -683,9 +688,9 @@ describe("POST /check", () => {
   it.each(["could-not-run", "stopped-after-20-seconds"])("answers %s without findings, and logs the state without the reason", async (state) => {
     const printed = printing();
     const { port, logged } = await serve({ run: async () => ({ state, reason: `The check failed. ${KEY}` }) });
-    expect(await ask(port, { body: small() })).toEqual(reply(200, { state, version }));
+    expect(await ask(port, { body: small() })).toEqual(reply(200, { state, version, lists: NOT_RUN }));
     // And as it stands on the connection, without the date.
-    expect(undated(await open(port, `${head("Content-Length: 1\r\n")}a`).answer)).toBe(wire(200, { state, version }));
+    expect(undated(await open(port, `${head("Content-Length: 1\r\n")}a`).answer)).toBe(wire(200, { state, version, lists: NOT_RUN }));
     expect(logged).toEqual([`The run answered ${state}.`, `The run answered ${state}.`]);
     expect(printed()).toEqual([]);
   });
@@ -808,7 +813,7 @@ describe("the service as a process", () => {
         child.stdout.on("data", (data) => done(Number(/port (\d+)/.exec(String(data))?.[1])));
         child.on("exit", () => failed(new Error("the service ended")));
       });
-      expect(await ask(port, { body: small() })).toEqual(reply(200, clean));
+      expect(await ask(port, { body: small() })).toEqual(reply(200, served));
       const ended = new Promise((done) => child.on("exit", (code, signal) => done([code, signal])));
       child.kill("SIGTERM");
       expect(await ended).toEqual([0, null]);
@@ -843,8 +848,13 @@ describe("the service as a process", () => {
     const read = (path) => JSON.parse(readFileSync(path, "utf8"));
     const wanted = read(join(CHECK, "package.json")).dependencies;
     const lock = read(join(SERVICE, "package-lock.json"));
-    expect(read(join(SERVICE, "package.json")).dependencies).toEqual(wanted);
-    expect(lock.packages[""].dependencies).toEqual(wanted);
-    for (const [name, at] of Object.entries(wanted)) expect(lock.packages[`node_modules/${name}`].version).toBe(at);
+    // The service alone compares versions and names, for its list step.
+    const root = read(join(ROOT, "package.json")).devDependencies;
+    const own = Object.fromEntries(["semver", "validate-npm-package-name"].map((name) => [name, root[name]]));
+    for (const at of Object.values(own)) expect(at).toMatch(/^\d+\.\d+\.\d+$/);
+    const installed = { ...wanted, ...own };
+    expect(read(join(SERVICE, "package.json")).dependencies).toEqual(installed);
+    expect(lock.packages[""].dependencies).toEqual(installed);
+    for (const [name, at] of Object.entries(installed)) expect(lock.packages[`node_modules/${name}`].version).toBe(at);
   });
 });

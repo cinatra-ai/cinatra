@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { AppDialog } from "@/components/app-dialog";
+import { FormActions } from "@/components/form-actions";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -208,7 +209,7 @@ function McpTestModal(props: { modal: McpTestModal; onClose: () => void }) {
       open={true}
       onOpenChange={(isOpen) => { if (!isOpen) props.onClose(); }}
       maxWidth="max-w-4xl"
-      className="flex max-h-[min(90vh,calc(100%-4rem-var(--banner-height,0px)))] flex-col overflow-hidden p-0"
+      className="flex max-h-[min(90vh,calc(100%-var(--app-header-edge,0px)-2rem))] flex-col overflow-hidden p-0"
       dismissible={!modal.loading}
     >
       {/* header */}
@@ -354,27 +355,16 @@ function LlmAccessSection(props: {
                     </span>
                   )}
                 </div>
-                <div className="flex gap-2">
-                  {state.configured ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => { testAccess(id); }}
-                        disabled={state.pending}
-                      >
-                        Test
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => { grantAccess(id); }}
-                        disabled={state.pending}
-                      >
-                        {state.pending ? "Rotating…" : "Rotate secret"}
-                      </Button>
+                {/* On a phone the buttons are stacked over the full width; from
+                    `sm` on they stand in one line, as before. The two keys keep
+                    React from turning one button into another: "Grant access"
+                    must not become "Revoke" under the keyboard focus. */}
+                {state.configured ? (
+                  <FormActions
+                    key="configured"
+                    asRead
+                    className="sm:flex-nowrap"
+                    main={
                       <Button
                         type="button"
                         variant="ghost"
@@ -385,18 +375,43 @@ function LlmAccessSection(props: {
                       >
                         Revoke
                       </Button>
-                    </>
-                  ) : (
+                    }
+                  >
                     <Button
                       type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => { testAccess(id); }}
+                      disabled={state.pending}
+                    >
+                      Test
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
                       size="sm"
                       onClick={() => { grantAccess(id); }}
                       disabled={state.pending}
                     >
-                      {state.pending ? "Granting…" : "Grant access"}
+                      {state.pending ? "Rotating…" : "Rotate secret"}
                     </Button>
-                  )}
-                </div>
+                  </FormActions>
+                ) : (
+                  <FormActions
+                    key="not-configured"
+                    className="sm:flex-nowrap"
+                    main={
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => { grantAccess(id); }}
+                        disabled={state.pending}
+                      >
+                        {state.pending ? "Granting…" : "Grant access"}
+                      </Button>
+                    }
+                  />
+                )}
               </div>
 
               {state.justGranted ? (
@@ -572,15 +587,17 @@ export function McpClientsDashboard(props: {
             <p className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{errorMessage}</p>
           ) : null}
 
-          <div>
-            <Button
-              type="button"
-              onClick={submitCreate}
-              disabled={isPending}
-            >
-              {isPending ? "Creating…" : "Create OAuth client"}
-            </Button>
-          </div>
+          <FormActions
+            main={
+              <Button
+                type="button"
+                onClick={submitCreate}
+                disabled={isPending}
+              >
+                {isPending ? "Creating…" : "Create OAuth client"}
+              </Button>
+            }
+          />
         </div>
         </CardContent>
       </Card>
@@ -611,7 +628,13 @@ export function McpClientsDashboard(props: {
                     ))}
                   </div>
                 </div>
-                <div className="text-sm text-muted-foreground">Open</div>
+                {/* The whole card is the link, the one control. On a phone its
+                    "Open" is drawn as a full-width button; it is no control of
+                    its own. */}
+                <div className="text-sm text-muted-foreground max-sm:hidden">Open</div>
+                <Button asChild variant="outline" className="w-full sm:hidden">
+                  <span>Open</span>
+                </Button>
               </div>
             </Link>
           ))
@@ -773,13 +796,25 @@ export function McpClientDetailManager(props: {
             <p className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">{errorMessage}</p>
           ) : null}
 
-          <div className="flex flex-col gap-3 sm:flex-row">
+          <FormActions
+            main={
+              <Button
+                type="button"
+                onClick={saveChanges}
+                disabled={isPending}
+              >
+                {isPending ? "Saving…" : "Save changes"}
+              </Button>
+            }
+          >
             <Button
               type="button"
-              onClick={saveChanges}
+              variant="ghost"
+              onClick={deleteClient}
               disabled={isPending}
+              className="text-destructive hover:text-destructive"
             >
-              {isPending ? "Saving…" : "Save changes"}
+              Delete client
             </Button>
             {!client.public ? (
               <Button
@@ -791,16 +826,7 @@ export function McpClientDetailManager(props: {
                 Rotate client secret
               </Button>
             ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={deleteClient}
-              disabled={isPending}
-              className="text-destructive hover:text-destructive"
-            >
-              Delete client
-            </Button>
-          </div>
+          </FormActions>
         </div>
         </CardContent>
       </Card>

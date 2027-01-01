@@ -12,6 +12,8 @@ import type { ChatThreadName } from "@/lib/chat-shell-bus";
 export type ChatPageMode = "create-agent" | "create-workflow";
 
 export type ChatPageProps = {
+  /** The project whose page the chat was opened on; a new chat records it (cinatra#7070). */
+  initialProjectId?: string;
   initialThreadId?: string;
   /** The name of `initialThreadId`, read by the route's server render through
    *  the thread read route's own read (cinatra#4453), typed: `named`, `blank` or

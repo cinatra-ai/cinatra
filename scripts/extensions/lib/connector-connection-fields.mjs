@@ -16,12 +16,15 @@
 //                                       connections (such as ["exampleMail"]). Core
 //                                       does not read it yet (cinatra#5317, step 4b).
 //   cinatra.category                    which category the connector belongs to:
-//                                       `is` (with `label` and, optionally,
-//                                       `needsProvider`) for the category connector,
+//                                       `is` and `label` for the category connector,
+//                                       with `providers` (the required capability
+//                                       and functions) unless `needsProvider` is
+//                                       false, in which case omit `providers`;
 //                                       `provides` (a list) for a provider. Leaving
 //                                       the field out means no category. The install
-//                                       record keeps it; core does not use it yet
-//                                       (cinatra#7137).
+//                                       record keeps it. Core refuses a second category
+//                                       connector for one category; nothing else in
+//                                       core uses it yet (cinatra#7137).
 //   cinatra.outsideSystem               the name of the outside system this connector
 //                                       connects to. `ordinaryWord` says the name is
 //                                       also an ordinary word (default false).

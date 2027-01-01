@@ -411,9 +411,9 @@ async function expectCentred(page: Page, slot: string, vertical = true): Promise
  * from its file and go on the fixture's dialog.
  */
 const OWN_LIMITS = [
-  { file: "packages/mcp-server/src/components/mcp-client-manager.tsx", limit: 810 },
+  { file: "packages/mcp-server/src/components/mcp-client-manager.tsx", limit: 804 },
   { file: "packages/mcp-server/src/components/mcp-check-result-modal.tsx", limit: 765 },
-  { file: "packages/sdk-ui/src/connector-settings-dialog.tsx", limit: 836 },
+  { file: "packages/sdk-ui/src/connector-settings-dialog.tsx", limit: 804 },
   { file: "src/components/list-controls.tsx", limit: 792 },
   { file: "src/components/dashboards/add-dashboard-dialog.tsx", limit: 765 },
 ] as const;
@@ -611,7 +611,7 @@ test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)",
   for (const { file, limit } of OWN_LIMITS) {
     const name = path.basename(file, ".tsx");
 
-    test(`${name}: with the banner on in a low window it ends inside the area`, async ({ page }) => {
+    test(`${name}: with the banner on in a low window it stands 16px inside the area`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 600 });
       await shell(page, "/design-fixtures/conformance");
       const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
@@ -620,8 +620,8 @@ test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)",
       const ground = await edges(page.locator('[data-slot="dialog-overlay"]'));
       const box = await edges(dialog);
       expect(ground.top).toBeCloseTo(104, 0);
-      expect(box.bottom, "the lower edge").toBeLessThanOrEqual(600.5);
-      expect(box.top, "the upper edge").toBeGreaterThanOrEqual(ground.top - 0.5);
+      expect(ground.bottom - box.bottom, "below the dialog").toBeCloseTo(16, 0);
+      expect(box.top - ground.top, "above the dialog").toBeCloseTo(16, 0);
     });
 
     // red-first-pin: where it fits it keeps its size
@@ -699,8 +699,8 @@ test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)",
       const ground = await edges(page.locator('[data-slot="dialog-overlay"]'));
       const box = await edges(dialog);
       expect(ground.top).toBeCloseTo(104, 0);
-      expect(box.bottom, "the lower edge").toBeLessThanOrEqual(height + 0.5);
-      expect(box.top, "the upper edge").toBeGreaterThanOrEqual(ground.top - 0.5);
+      expect(ground.bottom - box.bottom, "below the dialog").toBeCloseTo(16, 0);
+      expect(box.top - ground.top, "above the dialog").toBeCloseTo(16, 0);
       // Scroll as a person does, to the end of the area: the list shows there.
       await list.evaluate((el) => {
         el.parentElement!.scrollTop = el.parentElement!.scrollHeight;
@@ -807,6 +807,45 @@ test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)",
     expect.soft(read.label, "the label of the row ends inside the dialog").toBeLessThanOrEqual(read.dialog - 14);
   });
 
+  // A page that the app shell does not draw has no header and no sidebar. The
+  // dialogs of such pages stand behind a sign-in or a provider's answer, so the
+  // dialogs of the fixture page are read in the embedded mode, which draws no shell.
+  const SHELLLESS = [
+    ...DIALOGS.map(({ slot, path, trigger }) => ({ slot, path: `${path}?embed=1`, trigger })),
+    { slot: "sheet", path: "/design-fixtures?embed=1", trigger: '[data-testid="sheet-fixture-open"]' },
+  ];
+  for (const { slot, path, trigger } of SHELLLESS) {
+    for (const width of [1280, 390]) {
+      test(`${slot}: on a page without a header the ground covers the whole page, at ${width}px`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto(path, { waitUntil: "domcontentloaded" });
+        await expect(page.getByTestId("app-shell-topbar")).toHaveCount(0);
+        const dialog = await openDialog(page, slot, () => page.locator(trigger).click());
+        for (const banner of [0, 24]) {
+          await page.evaluate((height) => document.documentElement.style.setProperty("--banner-height", `${height}px`), banner);
+          await expect(async () => {
+            expect(await edges(page.locator(`[data-slot="${slot}-overlay"]`))).toEqual({ left: 0, right: width, top: banner, bottom: 800 });
+            const box = await edges(dialog);
+            if (slot === "sheet") return expect([box.top, box.bottom]).toEqual([banner, 800]);
+            expect(middle(box.left, box.right)).toBeCloseTo(width / 2, 0);
+            expect(middle(box.top, box.bottom)).toBeCloseTo(middle(banner, 800), 0);
+          }).toPass({ timeout: 5_000 });
+        }
+        if (slot === "sheet") return;
+        // A dialog that is higher than the page keeps 16px above and below too.
+        await dialog.evaluate((el) => {
+          const tall = document.createElement("div");
+          tall.style.height = "1200px";
+          el.append(tall);
+        });
+        await expect(async () => {
+          const box = await edges(dialog);
+          expect([box.top, box.bottom].map(Math.round)).toEqual([40, 784]);
+        }).toPass({ timeout: 5_000 });
+      });
+    }
+  }
+
   test("a side panel and its ground start below the impersonation banner when that is on", async ({ page }) => {
     await gotoShell(page);
     const panel = page.locator('[data-slot="sheet-content"][data-side="right"]');
@@ -818,20 +857,6 @@ test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)",
     await expect(async () => {
       expect((await edges(page.locator('[data-slot="sheet-overlay"]'))).top, "the ground").toBeCloseTo(104, 0);
       expect((await edges(panel)).top, "the panel").toBeCloseTo(104, 0);
-    }).toPass({ timeout: 5_000 });
-  });
-
-  test("the ground of the phone's sidebar starts below the impersonation banner when that is on", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await shell(page, "/design-fixtures/conformance");
-    const panel = page.locator('[data-mobile="true"]');
-    await expect(async () => {
-      if (!(await panel.isVisible())) await page.keyboard.press("Control+b");
-      await expect(panel).toBeVisible({ timeout: 1_500 });
-    }).toPass({ timeout: 20_000 });
-    await page.evaluate(() => document.documentElement.style.setProperty("--banner-height", "24px"));
-    await expect(async () => {
-      expect((await edges(page.locator('[data-slot="sheet-overlay"]'))).top).toBeCloseTo(88, 0);
     }).toPass({ timeout: 5_000 });
   });
 
@@ -956,8 +981,8 @@ test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)",
       ];
       expect(part.bottom - part.top, "the visible part").toBeCloseTo(600, 0);
       expect(ground.top - part.top).toBeCloseTo(88, 0);
-      expect(box.bottom - part.top, "the lower edge").toBeLessThanOrEqual(600.5);
-      expect(box.top, "the upper edge").toBeGreaterThanOrEqual(ground.top - 0.5);
+      expect(ground.bottom - box.bottom, "below the dialog").toBeCloseTo(16, 0);
+      expect(box.top - ground.top, "above the dialog").toBeCloseTo(16, 0);
     });
   }
 
@@ -1050,5 +1075,69 @@ test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)",
         }
       }
     });
+  }
+});
+
+test.describe("the menu of a phone (cinatra#9078)", () => {
+  for (const theme of ["cinatra", "dark"]) {
+    for (const pack of ["retro", "neutral"] as const) {
+      test.describe(`${theme}, ${pack}`, () => {
+        openInPack(test, pack);
+        test.beforeEach(async ({ page }) => {
+          await page.addInitScript((value) => window.localStorage.setItem("theme", value), theme);
+          await page.setViewportSize({ width: 390, height: 844 });
+        });
+
+        for (const banner of [0, 24]) {
+          test(`stands in front of its dim ground, and each entry takes a tap, with a banner of ${banner}px`, async ({ page }) => {
+            await page.goto("/design-fixtures/conformance", { waitUntil: "domcontentloaded" });
+            const menu = page.locator('[data-mobile="true"]');
+            await expect(async () => {
+              if (!(await menu.isVisible())) await page.keyboard.press("Control+b");
+              await expect(menu).toBeVisible({ timeout: 1_500 });
+            }).toPass({ timeout: 20_000 });
+            // The banner of an administrator who acts as another person lowers the header by this value.
+            await page.evaluate((height) => document.documentElement.style.setProperty("--banner-height", `${height}px`), banner);
+
+            const top = (selector: string) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().top);
+            await expect(async () => {
+              expect(await top('[data-mobile="true"]')).toBeCloseTo(await top('[data-slot="sheet-overlay"]'), 0);
+              expect(await top('[data-mobile="true"]')).toBeCloseTo(64 + banner, 0);
+              // The panel slides in from the left: read it at rest.
+              expect(await menu.evaluate((el) => el.getBoundingClientRect().left)).toBeCloseTo(0, 0);
+            }).toPass({ timeout: 5_000 });
+
+            // Radix takes the pointer from the page under the panel, and the header
+            // stands above both: give the header its pointer back, so that an entry
+            // behind it is found too.
+            await page.getByTestId("app-shell-topbar").evaluate((el) => (el.style.pointerEvents = "auto"));
+            // The badge of the development server is not the product.
+            await page.addStyleTag({ content: "nextjs-portal { display: none }" });
+            for (const name of ["Chat", "Assistants", "Agents", "Personal", "Projects", "Teams", "Organizations", "Workspace", "Artifacts", "Skills", "Connectors"]) {
+              await expect(menu.getByRole("link", { name, exact: true }), `the entry ${name}`).toBeVisible();
+            }
+            const covered = await menu.evaluate((el) =>
+              [...el.querySelectorAll<HTMLElement>("a, button")]
+                // The stock close button and rail are not drawn on a phone (display: none).
+                .filter((entry) => entry.checkVisibility())
+                .filter((entry) => {
+                  entry.scrollIntoView({ block: "nearest" });
+                  const box = entry.getBoundingClientRect();
+                  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+                  return !entry.contains(hit);
+                })
+                .map((entry) => entry.textContent || entry.getAttribute("aria-label")),
+            );
+            expect(covered, "entries that a tap does not reach").toEqual([]);
+
+            await menu.getByRole("link", { name: "Connectors", exact: true }).click({ timeout: 5_000 });
+            // Nobody is signed in here, so the page may be the sign-in page that leads on to it.
+            await expect
+              .poll(() => new URL(page.url()).searchParams.get("next") ?? new URL(page.url()).pathname, { message: "the entry leads to its page", timeout: 60_000 })
+              .toBe("/connectors");
+          });
+        }
+      });
+    }
   }
 });

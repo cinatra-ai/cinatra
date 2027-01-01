@@ -233,6 +233,9 @@ async function row(runId: string) {
 }
 const excludedFlags = async (runId: string) =>
   (await pool(`SELECT excluded FROM "${q(TEST_SCHEMA)}"."agent_run_hitl_prompts" WHERE run_id=$1`, [runId])).rows.map((r) => r.excluded as boolean);
+/** Who gave the stored answers of the run, by the step each answers (cinatra#6472). */
+const givers = async (runId: string) => Object.fromEntries((await pool(
+  `SELECT step_key, answered_by FROM "${q(TEST_SCHEMA)}"."agent_run_hitl_prompts" WHERE run_id=$1`, [runId])).rows.map((r) => [r.step_key, r.answered_by]));
 const ALREADY = /Run is already resuming: its answer was sent before this stop, so it was not stopped/;
 
 describe.skipIf(!HAS_DB)("cinatra#4245 change B — resume and stop under the pause claim (real store)", () => {
@@ -252,6 +255,17 @@ describe.skipIf(!HAS_DB)("cinatra#4245 change B — resume and stop under the pa
     expect(await excludedFlags(id)).toEqual([false]);
   });
 
+  it("cinatra#6472: the row keeps who gave the answer: the tool is a service, and a row without a giver is empty", async () => {
+    const id = await seed();
+    expect((await resume(id)).error).toBeUndefined();
+    const { captureHitlPromptForContinue, writeHitlPrompt } = await import("../agent-run-hitl-prompts");
+    const answer = { runId: id, agentId: "@cinatra-ai/claim-agent", message: "" };
+    await captureHitlPromptForContinue({ ...answer, stepKey: "form", answeredBy: "person" });
+    await writeHitlPrompt({ ...answer, stepKey: "none" });
+    const { form, none, ...tool } = await givers(id);
+    expect([form, none, Object.values(tool)]).toEqual(["person", null, ["service"]]);
+  });
+
   it("B1: a second resume while the first holds a live claim is refused", async () => {
     const id = await seed();
     const g = (ctl.mint = gate());
@@ -261,6 +275,32 @@ describe.skipIf(!HAS_DB)("cinatra#4245 change B — resume and stop under the pa
     g.open();
     expect((await first).error).toBeUndefined();
     expect(sendTask).toHaveBeenCalledTimes(1);
+  });
+
+  /** The run finished, and waits for the review of its output with the end it is owed. It has the task of its last question. */
+  const parked = async () => {
+    const id = await seed();
+    await pool(`UPDATE ${RUNS} SET status = 'running' WHERE id=$1`, [id]);
+    const { encodeProducedReviewPark } = await import("../run-produced-review-hold");
+    await store.transitionRunStatus(id, "running", "pending_approval", { producedReviewPark: encodeProducedReviewPark({ status: "completed" }) }, SESSION);
+    return id;
+  };
+  const whole = async (id: string) => (await pool(`SELECT * FROM ${RUNS} WHERE id=$1`, [id])).rows[0];
+  it.each<[string, (id: string) => Promise<unknown>, error: string]>([
+    ["the resume tool", resume, "Run moved on from the pause this resume read; nothing was sent."],
+    ["an answer to the question it asked last", async (id) => {
+      const { approveReviewTaskInternal } = await import("../review-task-actions");
+      const { a2a_task_id: task } = await whole(id);
+      return approveReviewTaskInternal(`wayflow-${task}`, "user-a", { approvalNote: "go on" }, undefined, undefined, actor as never).then(() => ({}), (e: { code?: string }) => ({ error: e.code }));
+    }, "gate_not_pending"],
+  ])("a run that waits for the review of its output is not resumed by %s: nothing is sent, and its end stays", async (_name, answer, error) => {
+    const id = await parked();
+    const stood = await whole(id);
+    const answered = await answer(id);
+    expect(sendTask).not.toHaveBeenCalled();
+    expect(answered).toEqual({ error });
+    expect(await whole(id)).toEqual(stood);
+    expect(await excludedFlags(id)).toEqual([]);
   });
 
   it("B2: a step that fails and a release that fails: the error names both and the expiry", async () => {

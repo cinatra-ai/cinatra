@@ -493,7 +493,7 @@ function UploadDialogs() {
         open={dialog === "marketplace"}
         onOpenChange={(o) => (o ? null : closeDialog())}
       >
-        <DialogContent className="flex max-h-[calc(100%-4rem-var(--banner-height,0px)-2rem)] max-w-xl flex-col gap-0 p-0">
+        <DialogContent className="flex max-h-[calc(100%-var(--app-header-edge,0px)-2rem)] max-w-xl flex-col gap-0 p-0">
           {dialog === "marketplace" ? <MarketplaceTabPanel /> : null}
         </DialogContent>
       </Dialog>

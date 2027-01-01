@@ -40,6 +40,8 @@ vi.mock("@/lib/agent-creation-requests-store", () => ({
       return out.map((r) => ({ ...r }));
     },
   ),
+  countPendingAgentCreationRequests: (_orgId: string, author: { is?: string; isNot?: string }) =>
+    h.store.rows.filter((r) => r.status === "proposed" && ("is" in author ? r.authorId === author.is : r.authorId !== author.isNot)).length,
 }));
 vi.mock("@/lib/better-auth-db", () => ({ countOtherPlatformAdmins: vi.fn() }));
 vi.mock("@/lib/database", () => ({ readConnectorConfigFromDatabase: () => h.config }));

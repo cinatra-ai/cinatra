@@ -32,12 +32,10 @@ export type ActivityMessage = {
   // by a content-length-only fingerprint.
   error?: string;
   parts?: unknown[];
-  // `mentions` / `mentionState` are attached to the user message AFTER the
-  // immediate user-message save (once routing resolves which external
-  // assistants to poll). That metadata-only setMessages MUST register as
-  // activity so the mention is persisted and `chat_mentions_poll` can see the
-  // pending external mention — otherwise external-only mentions never get
-  // polled. So these fields are part of the fingerprint.
+  // `mentions` are attached to the user message AFTER the immediate user-message save,
+  // once it is known who answers. That metadata-only setMessages MUST register as
+  // activity: the save that follows brings the names, and the server marks the message
+  // for the outside assistants among them (cinatra#7877). The marks come with a load.
   mentions?: Array<{ assistantUserId?: string; offset?: number }>;
   mentionState?: Record<string, string>;
 };

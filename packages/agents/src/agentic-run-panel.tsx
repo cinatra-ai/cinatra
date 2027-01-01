@@ -59,6 +59,7 @@ import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-
 import { ArrowRight } from "lucide-react";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "./agent-builder-ids";
 import {
+  AppRouteLink,
   LifecycleCardSurfaceProvider,
   answeredHitlQuestionKey,
   runCardOwnsLifecycleCopy,
@@ -159,7 +160,7 @@ import { getAgentBuilderTask, type TaskSnapshot } from "./a2a-actions";
 import { useAgUiRunStream } from "./use-ag-ui-run-stream";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
 import { agentUIOverrideRegistry } from "./agent-ui-override-registry";
-import { getFieldRendererContextForAgentBuilderAction, getSkillsForAgentAction, type SkillForChip } from "./server-actions";
+import { getSkillsForAgentAction, type SkillForChip } from "./server-actions";
 import { HitlSkillChips } from "./hitl-skill-chips";
 import { HITL_PLACEHOLDER_FIELD_NAME, resolveFieldLabel } from "./humanize-field-name";
 
@@ -852,30 +853,11 @@ export function AgenticRunPanel({
         answeredQuestionShape) ||
       (siblingAnsweredKey !== null && answeredHitlQuestionKey(question) === siblingAnsweredKey));
 
-  // Load connectedApps once on mount so the HITL field renderer registry and its
-  // renderers can read the reader's connectivity. Kept in @cinatra-ai/agents to
-  // avoid a reverse @cinatra-ai/agents -> @cinatra-ai/chat dependency.
-  const [fieldRendererContext, setFieldRendererContext] = useState<FieldRendererContext>({
+  // The context of the HITL field renderers, taken once on mount.
+  const [fieldRendererContext] = useState<FieldRendererContext>({
     connectedApps: [],
     runId,
   });
-  useEffect(() => {
-    getFieldRendererContextForAgentBuilderAction()
-      .then((data) => {
-        setFieldRendererContext({
-          connectedApps: data.connectedApps,
-          runId,
-        });
-      })
-      .catch((err) => {
-        if (err?.message !== "Unauthorized") {
-          console.error(
-            "[AgenticRunPanel] Failed to load field renderer context:",
-            err,
-          );
-        }
-      });
-  }, []);
 
   // HITL skill chips — fetch assigned skills once per pending_approval gate.
   // Only fires when isPendingApproval to avoid unnecessary fetch cost.
@@ -3620,9 +3602,9 @@ export function AgenticRunPanel({
                     the viewer on the generic list to hunt for it. Degrades
                     gracefully: if the gate already resolved and left no row
                     behind, the query param simply matches nothing. */}
-                <Link href={`/notifications?run=${encodeURIComponent(runId)}`}>
+                <AppRouteLink href={`/notifications?run=${encodeURIComponent(runId)}`}>
                   Review approval
-                </Link>
+                </AppRouteLink>
               </Button>
             </div>
             {renderApprovalActionsRow({
@@ -3721,12 +3703,12 @@ export function AgenticRunPanel({
               link that ends on the not-authorized panel (cinatra#2701). */}
           {isOpenAiKeyError(error) &&
             (viewerIsAdmin ? (
-              <Link
+              <AppRouteLink
                 href={LLM_PROVIDER_SETTINGS_HREF}
                 className="mt-2 inline-flex text-xs font-medium text-primary underline underline-offset-2"
               >
                 Update your OpenAI API key →
-              </Link>
+              </AppRouteLink>
             ) : (
               <p className="mt-2 text-xs text-muted-foreground">
                 Ask an administrator to update the OpenAI API key.
@@ -3738,12 +3720,12 @@ export function AgenticRunPanel({
           {isMcpUnreachableError(error) &&
             !isOpenAiKeyError(error) &&
             (viewerIsAdmin ? (
-              <Link
+              <AppRouteLink
                 href={MCP_CONFIG_HREF}
                 className="mt-2 inline-flex text-xs font-medium text-primary underline underline-offset-2"
               >
                 Check your MCP server configuration →
-              </Link>
+              </AppRouteLink>
             ) : (
               <p className="mt-2 text-xs text-muted-foreground">
                 Ask an administrator to check the MCP server configuration.

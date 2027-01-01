@@ -197,11 +197,6 @@
     ],
     [
       "exports",
-      "packages/agents/src/hitl-actions.ts",
-      "rejectReviewTask"
-    ],
-    [
-      "exports",
       "packages/agents/src/input-schema-resolver.ts",
       "__resetInputSchemaResolverCache"
     ],
@@ -489,11 +484,6 @@
       "exports",
       "packages/agents/src/step-snapshots.ts",
       "stepSnapshotSha256"
-    ],
-    [
-      "exports",
-      "packages/agents/src/supplied-install-actions.ts",
-      "previewSuppliedArchiveAction"
     ],
     [
       "exports",
@@ -1194,11 +1184,6 @@
       "exports",
       "packages/objects/src/claims.ts",
       "validateMutabilityNarrowsBaseline"
-    ],
-    [
-      "exports",
-      "packages/objects/src/classifier-signals.ts",
-      "stripChatMessagesForClassifier"
     ],
     [
       "exports",
@@ -2088,11 +2073,6 @@
     [
       "exports",
       "src/lib/assistant-thread-store.ts",
-      "listPausedParticipants"
-    ],
-    [
-      "exports",
-      "src/lib/assistant-thread-store.ts",
       "readAssistantThreadBinding"
     ],
     [
@@ -2219,36 +2199,6 @@
       "exports",
       "src/lib/better-auth-db.ts",
       "resumeAssistant"
-    ],
-    [
-      "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "isSafeReconcileType"
-    ],
-    [
-      "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "jsonRoundTrip"
-    ],
-    [
-      "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "transformAssetBlogBlobToObjectRows"
-    ],
-    [
-      "exports",
-      "src/lib/blog/store.ts",
-      "appendBlogPostSavedPrompt"
-    ],
-    [
-      "exports",
-      "src/lib/blog/store.ts",
-      "markBlogPostImageGenerationStoppedIfRunning"
-    ],
-    [
-      "exports",
-      "src/lib/blog/store.ts",
-      "updateBlogPostImageGenerationState"
     ],
     [
       "exports",
@@ -3342,16 +3292,6 @@
     ],
     [
       "files",
-      "src/components/extension-compat-badge.tsx",
-      "extension-compat-badge.tsx"
-    ],
-    [
-      "files",
-      "src/components/marketplace-detail-header.tsx",
-      "marketplace-detail-header.tsx"
-    ],
-    [
-      "files",
       "src/components/permissions-form-draft.tsx",
       "permissions-form-draft.tsx"
     ],
@@ -3404,16 +3344,6 @@
       "files",
       "src/lib/assistant-thread-dormant-content-purge.ts",
       "assistant-thread-dormant-content-purge.ts"
-    ],
-    [
-      "files",
-      "src/lib/assistant-webhook.ts",
-      "assistant-webhook.ts"
-    ],
-    [
-      "files",
-      "src/lib/blog-system-provider.ts",
-      "blog-system-provider.ts"
     ],
     [
       "files",
@@ -3529,6 +3459,16 @@
       "types",
       "packages/mcp-server/src/runtime-server.ts",
       "NavigationTarget"
+    ],
+    [
+      "types",
+      "packages/webhooks/src/schema.ts",
+      "WebhookIdempotencyRow"
+    ],
+    [
+      "types",
+      "packages/webhooks/src/schema.ts",
+      "WebhookSecretBindingRow"
     ],
     [
       "types",

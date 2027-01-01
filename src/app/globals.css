@@ -671,13 +671,13 @@ textarea:focus::placeholder {
   white-space: pre;
 }
 
-/* All dialog overlays (including better-auth-ui) start below the sticky navbar,
-   which stands below the impersonation banner when that is active */
+/* All dialog overlays (including better-auth-ui) start below the sticky navbar
+   (`--app-header-edge`, below) */
 [data-slot="dialog-overlay"]:where([data-state]) {
-  top: calc(4rem + var(--banner-height, 0px));
+  top: var(--app-header-edge);
 }
 [data-slot="alert-dialog-overlay"]:where([data-state]) {
-  top: calc(4rem + var(--banner-height, 0px));
+  top: var(--app-header-edge);
 }
 
 /* When the impersonation banner is active, push the fixed sidebar container
@@ -912,16 +912,39 @@ textarea:focus::placeholder {
 [data-slot="sheet-content"] {
   z-index: 76;
 }
+/* The menu of a phone is a side panel too, but the stock sidebar gives it its
+   own slot name, so the rules of a side panel name it beside `sheet-content`. */
+[data-slot="sidebar"][data-mobile="true"] {
+  z-index: 76;
+}
+
+/* Lower edge of the app header. It stands 4rem below the impersonation banner.
+   A page that the app shell does not draw (the sign-in and setup pages, an
+   embedded page) has no header: there the edge is the lower edge of the banner,
+   or the top of the window. The dialogs with a height limit of their own read
+   the same value. */
+@layer base {
+  :where(:root) {
+    --app-header-edge: var(--banner-height, 0px);
+  }
+}
+:root:has([data-slot="sidebar-inset"]) {
+  --app-header-edge: calc(4rem + var(--banner-height, 0px));
+}
 
 /* Header band of the host. The app header stays bright and in reach while a
    panel is open: the scrim and a side panel start below it, in each pack. A
    rule of this section holds the top offset, and for a panel its height, and
    nothing more (host-slot-rules-pack-scope.test.ts). */
 [data-slot="sheet-overlay"]:where([data-state]) {
-  top: calc(4rem + var(--banner-height, 0px));
+  top: var(--app-header-edge);
 }
 [data-slot="sheet-content"]:where([data-side="left"], [data-side="right"]) {
-  top: calc(4rem + var(--banner-height, 0px));
+  top: var(--app-header-edge);
+  height: auto;
+}
+[data-slot="sidebar"][data-mobile="true"]:where([data-side="left"], [data-side="right"]) {
+  top: var(--app-header-edge);
   height: auto;
 }
 
@@ -974,7 +997,7 @@ textarea:focus::placeholder {
    beside it. A centred dialog that is higher
    than the ground less the same margin scrolls inside, so its last button stays
    in reach; a dialog with a maximum height of its own keeps it, and names the
-   height of the ground in it. A box that scrolls cuts what a child
+   same limit beside it. A box that scrolls cuts what a child
    draws outside it, so a dialog without padding does not scroll itself
    unless it clips its content already: the focus ring of a button at its edge
    stays whole. */
@@ -986,11 +1009,11 @@ textarea:focus::placeholder {
 }
 [data-slot="dialog-content"]:is([class~="top-1/2"], [class~="top-[50%]"]),
 [data-slot="alert-dialog-content"]:is([class~="top-1/2"], [class~="top-[50%]"]) {
-  top: calc(50% + (4rem + var(--banner-height, 0px)) / 2);
+  top: calc(50% + var(--app-header-edge) / 2);
 }
 [data-slot="dialog-content"]:is([class~="top-1/2"], [class~="top-[50%]"]):not([class*="max-h-"], [class~="p-0"]:not([class~="overflow-hidden"])),
 [data-slot="alert-dialog-content"]:is([class~="top-1/2"], [class~="top-[50%]"]):not([class*="max-h-"], [class~="p-0"]:not([class~="overflow-hidden"])) {
-  max-height: calc(100% - 4rem - var(--banner-height, 0px) - 2rem);
+  max-height: calc(100% - var(--app-header-edge) - 2rem);
   overflow-y: auto;
 }
 @media (width >= 48rem) {

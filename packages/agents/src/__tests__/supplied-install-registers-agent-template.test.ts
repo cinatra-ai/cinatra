@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * THE IMPORT SCREEN REGISTERS AN AGENT PACK'S AGENT TEMPLATE (cinatra#3534).
  *
@@ -36,6 +37,7 @@ const session = vi.hoisted(() => ({
 }));
 const authState = vi.hoisted(() => ({
   requireAdminSession: vi.fn(async () => session),
+  getAuthSession: vi.fn(async () => session),
   isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
@@ -160,9 +162,9 @@ const payload = vi.hoisted(() => ({
 vi.mock("@/lib/extension-store-payload", () => payload);
 
 import {
-  installSuppliedArchiveAction,
   installSuppliedRepositoryAction,
 } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 
 const ZIP = Buffer.from("zip").toString("base64");
 const TARGET = { level: "workspace", id: "org-1" } as const;
@@ -218,7 +220,7 @@ describe("an agent pack whose template row is missing is registered (cinatra#353
   it("registers the template through the fleet sync's own loader on the FILE road", async () => {
     templateAppearsAfterRegistration();
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     // The dispatcher ran — the defect was never that the package failed to
     // install, it was that installing it registered no agent.
@@ -298,7 +300,7 @@ describe("the road a template row already answers for is untouched", () => {
   it("makes no registration call when the template row is present", async () => {
     store.readAgentTemplateByPackageName.mockResolvedValue({ id: "tpl-existing" } as never);
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(road.installSuppliedCandidate).toHaveBeenCalledTimes(1);
     expect(loader.ensureAgentPackageFromGitFile).not.toHaveBeenCalled();
@@ -331,7 +333,7 @@ describe("the loader's refusals and failures are compensated and readable", () =
       skipped: true,
     } as never);
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(false);
     // The operator is told what is actually wrong — not that a scope failed.
@@ -351,7 +353,7 @@ describe("the loader's refusals and failures are compensated and readable", () =
       .mockResolvedValueOnce({ id: "iext-1", kind: "agent", status: "active" } as never)
       .mockResolvedValueOnce(null as never);
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     // It does not escape as an uncompensated failure: the fresh install is
     // rolled back and the road answers.
@@ -375,7 +377,7 @@ describe("the loader's refusals and failures are compensated and readable", () =
       ) as never,
     );
 
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     expect(result.ok).toBe(false);
     const answer = "error" in result ? String(result.error) : "";

@@ -143,6 +143,7 @@ describe("/agents/executions — the toolbar replaces the strip's rule (cinatra#
     const container = await renderExecutions();
     const strip = container.querySelector(STRIP)!;
     expect(strip, "the executions view mounts the tab strip").toBeTruthy();
+    expect(strip.parentElement!.matches(".mx-auto.max-w-7xl.px-5")).toBe(true);
     const stripRules = strip.querySelectorAll(RULE).length;
     const toolbars = container.querySelectorAll(TOOLBAR).length;
     expect(stripRules + toolbars).toBe(1);
