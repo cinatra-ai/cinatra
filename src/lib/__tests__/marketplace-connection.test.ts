@@ -86,6 +86,14 @@ type Fault = "lost-before" | "lost-after" | { status: number; code: string } | {
 type Connection = { key: string; status: "issued" | "active" | "ended"; account: string; instance: string };
 type Started = Record<string, string> & { code?: string };
 
+const ROUTES: Record<string, Route> = {
+  "POST /connection-requests": "request",
+  "POST /connection-token": "token",
+  "POST /connection/activate": "activate",
+  "GET /connection": "show",
+  "DELETE /connection": "end",
+};
+
 const market = {
   requests: new Map<string, Started>(),
   connections: new Map<string, Connection>(),
@@ -133,12 +141,9 @@ const market = {
   async fetch(url: string, init: RequestInit): Promise<Response> {
     const path = url.slice(`${ISSUER}/wp-json/cinatra/v1`.length);
     const method = init.method!;
-    const route: Route =
-      path === "/connection-requests" ? "request"
-      : path === "/connection-token" ? "token"
-      : path === "/connection/activate" ? "activate"
-      : method === "DELETE" ? "end"
-      : "show";
+    // Exactly the five routes: any other method or path is one the marketplace lacks.
+    const route = ROUTES[`${method} ${path}`];
+    if (!route) return error(404, "rest_no_route");
     const authorization = (init.headers as Record<string, string>).Authorization;
     this.calls.push({ route, url, authorization, redirect: init.redirect });
     const fault = this.faults[route]?.shift();
@@ -1081,6 +1086,9 @@ describe("the development server's request log", () => {
     const ignored = (address: string) =>
       (config.logging?.incomingRequests?.ignore ?? []).some((pattern) => pattern.test(address));
     expect(ignored("/configuration/marketplace/connect/callback?code=x&state=y")).toBe(true);
+    expect(ignored("/configuration/marketplace/connect/callback")).toBe(true);
     expect(ignored("/configuration/marketplace/connect")).toBe(false);
+    expect(ignored("/configuration/marketplace/connect/callbacks")).toBe(false);
+    expect(ignored("/configuration/marketplace/connect/callback/more")).toBe(false);
   });
 });

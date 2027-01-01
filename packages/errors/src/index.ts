@@ -66,6 +66,8 @@ function resolveDsn(): string | undefined {
  */
 export const MARKETPLACE_CALLBACK_PATH = "/configuration/marketplace/connect/callback";
 
+/** That path and no other that merely begins with it. */
+const NAMES_CALLBACK = new RegExp(`${MARKETPLACE_CALLBACK_PATH}(?![\\w/-])`);
 const CALLBACK_WITH_QUERY = new RegExp(`(${MARKETPLACE_CALLBACK_PATH})\\?[^\\s"']*`, "g");
 /** An array or a plain object (of any realm), not an instance of a class. */
 function isData(value: unknown): value is object {
@@ -90,7 +92,7 @@ export function withoutCallbackQuery<T>(value: T, seen: Set<object> = new Set())
   seen.add(value);
   const record = value as Record<string, unknown>;
   const isCallback = Object.values(record).some(
-    (entry) => typeof entry === "string" && entry.includes(MARKETPLACE_CALLBACK_PATH),
+    (entry) => typeof entry === "string" && NAMES_CALLBACK.test(entry),
   );
   for (const [key, entry] of Object.entries(record)) {
     if (key === "sdkProcessingMetadata") continue;

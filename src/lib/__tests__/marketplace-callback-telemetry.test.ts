@@ -33,11 +33,13 @@ describe("the stored spans", () => {
       })
       .end();
     tracer.startSpan("GET", { attributes: { "http.target": "/configuration/environment?tab=one" } }).end();
+    tracer.startSpan("GET", { attributes: { "http.target": `${CALLBACK}s?tab=two`, "url.query": "tab=two" } }).end();
     await flushOtelTracing();
     vi.unstubAllEnvs();
     expect(stored.map((span) => span.attributes)).toEqual([
       { "http.target": CALLBACK, "http.method": "GET" },
       { "http.target": "/configuration/environment?tab=one" },
+      { "http.target": `${CALLBACK}s?tab=two`, "url.query": "tab=two" },
     ]);
   });
 });
