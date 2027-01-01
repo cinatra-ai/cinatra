@@ -2540,8 +2540,8 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
  *      `job.data` directly via their existing loose casts; the `.passthrough()`
  *      schemas guarantee no field — including `__actorContext` — is stripped).
  *
- * The execution-depth counter and the ActorContext ALS-frame wrapper stay in
- * `background-jobs.ts` around the call to this function (unchanged).
+ * The ActorContext ALS-frame wrapper stays in `background-jobs.ts` around the
+ * call to this function (unchanged).
  */
 export async function dispatchRegisteredJob(job: Job, jobId: string): Promise<void> {
   // cinatra#5075 — an extension package's job (`<package name>/<local name>`; no
