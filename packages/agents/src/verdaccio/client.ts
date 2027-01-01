@@ -27,12 +27,14 @@ import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
 import {
   detectSpdxLicense,
+  judgeLicenseEntry,
   LicenseAcknowledgementRequiredError,
   LicenseDetectionRejectedError,
   licenseEntryText,
 } from "@cinatra-ai/extensions/license-detection";
 import { llmRequirementsFromFlow, UnreadableNeed } from "../../../extensions/check/src/llm-requirements.mjs";
 import { templateLicense } from "./template-license";
+import { isReservedName } from "@cinatra-ai/extensions/license-files";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
@@ -62,6 +64,8 @@ import {
 import type { ConsumedPrimitive } from "@cinatra-ai/sdk-extensions/consumes";
 
 export type PublishAgentPackageInput = BuildAgentPackageInput & {
+  /** The license the publisher states; the entry of the package's source folder counts (cinatra#6986). */
+  license?: string;
   /** The publisher acknowledged a copyleft license of the package (cinatra#6986). */
   licenseAcknowledged?: boolean;
 };
@@ -494,9 +498,9 @@ async function refuseKeysInPackedFiles(files: Record<string, string>, licenseFil
 
 /**
  * Throws, before the registry is written: a `PackageKeyRefusal` when the search
- * finds a literal key in a file of the package (cinatra#8339), and the license
- * refusals of the other publish roads for what the source folder of the package
- * declares (cinatra#6986).
+ * finds a literal key in a file of the package (cinatra#8339), a license refusal
+ * when neither the source folder nor the input states a license, and the license
+ * refusals of the other publish roads (cinatra#6986).
  */
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
@@ -520,16 +524,38 @@ export async function publishAgentPackage(
     };
   }
 
-  const declared = await templateLicense(input.template.packageName);
-  if (declared !== undefined) {
-    packageFiles = buildAgentPackageFiles(input, resolvedConfig, declared.license);
-    // cinatra#8339: these are the files that are packed, so they are searched too.
-    await refuseKeysInPackedFiles(packageFiles.files, declared.files);
+  const declared = await templateLicense(input.template.packageName, input.license);
+  packageFiles = buildAgentPackageFiles(input, resolvedConfig, declared.license);
+  // cinatra#8339: these are the files that are packed, so they are searched too.
+  await refuseKeysInPackedFiles(packageFiles.files, declared.files);
+  // A license file of the source folder stands in place of a generated file of the
+  // same name. A generated file never counts as the license text the entry names.
+  const judged = judgeLicenseEntry(declared.license);
+  const named = judged.ok ? judged.text?.file : undefined;
+  // A name that no license text can have, such as package.json, stays generated.
+  const namedFile = named && !isReservedName(named) ? named : undefined;
+  // One rule for the names: a plain name reaches the installed package as it is.
+  if (Object.keys(declared.files).some((name) => !/^[A-Za-z0-9._@-]+$/.test(name))) {
+    throw new LicenseDetectionRejectedError(
+      "unclear",
+      'The license text must be in a file with a plain name: letters A to Z, digits, ".", "_", "-" and "@". Give the file another name.',
+    );
   }
-  // A license file of the source folder stands in place of a generated file of the same name.
+  // The package holds folders of its own, and no file can have the name of one.
+  const taken = Object.keys(declared.files).find((name) =>
+    Object.keys(packageFiles.files).some((file) => file.toLowerCase().startsWith(`${name.toLowerCase()}/`)),
+  );
+  if (taken) {
+    throw new LicenseDetectionRejectedError("unclear", `The license text cannot be in a file named "${taken}": the package holds a folder of that name. Give the file another name.`);
+  }
   const packedFiles: Record<string, string | Buffer> = {
-    ...Object.fromEntries(Object.entries(packageFiles.files).filter(([name]) => !hasFileName(declared?.files ?? {}, name))),
-    ...declared?.files,
+    ...Object.fromEntries(
+      Object.entries(packageFiles.files).filter(
+        // The manifest stays also beside a name that only lowercases to its name.
+        ([name]) => isReservedName(name) || (name.toLowerCase() !== namedFile?.toLowerCase() && !hasFileName(declared.files, name)),
+      ),
+    ),
+    ...declared.files,
   };
 
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
@@ -548,11 +574,9 @@ export async function publishAgentPackage(
     );
 
     // cinatra#6986: the rule of the other publish roads, over the folder that is packed.
-    if (declared !== undefined) {
-      const verdict = await detectSpdxLicense(tempDir);
-      if (verdict.tier === "reject") throw new LicenseDetectionRejectedError(verdict.reason, verdict.message);
-      if (verdict.tier === "copyleft" && !input.licenseAcknowledged) throw new LicenseAcknowledgementRequiredError(verdict.spdxId);
-    }
+    const verdict = await detectSpdxLicense(tempDir);
+    if (verdict.tier === "reject") throw new LicenseDetectionRejectedError(verdict.reason, verdict.message);
+    if (verdict.tier === "copyleft" && !input.licenseAcknowledged) throw new LicenseAcknowledgementRequiredError(verdict.spdxId);
 
     // pacote.tarball() on a local dir requires Arborist in v21+ — use `tar` directly.
     // npm tarballs require all paths prefixed with "package/".

@@ -5718,6 +5718,7 @@ async function handleAgentBuilderRegistryPublish(
     templateId?: string;
     semver?: string;
     changelog?: string;
+    license?: string;
     licenseAcknowledged?: boolean;
   }>,
 ): Promise<unknown> {
@@ -5733,7 +5734,7 @@ async function handleAgentBuilderRegistryPublish(
   const publisherOrgId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined).catch(() => null);
   if (publisherOrgId === null) return { error: "Active organization required." };
 
-  const { templateId, semver, changelog = "Initial release", licenseAcknowledged = false } = request.input;
+  const { templateId, semver, changelog = "Initial release", license, licenseAcknowledged = false } = request.input;
   if (!templateId) return { error: "templateId is required." };
   if (!semver) return { error: "semver is required." };
 
@@ -5803,6 +5804,7 @@ async function handleAgentBuilderRegistryPublish(
       hasApprovalGates: publishMetadata.hasApprovalGates,
       // Legacy packument agentDependencies — flattened bare ranges (cinatra#1058).
       agentDependencies: buildPublishAgentDependencies(template.agentDependencies),
+      license,
       licenseAcknowledged,
     },
     registryPublishConfig,

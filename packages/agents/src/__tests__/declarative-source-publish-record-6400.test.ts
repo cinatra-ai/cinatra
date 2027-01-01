@@ -725,7 +725,7 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
   it("agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden", async () => {
     state.packedFlow = courierFlow({ note: "lantern" }, { preferredModel: "lantern-model" });
 
-    const { out, asked, sent } = await publishReal({});
+    const { out, asked, sent } = await publishReal({}, { license: "MIT" });
 
     expect(out.published).toBe(true);
     expect(out.notRecorded?.code).toBe("review_blocked");
@@ -735,14 +735,38 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
     expect(await judge(COURIER)).toBe("hidden");
   });
 
-  it("agent_registry_publish: an agent with placeholders alone is published, and its missing license still only withholds the record", async () => {
-    const { out, asked, sent } = await publishReal({ taskSpec: "Send ${TOKEN} or <TOKEN>", description: "Send ${TOKEN}" }, { changelog: "Send <TOKEN>" });
+  it("agent_registry_publish: an agent with no license is refused, and nothing is published or recorded", async () => {
+    const rows = JSON.stringify([...state.metadata]);
 
-    expect(out).toMatchObject({ published: true, packageName: COURIER, notRecorded: { code: "license_refused" } });
+    const { out, sent } = await publishReal({});
+
+    expect(out).toEqual({ code: "LICENSE_DETECTION_REJECTED", error: expect.stringContaining("The license is missing") });
+    expect(sent).toBe(0);
+    expect(JSON.stringify([...state.metadata])).toBe(rows);
+    expect(updateAgentTemplateOrigin).not.toHaveBeenCalled();
+    expect(markFirstPublishedIfCurrentScope).not.toHaveBeenCalled();
+  });
+
+  it.each(["BUSL-1.1", "Acme Commercial License", "MIT OR Apache-2.0"])("agent_registry_publish publishes and records the stated license %s", async (license) => {
+    const input = AGENT_BUILDER_TOOL_META.agent_registry_publish.inputSchema.parse({ templateId: "tpl-lantern-courier", semver: "1.2.0", license }) as Record<string, unknown>;
+
+    const { out, sent } = await publishReal({}, input);
+
+    expect(out.published).toBe(true);
+    expect(out.notRecorded).toBeUndefined();
+    expect(sent).toBe(1);
+    const recorded = state.metadata.get(`instance_local_publish:${COURIER}@1.2.0`) as { integrity: string };
+    expect(await judge(COURIER, "1.2.0", recorded.integrity)).toBe("listed");
+  });
+
+  it("agent_registry_publish: an agent with placeholders alone is published", async () => {
+    const { out, asked, sent } = await publishReal({ taskSpec: "Send ${TOKEN} or <TOKEN>", description: "Send ${TOKEN}" }, { changelog: "Send <TOKEN>", license: "BUSL-1.1" });
+
+    expect(out).toMatchObject({ published: true, packageName: COURIER });
     expect([asked, sent]).toEqual([1, 1]);
     expect(updateAgentTemplateOrigin).toHaveBeenCalledTimes(1);
     expect(markFirstPublishedIfCurrentScope).toHaveBeenCalledWith(COURIER);
-    expect(state.metadata.size).toBe(0);
+    expect(state.metadata.size).toBe(1);
   });
 
   it("agent_registry_publish: a version that the registry holds already is asked for and not sent again", async () => {
@@ -755,7 +779,7 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
   });
 
   it("agent_registry_publish: a failure of the registry is thrown on, not answered as a refusal", async () => {
-    await expect(publishReal({}, {}, 500)).rejects.toThrow("the registry is down");
+    await expect(publishReal({}, { license: "MIT" }, 500)).rejects.toThrow("the registry is down");
     expect(updateAgentTemplateOrigin).not.toHaveBeenCalled();
   });
 });
