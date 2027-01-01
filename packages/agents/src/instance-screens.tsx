@@ -4302,10 +4302,11 @@ export async function TriggerScreen({
         not mint a card ref lands. That run HAS a schedule — the step's other
         reading would have drawn it — so the first-step form is drawn as a
         reading here too. Offering Continue would let a person replace a
-        schedule they cannot currently see.
+        schedule they cannot currently see. That schedule is not the time that
+        was stated at the start, so the form gets the stated time only while the
+        run has none (cinatra#7454).
       */}
       <TriggerScreenClient
-        // A schedule on file is not the time that was stated first (cinatra#7454).
         statedSchedule={trigger === null ? (run?.statedSchedule ?? null) : null}
         agentId={agentId}
         instanceId={instanceId}
