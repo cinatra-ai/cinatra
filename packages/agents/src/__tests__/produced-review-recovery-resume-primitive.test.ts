@@ -92,6 +92,7 @@ const holdSpy = vi.hoisted(() =>
 );
 vi.mock("../run-produced-review-hold", () => ({
   holdRunForProducedReview: holdSpy,
+  isParkedOnProducedReview: vi.fn(() => false),
   releaseHeldRun: vi.fn(async () => ({ released: false, reason: "not-parked" })),
   readGateRunOwner: vi.fn(async () => null),
   listReleasableHeldRuns: vi.fn(async () => []),
@@ -385,6 +386,8 @@ describe("cinatra#3745 — agent_run_resume claims the gate before it records or
     expect(sendTaskSpy).not.toHaveBeenCalled();
     expect(bindSpy).not.toHaveBeenCalled();
     expect(storeMock.transitionRunStatus).toHaveBeenCalledTimes(1);
+    const { isParkedOnProducedReview } = await import("../run-produced-review-hold");
+    expect(isParkedOnProducedReview).toHaveBeenCalled();
     // The rolled-back fence left this resume's claim in place (the run is at another
     // gate at the same generation): it is given back under its own token only.
     expect(pauseClaimFake.releasePauseClaim).toHaveBeenCalledTimes(1);
