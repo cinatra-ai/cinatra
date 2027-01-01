@@ -13,7 +13,9 @@ const file = (path, content) => ({ path, bytes: Buffer.from(content) });
 const scan = async (path, content) => (await checkSubmissionFiles([file(path, content)])).findings;
 const script = (path, name) => ({ rule: "install.lifecycle-script", file: path, severity: "error", detail: `Remove scripts.${name}: a package runs nothing when it is installed.` });
 const machine = (path) => ({ rule: "install.machine-code", file: path, severity: "error", detail: "Remove native build files and compiled programs from the package." });
-const secret = (path, line) => ({ rule: "secrets.key-in-package", file: path, line, severity: "error", detail: "Remove the token or key from the package and make it invalid where it was issued." });
+// The finding of a key shows these paths; for any other one the number of the entry in the list stands.
+const SHOWN = ["package.json", "README.md", ".npmrc", ".env"];
+const secret = (path, line, entry = 1) => ({ rule: "secrets.key-in-package", file: SHOWN.includes(path) ? path : `(entry ${entry} of the file list)`, line, severity: "error", detail: "Remove the token or key from the package and make it invalid where it was issued." });
 // Made-up values, put together here so that no file of this repository holds one.
 const token = (mark = "") => ["gh", "p_", (mark + "a8Zq1R".repeat(6)).slice(0, 36)].join("");
 const NPM_LINE = `${["_auth", "Token"].join("")}=`;
@@ -345,7 +347,7 @@ describe("private keys", () => {
     .map(([what, lines]) => [`${what} in ${place}`, path, form(lines)])))("with written line ends are found: %s, on both roads, and no output holds a part of it", async (_what, path, content) => {
     for (const [road, severity] of [["submission", "error"], ["install", "warning"]]) {
       const answer = await checkSubmissionFiles(packed(path, content), { road });
-      expect(answer).toEqual({ findings: [{ ...secret(path, 2), severity }] });
+      expect(answer).toEqual({ findings: [{ ...secret(path, 2, 2), severity }] });
       for (const part of ["MIIE", "k7Q2", "BEGIN", "PRIVATE"]) expect(JSON.stringify(answer)).not.toContain(part);
     }
   });
@@ -432,7 +434,7 @@ describe("private keys", () => {
     const keys = `${SHORT.join("\n")}\n`.repeat(600);
     const { findings } = await checkSubmissionFiles([file("a.txt", keys + token()), file("b.txt", `${token()}\n${keys}`)]);
     const at = (count, from) => Array.from({ length: count }, (_, n) => from + n * SHORT.length);
-    expect(findings).toEqual([...at(600, 1).concat(600 * SHORT.length + 1).map((line) => secret("a.txt", line)), ...[1, ...at(398, 2)].map((line) => secret("b.txt", line))]);
+    expect(findings).toEqual([...at(600, 1).concat(600 * SHORT.length + 1).map((line) => secret("a.txt", line)), ...[1, ...at(398, 2)].map((line) => secret("b.txt", line, 2))]);
   });
 });
 
@@ -441,7 +443,7 @@ describe("a path that holds a token itself", () => {
     const folder = `src/a-${token()}`;
     const files = [file(`${folder}/package.json`, '{"scripts":{"install":"run"}}'), file(`${folder}/b.txt`, token()), file("a.txt", token()), file(`${folder}/binding.gyp`, "{}"), file(`${NPM_LINE}x/c.node`, "")];
     expect((await checkSubmissionFiles(files)).findings).toEqual([
-      machine("(entry 5 of the file list)"), secret("a.txt", 1), secret("(entry 2 of the file list)", 1), machine("(entry 4 of the file list)"), script("(entry 1 of the file list)", "install"),
+      machine("(entry 5 of the file list)"), secret("a.txt", 1, 3), secret(`${folder}/b.txt`, 1, 2), machine("(entry 4 of the file list)"), script("(entry 1 of the file list)", "install"),
     ]);
   });
   it("is replaced in an error, also when the token is marked as an example", async () => {
@@ -505,13 +507,13 @@ describe("a file that is read in parts", () => {
       const { pieces, findings } = await watched(files);
       return [pieces.map(([path]) => path), findings.map(({ file: path, line }) => `${path}:${line}`)];
     };
-    const lines = (path, count) => Array.from({ length: count }, (_, at) => `${path}:${at + 1}`);
+    const lines = (entry, count) => Array.from({ length: count }, (_, at) => `(entry ${entry} of the file list):${at + 1}`);
     // The first part holds more than 1,000 tokens, and the text has several parts.
-    expect(await run(file("a", tokens(5000)), file("b", token()))).toEqual([["a"], lines("a", 1000)]);
-    expect(await run(file("a", tokens(600)), file("b", tokens(600)), file("c", token()))).toEqual([["a", "b"], [...lines("a", 600), ...lines("b", 400)]]);
+    expect(await run(file("a", tokens(5000)), file("b", token()))).toEqual([["a"], lines(1, 1000)]);
+    expect(await run(file("a", tokens(600)), file("b", tokens(600)), file("c", token()))).toEqual([["a", "b"], [...lines(1, 600), ...lines(2, 400)]]);
     // One token fewer, and the next file is searched. Tokens that are marked as an example do not count.
-    expect(await run(file("a", tokens(999)), file("b", token()))).toEqual([["a", "b"], [...lines("a", 999), "b:1"]]);
-    expect((await run(file("README", tokens(5000, "fake") + token())))[1]).toEqual(["README:5001"]);
+    expect(await run(file("a", tokens(999)), file("b", token()))).toEqual([["a", "b"], [...lines(1, 999), ...lines(2, 1)]]);
+    expect((await run(file("README", tokens(5000, "fake") + token())))[1]).toEqual(["(entry 1 of the file list):5001"]);
   });
 });
 
@@ -562,6 +564,10 @@ describe("Google keys", () => {
     expect(await scan(path, `${not}\n${googleKey()}`)).toEqual([secret(path, 2)]);
   });
 
+  it("are reported in a README behind the start of one that is marked as an example", async () => {
+    expect(await scan("README.md", `AIza-example-id-${googleKey()}`)).toEqual([secret("README.md", 1)]);
+  });
+
   it("are reported one by one, and once where one is the password of an address", async () => {
     expect(await scan("a.txt", `${googleKey()} ${clientSecret()}`)).toEqual([secret("a.txt", 1), secret("a.txt", 1)]);
     expect(await scan("a.txt", `made up\n${address(googleKey())}`)).toEqual([secret("a.txt", 2)]);
@@ -577,6 +583,9 @@ describe("passwords in addresses", () => {
     ["a password with an @ and other signs", address("Ab9@x!q&(7)")],
     ["a password that begins with a dollar sign and goes on", address("$Ab9-x7")],
     ["a password of one sign", address("7")],
+    ...["change-me", "change_me", "%d", "$$DB_PASS_2", "$1", "AaAa"].map((password) => [`the password ${password}, which is no listed form`, address(password)]),
+    ["a password that differs from the name of the user in its capital letters", address("Postgres", { user: "postgres" })],
+    ["an example host with a port that is no variable", address(PASSWORD, { host: "example.com:$1" })],
     ["a host in brackets", address(PASSWORD, { host: "[2001:db8::7]:5432/x" })],
     ["a host with one name", address(PASSWORD, { host: "db:5432" })],
     ["a host from a variable", address(PASSWORD, { host: "${DB_HOST}/x" })],
@@ -632,13 +641,13 @@ describe("passwords in addresses", () => {
   it.each([
     ...["localhost", "localhost:5432", "a.localhost", dotted(127, 0, 0, 1), `${dotted(127, 1, 2, 3)}:80`, dotted(0, 0, 0, 0), "[::1]:5432", "[::]:6379", "host.docker.internal", "example.com", "db.example.org/x", "example.net.", "made.example", "db.test", "x.invalid", "EXAMPLE.COM", "localhost**", "localhost:$PORT", "localhost:${PORT:-5432}", "localhost:%PORT%", "localhost:{port}", "localhost:{{port}}", "localhost:$env:PORT", "localhost:${PORT:-${DB_PORT}}", "localhost:$(PORT)", "bücher.test", "db.münchen.example", "example.com)."]
       .map((host) => [`the host ${host}`, address(PASSWORD, { host })]),
-    ...["password", "PASSWORD", "passwd", "pass", "pwd", "pw", "p", "secret", "token", "changeme", "change-me", "change_me", "placeholder", "example", "redacted", "x-oauth-basic",
-      "your_password", "your-db-password", "mypassword", "my_secret_here", "${DB_PASSWORD}", "{{password}}", "$DB_PASSWORD", "%DB_PASSWORD%", "%s", "%v", "%(password)s", "$env:GITHUB_TOKEN_2", "$$DB_PASS_2", "{password}", "[password]",
-      "****", "xxxx", "x", "*", "...", "aaaa", "🍒🍒🍒", "DB_PASSWORD", "READER_SECRET_KEY", "DB2_PASSWORD", "S3_SECRET_KEY", "$1", "$_TOKEN"].map((password) => [`the placeholder ${password}`, address(password)]),
+    ...["password", "PASSWORD", "passwd", "pass", "pwd", "pw", "p", "secret", "token", "changeme", "placeholder", "example", "redacted", "x-oauth-basic",
+      "your_password", "your-db-password", "mypassword", "my_secret_here", "${DB_PASSWORD}", "{{password}}", "$DB_PASSWORD", "%DB_PASSWORD%", "%s", "%v", "%(password)s", "$env:GITHUB_TOKEN_2", "{password}", "[password]",
+      "****", "xxxx", "x", "*", "...", "aaaa", "🍒🍒🍒", "DB_PASSWORD", "READER_SECRET_KEY", "DB2_PASSWORD", "S3_SECRET_KEY", "$_TOKEN"].map((password) => [`the placeholder ${password}`, address(password)]),
     ["a password in angle brackets", address("<password>")],
     ["a password from a call in a template", address("${encodeURIComponent(password)}")],
     ["texts that are put together", `"postgres://" + user + ":" + password + "@made-up.net"`],
-    ["the name of the user once more", address("Postgres", { user: "postgres" })],
+    ["the name of the user once more", address("postgres", { user: "postgres" })],
     ["a user and no password", ["https://", "reader", "@made-up.net/x"].join("")],
     ["a port, a written line end and a mail address", ["https://", "made-up.net:443", "\\nsupport@made-up.net"].join("")],
     ["a variable with a default as the user, and no password", `ssh${SLASHES}\${GIT_USER:-git}@made-up.net/a.git`],
@@ -663,6 +672,16 @@ describe("passwords in addresses", () => {
     const long = `x://${"\\\\".repeat(100_000)} x://u:${"\\\\".repeat(100_000)} x://${"$env:a".repeat(100_000)} x://$env:${"a".repeat(1_000_000)} x://${"${a".repeat(100_000)} x://\${${"\${a}".repeat(100_000)} x://u:\${${"\${a}".repeat(100_000)}@localhost\n`;
     expect(await scan("a.txt", `${long}${address(PASSWORD)}`)).toEqual([secret("a.txt", 2)]);
   });
+
+  // Read sign by sign, each of these costs one pass; with a pattern, or a walk that runs over the next `://`, its square.
+  it.each([
+    ["a user", `x${SLASHES}${"!".repeat(2_000_000)}`],
+    ["a password", `x${SLASHES}u:${"!".repeat(2_000_000)}`],
+    ["a host", `x${SLASHES}u:${PASSWORD}@${"!".repeat(2_000_000)}`],
+    ["variables that hold slashes", `x${SLASHES}${`}\${a${SLASHES}}`.repeat(100_000)}`],
+  ])("are searched behind a long run in %s, within a generous time", async (_what, long) => {
+    expect(await scan("a.txt", `${long}\n${address(PASSWORD)}`)).toContainEqual(secret("a.txt", 2));
+  }, 30_000);
 
   it.each(["README.md", "a.test.ts", "src/__tests__/data"])("says nothing of a password that is marked as an example in %s, only there", async (path) => {
     expect(await scan(path, `${address("fake-7q-word")}\n${address(PASSWORD)}`)).toEqual([secret(path, 2)]);
@@ -690,28 +709,21 @@ describe("passwords in addresses", () => {
   });
 });
 
-describe("a value that stands in a path", () => {
-  it.each([["blanks", " "], ["quotes", '"']])("is read from a token of a settings file with a long run of %s behind it, within the time of a test", async (_what, sign) => {
-    const text = ["//registry.npmjs.org/:", NPM_LINE, "madeUp", "TokenForTesting", sign.repeat(500_000), `x\n${address(PASSWORD)}`].join("");
-    expect((await checkSubmissionFiles([file(".npmrc", text)])).findings).toEqual([secret(".npmrc", 1), secret(".npmrc", 2)]);
+describe("the path of a finding of a key or a password", () => {
+  // In a JSON text, so that a package.json parses.
+  const written = (password) => JSON.stringify({ url: address(password) });
+  it.each(["package.json", "README.md", ".npmrc", ".env"])("is shown where it is %s", async (path) => {
+    expect((await checkSubmissionFiles([file(path, written(PASSWORD))])).findings.map((finding) => finding.file)).toEqual([path]);
   });
 
-  it.each([
-    ["a token behind the name of its setting", ".npmrc", ["//registry.npmjs.org/:", NPM_LINE, "1b2c3d4e-5f60-4a7b"].join(""), "1b2c3d4e-5f60-4a7b"],
-    ["a token in quotes, with a comment behind it", ".npmrc", ["//registry.npmjs.org/:", NPM_LINE, '"madeUp', 'TokenForTesting" # made up'].join(""), "madeUpTokenForTesting"],
-    ["a line of a private key", "a.txt", keyBlock("PRIVATE KEY", [], 64).with(1, "k7Q2".repeat(16)).join("\n"), "k7Q2".repeat(16)],
-    ["a password that is written with escapes of an address", "a.txt", address("Ab9%40x%23q"), "Ab9@x#q"],
-  ])("is looked for there: %s", async (_what, path, text, value) => {
-    const named = `src/${value}/binding.gyp`;
-    const { findings } = await checkSubmissionFiles([file(path, text), file(named, "{}")]);
-    expect(findings).toContainEqual(machine("(entry 2 of the file list)"));
-    expect(JSON.stringify(findings)).not.toContain(value);
+  it.each(["a.txt", "src/package.json", "docs/README.md", "Package.json", ".env.local", `src/${PASSWORD}.ts`])("is the number of its entry where it is %s", async (path) => {
+    const { findings } = await checkSubmissionFiles([file("made-up.md", ""), file(path, written(PASSWORD))]);
+    expect(findings.map(({ file: shown, line }) => [shown, line])).toEqual([["(entry 2 of the file list)", 1]]);
   });
 
-  it("stands for no path: a finding and an error name the entry, also for a path that was read before the value", async () => {
-    const files = [file(`${PASSWORD}/binding.gyp`, "{}"), file(`${PASSWORD}/package.json`, '{"scripts":{"install":"run"}}'), file("z.txt", address(PASSWORD))];
-    expect((await checkSubmissionFiles(files)).findings).toEqual([machine("(entry 1 of the file list)"), script("(entry 2 of the file list)", "install"), secret("z.txt", 1)]);
-    const broken = [file(`${PASSWORD}/package.json`, "{"), file("z.txt", address(PASSWORD))];
-    await expect(checkSubmissionFiles(broken)).rejects.toThrow(/^\(entry 1 of the file list\) is no valid JSON; the check fails closed\.$/);
+  it("repeats no password of the file, however short, that stands in its path", async () => {
+    const { findings } = await checkSubmissionFiles([file("z7Qk9.txt", address("z7Qk9"))]);
+    expect(findings).toEqual([secret("z7Qk9.txt", 1)]);
+    expect(JSON.stringify(findings)).not.toContain("z7Qk9");
   });
 });

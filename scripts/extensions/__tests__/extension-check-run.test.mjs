@@ -101,16 +101,17 @@ describe("a run that was able to check", () => {
   const ADDRESS = ["postgres", "://reader:", PASSWORD, "@db.made-up.net/x"].join("");
   const pairs = (findings) => findings.map(({ rule, severity }) => `${severity} ${rule}`).sort();
 
+  // A tarball is read in the order of its paths, a list as it is given.
   it.each([
-    ["a list of files", (files) => ({ files })],
-    ["a tarball", (files) => ({ bytes: packed(files) })],
-  ])("says of the other rules only their rule and severity where it found a password: %s", async (_what, input) => {
+    ["a list of files", (files) => ({ files }), 2],
+    ["a tarball", (files) => ({ bytes: packed(files) }), 1],
+  ])("says of the other rules only their rule and severity where it found a password: %s", async (_what, input, entry) => {
     const without = (await runExtensionCheck(input(repeating("made up\n")))).findings;
     expect(without.map((finding) => finding.message).join()).toContain(CAPITALS);
     expect(without.map((finding) => finding.severity)).toContain("warning");
     const { findings } = await runExtensionCheck(input(repeating(`made up\n${ADDRESS}\n`)));
     const key = findings.filter((finding) => finding.rule === "secrets.key-in-package");
-    expect(key).toEqual([expect.objectContaining({ file: "a.txt", line: 2, severity: "error" })]);
+    expect(key).toEqual([expect.objectContaining({ file: `(entry ${entry} of the file list)`, line: 2, severity: "error" })]);
     const others = findings.filter((finding) => finding.rule !== "secrets.key-in-package");
     // The same rules with the same severities, and of each no more than that.
     expect(pairs(others)).toEqual(pairs(without));
