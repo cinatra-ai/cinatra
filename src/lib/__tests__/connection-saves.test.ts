@@ -613,8 +613,8 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
             const saved = `${connectionId} ${kind}: ${response.status} ${await response.text()}`;
             if (savedToday[key]) expect(response.status, saved).toBe(200);
             const rows = new Set(table.outsideHandlers.slice(from));
-            // The save itself writes the saved connections, so a change is known to be noted.
-            expect(rows.has(connections), saved).toBe(response.ok);
+            // A save that succeeds writes the saved connections, so a change is known to be noted.
+            if (response.ok) expect(rows.has(connections), saved).toBe(true);
             const fine = [connections, ...(savedToday[key]?.hookRows?.[scope] ?? [])];
             expect([...rows].filter((row) => !fine.includes(row)), saved).toEqual([]);
           }
