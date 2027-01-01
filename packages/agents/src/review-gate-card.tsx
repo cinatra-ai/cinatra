@@ -173,7 +173,6 @@ import {
   reviewTargetHeaderKey,
   reviewTargetIslandAddressOf,
   reviewTargetPairKey,
-  reviewTargetRevisionMarker,
   sameReviewTargetIslandAddresses,
   type LifecycleCardHost,
   type LifecycleCardState,
@@ -184,6 +183,9 @@ import {
   type ReviewTargetKey,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ReviewTargetHeader } from "./review-target-header";
+export { ReviewTargetHeader } from "./review-target-header";
 import type { SuggestionDecisionPartition } from "@/lib/artifacts/artifact-review-decision";
 import {
   REGENERATE_MULTI_TARGET_REASON,
@@ -2546,13 +2548,13 @@ function ReviewTargetIsland({
   // document navigating, so the height it already reported still describes the
   // work on screen and must survive the repaint. A genuinely new target starts
   // from the floor again and reports its own.
-  const [measured, setMeasured] = useState<{ identity: string; height: number | null; fits: boolean }>({
+  const [measured, setMeasured] = useState<{ identity: string; height: number | null; least: number }>({
     identity,
     height: null,
-    fits: false,
+    least: ISLAND_MIN_HEIGHT,
   });
   if (measured.identity !== identity) {
-    setMeasured({ identity, height: null, fits: false });
+    setMeasured({ identity, height: null, least: ISLAND_MIN_HEIGHT });
   }
 
   const palette = useLifecycleCardColorScheme();
@@ -2583,11 +2585,11 @@ function ReviewTargetIsland({
       if (!current || !current.contentWindow || event.source !== current.contentWindow) return;
       const reported = islandReportedHeight(event.data);
       if (reported === null) return;
-      const fits = islandFrameDrawsThePdfFloor(current);
+      const least = islandLeastHeight(current);
       setMeasured((held) =>
-        held.identity === identity && held.height === reported && held.fits === fits
+        held.identity === identity && held.height === reported && held.least === least
           ? held
-          : { identity, height: reported, fits },
+          : { identity, height: reported, least },
       );
     };
     window.addEventListener("message", onMessage);
@@ -2607,13 +2609,16 @@ function ReviewTargetIsland({
       : load.timedOut
         ? "timed-out"
         : "loading";
-  // A document that draws the pdf floor is exactly as tall as it reports: the
-  // floor is a short block that ends the panel, and the box below it would be a
-  // blank plate. Every other document keeps the floor height beneath it.
-  const height =
-    measured.fits && measured.height !== null
-      ? measured.height
-      : Math.max(ISLAND_MIN_HEIGHT, measured.height ?? ISLAND_MIN_HEIGHT);
+  // The publish card's panel: while it loads and when it failed, its own drawing sizes it. Once its items are drawn, each
+  // stands in the frame the document draws for it, so the panel draws none.
+  const publish = onSettledEmpty !== undefined;
+  const publishWaits = publish && (state === "loading" || state === "timed-out");
+  const framesItself = publish && state === "loaded";
+  // Only a drawn preview is as small as its content. The skeleton and the failed state need the minimum height, and a
+  // frame can report a height long before its pictures arrive, or without them ever arriving.
+  const height = state === "loaded" && measured.height !== null
+    ? Math.max(measured.least, measured.height)
+    : Math.max(ISLAND_MIN_HEIGHT, measured.height ?? ISLAND_MIN_HEIGHT);
   // The host learns ONE bit: the island stands settled empty, or it does not.
   // The empty document is the same element for every denial and every absence,
   // so this tells the host nothing about why.
@@ -2661,10 +2666,11 @@ function ReviewTargetIsland({
       <div
         data-conformance-id="review-target-island"
         data-island-load-state="empty"
+        data-slot={inPanel ? undefined : "review-target-frame"}
         className={
           inPanel
             ? "relative overflow-hidden bg-surface-strong"
-            : "relative overflow-hidden rounded-control border border-line bg-surface-strong"
+            : "relative overflow-hidden rounded-2xl border border-line bg-surface-strong"
         }
         style={{ height: ISLAND_MIN_HEIGHT }}
       />
@@ -2675,10 +2681,11 @@ function ReviewTargetIsland({
     <div
       data-conformance-id="review-target-island"
       data-island-load-state={state}
+      data-slot={inPanel || framesItself ? undefined : "review-target-frame"}
       className={
-        inPanel
+        inPanel || framesItself
           ? "relative overflow-hidden bg-surface-strong"
-          : "relative overflow-hidden rounded-control border border-line bg-surface-strong"
+          : "relative overflow-hidden rounded-2xl border border-line bg-surface-strong"
       }
       // An island settled empty keeps the panel's frame and draws nothing in it.
       // The frame stays mounted underneath, so the same row is never loaded twice.
@@ -2715,7 +2722,7 @@ function ReviewTargetIsland({
           className={`w-full border-0 bg-surface-strong transition-opacity duration-200 ${
             load.loaded && !load.empty ? "opacity-100" : "pointer-events-none opacity-0"
           }`}
-          style={{ height }}
+          style={{ height, position: publishWaits ? "absolute" : undefined }}
           onLoad={(event) => {
             announcePalette();
             // READ THE FRAME NOW, inside the handler (cinatra#4188). React sets
@@ -2760,18 +2767,17 @@ function ReviewTargetIsland({
           }}
         />
       )}
-      {/* Overlays the iframe's own box exactly (same height) — never the
-          footer below, so neither state changes the card's footprint. The
-          iframe stays mounted underneath while timed out: a late `onLoad`
-          self-heals the display instead of leaving a reviewer stuck on a
-          retry panel for content that did, eventually, arrive. */}
+      {/* Keep the iframe mounted for late loads. A publish panel that waits is sized by what stands here. */}
       {state !== "loaded" && state !== "empty" ? (
-        // An island with no frame has nothing to overlay, so its panel holds the box.
-        <div className={framed ? "absolute inset-x-0 top-0" : undefined} style={{ height }}>
+        <div
+          className={framed && !publishWaits ? "absolute inset-x-0 top-0" : undefined}
+          style={publishWaits ? undefined : { height }}
+        >
           {state === "loading" ? (
-            <IslandLoadingSkeleton />
+            publish ? <PublishItemsSkeleton /> : <IslandLoadingSkeleton />
           ) : (
             <IslandLoadTimedOut
+              publish={publish}
               onRetry={() => {
                 // A RETRY RE-RESOLVES FIRST (cinatra#2754). A credentialed src
                 // that failed has very likely expired, and remounting the frame
@@ -2840,28 +2846,37 @@ export function islandFrameServedTheDenial(frame: HTMLIFrameElement | null): boo
 }
 
 /**
- * Does the frame's own document draw the shared pdf shell's DOWNLOAD FLOOR?
- *
- * The review island never runs the browser's PDF viewer (its frame is
- * sandboxed), so a pdf target there is always the floor: a sentence and a
- * download, a short block that ends the panel (specs/app-artifact-review.html
- * §XI preamble: "only an embedded viewer takes its height from the surface",
- * and "never a blank plate"). Such a document is sized to exactly the height it
- * reports instead of the frame's floor height.
- *
- * The same one-marker question as the denial reading above, and the same
- * failure direction: anything unreadable answers `false` and keeps the frame's
- * floor height.
+ * The least height of the frame: 0 when no view in it follows the window. A view with a size of the window can shrink
+ * again each time its frame shrinks, so it keeps `ISLAND_MIN_HEIGHT`. A view that the window only caps (`max-h-[75vh]`:
+ * a text, a picture) needs no more than the height at which the cap still cuts nothing of it.
  */
-function islandFrameDrawsThePdfFloor(frame: HTMLIFrameElement | null): boolean {
+function islandLeastHeight(frame: HTMLIFrameElement): number {
   try {
-    const doc = frame?.contentDocument;
-    if (!doc) return false;
-    // Single-quoted: this READS the shell's marker; it renders no anchor of this card.
-    return doc.querySelector("[data-artifact-renderer='pdf-shell'][data-floor]") !== null;
+    const doc = frame.contentDocument;
+    if (!doc) return ISLAND_MIN_HEIGHT;
+    // A frame can hold several items, and one view that follows the window is enough to keep the minimum height.
+    const pdfFloor = "[data-artifact-renderer='pdf-shell'][data-floor]";
+    if (doc.querySelector("[data-artifact-renderer='pdf-shell']:not([data-floor])")) return ISLAND_MIN_HEIGHT;
+    const followsWindow = ["[class*='h-'][class*='vh']", "[class*='h-screen']", "[style*='height'][style*='vh']"]
+      .map((view) => `[data-review-representation-slot] ${view}`).join(", ");
+    const windowHeight = frame.contentWindow?.innerHeight ?? 0;
+    return Math.max(0, ...Array.from(doc.querySelectorAll(followsWindow))
+      .filter((view) => view.closest(pdfFloor) === null)
+      .map((view) => cappedViewLeastHeight(view, windowHeight)));
   } catch {
-    return false;
+    return ISLAND_MIN_HEIGHT;
   }
+}
+
+function cappedViewLeastHeight(view: Element, windowHeight: number): number {
+  const sizes = `${view.getAttribute("class") ?? ""} ; ${view.getAttribute("style") ?? ""}`;
+  const cap = /(?:^|\s)max-h-\[([\d.]+)vh\](?=\s|$)|max-height:\s*([\d.]+)vh/;
+  const share = Number(cap.exec(sizes)?.[1] ?? cap.exec(sizes)?.[2] ?? 0) / 100;
+  if (share <= 0 || /vh|h-screen/.test(sizes.replace(cap, ""))) return ISLAND_MIN_HEIGHT;
+  const drawn = view.getBoundingClientRect().height;
+  // Not drawn yet, or already cut by the cap.
+  if (drawn <= 0 || drawn >= share * windowHeight - 1) return ISLAND_MIN_HEIGHT;
+  return Math.min(ISLAND_MIN_HEIGHT, Math.ceil((drawn + 2) / share));
 }
 
 /** The marker the island's DENIAL carries. The server half of this literal lives
@@ -2891,33 +2906,41 @@ function IslandLoadingSkeleton(): ReactElement {
   );
 }
 
-/**
- * The island's past-the-bound presentation (cinatra#2713) — reuses
- * `ReviewGateBlocked`'s exact visual shape (icon circle, title/body, `link`
- * retry) rather than the component itself; see the doc above
- * `ReviewTargetIsland` for why the reason enum does not fit. The decision
- * floor below is untouched and still live — a preview that did not load is
- * never drawn as a reason the reviewer cannot decide.
- */
-function IslandLoadTimedOut({ onRetry }: { onRetry: () => void }): ReactElement {
+/** The items panel of the publish card before its items are drawn. */
+function PublishItemsSkeleton(): ReactElement {
+  return (
+    <div aria-busy="true" data-conformance-id="review-target-island-skeleton" className="grid gap-1.75 p-3.5">
+      <Skeleton className="h-1.5 w-[70%]" />
+      <Skeleton className="h-1.5 w-[55%]" />
+    </div>
+  );
+}
+
+function IslandLoadTimedOut({ publish, onRetry }: { publish: boolean; onRetry: () => void }): ReactElement {
   return (
     <div
       data-conformance-id="review-target-island-timeout"
-      className="grid h-full place-items-center px-4 text-center"
+      className={publish ? "px-3 py-3.5 text-center" : "grid h-full place-items-center px-4 text-center"}
     >
-      <div>
-        <div className="mx-auto mb-2.5 grid size-9 place-items-center rounded-lg bg-destructive/10 text-destructive">
-          <CircleX aria-hidden="true" className="size-[18px]" />
-        </div>
-        <p className="font-sans text-sm font-semibold text-foreground">The preview did not load</p>
-        <p className="mx-auto mt-1 max-w-[46ch] text-xs text-muted-foreground">
-          This does not block your decision below — try again, or continue without it.
+      <div className={publish ? "grid place-items-center gap-1" : undefined}>
+        {!publish && (
+          <div className="mx-auto mb-2.5 grid size-9 place-items-center rounded-lg bg-destructive/10 text-destructive">
+            <CircleX aria-hidden="true" className="size-[18px]" />
+          </div>
+        )}
+        <p className={publish ? "font-sans text-sm font-medium text-foreground" : "font-sans text-sm font-semibold text-foreground"}>
+          The preview did not load
         </p>
+        {!publish && (
+          <p className="mx-auto mt-1 max-w-[46ch] text-xs text-muted-foreground">
+            This does not block your decision below — try again, or continue without it.
+          </p>
+        )}
         <Button
           type="button"
           variant="link"
-          size="sm"
-          className="mt-1"
+          size={publish ? "xs" : "sm"}
+          className={publish ? undefined : "mt-1"}
           data-action="retry-review-target-island -> reload"
           onClick={onRetry}
         >
@@ -2962,61 +2985,6 @@ function IslandLoadTimedOut({ onRetry }: { onRetry: () => void }): ReactElement 
 // ---------------------------------------------------------------------------
 
 /**
- * The header for ONE target. Drawn above the island, inside the gate's frame.
- *
- * `inPanel` (cinatra#3441): drawn as the first child of the target's one panel
- * (`ReviewTargetFrame`), whose border is the frame — the header then draws only
- * the rule that separates it from the work beneath it, as §IV's markup does.
- */
-export function ReviewTargetHeader({
-  header,
-  inPanel = false,
-}: {
-  header: LifecycleTargetHeader;
-  inPanel?: boolean;
-}): ReactElement {
-  const revision = reviewTargetRevisionMarker(header.revisionId);
-  return (
-    <div
-      data-conformance-id="review-target-header"
-      className={
-        inPanel
-          ? "border-b border-line px-4 py-3"
-          : "rounded-control border border-line bg-surface-strong px-4 py-3"
-      }
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-sans text-sm font-bold text-foreground">{header.title}</span>
-        <span
-          data-review-target-type={header.typeLabel}
-          className="inline-flex items-center rounded-full border border-info/30 bg-info/10 px-2 py-0.5 text-xs font-semibold text-info"
-        >
-          {header.typeLabel}
-        </span>
-      </div>
-      <p className="mt-1 font-mono text-badge-xs tracking-tight text-muted-foreground">
-        {header.objectType ? <span>{header.objectType} · </span> : null}
-        {/* THE RENDERER, where the display names itself (cinatra#3092,
-            lifecycle-cards §XIII.7): right after the type, as the artifact's
-            own page draws it. A pack's text, drawn as text, and a long name
-            breaks inside the line rather than widening the card. */}
-        {header.drawnBy ? (
-          <span data-review-target-drawn-by={header.drawnBy} className="break-words">
-            drawn by {header.drawnBy} ·{" "}
-          </span>
-        ) : null}
-        <span data-review-target-revision={revision.full} title={revision.full}>
-          revision {revision.short}
-        </span>
-        {/* The one fact the drawing highlights on an otherwise muted line. */}
-        <span className="text-mustard-ink"> · pinned</span>
-        {header.facts.length > 0 ? <>{` · ${header.facts.join(" · ")}`}</> : null}
-      </p>
-    </div>
-  );
-}
-
-/**
  * Every pinned target's header, in gate order — the reading the card draws
  * above the one island that renders all of them. An answer that carried no
  * headers draws NOTHING: a header the card cannot source is a header it would
@@ -3025,11 +2993,8 @@ export function ReviewTargetHeader({
  */
 export function ReviewTargetHeaders({
   headers,
-  inPanel = false,
 }: {
   headers: readonly LifecycleTargetHeader[] | null;
-  /** The headers stand inside one panel over one island (the publish card's items row). */
-  inPanel?: boolean;
 }): ReactElement | null {
   if (!headers || headers.length === 0) return null;
   // Keyed by POSITION as well as by target (cinatra#4129): two pins of
@@ -3042,7 +3007,6 @@ export function ReviewTargetHeaders({
         <ReviewTargetHeader
           key={reviewTargetHeaderKey(index, header)}
           header={header}
-          inPanel={inPanel}
         />
       ))}
     </>
@@ -3104,7 +3068,6 @@ export function ReviewTargetFrame({
   refused = false,
   awaiting = false,
   paired = false,
-  onePanel = false,
   onSettledEmpty,
   onLoadState,
 }: {
@@ -3129,12 +3092,11 @@ export function ReviewTargetFrame({
   /** This panel is one pair of a gate drawn as pairs. The marker names no
    *  target: the pair's header names it. */
   paired?: boolean;
-  /** Several headers and their island stand in ONE panel (the publish card's
-   *  items row, Lifecycle cards XV.1). */
-  onePanel?: boolean;
 }): ReactElement {
-  const boxed = Boolean(headers && (headers.length === 1 || (onePanel && headers.length > 1)));
-  const only = headers && headers.length === 1 ? headers[0] : null;
+  // The publish card's items stand in the document, each in its own frame under its own header (Lifecycle cards XV.1).
+  const publish = onSettledEmpty !== undefined;
+  const only = !publish && headers && headers.length === 1 ? headers[0] : null;
+  const boxed = only !== null;
   // NO CONFORMANCE ID OF ITS OWN: the review surfaces render only the drawing's
   // closed anchor set (`review-surface-conformance`), and the drawing's
   // `review-target` anchor stays where the island's document draws it. The frame
@@ -3146,18 +3108,19 @@ export function ReviewTargetFrame({
   // draws the header slot again and never moves the island.
   return (
     <div
+      data-slot={boxed ? "review-target-frame" : undefined}
       data-review-target-frame={only ? "" : undefined}
       data-review-target-pair={paired ? "" : undefined}
       className={
         boxed
-          ? "overflow-hidden rounded-control border border-line bg-surface-strong"
+          ? "overflow-hidden rounded-2xl border border-line bg-surface-strong"
           : "contents"
       }
     >
       {only ? (
         <ReviewTargetHeader header={only} inPanel />
-      ) : (
-        <ReviewTargetHeaders headers={headers} inPanel={boxed} />
+      ) : publish ? null : (
+        <ReviewTargetHeaders headers={headers} />
       )}
       <ReviewTargetIsland
         headers={headers}
