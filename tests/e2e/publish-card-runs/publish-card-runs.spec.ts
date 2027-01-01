@@ -173,6 +173,8 @@ for (const decision of DECISIONS) {
     try {
       if (before.published) {
         expect((await visit(entryId))?.status()).toBe(200);
+        // The visitor stands on the post's own page and not on a list that shows it: WordPress says so on the body.
+        await expect(visitor.locator(`body.single-post.postid-${Number(entryId)}`)).toHaveCount(1);
         // The heading of a WordPress post in a block theme and in a classic theme: a hidden element has no role, and
         // the inner text leaves out what a hidden part of it says.
         const heading = visitor.locator(".wp-block-post-title, .entry-title").and(visitor.getByRole("heading")).first();
