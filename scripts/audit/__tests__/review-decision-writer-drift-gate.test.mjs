@@ -218,20 +218,21 @@ describe("the known decision writers", () => {
         return readFileSync(join(REPO_ROOT, real), "utf8");
       },
     });
-    // The gate store owns 18 sites (8 from the #2047 annex + the two
+    // The gate store owns 19 sites (8 from the #2047 annex + the two
     // cinatra#2571 suggestion writes that ride the same CAS transaction + the
     // cinatra#4476 upgrade recovery's re-arm of an exhausted resume intent + the
     // cinatra#3745 resume intent's lease renewal, task record and deferral + the
     // two cinatra#3745 run-edge writes: the lease fence and the clear of the
     // other claims + the two cinatra#3745 settle writes: the lease of an
-    // exhausted claim and its dead letter under that lease), the repair store
+    // exhausted claim and its dead letter under that lease + the cinatra#7462
+    // re-arm of a decision the flow of a stopped run never received), the repair store
     // 4 (the gate CAS and its audit row, the
     // cinatra#4312 resume intent a lineage's close inserts to carry a declared
     // review's latest decision, and the cinatra#4476 upgrade recovery's carrier
     // insert), and the orchestration store 1 (the reject-tombstone applied-stamp;
     // its optional-gate expiry lapse is gone since cinatra#6437):
-    // 18 + 4 + 1 = 23.
-    expect(violations.length).toBe(23);
+    // 19 + 4 + 1 = 24.
+    expect(violations.length).toBe(24);
   });
 
   it("keeps the run edges' resume-intent writes in the gate store, not in the run transition (cinatra#3745)", () => {

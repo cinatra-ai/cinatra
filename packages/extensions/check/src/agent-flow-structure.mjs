@@ -4,7 +4,8 @@
 // call of an agent of the same application over A2A, an agent_id at every call of
 // the model bridge, and the form of the model settings. The app's authoring roads
 // refuse by it (packages/agents/src/validate-agent-json.ts), and the check of a
-// file list and the CI gate give the same as warnings (cinatra#7021).
+// file list and the CI gate report the same as errors; no installation refuses
+// by them (cinatra#7019).
 
 import { walkComponentObjects } from "./agent-flow-graph.mjs";
 import { isLlmBridgeUrl, isPlainObject, walkFlowComponents } from "./agent-flow.mjs";

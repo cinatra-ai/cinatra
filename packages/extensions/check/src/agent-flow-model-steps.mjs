@@ -1,7 +1,7 @@
 // The steps of an agent's flow document (cinatra/oas.json) that call the model,
 // read from the document alone: OAS-RUNTIME-006, 007 and 015.
 // The app's authoring roads refuse by these rules, and the check of a file list and
-// the CI gate give them as warnings. The app's run reads a step's tool list with the
+// the CI gate report them as errors (cinatra#7019). The app's run reads a step's tool list with the
 // same reader
 // (packages/agents/src/validate-oas-runtime-invariants.ts, which describes each
 // code; cinatra#7021).

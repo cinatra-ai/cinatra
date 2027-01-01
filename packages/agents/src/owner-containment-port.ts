@@ -22,7 +22,7 @@
 // membership revoked AFTER dispatch is the accepted read-time staleness class
 // for run-derived authority (cinatra#1131: a demoted owner's already-resolved
 // authority replays until re-resolved); the persisted collapsed chain is the
-// dispatch-time authority. Mint (`oboCeilingContains`) re-checks the child's own
+// dispatch-time authority. Mint (`runPlaceHoldsAgent`) re-checks the child's own
 // freshly re-derived anchor against the persisted (collapsed) chain structurally
 // — it does NOT re-resolve live membership, matching how the rest of the OBO
 // system treats the persisted chain. Tightening this to mint-time re-resolution

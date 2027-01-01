@@ -479,7 +479,9 @@ describe("the answer of the service about its list", () => {
       "register.mjs": Buffer.from("export const register = () => import(globalThis.made);\n"),
       "node_modules/made-up-library/package.json": json(LIBRARY["node_modules/made-up-library/package.json"]),
     };
-    const answer = await answerOf(path, gzipSync(Buffer.concat([...Object.entries(files).map(([file, bytes]) => entry(file, bytes)), Buffer.alloc(1024)])));
+    // The same line is also a hint: code that is loaded later.
+    const hinted = [...NO_ADDRESS, { code: "loaded_later", file: "register.mjs", line: 1 }];
+    const answer = await answerOf(path, gzipSync(Buffer.concat([...Object.entries(files).map(([file, bytes]) => entry(file, bytes)), Buffer.alloc(1024)])), hinted);
     expect([answer.lists, answer.notRead]).toEqual([{ state: "checked", day: "2027-01-01", notCompared: 0 }, [{ file: "register.mjs", line: 1 }]]);
     expect(answer.findings.filter(([rule]) => rule === CRITICAL)).toEqual([found]);
   });

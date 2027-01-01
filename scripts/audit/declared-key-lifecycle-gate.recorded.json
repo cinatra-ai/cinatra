@@ -103,6 +103,33 @@
         }
       ]
     },
+    "filesAfterAnswer": {
+      "remark": "not read by stage 1",
+      "crosses": [
+        {
+          "function": "publish-decision",
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/author-draft-filed-after-answer-6472.integration.test.ts",
+              "name": "is filed after the person's send, as a proposal that waits"
+            },
+            {
+              "file": "packages/agents/src/__tests__/author-draft-filed-after-answer-6472.integration.test.ts",
+              "name": "is not filed when %s"
+            }
+          ]
+        },
+        {
+          "function": "stop",
+          "tests": [
+            {
+              "file": "packages/agents/src/__tests__/author-draft-filed-after-answer-6472.integration.test.ts",
+              "name": "is not filed when, while the proposal was reviewed, %s"
+            }
+          ]
+        }
+      ]
+    },
     "gateSteps": {
       "crosses": [
         {

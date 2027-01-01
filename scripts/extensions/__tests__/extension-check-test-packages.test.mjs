@@ -64,11 +64,11 @@ describe("the test packages beside the rules", () => {
   });
 
   // A retired kind has no pair: a package that names it is never without a finding.
-  it.each(RETIRED_KINDS)("a package of the retired kind %s is warned, so none of it is clean", (kind) => {
+  it.each(RETIRED_KINDS)("a package of the retired kind %s is refused, so none of it is clean", (kind) => {
     const files = readPackage(join(PACKAGES, "skill-good")).map((file) =>
       file.path === "package.json" ? { path: file.path, bytes: Buffer.from(file.bytes.toString("utf8").replace('"kind": "skill"', `"kind": "${kind}"`)) } : file,
     );
-    expect(checkExtensionFiles(files).findings.map((finding) => [finding.rule, finding.severity])).toEqual([["manifest.kind-retired", "advisory"]]);
+    expect(checkExtensionFiles(files).findings.map((finding) => [finding.rule, finding.severity])).toEqual([["manifest.kind-retired", undefined]]);
   });
 });
 
