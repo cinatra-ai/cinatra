@@ -125,6 +125,7 @@ describe("rewriteStep", () => {
     ["MapNode", (child: ReturnType<typeof flow>) => ({ ...node("each", "MapNode"), subflow: child })],
     ["ParallelFlowNode", (child: ReturnType<typeof flow>) => ({ ...node("each", "ParallelFlowNode"), subflows: [child] })],
     ["PluginCatchExceptionNode", (child: ReturnType<typeof flow>) => ({ ...node("each", "PluginCatchExceptionNode"), flow: child })],
+    ["ExtendedFlow", (child: ReturnType<typeof flow>) => ({ ...node("each", "FlowNode"), subflow: { ...child, component_type: "ExtendedFlow" } })],
   ])("reads a declaration inside a %s", (_kind, hold) => {
     expect(checkRewriteSteps(flow([hold(flow([draft, file]))]))).toEqual({ ok: true });
     expect(checkRewriteSteps(flow([hold(flow([node("draft", "ApiNode"), file]))]))).toEqual(notAModelStep);
@@ -173,6 +174,17 @@ describe("rewriteStep with references written as bare ids", () => {
     const content = { component_type: "Agent", name: "made up", agent: "the writer", tools: ["web_search"] };
     const written = { ...file, data: { ...file.data, agent: "the writer", tools: ["web_search"], input: { content } } };
     expect(checkRewriteSteps(flow([draft, written]))).toEqual({ ok: true });
+  });
+  it.each(["Flow", "ExtendedFlow"])("reads no flow, no step and no declaration in a payload shaped like a %s", (kind) => {
+    const example = {
+      component_type: kind, id: "sample", nodes: ["a", "draft", "ghost"],
+      $referenced_components: { ghost: node("ghost", "LlmNode") },
+      metadata: { cinatra: { rewriteStep: "nobody" } },
+    };
+    const writer = { ...draft, data: { example } };
+    expect(checkRewriteSteps(flow([writer, file]))).toEqual({ ok: true });
+    expect(checkRewriteSteps(flow([writer, declared("ghost")]))).toEqual(invalid("unknown rewriteStep"));
+    expect(checkRewriteSteps(flow([{ ...draft, metadata: {}, data: { example } }]))).toEqual({ ok: true });
   });
 });
 

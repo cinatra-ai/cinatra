@@ -77,6 +77,7 @@
 import { z } from "zod";
 
 import { forEachNestedObject, NESTING_KEYS } from "../../extensions/check/src/agent-flow.mjs";
+import { HOLDING_KEYS, isFlowDefinition, isFlowKind } from "../../extensions/check/src/context-slots.mjs";
 import { readArtifactMaterializeForm } from "./artifact-materialize-list-form";
 
 // The list form's grammar (cinatra#5276) reaches the host through this
@@ -941,10 +942,12 @@ export type WalkedComponent = {
   owner: string;
   /** It is a reference that resolves nowhere. */
   unresolved: boolean;
+  /** It stands in a step's payload, not where a component holds another. */
+  payload: boolean;
 };
 
-/** The keys under which a component holds another one, in place or by reference. */
-const HOLDING_KEYS: ReadonlySet<string> = new Set(NESTING_KEYS.filter((key) => key !== "$referenced_components"));
+/** The keys under which a component holds another one: the loader's own list. */
+const HOLDS: ReadonlySet<string> = new Set(HOLDING_KEYS);
 
 /** A held value with each bare id in it (through lists) written as a reference object. */
 function asReferences(held: unknown): unknown {
@@ -995,11 +998,11 @@ export function* walkComponents(value: unknown, outer: readonly Record<string, u
       const scope = typeof ref === "string" ? scopes.find((s) => Object.prototype.hasOwnProperty.call(s, ref)) : undefined;
       target = scope ? scope[ref as string] : undefined;
     }
-    yield { component, scopes, owner: who, unresolved: refers && (!target || typeof target !== "object") };
+    yield { component, scopes, owner: who, unresolved: refers && (!target || typeof target !== "object"), payload: place === "payload" };
     if (target && typeof target === "object") stack.push([target, scopes, who, "component"]);
     for (const [key, child] of Object.entries(component)) {
       if (place === "definitions") stack.push([child, scopes, who, "component"]);
-      else if (place === "component" && HOLDING_KEYS.has(key)) stack.push([asReferences(child), scopes, who, "component"]);
+      else if (place === "component" && HOLDS.has(key)) stack.push([asReferences(child), scopes, who, "component"]);
       else if (place === "component" && key === "$referenced_components") stack.push([child, scopes, who, "definitions"]);
       else stack.push([child, scopes, who, "payload"]);
     }
@@ -1048,10 +1051,13 @@ export function checkRewriteSteps(
   const note = (component: Component | null) => {
     if (component && Object.prototype.hasOwnProperty.call(flagsOf(component), "rewriteStep")) declaring.add(component);
   };
-  for (const { component, scopes, unresolved } of walkComponents(document, [registry], "flow")) {
+  for (const { component, scopes, unresolved, payload } of walkComponents(document, [registry], "flow")) {
     if (unresolved) unread = true;
+    if (payload) continue;
     note(component);
-    if (component.component_type !== "Flow" || !Array.isArray(component.nodes)) continue;
+    // A flow as the loader reads it: by its kind, or by its shape when it has none.
+    const isFlow = isFlowKind(component) || (component.component_type == null && isFlowDefinition(component));
+    if (!isFlow || !Array.isArray(component.nodes)) continue;
     for (const entry of component.nodes) {
       // An entry is a node in place or a reference to one, in either form.
       const node = resolveHeldComponent(entry, scopes);
