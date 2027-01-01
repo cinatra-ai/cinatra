@@ -189,10 +189,14 @@ describe("retention policy fallback", () => {
   });
 
   it("still resolves the entry of a core type", () => {
-    expect(hasRetentionDeclaration("@cinatra-ai/objects:cms-content-snapshot")).toBe(true);
-    expect(getRetentionPolicy("@cinatra-ai/objects:cms-content-snapshot")).toEqual({
+    expect(hasRetentionDeclaration("@cinatra-ai/objects:cms-preview-capture")).toBe(true);
+    expect(getRetentionPolicy("@cinatra-ai/objects:cms-preview-capture")).toEqual({
       kind: "indefinite",
     });
+  });
+
+  it("keeps no entry for the retired page snapshot type (cinatra#9088)", () => {
+    expect(hasRetentionDeclaration("@cinatra-ai/objects:cms-content-snapshot")).toBe(false);
   });
 
   it("an event of a type with no entry stays eligible", () => {

@@ -1,0 +1,2302 @@
+[
+  {
+    "name": "a step the flow holds in its table",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a step written in the nodes of the flow",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        }
+      ],
+      "$referenced_components": {},
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a step of an embedded agent counts for that flow only",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a step of the flow above listed by reference",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "context_b"
+        },
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        },
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {}
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ],
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a step of the flow above listed by its bare name",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "context_b"
+        },
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        },
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              "context_b"
+            ],
+            "$referenced_components": {}
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ],
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a step of the flow above listed through an alias",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "context_b"
+        },
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        },
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "alias"
+              }
+            ],
+            "$referenced_components": {
+              "alias": {
+                "$component_ref": "context_b"
+              }
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ],
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a step that only a sibling flow holds",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "first"
+        },
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "first": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "other",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {}
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "other": [
+        "b"
+      ],
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "other",
+      "root"
+    ]
+  },
+  {
+    "name": "a name that no flow holds",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "gone"
+        }
+      ],
+      "$referenced_components": {},
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {},
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a marker repeated on a work step",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "context_b"
+        },
+        {
+          "$component_ref": "work"
+        }
+      ],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        },
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "https://example.org/x",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ]
+    },
+    "strays": [
+      "work"
+    ],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a marked step in the data of an API step",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "work"
+        }
+      ],
+      "$referenced_components": {
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "https://example.org/x",
+          "data": {
+            "sent": {
+              "component_type": "FlowNode",
+              "id": "buried",
+              "metadata": {
+                "cinatra": {
+                  "purpose": "author-placed-context-resolution-for-c"
+                }
+              }
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {},
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "data of an API step shaped like a graph",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "work"
+        }
+      ],
+      "$referenced_components": {
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "url": "https://example.org/x",
+          "data": {
+            "id": "graph",
+            "start_node": "A",
+            "nodes": 3,
+            "$referenced_components": 5
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {},
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a marked flow step inside a map step",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "each"
+        }
+      ],
+      "$referenced_components": {
+        "each": {
+          "component_type": "MapNode",
+          "id": "each",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a flow whose nodes are no list",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": 3,
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "the flow of a FlowNode",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "FlowNode",
+          "id": "hold",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "the flow of a MapNode",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "MapNode",
+          "id": "hold",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "the flow of a ParallelMapNode",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "ParallelMapNode",
+          "id": "hold",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "the flow of a ParallelFlowNode",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "ParallelFlowNode",
+          "id": "hold",
+          "subflows": [
+            {
+              "component_type": "Flow",
+              "id": "leaf",
+              "nodes": [
+                {
+                  "$component_ref": "context_b"
+                }
+              ],
+              "$referenced_components": {
+                "context_b": {
+                  "component_type": "FlowNode",
+                  "id": "context_b",
+                  "metadata": {
+                    "cinatra": {
+                      "purpose": "author-placed-context-resolution-for-b"
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "madeUpFlow": true
+              }
+            }
+          ]
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "the flow of a ExtendedMapNode",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "ExtendedMapNode",
+          "id": "hold",
+          "flow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "the flow of a ExtendedParallelMapNode",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "ExtendedParallelMapNode",
+          "id": "hold",
+          "flow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "the flow of a ExtendedParallelFlowNode",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "ExtendedParallelFlowNode",
+          "id": "hold",
+          "flows": [
+            {
+              "component_type": "Flow",
+              "id": "leaf",
+              "nodes": [
+                {
+                  "$component_ref": "context_b"
+                }
+              ],
+              "$referenced_components": {
+                "context_b": {
+                  "component_type": "FlowNode",
+                  "id": "context_b",
+                  "metadata": {
+                    "cinatra": {
+                      "purpose": "author-placed-context-resolution-for-b"
+                    }
+                  }
+                }
+              },
+              "metadata": {
+                "madeUpFlow": true
+              }
+            }
+          ]
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "the flow of a PluginCatchExceptionNode",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "PluginCatchExceptionNode",
+          "id": "hold",
+          "flow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "the flow of a PluginRetryNode",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "PluginRetryNode",
+          "id": "hold",
+          "flow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "an ExtendedFlow that a step runs",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "FlowNode",
+          "id": "hold",
+          "subflow": {
+            "component_type": "ExtendedFlow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "an ExtendedFlow as the whole agent",
+    "flow": {
+      "component_type": "ExtendedFlow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "context_b"
+        }
+      ],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a flow of the agent of an AgentNode",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "AgentNode",
+          "id": "hold",
+          "agent": {
+            "component_type": "ExtendedAgent",
+            "id": "helper",
+            "flows": [
+              {
+                "component_type": "Flow",
+                "id": "leaf",
+                "nodes": [
+                  {
+                    "$component_ref": "context_b"
+                  }
+                ],
+                "$referenced_components": {
+                  "context_b": {
+                    "component_type": "FlowNode",
+                    "id": "context_b",
+                    "metadata": {
+                      "cinatra": {
+                        "purpose": "author-placed-context-resolution-for-b"
+                      }
+                    }
+                  }
+                },
+                "metadata": {
+                  "madeUpFlow": true
+                }
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a flow of an agent of an ExtendedAgent",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "ExtendedAgentNode",
+          "id": "hold",
+          "agent": {
+            "component_type": "ExtendedAgent",
+            "id": "outer",
+            "agents": [
+              {
+                "component_type": "ExtendedAgent",
+                "id": "helper",
+                "flows": [
+                  {
+                    "component_type": "Flow",
+                    "id": "leaf",
+                    "nodes": [
+                      {
+                        "$component_ref": "context_b"
+                      }
+                    ],
+                    "$referenced_components": {
+                      "context_b": {
+                        "component_type": "FlowNode",
+                        "id": "context_b",
+                        "metadata": {
+                          "cinatra": {
+                            "purpose": "author-placed-context-resolution-for-b"
+                          }
+                        }
+                      }
+                    },
+                    "metadata": {
+                      "madeUpFlow": true
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a flow of the manager of a group",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "AgentNode",
+          "id": "hold",
+          "agent": {
+            "component_type": "ManagerWorkers",
+            "id": "g",
+            "group_manager": {
+              "component_type": "ExtendedAgent",
+              "id": "helper",
+              "flows": [
+                {
+                  "component_type": "Flow",
+                  "id": "leaf",
+                  "nodes": [
+                    {
+                      "$component_ref": "context_b"
+                    }
+                  ],
+                  "$referenced_components": {
+                    "context_b": {
+                      "component_type": "FlowNode",
+                      "id": "context_b",
+                      "metadata": {
+                        "cinatra": {
+                          "purpose": "author-placed-context-resolution-for-b"
+                        }
+                      }
+                    }
+                  },
+                  "metadata": {
+                    "madeUpFlow": true
+                  }
+                }
+              ]
+            },
+            "workers": []
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a flow of a worker of a group",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "AgentNode",
+          "id": "hold",
+          "agent": {
+            "component_type": "ManagerWorkers",
+            "id": "g",
+            "workers": [
+              {
+                "component_type": "ExtendedAgent",
+                "id": "helper",
+                "flows": [
+                  {
+                    "component_type": "Flow",
+                    "id": "leaf",
+                    "nodes": [
+                      {
+                        "$component_ref": "context_b"
+                      }
+                    ],
+                    "$referenced_components": {
+                      "context_b": {
+                        "component_type": "FlowNode",
+                        "id": "context_b",
+                        "metadata": {
+                          "cinatra": {
+                            "purpose": "author-placed-context-resolution-for-b"
+                          }
+                        }
+                      }
+                    },
+                    "metadata": {
+                      "madeUpFlow": true
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a flow of the first agent of a swarm",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "AgentNode",
+          "id": "hold",
+          "agent": {
+            "component_type": "Swarm",
+            "id": "g",
+            "first_agent": {
+              "component_type": "ExtendedAgent",
+              "id": "helper",
+              "flows": [
+                {
+                  "component_type": "Flow",
+                  "id": "leaf",
+                  "nodes": [
+                    {
+                      "$component_ref": "context_b"
+                    }
+                  ],
+                  "$referenced_components": {
+                    "context_b": {
+                      "component_type": "FlowNode",
+                      "id": "context_b",
+                      "metadata": {
+                        "cinatra": {
+                          "purpose": "author-placed-context-resolution-for-b"
+                        }
+                      }
+                    }
+                  },
+                  "metadata": {
+                    "madeUpFlow": true
+                  }
+                }
+              ]
+            },
+            "relationships": []
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a flow of an agent of a relationship of a swarm",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "AgentNode",
+          "id": "hold",
+          "agent": {
+            "component_type": "Swarm",
+            "id": "g",
+            "relationships": [
+              [
+                {
+                  "component_type": "ExtendedAgent",
+                  "id": "helper",
+                  "flows": [
+                    {
+                      "component_type": "Flow",
+                      "id": "leaf",
+                      "nodes": [
+                        {
+                          "$component_ref": "context_b"
+                        }
+                      ],
+                      "$referenced_components": {
+                        "context_b": {
+                          "component_type": "FlowNode",
+                          "id": "context_b",
+                          "metadata": {
+                            "cinatra": {
+                              "purpose": "author-placed-context-resolution-for-b"
+                            }
+                          }
+                        }
+                      },
+                      "metadata": {
+                        "madeUpFlow": true
+                      }
+                    }
+                  ]
+                },
+                {
+                  "component_type": "Agent",
+                  "id": "x"
+                }
+              ]
+            ]
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a reference with a kind beside it is a reference",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "component_type": "ApiNode",
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a parent step named by a reference with a kind beside it",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "context_b"
+        },
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        },
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "component_type": "ApiNode",
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {},
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ],
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a name is read in the nearest table first",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "work"
+        },
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work"
+        },
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "work"
+              }
+            ],
+            "$referenced_components": {
+              "work": {
+                "component_type": "FlowNode",
+                "id": "work",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a name that stands once elsewhere is read there",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "first"
+        },
+        {
+          "$component_ref": "second"
+        }
+      ],
+      "$referenced_components": {
+        "first": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "other",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        },
+        "second": {
+          "component_type": "FlowNode",
+          "id": "second",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {},
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "other": [
+        "b"
+      ],
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "other",
+      "root"
+    ]
+  },
+  {
+    "name": "a name that stands twice elsewhere cannot be told apart",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "first"
+        },
+        {
+          "$component_ref": "second"
+        },
+        {
+          "$component_ref": "third"
+        }
+      ],
+      "$referenced_components": {
+        "first": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "one",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        },
+        "second": {
+          "component_type": "FlowNode",
+          "id": "second",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "two",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        },
+        "third": {
+          "component_type": "FlowNode",
+          "id": "third",
+          "subflow": {
+            "component_type": "Flow",
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {},
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "one": [
+        "b"
+      ],
+      "two": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [
+      "context_b"
+    ],
+    "flows": [
+      "leaf",
+      "one",
+      "root",
+      "two"
+    ]
+  },
+  {
+    "name": "names in a circle lead nowhere",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "a"
+        },
+        {
+          "$component_ref": "b"
+        }
+      ],
+      "$referenced_components": {
+        "a": {
+          "$component_ref": "b"
+        },
+        "b": {
+          "$component_ref": "a"
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {},
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a held flow whose kind is null",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "FlowNode",
+          "id": "hold",
+          "subflow": {
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            },
+            "component_type": null
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a held flow without a kind",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": "hold"
+        }
+      ],
+      "$referenced_components": {
+        "hold": {
+          "component_type": "FlowNode",
+          "id": "hold",
+          "subflow": {
+            "id": "leaf",
+            "nodes": [
+              {
+                "$component_ref": "context_b"
+              }
+            ],
+            "$referenced_components": {
+              "context_b": {
+                "component_type": "FlowNode",
+                "id": "context_b",
+                "metadata": {
+                  "cinatra": {
+                    "purpose": "author-placed-context-resolution-for-b"
+                  }
+                }
+              }
+            },
+            "metadata": {
+              "madeUpFlow": true
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "leaf": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "leaf",
+      "root"
+    ]
+  },
+  {
+    "name": "a reference that is not a text",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "nodes": [
+        {
+          "$component_ref": 5
+        },
+        {
+          "$component_ref": "context_b"
+        }
+      ],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        }
+      },
+      "metadata": {
+        "madeUpFlow": true
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a sibling that shadows a name and refers to the flow first",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true
+      },
+      "nodes": [
+        {
+          "$component_ref": "call-other"
+        },
+        {
+          "$component_ref": "call-child"
+        }
+      ],
+      "$referenced_components": {
+        "context_b": {
+          "component_type": "FlowNode",
+          "id": "context_b",
+          "metadata": {
+            "cinatra": {
+              "purpose": "author-placed-context-resolution-for-b"
+            }
+          }
+        },
+        "other": {
+          "component_type": "Flow",
+          "id": "other",
+          "metadata": {
+            "madeUpFlow": true
+          },
+          "nodes": [
+            {
+              "$component_ref": "call-again"
+            }
+          ],
+          "$referenced_components": {
+            "context_b": {
+              "component_type": "ApiNode",
+              "id": "context_b"
+            },
+            "call-again": {
+              "component_type": "FlowNode",
+              "id": "call-again",
+              "subflow": {
+                "$component_ref": "child"
+              }
+            }
+          }
+        },
+        "child": {
+          "component_type": "Flow",
+          "id": "child",
+          "metadata": {
+            "madeUpFlow": true
+          },
+          "nodes": [
+            {
+              "$component_ref": "context_b"
+            }
+          ]
+        },
+        "call-other": {
+          "component_type": "FlowNode",
+          "id": "call-other",
+          "subflow": {
+            "$component_ref": "other"
+          }
+        },
+        "call-child": {
+          "component_type": "FlowNode",
+          "id": "call-child",
+          "subflow": {
+            "$component_ref": "child"
+          }
+        }
+      }
+    },
+    "steps": {
+      "root": [
+        "b"
+      ],
+      "child": [
+        "b"
+      ]
+    },
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "child",
+      "other",
+      "root"
+    ]
+  },
+  {
+    "name": "a slot list in the data of a step is data",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true
+      },
+      "nodes": [
+        {
+          "$component_ref": "work"
+        }
+      ],
+      "$referenced_components": {
+        "work": {
+          "component_type": "ApiNode",
+          "id": "work",
+          "data": {
+            "draft": {
+              "id": "x",
+              "nodes": [],
+              "metadata": {
+                "cinatra": {
+                  "contextSlots": "none"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "steps": {},
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "root"
+    ]
+  },
+  {
+    "name": "a held flow of the kind Flow without an id",
+    "flow": {
+      "component_type": "Flow",
+      "id": "root",
+      "metadata": {
+        "madeUpFlow": true
+      },
+      "nodes": [
+        {
+          "$component_ref": "call"
+        }
+      ],
+      "$referenced_components": {
+        "call": {
+          "component_type": "FlowNode",
+          "id": "call",
+          "subflow": {
+            "component_type": "Flow",
+            "metadata": {
+              "madeUpFlow": true
+            },
+            "nodes": []
+          }
+        }
+      }
+    },
+    "steps": {},
+    "strays": [],
+    "unreadable": [],
+    "flows": [
+      "",
+      "root"
+    ]
+  }
+]

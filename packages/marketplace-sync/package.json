@@ -2,20 +2,15 @@
   "name": "@cinatra-ai/marketplace-sync",
   "version": "0.1.0",
   "private": true,
-  "description": "Catalog sync worker that maps registry package metadata and reconciles them into the Cinatra marketplace catalog.",
+  "description": "Stores the newest version of each package of the registry for the update notice and the automatic updates.",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./mapper": "./src/package-mapper.ts",
-    "./worker": "./src/sync-worker.ts"
+    ".": "./src/index.ts"
   },
   "scripts": {
     "test": "vitest run"
-  },
-  "dependencies": {
-    "@cinatra-ai/marketplace-mcp-client": "workspace:*"
   },
   "devDependencies": {
     "vitest": "^4.1.10"

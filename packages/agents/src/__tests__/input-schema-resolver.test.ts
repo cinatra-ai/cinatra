@@ -63,7 +63,7 @@ beforeEach(() => {
 describe("resolveTemplateInputSchema", () => {
   it("returns the DB inputSchema when non-empty", async () => {
     const result = await resolveTemplateInputSchema({
-      packageName: "@cinatra-ai/email-test-delivery-agent",
+      packageName: "@example/test-mail-agent",
       packageVersion: "0.1.1",
       inputSchema: {
         type: "object",
@@ -77,7 +77,7 @@ describe("resolveTemplateInputSchema", () => {
 
   it("falls back to disk OAS when DB schema is empty {}", async () => {
     const result = await resolveTemplateInputSchema({
-      packageName: "@cinatra-ai/email-test-delivery-agent",
+      packageName: "@example/test-mail-agent",
       packageVersion: "0.1.1",
       inputSchema: {},
     });
@@ -89,7 +89,7 @@ describe("resolveTemplateInputSchema", () => {
 
   it("falls back when DB schema has empty required AND empty properties", async () => {
     const result = await resolveTemplateInputSchema({
-      packageName: "@cinatra-ai/email-test-delivery-agent",
+      packageName: "@example/test-mail-agent",
       packageVersion: "0.1.1",
       inputSchema: { type: "object", required: [], properties: {} },
     });
@@ -123,7 +123,7 @@ describe("resolveTemplateInputSchema", () => {
 
   it("memoizes by packageName@packageVersion", async () => {
     const tmpl = {
-      packageName: "@cinatra-ai/email-test-delivery-agent",
+      packageName: "@example/test-mail-agent",
       packageVersion: "0.1.1",
       inputSchema: {},
     };
@@ -135,12 +135,12 @@ describe("resolveTemplateInputSchema", () => {
 
   it("re-reads when packageVersion changes (cache key includes version)", async () => {
     await resolveTemplateInputSchema({
-      packageName: "@cinatra-ai/email-test-delivery-agent",
+      packageName: "@example/test-mail-agent",
       packageVersion: "0.1.1",
       inputSchema: {},
     });
     await resolveTemplateInputSchema({
-      packageName: "@cinatra-ai/email-test-delivery-agent",
+      packageName: "@example/test-mail-agent",
       packageVersion: "0.1.2",
       inputSchema: {},
     });
@@ -150,7 +150,7 @@ describe("resolveTemplateInputSchema", () => {
   it("returns empty schema when OAS file is missing (fail-soft)", async () => {
     existsSyncMock.existsSync.mockReturnValue(false);
     const result = await resolveTemplateInputSchema({
-      packageName: "@cinatra-ai/email-test-delivery-agent",
+      packageName: "@example/test-mail-agent",
       packageVersion: "0.1.1",
       inputSchema: {},
     });
@@ -161,7 +161,7 @@ describe("resolveTemplateInputSchema", () => {
   it("returns empty schema when OAS JSON is malformed (fail-soft)", async () => {
     fsMock.readFile.mockResolvedValue("not valid json");
     const result = await resolveTemplateInputSchema({
-      packageName: "@cinatra-ai/email-test-delivery-agent",
+      packageName: "@example/test-mail-agent",
       packageVersion: "0.1.1",
       inputSchema: {},
     });

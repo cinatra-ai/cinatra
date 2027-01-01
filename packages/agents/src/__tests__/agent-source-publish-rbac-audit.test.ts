@@ -7,7 +7,7 @@
  * write an `audit_events` row on BOTH success (decision:"allowed") and
  * denial (decision:"denied").
  *
- * Three walls are exercised:
+ * These walls are exercised:
  *   (a) a non-admin / non-release-manager actor is DENIED with a denied audit row.
  *   (b) the authorized release_manager path passes the gate (requireAccess
  *       resolves) and is NOT collapsed to the admin Unauthorized surface,
@@ -15,6 +15,8 @@
  *   (c) the platform_admin superset path bypasses requireAccess (so admins who
  *       lack an explicit release_manager grant are NOT locked out) and writes an
  *       allowed audit row at the gate.
+ *   (e) a caller who is no member of the organization of their session is DENIED
+ *       with a denied audit row, an administrator too.
  *
  * `requireAccess` is mocked so the test controls deny/allow deterministically
  * without depending on registry/`can()` resolution; the gate's explicit
@@ -147,6 +149,7 @@ vi.mock("@/lib/auth-session", () => ({
   getAuthSession: vi.fn(async () => null),
   isPlatformAdmin: vi.fn(() => false),
   requireAuthSession: vi.fn(),
+  resolveOrgRoleForUser: vi.fn(async () => undefined),
 }));
 vi.mock("../auth-policy", () => ({ enforceRunAccess: vi.fn(async () => undefined) }));
 vi.mock("../store", () => ({ resolveDefaultOrgId: vi.fn(async () => "org-1") }));
@@ -156,6 +159,7 @@ vi.mock("@/lib/instance-identity-store", () => ({
   markFirstPublishedIfCurrentScope: vi.fn(),
 }));
 
+import { getAuthSession, resolveOrgRoleForUser } from "@/lib/auth-session";
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
 
 type Handler = (req: {
@@ -290,6 +294,30 @@ describe("agent_source_publish — publish RBAC + audit", () => {
       (r) => r.decision === "denied" && r.resourceType === "marketplace_template",
     );
     expect(denied.length).toBe(0);
+  });
+
+  it.each([
+    ["an administrator who is no member", { platformRole: "platform_admin" }, false],
+    ["a person who is no member", {}, false],
+    ["an administrator whose membership cannot be read", { platformRole: "platform_admin" }, true],
+  ])("(e) refuses %s of the organization of their session AND writes one denied audit row", async (_who, role, readFails) => {
+    vi.mocked(getAuthSession).mockResolvedValueOnce({ user: { id: "u-left" }, session: { activeOrganizationId: "org-session" } } as never);
+    if (readFails) vi.mocked(resolveOrgRoleForUser).mockRejectedValueOnce(new Error("membership read failed"));
+
+    expect(await handlers.agent_source_publish(publishReq({ userId: "u-left", ...role }))).toEqual({ error: "Active organization required." });
+
+    expect(auditRows()).toEqual([
+      expect.objectContaining({
+        decision: "denied",
+        resourceType: "marketplace_template",
+        resourceId: "test-pkg",
+        operation: "publish",
+        actorPrincipalId: "u-left",
+        metadata: { via: "session_organization", code: "forbidden" },
+      }),
+    ]);
+    expect(mockRequireAccess).not.toHaveBeenCalled();
+    expect(mockPublishFromGitDir).not.toHaveBeenCalled();
   });
 
   it("(c) admin superset path bypasses requireAccess and writes an allowed audit row", async () => {

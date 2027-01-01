@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { and, eq } from "drizzle-orm";
 import { mapMembershipRoleToOrgRole } from "@cinatra-ai/mcp-server/auth-plugins";
 import { auth, ensureGoogleAvatarSync, ensureInitialAdminBootstrap, ensureDefaultOrganizationMembership, ensureAssistantBootstrap } from "@/lib/auth";
-import { betterAuthDb, betterAuthMembers } from "@/lib/better-auth-db";
+import { betterAuthDb, betterAuthMembers, readUserIsPlatformAdminStrict } from "@/lib/better-auth-db";
 import { notifPerf, notifPerfNote, notifPerfNow } from "@cinatra-ai/notifications/perf-log";
 import { CURRENT_PATH_HEADER, buildSignInPath } from "@/lib/auth-redirect-target";
 
@@ -241,22 +241,26 @@ export type AuthzOrgRole = "org_owner" | "org_admin" | "member";
  * a single React render pass — multiple call sites in one request (server
  * action gate + screen-level admin-button visibility) hit the DB once.
  */
-const cachedResolveOrgRole = cache(
-  async (orgId: string, userId: string): Promise<AuthzOrgRole | undefined> => {
-    const rows = await betterAuthDb
-      .select({ role: betterAuthMembers.role })
-      .from(betterAuthMembers)
-      .where(
-        and(
-          eq(betterAuthMembers.organizationId, orgId),
-          eq(betterAuthMembers.userId, userId),
-        ),
-      )
-      .limit(1);
+const cachedResolveOrgRole = cache((orgId: string, userId: string) => readOrgRole(orgId, userId, betterAuthDb));
 
-    return mapMembershipRoleToOrgRole(rows[0]?.role);
-  },
-);
+async function readOrgRole(
+  orgId: string,
+  userId: string,
+  exec: AuthReadExecutor,
+): Promise<AuthzOrgRole | undefined> {
+  const rows = await exec
+    .select({ role: betterAuthMembers.role })
+    .from(betterAuthMembers)
+    .where(
+      and(
+        eq(betterAuthMembers.organizationId, orgId),
+        eq(betterAuthMembers.userId, userId),
+      ),
+    )
+    .limit(1);
+
+  return mapMembershipRoleToOrgRole(rows[0]?.role);
+}
 
 export async function resolveOrgRoleForSession(
   session: SessionWithUserAndActiveOrg,
@@ -272,12 +276,14 @@ export async function resolveOrgRoleForSession(
  * (e.g. the MCP token context, which carries platformRole only). Per-request
  * cached. The artifact/workflow extension-access gates use this so the
  * owner-aware `admin` tier recognizes org admins/owners on the MCP path.
+ * With `tx` it is read on the caller's open transaction, not from the cache.
  */
 export async function resolveOrgRoleForUser(
   orgId: string,
   userId: string,
+  tx?: AuthReadExecutor,
 ): Promise<AuthzOrgRole | undefined> {
-  return cachedResolveOrgRole(orgId, userId);
+  return tx ? readOrgRole(orgId, userId, tx) : cachedResolveOrgRole(orgId, userId);
 }
 
 /**
@@ -302,8 +308,11 @@ export async function buildCanDoOptsFromSession(
 import { buildActorContext } from "@/lib/authz/enforce";
 import type { ActorContext, ProjectGrant } from "@/lib/authz/actor-context";
 import {
+  projectGrantReadersOn,
   readTeamsForUser,
   readProjectGrantsForUser,
+  type AuthReadExecutor,
+  type ReadErrorOption,
   type TeamMembershipRow,
 } from "@/lib/better-auth-db";
 
@@ -407,6 +416,9 @@ async function resolveSessionGrantsAndTeams(
  *
  * Always returns arrays (`[]` = "resolved, none", never `undefined`), so the
  * kernel marks the context RESOLVED rather than degrading to "not resolved".
+ *
+ * With `tx`, every axis is read on the caller's open transaction and nothing is
+ * taken from the per-request cache.
  */
 export type ResolvedActorGrants = {
   projectGrants: ProjectGrant[];
@@ -418,22 +430,91 @@ export type ResolvedActorGrants = {
 export async function resolveActorGrantsForUserInOrg(
   userId: string,
   orgId: string,
+  tx?: AuthReadExecutor,
+  /** The pages list the own projects of every organization; a tool call reads those of `orgId` only. Not together with `tx`. */
+  readProjectGrants: typeof readProjectGrantsForUser = readProjectGrantsForUser,
+  /** Every read fails loudly but the one whether team roles exist; this makes that one fail loudly too. */
+  opts: ReadErrorOption = {},
 ): Promise<ResolvedActorGrants> {
   if (!userId || !orgId) return { projectGrants: [], teamIds: [] };
-  const orgRole = await cachedResolveOrgRole(orgId, userId);
-  const teams = await readTeamsForUser(userId, orgId);
+  const orgRole = tx ? await readOrgRole(orgId, userId, tx) : await cachedResolveOrgRole(orgId, userId);
+  const teams = tx || opts.throwOnReadError
+    ? await readTeamsForUser(userId, orgId, tx, opts)
+    : await readTeamsForUser(userId, orgId);
   const teamIds = teams.map((t) => t.id);
   const teamRoles = toKernelTeamRoles(teams);
-  const projectGrants = await readProjectGrantsForUser(userId, orgId, {
+  const projectGrants = await readProjectGrants(userId, orgId, {
     teamIds,
     ...(teamRoles ? { teamRoles } : {}),
     ...(orgRole ? { orgRole } : {}),
-  });
+  }, ...(tx ? [projectGrantReadersOn(tx)] : []));
   return {
     projectGrants,
     teamIds,
     ...(teamRoles ? { teamRoles } : {}),
     ...(orgRole ? { orgRole } : {}),
+  };
+}
+
+/**
+ * The same person with the rights of this moment, for work that opens one thing
+ * after another. Every axis is read from the database, none from the
+ * per-request cache. The person never gets more than `actor` carries, so an
+ * actor that is held narrow (a chat window on a website) stays narrow.
+ * `undefined` when `actor` is no person of an organization, or the person has
+ * left it and is no platform administrator.
+ *
+ * A failed reading is an error here and never the answer "no": on a transaction
+ * every lookup asks the database itself and throws.
+ * All lookups see one state of the database, so no right is put together from two
+ * moments: a team before the person left it and what that team was given later.
+ */
+export async function actorAsOfNow(actor: ActorContext): Promise<ActorContext | undefined> {
+  const { platformRole, orgRole, teamRoles, projectGrants, projectIds: _derived, ...person } = actor;
+  void _derived;
+  if (actor.principalType !== "HumanUser" || !actor.organizationId) return undefined;
+  const { principalId, organizationId } = actor;
+  const { now, platformAdmin } = await betterAuthDb.transaction(async (tx) => ({
+    now: await resolveActorGrantsForUserInOrg(principalId, organizationId, tx),
+    platformAdmin: platformRole === "platform_admin" && (await readUserIsPlatformAdminStrict(principalId, tx)),
+  }), { isolationLevel: "repeatable read", accessMode: "read only" });
+  // Without a role of the organization to begin with, a membership found now is a new one.
+  if (!(orgRole && now.orgRole) && !platformAdmin) return undefined;
+  const teamIds = now.teamIds.filter((id) => actor.teamIds?.includes(id));
+  const grants = now.projectGrants.flatMap((grant) => {
+    const before = projectGrants?.find((g) => g.projectId === grant.projectId);
+    return before ? [before.effectiveRole === grant.effectiveRole ? grant : { ...grant, effectiveRole: "read" as const }] : [];
+  });
+  return {
+    ...person,
+    teamIds,
+    ...(platformRole ? { platformRole: platformAdmin ? "platform_admin" : "member" } : {}),
+    // A role that has changed counts as the lowest one, here and for a team or a project.
+    ...(orgRole && now.orgRole ? { orgRole: orgRole === now.orgRole ? orgRole : "member" } : {}),
+    ...(teamRoles
+      ? {
+          teamRoles: Object.fromEntries(
+            teamIds.map((id) => [id, teamRoles[id] === now.teamRoles?.[id] ? (teamRoles[id] ?? "member") : "member"]),
+          ),
+        }
+      : {}),
+    ...(projectGrants ? { projectGrants: grants, projectIds: grants.map((g) => g.projectId) } : {}),
+  };
+}
+
+/**
+ * The person of a turn, for work that opens one thing after another. The rights
+ * are read once here, when the turn starts, and again at each call: a right
+ * counts when the person has it at both times. The promise is settled when the
+ * first reading is done, so nothing of the turn happens before it. The first reading is needed,
+ * because `actor` itself says `member` also for a person who is none.
+ */
+export async function personOfTurn(actor: ActorContext): Promise<() => Promise<ActorContext | undefined>> {
+  const atStart = actorAsOfNow(actor);
+  await atStart.catch(() => {}); // A failed reading is told to each caller below.
+  return async () => {
+    const person = await atStart;
+    return person && actorAsOfNow(person);
   };
 }
 

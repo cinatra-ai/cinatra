@@ -18,7 +18,7 @@ const MANIFEST = [
   { packageName: "@cinatra-ai/research-agent", kind: "agent", vendor: null },
   { packageName: "@cinatra-ai/deep-research-agent", kind: "agent", vendor: null },
   {
-    packageName: "@cinatra-ai/apify-connector",
+    packageName: "@cinatra-ai/page-crawler-connector",
     kind: "connector",
     vendor: { key: "cinatra-ai", name: "Cinatra" },
   },

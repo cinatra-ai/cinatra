@@ -94,6 +94,11 @@ vi.mock("@/lib/widget-user-auth", () => ({
 vi.mock("@/lib/widget-auth-audit", () => ({
   emitWidgetAuthAudit: (...a: unknown[]) => emitWidgetAuthAudit(...a),
 }));
+// The cookie path reads the stored chat (cinatra#7877); none is stored here.
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
+  ...((await importOriginal()) as typeof import("@/lib/assistant-thread-store")),
+  getAssistantThread: () => null,
+}));
 vi.mock("@/lib/assistant-registry-reader", () => ({
   isBuiltinAssistantByPackage: (...a: unknown[]) => isBuiltinAssistantByPackage(...a),
 }));
@@ -383,6 +388,14 @@ describe("broker-auth fail-closed rungs — deny with NO turn started", () => {
     expect(streamAgUiChatTurn).not.toHaveBeenCalled();
     expect(runAssistantTurn).not.toHaveBeenCalled();
   }
+
+  it("answers a refused chat as one that does not exist", async () => {
+    authorizeThreadForTurn.mockReturnValue({ ok: false, status: 403, error: "Forbidden" });
+    const res = await POST(widgetReq({ cit: "cit_abc", cwu: "cwu_xyz" }));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "Not found" });
+    expect(streamAgUiChatTurn).not.toHaveBeenCalled();
+  });
 
   it("403s a cit_ token presented for a NON-widget assistant handle", async () => {
     const res = await POST(

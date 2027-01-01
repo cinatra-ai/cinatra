@@ -36,7 +36,6 @@ export type FounderContact = {
   facebookUrl?: string;
   isManual?: boolean;
   notes?: string;
-  apolloPerson?: Record<string, unknown>;
 };
 
 export type CompanyUpdate = {
@@ -69,7 +68,6 @@ export type Startup = {
   founderContacts: FounderContact[];
   fallbackContactEmail?: string;
   preferredContactEmail?: string;
-  apolloOrganization?: Record<string, unknown>;
   enrichmentNotes: string[];
   enrichmentStatus: "complete" | "partial" | "missing";
   agentUrls: string[];
@@ -96,7 +94,6 @@ export type Startup = {
     founderContacts: FounderContact[];
     fallbackContactEmail?: string;
     preferredContactEmail?: string;
-    apolloOrganization?: Record<string, unknown>;
     enrichmentNotes: string[];
     enrichmentStatus: "complete" | "partial" | "missing";
     agentUrls: string[];
@@ -152,8 +149,7 @@ export type AnthropicConnection = {
 // without churn — and so HOST code carries no type edge on the connector
 // package (type imports count toward the required-extensions cover gate).
 // `EmailConnectorId` is provider-neutral (`string`) in the contract.
-// `EmailConnectorStatus` stays here (host-side enum used by
-// `InstalledEmailConnectorStatus` UI).
+// `EmailConnectorStatus` stays here (host-side enum).
 export type {
   EmailConnectorId,
   EmailSystemMessage,

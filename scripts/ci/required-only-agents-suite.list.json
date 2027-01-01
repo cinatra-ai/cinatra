@@ -65,7 +65,6 @@
     "packages/agents/src/__tests__/gemini-model-train.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/lifecycle-d-w6-adoption-gate.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/lifecycle-d-w6-bridge-output-declarations.test.ts": "cinatra#4853",
-    "packages/agents/src/__tests__/lifecycle-d-w6-fleet-declarations.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/orchestrator-stepper-isMidRunHitl.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/renderer-loader-run-access-audit.test.ts": "cinatra#4853",
     "packages/agents/src/__tests__/source-oas-cinatra-llm-injection.test.ts": "cinatra#4853"

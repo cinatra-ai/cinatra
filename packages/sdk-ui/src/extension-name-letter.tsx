@@ -17,12 +17,13 @@ export function firstLetterOf(name: string): string | null {
 }
 
 // The size of the avatar letter scaled to the tile: 24px on a 56px tile, so 20px
-// on the 46px marketplace tile, 17px on the 40px card and 14px on the 32px step.
-const SIZE_CLASS = { listing: "text-xl", card: "text-[17px]", step: "text-sm" } as const;
+// on the 46px marketplace tile, 27px on the 64px tile of the detail, 17px on the
+// 40px card and 14px on the 32px step.
+const SIZE_CLASS = { listing: "text-xl", detail: "text-[27px]", card: "text-[17px]", step: "text-sm" } as const;
 // The connector tiles ("card", "step") are white in both modes, so their letter
 // takes the ink made for that tile (spec app-extensions §I.2: the muted ink of
-// the light mode). On the 46px tile the letter takes the colour of its tile.
-const INK_CLASS = { listing: "", card: " text-logo-tile-foreground", step: " text-logo-tile-foreground" } as const;
+// the light mode). On the 46px and the 64px tile the letter takes the colour of its tile.
+const INK_CLASS = { listing: "", detail: "", card: " text-logo-tile-foreground", step: " text-logo-tile-foreground" } as const;
 
 /**
  * The letter of a name; `fallback` for a name without a letter. Face, style and

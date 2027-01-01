@@ -9,7 +9,6 @@
 // decision and the note only. Whether an approve fits the facts shown (a
 // `problem` fact) is the agent's business: core adds no rule.
 //
-// red-first-expect: the declared form is read
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
@@ -197,9 +196,9 @@ describe("the server's check of a declared decision", () => {
     expect(refusal(null)).toBe('"decision" has no answer');
     // The approval marker or a plain note is what the flow then receives: no decision.
     expect(refusal("[Approved by operator]")).toBe('"decision" has no answer');
-    // The answer inside an attachment envelope is the one read.
-    const envelope = JSON.stringify({ text: JSON.stringify({ decision: "reject" }), attachments: [] });
-    expect(refusal(envelope)).toBeNull();
+    // An answer inside another text is not an answer: the text is read as it is (cinatra#7570).
+    const nested = JSON.stringify({ text: JSON.stringify({ decision: "reject" }), attachments: [] });
+    expect(refusal(nested)).toBe('"text" is not a declared property of this step');
     // A declared answer of spaces only is never an answer.
     const blankDeclared = planReviewDeclaration();
     blankDeclared.properties.decision.oneOf.push({ const: " ", title: "Abstain" });

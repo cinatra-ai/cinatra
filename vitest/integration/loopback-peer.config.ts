@@ -28,14 +28,14 @@ import * as path from "node:path";
 // compile.
 //
 // One job DOES carry that combination today - the chat-HITL held-turn
-// dev-runtime e2e job, which boots the development runtime, provisions both
-// sidecars and already runs eight sibling tiers as steps of its own. Giving
-// this tier a step there is the closure this wants, and it is a WORKFLOW
-// change; the change that adds this tier does not make one, so the wiring is a
-// CI-wiring change of its own.
+// dev-runtime e2e job, which boots the development runtime and provisions both
+// sidecars. Giving this tier a step there is the closure this wants, and it is
+// a WORKFLOW change; the change that adds this tier does not make one, so the
+// wiring is a CI-wiring change of its own. The `chat-hitl-db-tiers-*` jobs
+// beside it (cinatra#3874) boot no development runtime.
 //
-// Folding the suite into one of the tiers that job already runs is not the
-// answer either: every one of those configs pins `SUPABASE_SCHEMA` to a
+// Folding the suite into one of the real-database tiers of those jobs is not
+// the answer either: most of those configs pin `SUPABASE_SCHEMA` to a
 // throwaway schema, and the development server spawned below inherits the
 // environment it is spawned with - it would boot against a schema that does not
 // carry the application's tables.

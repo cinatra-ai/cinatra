@@ -37,7 +37,7 @@ const FLOOR_REPORT = 118;
 const HEADER: LifecycleTargetHeader = {
   title: "Media fixture: pdf",
   typeLabel: "Slide Deck",
-  objectType: "@cinatra-ai/slide-deck-artifact:deck",
+  objectType: "@example/poster-set-artifact:deck",
   revisionId: "rev-0000000000000001",
   facts: ["Personal", "Private"],
 };

@@ -49,7 +49,6 @@ import { IslandHeightReporter } from "../../../../src/app/lifecycle/review-islan
 
 const VIEW = { viewType: "artifact_review_gate" as const, schemaVersion: 1, ref: "ref-island-height" };
 const PENDING: LifecycleCardState = { state: "pending", canDecide: true, canComment: true };
-const ROOT_CLASS = { light: "cinatra", dark: "dark" } as const;
 
 /** The message the island document names its own rendered height with — the
  *  client half of `src/app/lifecycle/review-island/island-height-report.ts`. */
@@ -95,7 +94,7 @@ function mockResolve(targetHeaders: LifecycleTargetHeader[]): void {
 }
 
 function paintHost(scheme: "light" | "dark"): void {
-  document.documentElement.className = ROOT_CLASS[scheme];
+  document.documentElement.setAttribute("data-mode", scheme);
 }
 
 async function settle(): Promise<void> {
@@ -150,7 +149,7 @@ async function islandReports(frame: HTMLIFrameElement, height: number): Promise<
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  document.documentElement.className = "";
+  document.documentElement.removeAttribute("data-mode");
 });
 
 // ---------------------------------------------------------------------------

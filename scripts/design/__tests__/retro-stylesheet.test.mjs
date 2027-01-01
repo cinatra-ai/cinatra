@@ -74,9 +74,9 @@ const OUTSIDE = LAYERS.reduce((rest, layer) => rest.replace(layer.body, ""), CSS
 /** The HOST rules: the rules outside every layer (cinatra#5875). */
 const hostRules = () => rules(OUTSIDE);
 // A HOST rule names the retro pack first: the retro root, the retro root at
-// zero specificity, or the light-mode list of the host with the legacy class
-// of the review island.
-const HOST_SCOPE = /^(?:\[data-theme="retro"\] |:where\(\[data-theme="retro"\]\) |:is\(\.cinatra, :where\(:root\[data-theme="retro"\]:not\(\[data-mode="dark"\]\)\)\) )/;
+// zero specificity, or the light-mode list: a light frame inside the document
+// (the review island) and the light root.
+const HOST_SCOPE = /^(?:\[data-theme="retro"\] |:where\(\[data-theme="retro"\]\) |:is\(:where\(\[data-theme="retro"\]\) \[data-mode="light"\], :where\(:root\[data-theme="retro"\]:not\(\[data-mode="dark"\]\)\)\) )/;
 // A REMAP selector: `:where(<keys>).<stock class><state>`, optionally followed
 // by one descendant (the icon of a button, the heading that cmdk draws in a group) or by `::after` (the hairline of an avatar). A key is the retro scope, then a
 // slot or the marker class of a component, then an optional `:is()` / `:not()`

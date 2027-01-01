@@ -56,6 +56,8 @@ import { getAuthSession, resolveUserContextForUserId } from "@/lib/auth-session"
 // PROJECT grant as often as by an owner, and hand-built hints would deny them.
 import { resolveBoundTurnActor } from "./bound-turn-actor";
 import { encodeScheduleFormRef, encodeScheduleRunRef } from "./lifecycle-card-ref";
+import { openTurnStop, stopTurn } from "@/lib/assistant-runtime/turn-stop";
+import type { RunWindowPublishStep } from "./run-window-frame";
 
 // THE ASSISTANT RUNTIME IS REACHED LAZILY, and that is load-bearing rather
 // than a style choice. `canRespondInRunWindow` below is called by the SERVER
@@ -78,6 +80,112 @@ async function loadAssistantRuntime() {
 // `canRespondInRunWindow` only to decide whether to draw a box.
 async function loadRunWindowFrame() {
   return import("./run-window-frame");
+}
+
+/** Whether the run waits at its publish card, for this person. Reached lazily for the reason above; a read that fails says so. */
+async function readPublishStep(
+  run: RunWindowAccess["run"],
+  { actor, roleHints }: ResolvedWindowActor,
+): Promise<RunWindowPublishStep> {
+  if (!run) return null;
+  try {
+    const { readPublishStepWait } = await import("@cinatra-ai/agents/publish-decision-card-core");
+    return await readPublishStepWait(run, { actor, roleHints });
+  } catch {
+    return "unreadable";
+  }
+}
+
+/** What the assistant is told when a file beside a message cannot be given to it. */
+export const RUN_WINDOW_FILE_NOT_OPEN_NOTE =
+  "[System note: a file attached to this message cannot be opened here. Say so if the message is about it.]";
+
+type AssistantTurnMessage = Parameters<
+  Awaited<ReturnType<typeof loadAssistantRuntime>>["runAssistantTurn"]
+>[1]["messages"][number];
+type AssistantTurnFile = NonNullable<AssistantTurnMessage["attachments"]>[number];
+
+/** The most files one message carries, as in the chat. */
+const FILES_PER_MESSAGE_MAX = 20;
+
+const isFilled = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+
+/** A file reference in the assistant's form, or null when the browser's value is none. */
+function fileReference(value: unknown): AssistantTurnFile | null {
+  if (!value || typeof value !== "object") return null;
+  const { artifactId, representationRevisionId, digest, mime, title, filename } = value as Record<string, unknown>;
+  if (!isFilled(artifactId) || !isFilled(representationRevisionId) || !isFilled(digest) || !isFilled(mime)) {
+    return null;
+  }
+  return {
+    artifactId,
+    representationRevisionId,
+    digest,
+    mime,
+    // The window has one source of files: the person's own upload.
+    originKind: "upload",
+    ...(isFilled(title) ? { title } : {}),
+    ...(isFilled(filename) ? { filename } : {}),
+  };
+}
+
+/**
+ * The files among `attachments` that this person may read now, in the
+ * assistant's form. A value that is no reference, and a check that fails, cost
+ * that file only.
+ */
+async function readableFiles(attachments: unknown, who: ResolvedWindowActor): Promise<AssistantTurnFile[]> {
+  const { orgId } = who;
+  if (!orgId || !Array.isArray(attachments)) return [];
+  const reader = buildActorContextFromPrimitive(who.actor, orgId, who.roleHints);
+  const readable: AssistantTurnFile[] = [];
+  for (const value of attachments.slice(0, FILES_PER_MESSAGE_MAX)) {
+    const file = fileReference(value);
+    if (!file) continue;
+    try {
+      const { readArtifactRowForActor } = await import("@/lib/artifacts/artifact-read");
+      if (readArtifactRowForActor({ artifactId: file.artifactId, orgId, actor: reader })) readable.push(file);
+    } catch (err) {
+      console.error("[run-window] a file of the window could not be checked", err);
+    }
+  }
+  return readable;
+}
+
+/**
+ * One message of the window as the assistant gets it, with its files
+ * (cinatra#7570).
+ *
+ * A run's window is shared by everyone who may answer the run, and the
+ * reference of a file comes from the browser. So a file is handed over only when
+ * the writer of the message could read it when writing it (kept with the
+ * message, so it also applies when the writer has left) and the person who asks
+ * may read it now: nobody gets a file opened by naming it here. The runtime
+ * opens a file for the person of the turn and checks its revision, but it names
+ * a file that it refuses. So a file is left out here already, and the assistant
+ * is told that there is one, without its name.
+ */
+async function messageForAssistant(
+  message: {
+    role: "user" | "assistant";
+    text: string;
+    attachments?: readonly unknown[] | null;
+    writerReadableFiles?: readonly string[] | null;
+  },
+  asker: ResolvedWindowActor,
+): Promise<AssistantTurnMessage> {
+  const given = message.role === "user" && Array.isArray(message.attachments) ? message.attachments : [];
+  if (given.length === 0) return { role: message.role, content: message.text };
+  const writerCouldRead = new Set(message.writerReadableFiles ?? []);
+  const attachments = (await readableFiles(given, asker)).filter((file) => writerCouldRead.has(file.artifactId));
+  return {
+    role: message.role,
+    content:
+      attachments.length === given.length
+        ? message.text
+        : `${message.text}\n\n${RUN_WINDOW_FILE_NOT_OPEN_NOTE}`,
+    ...(attachments.length > 0 ? { attachments } : {}),
+  };
 }
 
 /**
@@ -107,6 +215,9 @@ export const RUN_WINDOW_TOOL_LESS_NOTICE =
  */
 const LENT_ACTION_TOOL_NAME = "lifecycle_bound_card_decide";
 
+/** What the exchange says when an answer was stopped before it had any text. */
+export const RUN_WINDOW_STOPPED_NOTICE = "The answer was stopped.";
+
 /** The one answer this module gives to a caller it will not serve. */
 export class RunWindowAccessDenied extends Error {
   constructor() {
@@ -129,14 +240,38 @@ export type RunWindowTurnInput = {
   /**
    * The files attached beside this message (cinatra#2934, lifecycle-b W5c).
    *
-   * Opaque refs the upload route minted. They are recorded with the person's own
-   * row so they reach the waiting agent whether the person presses the screen's
+   * Refs the upload route minted. The assistant that answers gets the files
+   * (`messageForAssistant`), and they are recorded with the person's own row so
+   * they reach the waiting agent whether the person presses the screen's
    * button themselves or asks the assistant to press it — the plan's "the new
    * road must not swallow it into an ordinary chat message, and must not leave
    * it behind when the answer is finally sent".
    */
   attachments?: readonly Record<string, unknown>[];
+  /** The page's own name for this message, so that it can stop the answer (cinatra#7836). */
+  turnKey?: string;
 };
+
+/** The stop of one message's answer, or null for a name the page cannot have made. */
+function windowTurnStopKey(runId: string, turnKey: unknown): string | null {
+  return typeof turnKey === "string" && /^[\w-]{8,64}$/.test(turnKey)
+    ? `run-window:${runId}:${turnKey}`
+    : null;
+}
+
+/**
+ * Stop the answer to one message (cinatra#7836). The access is the one for
+ * writing in the box. The run itself is not touched. False when no answer to
+ * this message is running here, null for an unusable name.
+ */
+export async function stopRunWindowTurn(input: {
+  runId: string;
+  turnKey: unknown;
+}): Promise<boolean | null> {
+  await requireRunWindowAccess(input.runId, "respondToHitl");
+  const key = windowTurnStopKey(input.runId, input.turnKey);
+  return key ? stopTurn(key) : null;
+}
 
 /**
  * The fills ONE turn placed, selected by that turn's own identity
@@ -186,6 +321,9 @@ export type RunWindowTurnResult = {
    * one that does not is an ordinary answer and moves nothing.
    */
   acted: boolean;
+  /** True when the answer was stopped. A tool may have finished before the stop
+   *  without being reported, so the screen reads its state again. */
+  stopped: boolean;
 };
 
 /** The longest message a window accepts, matched to the chat composer's own bound. */
@@ -440,10 +578,26 @@ export async function runWindowTurn(
     throw new Error("That message is too long for this window.");
   }
 
-  const { actor, run, template } = await requireRunWindowAccess(
-    input.runId,
-    "respondToHitl",
-  );
+  const access = await requireRunWindowAccess(input.runId, "respondToHitl");
+
+  // Open from here until the assistant has finished, so a stop also reaches an answer
+  // that is still being prepared. A refused message opens nothing.
+  const stopKey = windowTurnStopKey(input.runId, input.turnKey);
+  const stop = stopKey ? openTurnStop(stopKey) : null;
+  try {
+    return await answerInWindow(input, prompt, access, stop);
+  } finally {
+    stop?.close();
+  }
+}
+
+/** The turn itself. A person can stop it until the assistant has finished. */
+async function answerInWindow(
+  input: RunWindowTurnInput,
+  prompt: string,
+  { actor, run, template }: Awaited<ReturnType<typeof requireRunWindowAccess>>,
+  stop: ReturnType<typeof openTurnStop> | null,
+): Promise<RunWindowTurnResult> {
   const claim = boundedClaim(input.boundCard);
   // ONE IDENTITY FOR THE TURN, minted before anything is written. The runtime
   // mints the lent-action grant against `turnIdentity.turnId`, so naming it here
@@ -460,11 +614,19 @@ export async function runWindowTurn(
   // under this person's access, exactly as it re-checks a page's claim. Which
   // surface gets which is `boundScreenClaimForSurface` above.
   const surfaceBinding = boundScreenClaimForSurface(input.surface, input.runId);
-  const screenRunIds = surfaceBinding.screenRunIds;
-  const candidateRefs = [
-    ...(claim?.candidateRefs ?? []),
-    ...surfaceBinding.candidateRefs,
-  ];
+  // AT THE PUBLISH STEP A WINDOW UNDER THE RUN'S OWN SCREEN LENDS NOTHING (cinatra#7458): the newest stored screen is a
+  // form a person already answered, and the publish card is answered on the card. The same when the step cannot be read.
+  const publishStep = await readPublishStep(run, actor);
+  const lendsNothing = publishStep !== null && surfaceBinding.screenRunIds.length > 0;
+  const screenRunIds = lendsNothing ? [] : surfaceBinding.screenRunIds;
+  const candidateRefs = lendsNothing
+    ? []
+    : [...(claim?.candidateRefs ?? []), ...surfaceBinding.candidateRefs];
+
+  // THE WRITER'S OWN RIGHT TO THE FILES, read as the message is written and kept
+  // with it (cinatra#7570): a file that the writer cannot read now is handed to
+  // nobody through this message, whoever asks later.
+  const writerReadableFiles = (await readableFiles(input.attachments, actor)).map((file) => file.artifactId);
 
   // The person's message is committed BEFORE the model runs. A turn that dies
   // in the model still leaves what the person typed on the run.
@@ -474,7 +636,7 @@ export async function runWindowTurn(
     surface: input.surface,
     text: prompt,
     ...(input.attachments && input.attachments.length > 0
-      ? { attachments: input.attachments }
+      ? { attachments: input.attachments, writerReadableFiles }
       : {}),
     // THE TURN'S OWN IDENTITY, and it is the same string the grant is minted
     // against below — so the submit can read back THIS message's files rather
@@ -522,6 +684,7 @@ export async function runWindowTurn(
         run: run as never,
         template: template as never,
         surface: input.surface,
+        publishStep,
         // THE READER, so the frame's own reads happen as this person and not as
         // the platform. The gate list is the run's, behind the run door this
         // module just opened; a reviewed target is an artifact and carries its
@@ -552,11 +715,15 @@ export async function runWindowTurn(
   try {
     const { runAssistantTurn, getCinatraAssistantRuntimeConfig } =
       await loadAssistantRuntime();
+    const messages: AssistantTurnMessage[] = [];
+    for (const message of [
+      ...history,
+      { role: "user" as const, text: prompt, attachments: input.attachments, writerReadableFiles },
+    ]) {
+      messages.push(await messageForAssistant(message, actor));
+    }
     await runAssistantTurn(await getCinatraAssistantRuntimeConfig(), {
-      messages: [
-        ...history.map((m) => ({ role: m.role, content: m.text })),
-        { role: "user" as const, content: prompt },
-      ],
+      messages,
       actorContext: userCtx.actorContext,
       userId: actor.userId,
       platformRole: userCtx.platformRole,
@@ -565,6 +732,9 @@ export async function runWindowTurn(
         turnId: messageId,
         runId: `run-window:${input.runId}`,
       },
+      // A stop that comes after the end finds no answer, also while the runtime
+      // still stores its record.
+      ...(stop ? { stopSignal: stop.signal, onAnswerEnded: stop.close } : {}),
       // W5a's claim, bounded and then passed through. The runtime re-resolves
       // it under this person's access and mints the single-use grant, or does
       // not; nothing here concludes anything from it.
@@ -609,9 +779,11 @@ export async function runWindowTurn(
     // The raw fault stays server-side; the window shows the platform's own line.
     runtimeError = runtimeError ?? "the assistant turn failed";
   }
+  stop?.close();
+  const stopped = stop?.signal.aborted ?? false;
 
   const answer = composeWindowAnswer({
-    text, toolLess, platformToolsUnavailable, runtimeError, platformSentence,
+    text, toolLess, platformToolsUnavailable, runtimeError, platformSentence, stopped,
   });
   try {
     await appendRunWindowMessage({
@@ -656,6 +828,7 @@ export async function runWindowTurn(
       entries: unstoredEntries,
       fills: fillsPlacedByMessage(unstoredEntries, messageId),
       toolLess,
+      stopped,
     };
   }
 
@@ -664,6 +837,7 @@ export async function runWindowTurn(
     entries,
     toolLess,
     acted,
+    stopped,
     fills: fillsPlacedByMessage(entries, messageId),
   };
 }
@@ -715,12 +889,14 @@ export function composeWindowAnswer(args: {
   platformToolsUnavailable?: boolean;
   runtimeError: string | null;
   platformSentence?: string | null;
+  stopped?: boolean;
 }): string {
   const body = args.text.trim();
   if (args.platformToolsUnavailable) {
     // A reduced attempt can still fail after emitting text. Keep that failure
     // visible instead of presenting either the partial answer or a success notice.
-    return args.runtimeError
+    // A stop is no failure, and its partial answer is not presented either.
+    return args.runtimeError && !args.stopped
       ? "The assistant could not answer just now — please try again."
       : RUN_WINDOW_TOOL_LESS_NOTICE;
   }
@@ -733,6 +909,7 @@ export function composeWindowAnswer(args: {
   const sentence = args.platformSentence?.trim();
   if (sentence) return sentence;
   if (body) return body;
+  if (args.stopped) return RUN_WINDOW_STOPPED_NOTICE;
   if (args.runtimeError) {
     return "The assistant could not answer just now — please try again.";
   }

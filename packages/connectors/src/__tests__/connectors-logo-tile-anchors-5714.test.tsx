@@ -37,7 +37,7 @@ const CARDS: ConnectorCardData[] = [
   { slug: "self-logo-connector", name: "Self Logo", logo: LOGO, connected: true, href: "/c/a" },
   { slug: "github-connector", name: "GitHub", logo: null, connected: false, href: "/c/b" },
   { slug: "unmapped-connector", name: "Unmapped", logo: null, connected: false, href: "/c/c" },
-  { slug: "wordpress-assistant-connector", name: "WordPress", logo: null, connected: true, href: "/c/d" },
+  { slug: "wordpress-assistant-connector", name: "WordPress", pairedBrand: "WordPress", logo: null, connected: true, href: "/c/d" },
 ];
 
 function renderPage(): HTMLElement {

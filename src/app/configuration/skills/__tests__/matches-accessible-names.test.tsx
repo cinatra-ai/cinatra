@@ -81,7 +81,7 @@ const { AGENTS, SKILL } = vi.hoisted(() => ({
   SKILL: {
     id: "blog-writing",
     name: "Blog writing",
-    packageName: "@cinatra-ai/blog-writing-skill",
+    packageName: "@example/article-writing-skill",
     level: "organization",
     agentId: null,
   },

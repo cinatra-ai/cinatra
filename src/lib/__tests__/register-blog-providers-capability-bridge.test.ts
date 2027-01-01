@@ -1,19 +1,13 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-// Heavy host deps the binder pulls in at module load — stubbed so the boot-time
-// auto-run (registerBlogProviders()) completes in a unit context.
-vi.mock("@/lib/blog-project-store", () => ({
-  createBlogProjectStore: () => ({}),
-}));
-
 // Transport-registration cutover: the capability → facade bridge is realized by the blog facade's OWN
 // serverEntry activation (`register(ctx)` → configureBlogSystem with the lazy
 // ctx.capabilities resolver), not by a host import of the facade package. This
-// test exercises the REAL bridge end-to-end: host blog-routing service →
-// extension register(ctx) → capability registry → facade visibility →
-// teardown → structural guard.
-import "@/lib/register-blog-providers";
+// test exercises the REAL bridge end-to-end: extension register(ctx) →
+// capability registry → facade visibility → teardown → structural guard. The
+// host publishes no service for the facade (cinatra#4864). The file keeps the
+// name it had when the host bound a registration slot.
 import { listInstalledBlogConnectors } from "@cinatra-ai/blog-connector";
 import { register as registerBlogExtension } from "@cinatra-ai/blog-connector/register";
 import {
@@ -22,7 +16,6 @@ import {
   invalidateProvidersForPackage,
   __resetCapabilityRegistry,
 } from "@/lib/extension-capabilities-registry";
-import { registerBlogConnectorViaProvider } from "@cinatra-ai/sdk-extensions";
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
 
 function fakeBlogConnector(id: string) {
@@ -48,14 +41,15 @@ function fakeActivationCtx(): ExtensionHostContext {
 }
 
 function activateBlogFacade() {
-  // The host boot import published blog-routing once, but each test resets the
-  // registry — re-publish the narrow routing service the facade requires.
-  registerCapabilityProvider("@cinatra-ai/host:blog-routing", {
-    packageName: "@cinatra-ai/host",
-    impl: { projectStore: {} },
-  });
   registerBlogExtension(fakeActivationCtx());
 }
+
+describe("the blog facade on a host that publishes no blog service (cinatra#4864)", () => {
+  it("the register(ctx) of the facade does not throw on an empty capability registry", () => {
+    __resetCapabilityRegistry();
+    expect(() => registerBlogExtension(fakeActivationCtx())).not.toThrow();
+  });
+});
 
 describe("blog facade serverEntry — capability → blog facade bridge", () => {
   beforeEach(() => {
@@ -98,11 +92,6 @@ describe("blog facade serverEntry — capability → blog facade bridge", () => 
     expect(listInstalledBlogConnectors().map((c) => c.definition.connectorId)).toContain("default");
   });
 
-  it("activation fails loud when the host blog-routing service is absent", () => {
-    __resetCapabilityRegistry();
-    expect(() => registerBlogExtension(fakeActivationCtx())).toThrow(/blog-routing/);
-  });
-
   it("the facade at the pinned commit lists a connector registered under `blog-provider` only", () => {
     registerCapabilityProvider("blog-provider", {
       packageName: "blog-provider-slot:site-n",
@@ -111,10 +100,7 @@ describe("blog facade serverEntry — capability → blog facade bridge", () => 
     expect(listInstalledBlogConnectors().map((c) => c.definition.connectorId)).toContain("site-n");
   });
 
-  it("the facade at the pinned commit lists a slot connector once, and on one id under both keys the `blog-provider` one wins", () => {
-    registerBlogConnectorViaProvider(fakeBlogConnector("site-c") as never);
-    expect(listInstalledBlogConnectors().filter((c) => c.definition.connectorId === "site-c")).toHaveLength(1);
-
+  it("on one connector id under both keys the `blog-provider` registration wins", () => {
     const current = { ...fakeBlogConnector("site-d"), definition: { ...fakeBlogConnector("site-d").definition, name: "current" } };
     const older = { ...fakeBlogConnector("site-d"), definition: { ...fakeBlogConnector("site-d").definition, name: "older" } };
     registerCapabilityProvider("blog-connector", { packageName: "@v/older-site-d", impl: older });

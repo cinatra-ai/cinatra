@@ -182,7 +182,7 @@ const OPEN_GATE = {
   },
   // Deliberately NOT the schema-field fallback: that combination is the
   // stepper's "generic object" reading, which carries no window by design.
-  xRenderer: "@cinatra-ai/email-recipient-selection-agent:output",
+  xRenderer: "@example/guest-selection-agent:output",
   values: { campaignId: "c1", recipients: [] },
   reviewTaskId: "lg-run-2933",
 };
@@ -279,7 +279,7 @@ const SURFACES: Surface[] = [
           initialStatus="pending_approval"
           initialError={null}
           agUiEnabled={true}
-          agentPackageName="cinatra-ai/email-recipient-selection-agent"
+          agentPackageName="example/guest-selection-agent"
           inputParams={{}}
           stepperSteps={[
             {
@@ -289,7 +289,7 @@ const SURFACES: Surface[] = [
               xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
             },
           ]}
-          agentId="cinatra-ai/email-recipient-selection-agent"
+          agentId="example/guest-selection-agent"
           lgThreadId={null}
           templateId="tmpl-2933"
           templateName="Recipient selection"
@@ -306,7 +306,7 @@ const SURFACES: Surface[] = [
       const { TriggerScreenClient } = await import("../trigger-screen-client");
       return (
         <TriggerScreenClient
-          agentId="cinatra-ai/email-recipient-selection-agent"
+          agentId="example/guest-selection-agent"
           instanceId="run-2933"
           templateId="tmpl-2933"
           runId="run-2933"

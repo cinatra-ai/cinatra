@@ -61,6 +61,15 @@ const CALLABLE_BEFORE_2817: readonly string[] = [
   "artifact_assertion_list",
   "artifact_authoring_chain_get",
   "artifact_authoring_emit",
+  // ADDED DELIBERATELY (cinatra#6304): reach granted on purpose. A member
+  // proposes an artifact type or a skill package from the chat, in the shape of
+  // the agent proposal tools above: propose and edit store a proposal in an
+  // isolated store for an administrator's approval and publish nothing; list
+  // and get read the member's own proposals. Same for the skill tools below.
+  "artifact_creation_request_edit",
+  "artifact_creation_request_get",
+  "artifact_creation_request_list",
+  "artifact_creation_request_propose",
   "artifact_extension_get",
   "artifact_extension_search",
   "artifact_representation_get",
@@ -133,6 +142,10 @@ const CALLABLE_BEFORE_2817: readonly string[] = [
   "projects_get",
   "projects_list",
   "schedule_proposal_render",
+  "skill_creation_request_edit",
+  "skill_creation_request_get",
+  "skill_creation_request_list",
+  "skill_creation_request_propose",
   "skills_catalog_list",
   "skills_installed_get",
   "skills_installed_list",
@@ -153,7 +166,6 @@ describe("the perimeter swap did not change what is callable", () => {
     const added = now.filter((name) => !CALLABLE_BEFORE_2817.includes(name));
     // Named rather than counted: a failure must say WHICH primitive the swap
     // exposed, because that is the whole content of the security review.
-    // red-first-expect: expected [ 'blog_project_get' ] to deeply equal []
     expect(added).toEqual([]);
   });
 
@@ -162,6 +174,7 @@ describe("the perimeter swap did not change what is callable", () => {
     const removed = CALLABLE_BEFORE_2817.filter((name) => !now.includes(name));
     // A withdrawal is not a security regression, but it IS a silent breakage of
     // a surface the chat relies on, so it fails here too and has to be stated.
+    // red-first-expect: expected [ …(8) ] to deeply equal []
     expect(removed).toEqual([]);
   });
 
@@ -173,10 +186,11 @@ describe("the perimeter swap did not change what is callable", () => {
   // grants. Each of the last two carries its own comment above saying which it
   // is: reach that already existed, or reach granted here on purpose. 84 since
   // cinatra#4862 deleted core's blog project list and get tools; the chat reads
-  // those records through the generic `objects_list`.
-  it("the frozen list is the real one (84 names), not an empty set passing vacuously", () => {
-    expect(CALLABLE_BEFORE_2817).toHaveLength(84);
-    expect(new Set(CALLABLE_BEFORE_2817).size).toBe(84);
+  // those records through the generic `objects_list`. 92 with the eight
+  // proposal tools of artifact types and skill packages (cinatra#6304).
+  it("the frozen list is the real one (92 names), not an empty set passing vacuously", () => {
+    expect(CALLABLE_BEFORE_2817).toHaveLength(92);
+    expect(new Set(CALLABLE_BEFORE_2817).size).toBe(92);
     expect([...CALLABLE_BEFORE_2817]).toEqual([...CALLABLE_BEFORE_2817].sort());
   });
 });

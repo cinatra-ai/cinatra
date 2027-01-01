@@ -29,7 +29,8 @@ import {
   resolveAgentArchive,
   buildCanonicalAgentZip,
   buildStoredZip,
-  bytesToBase64,
+  MAX_SUPPLIED_PACKED_BYTES,
+  SUPPLIED_PACKED_TOO_LARGE,
 } from "../upload-archive";
 
 // ---------------------------------------------------------------------------
@@ -465,10 +466,9 @@ describe("buildCanonicalAgentZip", () => {
   });
 });
 
-describe("bytesToBase64", () => {
-  it("encodes large buffers identically to Buffer.toString('base64')", () => {
-    const bytes = new Uint8Array(70000);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
-    expect(bytesToBase64(bytes)).toBe(Buffer.from(bytes).toString("base64"));
+describe("the limit of an uploaded file (cinatra#7230)", () => {
+  it("is 50 MB of the packed file, and its sentence names it", () => {
+    expect(MAX_SUPPLIED_PACKED_BYTES).toBe(52_428_800);
+    expect(SUPPLIED_PACKED_TOO_LARGE).toBe("The file is larger than the 50 MB limit.");
   });
 });
