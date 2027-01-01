@@ -7,16 +7,17 @@ import { loadTypeScriptParser } from "./conformance-rules.mjs";
 
 // In a file that can run a text every text is read: which of them reaches the run cannot be told
 // from the tree. Such a file names one of these,
-const RUNNER_NAMES = new Set(["eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "Worker", "SharedWorker", "Blob"]);
-// or calls one of these,
-const RUNNER_CALLS = new Set(["runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile", "constructor", "getBuiltinModule"]);
+const RUNNER_NAMES = new Set(["eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "Worker", "SharedWorker", "Blob", "constructor"]);
+// (as a name or as a text of its own) or calls one of these,
+const RUNNER_CALLS = new Set(["runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile", "getBuiltinModule"]);
 // or gives one of these a text,
 const TIMERS = new Set(["setTimeout", "setInterval"]);
-// or writes the name of a module that runs code,
-const RUNNER_MODULE_RE = /^(?:node:)?(?:child_process|vm|worker_threads|module|cluster)$|^(?:execa|zx|cross-spawn|shelljs|tinyexec|node-pty)$/;
-// or writes a text with a flag by which node runs a text, or with the address of a script.
+// or writes the name of a module that runs code, or of a path below it,
+const RUNNER_MODULE_RE = /^(?:(?:node:)?(?:child_process|vm|worker_threads|module|cluster|inspector|repl)|execa|zx|cross-spawn|shelljs|tinyexec|node-pty|vm2|isolated-vm)(?:\/.*)?$/;
+// or writes a text with a flag by which node runs a text, or with the address of a script. It also can
+// when it loads a module whose name is not written out.
 const RUN_FLAG_RE = /(?:^|[\s"'])(?:-e|-p|-pe|--eval|--print)(?=$|[\s="'])/;
-const SCRIPT_ADDRESS_RE = /data:[^,\s]*javascript/i;
+const SCRIPT_ADDRESS_RE = /data:(?:$|text\/|application\/)/i;
 
 // A pattern can end in a text in quotes only right after one of these.
 const MODULE_ANCHOR_RE = /(?:from|import|(?:require|import)\()$/;
@@ -145,11 +146,12 @@ function readTree(ts, sf, code) {
       const args = node.arguments ?? [];
       const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
       const name = isImport ? "import" : lastName(ts, node.expression);
-      if (ts.isCallExpression(node) && (name === "require" || name === "import")) moduleName(args[0]);
+      if (ts.isCallExpression(node) && (name === "require" || name === "import")) {
+        moduleName(args[0]);
+        if (args[0] && !ts.isStringLiteralLike(unwrapped(ts, args[0]))) runsText = true;
+      }
       const first = args[0] && unwrapped(ts, args[0]);
       if (RUNNER_CALLS.has(name) || (TIMERS.has(name) && first && (isText(ts, first) || isJoined(ts, first)))) runsText = true;
-    } else if (ts.isElementAccessExpression(node)) {
-      if (ts.isStringLiteralLike(node.argumentExpression) && RUNNER_NAMES.has(node.argumentExpression.text)) runsText = true;
     } else if (ts.isIdentifier(node)) {
       if (RUNNER_NAMES.has(node.text)) runsText = true;
     } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
@@ -160,7 +162,7 @@ function readTree(ts, sf, code) {
     if (isText(ts, node)) {
       const [start, end] = inside(ts, sf, node);
       const written = !ts.isJsxText(node) && !ts.isRegularExpressionLiteral(node);
-      if (written && (RUNNER_MODULE_RE.test(node.text) || RUN_FLAG_RE.test(node.text) || SCRIPT_ADDRESS_RE.test(node.text))) runsText = true;
+      if (written && (RUNNER_NAMES.has(node.text) || RUNNER_MODULE_RE.test(node.text) || RUN_FLAG_RE.test(node.text) || SCRIPT_ADDRESS_RE.test(node.text))) runsText = true;
       if (!(ts.isStringLiteral(node) && followsModuleWord(code, start - 1))) shown.push([start, end]);
     }
     return true;

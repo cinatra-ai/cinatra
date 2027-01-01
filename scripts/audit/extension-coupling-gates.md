@@ -2103,16 +2103,19 @@ In a file that can run a text every text is read, as before: which text reaches
 the run cannot be told from the syntax tree. A file can run a text when it
 
 - names `eval`, `Function` or one of its async and generator forms, `Worker`,
-  `SharedWorker` or `Blob`;
+  `SharedWorker`, `Blob` or a `constructor`, as a name or as a text of its own;
 - calls `runInContext`, `runInNewContext`, `runInThisContext`,
-  `compileFunction`, `Script`, `SourceTextModule`, `_compile`, a `constructor` or
+  `compileFunction`, `Script`, `SourceTextModule`, `_compile` or
   `getBuiltinModule`;
 - gives `setTimeout` or `setInterval` a text;
-- writes the name of `child_process`, `vm`, `worker_threads`, `module` or
-  `cluster` (with or without `node:`), or of `execa`, `zx`, `cross-spawn`,
-  `shelljs`, `tinyexec` or `node-pty`;
+- loads a module whose name is not written out;
+- writes the name of `child_process`, `vm`, `worker_threads`, `module`,
+  `cluster`, `inspector` or `repl` (with or without `node:`), or of `execa`,
+  `zx`, `cross-spawn`, `shelljs`, `tinyexec`, `node-pty`, `vm2` or `isolated-vm`,
+  also of a path below one of them;
 - writes a text with a flag by which node runs a text (`-e`, `-p`, `-pe`,
-  `--eval`, `--print`), or with the address of a script (`data:…javascript`).
+  `--eval`, `--print`), or with the address of a script (`data:` with a text or
+  application type, or with the type in a value).
 
 **What they read**
 
@@ -2180,7 +2183,8 @@ the run cannot be told from the syntax tree. A file can run a text when it
   declaration (`export const register = a`).
 - A text that is built up elsewhere and run later: written in one file and handed
   to another file or to a package that runs it and is not named above, or to a
-  page (a script element, a browser's `evaluate`).
+  page (a script element, a browser's `evaluate`); or kept in a name and given to
+  a timer.
 - A re-exported folder whose own `package.json` names another file in `main`:
   the release build takes that file, the rule reads the index file.
 - A name without ending that has a `.json` or `.css` file beside a `.mjs` or

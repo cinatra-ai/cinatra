@@ -189,6 +189,15 @@ describe("a text that is run is not only shown", () => {
     ["the constructor of a function", '(async () => {}).constructor("return require(\'fs\')")();', FS],
     ["a text kept and run later in the same file", 'const source = "process.env.A";\neval(source);', ENV],
     ["eval read by its name in quotes", 'globalThis["eval"]("process.env.A");', ENV],
+    ["a constructor kept under a name", 'const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;\nawait new AsyncFn("return process.env.A")();', ENV],
+    ["a constructor taken out of a value", 'const { constructor: Make } = async () => {};\nMake("return process.env.A")();', ENV],
+    ["a constructor called through call", '(() => {}).constructor.call(null, "return process.env.A")();', ENV],
+    ["a constructor read by its name in quotes", 'const Make = (() => {})["constructor"];\nMake("return process.env.A")();', ENV],
+    ["the names that zx puts in reach", 'import "zx/globals";\nawait $({ input: "console.log(process.env.A)" })`node`;', ENV],
+    ["the inspector", 'import { Session } from "node:inspector/promises";\nawait new Session().post("Runtime.evaluate", { expression: "process.env.A" });', ENV],
+    ["the input of a repl", 'import repl from "node:repl";\nrepl.start({ input: Readable.from(["process.env.A"]) });', ENV],
+    ["a module written and then loaded", 'await writeFile(path, "export default process.env.A");\nawait import(path);', ENV],
+    ["a script address whose type is a value", "const address = `data:${mime},process.env.A`;\nregister(address);", ENV],
   ])("%s", (_, code, read) => {
     expect(found(code)).toEqual(read);
   });
