@@ -20,6 +20,9 @@ import "server-only";
 // account is staff.
 // An operation asks the marketplace once for each step; what fails stays and the
 // next operation tries it.
+// The stored connection is what the last operation saw; it may have ended on the
+// marketplace since, also when a newer attempt dropped a waiting key of the same
+// account. A refresh corrects it.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
