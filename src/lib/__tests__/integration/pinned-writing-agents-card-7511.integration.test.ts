@@ -481,11 +481,13 @@ function passedCall(part: Part) {
 }
 
 /** The flow as the runtime loads it: the host's one placeholder is filled in, as the runtime fills it through the whole
- * document. A step's address stays as written, which the product's readers know the passthrough route by. */
+ * document. The address of an `ApiNode` stays as written, which the product's readers know the passthrough route by. */
 function asLoaded<T>(flow: T): T {
   const host = process.env.CINATRA_BASE_URL ?? "http://host.docker.internal:3000";
-  return JSON.parse(JSON.stringify(flow), (key, value) => key !== "url" && typeof value === "string"
-    ? value.replaceAll("{{CINATRA_BASE_URL}}", host) : value) as T;
+  return JSON.parse(JSON.stringify(flow), function (this: { component_type?: unknown }, key: string, value: unknown) {
+    return typeof value === "string" && !(key === "url" && this.component_type === "ApiNode")
+      ? value.replaceAll("{{CINATRA_BASE_URL}}", host) : value;
+  }) as T;
 }
 
 /** What the data edges hand to one step, over its declared defaults. */
@@ -536,6 +538,9 @@ const ANSWERED: Record<string, (input: Record<string, unknown>) => string[]> = {
       ...(input.artifactId !== undefined && input.baseRepresentationRevisionId !== undefined ? ["revision"] : [])],
 };
 
+/** The outputs of an `ApiNode` that the runtime fills itself: the whole answer as text, and its status. */
+const RUNTIME_OUTPUTS = ["http_response", "http_status_code"];
+
 /** The field of an input given back that the route writes the call's id over; the route gets it as the flow fills it. */
 const writtenOver = (named: unknown) => {
   if (typeof named === "string" && /\{\{|\{%/.test(named)) {
@@ -573,6 +578,9 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
   }
   if (!["StartNode", "ApiNode", "InputMessageNode", "FlowNode"].includes(part.component_type ?? "")) {
     throw unread(`a value from a ${part.component_type}`);
+  }
+  if (part.component_type === "ApiNode" && RUNTIME_OUTPUTS.includes(output)) {
+    throw unread("an output the runtime fills with the whole answer or its status");
   }
   const call = passedCall(part);
   // Whether the output is the field the route writes the call's id over.
@@ -653,7 +661,10 @@ function runAbove(flow: Flow, nodeId: string, words: string) {
       for (const output of Object.keys(edge.source.output_values ?? {})) made(flow, edge.source, output, words);
       // The runtime asks for every output a step declares, read or not: each one of a call with a fixed answer is read.
       if (Object.hasOwn(ANSWERED, passedCall(edge.source)?.tool ?? "")) {
-        for (const port of edge.source.outputs ?? []) made(flow, edge.source, port.title!, words);
+        // The runtime's own outputs are always there; one is read only where an edge takes it.
+        for (const port of edge.source.outputs ?? []) {
+          if (!RUNTIME_OUTPUTS.includes(port.title!)) made(flow, edge.source, port.title!, words);
+        }
       }
       open.push(edge.source);
     }
@@ -1241,6 +1252,16 @@ it("runs every template above a publishing step, also behind a read and where no
     publish: passing("note_send"),
   }, [["read", "artifact", "publish", "item"]]);
   expect(() => runAbove(read, "publish", "w")).toThrow("title: an output the call does not answer");
+  // The runtime's own outputs are there whatever the tool answers; one that is read fails, since this test cannot.
+  const whole = (output: string) => madeUpFlow({
+    read: { ...passing("artifacts_get"), outputs: [{ title: "artifact", type: "object" },
+      { title: "http_response", type: "string" }, { title: "http_status_code", type: "integer" }] },
+    publish: passing("note_send"),
+  }, [["read", output, "publish", "item"]]);
+  expect(() => runAbove(whole("artifact"), "publish", "w")).not.toThrow();
+  for (const output of ["http_response", "http_status_code"]) {
+    expect(() => runAbove(whole(output), "publish", "w"), output).toThrow("an output the runtime fills");
+  }
 });
 
 it("reads a flow with the host's placeholder filled in, and keeps a step's address", () => {
@@ -1249,6 +1270,9 @@ it("reads a flow with the host's placeholder filled in, and keeps a step's addre
   expect(made(loaded, loaded.$referenced_components.link!, "output", "w"))
     .toBe(JSON.stringify(`${process.env.CINATRA_BASE_URL ?? "http://host.docker.internal:3000"}/preview`));
   expect(passedCall(loaded.$referenced_components.call!)?.tool).toBe("note_send");
+  // A field that is only called url is filled like any other.
+  expect(asLoaded({ page: { url: "{{CINATRA_BASE_URL}}/preview" } }).page.url)
+    .toBe(`${process.env.CINATRA_BASE_URL ?? "http://host.docker.internal:3000"}/preview`);
 });
 
 it("fills a template's filters in their order, and fails on any other form", () => {
