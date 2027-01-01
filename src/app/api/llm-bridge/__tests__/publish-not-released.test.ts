@@ -76,6 +76,11 @@ const {
 
 vi.mock("@/lib/run-selected-skill-revisions", () => ({ readRunSkillChoice: () => ({ kind: "unanswered" }) }));
 vi.mock("server-only", () => ({}));
+// cinatra#5957: this file has no database; nothing was picked as context for the runs here.
+vi.mock("@/lib/artifacts/run-context-selections-store", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readRunContextAnswers: () => [],
+}));
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedSkillAwareDeterministicLlmTask:
     runResolvedSkillAwareDeterministicLlmTaskMock,

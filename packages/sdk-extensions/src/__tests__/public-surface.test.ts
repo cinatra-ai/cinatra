@@ -120,7 +120,22 @@ describe("@cinatra-ai/sdk-extensions public surface fence", () => {
     expect(publicRoot.HOST_PORT_NAMES).toBeTruthy();
     expect(typeof publicRoot.defineExtension).toBe("function");
     expect(typeof publicRoot.isSdkAbiRangeSatisfied).toBe("function");
-    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.31.0");
+    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.32.0");
+  });
+
+  it("has no blog connector registration slot and no blog-routing host service (cinatra#4864)", () => {
+    const root = publicRoot as Record<string, unknown>;
+    expect(
+      [
+        "setBlogConnectorProvider",
+        "registerBlogConnectorViaProvider",
+        "getBlogConnectorProviderOrNull",
+        "_resetBlogConnectorProviderForTests",
+      ].filter((name) => name in root),
+    ).toEqual([]);
+    expect(Object.values(internal.HOST_CONNECTOR_SERVICE_CAPABILITIES)).not.toContain(
+      "@cinatra-ai/host:blog-routing",
+    );
   });
 
   it("KEEPS the ABI-evolution policy metadata reachable on the root (HOST_PORT_TIER et al.)", () => {

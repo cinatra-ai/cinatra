@@ -191,16 +191,16 @@ export async function keepRunStream(runId: string): Promise<void> {
 export async function readRecentRunEventsReverse(
   runId: string,
   count = 200,
-  opts: A2UiEntryBoundOptions = {},
+  opts: A2UiEntryBoundOptions & {
+    /** Only the entries after this one. */
+    afterId?: string;
+    /** Ends the wait for the reply of Redis; then no entry is given. */
+    signal?: AbortSignal;
+  } = {},
 ): Promise<Array<{ id: string; event: Record<string, unknown> }>> {
   const r = getPublisher();
-  const entries = (await r.xrevrange(
-    streamKey(runId),
-    "+",
-    "-",
-    "COUNT",
-    String(count),
-  )) as Array<[string, string[]]>;
+  const asked = r.xrevrange(streamKey(runId), "+", opts.afterId ? `(${opts.afterId}` : "-", "COUNT", String(count));
+  const entries = ((await orAborted(asked, opts.signal)) ?? []) as Array<[string, string[]]>;
 
   const out: Array<{ id: string; event: Record<string, unknown> }> = [];
   for (const [id, fields] of entries) {

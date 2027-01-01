@@ -48,6 +48,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// cinatra#5957: this file has no database; nothing was picked as context for the runs here.
+vi.mock("@/lib/artifacts/run-context-selections-store", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  readRunContextAnswers: () => [],
+}));
 // The unit config stands a stub in for the package, so the real one is read by its path.
 vi.mock("@cinatra-ai/llm", async () => ({
   ...(await vi.importActual<typeof import("@cinatra-ai/llm")>("../../../../../packages/llm/src/index")),

@@ -368,6 +368,7 @@ import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
 import { scanRoleNames } from "./lib/role-names.mjs";
+import { rawSqlColumnsAndIndexes } from "./lib/raw-sql-column-names.mjs";
 import { rawSqlTables } from "./lib/raw-sql-table-names.mjs";
 import { isPathData } from "./lib/svg-path-data.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
@@ -6509,13 +6510,18 @@ export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
+export const VENDOR_CONSTANT_LINK_RULE = "vendor-name-in-constant-web-link";
 export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
 export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
 export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
 export const VENDOR_CALL_OBJECT_RULE = "vendor-name-in-call-object";
 export const VENDOR_CALL_LIST_RULE = "vendor-name-in-call-list";
 export const VENDOR_JSX_ATTRIBUTE_RULE = "vendor-name-in-jsx-attribute";
+export const VENDOR_JSX_ATTRIBUTE_NAME_RULE = "vendor-name-in-jsx-attribute-name";
+export const VENDOR_FUNCTION_PROPERTY_RULE = "vendor-name-in-function-property";
+export const VENDOR_SINGLE_TYPE_RULE = "vendor-name-in-single-string-type";
 export const VENDOR_RAW_SQL_TABLE_RULE = "vendor-name-in-raw-sql-table";
+export const VENDOR_RAW_SQL_COLUMN_RULE = "vendor-name-in-raw-sql-column";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -6585,10 +6591,78 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
   return out;
 }
 
-/** One finding for each table that raw SQL in the file declares after an outside vendor. The place is the
- *  table; the message says which vendors its name carries. */
-function rawSqlTableFindings(file, text, combined) {
-  const sf = /\btable\b/i.test(text) ? parseLiteralRuleFile(file, text) : null;
+/** The address of this product's own repository without `.git`, as the root `package.json` names it, or null. */
+function ownRepositoryLink(repoRoot) {
+  const path = join(repoRoot, "package.json");
+  const repository = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).repository : null;
+  const written = typeof repository === "string" ? repository : repository?.url;
+  const link = typeof written === "string" ? written.replace(/^git\+/, "").replace(/\.git$/, "") : "";
+  return URL.canParse(link) ? new URL(link) : null;
+}
+
+/** One finding for a constant whose value is an http or web socket address with a vendor's name in its host.
+ *  An address of the product's own repository is no finding. */
+function constantLinkFindings(file, sf, combined, baselineKeys, own) {
+  const out = [];
+  for (const { decl } of moduleLevelConsts(sf)) {
+    const value = plainStringValue(unwrap(decl.initializer));
+    if (value === null || /\s/.test(value) || !URL.canParse(value)) continue;
+    const { protocol, host, hostname, pathname } = new URL(value);
+    if (!/^(?:https?|wss?):$/.test(protocol)) continue;
+    if (own && host === own.host && `${pathname}/`.replace(/\.git\/$/, "/").toLowerCase().startsWith(`${own.pathname}/`.toLowerCase())) continue;
+    const names = positionMatches(hostname, combined);
+    if (names.length) out.push(positionFinding({
+      rule: VENDOR_CONSTANT_LINK_RULE, file, line: sf.getLineAndCharacterOfPosition(decl.name.getStart(sf)).line + 1,
+      label: `web link of constant ${decl.name.text}`, message: "core writes an address of an outside vendor into a constant",
+    }, names, combined, baselineKeys));
+  }
+  return out;
+}
+
+/** The parts of a migration that only give back what its `up` takes away: the exported `down` and what it
+ *  reaches at the top of the file, without all that `up` or another part reaches. An export is no use. */
+function restoringParts(sf) {
+  const checker = nameCheckerOf(sf);
+  const parts = new Map(sf.statements.flatMap((statement) => {
+    if (ts.isExportDeclaration(statement)) return [];
+    const nodes = ts.isVariableStatement(statement) ? statement.declarationList.declarations : [statement];
+    return nodes.map((node) => [node, new Set()]);
+  }));
+  const partsOf = (symbol) => (symbol?.declarations ?? []).map((decl) => ts.findAncestor(decl, (node) => parts.has(node))).filter(Boolean);
+  const exported = (name) => {
+    const symbol = checker.getSymbolAtLocation(sf)?.exports?.get(name);
+    return partsOf(symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol);
+  };
+  const used = new Set();
+  for (const [part, uses] of parts) {
+    const visit = (node) => {
+      if (ts.isIdentifier(node)) {
+        const symbol = ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+        for (const other of partsOf(symbol).filter((found) => found !== part)) {
+          uses.add(other);
+          used.add(other);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(part);
+  }
+  // A set gives the members that are added while it is read, too.
+  const reach = (from) => {
+    const reached = new Set(from);
+    for (const part of reached) for (const other of parts.get(part)) reached.add(other);
+    return reached;
+  };
+  const down = exported("down");
+  const read = reach([...exported("up"), ...[...parts.keys()].filter((part) => !used.has(part) && !down.includes(part))]);
+  return new Set([...reach(down)].filter((part) => !read.has(part)));
+}
+
+/** One finding for each table, column and index that raw SQL in the file names after an outside vendor. The
+ *  place of a table is the table; the message says which vendors its name carries. In a migration, what only
+ *  restores is not read. */
+function rawSqlFindings(file, text, combined, baselineKeys) {
+  const sf = /\b(?:table|index)\b/i.test(text) ? parseLiteralRuleFile(file, text) : null;
   if (!sf) return [];
   // The text of a name's own declaration in the file: a constant with a plain string. Any other one is unknown.
   const constantValue = (name) => {
@@ -6601,12 +6675,20 @@ function rawSqlTableFindings(file, text, combined) {
     const e = ts.isCallExpression(outer) && outer.arguments.length === 1 ? unwrap(outer.arguments[0]) : outer;
     return ts.isIdentifier(e) ? constantValue(e) : plainStringValue(e);
   };
-  return rawSqlTables(sf, valueOf).flatMap(({ name, known, line }) => {
+  const unread = file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`) ? restoringParts(sf) : new Set();
+  const columns = rawSqlColumnsAndIndexes(sf, valueOf, unread).flatMap(({ label, known, line }) => {
+    const names = positionMatches(known, combined);
+    return names.length ? [positionFinding({
+      rule: VENDOR_RAW_SQL_COLUMN_RULE, file, line, label, message: "core names a column or an index after an outside vendor",
+    }, names, combined, baselineKeys)] : [];
+  });
+  const tables = rawSqlTables(sf, valueOf, unread).flatMap(({ name, known, line }) => {
     const names = positionMatches(known, combined).sort();
     if (!names.length) return [];
     const message = `core declares a table after an outside vendor (${names.join(", ")})`;
     return [filedByName(finding(VENDOR_RAW_SQL_TABLE_RULE, file, line, `table ${name}`, message), names[0], combined.get(names[0]))];
   });
+  return [...tables, ...columns];
 }
 
 /** Is this the value of a variable that holds a function? A function as written, one inside
@@ -6868,20 +6950,60 @@ function jsxAttributeFindings(file, sf, combined, baselineKeys) {
   return writtenValueFindings({ rule: VENDOR_JSX_ATTRIBUTE_RULE, message, values, piecesOf: attributePieces }, file, sf, combined, baselineKeys);
 }
 
+/** What a node names, for the three rules that read one name of its own: an attribute, a property or a
+ *  method that is a function, and a declaration whose type is one written string. */
+function ownNameOf(n, sf) {
+  if (ts.isJsxAttribute(n)) {
+    const name = writtenText(n.name, sf);
+    const label = `attribute name ${name} of ${objectCallName(n.parent.parent.tagName, sf)}`;
+    return { rule: VENDOR_JSX_ATTRIBUTE_NAME_RULE, label, name, message: "core names an attribute after an outside vendor" };
+  }
+  const key = n.name && (ts.isPrivateIdentifier(n.name) ? n.name.text.slice(1) : memberKey(n));
+  const method = ts.isMethodDeclaration(n) || (ts.isAccessor(n) && !ts.isInterfaceDeclaration(n.parent) && !ts.isTypeLiteralNode(n.parent));
+  if (key && (method || ((ts.isPropertyAssignment(n) || ts.isPropertyDeclaration(n)) && holdsFunction(n.initializer)))) {
+    return { rule: VENDOR_FUNCTION_PROPERTY_RULE, label: `function property ${keyPart(key)}`, name: key, message: "core names a function after an outside vendor" };
+  }
+  const typed = ts.isPropertySignature(n) || ts.isPropertyDeclaration(n) || ts.isParameter(n) || ts.isVariableDeclaration(n) || ts.isTypeAliasDeclaration(n);
+  const name = typed ? literalTypeValue(n.type) : null;
+  if (name === null || /\s/.test(name) || WEB_LINK_RE.test(name)) return null;
+  const label = `single string type ${keyPart(name)} of ${key ?? writtenText(n.name, sf)}`;
+  return { rule: VENDOR_SINGLE_TYPE_RULE, label, name, message: "core names a string type after an outside vendor" };
+}
+
+/** One finding per label of ownNameOf in a file. */
+function ownNameFindings(file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  const visit = (n) => {
+    const own = ownNameOf(n, sf);
+    if (own && !seen.has(own.label)) {
+      seen.add(own.label);
+      const names = positionMatches(own.name, combined);
+      const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+      if (names.length) out.push(positionFinding({ ...own, file, line }, names, combined, baselineKeys));
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
 const CALL_OBJECT = { rule: VENDOR_CALL_OBJECT_RULE, kind: "object", holder: "an object", valuesOf: objectValues };
 const CALL_LIST = { rule: VENDOR_CALL_LIST_RULE, kind: "list", holder: "a list", valuesOf: listValues };
 
 /** Read host ids throughout the file and SDK members in declarations and written types. */
-function vendorCodePositions(file, text, combined, baselineKeys) {
+function vendorCodePositions(file, text, combined, baselineKeys, ownRepository) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
   const out = moduleConstantFindings(file, sf, combined, baselineKeys);
+  out.push(...constantLinkFindings(file, sf, combined, baselineKeys, ownRepository));
   out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
   out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
   out.push(...callArgumentFindings(file, sf, combined, baselineKeys));
   for (const handed of [CALL_OBJECT, CALL_LIST]) out.push(...handedValueFindings(handed, file, sf, combined, baselineKeys));
   out.push(...jsxAttributeFindings(file, sf, combined, baselineKeys));
+  out.push(...ownNameFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -7357,6 +7479,16 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-call-list",
   // cinatra#7326: a value in an attribute that core gives to a component or an element.
   "vendor-name-in-jsx-attribute",
+  // cinatra#7326: a column or an index that raw SQL names.
+  "vendor-name-in-raw-sql-column",
+  // cinatra#7326: the name of an attribute.
+  "vendor-name-in-jsx-attribute-name",
+  // cinatra#7326: a method, or a property that holds a function.
+  "vendor-name-in-function-property",
+  // cinatra#7326: a declaration whose type is one written string.
+  "vendor-name-in-single-string-type",
+  // cinatra#7326: a constant that holds an address of an outside vendor.
+  "vendor-name-in-constant-web-link",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -7653,6 +7785,7 @@ export function scanRepository({
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
+  const ownRepository = ownRepositoryLink(repoRoot);
   const { packs, pinnedPacks, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
   const typeIds = declaredTypeIds ?? loadDeclaredTypeIds(repoRoot);
@@ -7762,8 +7895,8 @@ export function scanRepository({
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
           positions.push(...typeUnionFindings(file, text, combined, shortNames, baseline.keys));
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
-          positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
-          positions.push(...rawSqlTableFindings(file, text, combined));
+          positions.push(...vendorCodePositions(file, text, combined, baseline.keys, ownRepository));
+          positions.push(...rawSqlFindings(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {
           const input = { file, text, vendors: names, portNames, shortNames, readTags };
@@ -7864,7 +7997,7 @@ export function scanRepository({
     const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
     if (vendors && combined.size && file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`)) {
-      positions.push(...rawSqlTableFindings(file, text, combined));
+      positions.push(...rawSqlFindings(file, text, combined, baseline.keys));
     }
   }
   // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.

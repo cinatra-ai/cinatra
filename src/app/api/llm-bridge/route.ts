@@ -173,6 +173,9 @@ const BUILT_IN_BRIDGE_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+/** The most rounds of tools that one model call gets. */
+const MAX_BRIDGE_STEPS = 20;
+
 const RequestSchema = z.object({
   user: z.string(),
   // Explicit opt-in for the WayFlow text-only `{text, attachments}` JSON
@@ -2029,7 +2032,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   const resolvedRuntimeProvider: LlmProvider | null =
     resolvedRuntime.provider === "scripted" ? null : resolvedRuntime.provider;
 
-  const maxSteps = Math.min(body.max_steps ?? 6, 20);
+  const maxSteps = Math.min(body.max_steps ?? 6, MAX_BRIDGE_STEPS);
 
   // ---------------------------------------------------------------------------
   // Extra tools: explicit skill_source_path takes precedence; falls back to
@@ -2677,6 +2680,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               read: (provider: LlmProvider) => readRunModel(runFromToken!.id, provider),
               keep: (provider: LlmProvider, currentDefault: string) => modelOfRun(provider, async () => currentDefault),
             };
+      // cinatra#5957: what was picked for the run's agent, for a step the run proved.
+      const contextItems =
+        runForPorts && verifiedExecutedSource
+          ? await (await import("@/lib/artifacts/context-item-tool")).contextItemsForModelStep(runForPorts.id)
+          : undefined;
       result = await runResolvedSkillAwareDeterministicLlmTask({
         runtime: resolvedRuntime,
         model: body.model_id,
@@ -2687,6 +2695,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         // `skillIds` / `customSkillContent` channel any more.
         injectedSkills,
         readSkillRevisionFiles: readRevisionBundleFromDatabase,
+        ...(contextItems ? { coreTools: contextItems } : {}),
         // Structured drops back to this route so they reach the efficacy ledger
         // (no new payload field crosses the provider-adapter v1 ABI).
         onInjectionDrops: (drops) => {
@@ -2702,7 +2711,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         capabilityRequired: needs.adapterRequirement,
         system: body.system ?? "",
         user: envelope.text,
-        maxSteps,
+        // A long item is read in parts, one round each.
+        maxSteps: contextItems ? MAX_BRIDGE_STEPS : maxSteps,
         outputSchema: body.output_schema,
         extraTools: extraTools.length > 0 ? extraTools : undefined,
         skipExternalMcpRegistry: true,

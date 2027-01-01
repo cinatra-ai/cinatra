@@ -138,6 +138,12 @@ vi.mock("@/lib/extension-capability-ownership-grants", async (importOriginal) =>
   listRecordedRelayAgentPackages: async () => new Set<string>(),
 }));
 vi.mock("@cinatra-ai/a2a", () => ({ openModelStepAnswer: openModelStepAnswerMock }));
+/** What the run's agent is told of its picked items (cinatra#5957); the tool of the step is the real one. */
+const picked = vi.hoisted(() => ({ items: [] as unknown[], described: [] as string[], read: [] as unknown[] }));
+vi.mock("@/lib/artifacts/context-item-read", () => ({
+  describePickedContextItems: async (runId: string) => (picked.described.push(runId), picked.items),
+  readPickedContextItem: async (input: unknown) => (picked.read.push(input), { status: "text", item: "c1", text: "The words inside." }),
+}));
 vi.mock("@cinatra-ai/llm", () => ({
   runResolvedSkillAwareDeterministicLlmTask:
     runResolvedSkillAwareDeterministicLlmTaskMock,
@@ -844,7 +850,6 @@ describe("the model bridge uses optional step membership for tool offers (cinatr
   });
 
   const builtinTools = ["web_search"];
-  // red-first-expect: expected 403 to be 200
   it("an optional model step gets the served reads once for both the policy and the server, plus the web search", async () => {
     const { readTrustedOptionalModelStep } = await import("../../../../../packages/agents/src/agent-run-serde");
     readTrustedOptionalModelStepMock.mockImplementation(readTrustedOptionalModelStep);
@@ -994,6 +999,56 @@ function setupMedia() {
 // orchestration. Each provider call of a run (the native-URL generate, the file
 // upload and the file generate) is preceded by the same current-source read:
 // a run re-dispatched since the entry check is refused with the fixed 403.
+describe("a proven model step of a run reads what was picked for its agent (cinatra#5957)", () => {
+  type Given = {
+    system: string;
+    user: string;
+    maxSteps: number;
+    coreTools?: { system: string; tools: { name: string; execute: (args: unknown) => Promise<unknown> }[] };
+  };
+  const call = async (headers: Record<string, string>, body: Record<string, unknown> = {}) => {
+    const res = await POST(
+      makeReq({ user: "hi", ...body }, { "x-cinatra-run-token": RUN_TOKEN, "x-cinatra-a2a-context-id": CTX, ...headers }),
+    );
+    expect(res.status).toBe(200);
+    return runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls[0]![0] as unknown as Given;
+  };
+  beforeEach(() => {
+    picked.items = [{ item: "c1", title: "Acme voice", type: "Brand voice", mime: "text/markdown" }];
+    picked.described = [];
+    picked.read = [];
+  });
+
+  it("gets the list and the tool, which reads for the run of the request", async () => {
+    const given = await call(sourceHeaders(), { toolbox_ids: [], max_steps: 1 });
+    expect(picked.described).toEqual([RUN.id]);
+    expect(given.coreTools?.system).toContain('{"item":"c1","title":"Acme voice","type":"Brand voice","form":"text/markdown"}');
+    expect(given.coreTools?.tools.map((tool) => tool.name)).toEqual(["context_read"]);
+    // Nothing of the content stands in the request.
+    expect(picked.read).toEqual([]);
+    expect(await given.coreTools!.tools[0]!.execute({ item: "c1", runId: OTHER_RUN.id })).toMatchObject({ text: "The words inside." });
+    expect(picked.read).toEqual([expect.objectContaining({ runId: RUN.id, item: "c1" })]);
+  });
+
+  it("gets a round for each part of a long item", async () => {
+    expect((await call(sourceHeaders(), { max_steps: 1 })).maxSteps).toBe(20);
+  });
+
+  // red-first-pin: keeps its own rounds when nothing was picked
+  it("keeps its own rounds when nothing was picked", async () => {
+    picked.items = [];
+    const given = await call(sourceHeaders(), { max_steps: 3 });
+    expect(given).not.toHaveProperty("coreTools");
+    expect(given.maxSteps).toBe(3);
+  });
+
+  // red-first-pin: gets neither when its source is not proven
+  it("gets neither when its source is not proven", async () => {
+    expect(await call(stepHeaders())).not.toHaveProperty("coreTools");
+    expect(picked.described).toEqual([]);
+  });
+});
+
 describe("the model bridge's media roads read the current source before each provider call", () => {
   const RUN_BOUND = { "x-cinatra-run-token": RUN_TOKEN, "x-cinatra-a2a-context-id": CTX };
   const { MEDIA, gemini } = setupMedia();

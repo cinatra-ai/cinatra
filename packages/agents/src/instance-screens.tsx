@@ -1694,21 +1694,26 @@ export async function SetupScreen({
       // Whether THIS reader may open the connector's setup page is read here,
       // on the page: the run-start core is reachable from four ratchet-locked
       // routes (run-actions.ts), so the setup identity module stays off them and
-      // off this page's other roads, loaded lazily inside this branch only.
+      // off this page's other roads, loaded lazily inside this branch only. A
+      // connector outside the catalog with no such page links to all connectors.
       const refusal = result.connectorConfigurationRefusal;
       const route = connectorSetupRoute(refusal.packageId);
       let displayName = refusal.displayName;
       let settingsHref: string | null = null;
       try {
         const actor = await getActorContext();
-        if (route && actor && actor.principalType === "HumanUser"
+        if (actor && actor.principalType === "HumanUser"
           && actor.principalId === actorUserId && actor.organizationId === actorOrgId) {
-          const { resolveConnectorRouteIdentity } = await import("@/lib/connector-route-identity.server");
-          const identity = await resolveConnectorRouteIdentity({ vendor: route.vendor, slug: route.slug, subroute: "setup" }, actor);
-          if (identity.kind === "identity" && identity.packageId === refusal.packageId) {
-            displayName = identity.displayName.trim() || displayName;
-            settingsHref = route.settingsHref;
+          if (route) {
+            const { resolveConnectorRouteIdentity } = await import("@/lib/connector-route-identity.server");
+            const identity = await resolveConnectorRouteIdentity({ vendor: route.vendor, slug: route.slug, subroute: "setup" }, actor);
+            if (identity.kind === "identity" && identity.packageId === refusal.packageId) {
+              displayName = identity.displayName.trim() || displayName;
+              settingsHref = route.settingsHref;
+            }
           }
+          // A package without a vendor has no setup address of its own.
+          if (!settingsHref && result.settingsHref === "/connectors") settingsHref = "/connectors";
         }
       } catch {
         // An unreadable actor or setup policy never grants a setup link; the
@@ -2960,7 +2965,7 @@ export async function SetupScreen({
                     inputParams={(run.inputParams ?? undefined) as Record<string, unknown> | undefined}
                     stepperSteps={stepperSteps}
                     agentId={agentId}
-                    lgThreadId={run.lgThreadId}
+                    lgThreadId={run.a2aContextId}
                     templateId={template.id}
                     templateName={template.name}
                     submissionMap={submissionMap}

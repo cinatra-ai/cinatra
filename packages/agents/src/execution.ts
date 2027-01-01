@@ -636,7 +636,7 @@ import {
   gateNodeClaimForm,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
-import { assertNoOpenPublishDecision, holdRunAtPublishGate, recordStopForHeldCalls, StopNotRecordedError } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, holdRunAtPublishGate, recordStopForHeldCalls, recordStopLater, StopNotRecordedError, type UnrecordedStop } from "./publish-decision-actions";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -1092,7 +1092,14 @@ export type ProducedReviewRecovery = {
   withheld: WithheldTerminalWrite;
   /** The terminal step-results payload, when it fits (see the cap above). */
   stepResults?: unknown[];
+  /** cinatra#6469: the attempt whose end this is. The later try changes only a run that still runs under it. */
+  attempt?: OwingAttempt;
+  /** cinatra#6469: the stop for held calls that is not recorded: the later try records it, or ends the run in its place. */
+  stop?: UnrecordedStop;
 };
+
+/** cinatra#6469: an execution attempt and, when an answer owed the end, the task the run took from that answer. */
+type OwingAttempt = { executionAttemptId: string | null; a2aTaskId?: string };
 
 export class ProducedReviewHoldUnpersistedError extends Error {
   readonly runId: string;
@@ -1122,14 +1129,16 @@ export class ProducedReviewHoldUnpersistedError extends Error {
     chain?: string;
     nextPark?: number;
     delayMs?: number;
+    cause?: unknown;
   }) {
     const delayMs = args.delayMs ?? PRODUCED_REVIEW_HOLD_RETRY_DELAY_MS;
     super(
-      `run ${args.runId}: the produced-output review hold could not be recorded — ` +
+      `run ${args.runId}: ${args.recovery.stop ? "the stop for held calls" : "the produced-output review hold"} could not be recorded — ` +
         `the run keeps its non-terminal status and ` +
         (args.delivered
           ? `the terminal write it still owes is queued for delivery in ${delayMs}ms`
           : `the terminal write it still owes could NOT be queued — it needs an operator`),
+      { cause: args.cause },
     );
     this.name = "ProducedReviewHoldUnpersistedError";
     this.runId = args.runId;
@@ -1168,6 +1177,12 @@ async function producedReviewHoldsRun(args: {
   resumeLeg?: ResumeGateIdentity;
   /** cinatra#6469: the generation of the first dispatch the park belongs to (its CAS carries it). */
   attemptGeneration?: number;
+  /** cinatra#6469: the attempt a later try of this park belongs to, when the park cannot be written now. */
+  attempt?: OwingAttempt;
+  /** cinatra#6469: the attempt a dispatch failure belongs to (its CAS carries it). Only a later try names it. */
+  runningAttempt?: string;
+  /** cinatra#6469: the wait a later try read, on a run that waits at the gate of its attempt. */
+  waitGeneration?: number;
   /** cinatra#5983: the park handles a sender's reply; its CAS carries the sender's token. */
   sendFence?: SendFence;
   /** How many recovery deliveries this run's withheld write has already taken.
@@ -1190,6 +1205,8 @@ async function producedReviewHoldsRun(args: {
         withheld: args.withheld,
         ...(args.resumeLeg ? { resumeLeg: args.resumeLeg } : {}),
         ...(args.attemptGeneration !== undefined ? { attemptGeneration: args.attemptGeneration } : {}),
+        ...(args.runningAttempt !== undefined ? { runningAttempt: args.runningAttempt } : {}),
+        ...(args.waitGeneration !== undefined ? { waitGeneration: args.waitGeneration } : {}),
         ...(args.sendFence ? { sendFence: args.sendFence } : {}),
       },
       args.authority,
@@ -1277,16 +1294,16 @@ function markCutError(kept: string, totalBytes: number): string {
  * and the step results go whole, because they are the unbounded parts and the
  * run's row already holds them.
  */
-function boundedProducedReviewFallback(withheld: WithheldTerminalWrite): {
+function boundedProducedReviewFallback(withheld: WithheldTerminalWrite, of: Pick<ProducedReviewRecovery, "attempt" | "stop">): {
   recovery: ProducedReviewRecovery;
   bytes: number;
 } {
-  const verdictOnly: ProducedReviewRecovery = { withheld: { status: withheld.status } };
+  const verdictOnly: ProducedReviewRecovery = { withheld: { status: withheld.status }, ...of };
   const error = withheld.error;
   if (error === undefined) {
     return { recovery: verdictOnly, bytes: producedReviewRecoveryBytes(verdictOnly) };
   }
-  const withError: ProducedReviewRecovery = { withheld: { status: withheld.status, error } };
+  const withError: ProducedReviewRecovery = { withheld: { status: withheld.status, error }, ...of };
   const withErrorBytes = producedReviewRecoveryBytes(withError);
   if (withErrorBytes <= PRODUCED_REVIEW_RECOVERY_PAYLOAD_MAX_BYTES) {
     return { recovery: withError, bytes: withErrorBytes };
@@ -1301,6 +1318,7 @@ function boundedProducedReviewFallback(withheld: WithheldTerminalWrite): {
         status: withheld.status,
         error: markCutError(sliceWholeCharacters(error, keep), totalErrorBytes),
       },
+      ...of,
     };
     const cutBytes = producedReviewRecoveryBytes(cut);
     if (cutBytes <= PRODUCED_REVIEW_RECOVERY_PAYLOAD_MAX_BYTES) {
@@ -1313,6 +1331,7 @@ function boundedProducedReviewFallback(withheld: WithheldTerminalWrite): {
   // omitted error is never silently indistinguishable from an absent one.
   const omitted: ProducedReviewRecovery = {
     withheld: { status: withheld.status, error: markCutError("", totalErrorBytes) },
+    ...of,
   };
   const omittedBytes = producedReviewRecoveryBytes(omitted);
   if (omittedBytes <= PRODUCED_REVIEW_RECOVERY_PAYLOAD_MAX_BYTES) {
@@ -1330,14 +1349,17 @@ function buildProducedReviewRecovery(
   runId: string,
   withheld: WithheldTerminalWrite,
   stepResults: readonly unknown[],
+  owes: Pick<ProducedReviewRecovery, "attempt" | "stop">,
 ): ProducedReviewRecovery {
+  const of = { ...(owes.attempt ? { attempt: owes.attempt } : {}), ...(owes.stop ? { stop: owes.stop } : {}) };
   const full: ProducedReviewRecovery = {
     withheld,
+    ...of,
     ...(stepResults.length > 0 ? { stepResults: [...stepResults] } : {}),
   };
   const size = producedReviewRecoveryBytes(full);
   if (size <= PRODUCED_REVIEW_RECOVERY_PAYLOAD_MAX_BYTES) return full;
-  const bounded = boundedProducedReviewFallback(withheld);
+  const bounded = boundedProducedReviewFallback(withheld, of);
   console.warn(
     `[produced-review-hold] run=${runId} terminal payload too large to carry on the re-delivery ` +
       `(${size} bytes) — the recovery carries the verdict in ${bounded.bytes} bytes and lands the ` +
@@ -1467,11 +1489,14 @@ async function unpersistedHoldSentinel(
   args: {
     withheld: WithheldTerminalWrite;
     stepResults: readonly unknown[];
+    attempt?: OwingAttempt;
+    stop?: UnrecordedStop;
     holdPark?: number;
     holdChain?: string;
+    cause?: unknown;
   },
 ): Promise<ProducedReviewHoldUnpersistedError> {
-  const recovery = buildProducedReviewRecovery(runId, args.withheld, args.stepResults);
+  const recovery = buildProducedReviewRecovery(runId, args.withheld, args.stepResults, args);
   const park = args.holdPark ?? 0;
   const chain = args.holdChain ?? randomUUID();
   const outcome = await deliverProducedReviewRecovery({ runId, recovery, park, chain });
@@ -1482,7 +1507,21 @@ async function unpersistedHoldSentinel(
     capped: outcome.capped,
     chain,
     nextPark: park + 1,
+    cause: args.cause,
   });
+}
+
+/** cinatra#6469: the first report of a stop for held calls, or a later try of it. Tells the log the end the run got in its place. */
+async function recordStopOrTryLater(args: { runId: string; attemptId: string | null; attemptGeneration: number; holdPark?: number; holdChain?: string }, record: () => Promise<string | null>): Promise<void> {
+  const { runId, attemptId, attemptGeneration, holdPark, holdChain } = args;
+  let error: string | null;
+  try {
+    error = await record();
+  } catch (err) {
+    if (!(err instanceof StopNotRecordedError)) throw err;
+    throw await unpersistedHoldSentinel(runId, { withheld: { status: "failed" }, stepResults: [], attempt: { executionAttemptId: attemptId }, stop: err.stop, holdPark, holdChain, cause: err });
+  }
+  if (error) await announceFailedEnd({ runId, error, attemptGeneration });
 }
 
 /**
@@ -1498,7 +1537,7 @@ async function unpersistedHoldSentinel(
  */
 export async function recoverProducedReviewHold(args: {
   runId: string;
-  run: { orgId: string; status: AgentRunStatus };
+  run: Pick<AgentRunRecord, "orgId"> & Partial<Pick<AgentRunRecord, "a2aTaskId" | "executionAttemptId" | "pauseGeneration">> & { status: AgentRunStatus };
   recovery: ProducedReviewRecovery;
   authority: OrgWriteAuthority | undefined;
   /** Which delivery this is, so a hold that still cannot be recorded queues the
@@ -1508,7 +1547,25 @@ export async function recoverProducedReviewHold(args: {
   chain?: string;
 }): Promise<void> {
   const { runId, run, recovery, authority } = args;
-  const withheld = recovery.withheld;
+  const { withheld, attempt } = recovery;
+  // cinatra#6469: the end belongs to one attempt, and both writes below carry it. A run that waits is still at that end when
+  // it waits at the same task in the same attempt: a delivery put it back there (`releaseClaimedRun`).
+  const waits = run.status === "pending_approval" && attempt?.a2aTaskId !== undefined
+    && run.a2aTaskId === attempt.a2aTaskId && (run.executionAttemptId ?? null) === attempt.executionAttemptId;
+  if (attempt && run.status !== "running" && !waits) {
+    console.log(`[produced-review-hold] run=${runId} is ${run.status} now — the later try of its attempt has nothing to do`);
+    return;
+  }
+  const { stop } = recovery;
+  if (stop) {
+    const attemptId = attempt?.executionAttemptId ?? null;
+    return recordStopOrTryLater({ runId, attemptId, attemptGeneration: stop.attemptGeneration, holdPark: args.park, holdChain: args.chain },
+      () => recordStopLater({ run: { id: runId, orgId: run.orgId }, stop, attemptId, authority: authority! }));
+  }
+  const fence = !attempt ? {}
+    : waits ? { waitGeneration: run.pauseGeneration }
+    : attempt.a2aTaskId !== undefined ? { resumeLeg: { a2aTaskId: attempt.a2aTaskId, executionAttemptId: attempt.executionAttemptId } }
+    : { runningAttempt: attempt.executionAttemptId ?? "" };
   if (
     await producedReviewHoldsRun({
       runId,
@@ -1520,6 +1577,8 @@ export async function recoverProducedReviewHold(args: {
       stepResults: recovery.stepResults ?? [],
       withheld,
       authority,
+      attempt,
+      ...fence,
       where: "hold recovery",
       holdPark: args.park,
       holdChain: args.chain,
@@ -1548,6 +1607,7 @@ export async function recoverProducedReviewHold(args: {
       ...(withheld.status === "completed" && withheld.derivationOutbox
         ? { derivationOutbox: withheld.derivationOutbox }
         : {}),
+      ...fence,
     },
     authority,
   ).catch((e) => {
@@ -1662,6 +1722,8 @@ export async function failRunOnWayflowDispatchError(args: {
   runError: string;
   authority: OrgWriteAuthority | undefined;
   attemptGeneration?: number;
+  /** The attempt whose end this is: a later try of it names it. */
+  attempt?: OwingAttempt;
 }): Promise<void> {
   const { runId, orgId, runError, authority, attemptGeneration } = args;
   const fence = attemptGeneration !== undefined ? { attemptGeneration } : {};
@@ -1674,6 +1736,7 @@ export async function failRunOnWayflowDispatchError(args: {
       withheld: { status: "failed", error: runError },
       authority,
       ...fence,
+      attempt: args.attempt,
       where: "wayflow dispatch",
     })
   ) {
@@ -2143,6 +2206,9 @@ export type HandleWayflowTaskStateArgs = {
    * every other road.
    */
   claimedGate?: { a2aTaskId: string | null; executionAttemptId: string | null };
+  /** cinatra#6469: called each time the run took an answer that is bound to its attempt, with that attempt and the task it took.
+   *  A step whose review is waived takes the next answer inside this handling. */
+  onAnswerTaken?: (attempt: OwingAttempt) => void;
   /**
    * cinatra#6532: present ONLY on the worker's first dispatch (and the waiver's
    * own resume from it): the execution attempt that dispatch bound. A declared
@@ -2429,14 +2495,14 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   // generation of its attempt; every other answer goes the way below. The outputs of the finished steps are not stored
   // here yet, so the leg stays open, as behind any work that is not stored.
   // The form of the claim decides alone: a task that says h1 on any message of its list or status is recorded as
-  // the stop or refused, whatever its state and its other fields are; it is never an ordinary pause. Read is the claim of the last agent message, where the runtime puts it.
-  const { run, fromStatus, task, authority, attemptGeneration } = args;
+  // the stop or ends the run as failed, whatever its state and its other fields are; it is never an ordinary pause. Read is the claim of the last agent message, where the runtime puts it.
+  const { runId, run, fromStatus, task, authority, attemptGeneration } = args;
   const told = task as { history?: unknown; status?: { message?: unknown } };
   const history = Array.isArray(told.history) ? told.history as ReadonlyArray<GateNodeHistoryMessage> : [];
   if (attemptGeneration !== undefined && [...history, told.status?.message as GateNodeHistoryMessage | undefined]
     .some((message) => gateNodeClaimForm(rawGateNodeClaim(message)) === "h1")) {
-    await recordStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, attemptId: args.attemptId, leg: args.leg ?? run.executionLeg ?? 0, authority });
-    return;
+    return recordStopOrTryLater({ runId, attemptId: args.attemptId ?? null, attemptGeneration },
+      () => recordStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, attemptId: args.attemptId, leg: args.leg ?? run.executionLeg ?? 0, authority }));
   }
   let receiptNotStored = false;
   let fromBeforeRetry = false;
@@ -2520,6 +2586,8 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     pauseClaimToken !== undefined ? { token: pauseClaimToken, onLost: () => args.onAnswerNotApplied?.() } : undefined;
   const sendFenceArg = sendFence ? { sendFence } : {};
   let legFence: { resumeLeg?: ResumeGateIdentity; sendFence?: SendFence; attemptGeneration?: number } | undefined = sendFence ? { sendFence } : undefined;
+  // cinatra#6469: the attempt and the task the run was in when it took this answer, for the later try of an end that cannot be written now.
+  let attempt: { executionAttemptId: string | null; a2aTaskId: string } | undefined;
   if (claimedGate) {
     // A claimed resume leg: the answer is applied only while the run is still
     // `running` at the claimed gate in the claimed attempt. An answer that comes
@@ -2541,18 +2609,22 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       args.onAnswerNotApplied?.();
       return;
     }
-    legFence = { resumeLeg: { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId }, ...sendFenceArg };
+    attempt = { a2aTaskId: task.id, executionAttemptId: claimedGate.executionAttemptId };
+    legFence = { resumeLeg: attempt, ...sendFenceArg };
   } else if (attemptGeneration !== undefined) {
     // cinatra#6469: the answer to a first dispatch. The send can block for hours; meanwhile the run can fail and a retry
     // can set it back and start it again. The answer of the time before that retry writes nothing at all.
     const { bindDispatchAnswer } = await import("./run-transition");
-    if (!(await bindDispatchAnswer({ runId, orgId: run.orgId, attemptGeneration, taskId: task.id, contextId: task.contextId ?? null }))) {
+    const taken = await bindDispatchAnswer({ runId, orgId: run.orgId, attemptGeneration, taskId: task.id, contextId: task.contextId ?? null });
+    if (!taken) {
       console.warn(`[wayflow] run=${runId} task=${task.id} state=${taskState} is not applied: a retry has set the run back since`);
       args.onAnswerFromBeforeRetry?.();
       return;
     }
     legFence = { attemptGeneration };
+    attempt = { a2aTaskId: task.id, executionAttemptId: taken.executionAttemptId };
   }
+  if (attempt) args.onAnswerTaken?.(attempt);
 
   // The handler's failure path (the `failed` branch below, and a pause that cannot be
   // placed). cinatra#3007 — `failed` is terminal too. A run that wrote an artifact
@@ -2570,6 +2642,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
         authority,
         resumeLeg: legFence?.resumeLeg,
         attemptGeneration: legFence?.attemptGeneration,
+        attempt,
         ...sendFenceArg,
         where,
       })
@@ -3693,6 +3766,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
             authority,
             resumeLeg: legFence?.resumeLeg,
             attemptGeneration: legFence?.attemptGeneration,
+            attempt,
             ...sendFenceArg,
             where: "human gate",
           })
@@ -4038,6 +4112,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       authority,
       resumeLeg: legFence?.resumeLeg,
       attemptGeneration: legFence?.attemptGeneration,
+      attempt,
       ...sendFenceArg,
       where: "wayflow completed",
     })
@@ -4467,7 +4542,7 @@ async function runAgentBuilderExecutionJobInner(
     }
     await recoverProducedReviewHold({
       runId,
-      run: { orgId: run.orgId, status: run.status as AgentRunStatus },
+      run: { ...run, status: run.status as AgentRunStatus },
       recovery: holdRecovery,
       authority: executionAuthority,
       park:
@@ -5579,10 +5654,13 @@ async function runAgentBuilderExecutionJobInner(
     // cinatra#5961: the execution leg this dispatch starts, as the CAS returns it. Its end is
     // recorded once its answer is handled (see the column comment of agentRuns.executionLegEndedAt in ./schema.ts).
     let dispatchLeg: number | undefined;
+    const dispatchAttemptId = randomUUID();
+    // cinatra#6469: the attempt an end below belongs to. A run that was stopped and resumed before it took the answer is in a later one.
+    let owing: OwingAttempt = { executionAttemptId: dispatchAttemptId };
     try {
       await transitionRunStatus(runId, "queued", "running", {
         // cinatra#4150: the publish rows of the template object this dispatch runs (the pinned overlay included).
-        dispatch: { attemptId: randomUUID(), publishRows: JSON.stringify(template.publishRows ?? {}) },
+        dispatch: { attemptId: dispatchAttemptId, publishRows: JSON.stringify(template.publishRows ?? {}) },
         // cinatra#4762: only at the attempt this job's frame carries.
         attemptGeneration: run.resetGeneration ?? 0,
         onLegStarted: (leg) => { dispatchLeg = leg; },
@@ -5768,7 +5846,7 @@ async function runAgentBuilderExecutionJobInner(
       // The answer to a pause need not name its context: what the runtime signed is then checked against the one that was
       // sent. A stop for held calls has to name it, and is signed for this attempt.
       await handleFirstDispatchTaskState({ runId, run: { ...run, a2aContextId: dispatchContextId }, fromStatus: "running", task, authority: executionAuthority, leg: dispatchLeg,
-        attemptGeneration: run.resetGeneration ?? 0, attemptId: currentDispatchRun.executionAttemptId,
+        attemptGeneration: run.resetGeneration ?? 0, attemptId: currentDispatchRun.executionAttemptId, onAnswerTaken: (taken) => { owing = taken; },
         reviewWaiver: { executionAttemptId: currentDispatchRun.executionAttemptId } });
     } catch (err) {
       // #562: a bare `TypeError: fetch failed` from the sendTask transport
@@ -5788,8 +5866,7 @@ async function runAgentBuilderExecutionJobInner(
       // no terminal status may be written for this run yet. Re-throwing keeps
       // the attempt a retryable failure instead of converting it into the
       // `failed` write the hold exists to prevent.
-      // cinatra#6469: the same for a stop for held calls that is not recorded: the run still stands as its dispatch left it.
-      if (err instanceof ProducedReviewHoldUnpersistedError || err instanceof StopNotRecordedError) throw err;
+      if (err instanceof ProducedReviewHoldUnpersistedError) throw err;
       const runError = describeWayflowDispatchError(err, wayflowUrl, {
         // Read here (the single I/O point) and threaded in: the guidance
         // must match what THIS install recorded, not assume every install
@@ -5805,6 +5882,7 @@ async function runAgentBuilderExecutionJobInner(
         runError,
         authority: executionAuthority,
         attemptGeneration: run.resetGeneration ?? 0,
+        attempt: owing,
       });
     }
     return;
