@@ -7,22 +7,24 @@ import "server-only";
  * the log. However that reading goes, the answer is stored.
  *
  * NOBODY HEARS OF A GOOD END BEFORE IT IS STORED. The word for it goes into the log after
- * the row is written. When the row cannot be written, readers hear an error in its place.
+ * the row is written. When the row does not have it, readers hear an error in its place.
  *
  * A LOG THAT BREAKS, OR DOES NOT REPLY, ends the answer at once. Nobody waits for its
  * assistant, and what that still says is ignored.
  */
 import { expireRunStream, xaddRunEvent } from "@cinatra-ai/a2a";
 import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
+import { endAnswer } from "@/lib/assistant-answer-store";
 import { createAgUiSinkAdapter } from "@/lib/assistant-runtime/ag-ui-sink-adapter";
 import { classifyAssistantRuntimeError } from "@/lib/assistant-runtime/ports";
-import { updateAssistantTurn } from "@/lib/assistant-thread-store";
 
 /** How long the log may take for ONE event. Each event has this time from its own start:
  *  a slow log is not a broken one, however many events wait. */
 export const LOG_EVENT_MS = 10_000;
-/** A database that refuses a row says so faster than this. */
-const REFUSAL_MS = 5_000;
+/** How often an end is given to a database that cannot be reached, and the pause before the
+ *  next time. */
+const END_TRIES = 3;
+const END_AGAIN_MS = 2_000;
 
 /** ChatStreamSink-shaped producer: drives the assistant turn, emitting bespoke
  *  sink events (`text` / `thinking_*` / `tool_*` / `citations` / `error` /
@@ -41,6 +43,8 @@ export type AnswerProducer = (
    */
   turnIdentity: { turnId: string; runId: string },
 ) => Promise<void>;
+
+export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** What a reader hears when the log, or the row, did not take the end of an answer. */
 export const streamFailed = (threadId: string, runId: string): AgUiEvent => ({
@@ -66,20 +70,30 @@ async function publishToRunLog(runId: string, event: AgUiEvent): Promise<void> {
   await Promise.race([written, limit]).finally(() => clearTimeout(late));
 }
 
-/** Store the end of an answer. False: it is not stored as it is. */
-function storeEnd(turnId: string, end: Parameters<typeof updateAssistantTurn>[1]): boolean {
-  const asked = Date.now();
-  try {
-    updateAssistantTurn(turnId, end);
-    return true;
-  } catch (err) {
-    console.error(`[assistants/chat] the end of turn ${turnId} was not stored:`, err);
-    // The database can refuse the text, for example one with a zero character. The answer
-    // must not stay open for that, so its row gets the state alone. This call blocks the
-    // whole process, so a database that was silent is not asked again.
-    if (end.content && Date.now() - asked < REFUSAL_MS) storeEnd(turnId, { status: "error" });
-    return false;
+/**
+ * Store the end of an answer. False: its row does not have it, because the conversation was
+ * deleted, or the database refused the text, or could not be reached.
+ *
+ * The kind of the error decides what is next, never the time it took. Postgres refused the
+ * data (class 22) or its size (54), for example a text with a zero character: it will do so
+ * again. Every other error can go away, so the same end is given again. The last word is
+ * the state alone: an answer must not stay open for its text.
+ */
+async function storeEnd(end: Parameters<typeof endAnswer>[0]): Promise<boolean> {
+  const notStored = (err: unknown): string => {
+    console.error(`[assistants/chat] the end of run ${end.runId} was not stored:`, err);
+    return String((err as { code?: unknown } | null)?.code);
+  };
+  for (let tried = 1; tried <= END_TRIES; tried += 1) {
+    if (tried > 1) await pause(END_AGAIN_MS);
+    try {
+      return await endAnswer(end);
+    } catch (err) {
+      if (/^(22|54)/.test(notStored(err))) break;
+    }
   }
+  if (end.content) await endAnswer({ runId: end.runId, status: "error" }).catch(notStored);
+  return false;
 }
 
 /**
@@ -149,7 +163,8 @@ export function runAnswer({ threadId, turnId, runId, produce }: {
     // answer survives in Postgres, not only in the bounded Redis log. `null` (an empty
     // turn) leaves content untouched.
     const content = adapter.durableContent();
-    const stored = storeEnd(turnId, {
+    const stored = await storeEnd({
+      runId,
       status: logBroke || adapter.outcome !== "completed" ? "error" : "completed",
       ...(content !== null ? { content } : {}),
     });

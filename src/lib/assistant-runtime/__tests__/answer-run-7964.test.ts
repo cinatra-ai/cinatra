@@ -5,8 +5,10 @@ import { access } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({ appendAssistantTurn: vi.fn(), updateAssistantTurn: vi.fn() }));
+const answers = vi.hoisted(() => ({ endAnswer: vi.fn() }));
 const log = vi.hoisted(() => ({ xaddRunEvent: vi.fn(), expireRunStream: vi.fn() }));
 const reading = vi.hoisted(() => ({ subscribeToAgUiEventsWithId: vi.fn() }));
+vi.mock("@/lib/assistant-answer-store", () => answers);
 vi.mock("@/lib/assistant-thread-store", () => ({
   ...store, bindThreadContainerIfUnbound: vi.fn(), createAssistantThread: vi.fn(), freezeAssistantThreadAssignmentScopeIfAbsent: vi.fn(),
   getAssistantThread: vi.fn(), touchAssistantThread: vi.fn(),
@@ -18,7 +20,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => reading);
 import { streamAgUiChatTurn } from "@/lib/assistant-runtime/ag-ui-stream-route";
 
 type Event = { type: string; delta?: string; message?: string };
-type Update = { status: string; content?: { content: string } };
+type End = { status: string; content?: { content: string } };
 
 const FAILED = "error(The assistant stream failed. Please try again.)";
 /** Each step, and what it brings: first what the server does, in its order, then what the page gets.
@@ -51,13 +53,41 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
     ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database refuses a text", "", ""],
     ["fails", "log error(It broke), no row error Hi, row error, expire", "error(It broke), closed"],
   ]],
-  ["the database refuses everything", [
-    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database refuses all", "", ""],
-    ["is done", `no row completed Hi, no row error, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ["the database refuses the text, and needs 20 seconds to say so", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database refuses a text late", "", ""],
+    ["is done", "", ""], ["19 s", "", ""], ["1 s", `no row completed Hi, row error, log ${FAILED}, expire`, `${FAILED}, closed`],
   ]],
-  ["the database does not reply, and is asked once", [
+  ["the database cannot be reached for three seconds", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database is away", "", ""],
+    ["is done", "no row completed Hi", ""], ["2 s", "no row completed Hi", ""], ["the database is back", "", ""],
+    ["1 s", "", ""], ["1 s", "row completed Hi, log end, expire", "end, closed"],
+  ]],
+  ["the database takes the end, and its reply is lost", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the next reply of the database is lost", "", ""],
+    ["is done", "row completed Hi", ""], ["2 s", "row completed Hi, log end, expire", "end, closed"],
+  ]],
+  ["the database stays away", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database is away", "", ""],
+    ["is done", "no row completed Hi", ""], ["2 s", "no row completed Hi", ""],
+    ["2 s", `no row completed Hi, no row error, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]],
+  ["the database stays away, and the answer has no word", [
+    ["asks", "log begin", "begin"], ["the database is away", "", ""],
+    ["is done", "no row completed", ""], ["2 s", "no row completed", ""],
+    ["2 s", `no row completed, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]],
+  ["the database does not reply", [
     ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the database is silent", "", ""],
-    ["is done", `no row completed Hi, log ${FAILED}, expire`, `${FAILED}, closed`],
+    ["is done", "", ""], ["30 s", "no row completed Hi", ""], ["32 s", "no row completed Hi", ""],
+    ["32 s", "no row completed Hi", ""], ["30 s", `no row error, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]],
+  ["the conversation is deleted while its answer runs", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the conversation is deleted", "", ""],
+    ["is done", `nowhere completed Hi, log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]],
+  ["the conversation is deleted while its answer runs, and the answer fails", [
+    ["asks", "log begin", "begin"], ["says Hi", "log Hi", "Hi"], ["the conversation is deleted", "", ""],
+    ["fails", "log error(It broke), nowhere error Hi, expire", "error(It broke), closed"],
   ]],
   // The log.
   ["a slow log takes six seconds for each event, and nothing is lost", [
@@ -81,13 +111,26 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
     ["1 s", "told to stop, row error A, expire", `${FAILED}, closed`],
     ["2 s", "log (text", ""], ["is done", "", ""],
   ]],
-  ["the log refuses the word for a failure", [
+  ["the log refuses the end of a text, before the word for a failure", [
     ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses", "", ""],
     ["fails", "no log text), told to stop, row error A, expire", `${FAILED}, closed`],
   ]],
-  ["the log refuses a word, and the database refuses everything", [
-    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses", "", ""], ["the database refuses all", "", ""],
-    ["says B", "no log B, told to stop, no row error AB, no row error, expire", `${FAILED}, closed`],
+  ["the log refuses the word for a failure", [
+    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses an error", "", ""],
+    ["fails", "no log error(It broke), told to stop, row error A, expire", `${FAILED}, closed`],
+  ]],
+  ["the log does not reply to the word for a failure", [
+    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log is silent at an error", "", ""],
+    ["fails", "", ""], ["9 s", "", ""], ["1 s", "told to stop, row error A, expire", `${FAILED}, closed`],
+  ]],
+  ["the database refuses the text, and the log refuses the word for that", [
+    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the database refuses a text", "", ""], ["the log refuses an error", "", ""],
+    ["is done", `no row completed A, row error, no log ${FAILED}, expire`, `${FAILED}, closed`],
+  ]],
+  ["the log refuses a word, and the database stays away", [
+    ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses", "", ""], ["the database is away", "", ""],
+    ["says B", "no log B, told to stop, no row error AB", ""], ["2 s", "no row error AB", ""],
+    ["2 s", "no row error AB, no row error, expire", `${FAILED}, closed`],
   ]],
   ["the log refuses a word of an answer that is done", [
     ["asks", "log begin", "begin"], ["the log refuses", "", ""],
@@ -134,6 +177,10 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
   ["a slow reading takes six seconds for each event, and gets all of them", [
     ["the reading is slow", "", ""], ["asks", "log begin", ""], ["says A", "log A", ""], ["is done", "row completed A, log end, expire", ""],
     ["6 s", "", "begin"], ["6 s", "", ""], ["6 s", "", "A"], ["6 s", "", ""], ["6 s", "", "end, closed"],
+  ]],
+  ["a slow reading hangs in the middle, and gets ten seconds from its last event", [
+    ["the reading is slow", "", ""], ["asks", "log begin", ""], ["says A", "log A", ""], ["is done", "row completed A, log end, expire", ""],
+    ["6 s", "", "begin"], ["6 s", "", ""], ["6 s", "", "A"], ["the reading hangs", "", ""], ["6 s", "", ""], ["9 s", "", ""], ["1 s", "", "closed"],
   ]],
   // The page goes away. The answer is told to stop, and ends when its assistant does.
   ...["its request breaks", "it closes its stream"].flatMap((goes): typeof CASES => [
@@ -187,10 +234,11 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
 
   log.xaddRunEvent.mockImplementation(async (_run: string, event: Event) => {
     const end = event.type === "RUN_FINISHED";
-    if (does.append === "silent" || (does.append === "silent at the end" && end)) await new Promise(() => {});
+    const error = event.type === "RUN_ERROR";
+    if (does.append === "silent" || (does.append === "silent at the end" && end) || (does.append === "silent at an error" && error)) await new Promise(() => {});
     if (does.append === "slow") await wait(6_000);
     if (does.append === "late") await wait(12_000);
-    if (does.append === "refuses" || (does.append === "refuses the end" && end)) {
+    if (does.append === "refuses" || (does.append === "refuses the end" && end) || (does.append === "refuses an error" && error)) {
       server.push(`no log ${name(event)}`);
       throw new Error("redis away");
     }
@@ -234,13 +282,30 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     }
   });
   store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
-  store.updateAssistantTurn.mockImplementation((_id: string, { status, content }: Update) => {
-    const row = `row ${[status, ...(content ? [content.content] : [])].join(" ")}`;
-    const refused = does.rows === "refuses all" || does.rows === "silent" || (does.rows === "refuses a text" && content !== undefined);
-    if (does.rows === "silent") vi.setSystemTime(Date.now() + 30_000);
-    server.push(refused ? `no ${row}` : row);
-    if (refused) throw new Error("the database did not take it");
+  /** The row of the answer. False: it is not there. */
+  const takes = ({ status, content }: End): boolean => {
+    const end = [status, ...(content ? [content.content] : [])].join(" ");
+    if (does.rows === "gone") return server.push(`nowhere ${end}`) === 0;
+    const refused = does.rows.startsWith("refuses a text") && content !== undefined;
+    if (refused || ["away", "silent"].includes(does.rows)) {
+      server.push(`no row ${end}`);
+      // Only a database that replies gives the error a code.
+      throw Object.assign(new Error("the database did not take it"), refused ? { code: "22P05" } : {});
+    }
+    server.push(`row ${end}`);
+    if (does.rows === "takes, and its reply is lost") {
+      does.rows = "takes";
+      throw new Error("Connection terminated unexpectedly");
+    }
+    return true;
+  };
+  answers.endAnswer.mockImplementation(async (end: End) => {
+    if (does.rows === "silent") await wait(30_000);
+    if (does.rows === "refuses a text late" && end.content) await wait(20_000);
+    return takes(end);
   });
+  // The response wrote the row with this before its run did.
+  store.updateAssistantTurn.mockImplementation((_id: string, end: End) => void takes(end));
 
   let send: (event: string, data: unknown) => void = () => {};
   let leaves: { well: () => void; badly: (reason: Error) => void } = { well: () => {}, badly: () => {} };
@@ -280,6 +345,8 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     "the log takes 12 s": mode({ append: "late" }),
     "the log refuses the end": mode({ append: "refuses the end" }),
     "the log is silent at the end": mode({ append: "silent at the end" }),
+    "the log refuses an error": mode({ append: "refuses an error" }),
+    "the log is silent at an error": mode({ append: "silent at an error" }),
     "the log is silent at its limit": mode({ expires: false }),
     "the reading breaks": mode({ reads: "breaks" }),
     "the reading ends": mode({ reads: "ends" }),
@@ -287,8 +354,12 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     "the reading hangs": mode({ reads: "hangs" }),
     "the reading is slow": mode({ reads: "slow" }),
     "the database refuses a text": mode({ rows: "refuses a text" }),
-    "the database refuses all": mode({ rows: "refuses all" }),
+    "the database refuses a text late": mode({ rows: "refuses a text late" }),
+    "the database is away": mode({ rows: "away" }),
+    "the database is back": mode({ rows: "takes" }),
+    "the next reply of the database is lost": mode({ rows: "takes, and its reply is lost" }),
     "the database is silent": mode({ rows: "silent" }),
+    "the conversation is deleted": mode({ rows: "gone" }),
   };
   const found: Array<[string, string, string]> = [];
   for (const step of steps) {
@@ -325,7 +396,7 @@ describe("an answer and its end (cinatra#7964)", () => {
     const later = globalThis.setTimeout;
     vi.spyOn(globalThis, "setTimeout").mockImplementation(((go: () => void, ms = 0) => later(go, ms / 100)) as typeof setTimeout);
     store.appendAssistantTurn.mockReturnValue({ id: "turn-1" });
-    store.updateAssistantTurn.mockReset();
+    answers.endAnswer.mockReset().mockResolvedValue(true);
     log.expireRunStream.mockResolvedValue(undefined);
     log.xaddRunEvent.mockReset().mockResolvedValue("2-0").mockImplementationOnce(() => new Promise((resolve) => {
       setImmediate(() => {
@@ -336,6 +407,6 @@ describe("an answer and its end (cinatra#7964)", () => {
     }));
     reading.subscribeToAgUiEventsWithId.mockImplementation(async function* () {});
     await (await ask(async (send) => { send("text", { content: "Hi" }); send("done", {}); })).text();
-    expect(store.updateAssistantTurn.mock.calls).toEqual([["turn-1", { status: "completed", content: expect.objectContaining({ content: "Hi" }) }]]);
+    expect(answers.endAnswer.mock.calls).toEqual([[{ runId: expect.any(String), status: "completed", content: expect.objectContaining({ content: "Hi" }) }]]);
   });
 });

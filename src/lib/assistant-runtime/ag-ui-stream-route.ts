@@ -1,7 +1,7 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { type AnswerProducer, LOG_EVENT_MS, runAnswer, streamFailed } from "@/lib/assistant-runtime/answer-run";
+import { type AnswerProducer, LOG_EVENT_MS, pause, runAnswer, streamFailed } from "@/lib/assistant-runtime/answer-run";
 import {
   appendAssistantTurn,
   bindThreadContainerIfUnbound,
@@ -45,7 +45,6 @@ const KEEPALIVE_MS = 15_000;
 
 /** The pause before a reading of the log that ended too early goes on. */
 const READ_AGAIN_MS = 1_000;
-const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** The answer to a refused start, unless the caller gives another one. */
 const FORBIDDEN = { status: 403, error: "Forbidden" };
@@ -345,7 +344,7 @@ export async function streamAgUiChatTurn(params: {
       if (request.signal.aborted) onAbort();
       request.signal.addEventListener("abort", onAbort, { once: true });
 
-      let events = 0;
+      let heard = (): void => {};
       let sawEnd = false;
       // Tail the durable log from the start of the stream — production and
       // delivery are decoupled, so a subscriber starting after the first
@@ -358,7 +357,7 @@ export async function streamAgUiChatTurn(params: {
           try {
             for await (const { id, event } of subscribeToAgUiEventsWithId(runId, { signal: tail, fromId })) {
               say(`${id ? `id: ${id}\n` : ""}data: ${JSON.stringify(event)}\n\n`);
-              events += 1;
+              heard();
               if (id) fromId = id;
               sawEnd = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";
             }
@@ -374,11 +373,19 @@ export async function streamAgUiChatTurn(params: {
 
       // A page that saw the end finds it stored, so the response closes after both.
       const { logComplete } = await run.ended;
-      // The rest of the log is on its way, however long it is. A reading without a
-      // word for this time is broken: the page then reads the log itself.
-      for (let before = -1; logComplete && events > before && !sawEnd && !tail.aborted; ) {
-        before = events;
-        await Promise.race([reading, pause(LOG_EVENT_MS)]);
+      // The rest of the log is on its way, however long it is. A reading that gives nothing
+      // for this time is broken, and the page then reads the log itself. Each event starts
+      // the time again.
+      if (logComplete && !sawEnd && !tail.aborted) {
+        await new Promise<void>((resolve) => {
+          let silent: NodeJS.Timeout | undefined;
+          heard = () => {
+            clearTimeout(silent);
+            silent = setTimeout(resolve, LOG_EVENT_MS);
+          };
+          heard();
+          void reading.then(() => { clearTimeout(silent); resolve(); });
+        });
       }
       // The log broke and has no end, so THIS consumer gets one directly.
       if (!logComplete && !sawEnd && !tail.aborted) say(`data: ${JSON.stringify(streamFailed(threadId, runId))}\n\n`);

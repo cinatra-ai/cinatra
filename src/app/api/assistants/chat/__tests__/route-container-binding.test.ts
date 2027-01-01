@@ -23,7 +23,6 @@ const createAssistantThread = vi.fn();
 const getAssistantThread = vi.fn();
 const bindThreadContainerIfUnbound = vi.fn();
 const appendAssistantTurn = vi.fn();
-const updateAssistantTurn = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
 const expireRunStream = vi.fn();
@@ -83,6 +82,7 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: () => false,
 }));
+vi.mock("@/lib/assistant-answer-store", () => ({ endAnswer: async () => true }));
 vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   // The real rule of which assistant a chat belongs to.
   CINATRA_SELECTOR: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).CINATRA_SELECTOR,
@@ -96,7 +96,6 @@ vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   // about the container binding.
   freezeAssistantThreadAssignmentScopeIfAbsent: () => false,
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
-  updateAssistantTurn: (...a: unknown[]) => updateAssistantTurn(...a),
   touchAssistantThread: (id: string) => touchAssistantThread(id),
 }));
 // The REAL container gate, with only its two data sources injected.
