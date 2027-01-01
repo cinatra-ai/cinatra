@@ -3,8 +3,9 @@
  *
  * Each case saves an hourly schedule, lets it start runs on a real database, and
  * compares the started run with the run that the schedule was set up on. Then the
- * person leaves the scope, leaves the organization or is deleted, and the next run
- * starts and uses a tool. The rule is in the section "Schedules" of #7659.
+ * person leaves the scope, leaves the organization or is deleted: the next run of a
+ * shared schedule starts and uses a tool, and a personal schedule ends. The rule is
+ * in the section "Schedules" of #7659.
  *
  * `waitsFor` lists every cell that main does not deliver yet, with the issues that
  * deliver it. A listed cell is checked too: its test fails as soon as the cell
@@ -256,14 +257,14 @@ async function runSchedule(scope: Scope, change: Change, ofTeam = false): Promis
   clock.queued.length = 0;
 
   const removePerson = async () => {
-    // Leaving the scope is leaving the team or the project of the schedule. Who leaves
-    // the organization or is deleted leaves every team and project too.
-    if (change !== "leaves the scope" || scope === "team")
+    // Leaving the scope is leaving the team or the project of the schedule, and for an
+    // organization's schedule the organization itself. Who leaves the organization or
+    // is deleted leaves every team and project too.
+    const leavesOrganization = change !== "leaves the scope" || scope === "organization";
+    if (leavesOrganization || scope === "team")
       await db.query('DELETE FROM public."teamMember" WHERE "userId" = $1', [person]);
     await db.query(`DELETE FROM ${schema}.project_access WHERE principal_id = $1`, [person]);
-    // The scope of an organization is left with the organization itself.
-    if (change !== "leaves the scope" || scope === "organization")
-      await db.query('DELETE FROM public.member WHERE "userId" = $1', [person]);
+    if (leavesOrganization) await db.query('DELETE FROM public.member WHERE "userId" = $1', [person]);
     if (change === "is deleted") await db.query('DELETE FROM public."user" WHERE id = $1', [person]);
   };
 
@@ -416,7 +417,9 @@ async function runSchedule(scope: Scope, change: Change, ofTeam = false): Promis
     if (scope === "personal") expect(await runIds()).toEqual(before);
     else expect(clock.schedules.get(scheduleId)).toEqual({ runId: first });
     if (refused) return held;
-    if (scope === "personal" ? !third && !clock.schedules.has(scheduleId) : third && await callTool(third)) held.add(change);
+    // A shared schedule's next run has to reach the data of its scope, as the first one did.
+    const reached = third ? await callTool(third) : undefined;
+    if (scope === "personal" ? !third && !clock.schedules.has(scheduleId) : reached?.notes?.includes(note)) held.add(change);
     return held;
   } finally {
     for (const table of ["agent_run_tokens", "run_selected_skill_revisions", "run_co_owners", "agent_run_triggers"])
