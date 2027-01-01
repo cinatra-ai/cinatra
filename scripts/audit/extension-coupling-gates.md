@@ -2123,7 +2123,7 @@ the run cannot be told from the syntax tree. A file can run a text when it
   `--eval`, `--print`), or with the address of a script: `data:` before a text or
   application type; or `data:` at the start of a text or after a flag, with the
   type put in behind it by a value or a `+`, followed by a type, by `,` or `;`, or
-  by nothing.
+  by nothing. An address is read from the whole that a template and `+` write.
 
 **What they read**
 

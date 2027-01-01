@@ -82,6 +82,7 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a line of an event stream written with a template", 'res.write(`data: ${JSON.stringify(x)}\\n\\n`);\nexport const a = "process.env";'],
     ["a text beside a line of an event stream joined from texts", 'res.write("data: " + JSON.stringify(x) + "\\n\\n");\nexport const a = "process.env";'],
     ["a text beside a label for data that is joined", 'export const label = "Input data: " + value + ", done";\nexport const a = "process.env";'],
+    ["a text beside a label for data inside a template, behind a value", 'export const label = `${prefix} data: ${value}`;\nexport const a = "process.env";'],
     ["a text beside a time limit chosen by a comparison", 'socket.setTimeout(((retry > 0 && 1000) || 500) + 10);\nexport const a = "process.env";'],
     ["a text beside a time limit chosen by a truth value made from one", 'socket.setTimeout(((Boolean(retry) && 500) || 1000) + 10);\nexport const a = "process.env";'],
     ["a text beside a timer given the function that stays or is set", 'setTimeout((handler ??= fallback), 0);\nexport const a = "process.env";'],
@@ -312,6 +313,8 @@ describe("a text that is run is not only shown", () => {
     ["a script address put in behind a value of a template", "register(`${flag} --import=data:${mime},1`);\nexport const a = 'process.env';", ENV],
     ["a script address joined from written texts", 'register("data:" + "text/javascript," + "process.env.A");', ENV],
     ["a script address with a blank after the type put in", "register(`data:${mime} ;charset=utf-8,process.env.A`);", ENV],
+    ["a script address that a template starts and a plus goes on", 'execSync(`${process.execPath} --import=data:` + mime + ",process.env.A app.js");', ENV],
+    ["a script address whose start has a type around it", 'register(("data:" as string) + mime + ",process.env.A");', ENV],
   ])("%s", (_, code, read) => {
     expect(found(code)).toEqual(read);
   });
