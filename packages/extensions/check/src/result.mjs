@@ -20,6 +20,7 @@ export const FIXES = Object.freeze({
   "install.lifecycle-script": "Delete the named install script from the listed package.json.",
   "install.machine-code": "Leave binding.gyp, .node files and compiled programs out of the package.",
   "connector.setup-page-only-in-image": 'Describe the setup page in the manifest: cinatra.uiSurface "schema-config" with cinatra.configSchema.',
+  "flow.compile-refused": "Correct what the message names in cinatra/oas.json: the installation compiles the flow before it takes the package.",
   "secrets.key-in-package": "Delete the token or key from the reported line of the listed file and revoke it where it was issued.",
   "check.package-unreadable": "Put a package.json that holds a JSON object at the root, correct every package.json and code file that does not parse, and flatten anything nested very deeply. The message names the cause.",
 
@@ -127,6 +128,7 @@ export const FIXES = Object.freeze({
   "manifest.license-missing": "Set license in package.json to the package’s license and include its matching text in LICENSE.",
   "manifest.license-list": "Write the licenses as one expression in package.json, such as MIT OR ISC.",
   "manifest.license-file-missing": "Include a nonblank LICENSE file at the package root and point any SEE LICENSE IN reference to it.",
+  "manifest.license-entry-refused": 'Write "license" as one short name or SPDX expression, or write "UNLICENSED" or "SEE LICENSE IN <file>" alone.',
   "manifest.license-text-not-confirmed": "Put the unchanged standard text of the declared license in a top-level LICENSE file.",
   "manifest.license-text-of-another-license": "Make the license name in package.json and the standard text in LICENSE agree.",
   "manifest.sdk-abi-range-malformed": "Remove cinatra.sdkAbiRange from artifacts. For other kinds use a supported range such as ^2.",
