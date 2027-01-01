@@ -1195,6 +1195,7 @@ export function createSkillsPrimitiveHandlers() {
         skillId: existing.id,
         type: (existing.level ?? "system") as "system" | "team" | "organization" | "personal",
         packageName: existing.packageName,
+        agentId: existing.agentId,
         name: existing.name,
         description: description ?? existing.description,
         content,

@@ -1964,6 +1964,19 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(stored("installed:scanned:removed").content).toBe(delivered);
     }, 120_000);
 
+    it("leaves a skill of an agent that lies outside the store a skill of that agent, and the removal of the agent finds it", async () => {
+      const agentId = "@acme/outside-agent";
+      await (await agentWriters(agentId, "outline")).install();
+      const id = `${agentId}:outline`;
+      const file = join(storePath + "-data", "moved", "SKILL.md");
+      await writeFiles(dirname(file), files);
+      patchSkill(id, { sourcePath: file });
+      expect(await edit(id)).toMatchObject({ content: text });
+      expect(stored(id)).toMatchObject({ agentId, level: "agent", content: text, sourcePath: expect.stringContaining(storePath + "/") });
+      await (await import("../../../../packages/agents/src/agent-skill-registration")).removeRegisteredSkills(agentId);
+      expect(rows().skills.filter((row) => row.id === id)).toEqual([]);
+    }, 120_000);
+
     it("refuses a skill that lies outside the store when it gets another owner after the check of the rights", async () => {
       const file = join(storePath + "-data", "given", "skills", "outline", "SKILL.md");
       await writeFiles(dirname(file), files);

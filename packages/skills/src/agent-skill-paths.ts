@@ -135,7 +135,7 @@ export function importedFolderKey(folder: string): string {
  * its rows carry, so a skill of an import is none.
  */
 export function isSkillOfAgent(
-  skill: { level: string; agentId?: string; sourcePath?: string },
+  skill: { level?: string; agentId?: string; sourcePath?: string },
   packageName: string,
 ): boolean {
   return (
