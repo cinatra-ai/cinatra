@@ -63,5 +63,3 @@ export type AgentForkRecord = {
   forkedBy: string;
   createdAt: Date;
 };
-
-export type CreateAgentForkInput = Omit<AgentForkRecord, "id" | "createdAt">;

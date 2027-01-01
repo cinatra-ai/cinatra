@@ -51,7 +51,6 @@ vi.mock("@/lib/mcp-logging", () => ({ writeMcpServerLogFile: async () => undefin
 
 import { createMcpServerMount } from "../../../../../packages/mcp-server/src/index";
 import { mcpRequestContextStorage, type DelegatedMcpActor } from "../../../../../packages/mcp-server/src/request-context";
-import { personWhoCalls } from "../../../../../packages/agents/src/frame-role-hints";
 import { buildReplayedExtensionToolConfig, createSelfPrimitiveRecordingServer } from "@/lib/extension-mcp-registry";
 import { __resetHostSelfPrimitiveHandlers, callHostPrimitive } from "@/lib/extension-self-mcp";
 
@@ -59,18 +58,18 @@ const token = (claims: object) => ["{}", JSON.stringify(claims), "s"].map((part)
 const PERSON_TOKEN = token({ sub: "person-1", azp: "client-1" });
 const MACHINE_TOKEN = token({ azp: "machine" });
 
-/** A tool of the host that answers with the person its caller is, as `agent_compile` reads it. */
+/** A tool of the host that records the person the transport states for its call, under a name the authorization inventory classifies. */
 const compile = (server: { registerTool: (...args: never[]) => unknown }, seen: unknown[]) =>
-  (server.registerTool as (...args: unknown[]) => unknown)("agent_compile", { title: "Who", description: "who", inputSchema: z.object({}) }, async () => {
+  (server.registerTool as (...args: unknown[]) => unknown)("agent_update", { title: "Who", description: "who", inputSchema: z.object({}) }, async () => {
     const store = mcpRequestContextStorage.getStore();
-    seen.push(personWhoCalls({ actorType: "model", userId: store?.userId }));
+    seen.push(store?.personOfCall ?? null);
     return { content: [{ type: "text", text: "ok" }] };
   });
 
 async function callTool(input: Call) {
   const seen: unknown[] = [];
-  const { text } = await postTo("agent_compile", input, (srv) => {
-    srv.registerTool("agent_compile", { title: "Who", description: "who", inputSchema: z.object({}) }, async () => {
+  const { text } = await postTo("agent_update", input, (srv) => {
+    srv.registerTool("agent_update", { title: "Who", description: "who", inputSchema: z.object({}) }, async () => {
       const store = mcpRequestContextStorage.getStore();
       seen.push({ personOfCall: store?.personOfCall, orgId: store?.orgId });
       return { content: [{ type: "text", text: "ok" }] };
@@ -187,7 +186,7 @@ describe("the person of a call", () => {
       const { text } = await postTo("agent_list", { bearer: PERSON_TOKEN, session: session("org-session") }, (srv) => {
         srv.registerTool("agent_list", (isOfExtension ? buildReplayedExtensionToolConfig("agent_list", { delegatedChat: undefined } as never, provenance) : config) as typeof config, async () => {
           own.push(mcpRequestContextStorage.getStore()?.personOfCall);
-          await callHostPrimitive("agent_compile", {});
+          await callHostPrimitive("agent_update", {});
           return { content: [{ type: "text", text: "ok" }] };
         });
       });
