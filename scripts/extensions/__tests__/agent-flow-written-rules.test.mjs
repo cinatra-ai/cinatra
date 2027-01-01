@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { RULES_BY_PART, builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { inputGateMountFindings } from "../../../packages/extensions/check/src/agent-flow-runtime.mjs";
 import { runExtensionCheck } from "../../../packages/extensions/check/src/run-check.mjs";
 import * as gateRules from "../lib/conformance-rules.mjs";
@@ -269,7 +269,7 @@ describe("the hidden inputs that a known caller fills", () => {
     const warned = (name) => {
       const data = {
         storeDir: folderOf(written(name), name), expectedKind: "agent", wholeTree: false, warnings: true,
-        refusingRules: builtInRules(), allRules: builtInRules(), notRunAtInstall: new Set(), warnsOnly: new Set(),
+        refusingRules: builtInRules(), allRules: builtInRules(), notRunAtInstall: new Set(Object.values(RULES_BY_PART).flat()), warnsOnly: new Set(),
         definitionFile: "cinatra/oas.json", passthroughUrl: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
       };
       return readInstalledPackage(data, (part) => expect(part).toMatchObject({ refusals: [] }));
