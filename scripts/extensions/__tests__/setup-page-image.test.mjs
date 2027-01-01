@@ -47,6 +47,7 @@ describe("a connector with a setup page of its own", () => {
     ["no page", connector(undefined)],
     ["another word for the surface", connector("Bundled-React")],
     ["a package of another kind", filesOf({ "package.json": manifest({ kind: "agent", uiSurface: "bundled-react" }) })],
+    ["a package of a third kind", filesOf({ "package.json": manifest({ kind: "skill", uiSurface: "bundled-react" }) })],
     ["a package.json below the top level", filesOf({ "package.json": manifest({ kind: "connector" }), "fixtures/package.json": manifest({ kind: "connector", uiSurface: "bundled-react" }) })],
   ])("is not reported for %s", async (_case, files) => {
     expect(ofRule(await findingsOf({ files }))).toEqual([]);

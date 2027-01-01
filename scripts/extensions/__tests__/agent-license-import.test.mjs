@@ -17,7 +17,15 @@ const said = (kind, license, more) => licenseRules(checkExtensionFiles(filesOf(k
 describe("the license of an agent", () => {
   it.each(LICENSE_CASES)("%s", (_case, license, more, agent, connector) => {
     expect(said("agent", license, more)).toEqual(agent);
-    expect(said("connector", license, more)).toEqual(connector);
+    for (const kind of ["connector", "skill", "artifact"]) expect(said(kind, license, more), kind).toEqual(connector);
+  });
+
+  it.each([
+    ["a file that never counts as the text", "SEE LICENSE IN .gitignore", { ".gitignore": "Terms.\n" }, 'package.json declares "SEE LICENSE IN .gitignore"'],
+    ["a file of control bytes", "SEE LICENSE IN terms.txt", { "terms.txt": "\u0000" }, 'package.json declares "SEE LICENSE IN terms.txt"'],
+  ])("names the file of the entry for %s", (_case, license, more, says) => {
+    const found = checkExtensionFiles(filesOf("agent", { license }, more)).findings.filter((f) => f.rule === "manifest.license-file-missing");
+    expect(found.map((f) => f.detail)).toEqual([expect.stringContaining(`The import of an agent file refuses this package. ${says}`)]);
   });
 
   it("says why the import refuses it, and how to correct it, in a submission", async () => {

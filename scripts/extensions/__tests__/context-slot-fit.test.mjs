@@ -34,6 +34,7 @@ const said = (oas) => slotFindings(checkExtensionFiles(filesOf(oas)).findings);
 // Each way a line does not fit, with what the finding says of it.
 const UNFIT = [
   ["a line of a slot the agent does not have", flow({ lines: [line({ parentSlotId: "other" })] }), 'declares no context slot "other"'],
+  ["a line of an agent without a slot list", flow({ parent: null }), 'declares no context slot "brief"'],
   ["a line of an agent it does not embed", flow({ lines: [line({ childPackage: "@example-org/made-up-other-agent" })] }), 'embeds no agent "@example-org/made-up-other-agent"'],
   ["a line of a slot the embedded agent does not have", flow({ lines: [line({ childSlotId: "none" })] }), 'declares no context slot "none"'],
   ["two lines for one slot", flow({ lines: [line(), line()] }), "declared twice"],

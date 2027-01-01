@@ -319,7 +319,9 @@ describe("license declarations", () => {
           asked.add(path);
           return encode(text);
         };
-        const found = licenseDeclarationFindings({ ...fields, cinatra: { kind: "agent" } }, ["package.json", file], readBytes);
+        let found;
+        const call = () => (found = licenseDeclarationFindings({ ...fields, cinatra: { kind: "agent" } }, ["package.json", file], readBytes));
+        expect(call).not.toThrow();
         expect([...asked]).toEqual([file]);
         expect(found.map((finding) => finding.rule)).toEqual(expected);
       }
