@@ -347,6 +347,15 @@ async function checkStoppedResume(runId: string): Promise<
   }
 }
 
+/** Whether a resume of this run would go on now: the check the resume makes, and a check that fails says no. */
+export async function canResumeStoppedOrchestratorAction(runId: string): Promise<boolean> {
+  try {
+    return (await checkStoppedResume(runId)).ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function resumeStoppedOrchestratorAction(
   runId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
