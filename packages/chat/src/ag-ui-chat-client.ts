@@ -511,7 +511,7 @@ export async function streamAssistantTurn(
   // A part with words stays as it is, like a stream that breaks after its first event: the
   // page hides the words of a message that has an error.
   if (read.status === "finished" || read.status === "error" || read.message.content.trim()) return read;
-  // A part without words would be an empty message. What it holds (a card) stays beside the error.
+  // A part without words would be an empty message. A card that it holds stays beside the error.
   const failed: AgUiEvent = {
     type: "RUN_ERROR", threadId: options.threadId, runId, message: GENERIC_TURN_REJECTION, timestamp: Date.now(),
   };
