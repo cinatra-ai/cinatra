@@ -6,7 +6,8 @@
 // This is a copy of that data. To update it, take the same fields from a newer
 // tag; do not add an identifier by hand.
 
-const ids = (list: string): readonly string[] => list.trim().split(/\s+/);
+/** @param {string} list @returns {readonly string[]} */
+const ids = (list) => list.trim().split(/\s+/);
 
 /** `isOsiApproved: true`: the licenses that are called open source. */
 export const OSI_APPROVED_LICENSE_IDS = ids(`
