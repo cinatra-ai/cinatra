@@ -142,10 +142,11 @@ const toolReasons = (named: { stepId: string; tool: string }[], recorded: Set<st
 function noteServed(name: string, config: unknown, owner: string | undefined, connectors: Set<string>,
   recorded: Set<string>, known = { outward, stated, unstated, registered, writers, configs }) {
   known.registered.add(name);
-  if (readOutwardStatement(config).statement !== "unstated") known.stated.add(name);
+  // Every registration the host takes is served under its condition, whoever made it and whether it is tried here.
+  if (readOutwardStatement(config).statement === "unstated") known.unstated.add(name);
+  else known.stated.add(name);
   const { writes, served } = readServed(name, config, owner, connectors, recorded);
   if (!served) return;
-  if (readOutwardStatement(config).statement === "unstated") known.unstated.add(name);
   if (writes && owner && connectors.has(owner)) known.writers.add(owner);
   if (writes) known.outward.add(name);
   if (writes || !known.configs.has(name)) known.configs.set(name, config);
@@ -548,7 +549,7 @@ const RUNTIME_OUTPUTS = ["http_response", "http_status_code"];
 
 /** The field of an input given back that the route writes the call's id over; the route gets it as the flow fills it. */
 const writtenOver = (named: unknown) => {
-  if (typeof named === "string" && /\{\{|\{%/.test(named)) {
+  if (typeof named === "string" && /\{[{%#]/.test(named)) {
     throw new Error("the field the id is written over is a template, which this test cannot read");
   }
   return typeof named === "string" ? named : "id";
@@ -563,7 +564,7 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
     if (!program) throw unread("a check step without a program for the output");
     const values = handed(flow, part, words);
     if (typeof values.text !== "string") throw unread("a check step without a text to read");
-    const run = spawnSync("jq", ["-c", program], { input: values.text, encoding: "utf8" });
+    const run = spawnSync("jq", ["-c", program], { input: values.text, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
     // As the flow runtime: a program that gives nothing or null, or fails on its text, leaves the declared default. A
     // program that does not compile (jq's exit status 3) is not read.
     const answered = run.status === 0 && run.stdout.trim() !== "";
@@ -1071,10 +1072,13 @@ it("gives an output the route does not answer its declared default, whatever the
 it("leaves a check program's output at its default where the program gives nothing, null or fails", () => {
   const defaulted = ["found", "missing", "nothing", "failing", "broken"];
   const flow = madeUpFlow({ check: { component_type: "PluginExtractNode", inputs: [{ title: "text", default: "{}" }],
-    outputs: [...defaulted.map(title => ({ title, type: "string", default: "Untitled" })), { title: "bare", type: "string" }],
+    outputs: [...defaulted.map(title => ({ title, type: "string", default: "Untitled" })),
+      { title: "bare", type: "string" }, { title: "long", type: "string" }],
     output_values: { found: '"x"', missing: ".title", nothing: "empty", failing: 'error("none")', broken: ".[",
-      bare: 'error("none")' } } });
+      bare: 'error("none")', long: '"x" * 1100000' } } });
   const at = (output: string) => made(flow, flow.$referenced_components.check!, output, "w");
+  // A long answer is an answer: the test runner's own output limit does not decide it.
+  expect(at("long")).toHaveLength(1_100_000);
   expect(["found", "missing", "nothing", "failing"].map(output => at(output)))
     .toEqual(["x", "Untitled", "Untitled", "Untitled"]);
   for (const output of ["broken", "bare"]) expect(() => at(output), output).toThrow(`check.${output}`);
@@ -1134,6 +1138,7 @@ it("takes a field the route gives back from the step's own input, not from a sam
     typed: echo("objects_save", { rawData: {} }, { result_id_field: "type" }, text("type")),
     versioned: echo("objects_save", { rawData: {}, ifAbsent: true }, { result_id_field: "version" }, text("version")),
     templated: echo("artifacts_get", { reviewedPage: [] }, { result_id_field: "{{ mode }}" }, text("reviewedPage")),
+    commented: echo("artifacts_get", { list: [] }, { result_id_field: "{# item #}list" }, text("list")),
     once: echo("objects_save", { rawData: { id: "a" }, ifAbsent: "false" }, {}, text("id")),
     failed: echo("objects_save", { rawData: {} }, { result_id_field: "error" }, text("error")),
     refused: echo("objects_save", { rawData: { id: "a" }, _shape: "campaign" }, {}, text("id")),
@@ -1147,7 +1152,9 @@ it("takes a field the route gives back from the step's own input, not from a sam
   expect([read("named", "id"), read("plain", "mode")]).toEqual([null, "42"]);
   expect(read("whole", "artifact")).toEqual({ objectType: "w" });
   expect(() => read("shaped", "data")).toThrow("an input the route may shape before it gives it back");
-  expect(() => read("templated", "reviewedPage")).toThrow("the field the id is written over is a template");
+  for (const [step, output] of [["templated", "reviewedPage"], ["commented", "list"]] as const) {
+    expect(() => read(step, output), step).toThrow("the field the id is written over is a template");
+  }
   expect(() => read("once", "id")).toThrow("not written as true or false");
   expect(() => read("refused", "id")).toThrow("which the route refuses");
   // The id stands where the step names it, under the name of an error too.
@@ -1407,6 +1414,11 @@ it("does not take a recorded tool for a write when its registration states nothi
   noteServed("made_up_post", {}, undefined, new Set(), new Set(["made_up_post"]), known);
   expect(listedProblems(["made_up_post"], known.outward, known.stated, known.registered, known.unstated))
     .toEqual(["lists made_up_post, which states nothing about acting outward"]);
+  // Also where the silent one is no connector's and no recorded name, so this test would not try it.
+  noteServed("made_up_other", { outward: {} }, undefined, new Set(), new Set(), known);
+  noteServed("made_up_other", {}, "@made-up/other-agent", new Set(), new Set(), known);
+  expect(listedProblems(["made_up_other"], known.outward, known.stated, known.registered, known.unstated))
+    .toEqual(["lists made_up_other, which states nothing about acting outward"]);
 });
 
 it("lets a registration's statement win over a recorded name", () => {
