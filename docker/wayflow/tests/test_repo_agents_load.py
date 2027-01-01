@@ -238,7 +238,7 @@ def test_oas_loads_via_agentspec_loader(oas_path: Path, slug: str) -> None:
 # EMPTY sets, so a tree without such an agent proves nothing here (the
 # single-agent fixture tree of the works-after proof is one). The one anchor is
 # the outreach agent at the disk path `cinatra-ai/email-outreach-agent`: its
-# document must hold the passthrough node `sender-file_recipients` and a
+# document must hold the passthrough node `email-delivery-agent__file_recipients` and a
 # compiled step must carry that id, so a walker that sees nothing is red there.
 # In the mount-guard job, assert_mount_health.py requires that path in the tree
 # before this file runs.
@@ -248,7 +248,7 @@ _PASSTHROUGH_PATH = "/agents/passthrough"
 #: The disk label (`<vendor>/<slug dir>`, the basis of assert_mount_health.py's
 #: REQUIRED_LABELS) of the agent that anchors the test, and its passthrough node.
 _ANCHOR_DISK_LABEL = "cinatra-ai/email-outreach-agent"
-_ANCHOR_NODE_ID = "sender-file_recipients"
+_ANCHOR_NODE_ID = "email-delivery-agent__file_recipients"
 
 
 def _passthrough_key(

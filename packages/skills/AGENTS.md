@@ -89,7 +89,7 @@ The path is validated to be within the configured skills data directory before r
 - **Full scoped npm name** — e.g. `"@cinatra-ai/email-outreach-agent"` (the value stored in `agentRunHitlPrompts.agentId` and used by `readNonExcludedAgentIdsForRun`)
 - **Slug only** — e.g. `"email-outreach"` (the SKILL.md frontmatter `identifier` value)
 
-The catalog lookup (in `personal-skills.ts`) performs a two-pass find: it first tries an exact match against `entry.id`, then falls back to matching the npm suffix (the part after `/`). This means you do **not** need to slugify the package name before passing it to the function — either format resolves correctly. The same two-pass fallback is used by `getAssignedSkillIdsForAgent`.
+The catalog lookup (in `personal-skills.ts`) performs a two-pass find: it first tries an exact match against `entry.id`, then falls back to matching the npm suffix (the part after `/`). This means you do **not** need to slugify the package name before passing it to the function — either format resolves correctly. `getAssignedSkillIdsForAgent` differs: it matches a package's own `level=agent` skills by the full package name only, and reads a person's assignments under both names only when one installed agent has the short id.
 
 ## Skill matcher — canonical agent reader
 

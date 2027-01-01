@@ -815,15 +815,20 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
   };
 
   // red-first-expect: recordStopForHeldCalls
-  it("a stop for held calls that is not recorded leaves the run as it is, and the job fails", async () => {
+  it("a stop for held calls that is not recorded leaves the run as it is, and is queued to be tried again", async () => {
     // cinatra#6469. The worker's own catch would end the run.
     const heldCalls = await import("../publish-decision-actions");
-    const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockRejectedValueOnce(new heldCalls.StopNotRecordedError(RUN_ID, new Error("connection lost")));
+    const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
+    vi.mocked(enqueueBackgroundJob).mockClear();
+    const stop = { report: { taskId: "task-1", contextId: "ctx-1", claim: { node: "write", attestation: "h1:made-up" } }, attemptGeneration: 0, leg: 7 };
+    const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockRejectedValueOnce(new heldCalls.StopNotRecordedError(RUN_ID, stop, new Error("connection lost")));
     sendTask.mockResolvedValueOnce({ id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "input-required" },
       history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: "write", attestation: "h1:made-up" } } }] } as never);
-    await expect(runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469")).rejects.toBeInstanceOf(heldCalls.StopNotRecordedError);
+    const failure = await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469").then(() => null, (err: { name: string; delivered?: boolean }) => ({ name: err.name, delivered: err.delivered }));
+    expect(failure).toEqual({ name: "ProducedReviewHoldUnpersistedError", delivered: true });
     expect(told).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ claim: { node: "write", attestation: "h1:made-up" } }));
-    onlyRecords(told);
+    expect(vi.mocked(enqueueBackgroundJob).mock.calls).toEqual([[expect.anything(),
+      expect.objectContaining({ runId: RUN_ID, producedReviewHoldPark: 1, producedReviewHold: { withheld: { status: "failed" }, attempt: { executionAttemptId: "attempt-1" }, stop } }), expect.anything()]]);
     const moves = vi.mocked(storeMock.transitionRunStatus as unknown as (...a: unknown[]) => unknown).mock.calls;
     expect(moves.map(([, from, to]) => [from, to])).toEqual([["queued", "running"]]);
     told.mockRestore();

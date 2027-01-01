@@ -134,9 +134,11 @@ export type { AgentTemplateIdentityClaim };
 // agent_templates.agent_auth_policy and (per-run override) agent_runs.auth_policy.
 // enforceRunAccess is the policy enforcer; PrimitiveActorContext is the actor
 // envelope every MCP / route call site already constructs.
+import { AuthzError } from "@/lib/authz";
 import type { AgentAuthPolicy, ActorRoleHints, AgentTemplateVisibilityOptions } from "./auth-policy";
 import {
   enforceRunAccess,
+  runListMembershipReader,
   DEFAULT_AGENT_AUTH_POLICY,
   resolveEffectivePolicy,
   withDeterminateInstallScope,
@@ -144,7 +146,7 @@ import {
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   deserializeRun,
-  deriveRunOboCeilingJson,
+  deriveRunOboCeilingJson, decideRunOwner,
 } from "./agent-run-serde";
 // cinatra#2485 C — the shared run-scope guard rides the run-serde slice; it is
 // re-exported here so `./store` importers (incl. the host enqueue chokepoint)
@@ -1552,6 +1554,7 @@ export async function createAgentRun(
     // disjoint chain BEFORE any insert → the dispatch creates no child run.
     parentOboCeiling: input.parentOboCeiling ?? null,
   });
+  const runOwner = await decideRunOwner(input);
   const values = {
     id: input.id,
     templateId: input.templateId,
@@ -1594,6 +1597,7 @@ export async function createAgentRun(
     // persist-at-dispatch OBO scope-ceiling chain (JSON-as-text; null = corrupt
     // anchor → fails closed at mint).
     oboCeiling: oboCeilingJson,
+    ...runOwner, // cinatra#7661: whom the run belongs to and its second limit, fixed from here on
     dependentInstallId: input.dependentInstallId ?? null, // server-only trusted id (cinatra#1392 Gap 2)
     humanPresent: input.humanPresent ?? null, // cinatra#2067 presence discriminator
   } as const;
@@ -1923,6 +1927,7 @@ export async function readAgentRunsByTemplate(
     // Resolve template policy ONCE for the whole page (most rows share the
     // template's default). Uses shared resolveEffectivePolicy helper.
     const template = await readAgentTemplateById(templateId);
+    const readMembership = runListMembershipReader();
     const filtered: AgentRunRecord[] = [];
     for (const run of items) {
       const effectivePolicy = resolveEffectivePolicy(run, template);
@@ -1955,9 +1960,11 @@ export async function readAgentRunsByTemplate(
           opts.actor,
           "list",
           opts.roles,
+          readMembership,
         );
         filtered.push(run);
-      } catch {
+      } catch (err) {
+        if (!(err instanceof AuthzError)) throw err;
         // Silent filter — denied rows are not surfaced.
       }
     }
@@ -3154,6 +3161,7 @@ export async function createAgentRunPendingInput(
   // pending-input run (incl. the recurring-trigger clone) carries the chain the
   // mint path re-derives. A copied projectId (recurring clone) flows in here.
   await assertStarterRun({ ...input, id });
+  const runOwner = await decideRunOwner(input);
   const oboCeilingJson = await deriveRunOboCeilingJson({
     templateId: input.templateId,
     orgId: input.orgId,
@@ -3183,6 +3191,7 @@ export async function createAgentRunPendingInput(
         // the same project frame.
         projectId: input.projectId ?? null,
         oboCeiling: oboCeilingJson,
+        ...runOwner, // cinatra#7661: as in createAgentRun
         // Same derivation as createAgentRun — a pending-input run is a run,
         // and it must not reach dispatch with an undecided scope.
         assignmentScopeSnapshot: buildRunCreationAssignmentScopeSnapshot(input), launchProducer: input.launchProducer ?? null, launchScopeAnchor: input.launchScopeAnchor ?? null, // cinatra#3450 — the same stamp as createAgentRun: a pending-input run is a run, and it must reach dispatch already knowing what started it. cinatra#2809 — the same stamp as createAgentRun: a pending-input run is a run, and it must reach dispatch already knowing where it lives.
