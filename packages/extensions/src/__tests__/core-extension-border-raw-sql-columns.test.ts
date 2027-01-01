@@ -157,6 +157,22 @@ describe("columns and indexes that raw SQL in core names", () => {
     }
   });
 
+  // A statement in a string has its own comments and strings. Each row: the statement, and the finding.
+  it.each<[string, string, string[]]>([
+    ["a comment between two changes", "ALTER TABLE notes ADD COLUMN id text, -- the order\n ADD COLUMN quill_id text", [column()]],
+    ["a comment in a list", "CREATE TABLE notes (id int, /* a, b) */ quill_id text)", [column()]],
+    ["a comment that holds a column", "CREATE TABLE notes (id int -- , quill_id text\n)", []],
+    ["a comment that holds a statement", "-- CREATE INDEX quill_notes_idx ON notes (id)\n CREATE INDEX notes_idx ON notes (id)", []],
+    ["a string with a comma and a bracket", "CREATE TABLE notes (kind text DEFAULT 'a, b) c', quill_id text)", [column()]],
+    ["a string that looks like a comment", "ALTER TABLE notes ADD COLUMN kind text DEFAULT 'a -- b', ADD COLUMN quill_id text", [column()]],
+    ["a string that holds the vendor's name", "CREATE TABLE notes (kind text DEFAULT 'a, quill_id text', id int)", []],
+  ])("reads %s, also in a statement that stands in a string", (_name, statement, expected) => {
+    const quoted = statement.replaceAll("'", "''");
+    for (const text of [statement, `DO $$ BEGIN ${statement}; END $$`, `DO $$ BEGIN EXECUTE '${quoted}'; END $$`, `DO $$ BEGIN EXECUTE format('${quoted.replace("notes", "%I.notes")}', current_schema()); END $$`]) {
+      expect(details(sql(text)), text).toEqual(expected);
+    }
+  });
+
   it("counts a column once for each table and points to its line", () => {
     const text = [
       "run(`CREATE TABLE notes (", "  id int,", "  quill_id text", ")`);",

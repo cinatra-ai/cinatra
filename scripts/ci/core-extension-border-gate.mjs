@@ -6889,7 +6889,7 @@ function ownNameOf(n, sf) {
     return { rule: VENDOR_JSX_ATTRIBUTE_NAME_RULE, label, name, message: "core names an attribute after an outside vendor" };
   }
   const key = n.name && (ts.isPrivateIdentifier(n.name) ? n.name.text.slice(1) : memberKey(n));
-  const method = ts.isMethodDeclaration(n) || ts.isAccessor(n);
+  const method = ts.isMethodDeclaration(n) || (ts.isAccessor(n) && !ts.isInterfaceDeclaration(n.parent) && !ts.isTypeLiteralNode(n.parent));
   if (key && (method || ((ts.isPropertyAssignment(n) || ts.isPropertyDeclaration(n)) && holdsFunction(n.initializer)))) {
     return { rule: VENDOR_FUNCTION_PROPERTY_RULE, label: `function property ${keyPart(key)}`, name: key, message: "core names a function after an outside vendor" };
   }

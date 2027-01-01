@@ -92,7 +92,7 @@ const FUNCTIONS: Rows = {
   "A longer word": [["({ quilling() {} })", "({ tranquill: () => 1 })"], null],
   "A property that holds something else": [["({ saveQuill: save })", "({ saveQuill: save() })", "({ saveQuill: 1 })", "class Port { saveQuill = save }"], null],
   "A property without a value of its own": [["({ saveQuill })"], null],
-  "A member of a type": [["interface Port { saveQuill(): void }", "type Port = { saveQuill: () => void }"], null],
+  "A member of a type": [["interface Port { saveQuill(): void }", "type Port = { saveQuill: () => void }", "interface Port { get quill(): boolean; set quill(value: boolean) }", "type Port = { get quill(): boolean }"], null],
   "A name from code, or a later assignment": [["port.saveQuill = () => 1", "({ [saveQuill]: () => 1 })"], null],
 };
 const TYPES: Rows = {
