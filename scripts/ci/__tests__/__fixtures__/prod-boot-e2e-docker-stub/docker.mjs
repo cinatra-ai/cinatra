@@ -13,7 +13,7 @@
 // the others, as docker does.
 //
 // The commands the script runs inside containers must equal, byte for byte, the
-// literals in script-calls.json: the `probe` code, the three `node -e` checks, the
+// literals in script-calls.json: the `probe` code, the four `node -e` checks, the
 // `psql` argument lists and SQL, and the two `sh -c` bodies (as bash expands them).
 // A change to one of those literals in the script is refused here until the file is
 // updated, so the test fails instead of passing on a canned answer. Each accepted
@@ -229,6 +229,10 @@ function execApp(c, cmd) {
   if (code === CALLS.declaredRequired) {
     record("declaredRequired");
     process.stdout.write("@acme/a\n@acme/b\n");
+    process.exit(0);
+  }
+  if (code === CALLS.installCheckThread) {
+    record("installCheckThread");
     process.exit(0);
   }
   if (code === CALLS.materialize) {
