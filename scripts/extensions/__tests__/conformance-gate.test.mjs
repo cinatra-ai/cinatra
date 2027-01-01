@@ -2995,16 +2995,22 @@ describe("conformance-gate — what npm publishes, for display entries and the m
     expect(found(out).filter((f) => f.rule === rule)).toHaveLength(count);
   });
 
-  it("the model rule reads the published files and the start file, and no other file", () => {
+  // `src/` is always read. Outside it the model rule reads what npm publishes and the start file.
+  it("the model rule reads src/, the published files and the start file", () => {
     const load = 'import "openai";\n';
     const blocking = found({
       ...cleanConnectorFiles({
-        pkg: { main: "boot.ts", files: ["src", "!src/dev", "!src/register.ts", "cinatra"] },
-        register: `${load}export function register() {}\n`,
+        pkg: {
+          main: "boot.ts",
+          exports: { ".": "./src/index.ts", "./register": "./entry/register.ts" },
+          files: ["src", "!src/dev", "tools", "!tools/dev", "cinatra"],
+        },
       }),
+      "entry/register.ts": `${load}export function register() {}\n`,
       "boot.ts": load,
+      "tools/dev/probe.ts": load,
       "src/dev/probe.ts": load,
     });
-    expect(blocking.filter((f) => f.rule === "connector.asks-model").map((f) => f.file).sort()).toEqual(["boot.ts", "src/register.ts"]);
+    expect(blocking.filter((f) => f.rule === "connector.asks-model").map((f) => f.file).sort()).toEqual(["boot.ts", "entry/register.ts", "src/dev/probe.ts"]);
   });
 });

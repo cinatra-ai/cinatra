@@ -479,9 +479,20 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      step rule, which at install reads only the agent's definition file, the one
      flow the compiler reads.
      All of these run through one function of the check package,
-     `packageFindings`, which `checkExtensionFiles` calls too (cinatra#7013).
-     The rules that refuse no install stand in one list,
-     `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, each with its reason.
+     `packageFindings`, which the gate (`runConformanceGate`) and the check of a
+     submission (`checkExtensionFiles`) call too (cinatra#7013). A rule added there
+     runs on all three roads. What a road does not refuse or does not report
+     stands in one list for each, with the reason of each group: the installation
+     has `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, the gate
+     `RULES_LEFT_OUT_IN_A_REPOSITORY`, and a submission
+     `RULES_LEFT_OUT_AT_A_SUBMISSION` in `packages/extensions/check/src/index.mjs`.
+     The rule on unknown sign-in methods is the application's own, because only the
+     application has the list of them: the installation adds it beside that function.
+     The warnings about what npm publishes, about published text and about the source
+     text read no library in a `node_modules` folder; of a repository or an uploaded
+     archive they read only what the names in `files` of package.json publish (no
+     `.npmignore` is read there; the rule on ports follows the start file also where it is not published), and the
+     search of the text takes each of these that is not binary.
      Both readings of a package run in one thread
      (`src/lib/extension-install-check-worker.mjs`) that is ended after 20 seconds
      and has 512 MB. The first one runs the rules that refuse. When it is not at its
@@ -599,12 +610,12 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      workflows have it) only one that writes a service id is parsed, and that run
      fails closed; libraries and hosts in code are not read there, and a library is
      refused as a dependency.
-     Which code: the conformance gate reads the code files that npm publishes and
-     the start file that `cinatra.serverEntry` names (cinatra#8725). Every other
-     caller, the installation among them, reads the code under `src/` or published
-     by `files`: there a `files` entry that starts with `!` is dropped, also a
-     pattern like `!(...)`, an empty `files` list publishes nothing, no `files`
-     everything, and `src/` is always read.
+     Which code: the code under `src/`, always, and the published code. The
+     conformance gate asks npm what is published and counts the start file that
+     `cinatra.serverEntry` names too (cinatra#8725). Every other caller, the
+     installation among them, goes by `files`: there an entry that starts with
+     `!` is dropped, also a pattern like `!(...)`, an empty `files` list
+     publishes nothing, and no `files` everything.
      Not read are the plain quoted value of an attribute of a page element and the
      name of a class field without a value. A published CommonJS file with an old
      form that the TypeScript parser rejects (an octal number or escape) does not
@@ -2176,7 +2187,8 @@ Seven rules read the source text of an extension package:
 `imports.non-sdk-first-party`, `ctx-ports.undocumented-access`,
 `fs-ban.direct-filesystem-access` and `env-ban.direct-process-env-access`. They
 stand in `packages/extensions/check/src/source-rules.mjs`. The gate
-`scripts/extensions/conformance-gate.mjs` asks them; an installation does not.
+`scripts/extensions/conformance-gate.mjs` refuses what they find; an installation
+warns of it, and a submission does not report it (cinatra#7013).
 
 They are patterns over a text, not a reading of the code. The gate takes the
 comments out of the text first (`scripts/audit/lib/strip-comments.mjs`, with its
@@ -2185,17 +2197,17 @@ not match is not read.
 
 **What they read**
 
-- **An import** (`IMPORT_PATTERNS`), with a module name in quotes:
-  `import <names> from "…"` with a blank before the names, before `from` and
-  after it; `import "…"` with a blank; `export <names> from "…"` with a blank
-  before the names and after `from`; `require("…")`; `import("…")`. Names are
+- **An import** (`extractImportSpecifiers`), with a module name in quotes:
+  `import <names> from "…"`; `import "…"`; `export <names> from "…"`;
+  `require("…")`; `import("…")`. A blank stands only where JavaScript needs
+  one: `import{a}from"…"` is read too. Names are
   letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks.
 - **The file system** (`FS_IMPORT_RE`): `fs` or `fs/promises`, with or without
-  `node:`, in quotes after `from` and a blank, in `require(` or in `import(`.
+  `node:`, in quotes after `from`, in `require(` or in `import(`.
 - **The environment:** the text `process.env`.
 - **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
   each file it exports from with `export * from "./…"` or
-  `export { … } from "./…"` (`LOCAL_REEXPORT_RE`), one step.
+  `export { … } from "./…"` (`localReExports`), one step.
 - **The start file:** the file that the loader takes (`declaredServerEntry`):
   the target of the `exports` key that `cinatra.serverEntry` names, from a map of
   conditions the value of `import`, else `default`, else `require`; without that
@@ -2220,9 +2232,9 @@ not match is not read.
   still hold it. The rule on ports is the exception: it reads the start file and
   what that file exports from out of the package folder, published or not.
 - **Other rules and npm's list** (cinatra#8725): the three rules on a display
-  entry that is not published ask npm's list, and so does the connector model
-  rule in the gate. An installation runs no npm. A package from the registry is
-  npm's own archive and holds published files only. A package from an uploaded
+  entry that is not published ask npm's list. The connector model rule reads
+  `src/` and, in the gate, what npm's list holds. An installation runs no npm. A
+  package from the registry is npm's own archive and holds published files only. A package from an uploaded
   ZIP archive or from a GitHub repository is placed whole, also when the server
   installs it again from its stored copy. There the connector model rule and the
   rule on program files of an agent read `files` themselves and can refuse a file
@@ -2232,9 +2244,7 @@ not match is not read.
 
 **Not read**
 
-- A form without the blank that the language does not need:
-  `import{a}from"@/lib/a"`, `import"@/a"`, `export{x}from"./boot"`,
-  `export*from"./boot"`; and one with a blank the pattern does not know:
+- A form with a blank the pattern does not know:
   `require ("…")`, `ctx .name`, a line break before `.name` or `.env`.
 - For the four import rules, a name with `$` or a letter outside `a` to `z`, or
   in quotes, between `import` or `export` and `from`.

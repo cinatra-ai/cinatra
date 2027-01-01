@@ -128,6 +128,19 @@ export const CONNECTOR_SOURCE_RULES = Object.freeze({
   floorStale: "border.connector-floor-stale",
 });
 
+/** The rules over the list of the published files (`checkPacklist`). */
+export const PUBLISHED_FILE_RULES = Object.freeze({
+  noList: "packlist.pack-dry-run-failed",
+  forbidden: "packlist.forbidden-file",
+  noAllowlist: "packlist.no-files-allowlist",
+});
+
+/** The rules over the text of the published files (`checkHygiene`). */
+export const PUBLISHED_TEXT_RULES = Object.freeze({
+  privateRepository: "hygiene.private-repo-reference",
+  internalHost: "hygiene.internal-hostname-reference",
+});
+
 /** The host capability that hands a connector the objects provider (cinatra#4529). */
 export const OBJECTS_INTEGRATION_ROAD = "@cinatra-ai/host:objects-integration";
 
@@ -1860,6 +1873,169 @@ function filesFieldReader(pkg) {
   return (rel) => entries.some((e) => rel.toLowerCase() === e || rel.toLowerCase().startsWith(`${e}/`));
 }
 
+// What npm leaves out of a package if nothing else names it, by the name of a file or a folder. Also `build/config.gypi`.
+const LEFT_OUT_NAME = /^(?:\.npmignore|\.gitignore|\.git|\.svn|\.hg|cvs|npm-debug\.log|\.npmrc|\.lock-wscript|\.wafpickle-.*|\..*\.swp|\.ds_store|\._.*|.*\.orig)$/s;
+// The folders that it leaves out with all they hold.
+const LEFT_OUT_FOLDER = /^(?:\.git|\.svn|\.hg|cvs|\.ds_store|\._.*|archived-packages)$/s;
+// What it publishes whatever `files` says, and what it never does, in the root folder.
+const ALWAYS_PUBLISHED = /^(?:package\.json|(?:readme|copying|licen[cs]e)(?:\.[^/]*[^/~$])?)$/;
+const NEVER_IN_THE_ROOT = /^(?:\.git|node_modules|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb)$/;
+const isPattern = (name) => /[*?[\]{}()|\r\n]/.test(name);
+
+/** Is `rel` a file of the package itself, and not one below a folder `node_modules`? A file of that name is one. */
+export const isOwnFile = (rel) => !rel.split("/").slice(0, -1).includes("node_modules");
+
+/**
+ * The files of `paths` (a whole repository or an archive) that the package publishes, where npm is not
+ * asked. It follows the order of npm's rules (npm-packlist 10), in which the last rule that fits decides:
+ * what npm leaves out by itself, the folders and patterns of `files`, the files that `files` names (of
+ * them the first decides), README, license and package.json, lock files, `browser`, `main` and `bin`.
+ * In each folder below the root, what npm leaves out by itself counts once more.
+ *
+ * LIMITS: an ignore file takes nothing out. An entry of `files` with a pattern other than `/*`, `/**` or
+ * `/**\/*` at its end publishes every file, and takes nothing out where it starts with `!`. A pattern in
+ * `main` or `browser` is read as a name. An entry with a part `.` after its first one, or that ends in
+ * `..`, is read as if it were not there. A library that the package brings along (below `node_modules`)
+ * is no file of the package itself. Of the programs in the folder `directories.bin` npm keeps one for
+ * each name of a file or folder, whichever it reads last: here all count.
+ */
+export function publishedPaths(pkg, paths) {
+  const all = new Set(paths);
+  const folders = new Set(paths.flatMap((rel) => [...rel.matchAll(/\//g)].map(({ index }) => rel.slice(0, index))));
+  const field = Array.isArray(pkg?.files) && pkg.files.every((e) => typeof e === "string") ? pkg.files : null;
+  // A rule is `{ at, out }`; of two at one place the one with the higher `at` decides.
+  const later = (a, b) => (!a || (b && b.at > a.at) ? b : a);
+  const byName = new Map();
+  const foldersByName = new Map();
+  const root = { next: new Map() };
+  let everything = null;
+  const addName = (names, name, rule) => names.set(name, later(names.get(name), rule));
+  /** `self`: the path; `folder`: the path if it is a folder; `below`: what the folder holds. npm enters each folder on the way to what is published. */
+  const addPath = (path, rule, { self = true, folder = false, below = false }) => {
+    let node = root;
+    for (const part of path.split("/")) {
+      if (node !== root && !rule.out) node.enter = later(node.enter, rule);
+      if (!node.next.has(part)) node.next.set(part, { next: new Map() });
+      node = node.next.get(part);
+    }
+    if (self) node.self = later(node.self, rule);
+    if (folder) node.folder = later(node.folder, rule);
+    if (below) node.below = later(node.below, rule);
+  };
+  const isNowhere = (parts) => parts.includes(".") || parts.includes("..");
+  /** The parts of a path, each folder before a `..` taken away with it. */
+  const partsOf = (path) => {
+    const at = [];
+    for (const part of withoutTrailingSlashes(path.replace(/^\//, "")).split("/")) {
+      if (part === ".." && at.length > 0 && !isNowhere(at.slice(-1))) at.pop();
+      else at.push(part);
+    }
+    return at;
+  };
+  const count = field?.length ?? 0;
+  // For a folder of the root, the names of the files in it that `files` names.
+  const required = new Map();
+  for (const [i, entry] of (field ?? []).entries()) {
+    const marks = entry.match(/^!*/)[0].length;
+    const out = marks % 2 === 1;
+    // npm takes `./` away here, and not after a `!`. A `\\` is no sign between folders to it: it drops out. It asks for a file or folder with the blanks at the end, and compares without.
+    const asked = (marks > 0 ? entry.slice(marks) : entry.replace(/^\.\//, "/")).replace(/\\/g, "").replace(/\/{2,}/g, "/");
+    const written = asked.trimEnd();
+    const exists = (set) => asked === written && set.has(exact);
+    const text = asked !== written ? written : written.replace(/\/(?:\*|\*\*|\*\*\/\*)$/, "");
+    const below = text !== written;
+    const parts = partsOf(text);
+    const exact = parts.join("/");
+    const name = exact.toLowerCase();
+    const rule = { at: i + 1, out };
+    // npm finds nothing under a name with such a part, or with a `\\` at its end.
+    if (isNowhere(parts) || entry.endsWith("\\") || (name === "" && asked !== written)) continue;
+    if (/^\**$/.test(name)) everything = rule;
+    else if (isPattern(name)) everything = out ? everything : rule;
+    else if (below) addPath(name, rule, { self: false, below });
+    else if (text.endsWith("/")) {
+      // Only a folder fits, and one of this name in any folder.
+      if (/^[^/]+\/$/.test(text)) addName(foldersByName, name, rule);
+      addPath(name, rule, { self: false, folder: true, below: exists(folders) });
+    } else {
+      const isFile = exists(all);
+      if (isFile) rule.at = 2 * count + 1 - i;
+      if (isFile && marks === 0 && parts.length === 2) {
+        if (!required.has(parts[0])) required.set(parts[0], new Set());
+        required.get(parts[0]).add(parts[1].toLowerCase());
+      }
+      if (text.includes("/")) addPath(name, rule, {});
+      else addName(byName, name, rule);
+      if (exists(folders)) addPath(name, rule, { self: false, below: true });
+    }
+  }
+  // npm writes each program as a path from the root folder, with `/` for `\\` and `:`.
+  const programPath = (name) => {
+    const at = [];
+    for (const part of (typeof name === "string" ? name : "").split(/[\\/:]/)) {
+      if (part === "..") at.pop();
+      else if (part !== "" && part !== ".") at.push(part);
+    }
+    return at.join("/");
+  };
+  // With a `/` at its end npm keeps it, and then no file fits.
+  const programFile = (path) => programPath(path) + (/[^\\/:.][\\/:]+$/.test(path) ? "/" : "");
+  // Each program has the last part of its name. Where two share it npm keeps the last one, and of a name
+  // that it had to change before one that it did not.
+  const lastPart = (name) => name.split("/").filter(Boolean).at(-1) ?? "";
+  const given = Array.isArray(pkg?.bin) ? pkg.bin.map((name) => [lastPart(String(name)), name]) : isPlainObject(pkg?.bin) ? Object.entries(pkg.bin) : [["program", pkg?.bin]];
+  const isChanged = ([name]) => lastPart(programPath(name)) !== name;
+  const inOrder = [...given.filter((one) => !isChanged(one)), ...given.filter(isChanged)].filter(([name, path]) => typeof path === "string" && lastPart(programPath(name)) !== "");
+  const bin = [...new Map(inOrder.map(([name, path]) => [lastPart(programPath(name)), programFile(path)])).values()];
+  // A folder of programs stands for what it holds where the manifest has no `bin`.
+  const inFolder = pkg?.directories?.bin;
+  const start = programPath(inFolder) === "" ? "" : `${programPath(inFolder)}/`;
+  const inPrograms = pkg?.bin || !inFolder || typeof inFolder !== "string" ? [] : [...paths, ...folders].filter((rel) => rel.startsWith(start) && !/(?:^|\/)\./.test(rel.slice(start.length)));
+  const named = [pkg?.browser, pkg?.main, ...bin, ...inPrograms];
+  for (const name of named) {
+    if (typeof name !== "string" || name === "") continue;
+    const written = name.replace(/\\/g, "").replace(/\/{2,}/g, "/").trimEnd();
+    const parts = partsOf(written);
+    // npm takes `./` away from a name in `bin` alone: it does not publish the file of a `main` that starts with it.
+    if (isNowhere(parts) || name.endsWith("\\")) continue;
+    addPath(parts.join("/").toLowerCase(), { at: 2 * count + 4, out: false }, written.endsWith("/") ? { self: false, folder: true } : {});
+  }
+
+  const leftOut = { at: -1, out: true };
+  const noEntry = field ? { at: 0, out: true } : null;
+  const always = { at: 2 * count + 2, out: false };
+  const never = { at: 2 * count + 3, out: true };
+  return paths.filter((rel) => {
+    if (!isOwnFile(rel) || rel.includes("*")) return false;
+    const path = rel.toLowerCase();
+    const parts = path.split("/");
+    let node = root;
+    let below;
+    let isNamed = false;
+    const requiredHere = required.get(rel.split("/")[0]);
+    for (const [i, part] of parts.entries()) {
+      const isFile = i === parts.length - 1;
+      // In a folder of the root npm asks once more for these names, also in the folders below it.
+      const isRequired = i > 0 && requiredHere?.has(part) === true;
+      const byItsName = LEFT_OUT_NAME.test(part) || (!isFile && LEFT_OUT_FOLDER.test(part));
+      const byItsPath = part === "config.gypi" && parts[i - 1] === "build";
+      if ((i > 0 && byItsName && !(i === 1 && isRequired)) || (i > 1 && byItsPath && !(i === 2 && isRequired))) return false;
+      node = node?.next.get(part);
+      let rule = [noEntry, everything, below, byName.get(part), node?.self].reduce(later, byItsName || byItsPath || (i > 0 && LEFT_OUT_FOLDER.test(parts[0])) ? leftOut : undefined);
+      if (i === 0 && ALWAYS_PUBLISHED.test(part)) rule = later(rule, always);
+      if (part === ".npmrc" || (i === 0 && NEVER_IN_THE_ROOT.test(part))) rule = later(rule, never);
+      if (!isFile) {
+        below = later(below, node?.below);
+        const asFolder = [below, foldersByName.get(part), node?.folder].reduce(later, rule);
+        if (i === 0) isNamed = !rule?.out || !asFolder?.out;
+        rule = later(asFolder, node?.enter);
+      }
+      if (rule?.out && !(isRequired && isNamed)) return false;
+    }
+    return true;
+  });
+}
+
 /** The files of `files` that the string `text`, written in a file of the folder `dir` ("" for the root), names. */
 function filesNamedBy(text, dir, files) {
   const value = text.split(/[?#]/)[0].split("*")[0];
@@ -2674,10 +2850,11 @@ export function connectorSkillFindings(pkg, files) {
 // list that the callers hand in). A test compares the list with the pinned commits
 // (scripts/extensions/__tests__/connector-model-rule.test.mjs).
 //
-// WHICH FILES: package.json, and code files. The conformance gate reads those
-// that npm publishes and the start file `cinatra.serverEntry` names. Every other
-// caller, the installation among them, reads every code file under `src/` or that
-// the manifest's `files` publishes (`filesFieldReader`: `dist/*`, `dist/**` and
+// WHICH FILES: package.json, and every code file under `src/` or that is
+// published. The conformance gate has npm's list: that list and the start file
+// `cinatra.serverEntry` names are what is published there. Every other caller,
+// the installation among them, goes by the manifest's `files`
+// (`filesFieldReader`: `dist/*`, `dist/**` and
 // `dist/**/*` are the folder `dist`, as npm packs them; an entry with any other
 // pattern, or no `files`, counts as everything, an empty list as nothing; an entry that starts with `!` is
 // dropped before that is asked, also one that npm reads as a pattern, `!(...)`).
@@ -2713,10 +2890,10 @@ export function connectorSkillFindings(pkg, files) {
 // together from parts, or a host without its scheme in other letters or with more
 // text beside it; an address in JSON or another field of the manifest; a library or
 // host that no pinned provider names; an alias in the dependencies; code of a bundled
-// package; in the gate, a file npm leaves out that other code loads; for the other
-// callers, a file outside `src/` that `files` does not publish, and one a `files`
-// entry that npm reads as a pattern with `!` would publish; a service id taken from
-// a constant of the SDK.
+// package, or of an unpublished file outside `src/` that other code loads; without
+// npm's list, a file that `main`, `bin`, `browser` or `serverEntry` names and `files`
+// leaves out, and one a `files` entry that npm reads as a pattern with `!` would
+// publish; a service id taken from a constant of the SDK.
 // LIMITS: an address that no provider writes in its own code cannot be learned (one
 // pinned provider has its address only inside its library); `import()` of a name that stands in a constant;
 // without the parser, a library or host that only the code names, and a service id
@@ -2735,11 +2912,9 @@ const MODEL_DEPENDENCY_FIELDS = Object.freeze(["dependencies", "optionalDependen
 
 const declaresModelProvider = (pkg) => kindOf(pkg) === CONNECTOR_KIND && isPlainObject(pkg.cinatra.llmProvider);
 
-/** The code files of a connector that the model rule reads. `ships` is given by a caller that knows what npm publishes. */
-function modelRuleFiles(pkg, files, ships) {
-  const published = filesFieldReader(pkg);
-  const counts = ships ?? ((rel) => rel.startsWith("src/") || published(rel));
-  const read = files.filter((rel) => isUiImportFile(rel) && !/(?:^|\/)(?:node_modules|tests?|__tests__)\//.test(rel) && counts(rel));
+/** The code files of a connector that the model rule reads: `src/`, and what is published (`ships`, from a caller that has npm's list). */
+function modelRuleFiles(pkg, files, ships = filesFieldReader(pkg)) {
+  const read = files.filter((rel) => isUiImportFile(rel) && !/(?:^|\/)(?:node_modules|tests?|__tests__)\//.test(rel) && (rel.startsWith("src/") || ships(rel)));
   return [...new Set(read)].sort();
 }
 
@@ -6054,7 +6229,7 @@ export function checkPacklist(pkg, { files, error }, hasNpmIgnore) {
   // ships. This is the sole reporter of a dry-run failure.
   if (files === null) {
     findings.push({
-      rule: "packlist.pack-dry-run-failed",
+      rule: PUBLISHED_FILE_RULES.noList,
       file: "package.json",
       detail: `\`npm pack --dry-run\` failed: ${error}`,
     });
@@ -6064,7 +6239,7 @@ export function checkPacklist(pkg, { files, error }, hasNpmIgnore) {
     for (const { re, label } of FORBIDDEN_PACK_PATTERNS) {
       if (re.test(path)) {
         findings.push({
-          rule: "packlist.forbidden-file",
+          rule: PUBLISHED_FILE_RULES.forbidden,
           file: path,
           detail: `published tarball contains ${label} ("${path}") — repo-internal files must never leak into the published package.`,
         });
@@ -6073,7 +6248,7 @@ export function checkPacklist(pkg, { files, error }, hasNpmIgnore) {
   }
   if (!pkg.files && !hasNpmIgnore()) {
     findings.push({
-      rule: "packlist.no-files-allowlist",
+      rule: PUBLISHED_FILE_RULES.noAllowlist,
       file: "package.json",
       severity: "advisory",
       detail: 'no package.json "files" allowlist and no .npmignore — npm falls back to its default ignore rules, which is how a regression class (repo-internal files leaking into the package) has happened before. Declare "files" explicitly.',
@@ -6121,7 +6296,7 @@ export function checkHygiene(readText, allRelFiles) {
     for (const { slug, re } of PRIVATE_REPO_NAME_MATCHERS) {
       if (re.test(text)) {
         findings.push({
-          rule: "hygiene.private-repo-reference",
+          rule: PUBLISHED_TEXT_RULES.privateRepository,
           file: rel,
           detail: `references non-public org repo "${slug}" — a public extension repo must not name it.`,
         });
@@ -6130,7 +6305,7 @@ export function checkHygiene(readText, allRelFiles) {
     for (const pattern of INTERNAL_HOSTNAME_PATTERNS) {
       if (pattern.test(text)) {
         findings.push({
-          rule: "hygiene.internal-hostname-reference",
+          rule: PUBLISHED_TEXT_RULES.internalHost,
           file: rel,
           detail: `matches internal-infra hostname pattern ${pattern} — must not appear in a public repo.`,
         });
