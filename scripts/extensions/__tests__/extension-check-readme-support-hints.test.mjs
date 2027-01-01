@@ -262,13 +262,13 @@ describe("the README links in the service", () => {
     expect(await found(64 * 1024 + 1)).toEqual([rights, { code: "no_support_address" }]);
   });
 
-  it("leave the whole field out for a README that takes too long, and the check counts", async () => {
-    // Opened emphasis that never closes: the library takes seconds for 64 KiB of it.
-    const bytes = packed({ ...register, "README.md": "*a **b ".repeat(9000) });
+  it("leave the whole field out where the thread of the hints takes too long, and the check counts", async () => {
+    // A thread that never answers: how long a README takes depends on the machine.
+    const worker = new URL("data:text/javascript,setInterval(() => {}, 1000)");
     const logged = [];
-    expect(await checkWithHints({ bytes }, { check, timeLimitMs: 1_500, log: (line) => logged.push(line) })).toEqual(checked);
+    expect(await checkWithHints({ bytes: packed(register) }, { check, worker, timeLimitMs: 500, log: (line) => logged.push(line) })).toEqual(checked);
     expect(logged).toEqual(["The hints answered stopped-after-20-seconds."]);
-  }, 60_000);
+  }, 30_000);
 
   it("leave the whole field out for a README that the library cannot read, and the check counts", async () => {
     const bytes = packed({ ...register, "README.md": "> ".repeat(30_000) });
@@ -295,7 +295,7 @@ describe("the README links in the service", () => {
 
   // Built here, so that no line of this file is an address with a password.
   const word = ["Zq9h", "unter2x"].join("");
-  const env = { ".env": `DATABASE_URL=${[["postgres://admin", word].join(":"), "db.corp.internal/app"].join("@")}\n` };
+  const env = { ".env": `DATABASE_URL=${[["postgres://writer", word].join(":"), "db.corp.internal/app"].join("@")}\n` };
   const SECRET = "secrets.key-in-package";
   const UNREADABLE = "check.package-unreadable";
   it.each([

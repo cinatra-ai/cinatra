@@ -20,8 +20,8 @@
 // temporary folder.
 //
 // `hints` are for the person who approves an extension (hints.mjs): at most 100 and at most
-// 100,000 bytes, with `hintsLeftOut` for the number of the others. Without `hints` they could
-// not be read.
+// 100,000 bytes, of them at most 20 links of a README, with `hintsLeftOut` for the number of
+// the others. Without `hints` they could not be read.
 //
 // One run at a time: while one is read or checked, a second POST /check with an
 // acceptable length is answered 503. The run has its own limits (run-check.mjs). A request that does not

@@ -5,8 +5,9 @@
 // Rights: the host ports that the package asks for, and those of them under `unused`. A right is
 // listed under `unused` when its name stands as a whole word in none of the package's own code
 // files, so the reader can take it as written: its name stands in none of its code files.
-// `logger` and `runtime` are always given and are not reported. Nothing is parsed or run. The code
-// files are those with a code ending, without declaration files, test files and node_modules.
+// `logger` and `runtime` are always given and are not reported. For this hint the code files are
+// read as text, nothing of them is parsed or run. They are those with a code ending, without
+// declaration files, test files and node_modules.
 //
 // Support address: no_support_address where `bugs` of package.json holds no http or https
 // address with a host, no mailto address and no e-mail address, as the text itself or as `url`
