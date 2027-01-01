@@ -177,6 +177,8 @@ afterAll(async () => {
   await sql(`DELETE FROM "${SCHEMA}"."agent_templates" WHERE org_id = $1`, [ORG]);
   await sql(`DELETE FROM "${SCHEMA}"."project_access" WHERE project_id = ANY($1)`, [[PROJECT, OTHER_PROJECT]]);
   await sql(`DELETE FROM "${SCHEMA}"."projects" WHERE organization_id = $1`, [ORG]);
+  await sql(`DELETE FROM public."teamMember" WHERE "userId" = $1`, [PERSON]);
+  await sql(`DELETE FROM public."team" WHERE "organizationId" = $1`, [ORG]);
   await sql(`DELETE FROM public."organization" WHERE id = $1`, [ORG]);
   await sql(`DELETE FROM public."user" WHERE id = $1`, [PERSON]);
 });
@@ -199,7 +201,7 @@ beforeEach(async () => {
   if (hasDb) await grantProject();
 });
 
-async function makeTemplate(packageName: string): Promise<string> {
+async function makeTemplate(packageName: string, owner: object = {}): Promise<string> {
   const { createAgentTemplate } = await import("../store");
   const id = `t_${randomUUID()}`;
   await createAgentTemplate({
@@ -211,6 +213,7 @@ async function makeTemplate(packageName: string): Promise<string> {
     inputSchema: {},
     approvalPolicy: { steps: [] },
     orgId: ORG,
+    ...owner,
   } as never);
   return id;
 }
@@ -346,9 +349,9 @@ const FLOW = JSON.stringify({
 });
 
 /** A running starter whose bound flow has a step without a model, and the call of that step as the flow runtime signs it. */
-async function flowStep() {
+async function flowStep(projectId: string | null = PROJECT) {
   const serde = await import("../agent-run-serde");
-  const starter = await makeStarter();
+  const starter = await makeStarter(projectId);
   const [contextId, attempt] = [`ctx-${randomUUID()}`, randomUUID()];
   await sql(
     `UPDATE "${SCHEMA}"."agent_runs" SET status = 'running', execution_attempt_id = $2, a2a_context_id = $3, execution_deadline_at = now() + interval '1 hour' WHERE id = $1`,
@@ -887,6 +890,42 @@ describe.skipIf(!hasDb)("a flow step without a model starts later runs (cinatra#
       error: "This key already names another run. Nothing was started or changed. Use another key.",
     }]);
     expect(await state(starter)).toEqual(beforeRepeat);
+  }, 120_000);
+
+  // The step calls through its own route, which gives the call the stored place of its run.
+  it("the agent of a team that a personal run starts stores both places; the same call finds it again, and the run of another place does not (cinatra#7659)", async () => {
+    const team = `team-later-start-${SUITE}`;
+    await sql(`INSERT INTO public."team" (id, name, slug, "organizationId", "createdAt") VALUES ($1, $1, $1, $2, now())`, [team, ORG]);
+    await sql(`INSERT INTO public."teamMember" (id, "teamId", "userId", "createdAt", role) VALUES ($1, $1, $2, now(), 'member')`, [team, PERSON]);
+    await import("@/lib/authz/owner-containment-resolver");
+    const packageName = `${LATER_AGENT}-step-of-a-team`;
+    await makeTemplate(packageName, { ownerLevel: "team", ownerId: team });
+    const organization = { tier: "organization", id: ORG };
+    const person = { tier: "user", id: PERSON };
+    const narrowed = { ...person, within: [{ tier: "team", id: team }] };
+    const stepAt = async (place: object[]) => {
+      const step = await flowStep(null);
+      await sql(`UPDATE "${SCHEMA}".agent_runs SET obo_ceiling = $2 WHERE id = $1`, [step.starter, JSON.stringify(place)]);
+      return step;
+    };
+    const [personal, started] = [await stepAt([person, organization]), await stepAt([organization, narrowed])];
+    const entry = { packageName, startAt: iso(Date.now() + HOUR), idempotencyKey: `${personal.starter}:task`, inputParams: {} };
+
+    const first = await personal.call([entry]);
+    expect(first).toMatchObject({ status: 200, body: { runs: [{ status: "armed" }] } });
+    const runId = first.body.runs![0]!.runId!;
+    const stored = (await runOf(runId)).oboCeiling;
+    expect(stored).toHaveLength(2);
+    expect(stored).toEqual(expect.arrayContaining([narrowed, organization]));
+    expect(await personal.call([entry])).toMatchObject({ status: 200, body: { runs: [{ runId, alreadyStarted: true }] } });
+
+    // The same person and key in a run that was narrowed from the team: a start of its own, and its own repeat.
+    const other = await started.call([entry]);
+    expect(other).toMatchObject({ status: 200, body: { runs: [{ status: "armed" }] } });
+    const otherId = other.body.runs![0]!.runId!;
+    expect(otherId).not.toBe(runId);
+    expect(await started.call([entry])).toMatchObject({ status: 200, body: { runs: [{ runId: otherId, alreadyStarted: true }] } });
+    expect([await personal.runs(), await started.runs()].map((rows) => rows.length)).toEqual([1, 1]);
   }, 120_000);
 
   it.each(["agent_runs", "agent_run_triggers"])("keeps a failed insert into %s private and tries both neighbors", async (table) => {

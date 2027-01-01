@@ -17,7 +17,7 @@ import "server-only";
 //     the write the same way it confines an MCP call of the run. As the model
 //     bridge does before it mints an OBO token, the stored ceiling must CONTAIN
 //     the chain re-derived from the run's locked template anchor and project
-//     launch (deriveOboCeilingChain / oboCeilingContains), or the write is
+//     launch (deriveOboCeilingChain / runPlaceHoldsAgent), or the write is
 //     refused.
 //
 // FAIL CLOSED: a run with no owner, no attempt at binding, an attempt that
@@ -32,7 +32,7 @@ import { createDashboardForRun } from "@cinatra-ai/dashboards/mcp";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
   deriveOboCeilingChain,
-  oboCeilingContains,
+  runPlaceHoldsAgent,
   type OboCeilingChain,
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { mintRunWriteAuthorityForMcp } from "@/lib/org-write/run-authority-mint";
@@ -120,7 +120,7 @@ export async function runDashboardCreate(params: {
         projectId: run.projectId ?? null,
       })
     : null;
-  if (!recomputed || !oboCeilingContains(ceiling as OboCeilingChain, recomputed)) {
+  if (!recomputed || !runPlaceHoldsAgent(ceiling as OboCeilingChain, recomputed)) {
     return { ok: false, status: 403, error: RUN_DASHBOARD_WRITE_UNPROVEN };
   }
   // The verifier reads the run row again and refuses unless the claimed
