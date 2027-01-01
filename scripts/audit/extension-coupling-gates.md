@@ -2543,8 +2543,12 @@ was empty when the check landed.
   commit; the `cinatra/oas.json` of each pack whose pinned `package.json` says
   `cinatra.kind` "agent"; in it, the tools each step names, through the step
   tools check's reader (`namedTools`: the tool list of each model step and the
-  `data.tool` of each passthrough step); for each step that names a tool of the
-  set, the run's own reader `findPublishingAncestor` (the top-level node that
+  `data.tool` of each passthrough step); a model step without a tool list gets
+  the whole toolbox, and it names a tool of the set when the tool's exact name
+  stands in a text of its `data.system` or `data.user`, with no letter, digit
+  or underscore directly before or after it, also in a sentence that tells the
+  model not to call it (such a step declares its tool list, cinatra#7458); for
+  each step that names a tool of the set, the run's own reader `findPublishingAncestor` (the top-level node that
   holds the step must declare `publishes: true` on a node of an action kind),
   and `metadata.cinatra.publishes` and `metadata.cinatra.riskClass` of the
   step's own ApiNodes. A step that names such a tool also fails when its own
@@ -2563,8 +2567,9 @@ was empty when the check landed.
   time; no pinned manifest carries it and the generated authorization
   inventory carries no outward mark, so the connectors' tools are judged by
   the connector stage below, not here. Not read: a
-  model step without a tool list (it gets the whole toolbox), the step's
-  toolbox, the inner name of `extension_tool`, a tool name that cannot be read
+  write that the prompt of a model step without a tool list asks for without
+  naming the tool, or whose tool name comes from an input at run time or from a
+  skill delivered to the step, the step's toolbox, the inner name of `extension_tool`, a tool name that cannot be read
   (the step tools check's finding), a connector's `passthroughStep`
   declaration (at run time such a step must be the publishing node itself),
   the flags of the nodes between a nested step and its top-level node (the key
@@ -2649,9 +2654,12 @@ landed.
   connector's write tools); a tool leaves that list by stating `outward`, and
   falls under this check from then on. A tool that states `outward: "none"` and
   acts outward passes (a deliberate false statement; the review of the
-  connector covers it). Not read here, as in the first stage: a model step
-  without a tool list (the four pinned agents that write into the CRM name their
-  tools in their prompt text and declare no list on those steps), the step's
+  connector covers it). As in the first stage, a model step without a tool list
+  names the tools that its written prompt names (cinatra#7458; the four pinned
+  agents that write into the CRM name their tools so, and those tools state
+  nothing today). Not read here, as in the first stage: a write that such a
+  prompt asks for without naming the tool, or whose tool name comes from an
+  input at run time or from a skill delivered to the step, the step's
   toolbox, the inner
   name of `extension_tool`, a connector's `passthroughStep` declaration, the
   flags of nodes between a nested step and its top-level node, a child agent's
