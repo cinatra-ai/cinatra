@@ -23,7 +23,7 @@ function entry(path, bytes) {
 }
 const tarball = (files) => gzipSync(Buffer.concat([...Object.entries(files).map(([path, text]) => entry(path, Buffer.from(text))), Buffer.alloc(1024)]));
 const manifest = (requestedHostPorts) =>
-  JSON.stringify({ name: "@example-org/sample", version: "0.1.0", cinatra: { kind: "connector", requestedHostPorts } });
+  JSON.stringify({ name: "@example-org/sample", version: "0.1.0", bugs: "https://example.com/issues", cinatra: { kind: "connector", requestedHostPorts } });
 const packed = (files, ports = ["nango"]) => tarball({ "package.json": manifest(ports), ...files });
 const hintsOf = async (bytes) => submissionHints(await readPackageTarball(bytes));
 
@@ -103,8 +103,9 @@ describe("the rights hint", () => {
     ["a number", 42],
     ["null", null],
     ["a text", "nango"],
-  ])("has nothing where `cinatra` is %s", async (_label, cinatra) => {
-    expect(await hintsOf(tarball({ "package.json": JSON.stringify({ name: "@example-org/sample", cinatra }), "register.mjs": "x.nango" }))).toEqual([]);
+  ])("has no rights hint where `cinatra` is %s", async (_label, cinatra) => {
+    // The package names no support address: that hint is the whole answer.
+    expect(await hintsOf(tarball({ "package.json": JSON.stringify({ name: "@example-org/sample", cinatra }), "register.mjs": "x.nango" }))).toEqual([{ code: "no_support_address" }]);
   });
 
   it("takes from the list of rights only the texts that name a port", async () => {
@@ -135,6 +136,7 @@ describe("a package built by the build of a release", () => {
         name: "@example-org/sample",
         version: "0.1.0",
         type: "module",
+        bugs: "https://example.com/issues",
         exports: { "./register": "./src/register.ts" },
         cinatra: { kind: "connector", serverEntry: "./register", requestedHostPorts: ["nango", "ui", "mcp", "secrets"] },
       }),

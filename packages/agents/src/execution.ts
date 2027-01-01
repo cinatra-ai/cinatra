@@ -1548,6 +1548,13 @@ export async function recoverProducedReviewHold(args: {
 }): Promise<void> {
   const { runId, run, recovery, authority } = args;
   const { withheld, attempt } = recovery;
+  const { stop } = recovery;
+  // A stop is tried again wherever the run stands now: it can be recorded already, and nobody was told.
+  if (stop) {
+    const attemptId = attempt?.executionAttemptId ?? null;
+    return recordStopOrTryLater({ runId, attemptId, attemptGeneration: stop.attemptGeneration, holdPark: args.park, holdChain: args.chain },
+      () => recordStopLater({ run: { id: runId, orgId: run.orgId }, stop, attemptId, authority: authority! }));
+  }
   // cinatra#6469: the end belongs to one attempt, and both writes below carry it. A run that waits is still at that end when
   // it waits at the same task in the same attempt: a delivery put it back there (`releaseClaimedRun`).
   const waits = run.status === "pending_approval" && attempt?.a2aTaskId !== undefined
@@ -1555,12 +1562,6 @@ export async function recoverProducedReviewHold(args: {
   if (attempt && run.status !== "running" && !waits) {
     console.log(`[produced-review-hold] run=${runId} is ${run.status} now — the later try of its attempt has nothing to do`);
     return;
-  }
-  const { stop } = recovery;
-  if (stop) {
-    const attemptId = attempt?.executionAttemptId ?? null;
-    return recordStopOrTryLater({ runId, attemptId, attemptGeneration: stop.attemptGeneration, holdPark: args.park, holdChain: args.chain },
-      () => recordStopLater({ run: { id: runId, orgId: run.orgId }, stop, attemptId, authority: authority! }));
   }
   const fence = !attempt ? {}
     : waits ? { waitGeneration: run.pauseGeneration }

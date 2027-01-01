@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { RECORDED_REL, REPO_ROOT, isLifecycleFile, placesIn, recordedGrowth, runCheck } from "../lifecycle-content-gate.mjs";
+import { PERMITS_REL, RECORDED_REL, REPO_ROOT, isLifecycleFile, permittedGrowth, placesIn, recordedGrowth, runCheck } from "../lifecycle-content-gate.mjs";
 import { requiredOnlyTree } from "../../ci/required-only-root-suite.mjs";
 import { envWithoutBase } from "./floor-base-fixture.mjs";
 
@@ -1604,4 +1604,119 @@ describe("the real tree", () => {
     expect(r.ok, text(r)).toBe(true);
     if (!requiredOnly) expect(r.counts.packsRead, text(r)).toBe(r.counts.pinned);
   }, 120_000);
+});
+
+// A count of list rows only shrinks. The one road up is a record beside the list
+// (the record road of floor-base-guard.mjs): it names the pack, the file, the old
+// and the new count, the issue and a reason, and allows that growth alone.
+describe("a recorded count of list rows grows only with its record", () => {
+  const PACK = "@example-org/plain-agent";
+  const FILE = "cinatra/oas.json";
+  const SECOND = { ...LIST_ROW, label: "More rows", input: "more" };
+  const counts = (count) => ({ ...EMPTY, flows: count ? [{ pack: PACK, file: FILE, count, issue: "cinatra#7909" }] : [] });
+  const record = (over = {}, row = {}) => ({
+    list: "flows",
+    row: { pack: PACK, file: FILE, from: 1, to: 2, issue: "cinatra#7909", ...row },
+    reason: "The second row feeds the call that takes its values from a list row.",
+    pr: 12,
+    ...over,
+  });
+  const permits = (...records) => ({ note: "fixture", permits: records });
+
+  /** A tree whose base records `base` list rows (with `baseRecords`) and whose change records `now` (with `records`). */
+  function grown({ base = 1, now = 2, baseRecords, records, code = [], rows = now === 2 ? [LIST_ROW, SECOND] : [LIST_ROW] } = {}) {
+    const at = makeRoot({ rows, recorded: counts(base) });
+    if (baseRecords) writeFile(join(at, PERMITS_REL), permits(...baseRecords));
+    git(at, "init", "-q");
+    git(at, "add", "-A", "--", ".", ":!extensions");
+    git(at, "commit", "-qm", "base");
+    writeFile(join(at, RECORDED_REL), { ...counts(now), code });
+    rmSync(join(at, PERMITS_REL), { force: true });
+    if (records) writeFile(join(at, PERMITS_REL), permits(...records));
+    return runCheck({ repoRoot: at, env: { ...envWithoutBase(), LIFECYCLE_CONTENT_BASE: "HEAD" } });
+  }
+
+  it("refuses the growth without a record", () => {
+    const r = grown();
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ flows ${PACK} :: ${FILE} (1 on the base, 2 now)`);
+  });
+
+  it("passes the growth its record names, and says so", () => {
+    const r = grown({ records: [record()] });
+    expect(r.ok, text(r)).toBe(true);
+    expect(text(r)).toContain(`ADDITION ABSORBED: flows ${PACK} :: ${FILE} (1 on the base, 2 now)`);
+  });
+
+  it.each([
+    ["another new count", { to: 3 }],
+    ["another old count", { from: 0 }],
+    ["another file", { file: "cinatra/other.json" }],
+    ["another pack", { pack: "@example-org/other-agent" }],
+  ])("refuses the growth when the record names %s", (_name, row) => {
+    const r = grown({ records: [record({}, row)] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain(`+ flows ${PACK} :: ${FILE} (1 on the base, 2 now)`);
+  });
+
+  it("refuses a record whose growth is not there", () => {
+    const r = grown({ base: 1, now: 1, records: [record()] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("orphan record");
+  });
+
+  it("refuses a record for a count the base already had", () => {
+    const r = grown({ base: 2, now: 2, records: [record()] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("this change does not add the row");
+  });
+
+  it("keeps a record, unchanged, while its count stands", () => {
+    const r = grown({ base: 2, now: 2, baseRecords: [record()], records: [record()] });
+    expect(r.ok, text(r)).toBe(true);
+  });
+
+  it("refuses a record that is altered or removed while its count stands", () => {
+    const altered = grown({ base: 2, now: 2, baseRecords: [record()], records: [record({ pr: 13 })] });
+    expect(altered.ok).toBe(false);
+    expect(text(altered)).toContain("the record is altered");
+    const removed = grown({ base: 2, now: 2, baseRecords: [record()] });
+    expect(removed.ok).toBe(false);
+    expect(text(removed)).toContain("the record is deleted");
+  });
+
+  it("refuses a record that stays after its growth is gone, and passes once it goes", () => {
+    const left = grown({ base: 2, now: 1, baseRecords: [record()], records: [record()] });
+    expect(left.ok).toBe(false);
+    expect(text(left)).toContain("orphan record");
+    const gone = grown({ base: 2, now: 1, baseRecords: [record()] });
+    expect(gone.ok, text(gone)).toBe(true);
+  });
+
+  it("takes a first row the same way, with 0 as the count on the base", () => {
+    const refused = grown({ base: 0, now: 1 });
+    expect(refused.ok).toBe(false);
+    expect(text(refused)).toContain(`+ flows ${PACK} :: ${FILE} (0 on the base, 1 now)`);
+    const passed = grown({ base: 0, now: 1, records: [record({}, { from: 0, to: 1 })] });
+    expect(passed.ok, text(passed)).toBe(true);
+  });
+
+  it("refuses a higher count under code also beside a record", () => {
+    const code = [{ file: "packages/agents/src/run-panel.tsx", what: "<pre>", count: 1, issue: "cinatra#7909" }];
+    const r = grown({ records: [record()], code });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("+ code ");
+    expect(text(r)).toContain("(0 on the base, 1 now)");
+  });
+
+  it("has no road for a count under code, and refuses a row of another form", () => {
+    expect(() => permittedGrowth({ file: "a", what: "<pre>", from: 1, to: 2, issue: "cinatra#7909" })).toThrow("exactly pack, file, from, to and issue");
+    expect(() => permittedGrowth(record({}, { to: 1 }).row)).toThrow('"to" is the higher one');
+    for (const issue of ["", "cinatra#0", "design#7909", "7909"]) {
+      expect(() => permittedGrowth(record({}, { issue }).row), issue).toThrow("cinatra#<n>");
+    }
+    const r = grown({ records: [record({ reason: "Needed." })] });
+    expect(r.ok).toBe(false);
+    expect(text(r)).toContain("needs a reason");
+  });
 });
