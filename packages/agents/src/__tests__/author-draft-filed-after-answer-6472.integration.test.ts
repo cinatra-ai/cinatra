@@ -180,8 +180,8 @@ async function waitingRun(story: Story = {}): Promise<Run> {
   const pauseSteps = await execution.compileMountedPauseSteps(run.flow, AUTHOR_AGENT);
   expect(pauseSteps, "the flow compiles, so its pause is stored with its form").toBeDefined();
   await admin.query(`INSERT INTO ${S}."agent_runs" (id, template_id, org_id, status, input_params, run_by, execution_attempt_id,
-      a2a_context_id, execution_deadline_at) VALUES ($1, $2, $3, 'running', '{}', $4, $5, $6, now() + interval '1 hour')`,
-    [run.id, story.template ?? "tpl-author", ORG, USER, run.attempt, run.ctx]);
+      a2a_context_id, execution_deadline_at, obo_ceiling) VALUES ($1, $2, $3, 'running', '{}', $4, $5, $6, now() + interval '1 hour', $7)`,
+    [run.id, story.template ?? "tpl-author", ORG, USER, run.attempt, run.ctx, JSON.stringify([{ tier: "organization", id: ORG }])]);
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.id, executionAttemptId: run.attempt, authority: AUTHORITY,
     policy: serde.createRunStepToolPolicy({ contextId: run.ctx, rawSource: run.flow }), pauseSteps });
   if (!story.draftMade) await modelAnswers(run, story.draft ?? DRAFT);
