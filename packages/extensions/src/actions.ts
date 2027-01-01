@@ -782,6 +782,7 @@ export async function reinstallLatestExtensionPackage(
       typeId,
       { registryUrl: "", packageName, version: latestVersion },
       actor,
+      { reinstall: true },
     );
     // Step 2: install at the latest resolved version, AT THE PRIOR ROW'S ANCHOR
     try {

@@ -52,6 +52,8 @@ export default defineConfig({
       "src/lib/__tests__/install-semantics-write-path.integration.test.ts",
       "src/lib/__tests__/integration/tool-result-records-read.integration.test.ts",
       "src/lib/__tests__/install-semantics-agent-place.integration.test.ts",
+      // cinatra#7661: whom a run belongs to, from the place its agent is installed for.
+      "src/lib/__tests__/run-owner.integration.test.ts",
       "src/lib/__tests__/install-semantics-connector-substrate.integration.test.ts",
       "src/lib/__tests__/install-semantics-lifecycle-row-identity.integration.test.ts",
       "src/lib/__tests__/install-semantics-reanchor.integration.test.ts",
