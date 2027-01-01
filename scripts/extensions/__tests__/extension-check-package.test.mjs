@@ -211,6 +211,8 @@ describe("the extension check package stands alone", () => {
     for (const [name, value] of Object.entries(written)) expect(value, name).toEqual(live[name]);
     const rules = readFileSync(join(PACKAGE_DIR, "src", "conformance-rules.mjs"), "utf8");
     for (const [, name] of rules.matchAll(/\brules\??\.([A-Za-z]+)/g)) {
+      // A record of the application, which the caller gives; without it the rule takes none.
+      if (name === "hiddenInputsFilledByCallers") continue;
       expect(Object.keys(written), name).toContain(name);
     }
   });
