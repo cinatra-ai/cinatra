@@ -773,6 +773,9 @@ export async function reinstallLatestExtensionPackage(
     // installed) keeps the dispatcher's actor-derived anchor, byte-identically
     // to the pre-#2698 path.
     const priorRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
+    // The new package is fetched and checked before the uninstall: a refused one leaves the installed version.
+    const { withPackageReadBeforeReinstall } = await import("@/lib/extension-reinstall-check");
+    return await withPackageReadBeforeReinstall({ packageName, version: latestVersion, kind: typeId }, async () => {
     // Step 1: uninstall (archive or hard-delete per predicate)
     await extensionRegistry.uninstall(
       typeId,
@@ -802,6 +805,7 @@ export async function reinstallLatestExtensionPackage(
       };
     }
     return { success: true };
+    });
     });
   } catch (err) {
     return {
