@@ -650,12 +650,54 @@ function withoutRefusalReasons(
   };
 }
 
+/** How the key of a connection to a vendor account begins (marketplace#519). */
+const CONNECTION_KEY_PREFIX = "cmk_";
+
+/** The JSON body of an HTTP refusal; empty where there is none. */
+function refusalBody(err: SdkHttpError): { code?: unknown; error?: { code?: unknown } } {
+  try {
+    return JSON.parse(String((err.data as { text?: unknown } | undefined)?.text)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * True where a call with the key of a connection was refused before anything of
+ * it ran, so that one repeat can do nothing twice:
+ * - 404 with the JSON-RPC code -32005: the session is not known. The
+ *   marketplace checks it before it routes a request to a tool.
+ * - 503 while connecting: no tool was called yet.
+ * - 503 with the marketplace's code for "try again": it gives that at the entry
+ *   of its route, before any tool runs. Another 503 may come after the call did
+ *   its work, and is not repeated.
+ */
+function refusedBeforeAnythingRan(err: unknown): boolean {
+  if (!(err instanceof SdkHttpError)) return false;
+  if (err.status === 404) return refusalBody(err).error?.code === -32005;
+  if (err.status !== 503) return false;
+  return failedBeforeCall.has(err) || refusalBody(err).code === "cinatra.temporarily_unavailable";
+}
+
+/** {@link callMarketplaceToolOnce}, repeated once for a connection where that is safe. */
+async function callMarketplaceTool<TOutput>(
+  ...call: Parameters<typeof callMarketplaceToolOnce>
+): Promise<TOutput> {
+  try {
+    return await callMarketplaceToolOnce<TOutput>(...call);
+  } catch (err) {
+    const [, , opts] = call;
+    if (!opts.token?.startsWith(CONNECTION_KEY_PREFIX) || !refusedBeforeAnythingRan(err)) throw err;
+    return callMarketplaceToolOnce<TOutput>(...call);
+  }
+}
+
 /**
  * Connect, call one tool, parse the result, close. Prefers `structuredContent`
  * (clean JSON) and falls back to the first text content parsed as JSON — the
  * same envelope handling as the Drupal MCP client.
  */
-async function callMarketplaceTool<TOutput>(
+async function callMarketplaceToolOnce<TOutput>(
   abilityKey: string,
   args: Record<string, unknown>,
   opts: HttpMarketplaceClientOptions,
