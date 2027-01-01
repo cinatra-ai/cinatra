@@ -104,7 +104,7 @@ describe("enforceRunAccess — OBO scope-ceiling (W2/#1051)", () => {
       source: "ui",
     };
     await expect(
-      enforceRunAccess(run, humanActor, "read"),
+      enforceRunAccess(run, humanActor, "read", undefined, async () => "member" as const),
     ).resolves.toBeUndefined();
   });
 });
