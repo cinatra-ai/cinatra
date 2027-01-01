@@ -50,7 +50,7 @@ const SLOT_BASE: AgentContextSlot = {
   slotId: "offeringContext",
   acceptedArtifactExtensions: [
     "@example/buyer-profile-artifact",
-    "@cinatra-ai/marketing-strategy-artifact",
+    "@example/house-plan-artifact",
   ],
   selectionMode: "interactive",
   resolutionMode: "accumulate",
@@ -261,7 +261,7 @@ describe("resolveContextSlot — accumulate mode (narrow→broad ordering)", () 
         owner_id: "team-1",
         visibility: "team",
         semantic_assertion_id: "sa-team",
-        extension: "@cinatra-ai/marketing-strategy-artifact",
+        extension: "@example/house-plan-artifact",
         representation_revision_id: "rep-team-1",
         revision: 1,
       },

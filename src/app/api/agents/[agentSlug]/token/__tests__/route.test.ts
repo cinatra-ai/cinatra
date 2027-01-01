@@ -46,7 +46,7 @@ vi.mock("@/lib/generated/extensions.server", () => ({
   GENERATED_WIDGET_STREAM_AGENTS: {
     "wordpress-content-editor": {
       load: async () => ({}),
-      packageName: "@cinatra-ai/wordpress-mcp-connector",
+      packageName: "@example/site-connector",
       factory: "createWordPressWidgetChatTool",
       label: "WordPress",
       subjectNoun: "post",

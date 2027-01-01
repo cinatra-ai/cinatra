@@ -76,6 +76,7 @@ import pytest
 
 pytest.importorskip("wayflowcore")
 
+import waiting_calls  # noqa: E402
 import httpx  # noqa: E402 — wayflowcore brings it
 
 BRIDGE_TOKEN = "declared-failure-test-token"
@@ -113,6 +114,9 @@ class _CountingBridge:
         if request.url.path == "/api/agents/waiting-conversation":
             # cinatra#5989: the service's own call, never a step's. This host keeps nothing.
             return httpx.Response(404)
+        if request.url.path == waiting_calls.HOST_PATH:
+            # cinatra#6469: the service's own question after an AI step. No step here leaves a waiting call.
+            return httpx.Response(200, json={"waiting": False})
         request.read()
         self.requests.append(request)
         if self.script:
@@ -173,6 +177,7 @@ def _patch_loader(
         monkeypatch.setenv("CINATRA_CONTEXT_ATTEST_KEY", attest_key)
 
     agent_loader._patch_api_call_step_bridge_token()
+    agent_loader._patch_input_step_asks_for_waiting_calls()
     assert getattr(ApiCallStep._execute_request, "__cinatra_patched__", False)
     return ApiCallStep
 
@@ -209,7 +214,11 @@ def _run_step(
     base_url: str = APP_BASE_URL,
     **step_kwargs: Any,
 ) -> Any:
-    step = _make_step(api_call_step, path, base_url, **step_kwargs)
+    return _visit(_make_step(api_call_step, path, base_url, **step_kwargs))
+
+
+def _visit(step: Any) -> Any:
+    """One visit of the step object: a flow that comes back to a step runs the same object again."""
     with warnings.catch_warnings():
         # WayFlow warns about allow_insecure_http; the test host is plain http.
         warnings.simplefilter("ignore")
@@ -369,6 +378,45 @@ def test_every_other_failed_answer_keeps_three_tries(
 
     assert len(bridge.requests) == 3
     assert str(raised.value).startswith("error executing POST request to ")
+
+
+def test_wayflows_own_retries_carry_one_step_call_id_and_the_next_visit_another(
+    monkeypatch: pytest.MonkeyPatch, bridge: _CountingBridge
+) -> None:
+    """cinatra#6469: the real step's three tries of one visit send one signed id;
+    a second visit of the same step sends another one."""
+    from types import MappingProxyType
+
+    import agent_loader
+
+    bridge.status = 500
+    bridge.body = {"error": "busy"}
+    step_class = _patch_loader(monkeypatch, APP_BASE_URL, attest_key="step-call-test-key")
+    source = {name: "a" * 64 for name in ("sourceSha256", "executedSourceSha256", "declarationSourceSha256")}
+    resets = [
+        (var, var.set(value))
+        for var, value in (
+            (agent_loader._WAYFLOW_CONTEXT_ID, "ctx-step-call"),
+            (agent_loader._WAYFLOW_EXECUTION_ATTEMPT, "attempt-step-call"),
+            (agent_loader._WAYFLOW_EXECUTED_SOURCE, MappingProxyType(source)),
+        )
+    ]
+    step = _make_step(step_class)
+    try:
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                _visit(step)
+    finally:
+        for var, token in resets:
+            var.reset(token)
+    sent = [
+        (r.headers.get("x-cinatra-step-call"), r.headers.get("x-cinatra-step-call-attestation"))
+        for r in bridge.requests
+    ]
+    assert len(sent) == 6 and all(call and signed for call, signed in sent)
+    assert len(set(sent[:3])) == 1, "the tries of one visit are one step call"
+    assert len(set(sent[3:])) == 1
+    assert sent[0][0] != sent[3][0], "another visit is another step call"
 
 
 def test_the_stop_covers_a_bridge_call_to_any_host(
@@ -844,6 +892,7 @@ def test_a_patch_made_with_no_token_gives_way_to_a_later_patch_with_the_token(
 
     monkeypatch.setenv("CINATRA_BRIDGE_TOKEN", BRIDGE_TOKEN)
     agent_loader._patch_api_call_step_bridge_token()
+    agent_loader._patch_input_step_asks_for_waiting_calls()
     with_token = step_class._execute_request
 
     # Replaced over the same original, not chained on top of the first wrapper.
@@ -858,6 +907,7 @@ def test_a_patch_made_with_no_token_gives_way_to_a_later_patch_with_the_token(
     # A later call with the token unset leaves the wrapper that holds the token alone.
     monkeypatch.delenv("CINATRA_BRIDGE_TOKEN")
     agent_loader._patch_api_call_step_bridge_token()
+    agent_loader._patch_input_step_asks_for_waiting_calls()
     assert step_class._execute_request is with_token
 
 
@@ -1223,10 +1273,12 @@ STEP_HEADERS = [
     "x-cinatra-step-attestation",
     "x-cinatra-step-node",
 ]
+# cinatra#6469: the signed id of one visit of a model step, on the model bridge only.
+STEP_CALL_HEADERS = ["x-cinatra-step-call", "x-cinatra-step-call-attestation"]
 CONTEXT_HEADERS = ["x-cinatra-context-attestation", "x-cinatra-context-node"]
 HEADERS_OF = {
     PASSTHROUGH: sorted(ROUTE_HEADERS + STEP_HEADERS),
-    LLM_BRIDGE: sorted(ROUTE_HEADERS + STEP_HEADERS + ["x-cinatra-run-token"]),
+    LLM_BRIDGE: sorted(ROUTE_HEADERS + STEP_HEADERS + STEP_CALL_HEADERS + ["x-cinatra-run-token"]),
     CONTEXT_FINALIZE: sorted(ROUTE_HEADERS + CONTEXT_HEADERS + ["x-cinatra-run-token"]),
 }
 
@@ -1536,19 +1588,43 @@ def _model_step_chain_flow(cut_edge: bool = False) -> Dict[str, Any]:
     }
 
 
-def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
+def _end_data(result: Dict[str, Any]) -> Dict[str, Any]:
     """The end-node outputs the runtime handed the host with a finished task: the one data
     part of the task's history under the sentinel key."""
     import agent_loader
 
     found = [
-        part["data"][agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+        part["data"]
         for message in result.get("history", [])
         for part in message.get("parts", [])
         if part.get("kind") == "data" and agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL in part.get("data", {})
     ]
     assert len(found) == 1, result
     return found[0]
+
+
+def _end_outputs(result: Dict[str, Any]) -> Dict[str, Any]:
+    import agent_loader
+
+    data = _end_data(result)
+    outputs = data[agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL]
+    assert data[agent_loader.CINATRA_ENDNODE_OUTPUT_NAMES] == sorted(outputs)
+    return outputs
+
+
+def test_finished_task_omits_unknown_output_names(
+    bridge: _CountingBridge, mounted: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agent_loader
+
+    bridge.script = [(200, ROUTE_RESPONSE), (200, {"reply": SECOND_ANSWER})]
+    run = mounted(_model_step_chain_flow())
+    monkeypatch.setattr(agent_loader, "_endnode_output_names", lambda *_: None)
+    assert run.send("start") == "completed"
+
+    data = _end_data(run.result)
+    assert data[agent_loader.CINATRA_ENDNODE_OUTPUTS_SENTINEL] == {"answer": MODEL_ANSWER, "reply": SECOND_ANSWER}
+    assert agent_loader.CINATRA_ENDNODE_OUTPUT_NAMES not in data
 
 
 def test_a_model_steps_answer_reaches_the_next_step_and_the_end_of_the_run(

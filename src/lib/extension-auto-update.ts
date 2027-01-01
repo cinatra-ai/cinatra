@@ -9,7 +9,7 @@ import "server-only";
 // `src/lib/background-jobs-registry.ts` for the recurring-loop handler + the
 // boot-registered runner slot — the extension-store-gc-reap pattern). Each
 // cycle reads the cached update read model for the installed extensions (the
-// SAME source the /configuration/extensions indicator consumes,
+// SAME source the /configuration/extensions/installations indicator consumes,
 // `readUpdateModelForInstalled`), computes eligible update candidates, and
 // executes them through the SAME dispatch a manual update takes — the
 // dependency planner/batch with `rootAction:"update"` on the non-gatekept
@@ -122,7 +122,7 @@ import "server-only";
 // resolver now returns the persistent DB-backed
 // `ExtensionUpdateReadModelStore` adapter (#1041, PR #1310 —
 // `getExtensionUpdateReadModelStore`), the SAME process-cached store the
-// /configuration/extensions indicator reads. The `read-model-unwired`
+// /configuration/extensions/installations indicator reads. The `read-model-unwired`
 // path is KEPT fail-honest: a deployment whose injected resolver yields null
 // still reports `readModelWired:false` loudly with every scanned row skipped
 // as `read-model-unwired` — never a falsely-empty "up to date" run.
@@ -413,7 +413,7 @@ export function buildDefaultExtensionAutoUpdateDeps(): ExtensionAutoUpdateDeps {
     },
     resolveUpdateReadModelStore: async () => {
       // #1042 wire-up: the persistent DB-backed adapter (#1041, PR #1310) —
-      // the SAME process-cached store the /configuration/extensions indicator
+      // the SAME process-cached store the /configuration/extensions/installations indicator
       // reads, so the loop and the UI agree on update availability. Lazy so
       // this module never drags the pooled-DB import graph at load time.
       const { getExtensionUpdateReadModelStore } = await import(

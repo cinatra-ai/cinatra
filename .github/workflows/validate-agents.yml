@@ -29,6 +29,8 @@ on:
       - 'package.json'
       - 'packages/agents/src/validate-agent-json.ts'
       - 'packages/agents/src/validate-oas-runtime-invariants.ts'
+      # Rules of the two validators above that stand in the shared check package:
+      - 'packages/extensions/check/src/**'
       - 'packages/agents/src/__tests__/oas-runtime-invariants.test.ts'
       # cinatra#2140 — the WayFlow standalone-mount guard job below builds this
       # image and runs these suites against the pinned tree, so the loader, its
@@ -79,6 +81,8 @@ on:
       - 'package.json'
       - 'packages/agents/src/validate-agent-json.ts'
       - 'packages/agents/src/validate-oas-runtime-invariants.ts'
+      # Rules of the two validators above that stand in the shared check package:
+      - 'packages/extensions/check/src/**'
       - 'packages/agents/src/__tests__/oas-runtime-invariants.test.ts'
       # cinatra#2140 — the WayFlow standalone-mount guard job below builds this
       # image and runs these suites against the pinned tree, so the loader, its
@@ -120,9 +124,9 @@ concurrency:
 # the runner services on the box carry today.
 # Enforced by scripts/audit/vitest-worker-cap.mjs.
 env:
-  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
-  # fails and the checkout action tries it again.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  # End a git transfer that stays under 1000 bytes a second for 60 seconds, so
+  # that a dead fetch fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "60"
   VITEST_MAX_WORKERS: "3"
 

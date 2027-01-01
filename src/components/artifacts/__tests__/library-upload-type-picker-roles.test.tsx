@@ -48,8 +48,8 @@ vi.mock("@/app/artifacts/upload-typing-actions", () => ({
     mime: "text/markdown",
     types: [
       {
-        objectTypeId: "@cinatra-ai/blog-idea-artifact:blog-idea",
-        extension: "@cinatra-ai/blog-idea-artifact",
+        objectTypeId: "@example/topic-idea-artifact:blog-idea",
+        extension: "@example/topic-idea-artifact",
         displayName: "Blog idea",
         extensionLabel: "Blog Idea Artifact",
       },
@@ -88,7 +88,7 @@ class FiledUploadRequest {
   }
 }
 
-const IDEA_NAME = "Blog idea @cinatra-ai/blog-idea-artifact:blog-idea Blog Idea Artifact";
+const IDEA_NAME = "Blog idea @example/topic-idea-artifact:blog-idea Blog Idea Artifact";
 const POST_NAME = "Post @example/field-note-artifact:post Blog Post Artifact";
 
 async function openPicker(): Promise<HTMLElement> {
@@ -174,7 +174,7 @@ describe("cinatra#3783 — the type picker's entries are selectable by role", ()
     expect(entries.map((e) => e.getAttribute("data-slot"))).toEqual(["command-item", "command-item"]);
     expect(entries.every((e) => list.contains(e))).toBe(true);
     expect(entries.map((e) => e.textContent)).toEqual([
-      "Blog idea @cinatra-ai/blog-idea-artifact:blog-ideaBlog Idea Artifact",
+      "Blog idea @example/topic-idea-artifact:blog-ideaBlog Idea Artifact",
       "Post @example/field-note-artifact:postBlog Post Artifact",
     ]);
     // The dialog is named by its own title, a heading (CommandDialog draws it

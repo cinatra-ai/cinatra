@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { AlertTriangle } from "lucide-react";
+import { OctagonXIcon } from "lucide-react";
 
 import { Main } from "@/components/layout/main";
 import { PageContent } from "@/components/page-content";
@@ -37,7 +37,7 @@ export default function ArtifactDetailError({
     <Main className="min-h-screen">
       <PageContent className="flex flex-col gap-6 pb-8 pt-8">
         <Alert variant="destructive" data-testid="artifact-detail-error-boundary">
-          <AlertTriangle aria-hidden="true" />
+          <OctagonXIcon aria-hidden="true" />
           <AlertTitle>This view could not be rendered</AlertTitle>
           <AlertDescription>
             Something went wrong drawing this artifact. Try again, or open it in

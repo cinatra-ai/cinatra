@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as guard from "../lib/floor-base-guard.mjs";
 import { deriveFingerprint } from "../artifact-ui-boundary-gate.mjs";
 import {
@@ -44,6 +44,8 @@ import {
   makeFloorRepo,
   makeOneCommitCheckout,
   withGitSpy,
+  withRecordedFetchLimits,
+  withStalledGit,
 } from "./floor-base-fixture.mjs";
 
 const FLOOR = "scripts/audit/demo.floor.json";
@@ -642,6 +644,25 @@ describe("the guard's fetch is anonymous", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("a fetch that runs into its time limit", () => {
+  it("is ended with SIGTERM at the limit, on both attempts, and a lock of another process stays", async () => {
+    const f = makeOneCommitCheckout({ base: { [FLOOR]: { counts: { a: 1 } } }, head: { [FLOOR]: { counts: { a: 1 } } } });
+    fixtures.push(f);
+    const lock = join(f.root, ".git", "shallow.lock");
+    writeFileSync(lock, "another process");
+    let stalled;
+    const limits = await withRecordedFetchLimits(vi, async () => {
+      const reloaded = await import("../lib/floor-base-guard.mjs");
+      stalled = withStalledGit(() => reloaded.fetchBaseCommit({ repoRoot: f.root, commit: "1".repeat(40), timeoutMs: 3_210 }));
+    });
+    const { result, lines } = stalled;
+    expect(limits).toEqual([3_210, 3_210]);
+    expect(lines).toEqual(["fetch", "TERM", "fetch", "TERM"]);
+    expect(result).toMatchObject({ ok: false, attempts: 2 });
+    expect(readFileSync(lock, "utf8")).toBe("another process");
+  }, 90_000);
 });
 
 describe("the record road — the shared reader", () => {

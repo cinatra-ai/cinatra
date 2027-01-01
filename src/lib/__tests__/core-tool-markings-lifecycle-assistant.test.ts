@@ -1,15 +1,16 @@
 /**
  * Core's own tools declare the five markings with these values (cinatra#6471, fifth
  * stage: lifecycle cards and gates, assistant threads, chat mentions, triggers, the
- * connector inventory, appointment schedules and the blog post update).
+ * connector inventory and appointment schedules).
  *
  * scripts/audit/tool-markings-gate.mjs checks that a tool declares the markings, not that
  * they are true. This file pins the value each tool was reviewed with, as the
  * registrations make them: a changed value, a missing `annotations` object or a new tool
  * of these registries fails until the table is changed with it.
  */
-// red-first-expect: to strictly equal
-// red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
+// red-first-expect: expected undefined to be false
+import { existsSync } from "node:fs";
+
 import { describe, expect, it, vi } from "vitest";
 
 // Only the registrations are read, no handler is called: the sign-in modules, which need
@@ -23,7 +24,6 @@ vi.mock("@/lib/auth-session", () => ({
 
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, planPrimitiveRegistration } from "@cinatra-ai/mcp-server/capability-plan";
 import { createAssistantMcpModule } from "@/lib/assistant-mcp";
-import { registerBlogContentPrimitives } from "@/lib/blog/mcp/registry";
 import { createConnectorInventoryMcpModule } from "@/lib/connector-inventory-mcp";
 import { registerBoundScreenFillPrimitive } from "@/lib/lifecycle/bound-screen-fill-mcp";
 import { registerLentActionPrimitive } from "@/lib/lifecycle/lent-action-mcp";
@@ -59,7 +59,7 @@ const LIFECYCLE: Register[] = [
   registerNamedAgentStartPrimitive,
 ];
 const CONVERSATION: Register[] = [createAssistantMcpModule().registerCapabilities, registerChatPrimitives];
-const OTHER: Register[] = [registerTriggerPrimitives, createConnectorInventoryMcpModule().registerCapabilities, registerBlogContentPrimitives];
+const OTHER: Register[] = [registerTriggerPrimitives, createConnectorInventoryMcpModule().registerCapabilities];
 
 /** A tool that only reads this instance's own store. */
 const reads = (title: string) => ({ title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
@@ -97,26 +97,31 @@ describe("the markings of core's lifecycle, assistant, mention, trigger and sing
     });
   });
 
-  it("the trigger tools, the connector reads and the blog post update", () => {
+  it("the blog tool registry file is gone (cinatra#4862)", () => {
+    expect(existsSync(new URL("../blog/mcp/registry.ts", import.meta.url))).toBe(false);
+  });
+
+  it("the trigger tools and the connector reads", () => {
     expect(markingsOf(...OTHER)).toStrictEqual({
       trigger_config_get: reads("Read a run's trigger"),
       trigger_config_set: writes("Set a run's trigger", "destructiveHint", "openWorldHint"),
       trigger_config_delete: writes("Delete a run's trigger", "destructiveHint", "idempotentHint", "openWorldHint"),
       connector_inventory_list: reads("List connectors"),
       appointment_schedules_list: writes("List booking pages", "destructiveHint", "idempotentHint"),
-      blog_post_update: writes("Update a blog post", "destructiveHint"),
     });
   });
 
-  it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
+  it("a core tool's chat class and the rest of its plan, apart from onlyReads, are the same with and without the markings", () => {
     const all = registrationsOf(...LIFECYCLE, ...CONVERSATION, ...OTHER);
-    expect(Object.keys(all)).toHaveLength(18);
+    expect(Object.keys(all)).toHaveLength(17);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const [name, config] of Object.entries(all)) {
       const { annotations: _markings, ...unmarked } = config;
-      expect(planPrimitiveRegistration({ name, config, order: 0, host }), name).toStrictEqual(
-        planPrimitiveRegistration({ name, config: unmarked, order: 0, host }),
-      );
+      // The marking's own answer (`onlyReads`, cinatra#6459) is no part of the chat class.
+      const { onlyReads: _reads, ...plan } = planPrimitiveRegistration({ name, config, order: 0, host });
+      const { onlyReads, ...unmarkedPlan } = planPrimitiveRegistration({ name, config: unmarked, order: 0, host });
+      expect(onlyReads, name).toBe(false);
+      expect(plan, name).toStrictEqual(unmarkedPlan);
     }
   });
 });

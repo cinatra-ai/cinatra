@@ -11,7 +11,7 @@ import {
   GRAPHITI_PROJECTION_REPAIR_LOOP_JOB_ID,
   ARTIFACT_PROVIDER_CACHE_EVICT_LOOP_JOB_ID,
   AUDIT_RETENTION_ENFORCE_LOOP_JOB_ID,
-  LITELLM_PRICING_SYNC_LOOP_JOB_ID,
+  MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID,
   MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID,
   VENDOR_APPLICATION_STATE_RECONCILE_LOOP_JOB_ID,
   PM_SCHEDULE_RECONCILE_LOOP_JOB_ID,
@@ -705,6 +705,8 @@ export function isValidJobAuthorityMetadata(
   }
 }
 
+const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
 /**
  * Shared recurring-loop helper (cinatra#304; error policy hardened cinatra#849).
  *
@@ -742,8 +744,8 @@ export async function runRecurringLoop(args: {
   job: Job;
   /** Canonical loop jobId. Any other id runs once and does NOT reschedule. */
   loopJobId: string;
-  /** Base delay until the next cycle, in milliseconds. */
-  delayMs: number;
+  /** Asked after each cycle. If it throws, retry in a week. */
+  delayMs: number | (() => number | Promise<number>);
   /** Human label for the cycle-failed / re-delay-failed log lines. */
   label: string;
   /** The work to run this cycle. May throw — the helper reports + re-delays. */
@@ -776,10 +778,17 @@ export async function runRecurringLoop(args: {
   if (String(job.id ?? "") !== loopJobId) {
     return;
   }
+  let nextDelay: number;
+  try {
+    nextDelay = typeof delayMs === "function" ? await delayMs() : delayMs;
+  } catch (err) {
+    console.warn(`[${label}] could not determine delay, retrying in a week:`, err);
+    nextDelay = ONE_WEEK_MS;
+  }
   try {
     // Re-delay the active canonical job in place. moveToDelayed needs
     // job.token to release the active slot.
-    await job.moveToDelayed(Date.now() + delayMs, job.token);
+    await job.moveToDelayed(Date.now() + nextDelay, job.token);
   } catch (rescheduleErr) {
     console.warn(`[${label}] re-delay failed:`, rescheduleErr);
     return;
@@ -1017,74 +1026,28 @@ const looseObject = () => z.object({}).passthrough();
 export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
   // `BLOG_POST_IDEA_GENERATION` and `BLOG_POST_DRAFT_GENERATION` handlers are
   // retired; replacements live in `blog-pipeline-agent`.
-  [BACKGROUND_JOB_NAMES.BLOG_POST_WORDPRESS_DRAFT_CREATION]: {
-    // Writes org-tagged `objects` rows via writeStore (store.ts:903,:1291) +
-    // notification; external WordPress REST. Org from the enqueuer actor
-    // context (store.ts:785).
-    authority: {
-      authorityKind: "originating-actor",
-      actorSource: "enqueuer-actor-context",
-      orgExtractor: { source: "actor-context" },
-      capabilities: ["content.write"],
-    },
-    payloadSchema: z
-      .object({
-        projectId: z.string(),
-        postId: z.string(),
-        wordpressInstanceId: z.string(),
-      })
-      .passthrough(),
-    async handle(job, jobId) {
-      const { runWordPressDraftCreationJob } = await import("@/lib/blog");
-      await runWordPressDraftCreationJob(
-        job.data as { projectId: string; postId: string; wordpressInstanceId: string },
-        jobId,
-      );
-    },
-  },
   // `BLOG_POST_LINKEDIN_DRAFT_CREATION` handler is retired; the replacement is
   // `blog-linkedin-writer-agent` `linkedin_flow`.
-  [BACKGROUND_JOB_NAMES.BLOG_POST_LINKEDIN_DRAFT_PUBLISH]: {
-    // Same writeStore path (store.ts:968,:1540); external LinkedIn publish.
-    // Org from the enqueuer actor context (store.ts:785).
-    authority: {
-      authorityKind: "originating-actor",
-      actorSource: "enqueuer-actor-context",
-      orgExtractor: { source: "actor-context" },
-      capabilities: ["content.write"],
-    },
-    payloadSchema: z
-      .object({
-        projectId: z.string(),
-        postId: z.string(),
-        draftId: z.string(),
-      })
-      .passthrough(),
-    async handle(job, jobId) {
-      const { runLinkedInDraftPublishJob } = await import("@/lib/blog");
-      await runLinkedInDraftPublishJob(
-        job.data as { projectId: string; postId: string; draftId: string },
-        jobId,
-      );
-    },
-  },
-  [BACKGROUND_JOB_NAMES.LITELLM_PRICING_SYNC]: {
-    // Upserts platform `model_pricing` only (no org column). External GitHub fetch.
+  [BACKGROUND_JOB_NAMES.MODEL_PRICE_LIST_SYNC]: {
+    // Reads the installed provider and stores platform prices and the list record.
     authority: { authorityKind: "no-org-write", actorSource: "none" },
     payloadSchema: looseObject(),
     async handle(job) {
-      const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+      const ONE_HOUR_MS = 60 * 60 * 1000;
       await runRecurringLoop({
         job,
-        loopJobId: LITELLM_PRICING_SYNC_LOOP_JOB_ID,
-        delayMs: ONE_WEEK_MS,
-        label: "litellm-sync",
+        loopJobId: MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID,
+        delayMs: async () => {
+          const { hasStoredPriceList } = await import("@cinatra-ai/metric-cost-api");
+          return hasStoredPriceList() ? ONE_WEEK_MS : ONE_HOUR_MS;
+        },
+        label: "price-list-sync",
         run: async () => {
           // Cycle errors propagate to runRecurringLoop, which reports them to
           // the error reporter and always re-delays (cinatra#849).
-          const { runLiteLlmPricingSyncJob } = await import("@cinatra-ai/metric-cost-api");
-          const result = await runLiteLlmPricingSyncJob(job.data as Record<string, never>);
-          console.log("[litellm-sync] BullMQ job complete:", result);
+          const { runPriceListSyncJob } = await import("@cinatra-ai/metric-cost-api");
+          const result = await runPriceListSyncJob(job.data as Record<string, never>);
+          console.log("[price-list-sync] BullMQ job complete:", result);
         },
       });
     },
@@ -2376,86 +2339,11 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
     },
   },
   [BACKGROUND_JOB_NAMES.MARKETPLACE_CATALOG_SYNC]: {
-    // Primary effect is external HTTP (marketplace POST + Verdaccio reads); the
-    // ONLY local write is `extension_update_read_model` upsert — package_name-
-    // keyed, NO org_id. Single-package admin-Approve enqueue carries HumanUser
-    // attribution.
-    authority: {
-      authorityKind: "no-org-write",
-      actorSource: "enqueuer-attribution-only",
-    },
-    payloadSchema: z
-      .object({
-        packageName: z.string().optional(),
-        packageVersion: z.string().optional(),
-      })
-      .passthrough(),
+    // Reads the registry; the only write is the `extension_update_read_model`
+    // upsert — package_name-keyed, NO org_id.
+    authority: { authorityKind: "no-org-write", actorSource: "none" },
+    payloadSchema: looseObject(),
     async handle(job) {
-      // Reconciles the Verdaccio registry → marketplace catalog. Two modes
-      // determined by the job payload shape:
-      //   - Full sweep (no `packageName`): walks every package the registry
-      //     exposes and syncs each one's metadata + README into the
-      //     marketplace catalog. Logs per-package failures but does NOT throw
-      //     on individual rejections — the next periodic sweep retries
-      //     naturally. Self-reschedules at 1h. Top-level errors (Verdaccio
-      //     unavailable, marketplace token missing) are caught and logged so
-      //     the canonical loop ALWAYS re-delays (matching
-      //     audit-retention-enforce + the BullMQ perpetual-loop doctrine).
-      //   - Single-package (`{ packageName, packageVersion }`): fast freshness
-      //     path enqueued from the admin Approve action. Throws on failure so
-      //     BullMQ's retry/backoff kicks in.
-      const payload = (job.data ?? {}) as {
-        packageName?: string;
-        packageVersion?: string;
-      };
-      const singlePackageMode =
-        typeof payload.packageName === "string" && payload.packageName !== "";
-
-      // Single-package mode: run the work, throw on any failure so BullMQ
-      // retries the one-shot via attempts/backoff. Does NOT wrap in try/catch
-      // and does NOT self-reschedule.
-      if (singlePackageMode) {
-        const { buildMarketplaceSyncDeps } = await import("@/lib/marketplace-sync-deps");
-        const deps = await buildMarketplaceSyncDeps({
-          packageName: payload.packageName,
-          packageVersion: payload.packageVersion,
-        });
-        if (deps === null) {
-          throw new Error(
-            "MARKETPLACE_CATALOG_SYNC: marketplace credential unavailable; single-package reconcile cannot run.",
-          );
-        }
-        const { runMarketplaceSync } = await import("@cinatra-ai/marketplace-sync");
-        const summary = await runMarketplaceSync(deps);
-        console.log(
-          `[marketplace-catalog-sync] mode=single synced=${summary.syncedCount} scope-rejected=${summary.scopeRejectedCount} fetch-failed=${summary.fetchFailedCount} map-failed=${summary.mapFailedCount} sync-failed=${summary.syncFailedCount} total=${summary.totalPackages}`,
-        );
-        if (
-          summary.fetchFailedCount > 0 ||
-          summary.mapFailedCount > 0 ||
-          summary.syncFailedCount > 0
-        ) {
-          const reasons = summary.perPackage
-            .filter(
-              (p) =>
-                p.status === "fetch-failed" ||
-                p.status === "map-failed" ||
-                p.status === "sync-failed",
-            )
-            .map((p) => `${p.packageName}: ${p.rejectionReason ?? "unknown"}`)
-            .join("; ");
-          throw new Error(
-            `MARKETPLACE_CATALOG_SYNC single-package reconcile failed: ${reasons || "no detail"}`,
-          );
-        }
-        // scope-rejected is a terminal policy decision (not retried).
-        return;
-      }
-
-      // Full-sweep mode. Transient failures (Verdaccio unreachable, marketplace
-      // 500s) propagate to runRecurringLoop, which reports them to the error
-      // reporter and always re-delays for the next tick (cinatra#849) — the
-      // re-delay-on-throw guarantee lives in the helper now, not in a per-arm wrap.
       const ONE_HOUR_MS = 60 * 60 * 1000;
       await runRecurringLoop({
         job,
@@ -2463,22 +2351,23 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
         delayMs: ONE_HOUR_MS,
         label: "marketplace-catalog-sync",
         run: async () => {
-          // Cycle errors propagate to runRecurringLoop (report + always re-delay,
-          // cinatra#849). The credential-unavailable branch returns normally
-          // (warn, no throw) so it is NOT reported as a failure.
+          // A registry that cannot be reached throws: runRecurringLoop reports it
+          // and always re-delays (cinatra#849). Missing registry settings are no
+          // failure.
           const { buildMarketplaceSyncDeps } = await import("@/lib/marketplace-sync-deps");
-          const deps = await buildMarketplaceSyncDeps({});
+          const deps = await buildMarketplaceSyncDeps();
           if (deps === null) {
-            console.warn(
-              "[marketplace-catalog-sync] full sweep skipped: marketplace credential unavailable.",
-            );
-          } else {
-            const { runMarketplaceSync } = await import("@cinatra-ai/marketplace-sync");
-            const summary = await runMarketplaceSync(deps);
-            console.log(
-              `[marketplace-catalog-sync] mode=full synced=${summary.syncedCount} scope-rejected=${summary.scopeRejectedCount} fetch-failed=${summary.fetchFailedCount} map-failed=${summary.mapFailedCount} sync-failed=${summary.syncFailedCount} total=${summary.totalPackages}`,
-            );
+            console.warn("[marketplace-catalog-sync] skipped: this instance has no usable registry settings.");
+            return;
           }
+          const { runMarketplaceSync } = await import("@cinatra-ai/marketplace-sync");
+          const { total, stored, failures } = await runMarketplaceSync(deps);
+          console.log(
+            `[marketplace-catalog-sync] stored=${stored} total=${total}` +
+              (failures.length > 0
+                ? ` failed=${failures.length} first="${failures[0].packageName}: ${failures[0].reason}"`
+                : ""),
+          );
         },
       });
     },
@@ -2583,196 +2472,6 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
       });
     },
   },
-  [BACKGROUND_JOB_NAMES.WEBHOOK_OUTBOUND_DELIVERY]: {
-    // Delivers outbound webhooks (external HTTP); durable failure →
-    // `webhook_outbound_dead_letter` — (event_kind, message_id)-keyed, NO org_id
-    // column; secrets scrubbed, payload stored as digest only.
-    authority: { authorityKind: "no-org-write", actorSource: "none" },
-    payloadSchema: z
-      .object({
-        assistantUserId: z.string().optional(),
-        eventKind: z.string().optional(),
-        messageId: z.string().optional(),
-        payload: z.unknown().optional(),
-      })
-      .passthrough(),
-    async handle(job) {
-      // Host-owned OUTBOUND webhook delivery (cinatra#341). One-shot per
-      // enqueue (NOT self-rescheduling) — BullMQ `attempts`/`backoff` (set at
-      // the enqueue site) drive retries.
-      //
-      // Identity-bearing material (url + secret) is NEVER in the job payload
-      // (F1: keeps the secret out of Redis and prevents url/secret drift). We
-      // resolve BOTH from the producer-specific identity at EACH attempt via
-      // the eventKind resolver below.
-      //
-      // DLQ ownership is DISPATCHER-ONLY (F4): on `permanent` (incl. missing
-      // url/secret and a non-decodable legacy secret the lib rejects) we record
-      // a DLQ row and RETURN (no throw). On `retryable` we THROW so BullMQ
-      // retries — and on the LAST attempt we record a DLQ row FIRST, then
-      // throw. `worker.on("failed")` keeps ONLY its Sentry+notification; it
-      // does NOT write the DLQ.
-      const p = job.data as {
-        assistantUserId?: string;
-        eventKind?: string;
-        messageId?: string;
-        payload?: unknown;
-      };
-      const eventKind = p.eventKind ?? "";
-      const messageId = p.messageId ?? "";
-      if (!eventKind || !messageId) {
-        // Malformed enqueue — cannot DLQ coherently (no identity) and cannot
-        // deliver. Log + return so it is not a retry storm.
-        console.warn(
-          "[webhook-outbound] malformed WEBHOOK_OUTBOUND_DELIVERY payload — skipping:",
-          { eventKind, hasMessageId: Boolean(messageId) },
-        );
-        return;
-      }
-
-      // Subpath import (route-graph pressure): deliverOutbound is the ONLY
-      // webhooks surface this registry needs — the barrel pulls the whole
-      // inbound verify/secret-service/registry graph onto every route that
-      // reaches the job registry.
-      const { deliverOutbound } = await import("@cinatra-ai/webhooks/outbound");
-      const { recordOutboundDeadLetter, digestPayload, sanitizeError } =
-        await import("@/lib/webhook-outbound-deadletter.server");
-
-      // eventKind → { url, secret } resolver. Structured so future outbound
-      // producers plug in a new arm without touching delivery/DLQ logic. A null
-      // return means the target is gone (profile/url deleted between enqueue
-      // and run) → classified `permanent` (no target).
-      let resolved: { url: string; secret: string } | null = null;
-      if (eventKind === "assistant.mention") {
-        const { assistantUserId } = p;
-        if (assistantUserId) {
-          const { readAssistantProfile } = await import("@/lib/assistant-profiles");
-          const profile = readAssistantProfile(assistantUserId);
-          if (profile?.webhookUrl) {
-            resolved = {
-              url: profile.webhookUrl,
-              // D4a: the legacy plaintext profile secret IS the Standard-
-              // Webhooks secret material. An empty/missing secret or a non-
-              // decodable legacy secret makes `deliverOutbound` classify
-              // `permanent` (fail-closed) — never a crash.
-              secret: profile.webhookSecret ?? "",
-            };
-          }
-        }
-      } else {
-        console.warn(
-          `[webhook-outbound] unknown eventKind "${eventKind}" — no resolver; dead-lettering.`,
-        );
-      }
-
-      // Resolve the actor id for the extra header (assistant.mention carries
-      // its assistant id so receivers keep the assistant identity even though
-      // the SIGNATURE scheme moved to Standard-Webhooks — F2).
-      const extraHeaders =
-        eventKind === "assistant.mention" && p.assistantUserId
-          ? { "X-Cinatra-Assistant-Id": p.assistantUserId }
-          : undefined;
-
-      const attemptsConfigured = job.opts.attempts ?? 1;
-      const attemptsMade = job.attemptsMade + 1; // this attempt (1-based)
-
-      // Returns true if the DLQ row was durably written, false if the insert
-      // threw. A DLQ write failure must NOT crash the worker, but it must not
-      // be silently swallowed either: the caller surfaces a failed permanent
-      // DLQ write by throwing so `worker.on("failed")` (Sentry + notification)
-      // still records the loss (cinatra#341 codex round-1 HIGH — durability OR
-      // visibility, never silent).
-      const writeDeadLetter = (
-        lastStatus: number | null,
-        lastError: string | null,
-      ): boolean => {
-        try {
-          recordOutboundDeadLetter({
-            eventKind,
-            messageId,
-            targetUrl: resolved?.url ?? "(unresolved)",
-            payloadDigest: digestPayload(p.payload ?? null),
-            attempts: attemptsMade,
-            lastStatus,
-            lastError,
-          });
-          return true;
-        } catch (dlqErr) {
-          console.error(
-            "[webhook-outbound] dead-letter write failed:",
-            dlqErr instanceof Error ? dlqErr.message : dlqErr,
-          );
-          return false;
-        }
-      };
-
-      if (!resolved) {
-        // No deliverable target (missing/deleted url, or unknown eventKind):
-        // permanent. DLQ + return (no retry storm). If the DLQ write itself
-        // failed, throw so the failure is observable (Sentry+notification).
-        const wrote = writeDeadLetter(
-          null,
-          `no deliverable target for eventKind "${eventKind}"`,
-        );
-        if (!wrote) {
-          throw new Error(
-            `[webhook-outbound] permanent failure (no target) AND dead-letter write failed for ${eventKind}/${messageId}`,
-          );
-        }
-        return;
-      }
-
-      const result = await deliverOutbound({
-        url: resolved.url,
-        secret: resolved.secret,
-        messageId,
-        payload: p.payload ?? null,
-        extraHeaders,
-      });
-
-      switch (result.kind) {
-        case "delivered":
-          return;
-        case "permanent": {
-          // Non-retryable (bad 4xx, reserved-header bug, or a non-decodable
-          // legacy secret the signer rejected). DLQ + return — no retry. If the
-          // DLQ write failed, throw so the loss is observable rather than
-          // silently completing the job.
-          const wrote = writeDeadLetter(result.status ?? null, result.error ?? null);
-          if (!wrote) {
-            throw new Error(
-              `[webhook-outbound] permanent failure AND dead-letter write failed for ${eventKind}/${messageId}` +
-                (result.status != null ? ` (status ${result.status})` : ""),
-            );
-          }
-          return;
-        }
-        case "retryable": {
-          const errMsg =
-            result.error ??
-            (result.status != null ? `HTTP ${result.status}` : "retryable failure");
-          // On the LAST attempt, record the DLQ row BEFORE throwing so the
-          // durable record exists even after BullMQ exhausts the job. (A failed
-          // write here is still surfaced — we throw regardless, so
-          // worker.on("failed") records the exhaustion either way.)
-          // writeDeadLetter → recordOutboundDeadLetter scrubs last_error on
-          // store, so the raw errMsg is safe to hand it here.
-          if (attemptsMade >= attemptsConfigured) {
-            writeDeadLetter(result.status ?? null, errMsg);
-          }
-          // Sanitize BEFORE throwing: this error propagates to
-          // worker.on("failed") → Sentry + failed-job notifications, and undici
-          // fills fetch errors with the FULL target URL (userinfo creds +
-          // ?token= query secrets). The DLQ path scrubs on store, but the
-          // reporting path must scrub too, or a retryable failure leaks a
-          // credentialed URL outside the DLQ.
-          // (cinatra#341 codex round-3 HIGH — DLQ never stores secrets / acceptance #3.)
-          const safeErrMsg = sanitizeError(errMsg) ?? "retryable failure";
-          throw new Error(`[webhook-outbound] delivery retryable: ${safeErrMsg}`);
-        }
-      }
-    },
-  },
   [BACKGROUND_JOB_NAMES.LEASE_EXPIRY_FINALIZE]: {
     // Settles EXPIRED `org_archive_lease` rows: durable runtime cancel with
     // retry/escalation, then the audited fence settle
@@ -2841,8 +2540,8 @@ export const BACKGROUND_JOB_REGISTRY: Record<BackgroundJobName, JobHandler> = {
  *      `job.data` directly via their existing loose casts; the `.passthrough()`
  *      schemas guarantee no field — including `__actorContext` — is stripped).
  *
- * The execution-depth counter and the ActorContext ALS-frame wrapper stay in
- * `background-jobs.ts` around the call to this function (unchanged).
+ * The ActorContext ALS-frame wrapper stays in `background-jobs.ts` around the
+ * call to this function (unchanged).
  */
 export async function dispatchRegisteredJob(job: Job, jobId: string): Promise<void> {
   // cinatra#5075 — an extension package's job (`<package name>/<local name>`; no

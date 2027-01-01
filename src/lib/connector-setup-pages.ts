@@ -2,7 +2,7 @@ import "server-only";
 
 import type { ComponentType } from "react";
 import type { ExtensionHostContext } from "@cinatra-ai/sdk-extensions";
-import { CONNECTOR_DESCRIPTORS } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
+import { listConnectorDescriptors } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import {
   GENERATED_CONNECTOR_SETUP_PAGES,
   GENERATED_CONNECTOR_SETTINGS_PAGES,
@@ -100,7 +100,7 @@ export function hasConnectorSettingsPage(slug: string): boolean {
 export function assertSetupPagesParityWithCatalog(
   requiresSetupPageLoader: (slug: string) => boolean = () => true,
 ): void {
-  const catalogSlugs = new Set(CONNECTOR_DESCRIPTORS.map((d) => d.slug));
+  const catalogSlugs = new Set(listConnectorDescriptors().map((d) => d.slug));
   const loaderSlugs = new Set(Object.keys(GENERATED_CONNECTOR_SETUP_PAGES));
   for (const slug of catalogSlugs) {
     if (!requiresSetupPageLoader(slug)) continue; // schema-config: no loader needed

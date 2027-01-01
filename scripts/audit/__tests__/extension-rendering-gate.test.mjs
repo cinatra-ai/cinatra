@@ -16,6 +16,7 @@ import {
   readDashboardMime,
   readGeneratedRendererEntries,
   readMimeAllowlist,
+  readTransportClasses,
 } from "../artifact-review-floor-gate.mjs";
 import {
   FLOOR_BASE_VAR,
@@ -92,8 +93,11 @@ function mapLine(pkg, slot = "detail", resolution = "required", representations 
 // The two application sources the content-type rule reads beside the build
 // map, in the shapes the floor gate's readers parse.
 const ALLOWLIST_FILE = "src/lib/artifacts/artifact-read.ts";
+const CAPS_FILE = "src/lib/artifacts/preview-transport-class-caps-mb.json";
+// The transport classes with a byte cap: "font/x-listed" is listed without one.
+const FIXTURE_CAPS = { text: 10, image: 25, application: 100 };
 const DASHBOARD_FILE = "src/lib/dashboards/dashboard-artifact-twin-writer.ts";
-const FIXTURE_ALLOWLIST = ["text/markdown", "text/plain", "application/pdf", "image/png", "application/x-example"];
+const FIXTURE_ALLOWLIST = ["text/markdown", "text/plain", "application/pdf", "image/png", "application/x-example", "font/x-listed"];
 const FIXTURE_DASHBOARD_MIME = "application/vnd.example.dashboard+json";
 
 function allowlistSource(mimes) {
@@ -141,6 +145,7 @@ function makeTree({ packs = fleet(), map = DEFAULT_MAP, floor = TODAY, lockExtra
   for (const p of packs) write(root, `extensions/example-org/${p.dir}/package.json`, p.manifest);
   write(root, MAP_FILE, buildMap(map));
   write(root, ALLOWLIST_FILE, allowlistSource(FIXTURE_ALLOWLIST));
+  write(root, CAPS_FILE, FIXTURE_CAPS);
   write(root, DASHBOARD_FILE, `const DASHBOARD_RESOURCE_MIME = "${FIXTURE_DASHBOARD_MIME}";\n`);
   write(root, "cinatra-required-extensions.lock.json", {
     packages: [...packs.map((p) => ({ packageName: p.manifest.name })), ...lockExtra.map((n) => ({ packageName: n }))],
@@ -166,7 +171,11 @@ function classifyFixture(root) {
   return classifyRendering({
     extensions: readClaimingExtensions(join(root, "extensions")),
     generatedEntries: readGeneratedRendererEntries(readFileSync(join(root, MAP_FILE), "utf8")),
-    mimeAllowlist: readMimeAllowlist(readFileSync(join(root, ALLOWLIST_FILE), "utf8")),
+    mimeAllowlist: readMimeAllowlist(
+      readFileSync(join(root, ALLOWLIST_FILE), "utf8"),
+      readFileSync(join(root, CAPS_FILE), "utf8"),
+    ),
+    transportClasses: readTransportClasses(readFileSync(join(root, CAPS_FILE), "utf8")),
     dashboardMime: readDashboardMime(readFileSync(join(root, DASHBOARD_FILE), "utf8")),
   });
 }
@@ -606,6 +615,46 @@ describe("extension-rendering-gate — a form drawn by a required content-type d
     expectDeficit(classifyEta({ file: { mimeTypes: ["application/x-example"] } }, map));
   });
 
+  it("(i2) an allowlisted form of a transport class without a byte cap: deficit", () => {
+    const map = (form) => [...PROVIDERS, mapLine(TEXT, "detail", "required", [form])];
+    expectDeficit(classifyEta({ file: { mimeTypes: ["font/x-listed"] } }, map("font/x-listed")));
+    expect(drawnPackages(classifyEta({ file: { mimeTypes: ["application/x-example"] } }, map("application/x-example")))).toEqual([ETA]);
+  });
+
+  it("(i3) a form outside the allowlist that one required package names on preview and draws on detail: drawn", () => {
+    const form = "application/x-declared";
+    const map = [mapLine(PREVIEW, "detail", "required", [form]), mapLine(PREVIEW, "preview", "required", [form])];
+    expect(classifyEta({ file: { mimeTypes: [form] } }, map).drawnByContentType).toEqual([
+      { package: ETA, forms: [{ form, by: PREVIEW }] },
+    ]);
+    expectDeficit(classifyEta({ file: { mimeTypes: [form] } }, map.slice(0, 1)));
+    // The declaration counts for its own package only.
+    expectDeficit(classifyEta({ file: { mimeTypes: [form] } }, [mapLine(TEXT, "detail", "required", [form]), map[1]]));
+    // Neither a class the preview route does not serve nor a form that can run script.
+    for (const other of ["font/x-declared", "text/html"]) {
+      const otherMap = [mapLine(PREVIEW, "detail", "required", [other]), mapLine(PREVIEW, "preview", "required", [other])];
+      expectDeficit(classifyEta({ file: { mimeTypes: [other] } }, otherMap));
+    }
+  });
+
+  it("(i4) a form with a quoted parameter that one required package names on preview and draws on detail: drawn", () => {
+    // red-first-expect: to deeply equal
+    const form = 'application/x-declared; profile="a]b, c"';
+    const map = [mapLine(PREVIEW, "detail", "required", [form]), mapLine(PREVIEW, "preview", "required", [form])];
+    expect(classifyEta({ file: { mimeTypes: [form] } }, map).drawnByContentType).toEqual([
+      { package: ETA, forms: [{ form, by: PREVIEW }] },
+    ]);
+    expectDeficit(classifyEta({ file: { mimeTypes: [form] } }, map.slice(0, 1)));
+  });
+
+  it("(i5) a form that a detail display names only with another parameter, one that ends like a wildcard: deficit", () => {
+    const [named, other] = ["application/x-declared; profile=image/*", "application/x-declared; profile=image/png"];
+    const drawing = (detail) => [mapLine(PREVIEW, "detail", "required", detail), mapLine(PREVIEW, "preview", "required", [named, other])];
+    expectDeficit(classifyEta({ file: { mimeTypes: [other] } }, drawing([named])));
+    expect(drawnPackages(classifyEta({ file: { mimeTypes: [named] } }, drawing([named])))).toEqual([ETA]);
+    expect(drawnPackages(classifyEta({ file: { mimeTypes: [other] } }, drawing([named, other])))).toEqual([ETA]);
+  });
+
   it("(j) the gate prints the drawn line and fails on the floor entry the rule resolves", () => {
     const root = makeTree({
       packs: [...fleet(), etaPack({ file: { mimeTypes: ["text/markdown", "image/png"] } })],
@@ -627,9 +676,9 @@ describe("extension-rendering-gate — a form drawn by a required content-type d
     expect(stale[0]).toContain("--write-baseline");
   });
 
-  it("(k) a tree without the allowlist source is a scanner error", () => {
+  it.each([ALLOWLIST_FILE, CAPS_FILE])("(k) a tree without %s is a scanner error", (file) => {
     const root = makeTree();
-    rmSync(join(root, ALLOWLIST_FILE));
+    rmSync(join(root, file));
     const res = runGate(root);
     expect(res.status).toBe(2);
     expect(res.stderr).toContain("SCANNER ERROR");

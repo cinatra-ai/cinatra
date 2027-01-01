@@ -65,7 +65,6 @@ import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   loadLiveRules,
-  CTX_NON_PORT_KEYS,
   NODE_FS_ALLOWLIST,
   PROCESS_ENV_ALLOWLIST,
   checkPacklist,
@@ -76,10 +75,6 @@ import {
   findingKey,
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_OBJECT_WRITE_FLOOR,
-  OBJECTS_INTEGRATION_ROAD,
-  namesObjectsProvider,
-  objectWriteLines,
-  episodeWriteLines,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
   checkKindRoles,
   SETUP_PAGE_FILES,
@@ -90,8 +85,13 @@ import {
   extensionKindFindings,
   uiImportFindings,
   connectorWorkFindings,
+  declaredServerEntry,
   AGENT_HOST_READ_DIRS,
   programFileInAgentFindings,
+  agentFlowFindings,
+  flowStepFindings,
+  FLOW_RECORDED_REL,
+  readRecorded,
   AGENT_DEFINITION_PATHS,
   checkMoreRoleRules,
   sharingPanelsImportFindings,
@@ -102,13 +102,17 @@ import {
   sdkCopyFindings,
   ScannerError,
   SOURCE_EXTENSIONS,
-  candidateFile,
-  isFileAt,
+  folderTree,
   isInScope,
   resolvePacklist,
   checkManifest,
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
+import { connectorArtifactBorder } from "../../packages/extensions/check/src/connector-border.mjs";
+import { manifestValueFindings } from "../../packages/extensions/check/src/manifest-values.mjs";
+import { PINNED_MODEL_FACTS } from "../../packages/extensions/check/src/model-provider-facts.mjs";
+import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
+import { contextPortFindings, fsAndEnvFindings, importFindings } from "../../packages/extensions/check/src/source-rules.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it
@@ -123,12 +127,7 @@ const DEFAULT_SDK_ROOT = resolve(__dirname, "..", "..");
 const BASELINE_PATH = resolve(__dirname, "..", "audit", "extension-conformance-known-findings.json");
 
 const DOC_EXTENSIONS = [".md", ".json"];
-// `dist`/`build` are skipped even on a package that (unusually) publishes
-// pre-built output as its `files` — scanning bundled/minified output for
-// import-boundary source patterns is not generally meaningful (no extension
-// observed in this checker's fleet spot-check ships source-only-via-dist).
-// The packlist check (npm pack, independent of this walk) still covers a
-// published dist/ directory's CONTENTS for the packaging rule.
+// The folders `walkAllFiles` does not enter. Its list only stands in where npm gives none.
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage"]);
 
 /** Walk every file under `root` (source + doc/manifest extensions), skipping
@@ -167,9 +166,10 @@ const isSourceFile = (rel) => SOURCE_EXTENSIONS.some((ext) => rel.endsWith(ext))
  * no tree entry) and a folder named `node_modules` (what an install puts into
  * a checkout; a committed `node_modules` folder, which core would read, is a
  * stated limit). A link (file or folder) is not followed, as core reads no
- * link entry.
+ * link entry. With `nested`, only the `node_modules` beside package.json is left
+ * out: the folders of an agent are read with a `node_modules` in them.
  */
-function uiImportFiles(root) {
+function uiImportFiles(root, { nested = false } = {}) {
   const out = [];
   (function recurse(dir, prefix) {
     let entries;
@@ -180,7 +180,7 @@ function uiImportFiles(root) {
     }
     for (const e of entries) {
       if (e.isDirectory()) {
-        if (e.name === ".git" || e.name === "node_modules") continue;
+        if (e.name === ".git" || (e.name === "node_modules" && !(nested && prefix))) continue;
         recurse(join(dir, e.name), `${prefix}${e.name}/`);
       } else if (e.isFile()) {
         out.push(`${prefix}${e.name}`);
@@ -245,8 +245,14 @@ function setupPageRuleFiles(packageDir, treeFiles, publishedRegular) {
   return [...new Set([...treeFiles, ...publishedRegular, ...folders])].sort();
 }
 
-function scopedFiles(allRelFiles, pkg) {
-  return allRelFiles.filter((f) => isInScope(f, pkg.files));
+/**
+ * The files under the names in `files` of package.json, for a run in which npm gives no list. Such a
+ * run fails (`checkPacklist`); this list only keeps its other findings.
+ */
+function filesByName(packageDir, pkg) {
+  return walkAllFiles(packageDir)
+    .map((f) => relative(packageDir, f).split(sep).join("/"))
+    .filter((f) => isInScope(f, pkg.files));
 }
 
 function readPackageJson(pkgDir) {
@@ -259,411 +265,30 @@ function readPackageJson(pkgDir) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 1. Imports — only public SDK entrypoints, no core-internal/deep-dist/
-//    undeclared-peer imports.
-// ---------------------------------------------------------------------------
-
-// Deliberately NARROW, real-import-syntax-anchored patterns — a loose
-// "from" + quoted-string scan false-matched arbitrary prose ("derived from
-// 'x'", a redacted "all fields stripped" placeholder, etc.) during this
-// checker's own fleet spot-check. Each pattern anchors on the actual
-// import/require/export keyword so it cannot cross a statement boundary:
-//   - static import with bindings: `import {a, b as c} from "x"` / `import *
-//     as ns from "x"` / `import type T from "x"` (bindings restricted to
-//     identifier/comma/space/braces/asterisk/"as"/"type" characters only)
-//   - bare side-effect import: `import "x"`
-//   - re-export: `export {a} from "x"` / `export * from "x"`
-//   - `require("x")`
-//   - dynamic `import("x")`
-const IMPORT_PATTERNS = [
-  /\bimport\s+(?:type\s+)?[\w*\s{},]+\s+from\s+["']([^"']+)["']/g,
-  /\bimport\s+["']([^"']+)["']/g,
-  /\bexport\s+(?:type\s+)?[\w*\s{},]*\s*from\s+["']([^"']+)["']/g,
-  /\brequire\(\s*["']([^"']+)["']\s*\)/g,
-  /\bimport\(\s*["']([^"']+)["']\s*\)/g,
-];
-
-function extractImportSpecifiers(fileText) {
-  const specs = [];
-  for (const re of IMPORT_PATTERNS) {
-    for (const m of fileText.matchAll(re)) specs.push(m[1]);
-  }
-  return specs;
-}
-
-function subpathFor(specifier, pkgName) {
-  if (specifier === pkgName) return ".";
-  const prefix = `${pkgName}/`;
-  return specifier.startsWith(prefix) ? `./${specifier.slice(prefix.length)}` : null;
-}
-
-function checkImports(pkgDir, pkg, rules, relFiles) {
-  const findings = [];
-  const ownName = pkg.name;
-
-  for (const rel of relFiles) {
-    const text = stripComments(readFileSync(join(pkgDir, rel), "utf8"));
-    for (const spec of extractImportSpecifiers(text)) {
-      if (spec.startsWith(".") || spec.startsWith("/")) continue; // relative/own-tree
-      if (spec.startsWith("node:")) continue; // node builtins handled by the fs-ban rule
-      if (spec === "@/" || spec.startsWith("@/")) {
-        findings.push({
-          rule: "imports.core-internal",
-          file: rel,
-          detail: `imports core-internal path "${spec}" — extensions may only reach the host through register(ctx) ports.`,
-        });
-        continue;
-      }
-      if (/(^|\/)dist\//.test(spec)) {
-        findings.push({
-          rule: "imports.deep-dist",
-          file: rel,
-          detail: `imports a deep "dist/" path ("${spec}") — only a package's declared subpath exports are a stable contract.`,
-        });
-        continue;
-      }
-      if (spec.startsWith("@cinatra-ai/")) {
-        if (spec === ownName || spec.startsWith(`${ownName}/`)) continue; // own package, fine
-        if (spec.startsWith("@cinatra-ai/sdk-extensions")) {
-          const sub = subpathFor(spec, "@cinatra-ai/sdk-extensions");
-          if (sub === null || !rules.sdkExtensionsExports.includes(sub)) {
-            findings.push({
-              rule: "imports.undeclared-sdk-subpath",
-              file: rel,
-              detail: `imports "${spec}" — not one of @cinatra-ai/sdk-extensions's declared exports (${rules.sdkExtensionsExports.join(", ")}).`,
-            });
-          }
-          continue;
-        }
-        if (spec.startsWith("@cinatra-ai/sdk-ui")) {
-          const sub = subpathFor(spec, "@cinatra-ai/sdk-ui");
-          if (sub === null || !rules.sdkUiExports.includes(sub)) {
-            findings.push({
-              rule: "imports.undeclared-sdk-subpath",
-              file: rel,
-              detail: `imports "${spec}" — not one of @cinatra-ai/sdk-ui's declared exports (${rules.sdkUiExports.join(", ")}).`,
-            });
-          }
-          continue;
-        }
-        // The host-served primitives module (cinatra#3867): the specifier the
-        // SDK declares, EXACTLY — the host serves it (host-shared-primitives-
-        // contract.md); a subpath of it is no such module and is refused below.
-        if (spec === rules.hostDesignPrimitivesModule) continue;
-        // The host-served read-only dashboard composition (cinatra#3092,
-        // cinatra#3828): the SDK's specifier EXACTLY, as the inventory admits
-        // it; its base package and every other subpath are refused below.
-        if (spec === rules.hostDashboardCompositionModule) continue;
-        // Any other @cinatra-ai/* package: cross-extension or undeclared
-        // first-party coupling — the two public SDK entrypoints are the
-        // ONLY first-party code dependency an extension may have.
-        findings.push({
-          rule: "imports.non-sdk-first-party",
-          file: rel,
-          detail: `imports "${spec}" — the only first-party package(s) an extension may depend on are @cinatra-ai/sdk-extensions and @cinatra-ai/sdk-ui (and the host-served modules "${rules.hostDesignPrimitivesModule}" and "${rules.hostDashboardCompositionModule}", exactly).`,
-        });
-        continue;
-      }
-      // Any other bare npm specifier (react, zod, next, etc.) is out of
-      // #979's scope here — that's ordinary dependency hygiene (caught by
-      // npm/pnpm install itself, or knip), not the extension→host BOUNDARY
-      // this checker polices. Only @cinatra-ai/* first-party coupling,
-      // core-internal `@/`, and deep `dist/` paths are boundary concerns.
-    }
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// 3. ctx-port discipline — register(ctx) uses documented ports only.
-// ---------------------------------------------------------------------------
-
-const CTX_ACCESS_RE = /\bctx\.([A-Za-z_$][\w$]*)/g;
-
 /**
- * Resolve `cinatra.serverEntry` (an exports-map key, e.g. "./register") to
- * the on-disk file it points at, the same resolution
- * `runtime-loader.resolveDeclaredServerEntry` performs host-side. Returns
- * null when it can't be resolved (reported as a separate, distinct finding
- * by the caller — a dangling serverEntry is itself a real problem, but not
- * this check's job to report twice).
+ * The source files of the package folder that npm publishes (cinatra#8725): npm's own list
+ * (`resolvePacklist`), cut to the endings of source code. Without that list there is no answer.
  */
-function resolveServerEntryFile(pkgDir, pkg) {
-  const entry = pkg?.cinatra?.serverEntry;
-  if (typeof entry !== "string") return null;
-  const target = pkg.exports?.[entry];
-  if (typeof target === "string") {
-    const rel = target.replace(/^\.\//, "");
-    return isFileAt(pkgDir, rel) ? rel : candidateFile(pkgDir, rel.replace(/\.[^./]+$/, ""));
-  }
-  // `target` can also be a CONDITIONAL exports subtree ({types, default, ...})
-  // rather than a bare string — resolveDeclaredServerEntry's host-side
-  // authority handles the full conditions algorithm; this is a lighter mirror
-  // that just takes the conditional entry's "default" (or first string value)
-  // as the best-effort target.
-  if (target && typeof target === "object") {
-    const candidate = target.default ?? Object.values(target).find((v) => typeof v === "string");
-    if (typeof candidate === "string") {
-      const rel = candidate.replace(/^\.\//, "");
-      if (isFileAt(pkgDir, rel)) return rel;
-    }
-  }
-  // Literal-fallback: `serverEntry` not found in (or package has no)
-  // `exports` — treat it as a direct relative path (with a source extension
-  // guessed), the same fallback the host's `resolveDeclaredServerEntry`
-  // applies when an extension omits an exports map entirely.
-  const literal = entry.replace(/^\.\//, "");
-  return candidateFile(pkgDir, literal);
+function publishedSourceFiles(pkgDir) {
+  const { files, error } = resolvePacklist(pkgDir);
+  if (files === null) throw new ScannerError(`npm gives no list of the published files (${error}); the check fails closed`);
+  return files.filter(isSourceFile);
 }
 
 /**
- * ctx-port discipline: register(ctx)/bootstrap(ctx)/destroy(ctx) may only
- * use documented `ExtensionHostContext` ports. SCOPE, deliberately narrow: a
- * static regex scan of ONLY the resolved `cinatra.serverEntry` module (the
- * one file the SDK ABI guarantees receives `ExtensionHostContext` — see
- * `register.ts`'s `ExtensionServerEntry`). Any other `ctx`-named parameter
- * elsewhere in the package (a webhook handler's `WebhookContext`, a devSetup
- * hook's own ctx shape, an MCP tool handler's ctx) is a DIFFERENT type this
- * check must not confuse with the host port surface — scanning the whole
- * source tree for a bare `ctx.` produced exactly that false-positive class
- * during this checker's own fleet spot-check. This is a heuristic, not a
- * type-aware call-graph analysis: a ctx-taking helper imported into
- * serverEntry and called with a RENAMED ctx parameter is not followed. It
- * DOES follow one level of local relative RE-EXPORT from the entry file
- * (`export {bootstrap} from "./bootstrap"` / `export * from "./lifecycle"`)
- * — the `register`/`bootstrap`/`destroy` ABI hooks are commonly split across
- * sibling files and re-exported from the declared serverEntry, and missing
- * that entirely would be a material blind spot on exactly the lifecycle
- * hooks this check exists for.
- */
-const LOCAL_REEXPORT_RE = /\bexport\s+(?:\*|\{[^}]*\})\s+from\s+["'](\.\.?\/[^"']+)["']/g;
-
-function checkCtxPorts(pkgDir, rules, pkg) {
-  const findings = [];
-  const entryFile = resolveServerEntryFile(pkgDir, pkg);
-  if (!entryFile) return findings;
-
-  const filesToScan = [entryFile];
-  const entryText = stripComments(readFileSync(join(pkgDir, entryFile), "utf8"));
-  for (const m of entryText.matchAll(LOCAL_REEXPORT_RE)) {
-    const resolved = candidateFile(pkgDir, join(dirname(entryFile), m[1]).replace(/\.[^./]+$/, ""));
-    if (resolved && !filesToScan.includes(resolved)) filesToScan.push(resolved);
-  }
-
-  const seen = new Set();
-  for (const file of filesToScan) {
-    const text = file === entryFile ? entryText : stripComments(readFileSync(join(pkgDir, file), "utf8"));
-    for (const m of text.matchAll(CTX_ACCESS_RE)) {
-      const name = m[1];
-      if (rules.hostPortNames.has(name) || CTX_NON_PORT_KEYS.has(name)) continue;
-      const key = `${file}:${name}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      findings.push({
-        rule: "ctx-ports.undocumented-access",
-        file,
-        detail: `ctx.${name} is not one of the documented host ports (${[...rules.hostPortNames].join(", ")}) — register(ctx) may only use documented ports.`,
-      });
-    }
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// #981/#982 deny-by-default: node:fs and process.env.
-// ---------------------------------------------------------------------------
-
-// Covers static import/require AND dynamic `await import("node:fs")` — the
-// generic `checkImports` deliberately skips `node:` specifiers (this rule
-// owns them instead), so this must be the ONLY place that catches every
-// import FORM, static or dynamic.
-const FS_IMPORT_RE = /(?:from\s+|require\(\s*|import\(\s*)["'](node:)?fs(\/promises)?["']/;
-
-function checkFsAndEnvBans(pkg, relFiles) {
-  const findings = [];
-  for (const rel of relFiles) {
-    const key = `${pkg.name}:${rel}`;
-    const text = stripComments(readFileSync(join(pkg.__dir, rel), "utf8"));
-    if (FS_IMPORT_RE.test(text) && !NODE_FS_ALLOWLIST.has(key)) {
-      findings.push({
-        rule: "fs-ban.direct-filesystem-access",
-        file: rel,
-        detail: 'imports "node:fs"/"fs" — extension source must not perform direct filesystem logging/IO; use ctx.logger.capture (or the relevant host port) instead (cinatra#981).',
-      });
-    }
-    if (/\bprocess\.env\b/.test(text) && !PROCESS_ENV_ALLOWLIST.has(key)) {
-      findings.push({
-        rule: "env-ban.direct-process-env-access",
-        file: rel,
-        detail: "reads process.env directly — the manifest-declared env-override mapping on the settings/secrets ports is the only channel (cinatra#982).",
-      });
-    }
-  }
-  return findings;
-}
-
-// ---------------------------------------------------------------------------
-// cinatra#3821 — the core/extension border, connector side.
-//
-// A connector gives an agent its connection and its tools. It never creates an
-// artifact, never claims an artifact type, never declares a produced type and
-// never makes the application create an artifact on its behalf.
-//   class 4 (manifest): `border.connector-declares-produces` (cinatra.produces
-//     in package.json, or metadata.cinatra.produces in cinatra/oas.json) and
-//     `border.connector-claims-artifact` (a cinatra.artifact block: objectTypes
-//     is a claimed object type, ui a registered artifact display).
-//   class 4 (manifest, cinatra#4529): `border.connector-requests-artifact-writing-port`
-//     (cinatra.requestedHostPorts names a port of ARTIFACT_WRITING_HOST_PORTS,
-//     derived from the SDK; the host grants a port only when the manifest
-//     requests it, so a connector without the request cannot call it).
-//   class 5 (source): `border.connector-creates-artifact`, one finding per
-//     (file, road) whose comment-stripped text names a road of
-//     ARTIFACT_CREATING_ROADS (derived from the SDK) as a whole token. Findings
-//     on CONNECTOR_ARTIFACT_BORDER_FLOOR go to `known`; a floor entry of the
-//     package with no matching finding is `border.connector-floor-stale`: the
-//     SINGLE-PACKAGE run (`--package`) answers it with a NOTE that names the
-//     entry (the connector's cure must be able to pass while the application's
-//     pinned floor still holds it), and the FLEET reading over the materialized
-//     tree (connector-artifact-border-fleet.test.mjs) FAILS on it, so the
-//     application drops the entry in the change that moves its pin.
-//   class 5 (source, cinatra#4529): `border.connector-writes-object`, one
-//     finding per use of the objects provider's `saveObject` (the provider the
-//     host serves as OBJECTS_INTEGRATION_ROAD) in a package whose source names
-//     that provider. The road is no member of ARTIFACT_CREATING_ROADS: a
-//     connector may name it to register an object type or a sync adapter. Uses
-//     up to the number CONNECTOR_OBJECT_WRITE_FLOOR records for the file go to
-//     `known`; a recorded number above the live one is stale, as above.
-//     A call written as `<value>.addGraphitiEpisodeForObject(...)` or with `?.`,
-//     not on `this` or `super`, is a finding of the same rule and is never
-//     recorded. NEXT STAGE for this method: the name in quotes, the method cast,
-//     assigned or destructured.
-// All run for `cinatra.kind === "connector"` only.
-//
-// WHAT THESE RULES CANNOT SEE: a road id assembled at run time or passed in a
-// variable; a road reached through another package the connector depends on;
-// a creating road the application adds without declaring it in
-// ARTIFACT_CREATING_ROADS; `saveObject` spelled at run time; and a writing port the SDK adds without declaring it
-// in ARTIFACT_WRITING_HOST_PORTS.
-// ---------------------------------------------------------------------------
-
-function escapeRegExp(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function inScopeSourceFiles(pkgDir, pkg) {
-  const allFiles = walkAllFiles(pkgDir).map((f) => relative(pkgDir, f));
-  return scopedFiles(allFiles, pkg).filter(isSourceFile);
-}
-
-/**
- * Class 5 — the connector's source, with the floor. `relFiles` defaults to the
- * package's in-scope source files (the published scope every other source rule
- * reads). Returns `{ findings, floored, stale }`: `findings` are the failing
- * `border.connector-creates-artifact` and `border.connector-writes-object`
- * findings outside the floors, `floored` the
- * ones on the floor (each carries its `floorKey`), and `stale` one
- * `border.connector-floor-stale` entry (with its `floorKey`) per floor entry of
- * this package that no finding matches. All three are empty for a package of
- * any other kind. The single-package run (`runConformanceGate`) answers a
- * `stale` entry with a note (`borderNotes`), never a failure; the fleet reading
- * over the materialized tree, which calls this function directly, fails on it.
+ * What a connector's source does with artifacts and objects (`connectorArtifactBorder`), over a
+ * package folder, with the two recorded lists of this repository. `relFiles` defaults to the
+ * source files that npm publishes, the list every other source rule reads. The
+ * single-package run (`runConformanceGate`) answers a `stale` entry with a note (`borderNotes`),
+ * never a failure; the fleet reading over the materialized tree, which calls this function
+ * directly, fails on it.
  */
 export function checkConnectorArtifactBorder(pkgDir, pkg, rules, relFiles) {
-  const out = { findings: [], floored: [], stale: [] };
-  if (pkg?.cinatra?.kind !== "connector") return out;
-  const files = relFiles ?? inScopeSourceFiles(pkgDir, pkg);
-  const roads = rules.artifactCreatingRoads;
-  const boundary = "A-Za-z0-9_\\-:/@";
-  const matchers = roads.map((road) => ({
-    road,
-    re: new RegExp(`(?<![${boundary}])${escapeRegExp(road)}(?![${boundary}])`),
-  }));
-  const seenKeys = new Set();
-  const sources = [];
-  for (const rel of files) {
-    let raw;
-    let text;
-    try {
-      raw = readFileSync(join(pkgDir, rel), "utf8");
-      text = stripComments(raw);
-    } catch {
-      continue;
-    }
-    sources.push({ rel, raw, text });
-    for (const { road, re } of matchers) {
-      const m = re.exec(text);
-      if (!m) continue;
-      const line = text.slice(0, m.index).split("\n").length;
-      const floorKey = `${pkg.name}:${rel}:${road}`;
-      const finding = {
-        rule: "border.connector-creates-artifact",
-        file: rel,
-        detail: `names the road "${road}" (first at line ${line}), by which the application creates an artifact — a connector gives an agent its connection and its tools and never makes the application create an artifact on its behalf.`,
-      };
-      if (Object.prototype.hasOwnProperty.call(CONNECTOR_ARTIFACT_BORDER_FLOOR, floorKey)) {
-        seenKeys.add(floorKey);
-        out.floored.push({ ...finding, floorKey, detail: `${finding.detail} Floored: ${CONNECTOR_ARTIFACT_BORDER_FLOOR[floorKey]}.` });
-      } else {
-        out.findings.push(finding);
-      }
-    }
-  }
-  const prefix = `${pkg.name}:`;
-  for (const key of Object.keys(CONNECTOR_ARTIFACT_BORDER_FLOOR)) {
-    if (!key.startsWith(prefix) || seenKeys.has(key)) continue;
-    out.stale.push({
-      rule: "border.connector-floor-stale",
-      file: key.slice(prefix.length).split(":")[0],
-      floorKey: key,
-      detail: `the floor entry "${key}" matches no finding — remove it from CONNECTOR_ARTIFACT_BORDER_FLOOR (the floor only shrinks).`,
-    });
-  }
-  addObjectWrites(pkg, sources, out);
-  return out;
-}
-
-/** cinatra#4529: the object writes of a connector through the objects provider, added to `out`. */
-function addObjectWrites(pkg, sources, out) {
-  const live = new Map();
-  if (sources.some(({ text }) => namesObjectsProvider(text))) {
-    for (const { rel, raw } of sources) live.set(rel, objectWriteLines(rel, raw, `${pkg.name}: ${rel}`));
-  }
-  for (const [rel, lines] of live) {
-    const floorKey = `${pkg.name}:${rel}`;
-    const recorded = Object.prototype.hasOwnProperty.call(CONNECTOR_OBJECT_WRITE_FLOOR, floorKey) ? CONNECTOR_OBJECT_WRITE_FLOOR[floorKey] : 0;
-    lines.forEach((line, i) => {
-      const finding = {
-        rule: "border.connector-writes-object",
-        file: rel,
-        detail: `writes an object through "${OBJECTS_INTEGRATION_ROAD}" (saveObject at line ${line}) — a connector gives an agent its connection and its tools; the agent's own step stores what it produced. Registering an object type or a sync adapter there is no write.`,
-      };
-      if (i < recorded) out.floored.push({ ...finding, floorKey, detail: `${finding.detail} Recorded in CONNECTOR_OBJECT_WRITE_FLOOR.` });
-      else out.findings.push(finding);
-    });
-  }
-  for (const { rel, raw } of sources) {
-    if (!live.has(rel)) continue;
-    for (const line of episodeWriteLines(rel, raw, `${pkg.name}: ${rel}`)) {
-      out.findings.push({
-        rule: "border.connector-writes-object",
-        file: rel,
-        detail: `writes a text into the knowledge graph through "${OBJECTS_INTEGRATION_ROAD}" (addGraphitiEpisodeForObject at line ${line}) — a connector gives an agent its connection and its tools; the agent's own step stores what it produced.`,
-      });
-    }
-  }
-  for (const [floorKey, recorded] of Object.entries(CONNECTOR_OBJECT_WRITE_FLOOR)) {
-    if (!floorKey.startsWith(`${pkg.name}:`)) continue;
-    const file = floorKey.slice(pkg.name.length + 1);
-    const count = live.get(file)?.length ?? 0;
-    if (count >= recorded) continue;
-    out.stale.push({
-      rule: "border.connector-floor-stale",
-      file,
-      floorKey,
-      detail: `CONNECTOR_OBJECT_WRITE_FLOOR records ${recorded} object write(s) for "${floorKey}" and the file has ${count} — lower or remove the entry (the list only shrinks).`,
-    });
-  }
+  const readText = (rel) => readFileSync(join(pkgDir, rel), "utf8");
+  return connectorArtifactBorder(pkg, relFiles ?? publishedSourceFiles(pkgDir), readText, stripComments, rules, {
+    roads: CONNECTOR_ARTIFACT_BORDER_FLOOR,
+    objectWrites: CONNECTOR_OBJECT_WRITE_FLOOR,
+  });
 }
 
 export function applyConnectorKnownFindingsFloor(pkg, findings) {
@@ -1115,6 +740,24 @@ function parseArgs(argv) {
   return args;
 }
 
+/**
+ * What core records about the review and publish steps of its pinned agents, read as core's own check reads
+ * it. Null where the file is missing: an extension's own repository checks out only some files of core. A
+ * file that is there and cannot be read, or is not well formed, is an error of the check, never a pass.
+ */
+function recordedFlowSteps() {
+  let text;
+  try {
+    text = readFileSync(resolve(DEFAULT_SDK_ROOT, FLOW_RECORDED_REL), "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw new ScannerError(`${FLOW_RECORDED_REL} cannot be read (${err?.code ?? err?.message ?? err}); the check fails closed`);
+  }
+  const { recorded, problems } = readRecorded(text);
+  if (problems.length > 0) throw new ScannerError(`${FLOW_RECORDED_REL} is not well formed (${problems.join("; ")}); the check fails closed`);
+  return recorded;
+}
+
 export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseline: givenBaseline }) {
   const rules = loadLiveRules(sdkRoot);
   if (!rules.ok) {
@@ -1129,34 +772,42 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   if (!pkg) {
     return { infra: true, message: `unreadable/missing package.json under ${packageDir}` };
   }
-  pkg.__dir = packageDir;
-  const allFiles = walkAllFiles(packageDir).map((f) => relative(packageDir, f));
-  // Every check below runs over the PUBLISHED-PACKAGE scope (package.json
-  // `files`, or src/+cinatra/ by default) — a repo's dev-only tooling
-  // (eslint.config.mjs, tools/, root-level test configs) is real content but
-  // outside the extension→host boundary this gate polices. See `isInScope`.
-  const inScope = scopedFiles(allFiles, pkg);
-  const inScopeSource = inScope.filter(isSourceFile);
-  // Hygiene additionally covers the always-published root README/LICENSE
-  // even when a narrow `files` allowlist would otherwise exclude them.
-  const hygieneScope = [...new Set([...inScope, "README.md", "package.json"].filter((f) => existsSync(join(packageDir, f))))];
+  // cinatra#7012: the private name and internal host rules read the files npm publishes,
+  // whatever their ending. A file with a zero byte is not read as text. Without npm's
+  // list they read nothing, and `checkPacklist` fails the package.
+  // npm's list for this run: made once, here, and handed on. The next run makes its own.
+  const packlist = resolvePacklist(packageDir);
+  // cinatra#8725: the import, file system, environment and connector border rules read the
+  // source files among them. Tooling that a repository does not publish is outside this border.
+  const published = packlist.files ?? filesByName(packageDir, pkg);
+  const publishedSource = published.filter(isSourceFile);
+  const publishedTexts = new Map();
+  for (const rel of packlist.files ?? []) {
+    const bytes = readFileSync(join(packageDir, rel));
+    if (!bytes.includes(0)) publishedTexts.set(rel, bytes.toString("utf8"));
+  }
   // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
   // by the UI imports rule, the sharing panels rule and the setup page files rule.
   let regularFiles;
+  let namedFiles;
   try {
     regularFiles = uiImportFiles(packageDir);
+    namedFiles = uiImportFiles(packageDir, { nested: true });
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
   }
 
-  const findings = [
-    ...checkImports(packageDir, pkg, rules, inScopeSource),
-    ...checkManifest(packageDir, pkg, rules),
-    ...checkCtxPorts(packageDir, rules, pkg),
-    ...checkPacklist(pkg, resolvePacklist(packageDir), () => existsSync(join(packageDir, ".npmignore"))),
-    ...checkHygiene((rel) => readFileSync(join(packageDir, rel), "utf8"), hygieneScope),
-    ...checkFsAndEnvBans(pkg, inScopeSource),
+  // The text of a file without its comments, as the rules over the source text read it.
+  const readCode = (rel) => stripComments(readFileSync(join(packageDir, rel), "utf8"));
+
+  let findings = [
+    ...importFindings(pkg, publishedSource, readCode, rules),
+    ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
+    ...contextPortFindings(folderTree(packageDir, packlist), pkg, readCode, rules),
+    ...checkPacklist(pkg, packlist, () => existsSync(join(packageDir, ".npmignore"))),
+    ...checkHygiene((rel) => publishedTexts.get(rel), [...publishedTexts.keys()]),
+    ...fsAndEnvFindings(pkg, publishedSource, readCode, { fs: NODE_FS_ALLOWLIST, env: PROCESS_ENV_ALLOWLIST }),
     // cinatra#3828: the kind role rules, over this package's manifest and its
     // files (`setupPageRuleFiles`): every regular file of the tree, as core
     // reads every file of the pinned commit, and every published regular file
@@ -1168,7 +819,7 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
       setupPageRuleFiles(
         packageDir,
         regularFiles,
-        (resolvePacklist(packageDir).files ?? inScope).filter((rel) => {
+        published.filter((rel) => {
           try {
             return lstatSync(join(packageDir, rel)).isFile();
           } catch {
@@ -1185,6 +836,10 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     // cinatra#3828: the root README.md by the README contract.
     ...readmeFindings(pkg, (rel) => readFileSync(join(packageDir, rel), "utf8")),
   ];
+  // One by one: a call takes only so many arguments, and a rule can find more than that in one file.
+  const add = (found) => {
+    for (const f of found) findings.push(f);
+  };
   // cinatra#5331: the UI imports role rule reads the files core's own reader
   // reads: every regular file of the package tree (core reads every entry of
   // the pinned commit), `dist/` and `build/` included, not only what is
@@ -1195,23 +850,37 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // SHARING_PANELS_SPECIFIERS.
   try {
     const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
+    // cinatra#7010: a file whose path differs from an expected one only in capitals,
+    // among the regular files of the tree and among the published ones. Where npm
+    // gives no list, every file counts as published, as at install. It stands first.
+    findings = [...fileNameCaseFindings(pkg, namedFiles, { published: packlist.files ?? namedFiles, readme: true, readText }), ...findings];
     // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
     const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
-    findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
-    const published = resolvePacklist(packageDir).files ?? inScope;
+    add(uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
     const packed = new Set(published);
-    const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel));
-    findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
+    const serverEntry = declaredServerEntry(pkg)?.rel;
+    const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel) || rel === serverEntry);
+    add(connectorWorkFindings(pkg, connectorFiles, readText));
     // cinatra#3828: what the install or the loader refuses in any package (the manifest's
     // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
-    findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
-    findings.push(...sdkCopyFindings(pkg, published));
-    findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
+    add(checkManifestShape(pkg, regularFiles, rules));
+    add(hostPeerValueImportFindings(pkg, regularFiles, readText));
+    // The third list is the one of the UI dependency rule, so both say the same of a package.
+    add(sdkCopyFindings(pkg, published, regularFiles));
+    // cinatra#7704: what package.json and cinatra/config.json say alone, and the names in the
+    // published folder for migrations.
+    add(manifestValueFindings(pkg, readText, rules, published));
+    add(sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
-    findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
+    add(checkMoreRoleRules(pkg, regularFiles, readText, undefined, PINNED_MODEL_FACTS));
     // cinatra#3828: an agent ships no program file, declared or not.
-    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
+    add(programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
+    // cinatra#7020: what the app refuses in the agent's flow document, as warnings. A draft
+    // that is not published, for example beside an assistant, is no part of the package.
+    add(agentFlowFindings(pkg, regularFiles.filter((rel) => packed.has(rel)), readText, rules));
+    // cinatra#7909: one item gets one review and one publish card, and the card shows the item.
+    add(flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
@@ -1221,12 +890,12 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   // failure (also under strict); the fleet reading fails it.
   let border;
   try {
-    border = checkConnectorArtifactBorder(packageDir, pkg, rules, inScopeSource);
+    border = checkConnectorArtifactBorder(packageDir, pkg, rules, publishedSource);
   } catch (err) {
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
   }
-  findings.push(...border.findings);
+  add(border.findings);
   const borderNotes = border.stale.map((s) => ({
     rule: s.rule,
     file: s.file,
@@ -1288,32 +957,38 @@ async function main() {
       result = await checkBaselineAgainstBase();
     } catch (err) {
       console.error(`::error::extension-conformance-gate: ${BASELINE_REL} is not a readable list: ${err?.message ?? err}`);
-      process.exit(2);
+      process.exitCode = 2;
+      return;
     }
     for (const line of result.lines) (result.ok ? console.log : console.error)(line);
-    process.exit(result.ok ? 0 : 1);
+    process.exitCode = result.ok ? 0 : 1;
+    return;
   }
   if (!args.package) {
     console.error("usage: node conformance-gate.mjs --package <dir> [--sdk-root <dir>] [--json] [--strict] | --list-against-base");
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   const packageDir = resolve(args.package);
   if (!existsSync(packageDir) || !statSync(packageDir).isDirectory()) {
     console.error(`::error::extension-conformance-gate: package dir does not exist: ${packageDir}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
 
   const result = runConformanceGate({ packageDir, sdkRoot: args.sdkRoot, strict: args.strict });
   if (result.infra) {
     console.error(`::error::extension-conformance-gate: ${result.message}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   if (args.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {
     printHumanReport(result);
   }
-  process.exit(result.conform ? 0 : 1);
+  // No process.exit: it would drop the output that a pipe has not taken yet.
+  process.exitCode = result.conform ? 0 : 1;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

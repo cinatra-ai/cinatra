@@ -209,11 +209,15 @@ export function extraHeaderKeys(repoRoot) {
  * The `-c` arguments that make the guard's fetch anonymous whatever the
  * checkout left in its configuration: no credential helper, no askpass
  * program, no extra header (an empty value resets git's list of extra
- * headers), for `http.extraheader` and for every address-scoped key.
+ * headers), for `http.extraheader` and for every address-scoped key. They also
+ * ask for protocol version 2, whatever the machine is set to: over HTTP, version
+ * 0 takes .git/shallow.lock in a process that is still there when a fetch ends
+ * at its time limit, and the next attempt fails on that lock (cinatra#8226).
  */
 export function anonymousFetchArgs(repoRoot) {
   const args = ["-c", "credential.helper=", "-c", "core.askPass=", "-c", "http.extraheader="];
   for (const key of extraHeaderKeys(repoRoot)) args.push("-c", `${key}=`);
+  args.push("-c", "protocol.version=2");
   return args;
 }
 
@@ -324,7 +328,9 @@ function anonymousFetch({ repoRoot, remote, url, args, timeoutMs, check = () => 
       execFileSync(
         "git",
         [...anonymous, "fetch", depthArg, "--no-tags", "--no-write-fetch-head", "--quiet", remote, ...rest],
-        { cwd: repoRoot, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs, killSignal: "SIGKILL" },
+        // At the limit git gets SIGTERM (the default) and removes its lock files; after a SIGKILL
+        // .git/shallow.lock stays and the next attempt fails on it.
+        { cwd: repoRoot, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs },
       );
       check();
       return { ok: true, attempts: attempt, reasons };

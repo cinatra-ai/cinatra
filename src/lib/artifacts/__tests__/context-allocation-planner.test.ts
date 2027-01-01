@@ -99,6 +99,60 @@ describe("manifest-wide context allocation planner", () => {
     expect(allocationForSlot(plan, "third")?.refs).toEqual([]);
   });
 
+  describe("a context assigned to one slot is not another slot's to take", () => {
+    const ids = (plan: ReturnType<typeof planContextAllocation>, slotId: string) =>
+      allocationForSlot(plan, slotId)?.refs.map((r) => r.artifactId);
+
+    it("an earlier slot leaves it to the slot it is assigned to", () => {
+      const plan = planContextAllocation([
+        { slot: slot({ slotId: "first" }), candidates: [ref("bound", "project"), ref("free", "user")] },
+        { slot: slot({ slotId: "second" }), candidates: [ref("bound", "project", "assigned"), ref("free", "user")] },
+      ]);
+      expect(ids(plan, "first")).toEqual(["free"]);
+      expect(ids(plan, "second")).toEqual(["bound"]);
+    });
+
+    it("an earlier override slot takes the next one it finds", () => {
+      const plan = planContextAllocation([
+        { slot: slot({ slotId: "first", resolutionMode: "override" }), candidates: [ref("bound", "project"), ref("free", "user")] },
+        { slot: slot({ slotId: "second" }), candidates: [ref("bound", "project", "assigned")] },
+      ]);
+      expect(ids(plan, "first")).toEqual(["free"]);
+      expect(ids(plan, "second")).toEqual(["bound"]);
+    });
+
+    it("assigned to both slots, it reaches both", () => {
+      const plan = planContextAllocation([
+        { slot: slot({ slotId: "first" }), candidates: [ref("bound", "project", "assigned")] },
+        { slot: slot({ slotId: "second" }), candidates: [ref("bound", "project", "assigned")] },
+      ]);
+      expect(ids(plan, "first")).toEqual(["bound"]);
+      expect(ids(plan, "second")).toEqual(["bound"]);
+    });
+
+    it("an earlier slot that needs it for its minItems shares it", () => {
+      const plan = planContextAllocation([
+        { slot: slot({ slotId: "first", minItems: 1 }), candidates: [ref("bound", "project")] },
+        { slot: slot({ slotId: "second" }), candidates: [ref("bound", "project", "assigned")] },
+      ]);
+      expect(ids(plan, "first")).toEqual(["bound"]);
+      expect(ids(plan, "second")).toEqual(["bound"]);
+    });
+
+    it("one that the slot's own maxItems cuts stays free for the earlier slot", () => {
+      const plan = planContextAllocation([
+        { slot: slot({ slotId: "first" }), candidates: [ref("a", "project"), ref("b", "project")] },
+        {
+          slot: slot({ slotId: "second", maxItems: 1 }),
+          candidates: [ref("a", "project", "assigned"), ref("b", "project", "assigned")],
+          assignedOrder: new Map([["b", 0], ["a", 1]]),
+        },
+      ]);
+      expect(ids(plan, "first")).toEqual(["a"]);
+      expect(ids(plan, "second")).toEqual(["b"]);
+    });
+  });
+
   it("the token is a versioned, content-addressed pure function of the allocation", () => {
     const inputs = [
       { slot: slot({ slotId: "a" }), candidates: [ref("r1", "user")] },
@@ -121,6 +175,22 @@ describe("manifest-wide context allocation planner", () => {
       ]),
     );
     expect(other).not.toBe(one);
+  });
+
+  it("changes when the file forms of an entry change, and not with their order (cinatra#7743)", () => {
+    const digest = (...entries: AgentContextSlot["acceptedArtifactExtensions"]) =>
+      computeContextManifestDigest([slot({ slotId: "a", acceptedArtifactExtensions: entries })]);
+    const forms = (...mimeTypes: string[]) => ({ mimeTypes });
+    expect(digest("@example/a-artifact", forms("image/png", "application/pdf")))
+      .toBe(digest(forms("application/pdf", "image/png"), "@example/a-artifact"));
+    const different = [
+      digest(forms("application/pdf")),
+      digest(forms("image/png")),
+      digest({ artifact: "@example/a-artifact", mimeTypes: ["application/pdf"] }),
+      digest("@example/a-artifact"),
+      digest("@example/a-artifact", forms("application/pdf")),
+    ];
+    expect(new Set(different).size).toBe(different.length);
   });
 
   it("the manifest digest covers the declared slot shape, not the candidates", () => {

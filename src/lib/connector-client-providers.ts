@@ -10,7 +10,7 @@ import "server-only";
 // connector now OWNS its client and REGISTERS it from its `register(ctx)`
 // under the SAME host capability id core published since cinatra#172 H2–H4:
 //
-//   - `@cinatra-ai/host:wordpress-mcp`      + `@cinatra-ai/host:wordpress-content`
+//   - `@cinatra-ai/host:wordpress-mcp`
 //   - `@cinatra-ai/host:drupal-mcp`
 //   - `@cinatra-ai/host:linkedin-connection`
 //   - `@cinatra-ai/host:github-connection`
@@ -50,7 +50,9 @@ import type {
   HostWordPressContentService,
   HostWordPressMcpService,
   HostYouTubeConnectionService,
+  LlmProviderSurface,
 } from "@cinatra-ai/sdk-extensions";
+import { LLM_PROVIDER_SURFACE_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import type { RepositoryTreeClient } from "@cinatra-ai/skills/repository-package-intake";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
@@ -59,7 +61,6 @@ import { resolveCapabilityProviders } from "@/lib/extension-capabilities-registr
 // `HOST_CONNECTOR_SERVICE_CAPABILITIES` holds) — literals, never import
 // specifiers, so they carry no vendor-import coupling (the Wave-2 precedent).
 const WORDPRESS_MCP_CAPABILITY = "@cinatra-ai/host:wordpress-mcp";
-const WORDPRESS_CONTENT_CAPABILITY = "@cinatra-ai/host:wordpress-content";
 const DRUPAL_MCP_CAPABILITY = "@cinatra-ai/host:drupal-mcp";
 const LINKEDIN_CONNECTION_CAPABILITY = "@cinatra-ai/host:linkedin-connection";
 const GITHUB_CONNECTION_CAPABILITY = "@cinatra-ai/host:github-connection";
@@ -136,11 +137,6 @@ export type WordPressInstanceAdminClient = {
     orgId?: string;
     runBy?: string;
   }): Promise<WordPressInstanceRow>;
-  saveWordPressInstanceFromNangoConnection(input: {
-    siteUrl: string;
-    providerConfigKey: string;
-    connectionId: string;
-  }): Promise<unknown>;
   /** `orgId`/`runBy`: the dev owner's binding the host's dev member passes
    * (cinatra#4720, as for Drupal in cinatra#4387). */
   persistLocalDevWordPressInstanceUnvalidated(input: {
@@ -210,13 +206,6 @@ export type DrupalInstanceAdminClient = {
  * the SDK contract (token-stripped rows) plus the additive members the
  * eviction re-points to (linkedin-connector#42). */
 export type LinkedInConnectionClient = HostLinkedInConnectionService & {
-  /** The linkedin branch of the BLOCKING nango connection-save materializer
-   * (row upsert; the return row is deliberately dropped connector-side so
-   * token-adjacent material never rides the published surface). */
-  saveAccountFromNangoConnection(input: {
-    providerConfigKey: string;
-    connectionId: string;
-  }): Promise<void>;
   /** The telemetry-page logging read (`enabled` + the host-owned #981 capture
    * directory as a read-only display value). */
   getLoggingSettings(): { enabled: boolean; directory: string };
@@ -289,6 +278,10 @@ export type YouTubeConnectionClient = HostYouTubeConnectionService & {
   clearSettings(): Promise<void>;
 };
 
+/** The members of a connector's `llm-provider-surface` that read and save its logging setting. */
+export type ConnectorLoggingSurface = Pick<LlmProviderSurface, "providerId" | "saveLoggingSettings"> &
+  Required<Pick<LlmProviderSurface, "getLoggingSettings">>;
+
 // ---------------------------------------------------------------------------
 // Owner-pinned resolution core.
 // ---------------------------------------------------------------------------
@@ -316,7 +309,7 @@ function resolveOwnedClient<T>(
 }
 
 /** Fail-loud twin of `resolveOwnedClient` for surfaces that cannot proceed
- * without the client (writes, credential mints, the nango materializer). The
+ * without the client (writes and credential mints). The
  * message names the catalog-derived owner — never a hardcoded package
  * literal. */
 function requireOwnedClient<T>(
@@ -366,7 +359,6 @@ function isWordPressInstanceAdminClient(impl: unknown): impl is WordPressInstanc
       "deleteInstance",
       "validateWordPressInstanceConnection",
       "saveWordPressInstance",
-      "saveWordPressInstanceFromNangoConnection",
       "persistLocalDevWordPressInstanceUnvalidated",
       "setWordPressInstanceBlogConnector",
       "saveWordPressLoggingSettings",
@@ -380,17 +372,6 @@ function isWordPressInstanceAdminClient(impl: unknown): impl is WordPressInstanc
   const subs = (impl as { webhookSubscriptions?: unknown }).webhookSubscriptions;
   return hasFunctionMembers(subs, ["list", "register", "remove"]);
 }
-
-const isWordPressContentClient = structuralGuard<HostWordPressContentService>(
-  "createDraft",
-  "readPost",
-  "readPostStatus",
-  "listPublishedPosts",
-  "deletePost",
-  "uploadMedia",
-  "updateDraftMeta",
-  "updatePost",
-);
 
 const isDrupalInstanceAdminClient = structuralGuard<DrupalInstanceAdminClient>(
   "listInstances",
@@ -406,7 +387,6 @@ const isLinkedInConnectionClient = structuralGuard<LinkedInConnectionClient>(
   "listAccounts",
   "listDestinations",
   "publishPost",
-  "saveAccountFromNangoConnection",
   "getLoggingSettings",
 );
 
@@ -438,6 +418,17 @@ export function resolveWordPressInstanceAdmin(): WordPressInstanceAdminClient | 
     WORDPRESS_MCP_CAPABILITY,
     WORDPRESS_CONNECTOR_SLUG,
     isWordPressInstanceAdminClient,
+  );
+}
+
+/** The surface with the logging setting of the connector `<id>-connector`, or null when that connector is not active.
+ * Any package can register a surface under the same provider id, so only the one of the catalog's owner counts. */
+export function resolveConnectorLoggingSurface(id: string): ConnectorLoggingSurface | null {
+  return resolveOwnedClient(
+    LLM_PROVIDER_SURFACE_CAPABILITY,
+    `${id}-connector`,
+    (impl): impl is ConnectorLoggingSurface =>
+      hasFunctionMembers(impl, ["getLoggingSettings"]) && (impl as { providerId?: unknown }).providerId === id,
   );
 }
 
@@ -483,24 +474,12 @@ export function listManagedExternalMcpEndpointUrls(): string[] {
 }
 
 /** Fail-loud resolution for the surfaces that cannot proceed without the
- * WordPress client (the admin save action, the nango materializer, the blog
- * publish/status/delete flows, the host wordpress-mcp delegation). */
+ * WordPress client (the host wordpress-mcp delegation). */
 export function requireWordPressInstanceAdmin(): WordPressInstanceAdminClient {
   return requireOwnedClient(
     WORDPRESS_MCP_CAPABILITY,
     WORDPRESS_CONNECTOR_SLUG,
     isWordPressInstanceAdminClient,
-  );
-}
-
-/** Fail-loud resolution of the connector-owned WordPress post/media content
- * client (the blog draft/publish/status/delete content flows — none of them
- * can proceed without the client, so there is no null-returning twin). */
-export function requireWordPressContentClient(): HostWordPressContentService {
-  return requireOwnedClient(
-    WORDPRESS_CONTENT_CAPABILITY,
-    WORDPRESS_CONNECTOR_SLUG,
-    isWordPressContentClient,
   );
 }
 
@@ -526,15 +505,6 @@ export function requireDrupalInstanceAdmin(): DrupalInstanceAdminClient {
  * degrades visibly). */
 export function resolveLinkedInConnectionClient(): LinkedInConnectionClient | null {
   return resolveOwnedClient(
-    LINKEDIN_CONNECTION_CAPABILITY,
-    LINKEDIN_CONNECTOR_SLUG,
-    isLinkedInConnectionClient,
-  );
-}
-
-/** Fail-loud twin for the nango materializer's linkedin branch. */
-export function requireLinkedInConnectionClient(): LinkedInConnectionClient {
-  return requireOwnedClient(
     LINKEDIN_CONNECTION_CAPABILITY,
     LINKEDIN_CONNECTOR_SLUG,
     isLinkedInConnectionClient,

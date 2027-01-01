@@ -28,7 +28,7 @@ import "server-only";
 // writers drained (a coordinated deploy, not a rolling one where pre-0005 and
 // post-0005 app processes write the journal concurrently). cinatra is a single
 // writable install region per deploy; the install path is additionally serialized
-// per-package in-process (`withInstallLock`).
+// (`withInstallLock`).
 //
 // Reads/writes go through an INJECTED query so the store is unit-testable
 // without a DB. The default path is a lazy, globalThis-cached `pg.Pool` (NEVER a
@@ -276,6 +276,8 @@ export type BeginInstallOpInput = {
    * side-by-side finalize can never supersede the default install's anchor.
    */
   version?: string;
+  /** cinatra#7137: the `cinatra.category` of the version being installed; none where it states none. */
+  category?: unknown;
 };
 
 /**
@@ -312,16 +314,18 @@ export async function beginInstallOp(
     );
   }
   const rows = await query<InstallOpRow>(
-    `INSERT INTO ${table} (install_op_id, package_name, org_id, phase, digest, version)
-     VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO ${table} (install_op_id, package_name, org_id, phase, digest, version, category)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
      ON CONFLICT (install_op_id) DO UPDATE
        SET phase = EXCLUDED.phase,
            digest = EXCLUDED.digest,
+           category = EXCLUDED.category,
            started_at = now(),
            updated_at = now()
        WHERE ${table}.phase NOT IN ('finalized', 'superseded', 'failed', 'rolled_back')
      RETURNING ${SELECT_COLUMNS}`,
-    [input.installOpId, input.packageName, input.orgId, phase, input.digest ?? null, input.version ?? "0.0.0"],
+    [input.installOpId, input.packageName, input.orgId, phase, input.digest ?? null, input.version ?? "0.0.0",
+      input.category ? JSON.stringify(input.category) : null],
   );
   if (rows[0]) return rowToInstallOp(rows[0]);
   // No RETURNING row: either the conflict hit a TERMINAL row (the WHERE skipped the
@@ -458,7 +462,7 @@ export async function finalizeInstallOp(
   );
 }
 
-/** Mark the op `failed` (the saga then unwinds; a later compensation sets `rolled_back`). */
+/** @internal Tests only — mark the op `failed`. */
 export async function failInstallOp(
   installOpId: string,
   deps?: InstallOpsDeps,
@@ -468,8 +472,8 @@ export async function failInstallOp(
 
 /**
  * Journal-unwind an orphaned (crash-abandoned) install op at boot: mark it
- * `failed` then `rolled_back` so it is no longer unfinalized and can never be
- * mistaken for an in-flight install. Best-effort + idempotent — a transient DB
+ * `rolled_back`, if it is still unsettled, so it is no longer unfinalized and can
+ * never be mistaken for an in-flight install. Best-effort + idempotent — a transient DB
  * error is logged, never thrown (the boot sweep must not crash boot). The
  * kind-specific data rollback each install path owned lives in that path (the
  * general pipeline's materialized artifacts are GC'd by the store reaper); this
@@ -482,8 +486,15 @@ export async function compensateOrphanInstallOp(
   deps?: InstallOpsDeps,
 ): Promise<void> {
   try {
-    await failInstallOp(op.installOpId, deps);
-    await advanceInstallOpPhase({ installOpId: op.installOpId, phase: "rolled_back" }, deps);
+    const { query, schema } = await resolveDeps(deps);
+    // The step can finish after the sweep listed it. A settled one keeps its phase: the
+    // `finalized` row is the trusted anchor of the installation.
+    await query(
+      `UPDATE ${qualifiedTable(schema)}
+          SET phase = 'rolled_back', updated_at = now()
+        WHERE install_op_id = $1 AND phase <> ALL($2::text[])`,
+      [op.installOpId, [...TERMINAL_PHASES]],
+    );
   } catch (e) {
     console.error(`[install-ops] boot-cleanup (journal unwind) failed for ${op.packageName}:`, e);
   }
@@ -530,6 +541,23 @@ export async function readInstallOp(
   return row
     ? { phase: row.phase as InstallOpPhase, installOpId: row.install_op_id, digest: row.digest }
     : null;
+}
+
+/**
+ * The `cinatra.category` of the version of a package with this digest, `null` where it states none
+ * (cinatra#7137). The digest names the bytes, so the organization that journaled them does not matter:
+ * a record that was moved keeps its statement.
+ */
+export async function readInstallCategory(packageName: string, digest: string, deps?: InstallOpsDeps): Promise<unknown> {
+  const { query, schema } = await resolveDeps(deps);
+  const rows = await query<{ category: unknown }>(
+    `SELECT category FROM ${qualifiedTable(schema)}
+      WHERE package_name = $1 AND digest = $2
+      ORDER BY updated_at DESC, started_at DESC
+      LIMIT 1`,
+    [packageName, digest],
+  );
+  return rows[0]?.category ?? null;
 }
 
 /**

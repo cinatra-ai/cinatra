@@ -198,12 +198,12 @@ vi.mock("@/lib/objects/presentation-identity", () => ({
   resolveArtifactMeaningOffer: (...a: unknown[]) => host.resolveArtifactMeaningOffer(...a),
 }));
 
-const IDEA = "@cinatra-ai/blog-idea-artifact";
+const IDEA = "@example/topic-idea-artifact";
 const POST = "@example/field-note-artifact";
-const MARKDOWN = "@cinatra-ai/markdown-artifact:artifact";
+const MARKDOWN = "@example/plain-note-artifact:artifact";
 const TYPES = [
   {
-    objectTypeId: "@cinatra-ai/blog-idea-artifact:blog-idea",
+    objectTypeId: "@example/topic-idea-artifact:blog-idea",
     extension: IDEA,
     displayName: "Blog idea",
     extensionLabel: "Blog Idea",

@@ -170,10 +170,6 @@ const INVENTORY: Record<string, Entry> = {
     why: "Rendered by /configuration/extensions and /configuration/environment only.",
     disposition: "admin-only-mount",
   },
-  "src/components/marketplace-detail-header.tsx": {
-    why: "Rendered by /configuration/marketplace/[scope]/[name] only.",
-    disposition: "admin-only-mount",
-  },
   "packages/permissions/src/settings-card.tsx": {
     why: "Exported but mounted nowhere; no member-reachable renderer exists.",
     disposition: "admin-only-mount",

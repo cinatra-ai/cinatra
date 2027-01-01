@@ -27,26 +27,26 @@ import {
 } from "@cinatra-ai/dashboards/extension-dashboard-reads";
 import type { ScopeLevel } from "@/components/scope-badge";
 import { ARTIFACT_SCOPE_LEVEL_WORD } from "@/lib/artifacts/artifact-owner-label";
-import { resolveExtensionRoleArtifactType } from "@/lib/extension-roles";
+import { artifactTypeOfCoreRecord } from "@/lib/artifacts/core-record-type";
 
 /**
- * The `objects.type` a dashboard artifact carries: the type owned by the
- * claimant of the `artifact-dashboard-twin` role, read from the generated
- * bindings (cinatra#4849), the same type the #1894 twin writer writes
+ * The `objects.type` a dashboard artifact carries: the type that names the core
+ * record `dashboard` in its manifest, read from the generated bindings
+ * (cinatra#8061), the same type the #1894 twin writer writes
  * (`DASHBOARD_OBJECT_TYPE`). Its pack declares it with `claim: dedicated`.
  * Read here, not imported from the twin writer, so the library/detail render
  * paths never import the server-only twin-writer module (which self-registers
  * into the dashboards mutation seam on import and pulls the artifact-substrate
  * builders); the equality with the twin's own value is pinned in the surface
- * unit test. The empty string in a build where no present pack claims the
- * role (no `objects` row carries an empty type): no row is then a dashboard
+ * unit test. The empty string in a build where no present pack declares
+ * it (no `objects` row carries an empty type): no row is then a dashboard
  * row, and nothing throws at import.
  */
 export const DASHBOARD_ARTIFACT_OBJECT_TYPE: string =
-  resolveExtensionRoleArtifactType("artifact-dashboard-twin") ?? "";
+  artifactTypeOfCoreRecord("dashboard") ?? "";
 
 /** True for a dashboard-typed artifact object row (§VIII). False for every
- *  row in a build where no pack claims the dashboard twin role. */
+ *  row in a build where no pack declares the dashboard record. */
 export function isDashboardArtifactType(
   objectType: string | null | undefined,
 ): boolean {

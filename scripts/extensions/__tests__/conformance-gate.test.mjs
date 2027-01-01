@@ -17,6 +17,8 @@ const FIXTURE_README =
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
 
+/** The fields that each agent has in its manifest. */
+const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };
 function writeFixture(files) {
   const root = mkdtempSync(join(tmpdir(), "conformance-gate-"));
   for (const [rel, content] of Object.entries(files)) {
@@ -91,6 +93,36 @@ describe("conformance-gate — a conformant connector fixture", () => {
     expect(result.blocking).toEqual([]);
     expect(result.checkerVersion).toBe(CONFORMANCE_GATE_VERSION);
     rmSync(pkgDir, { recursive: true, force: true });
+  });
+});
+
+describe("conformance-gate — published files checked for private names (cinatra#7012)", () => {
+  const [repo] = conformanceRules.PRIVATE_ORG_REPO_SLUGS;
+  const host = ["kon", "soleh"].join("");
+  const privateRepo = "hygiene.private-repo-reference";
+  const internalHost = "hygiene.internal-hostname-reference";
+
+  it.each([
+    { file: "dist/index.js", pkg: { files: ["dist"] }, expected: privateRepo },
+    { file: "lib/example.js", pkg: { files: ["lib/*.js"] }, expected: privateRepo },
+    { file: "root.js", pkg: { files: undefined }, name: host, expected: internalHost },
+    { file: "src/ignored.js", pkg: { files: ["src"] }, extra: { "src/.npmignore": "ignored.js\n" }, expected: null },
+    { file: "src/unlisted.js", pkg: { bundleDependencies: [] }, expected: null },
+    { file: "README.md", pkg: { files: ["src"] }, expected: privateRepo },
+    { file: "docs/GUIDE.MD", pkg: { files: ["docs"] }, expected: privateRepo },
+    { file: "NOTICE", pkg: { files: ["src", "NOTICE*"] }, expected: privateRepo },
+    { file: "src/blob.bin", pkg: { files: ["src"] }, lead: "\0", expected: null },
+  ])("$file yields $expected", ({ file, pkg, name = repo, extra, lead = "", expected }) => {
+    const files = cleanConnectorFiles({ pkg });
+    const pkgDir = writeFixture({ ...files, ...extra, [file]: `${lead}${files[file] ?? ""}// ${name}\n` });
+    try {
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.infra).toBe(false);
+      expect(result.blocking.some((f) => f.rule === "packlist.pack-dry-run-failed")).toBe("bundleDependencies" in pkg);
+      expect(result.blocking.filter((f) => f.rule.startsWith("hygiene."))).toMatchObject(expected ? [{ file, rule: expected }] : []);
+    } finally {
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -342,7 +374,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
           license: "Apache-2.0",
           files: ["src", "cinatra"],
           main: "src/index.ts",
-          cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+          cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
         },
         null,
         2,
@@ -389,7 +421,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
           license: "Apache-2.0",
           files: ["src", "cinatra"],
           main: "src/index.ts",
-          cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+          cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
         },
         null,
         2,
@@ -418,7 +450,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
         version: "0.0.1",
         license: "Apache-2.0",
         files: pkgFiles,
-        cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+        cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", sdkAbiRange: "^2", dependencies: [] },
       }),
       "README.md": FIXTURE_README,
       ...files,
@@ -466,21 +498,27 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     }
   });
 
-  it("passes a valid config-only assistant that publishes cinatra/config.json, fully clean (#4920)", () => {
+  // An agent that declares an assistant and publishes no flow also gets this warning (cinatra#7704).
+  const NOT_INSTALLABLE = "manifest.agent-assistant-without-oas";
+  /** The clean result of such an agent: the warning and nothing else. */
+  const withWarningOnly = (result) => ({
+    blocking: result.blocking,
+    known: result.known,
+    advisory: result.advisory.map((f) => f.rule),
+    conform: result.conform,
+  });
+  const WARNING_ONLY = { blocking: [], known: [], advisory: [NOT_INSTALLABLE], conform: true };
+
+  it("passes a valid config-only assistant that publishes cinatra/config.json, with the warning that it cannot be installed (#4920, #7704)", () => {
     const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG) }));
-    expect({ blocking: result.blocking, known: result.known, advisory: result.advisory, conform: result.conform }).toEqual({
-      blocking: [],
-      known: [],
-      advisory: [],
-      conform: true,
-    });
+    expect(withWarningOnly(result)).toEqual(WARNING_ONLY);
   });
 
   it("fails an assistant block the product's schema rejects (#4920)", () => {
     const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }) }));
     expect(result.conform).toBe(false);
     const found = agentFindings(result);
-    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-invalid"]);
+    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-invalid", NOT_INSTALLABLE]);
     expect(found[0].detail).toContain("assistant.abiVersion");
   });
 
@@ -489,7 +527,7 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
       agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG) }, ["README.md"]),
     );
     expect(result.conform).toBe(false);
-    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-unpublished"]);
+    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-unpublished", NOT_INSTALLABLE]);
   });
 
   it("fails an agent package whose cinatra/config.json does not parse and has no cinatra/oas.json (#4920)", () => {
@@ -506,18 +544,14 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
     const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify({ ...VALID_ASSISTANT_CONFIG, access: ACCESS }) }));
     expect(result.conform).toBe(false);
     const found = agentFindings(result);
-    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-executor-exclusive"]);
+    expect(found.map((f) => f.rule)).toEqual(["manifest.agent-assistant-executor-exclusive", NOT_INSTALLABLE]);
     expect(found[0].detail).toContain("both an assistant block and an access block");
   });
 
   it("keeps an assistant config clean when its access block is null or absent (#4920)", () => {
     for (const config of [{ ...VALID_ASSISTANT_CONFIG, access: null }, VALID_ASSISTANT_CONFIG]) {
       const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify(config) }));
-      expect({ blocking: result.blocking, known: result.known, advisory: result.advisory }).toEqual({
-        blocking: [],
-        known: [],
-        advisory: [],
-      });
+      expect(withWarningOnly(result)).toEqual(WARNING_ONLY);
     }
   });
 
@@ -538,12 +572,38 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
   // The check judges the PUBLISHED files (npm's packlist), as the product installs them.
   const cleanOf = (result) => ({ blocking: result.blocking, known: result.known, advisory: result.advisory, conform: result.conform });
   const CLEAN = { blocking: [], known: [], advisory: [], conform: true };
+  /** A flow without a fault in its build (cinatra#7021). */
+  const FLOW = JSON.stringify({ component_type: "Flow", $referenced_components: { start: { component_type: "StartNode" }, end: { component_type: "EndNode" } } });
 
   it("passes a valid assistant beside a root agent.json that is not published (#4920)", () => {
     const result = gateOver(
       agentFixture({ "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG), "agent.json": JSON.stringify({ formatVersion: 2 }) }),
     );
-    expect(cleanOf(result)).toEqual(CLEAN);
+    expect(withWarningOnly(result)).toEqual(WARNING_ONLY);
+  });
+
+  // Catches a rule that judges a draft in the folder that does not ship.
+  it("judges the context slots of a flow that is published, and not of a draft beside a valid assistant (#7743)", () => {
+    const files = {
+      "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG),
+      "cinatra/oas.json": JSON.stringify({ metadata: { cinatra: { contextSlots: "no list" } } }),
+    };
+    expect(withWarningOnly(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(WARNING_ONLY);
+    const published = gateOver(agentFixture(files));
+    expect(published.conform).toBe(false);
+    expect(published.blocking.map((f) => f.rule)).toContain("manifest.context-slots-invalid");
+  });
+
+  // cinatra#7021: the rules on the flow document read it only when it ships.
+  it("gives no warning about the flow of a draft beside a valid assistant", () => {
+    const files = {
+      "cinatra/config.json": JSON.stringify(VALID_ASSISTANT_CONFIG),
+      "cinatra/oas.json": FLOW.replace('"Flow"', '"Flow","note":"{{INTERNAL_URL}}"'),
+    };
+    // red-first-expect: to deeply equal
+    expect(withWarningOnly(gateOver(agentFixture(files, ["cinatra/config.json"])))).toEqual(WARNING_ONLY);
+    const published = cleanOf(gateOver(agentFixture(files)));
+    expect({ ...published, advisory: published.advisory.map((f) => f.rule) }).toEqual({ ...CLEAN, advisory: ["flow.environment-placeholder"] });
   });
 
   it("fails a valid cinatra/oas.json that is not published (#4920)", () => {
@@ -562,26 +622,26 @@ describe("conformance-gate — seeded violations (the #979 acceptance proof)", (
 
   it("ignores an unpublished old-layout file beside a published cinatra/oas.json (#4920)", () => {
     const result = gateOver(
-      agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }), "agent.json": JSON.stringify({ formatVersion: 2 }) }),
+      agentFixture({ "cinatra/oas.json": FLOW, "agent.json": JSON.stringify({ formatVersion: 2 }) }),
     );
     expect(cleanOf(result)).toEqual(CLEAN);
   });
 
   it("passes a published, valid cinatra/oas.json (#4920)", () => {
-    expect(cleanOf(gateOver(agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }) })))).toEqual(CLEAN);
+    expect(cleanOf(gateOver(agentFixture({ "cinatra/oas.json": FLOW })))).toEqual(CLEAN);
   });
 
   it("does not read an unpublished cinatra/config.json that does not parse beside a published cinatra/oas.json (#4920)", () => {
     const result = gateOver(
-      agentFixture({ "cinatra/oas.json": JSON.stringify({ ok: true }), "cinatra/config.json": "{ not json" }, ["cinatra/oas.json"]),
+      agentFixture({ "cinatra/oas.json": FLOW, "cinatra/config.json": "{ not json" }, ["cinatra/oas.json"]),
     );
     expect(cleanOf(result)).toEqual(CLEAN);
   });
 
-  it("reports only the unpublished finding for an unpublished, invalid assistant block (#4920)", () => {
+  it("reports the unpublished finding, and none of the schema, for an unpublished, invalid assistant block (#4920)", () => {
     const result = gateOver(agentFixture({ "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }) }, ["README.md"]));
     expect(result.conform).toBe(false);
-    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-unpublished"]);
+    expect(agentFindings(result).map((f) => f.rule)).toEqual(["manifest.agent-assistant-config-unpublished", NOT_INSTALLABLE]);
   });
 
   it("fails a published cinatra/config.json that does not parse, also beside a published cinatra/oas.json (#4920)", () => {
@@ -1500,6 +1560,26 @@ function connectorDeclaring(fields) {
 const connectionFieldDetails = (result) =>
   result.blocking.filter((f) => f.rule === "manifest.connector-connection-fields").map((f) => f.detail);
 
+describe("conformance-gate — who owns a connector's settings (cinatra#7175)", () => {
+  const page = { uiSurface: "bundled-react" };
+  const rule = "manifest.connector-settings-owner-advisory";
+
+  it("reports a missing owner only for a connector with a setup page and still succeeds", () => {
+    for (const fields of [page, { ...page, settingsOwner: "person" }, {}]) {
+      const pkgDir = writeFixture(connectorDeclaring(fields));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      rmSync(pkgDir, { recursive: true, force: true });
+      expect(result.conform).toBe(true);
+      const findings = result.advisory.filter((f) => f.rule === rule);
+      expect(findings).toHaveLength(fields === page ? 1 : 0);
+      if (fields === page) {
+        expect(findings[0].severity).toBe("advisory");
+        expect(findings[0].detail).toContain('"person", "organization" or "installation"');
+      }
+    }
+  });
+});
+
 describe("conformance-gate — the declared connection fields of a connector (cinatra#5317)", () => {
   it("a connector that declares its connection fields and keys conforms", () => {
     const pkgDir = writeFixture(
@@ -1509,6 +1589,30 @@ describe("conformance-gate — the declared connection fields of a connector (ci
     expect(connectionFieldDetails(result)).toEqual([]);
     expect(result.conform).toBe(true);
     rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  // red-first-pin: a connector with well-formed sign-in methods conforms
+  it("a connector with well-formed sign-in methods conforms", () => {
+    const pkgDir = writeFixture(connectorDeclaring({ signInMethods: ["example", "2-probe"] }));
+    const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+    expect(result.conform).toBe(true);
+    rmSync(pkgDir, { recursive: true, force: true });
+  });
+
+  it("flags malformed sign-in methods with the shared sentence", () => {
+    const malformed = ["probe", [], null, [""], [7], ["Probe"], ["probe id"], ["probe/id"], ["-probe"]];
+    const cases = malformed.map((value) => [
+      value,
+      `cinatra.signInMethods must be a non-empty list of sign-in method ids in lower-case letters, digits and hyphens, starting with a letter or digit, such as ["example"], but it is ${JSON.stringify(value)}.`,
+    ]);
+    cases.push([["probe", "probe"], 'cinatra.signInMethods must name each id once, but it is ["probe","probe"].']);
+    for (const [signInMethods, sentence] of cases) {
+      const pkgDir = writeFixture(connectorDeclaring({ signInMethods }));
+      const result = runConformanceGate({ packageDir: pkgDir, sdkRoot: REPO_ROOT });
+      expect(result.conform).toBe(false);
+      expect(connectionFieldDetails(result)).toEqual([sentence]);
+      rmSync(pkgDir, { recursive: true, force: true });
+    }
   });
 
   it("flags connection keys that are not a list of unique non-empty strings, with the shared sentence", () => {
@@ -2200,6 +2304,63 @@ const runSparse = (sdkRoot, pkgDir) =>
 const HOST_MODULE = clientBundle.HOST_DESIGN_PRIMITIVES_MODULE;
 const importOf = (spec) => `import { Button } from "${spec}";\nexport const B = Button;\n`;
 
+// cinatra#7010: a caller names one commit for the workflow and for the checker. The
+// repository here stands for core: its older commit has no packages/extensions/check/,
+// which the workflow's list names. Each commit's checker says which commit it is of.
+describe("cinatra#7010 — a caller pinned at a commit from before the package of the rules", () => {
+  // red-first-pin: the workflow's own steps check out and run the checker of the commit the caller names, older or newer
+  it("the workflow's own steps check out and run the checker of the commit the caller names, older or newer", () => {
+    const work = realpathSync(mkdtempSync(join(tmpdir(), "older-pin-")));
+    try {
+      const git = (cwd, ...args) => {
+        const run = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+        expect(run.status, `git ${args.join(" ")}: ${run.stderr}`).toBe(0);
+        return run.stdout.trim();
+      };
+      const core = join(work, "core");
+      const commit = (files) => {
+        for (const [rel, text] of Object.entries(files)) {
+          mkdirSync(dirname(join(core, rel)), { recursive: true });
+          writeFileSync(join(core, rel), text);
+        }
+        git(core, "add", "-A");
+        git(core, "commit", "-q", "-m", "state");
+        return git(core, "rev-parse", "HEAD");
+      };
+      mkdirSync(core);
+      git(core, "init", "-q", "-b", "main");
+      const RULES = "scripts/extensions/lib/conformance-rules.mjs";
+      const older = commit({
+        "scripts/extensions/conformance-gate.mjs": 'import { AGE } from "./lib/conformance-rules.mjs";\nconsole.log(`${AGE}: ${process.argv.slice(2).join(" ")}`);\n',
+        [RULES]: 'export const AGE = "older";\n',
+      });
+      const newer = commit({
+        [RULES]: 'export * from "../../../packages/extensions/check/src/conformance-rules.mjs";\n',
+        "packages/extensions/check/src/conformance-rules.mjs": 'export const AGE = "newer";\n',
+      });
+
+      const { steps } = parse(REUSABLE_WORKFLOW_TEXT).jobs["extension-conformance-gate"];
+      const checkout = steps.find((step) => step.name === "Checkout the cinatra conformance checker (pinned)").with;
+      const gate = steps.find((step) => step.name === "Run the conformance gate");
+      expect(checkout["sparse-checkout-cone-mode"]).toBe(false);
+      for (const [age, sha] of [["older", older], ["newer", newer]]) {
+        const filled = (text) => text.replaceAll("${{ inputs.ref }}", sha).replaceAll("${{ inputs.enforce }}", "true");
+        const run = join(work, age);
+        mkdirSync(run);
+        const dir = join(run, checkout.path);
+        git(run, "clone", "-q", "--no-checkout", core, dir);
+        git(dir, "sparse-checkout", "set", "--no-cone", ...checkout["sparse-checkout"].trim().split("\n"));
+        git(dir, "checkout", "-q", filled(checkout.ref));
+        const result = spawnSync("bash", ["-e", "-c", filled(gate.run)], { cwd: run, encoding: "utf8" });
+        expect(result.status, result.stderr + result.stdout).toBe(0);
+        expect(result.stdout.trim()).toBe(`${age}: --package package-under-test --sdk-root ${checkout.path}`);
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("cinatra#4920 — the checker loads from the reusable workflow's sparse checkout", () => {
   it("every relative import reachable from conformance-gate.mjs is in the sparse-checkout list", () => {
     const listed = new Set(sparseCheckoutList(REUSABLE_WORKFLOW_TEXT));
@@ -2228,7 +2389,7 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
         version: "0.0.1",
         license: "Apache-2.0",
         files: ["cinatra"],
-        cinatra: { kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
+        cinatra: { ...AGENT_FIELDS, kind: "agent", apiVersion: "cinatra.ai/v1", dependencies: [] },
       }),
       "README.md": FIXTURE_README,
       "cinatra/config.json": JSON.stringify({ formatVersion: 1, assistant: {} }),
@@ -2249,19 +2410,23 @@ describe("cinatra#4920 — the checker loads from the reusable workflow's sparse
 // cinatra#5331: the UI imports role rule needs the TypeScript parser. Both
 // workflows that run the checker install it at the version core's own install
 // resolves; without it an agent, a skill or a workflow fails closed (exit 2)
-// and a connector never loads it.
+// and a connector does so only for a start file or a file that names a model
+// service (cinatra#7999).
 describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   const SCREEN = 'import React from "react";\nexport const V = () => <div />;\n';
-  const fixture = (kind) =>
+  const fixture = (kind, more = {}) =>
     writeFixture({
       "package.json": JSON.stringify({ name: `@example-org/made-up-${kind}`, version: "0.0.1", license: "Apache-2.0", files: ["src"], cinatra: { kind, apiVersion: "cinatra.ai/v1", dependencies: [] } }),
       "README.md": FIXTURE_README,
       "src/view.tsx": SCREEN,
+      ...more,
     });
-  const sparseRun = (kind, withParser) => {
-    const sdkRoot = realpathSync(sdkRootFrom());
+  const sparseRun = (kind, withParser, more) => {
+    // The checker's copy gets a list of made-up names, so that a new pin changes no result here.
+    const list = 'export const PINNED_MODEL_FACTS = { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] };\n';
+    const sdkRoot = realpathSync(sdkRootFrom((files) => ({ ...files, "packages/extensions/check/src/model-provider-facts.mjs": list })));
     if (withParser) installParser(sdkRoot);
-    const pkgDir = fixture(kind);
+    const pkgDir = fixture(kind, more);
     try {
       return runSparse(sdkRoot, pkgDir);
     } finally {
@@ -2284,6 +2449,37 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
   it("a connector runs without the parser package", () => {
     const run = sparseRun("connector", false);
     expect(run.status, run.stderr).not.toBe(2);
+  });
+  // Without the parser the model rule reads in code only the ids of the two model services; a library is still refused as a dependency.
+  // A connector with a start file needs the parser for other rules, so this one has none; that is its one finding.
+  const NO_START = ["manifest.connector-start-file-missing", "package.json", undefined];
+  const whole = (manifest = {}) => ({
+    "package.json": JSON.stringify({ name: "@example-org/made-up-connector", version: "0.0.1", license: "Apache-2.0", files: ["src", "cinatra"], ...manifest, cinatra: { kind: "connector", apiVersion: "cinatra.ai/v1", dependencies: [] } }),
+    "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
+  });
+  const bareConnector = (more, manifest) => {
+    const run = sparseRun("connector", false, { ...whole(manifest), ...more });
+    return { status: run.status, blocking: JSON.parse(run.stdout).blocking.map((f) => [f.rule, f.file, f.item]) };
+  };
+  // red-first-pin: without the parser package the model rule finds nothing in a connector that only mentions a provider
+  it("without the parser package the model rule finds nothing in a connector that only mentions a provider", () => {
+    const code = '// import Client from "@spark/sdk"\n// see https://api.spark.example/v1\nimport type Client from "@spark/sdk";\nexport const help = \'import Client from "@spark/sdk"\';\nexport const entry = { "@spark/sdk": { rank: 1 } };\n';
+    expect(bareConnector({ "src/ask.ts": code })).toEqual({ status: 1, blocking: [NO_START] });
+  });
+  // red-first-pin: without the parser package an import and an address in code are not read
+  it("without the parser package an import and an address in code are not read", () => {
+    const code = 'import Client from "@spark/sdk";\nexport const at = () => [Client, "https://api.spark.example/v1"];\n';
+    expect(bareConnector({ "src/ask.ts": code })).toEqual({ status: 1, blocking: [NO_START] });
+  });
+  it("without the parser package a declared library of the list is still refused", () => {
+    // red-first-expect: to deeply equal
+    expect(bareConnector({}, { dependencies: { "@spark/sdk": "^1.0.0" } })).toEqual({ status: 1, blocking: [NO_START, ["connector.asks-model", "package.json", "dependencies @spark/sdk"]] });
+  });
+  // red-first-pin: without the parser package a file that names a model service fails closed with exit 2
+  it("without the parser package a file that names a model service fails closed with exit 2", () => {
+    const run = sparseRun("connector", false, { "src/ask.ts": 'export const id = "llm-provider-adapter";\n' });
+    expect(run.status, run.stderr).toBe(2);
+    expect(run.stderr).toMatch(/cannot load the TypeScript parser/);
   });
   it("both workflows install the parser next to the checker, at the version core's own install resolves", () => {
     const version = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;

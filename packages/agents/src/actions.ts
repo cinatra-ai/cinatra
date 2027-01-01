@@ -12,13 +12,8 @@ import {
   requireActorContext,
   buildCanDoOptsFromSession,
   isPlatformAdmin,
-  resolveOrgRoleForUser,
 } from "@/lib/auth-session";
-// cinatra#1939 wave 2: rejectReviewTask mints a member SESSION authority for
-// the setup-run→failed transition. Owner ruling 2026-07-26 (ruling 2) DROPPED
-// cross-org run management: an actor cleared by the HITL run gate who is NOT
-// a member of the run's org now fails closed here.
-import { sessionAuthorityFromResolvedRole, verifySessionAuthority } from "@/lib/org-write/authority";
+import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { canDo, AuthzError, logAuditEvent } from "@/lib/authz";
 import type { ResourceRef, OwnerLevel } from "@/lib/authz";
 // Kernel-level authorization imports for installRegistryPackageAtScope.
@@ -31,13 +26,7 @@ import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
 // kernel's user-owner short-circuit and role parsing fire correctly.
 import { actorFromSession, type ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { ResourceForAccessCheck } from "@/lib/authz/enforce-resource-access";
-// cinatra#2485 item B: the HITL approve/reject server actions authorize the
-// ACTOR against the RESOLVED RUN (run.execute + run.approveHitl) instead of
-// demanding a platform-admin session. `resolveEffectivePolicy` is imported
-// alongside so the reject-path probe carries a CONCRETE policy — a null policy
-// makes `enforceRunAccess` skip the policy gate entirely, and the kernel's
-// `member` role grants run.resume/run.approveHitl to every same-org member.
-import { agentStartRefusalSentence, enforceRunAccess, resolveEffectivePolicy } from "./auth-policy";
+import { agentStartRefusalSentence } from "./auth-policy";
 // Install-target authorization gates — SHARED with the extension marketplace
 // install action (packages/extensions/src/actions.ts). Moved verbatim to
 // ./install-target-authz so the two paths enforce one rule grid.
@@ -47,7 +36,6 @@ import {
   readActorRolesForInstall,
 } from "./install-target-authz";
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
-import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 import { approveReviewTaskInternal } from "./review-task-actions";
 import { withInstallLock } from "./materialize-agent-package";
 // cinatra#1061: close the agent-catalog removal-path gate bypass. The gate
@@ -64,26 +52,16 @@ import {
   deleteAgentTemplate,
   readAgentTemplateById,
   readAgentTemplateByPackageName,
-  readAgentRunById,
-  readRunCoOwners,
-  readAgentVersionById,
-  createAgentTemplate,
   createAgentVersion,
   createShareBinding,
-  createAgentFork,
   checkRegistryPermission,
   readRegistryEntryById,
   updateAgentTemplate,
   updateShareBinding,
   createAgentTemplateVersionIfChanged,
   rollbackAgentTemplateToVersion,
-  // The run-start path at the end of this file drives the canonical CAS itself.
-  transitionRunStatus,
-  RunTransitionError,
 } from "./store";
 import type {
-  CompiledStep,
-  AgentRunStatus,
   AgentRunRecord,
   AgentTemplateRecord,
   CreateAgentRunInput,
@@ -165,8 +143,8 @@ function getActiveOrganizationId(session: SessionWithActiveOrganization): string
 // ---------------------------------------------------------------------------
 // HITL actor resolution (cinatra#2485 item B)
 //
-// The UI HITL entry points (`approveReviewTask` / `rejectReviewTask`) used to
-// gate on `requireAdminSession()`. That made the per-step HITL wait
+// The UI HITL entry point `approveReviewTask` used to gate on
+// `requireAdminSession()`. That made the per-step HITL wait
 // (setup-input collection and the mid-run WayFlow / artifact-review interrupts)
 // undriveable by the very member who started the run: a non-platform-admin
 // initiator could not submit the required setup input at all, so the run sat in
@@ -183,8 +161,8 @@ function getActiveOrganizationId(session: SessionWithActiveOrganization): string
 // (review-task-actions.ts — `if (!actorContext) return;`). Swapping
 // `requireAdminSession()` for `requireAuthSession()` WITHOUT threading an
 // actorContext would therefore hand every authenticated user unauthenticated
-// authority over every run. Both entry points go through this helper and both
-// ALWAYS pass the actorContext through; the regression tests pin that.
+// authority over every run. `approveReviewTask` and `readListAgain` go through this
+// helper and both ALWAYS pass the actorContext through; the regression tests pin that.
 // ---------------------------------------------------------------------------
 type HitlActor = {
   userId: string;
@@ -217,45 +195,6 @@ async function requireHitlActor(): Promise<HitlActor> {
     actorContext: actorFromSession(session),
     roleHints,
   };
-}
-
-/**
- * Authorize a HITL actor against a RESOLVED run: `execute` THEN `approveHitl`,
- * the exact order and pair `agent_run_resume` and the A2A resume seam use.
- *
- * `run === null` is handed to `enforceRunAccess` deliberately — it raises the
- * kernel's 404-shaped AuthzError, so a MISSING run and a run this actor may not
- * touch are not distinguished by the DETAIL of the error text (the kernel's
- * documented contract still separates 404-hidden from 403-forbidden; see the
- * `enforceRunAccess` header). The point here is ordering: the gate runs BEFORE
- * this action's own `run <id> not found` message, which would otherwise confirm
- * a foreign run id's absence to an unauthorized caller.
- *
- * The probe carries a CONCRETE effective policy via `resolveEffectivePolicy`
- * (owner-only `DEFAULT_AGENT_AUTH_POLICY` when neither run nor template
- * declares one). A bare `?? null` would leave `run.effectivePolicy` falsy and
- * `enforceRunAccess` then SKIPS the policy gate — and the authorization
- * kernel's `member` role grants BOTH `run.resume` and `run.approveHitl`, so
- * every same-org member would be able to drive a stranger's run. Same reasoning
- * as `confirmRunSkillSelectionAction` (server-actions.ts) and `readAgentRunById`.
- */
-async function enforceHitlRunAccess(
-  run: Awaited<ReturnType<typeof readAgentRunById>>,
-  actor: HitlActor,
-): Promise<void> {
-  const template = run?.templateId ? await readAgentTemplateById(run.templateId) : null;
-  const coOwnerRows = run ? await readRunCoOwners(run.id) : [];
-  const runForCheck = run
-    ? {
-        id: run.id,
-        runBy: run.runBy,
-        orgId: run.orgId,
-        effectivePolicy: resolveEffectivePolicy(run, template),
-        coOwnerUserIds: coOwnerRows.map((r) => r.userId),
-      }
-    : null;
-  await enforceRunAccess(runForCheck, actor.actorContext, "execute", actor.roleHints);
-  await enforceRunAccess(runForCheck, actor.actorContext, "approveHitl", actor.roleHints);
 }
 
 // approveReviewTask
@@ -314,76 +253,16 @@ export async function approveReviewTask(
     schemaSnapshot,
     actor.actorContext,
     actor.roleHints,
+    undefined,
+    "person", // cinatra#6472: this session is a person's
   );
 }
 
-// rejectReviewTask
-
-export async function rejectReviewTask(taskId: string, reason?: string): Promise<void> {
+export async function readListAgain(taskId: string) {
   "use server";
-  // cinatra#2485 item B: same re-authorization as approveReviewTask. Declining a
-  // gate is the other half of driving it, so it carries the SAME authority
-  // (run.execute + run.approveHitl on the resolved run) rather than a
-  // platform-admin session. Unlike the approve path this action owns its own run
-  // resolution + mutation (there is no shared internal helper for reject), so the
-  // gate is applied HERE, before the existence error and before the transition.
   const actor = await requireHitlActor();
-
-  // ---------------------------------------------------------------------------
-  // review_tasks table is gone. Real-UUID reject paths are no longer supported.
-  // setup- prefix: mark run as failed directly.
-  // ---------------------------------------------------------------------------
-  if (taskId.startsWith("setup-")) {
-    const runId = taskId.slice("setup-".length);
-    const run = await readAgentRunById(runId);
-    // Gate the resolved run BEFORE the existence-revealing error and before the
-    // status transition. A null run raises the kernel's 404-shaped AuthzError
-    // inside enforceRunAccess, so an unauthorized caller never reaches the
-    // `run <id> not found` message below.
-    await enforceHitlRunAccess(run, actor);
-    if (!run) throw new Error(`[rejectReviewTask] run ${runId} not found`);
-    // Ground the setup-run→failed transition on the acting principal's member
-    // SESSION authority. Owner ruling 2026-07-26 (ruling 2): cross-org run
-    // management is unsupported, so an authorized actor who is NOT a member
-    // of the run's org fails closed here rather than driving the run.
-    const role = await resolveOrgRoleForUser(run.orgId, actor.userId);
-    if (role === undefined) {
-      throw new AuthzError({
-        statusCode: 403,
-        reason: "forbidden",
-        message:
-          `[rejectReviewTask] actor ${actor.userId} is not a member of org ${run.orgId}; ` +
-          `cross-org run management is unsupported`,
-      });
-    }
-    const authority = sessionAuthorityFromResolvedRole(run.orgId, role);
-    // cinatra#3423 — THE LOST DECLINE IS REPORTED, NOT SWALLOWED.
-    //
-    // This transition is already a compare-and-swap on the run's own status, so
-    // a gate decided elsewhere between the read above and the write here updates
-    // no row and raises `stale_from_status`. That IS the second answer to an
-    // already-decided gate, and it used to be caught and dropped on the floor:
-    // the action returned normally, the caller could not tell a landed decline
-    // from a refused one, and the person who lost the race was shown the gate
-    // going quietly away as though their decline had been recorded.
-    //
-    // It is left to propagate instead. The typed error is the SAME shape the
-    // approve half refuses with, so the Server Action boundary in
-    // `hitl-actions.ts` classifies it into `{ ok: false, blocked:
-    // "no-longer-pending" }` and the review surface draws its blocked state. The
-    // run itself is untouched by the loser either way — it goes on with the
-    // decision that won.
-    const { transitionRunStatus } = await import("./store");
-    await transitionRunStatus(runId, run.status as AgentRunStatus, "failed", undefined, authority);
-    console.log(`[rejectReviewTask] setup-path rejected run=${runId} actor=${actor.userId} reason=${reason ?? "(none)"}`);
-    return;
-  }
-
-  // Any other ID (real UUID review task path) is not supported.
-  throw new Error(
-    `[rejectReviewTask] review task ${taskId} not found — ` +
-    `real UUID review task paths are not supported.`,
-  );
+  await approveReviewTaskInternal(taskId, actor.userId, undefined, undefined, undefined,
+    actor.actorContext, actor.roleHints, { readListAgain: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -468,8 +347,8 @@ const INSTANCE_NAMESPACE_FAILURE_MESSAGE =
 // action.)
 
 /**
- * Server-side install with explicit target-scope. installRegistryPackage is a
- * thin wrapper around this function for back-compat.
+ * Server-side install with explicit target-scope. installRegistryPackage runs
+ * the same install (installRegistryPackageForTarget) for back-compat.
  *
  * 9-step ordering (LOCKED — never reorder):
  *   1. Zod parse
@@ -485,13 +364,24 @@ const INSTANCE_NAMESPACE_FAILURE_MESSAGE =
  *   9. Post-install dispatch (redirect by destination) — ported verbatim
  *      from the prior installRegistryPackage tail.
  */
-export async function installRegistryPackageAtScope(input: {
+export async function installRegistryPackageAtScope(input: RegistryInstallInput): Promise<void> {
+  "use server";
+  return installRegistryPackageForTarget(input, { chosen: true });
+}
+
+type RegistryInstallInput = {
   packageName: string;
   packageVersion?: string;
   destination?: "builder" | "run" | "extensions";
   target: { level: "organization" | "team" | "project"; id: string };
-}): Promise<void> {
-  "use server";
+};
+
+/** The install behind both actions. Only a target that a person chose is stored
+ *  as the place of the agent (cinatra#7661); without a choice the stored one stays. */
+async function installRegistryPackageForTarget(
+  input: RegistryInstallInput,
+  { chosen }: { chosen: boolean },
+): Promise<void> {
   // Step 1 — Zod parse BEFORE auth to avoid auth-gated parsing behavior
   // changes.
   const parsed = makeInstallRegistryAtScopeInputSchema().parse(input);
@@ -638,6 +528,7 @@ export async function installRegistryPackageAtScope(input: {
       creatorId: session.user.id,
       ownerLevel: parsed.target.level,
       ownerId: parsed.target.id,
+      ...(chosen ? { installedFor: parsed.target } : {}),
       status: "published",
       // cinatra#1039 decision 3: the actor role bag rides along so a planned
       // dedupe-upward of a shared dependency row OWNED AT A DIFFERENT SCOPE is
@@ -667,17 +558,17 @@ export async function installRegistryPackageAtScope(input: {
   const dest = parsed.destination ?? "extensions";
   if (dest === "run") redirect(buildAgentWorkspacePath(parsed.packageName));
   if (dest === "builder") redirect("/agents");
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 // ---------------------------------------------------------------------------
 // Back-compat wrapper. Existing call sites pass
 // { packageName, packageVersion?, destination? } and expect Promise<void>;
-// the wrapper delegates to installRegistryPackageAtScope with
+// the wrapper runs the same install with
 // target = { level: "organization", id: <activeOrgId> } so behavior is
-// preserved exactly.
+// preserved exactly. Nobody chose that target, so it is not stored as a place.
 //
-// Session is fetched twice (here AND inside installRegistryPackageAtScope).
+// Session is fetched twice (here AND inside the shared install).
 // This is acceptable cost; refactoring would require changing the inner
 // action's signature and break contract testability. Audit-spy assertions
 // in install-registry-at-scope-authz.test.ts assert exactly 1 logAuditEvent
@@ -697,10 +588,10 @@ export async function installRegistryPackage(input: {
       "No active organization — select one before installing a package.",
     );
   }
-  return installRegistryPackageAtScope({
-    ...input,
-    target: { level: "organization", id: orgId },
-  });
+  return installRegistryPackageForTarget(
+    { ...input, target: { level: "organization", id: orgId } },
+    { chosen: false },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -777,7 +668,7 @@ export async function updateRegistryPackage(input: {
   // Idempotent no-op when target version equals installed version.
   // Short-circuits before any tarball extract or DB write.
   if (parsed.packageVersion && existing.packageVersion === parsed.packageVersion) {
-    redirect("/configuration/extensions");
+    redirect("/configuration/extensions/installations");
   }
 
   // Route update through resolveInstallEnvironment.
@@ -860,7 +751,7 @@ export async function updateRegistryPackage(input: {
     updateConfig,
   );
 
-  redirect("/configuration/extensions");
+  redirect("/configuration/extensions/installations");
 }
 
 // ---------------------------------------------------------------------------
@@ -1029,63 +920,8 @@ export async function uninstallRegistryPackage(input: {
       },
     });
 
-    redirect("/configuration/extensions");
+    redirect("/configuration/extensions/installations");
   });
-}
-
-// forkRegistryEntry — server action
-
-export async function forkRegistryEntry(entryId: string): Promise<void> {
-  "use server";
-  const session = await requireAuthSession();
-  const userId = session.user.id;
-  const isAdmin = isPlatformAdmin(session);
-
-  const entry = await readRegistryEntryById(entryId);
-  if (!entry) throw new Error("Registry entry not found");
-
-  const canRun = await checkRegistryPermission(entryId, userId, isAdmin, "canRun");
-  if (!canRun) throw new Error("Not authorized to fork");
-
-  // Load the pinned version snapshot from the registry entry
-  const version = await readAgentVersionById(entry.versionId);
-  if (!version) throw new Error("Version snapshot not found");
-
-  const snapshot = version.snapshot;
-  const sourceNl = (snapshot.sourceNl ?? "") as string;
-  const compiledPlan = (snapshot.compiledPlan ?? []) as CompiledStep[];
-  const inputSchema = (snapshot.inputSchema ?? {}) as Record<string, unknown>;
-  const outputSchema = (snapshot.outputSchema ?? null) as Record<string, unknown> | null;
-  const approvalPolicy = (snapshot.approvalPolicy ?? { steps: [] }) as { steps: Array<{ stepNumber: number; riskClass: string; requiresApproval: boolean }> };
-
-  const newTemplate = await createAgentTemplate({
-    id: randomUUID(),
-    orgId: undefined,
-    creatorId: userId,
-    name: "Fork of " + entry.title,
-    description: entry.description ?? undefined,
-    sourceNl,
-    compiledPlan,
-    inputSchema,
-    outputSchema: outputSchema ?? undefined,
-    approvalPolicy,
-    status: "draft",
-  });
-
-  await createAgentVersion({
-    id: randomUUID(),
-    templateId: newTemplate.id,
-    contentHash: version.contentHash,
-    snapshot: version.snapshot,
-  });
-
-  await createAgentFork({
-    registryEntryId: entryId,
-    forkedTemplateId: newTemplate.id,
-    forkedBy: userId,
-  });
-
-  redirect("/agents");
 }
 
 // runFromRegistry — server action
@@ -1318,15 +1154,11 @@ export async function rollbackAgentTemplate(
 // THE RUN-START PATH THAT CONSULTS THE HOLD
 // ---------------------------------------------------------------------------
 //
-// Placed in THIS module rather than a new one, and the two constraints that
-// pick the home also agree with each other. `createAgentRun` and
-// `transitionRunStatus` sit inside the org-write perimeter, whose registry
-// enumerates their legitimate callers — this file is already one of them, and a
-// new importer is a reviewed design event, not something a slice decides on the
-// way past. The locked dev-perf routes are budget-pinned on reachable
-// first-party module count, so a new file would have raised four ceilings.
-// This module already owns a create-and-enqueue run-start (`runFromRegistry`
-// below); the sequence here is the same act, generalized over the launch frame.
+// Placed in THIS module rather than a new one: the locked dev-perf routes are
+// budget-pinned on reachable first-party module count, so a new file would have
+// raised four ceilings, and this module already owns a run-start
+// (`runFromRegistry` above). Both start their run through `launchAgentRun`
+// (`./lifecycle-coordinator`), so neither creates nor moves a run itself.
 //
 // PART 1 — the SERVER-DERIVED chat launch origin for the `agent_run` primitive.
 //

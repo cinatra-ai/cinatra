@@ -1,7 +1,7 @@
 // cinatra#1941 Stage S1 — runtime proof that every background job is classified
 // and that the unclassified case fails closed. Complements the compile-time
 // fences in background-jobs-authority.types.test.ts:
-//   - completeness: all 34 entries carry authority passing the runtime validator;
+//   - completeness: all 31 entries carry authority passing the runtime validator;
 //   - kind distribution + non-mintable count match the design;
 //   - a literal per-row snapshot so any reclassification is a visible diff;
 //   - the runtime fail-closed guard in dispatchRegisteredJob (D6);
@@ -80,8 +80,8 @@ const registryEntries = Object.entries(BACKGROUND_JOB_REGISTRY) as [
 // ---------------------------------------------------------------------------
 
 describe("background-jobs authority — classification completeness", () => {
-  it("classifies exactly 34 registered jobs (total record)", () => {
-    expect(registryEntries).toHaveLength(34);
+  it("classifies exactly 31 registered jobs (total record)", () => {
+    expect(registryEntries).toHaveLength(31);
   });
 
   it("every entry has authority that passes the runtime validator (fail-closed backstop)", () => {
@@ -95,7 +95,7 @@ describe("background-jobs authority — classification completeness", () => {
     }
   });
 
-  it("kind distribution matches the design (17 / 3 / 2 / 12)", () => {
+  it("kind distribution matches the design (16 / 1 / 2 / 12)", () => {
     const counts: Record<string, number> = {
       "no-org-write": 0,
       "originating-actor": 0,
@@ -104,8 +104,8 @@ describe("background-jobs authority — classification completeness", () => {
     };
     for (const [, handler] of registryEntries) counts[handler.authority.authorityKind]++;
     expect(counts).toEqual({
-      "no-org-write": 17,
-      "originating-actor": 3,
+      "no-org-write": 16,
+      "originating-actor": 1,
       "grandfathered-run": 2,
       // cinatra#1940 P4 adds LEASE_EXPIRY_FINALIZE (mintable system-maintenance).
       "system-maintenance": 12,
@@ -136,7 +136,7 @@ describe("background-jobs authority — classification completeness", () => {
 // ---------------------------------------------------------------------------
 
 describe("background-jobs authority — per-row classification snapshot", () => {
-  it("pins the exact classification of all 34 jobs", () => {
+  it("pins the exact classification of all 31 jobs", () => {
     const actual = Object.fromEntries(
       registryEntries.map(([jobName, handler]) => [
         NAME_BY_VALUE[jobName] ?? jobName,
@@ -145,9 +145,7 @@ describe("background-jobs authority — per-row classification snapshot", () => 
     );
 
     const expected: Record<string, AuthoritySummary> = {
-      // originating-actor (4)
-      BLOG_POST_WORDPRESS_DRAFT_CREATION: { kind: "originating-actor", actorSource: "enqueuer-actor-context", orgSource: "actor-context", caps: ["content.write"], runField: null, purposes: null },
-      BLOG_POST_LINKEDIN_DRAFT_PUBLISH: { kind: "originating-actor", actorSource: "enqueuer-actor-context", orgSource: "actor-context", caps: ["content.write"], runField: null, purposes: null },
+      // originating-actor (1)
       CRM_POINTER_REPAIR: { kind: "originating-actor", actorSource: "payload-principal", orgSource: "payload", caps: ["content.write"], runField: null, purposes: null },
       // grandfathered-run (2)
       AGENT_BUILDER_EXECUTION: { kind: "grandfathered-run", actorSource: "run-row", orgSource: "run-row", caps: ["run.execute", "run.complete"], runField: "runId", purposes: ["agent-run-dispatch"] },
@@ -166,7 +164,7 @@ describe("background-jobs authority — per-row classification snapshot", () => 
       ENVIRONMENT_LAYER_GC_REAP: { kind: "system-maintenance", actorSource: "dispatcher-system-identity", orgSource: "global-org-attributed", caps: [], runField: null, purposes: null },
       PM_SCHEDULE_RECONCILE: { kind: "system-maintenance", actorSource: "dispatcher-system-identity", orgSource: "parent-ref", caps: [], runField: null, purposes: null },
       // no-org-write (17)
-      LITELLM_PRICING_SYNC: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
+      MODEL_PRICE_LIST_SYNC: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       REGISTRY_POLL: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       SKILL_PREFILL_GENERATION: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       CHAT_CAPTURE_DETECTION: { kind: "no-org-write", actorSource: "enqueuer-attribution-only", orgSource: null, caps: null, runField: null, purposes: null },
@@ -178,9 +176,8 @@ describe("background-jobs authority — per-row classification snapshot", () => 
       SKILL_MATCH_MAINTENANCE_TICK: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       EXTENSION_STORE_GC_REAP: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       EXTENSION_AUTO_UPDATE: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
-      MARKETPLACE_CATALOG_SYNC: { kind: "no-org-write", actorSource: "enqueuer-attribution-only", orgSource: null, caps: null, runField: null, purposes: null },
+      MARKETPLACE_CATALOG_SYNC: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       VENDOR_APPLICATION_STATE_RECONCILE: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
-      WEBHOOK_OUTBOUND_DELIVERY: { kind: "no-org-write", actorSource: "none", orgSource: null, caps: null, runField: null, purposes: null },
       // cinatra#2092 (epic #2086 S5) — the upload-on-install reconcile drain
       // (one-shot commit kick) and its safety-net sweep. Both write only
       // instance-scoped, org-column-free tables (the reconcile outbox, the
@@ -194,7 +191,8 @@ describe("background-jobs authority — per-row classification snapshot", () => 
       LEASE_EXPIRY_FINALIZE: { kind: "system-maintenance", actorSource: "dispatcher-system-identity", orgSource: "row-sweep", caps: ["run.lease-expire"], runField: null, purposes: ["lease-expiry-finalizer"] },
     };
 
-    expect(actual).toEqual(expected);
+    // red-first-expect: The jobs that core registers
+    expect(actual, "The jobs that core registers").toEqual(expected);
   });
 });
 

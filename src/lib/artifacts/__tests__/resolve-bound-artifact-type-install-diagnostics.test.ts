@@ -24,7 +24,7 @@ import { describe, it, expect, vi } from "vitest";
 
 import { resolveBoundArtifactTarget } from "@/lib/artifacts/resolve-bound-artifact-type";
 
-const EXT = "@cinatra-ai/blog-post-artifact";
+const EXT = "@example/field-note-artifact";
 const TYPE = `${EXT}:post`;
 const MANIFEST_BLAME = "declares no artifact-safe object type";
 
