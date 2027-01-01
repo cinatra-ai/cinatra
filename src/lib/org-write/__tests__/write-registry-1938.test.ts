@@ -236,7 +236,6 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
   });
 
   it("the exception ledger is EXACTLY the workflows-extension + Stage-D-deferred + edge-family-sweep rows (#1940 P3 flipped the new-run rows out)", () => {
-    // red-first-expect: to deeply equal
     // COMBINED truth after the #2201 merge:
     // - cinatra#1940 P3 (Decision 2): the two new-run creation rows
     //   (createAgentRun / createAgentRunPendingInput) were the #1940-linked
@@ -320,6 +319,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
   });
 
   it("the flip set (already-converted writers + kernel rows) is import-banned", () => {
+    // red-first-expect: must be import-banned
     const banned = new Set(
       ORG_WRITE_REGISTRY.filter((r) => r.importBanned).map((r) => r.exportName),
     );
