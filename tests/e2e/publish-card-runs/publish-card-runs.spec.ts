@@ -40,7 +40,7 @@ const BASE_URL = process.env.E2E_PUBLISH_CARD_RUNS_BASE_URL ?? "";
 const SITE_KIND = process.env.E2E_PUBLISH_CARD_RUNS_SITE_KIND ?? "";
 const SITE_URL = process.env.E2E_PUBLISH_CARD_RUNS_SITE_URL ?? "";
 const DATABASE_URL = process.env.SUPABASE_DB_URL ?? "";
-const SCHEMA = process.env.SUPABASE_SCHEMA ?? "cinatra";
+const SCHEMA = process.env.SUPABASE_SCHEMA || "cinatra";
 const CONTAINER = process.env.E2E_PUBLISH_CARD_RUNS_SITE_CONTAINER;
 // Stated by the caller: the application answers for its whole setup, not for the model provider alone.
 const HAS_PROVIDER = process.env.E2E_PUBLISH_CARD_RUNS_PROVIDER === "1";
@@ -91,7 +91,8 @@ async function signInAsNewOwner(page: Page, agentPackage: string): Promise<void>
   }
   const signIn = await page.request.post("/api/auth/sign-in/email", { data: { email, password }, headers, timeout: 240_000 });
   expect(signIn.ok(), `sign-in failed (HTTP ${signIn.status()})`).toBe(true);
-  await page.request.post("/api/auth/organization/set-active", { data: { organizationId: orgId }, headers });
+  const active = await page.request.post("/api/auth/organization/set-active", { data: { organizationId: orgId }, headers });
+  expect(active.ok(), `the organization could not be made active (HTTP ${active.status()})`).toBe(true);
 }
 
 const DECISIONS = [
@@ -130,6 +131,10 @@ for (const decision of DECISIONS) {
     };
     const runId = await startAgentRun(page, fixture);
     const runPath = new URL(page.url()).pathname;
+    // An agent that a skill matches asks first which skills the run applies (the Skills step); the inputs follow it.
+    const firstInput = page.locator('[id="field-instanceId"]');
+    await expect(firstInput.or(page.locator("[data-skills-step-checkbox]")).first()).toBeVisible({ timeout: 240_000 });
+    if (!(await firstInput.isVisible())) await page.getByRole("button", { name: "Continue", exact: true }).click();
     // The run asks for its three required inputs one after the other, in this order.
     const inputs: Array<[string, string]> = [
       ["instanceId", instanceId],
@@ -157,7 +162,7 @@ for (const decision of DECISIONS) {
     // The card draws its controls after it has read the decision, and Allow stays disabled until its items are shown.
     await expect(card.locator('[data-action="approve-publish -> released"]')).toBeEnabled({ timeout: 300_000 });
     // The card shows the reviewed page with the asked title, so that what is allowed or refused is this change.
-    await expect(card.frameLocator('iframe[title="Review target"]').first().getByText(after).first()).toBeVisible();
+    await expect(card.frameLocator('iframe[title="Review target"]').first().getByText(after, { exact: true }).first()).toBeVisible();
     // The site is unchanged while the card waits for its answer.
     expect(site.read(entryId)).toEqual(before);
     await card.locator(`[data-action="${decision.action}"]`).click();
