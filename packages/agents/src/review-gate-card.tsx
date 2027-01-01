@@ -173,7 +173,6 @@ import {
   reviewTargetHeaderKey,
   reviewTargetIslandAddressOf,
   reviewTargetPairKey,
-  reviewTargetRevisionMarker,
   sameReviewTargetIslandAddresses,
   type LifecycleCardHost,
   type LifecycleCardState,
@@ -183,8 +182,10 @@ import {
   type ReviewTargetIslandAddresses,
   type ReviewTargetKey,
 } from "@cinatra-ai/agent-ui-protocol/renderable-views";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ReviewTargetHeader } from "./review-target-header";
+export { ReviewTargetHeader };
 import type { SuggestionDecisionPartition } from "@/lib/artifacts/artifact-review-decision";
 import {
   REGENERATE_MULTI_TARGET_REASON,
@@ -2608,7 +2609,11 @@ function ReviewTargetIsland({
       : load.timedOut
         ? "timed-out"
         : "loading";
-  const publishTimeout = state === "timed-out" && onSettledEmpty !== undefined;
+  // The publish card's panel: while it loads and when it failed, its own drawing sizes it. Once its items are drawn, each
+  // stands in the frame the document draws for it, so the panel draws none.
+  const publish = onSettledEmpty !== undefined;
+  const publishWaits = publish && (state === "loading" || state === "timed-out");
+  const framesItself = publish && state === "loaded";
   // Only a drawn preview is as small as its content. The skeleton and the failed state need the minimum height, and a
   // frame can report a height long before its pictures arrive, or without them ever arriving.
   const height = state === "loaded" && measured.fits && measured.height !== null
@@ -2676,9 +2681,9 @@ function ReviewTargetIsland({
     <div
       data-conformance-id="review-target-island"
       data-island-load-state={state}
-      data-slot={inPanel ? undefined : "review-target-frame"}
+      data-slot={inPanel || framesItself ? undefined : "review-target-frame"}
       className={
-        inPanel
+        inPanel || framesItself
           ? "relative overflow-hidden bg-surface-strong"
           : "relative overflow-hidden rounded-2xl border border-line bg-surface-strong"
       }
@@ -2717,7 +2722,7 @@ function ReviewTargetIsland({
           className={`w-full border-0 bg-surface-strong transition-opacity duration-200 ${
             load.loaded && !load.empty ? "opacity-100" : "pointer-events-none opacity-0"
           }`}
-          style={{ height, position: publishTimeout ? "absolute" : undefined }}
+          style={{ height, position: publishWaits ? "absolute" : undefined }}
           onLoad={(event) => {
             announcePalette();
             // READ THE FRAME NOW, inside the handler (cinatra#4188). React sets
@@ -2762,17 +2767,17 @@ function ReviewTargetIsland({
           }}
         />
       )}
-      {/* Keep the iframe mounted for late loads. On publish timeout the message sizes the panel. */}
+      {/* Keep the iframe mounted for late loads. A publish panel that waits is sized by what stands here. */}
       {state !== "loaded" && state !== "empty" ? (
         <div
-          className={framed && !publishTimeout ? "absolute inset-x-0 top-0" : undefined}
-          style={publishTimeout ? undefined : { height }}
+          className={framed && !publishWaits ? "absolute inset-x-0 top-0" : undefined}
+          style={publishWaits ? undefined : { height }}
         >
           {state === "loading" ? (
-            <IslandLoadingSkeleton />
+            publish ? <PublishItemsSkeleton /> : <IslandLoadingSkeleton />
           ) : (
             <IslandLoadTimedOut
-              publish={publishTimeout}
+              publish={publish}
               onRetry={() => {
                 // A RETRY RE-RESOLVES FIRST (cinatra#2754). A credentialed src
                 // that failed has very likely expired, and remounting the frame
@@ -2883,6 +2888,16 @@ function IslandLoadingSkeleton(): ReactElement {
   );
 }
 
+/** The items panel of the publish card before its items are drawn. */
+function PublishItemsSkeleton(): ReactElement {
+  return (
+    <div aria-busy="true" data-conformance-id="review-target-island-skeleton" className="grid gap-1.75 p-3.5">
+      <Skeleton className="h-1.5 w-[70%]" />
+      <Skeleton className="h-1.5 w-[55%]" />
+    </div>
+  );
+}
+
 function IslandLoadTimedOut({ publish, onRetry }: { publish: boolean; onRetry: () => void }): ReactElement {
   return (
     <div
@@ -2952,59 +2967,6 @@ function IslandLoadTimedOut({ publish, onRetry }: { publish: boolean; onRetry: (
 // ---------------------------------------------------------------------------
 
 /**
- * The header for ONE target. Drawn above the island, inside the gate's frame.
- *
- * `inPanel` (cinatra#3441): drawn as the first child of the target's one panel
- * (`ReviewTargetFrame`), whose border is the frame — the header then draws only
- * the rule that separates it from the work beneath it, as §IV's markup does.
- */
-export function ReviewTargetHeader({
-  header,
-  inPanel = false,
-}: {
-  header: LifecycleTargetHeader;
-  inPanel?: boolean;
-}): ReactElement {
-  const revision = reviewTargetRevisionMarker(header.revisionId);
-  return (
-    <div
-      data-conformance-id="review-target-header"
-      data-slot="review-target-header"
-      className={
-        inPanel
-          ? "border-b border-line px-3.5 py-2.75"
-          : "rounded-2xl border border-line bg-surface-strong px-3.5 py-2.75"
-      }
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <span data-slot="review-target-title" className="font-sans text-sm font-medium text-foreground">{header.title}</span>
-        <Badge variant="secondary" data-review-target-type={header.typeLabel}>
-          {header.typeLabel}
-        </Badge>
-      </div>
-      <p className="mt-1 font-mono text-xs text-muted-foreground">
-        {header.objectType ? <span>{header.objectType} · </span> : null}
-        {/* THE RENDERER, where the display names itself (cinatra#3092,
-            lifecycle-cards §XIII.7): right after the type, as the artifact's
-            own page draws it. A pack's text, drawn as text, and a long name
-            breaks inside the line rather than widening the card. */}
-        {header.drawnBy ? (
-          <span data-review-target-drawn-by={header.drawnBy} className="break-words">
-            drawn by {header.drawnBy} ·{" "}
-          </span>
-        ) : null}
-        <span data-review-target-revision={revision.full} title={revision.full}>
-          revision {revision.short}
-        </span>
-        {/* The one fact the drawing highlights on an otherwise muted line. */}
-        <span data-slot="review-target-pinned" className="text-foreground"> · pinned</span>
-        {header.facts.length > 0 ? <>{` · ${header.facts.join(" · ")}`}</> : null}
-      </p>
-    </div>
-  );
-}
-
-/**
  * Every pinned target's header, in gate order — the reading the card draws
  * above the one island that renders all of them. An answer that carried no
  * headers draws NOTHING: a header the card cannot source is a header it would
@@ -3013,11 +2975,8 @@ export function ReviewTargetHeader({
  */
 export function ReviewTargetHeaders({
   headers,
-  inPanel = false,
 }: {
   headers: readonly LifecycleTargetHeader[] | null;
-  /** The headers stand inside one panel over one island (the publish card's items row). */
-  inPanel?: boolean;
 }): ReactElement | null {
   if (!headers || headers.length === 0) return null;
   // Keyed by POSITION as well as by target (cinatra#4129): two pins of
@@ -3030,7 +2989,6 @@ export function ReviewTargetHeaders({
         <ReviewTargetHeader
           key={reviewTargetHeaderKey(index, header)}
           header={header}
-          inPanel={inPanel}
         />
       ))}
     </>
@@ -3092,7 +3050,6 @@ export function ReviewTargetFrame({
   refused = false,
   awaiting = false,
   paired = false,
-  onePanel = false,
   onSettledEmpty,
   onLoadState,
 }: {
@@ -3117,12 +3074,11 @@ export function ReviewTargetFrame({
   /** This panel is one pair of a gate drawn as pairs. The marker names no
    *  target: the pair's header names it. */
   paired?: boolean;
-  /** Several headers and their island stand in ONE panel (the publish card's
-   *  items row, Lifecycle cards XV.1). */
-  onePanel?: boolean;
 }): ReactElement {
-  const boxed = Boolean(headers && (headers.length === 1 || (onePanel && headers.length > 1)));
-  const only = headers && headers.length === 1 ? headers[0] : null;
+  // The publish card's items stand in the document, each in its own frame under its own header (Lifecycle cards XV.1).
+  const publish = onSettledEmpty !== undefined;
+  const only = !publish && headers && headers.length === 1 ? headers[0] : null;
+  const boxed = only !== null;
   // NO CONFORMANCE ID OF ITS OWN: the review surfaces render only the drawing's
   // closed anchor set (`review-surface-conformance`), and the drawing's
   // `review-target` anchor stays where the island's document draws it. The frame
@@ -3145,8 +3101,8 @@ export function ReviewTargetFrame({
     >
       {only ? (
         <ReviewTargetHeader header={only} inPanel />
-      ) : (
-        <ReviewTargetHeaders headers={headers} inPanel={boxed} />
+      ) : publish ? null : (
+        <ReviewTargetHeaders headers={headers} />
       )}
       <ReviewTargetIsland
         headers={headers}

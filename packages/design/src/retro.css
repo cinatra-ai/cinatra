@@ -2694,6 +2694,55 @@
   height: 0.875rem;
 }
 
+/* The review card: its buttons, its loading panel and its closed panel. */
+:where([data-theme="retro"]) [data-conformance-id="review-decision-bar"] [data-slot="button"][data-variant="ghost"] {
+  color: var(--muted-foreground);
+}
+:where([data-theme="retro"]) [data-conformance-id="review-decision-bar"] [data-slot="button"][data-variant="outline"] {
+  border-color: var(--input);
+  background-color: var(--surface);
+  color: var(--foreground);
+}
+:where([data-theme="retro"]) [data-conformance-id="review-decision-bar"] [data-slot="button"][data-variant="default"] {
+  border-color: var(--primary);
+}
+:where([data-theme="retro"]) :is([data-conformance-id="review-gate-loading"], [data-conformance-id="review-gate-blocked"]) {
+  border-radius: var(--r-control);
+}
+:where([data-theme="retro"]) [data-conformance-id="review-gate-loading"] > div:first-child {
+  padding: 0.75rem 1rem;
+}
+:where([data-theme="retro"]) [data-conformance-id="review-gate-loading"] > div:last-child {
+  gap: 0.5rem;
+  padding: 1rem;
+}
+:where([data-theme="retro"]) :is([data-conformance-id="review-gate-loading"], [data-conformance-id="review-target-island-skeleton"]) [data-slot="skeleton"] {
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-muted);
+  animation: none;
+}
+:where([data-theme="retro"]) [data-conformance-id="review-gate-blocked"] {
+  padding-block: 1.25rem;
+}
+:where([data-theme="retro"]) [data-conformance-id="review-gate-blocked"] > p:first-of-type {
+  font-weight: 600;
+}
+:where([data-theme="retro"]) [data-conformance-id="review-gate-blocked"] > p + p {
+  max-width: 46ch;
+  margin: 0.25rem auto 0;
+  line-height: var(--text-xs--line-height);
+}
+:where([data-theme="retro"]) [data-conformance-id="review-gate-blocked"] [data-slot="button"] {
+  height: auto;
+  padding: 0;
+  font-size: inherit;
+  vertical-align: baseline;
+  color: var(--indigo-ink);
+  text-decoration-line: underline;
+  text-underline-offset: 3px;
+  display: inline;
+}
+
 /* The Dashboards tab of a scope page keeps the sizes and colours of the retro
    drawing. The sizes stand here and not in the PACK rule: the theme writes its
    own `--text-scope-*` values later in the same layer, so they would win.

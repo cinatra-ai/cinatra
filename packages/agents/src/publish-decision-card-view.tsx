@@ -571,7 +571,6 @@ function ArtifactsRow({
       <dd className="mt-1 min-w-0 max-w-full" data-publish-row-kind="artifacts">
         <ReviewTargetFrame
           headers={row.headers}
-          onePanel
           islandSrc={src}
           islandCredentialed={reviewIslandAddressCredential(held.islandSrc, row.ref) !== null}
           onRetryResolve={retry}

@@ -279,10 +279,10 @@ describe("one renderer, four first-party hosts", () => {
       expect(wrapper.getAttribute("data-conformance-id")).toBe(
         subordinate ? "review-note-field-subordinate" : null,
       );
-      expect(wrapper.getAttribute("data-slot")).toBe("field");
-      expect(wrapper.className).toContain("px-4 pt-3");
       // red-first-expect: shared gate note
       expect(note.className, "shared gate note").toBe(sharedClass);
+      expect(wrapper.getAttribute("data-slot")).toBe("field");
+      expect(wrapper.className).toContain("px-4 pt-3");
       expect(wrapper.querySelector('button, [role="button"], input[type="submit"]')).toBeNull();
       expect(note.id).toBe("review-rationale");
       expect(note.getAttribute("data-slot")).toBe("textarea");

@@ -197,9 +197,9 @@ function streams(node: ReactNode): Streamed[] {
   return streams(props.children);
 }
 
-// The streamed target's props: its preparation, whether it frames itself, and the trusted organization. Nothing else,
+// The streamed target's props: its preparation, whether it frames itself, its header, and the trusted organization. Nothing else,
 // so no stored capture pair rides along to the panel (cinatra#3862 leg 8).
-const STREAMED_PROPS = ["framed", "orgId", "prepared"];
+const STREAMED_PROPS = ["framed", "header", "orgId", "prepared"];
 
 async function paint(): Promise<{ bytes: Record<string, unknown>; props: string[] }> {
   const ref = encodePublishDecisionIslandRef({ ...ROW, versions: versionsNow() })!;

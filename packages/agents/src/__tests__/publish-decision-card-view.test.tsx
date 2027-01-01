@@ -1051,22 +1051,29 @@ describe("the artifacts row (C1b)", () => {
     return new URL(root.querySelector("iframe")!.getAttribute("src")!, "https://app.example");
   };
 
-  it("names several items above their one preview inside one panel, under the row's label", async () => {
+  it("leaves the items to their document: one panel while they load, and no frame and no name of the card's own", async () => {
     const header = (title: string, revisionId: string) => ({ title, typeLabel: "Email", objectType: "email", revisionId, facts: [] });
     const row = { ...ARTIFACTS, headers: [header("First item", "rev-1"), header("Second item", "rev-2")] };
     stateMock.mockImplementation(async () => ({ ...PENDING, rows: [row] }));
     const root = await rootOf(mountOn("chat_thread", okDoor()));
     await settle();
     await frameSrc(root);
-    const panel = root.querySelector('[data-publish-row-kind="artifacts"] > div')!;
-    // red-first-expect: no card root
-    expect(panel.className, "one panel holds both headers").toContain("border");
-    const names = panel.querySelectorAll('[data-conformance-id="review-target-header"]');
-    expect(Array.from(names, (name) => name.querySelector("span")?.textContent)).toEqual(["First item", "Second item"]);
-    expect(names[0]!.className).toContain("border-b");
+    const island = root.querySelector<HTMLElement>('[data-conformance-id="review-target-island"]')!;
+    // red-first-expect: names drawn by the card
+    expect(root.querySelectorAll('[data-conformance-id="review-target-header"]'), "names drawn by the card").toHaveLength(0);
     expect(root.querySelectorAll("iframe")).toHaveLength(1);
-    expect(panel.querySelector("iframe")).not.toBeNull();
-    expect(names[1]!.compareDocumentPosition(panel.querySelector("iframe")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(island.classList.contains("rounded-2xl")).toBe(true);
+    const skeleton = island.querySelector('[data-conformance-id="review-target-island-skeleton"]')!;
+    expect(skeleton.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(2);
+    // The two lines size the panel; the frame behind them takes no space.
+    expect(skeleton.parentElement!.style.height).toBe("");
+    expect(root.querySelector("iframe")!.style.position).toBe("absolute");
+    await act(async () => {
+      fireEvent.load(root.querySelector("iframe")!);
+    });
+    expect(island.getAttribute("data-island-load-state")).toBe("loaded");
+    expect(island.classList.contains("border")).toBe(false);
+    expect(root.querySelector("iframe")!.style.position).toBe("");
   });
 
   it("draws the island for the row's ref under its label, read only, beside the card's controls", async () => {

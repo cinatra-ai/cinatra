@@ -55,48 +55,11 @@
 // committed: that reading really does still say "Review requested", because it
 // cannot say what the decision was.
 
-// TWENTY-EIGHT ENTRIES WERE RE-TAKEN ON PURPOSE (cinatra#3441). A gate that pins
-// one target draws its header and the island inside ONE bordered panel, and the
-// island must not be mounted a second time when a later answer for the same
-// gate carries another number of headers. So ONE element now always holds the
-// island, on every reading: the panel when the answer carries exactly one
-// header, and otherwise a box that draws nothing (`class="contents"`), which
-// leaves the island in the card's own column exactly where it was.
-//
-// THE REGENERATION DIFF IS THE PROOF: every one of these captures carries no
-// header, so the 28 that draw the island — `pending`, `pending-no-comment`,
-// `pending-with-suggestions`, `restricted`, `settled-approved`,
-// `settled-rejected` and `settled-approved-no-decider` on each of the four hosts
-// — gained exactly that element's opening tag before the island and its closing
-// tag after it, and no other byte. The 16 entries that draw no island are
-// byte-identical to what was committed.
-//
-// SEVEN ENTRIES WERE REGENERATED ON PURPOSE (the site widget's island). Off a
-// cookie session the island is framed only with its server-minted credential,
-// and the widget's answers in this matrix carry none, so the seven
-// `site_widget/*` readings that draw the island (pending, pending-no-comment,
-// pending-with-suggestions, restricted and the three settled readings with an
-// outcome) now draw the target region empty. The regeneration diff moves
-// exactly those seven entries, and in each only the island region: the frame
-// and its loading skeleton are gone and the region keeps its box. Every other
-// entry is byte-identical to its earlier capture.
-//
-// THIRTY-SIX ENTRIES WERE REGENERATED ON PURPOSE (cinatra#3033). The drawing
-// names the run page's two review readings and the thread's picture card on
-// the element that holds the gate header, the target and the decision floor
-// together, and the root already carries `review-gate-card`. So the card root
-// now holds ONE inner element on every reading, a box that draws nothing
-// (`class="contents"`), and the reading's anchor rides that element where it
-// applies. The regeneration diff moves exactly the 36 entries that draw a
-// card, and in each only that: the element's opening tag directly after the
-// root's own and its closing tag directly before the root's. No entry of this
-// matrix names a target form, so none carries an anchor of a reading. The 8
-// `advisory` and `absent` entries draw no DOM and are unchanged.
-//
-// TWENTY-EIGHT ENTRIES WERE REGENERATED ON PURPOSE (cinatra#7458): the card as
-// its design draws it. In the readings with an item or a decision floor, the
-// panel and the floor have the drawn corner, the note is the shared field with
-// its label, and the buttons have the normal size. No word of the card changed.
+// THIRTY-SIX ENTRIES WERE REGENERATED ON PURPOSE (cinatra#7458): the card as
+// its design draws it. The loading panel, the closed panel, the panel of an
+// item and the decision floor have the drawn corners and spaces, the note is
+// the shared field with its label, and the buttons are the stock ones. No word
+// of the card changed.
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

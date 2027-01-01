@@ -248,7 +248,6 @@ export function ReviewDecisionBar({
             <Button
               type="button"
               variant="ghost"
-              className="text-muted-foreground"
               data-action="comment-review -> annotated"
               disabled={!permissions.canComment || pending}
               onClick={() => submit("comment")}
@@ -270,7 +269,6 @@ export function ReviewDecisionBar({
               <Button
                 type="button"
                 variant="outline"
-                className="border-input bg-surface text-foreground dark:bg-surface"
                 data-action="regenerate-review -> successor-gate-opened"
                 disabled={!permissions.canDecide || regenerateRefused || pending}
                 aria-disabled={!permissions.canDecide || regenerateRefused}
@@ -284,7 +282,6 @@ export function ReviewDecisionBar({
               <Button
                 type="button"
                 variant="default"
-                className="border-primary"
                 data-action="continue-review -> resolved"
                 disabled={!permissions.canDecide || pending}
                 aria-disabled={!permissions.canDecide}
