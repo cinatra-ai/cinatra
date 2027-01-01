@@ -2122,7 +2122,8 @@ the run cannot be told from the syntax tree. A file can run a text when it
 - writes a text with a flag by which node runs a text (`-e`, `-p`, `-pe`,
   `--eval`, `--print`), or with the address of a script: `data:` before a text or
   application type; or `data:` at the start of a text or after a flag, with the
-  type put in behind it by a value or a `+`, followed by `,`, `;` or nothing.
+  type put in behind it by a value or a `+`, followed by a type, by `,` or `;`, or
+  by nothing.
 
 **What they read**
 

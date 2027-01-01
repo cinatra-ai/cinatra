@@ -65,7 +65,8 @@ const isText = (ts, node) =>
 
 /**
  * Whether the text `node` starts a script address whose type is put in behind it, as a value of a
- * template or joined with `+`: the text written next is the `,` or `;` of an address, or nothing.
+ * template or joined with `+`: the text written next is the type of an address or what follows one
+ * (`,`, `;`), or nothing.
  */
 function startsAddress(ts, node) {
   if (!ADDRESS_START_RE.test(node.text)) return false;
@@ -88,7 +89,7 @@ function startsAddress(ts, node) {
     const next = parts.slice(parts.indexOf(node) + 1).find((n) => ts.isStringLiteralLike(n) || ts.isTemplateExpression(n));
     behind = !next ? "" : ts.isTemplateExpression(next) ? next.head.text : next.text;
   }
-  return behind === "" || /^[,;]/.test(behind);
+  return behind === "" || /^\s*(?:[,;]|text\/|application\/)/i.test(behind);
 }
 
 /** Visits `roots` and every node below them. It keeps a stack of its own: a long chain of calls is deeper than the call stack. */
@@ -103,8 +104,8 @@ function walk(ts, roots, visit) {
   }
 }
 
-// Functions whose result is a number, and the objects whose methods give one.
-const NUMBER_CALLS = new Set(["Number", "parseInt", "parseFloat"]);
+// Functions whose result is a number or a truth value, and the objects whose methods give one.
+const NUMBER_CALLS = new Set(["Number", "parseInt", "parseFloat", "Boolean", "isNaN", "isFinite"]);
 const NUMBER_OBJECTS = new Set(["Math", "Number"]);
 
 const isMember = (ts, node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
@@ -274,6 +275,7 @@ function readTree(ts, sf, code) {
   const ports = [];
   const reexports = [];
   const shown = [];
+  const typeReexports = [];
   const imported = relativeImports(ts, sf);
   let env = false;
   let runsText = false;
@@ -306,7 +308,8 @@ function readTree(ts, sf, code) {
       moduleName(node.moduleSpecifier);
       const named = node.exportClause && ts.isNamedExports(node.exportClause) ? node.exportClause.elements : null;
       const onlyTypes = node.isTypeOnly || (named !== null && named.length > 0 && named.every((e) => e.isTypeOnly));
-      if (!onlyTypes) {
+      if (onlyTypes) typeReexports.push([node.getStart(sf), node.end]);
+      else {
         if (node.moduleSpecifier) reexport(node.moduleSpecifier.text);
         else for (const e of named ?? []) if (!e.isTypeOnly) reexport(imported.get((e.propertyName ?? e.name).text));
       }
@@ -339,7 +342,8 @@ function readTree(ts, sf, code) {
     return true;
   });
 
-  return { text: runsText ? code : blanked(code, shown), modules, ports, env, reexports, everyText: runsText };
+  // The pattern for what a file exports from does not know a list that holds types only.
+  return { text: runsText ? code : blanked(code, shown), modules, ports, env, reexports, reexportText: blanked(code, typeReexports), everyText: runsText };
 }
 
 /**
@@ -349,6 +353,7 @@ function readTree(ts, sf, code) {
  *   ports      the names read as `ctx.<name>`;
  *   env        whether the environment of the process is read;
  *   reexports  the relative module names the file exports from, as the tree shows them;
+ *   reexportText  `code` with every export that holds types only made blank;
  *   everyText  whether every text of the file is read.
  * A file that the parser cannot read is read as its text: `text` is `code`, the lists are empty and
  * `everyText` is true. So is every file in a run without the parser package, which a connector's own
@@ -363,6 +368,6 @@ export function readSource(rel, code) {
   } catch {
     // No parser package, or a file nested so deep that the parser runs out of stack.
   }
-  if (sf === null || (sf.parseDiagnostics ?? []).length > 0) return { text: code, modules: [], ports: [], env: false, reexports: [], everyText: true };
+  if (sf === null || (sf.parseDiagnostics ?? []).length > 0) return { text: code, modules: [], ports: [], env: false, reexports: [], reexportText: code, everyText: true };
   return readTree(ts, sf, code);
 }

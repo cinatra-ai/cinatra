@@ -217,7 +217,7 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
 
   const filesToScan = [entryFile];
   const entry = readSource(entryFile, readCode(entryFile));
-  const matched = entry.everyText ? [...entry.text.matchAll(LOCAL_REEXPORT_RE)].map((m) => m[1]) : [];
+  const matched = entry.everyText ? [...entry.reexportText.matchAll(LOCAL_REEXPORT_RE)].map((m) => m[1]) : [];
   for (const written of [...entry.reexports, ...matched]) {
     const folder = posix.dirname(entryFile);
     // A written name that no file stands for is looked up without its query or fragment, as the
