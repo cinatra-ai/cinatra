@@ -1,7 +1,7 @@
 {
   "generatedBy": "scripts/build-postgres-sync-inventory.mjs",
   "note": "DO NOT EDIT BY HAND. Re-run `pnpm sync:inventory`. Per-file classification + justification lives in src/lib/postgres-sync-inventory.ts.",
-  "totalCallSites": 402,
+  "totalCallSites": 390,
   "callers": [
     {
       "file": "packages/extensions/src/permissions-store.ts",
@@ -13,7 +13,7 @@
     },
     {
       "file": "packages/notifications/src/service.ts",
-      "calls": 12
+      "calls": 11
     },
     {
       "file": "packages/objects/src/graphiti-projection-policy.ts",
@@ -49,7 +49,7 @@
     },
     {
       "file": "src/lib/agent-creation-requests-store.ts",
-      "calls": 9
+      "calls": 6
     },
     {
       "file": "src/lib/agent-run-conversation-path.ts",
@@ -101,7 +101,7 @@
     },
     {
       "file": "src/lib/artifacts/context-resolver.ts",
-      "calls": 1
+      "calls": 2
     },
     {
       "file": "src/lib/artifacts/context-selection-finalize.ts",
@@ -160,16 +160,12 @@
       "calls": 1
     },
     {
-      "file": "src/lib/assistant-profiles.ts",
-      "calls": 4
-    },
-    {
       "file": "src/lib/assistant-thread-dormant-content-purge.ts",
       "calls": 2
     },
     {
       "file": "src/lib/assistant-thread-store.ts",
-      "calls": 26
+      "calls": 24
     },
     {
       "file": "src/lib/boot/phases/artifact-data-root-guard.ts",
@@ -205,7 +201,7 @@
     },
     {
       "file": "src/lib/database.ts",
-      "calls": 16
+      "calls": 15
     },
     {
       "file": "src/lib/demo-seed-runner.ts",
@@ -350,10 +346,6 @@
     {
       "file": "src/lib/skill-lifecycle-store.ts",
       "calls": 5
-    },
-    {
-      "file": "src/lib/webhook-outbound-deadletter.server.ts",
-      "calls": 2
     },
     {
       "file": "src/lib/widget-session-binding.ts",

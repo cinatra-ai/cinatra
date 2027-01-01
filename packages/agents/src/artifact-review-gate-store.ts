@@ -752,7 +752,7 @@ export async function readRunReviewSlot(
   // the marker, so the reading and the writing cannot drift into two ideas of
   // what a park is.
   const [run] = await db
-    .select({ status: agentRuns.status, stepResults: agentRuns.stepResults })
+    .select({ status: agentRuns.status, stepResults: agentRuns.stepResults, producedReviewPark: agentRuns.producedReviewPark })
     .from(agentRuns)
     .where(eq(agentRuns.id, runId))
     .limit(1);
@@ -1011,7 +1011,7 @@ export async function commitReviewDecision(
     // {disposition:"approve", terminal:false} — a plan that skips the gate CAS
     // entirely and lands an APPROVE audit row on a still-PENDING gate, leaving
     // the gate's decision trail disagreeing with the gate's own state. The pure
-    // decision core never builds such a plan; these two checks make it
+    // decision core never builds such a plan; these checks make it
     // structurally impossible for every other caller too.
     const expectedTerminal = plan.disposition !== "comment";
     if (plan.terminal !== expectedTerminal) {
@@ -1025,6 +1025,11 @@ export async function commitReviewDecision(
       if (row.disposition !== plan.disposition) {
         throw new Error(
           `artifact-review commit: audit row disposition "${row.disposition}" disagrees with the plan disposition "${plan.disposition}"`,
+        );
+      }
+      if (row.tickedRows !== undefined && row.tickedRows !== null && plan.disposition !== "approve") {
+        throw new Error(
+          `artifact-review commit: audit row tickedRows require "approve", got plan disposition "${plan.disposition}"`,
         );
       }
     }
@@ -1118,6 +1123,7 @@ export async function commitReviewDecision(
             artifactId: r.artifactId,
             representationRevisionId: r.representationRevisionId,
             disposition: r.disposition,
+            tickedRows: r.tickedRows ?? null,
             rendererKind: r.rendererProvenance.kind,
             rendererPackage: r.rendererProvenance.packageName,
             rendererDigest: r.rendererProvenance.digest,
@@ -1294,8 +1300,7 @@ export async function commitReviewDecision(
 /**
  * The DERIVED suggestion-ledger row id (cinatra#2571): the same
  * (snapshot, suggestion) always names the same row. Idempotency without relying
- * on a generated id, matching the `gateSuggestionSnapshotRowId` discipline S6a
- * established one table over.
+ * on a generated id.
  */
 export function suggestionLedgerRowId(snapshotId: string, suggestionId: string): string {
   const material = `${snapshotId}\u0000${suggestionId}`;
@@ -1959,6 +1964,8 @@ export interface ReviewAuditRowRead {
   artifactId: string;
   representationRevisionId: string;
   disposition: string;
+  /** The keys of the rows left ticked in this version; null when no ticks were sent (cinatra#7947). */
+  tickedRows: string[] | null;
   rendererKind: string;
   rendererPackage: string | null;
   rendererDigest: string | null;
@@ -1977,6 +1984,7 @@ export async function readGateAuditRows(gateId: string): Promise<ReviewAuditRowR
     artifactId: r.artifactId,
     representationRevisionId: r.representationRevisionId,
     disposition: r.disposition,
+    tickedRows: r.tickedRows,
     rendererKind: r.rendererKind,
     rendererPackage: r.rendererPackage,
     rendererDigest: r.rendererDigest,

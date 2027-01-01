@@ -50,21 +50,43 @@ export default defineConfig({
     fileParallelism: false,
     include: [
       "src/lib/__tests__/agent-run-lifecycle-moment.integration.test.ts",
+      // cinatra#7751: a save of a chat keeps its project.
+      "src/lib/__tests__/a-save-keeps-the-project-of-a-chat-7751.integration.test.ts",
+      // cinatra#7751: a file that is uploaded in a chat belongs to the project of the chat.
+      "src/lib/artifacts/__tests__/a-file-of-a-chat-in-its-project-7751.integration.test.ts",
+      // cinatra#7569: the skills of a chat's project follow the right to read it.
+      "src/lib/__tests__/project-skills-follow-the-right-to-read-7569.integration.test.ts",
       // cinatra#8240 — a project by its id, in the organization of the call.
       "src/lib/__tests__/project-by-id-real-database-8240.integration.test.ts",
+      // cinatra#8250 — the project tool and the project page show the same projects.
+      "src/lib/__tests__/project-tool-reads-like-the-page-8250.integration.test.ts",
       // cinatra#3044 — the same tier, one leg further along: the moment the
       // coordinator states now carries its card reference, and the host writer
       // this config already boots puts the card in the run’s own turn.
       "src/lib/__tests__/schedule-card-reaches-the-conversation.integration.test.ts",
+      // cinatra#9008: a new process on an up-to-date database runs no ALTER TABLE.
+      "src/lib/__tests__/a-new-process-alters-no-table-9008.integration.test.ts",
       // cinatra#8241 — the project skills of a call.
       "src/lib/__tests__/project-skills-of-the-organization-8241.integration.test.ts",
       // cinatra#7455 — the auditor names only skills delivered to the run.
       "src/lib/__tests__/the-audit-names-delivered-skills-7455.integration.test.ts",
+      // cinatra#7807 — a personal chat is read by its owner alone.
+      "src/lib/__tests__/personal-chat-reads-7807.integration.test.ts",
+      // cinatra#7807 — and is renamed and deleted by its owner alone.
+      "src/lib/__tests__/personal-chat-delete-7807.integration.test.ts",
       "src/lib/dashboards/__tests__/integration/dashboard-run-access.integration.test.ts",
       // cinatra#7447: the organizations data of dashboards follows the current memberships.
       "src/lib/dashboards/__tests__/integration/organizations-membership.integration.test.ts",
+      // cinatra#8305 — the skills shared with the organization of a limited run.
+      "src/lib/__tests__/organization-skills-of-a-limited-run-8305.integration.test.ts",
+      // cinatra#8363: only its owner starts a turn in a personal chat.
+      "src/lib/__tests__/start-of-a-turn-8363.integration.test.ts",
       // cinatra#7009: a tool reads the caller's rights for the organization of the call.
       "src/lib/__tests__/caller-rights-one-organization-7009.integration.test.ts",
+      // cinatra#7660 — a run that another run starts keeps the start place of that run.
+      "src/lib/__tests__/a-run-starts-a-run-over-the-tool-route-7660.integration.test.ts",
+      // cinatra#8051: the assistant's thread tools ask the chat's own table.
+      "src/lib/__tests__/assistant-thread-tools-8051.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

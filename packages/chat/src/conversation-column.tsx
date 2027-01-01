@@ -454,7 +454,9 @@ export function ConversationColumn({
   }, [hasActiveStream, promptRef]);
 
   const column = (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    // `min-w-0`: the chat page lays this column in a flex row, where it would
+    // otherwise be as wide as the longest address in an answer (#6942).
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
 
       <div
         ref={messagesContainerRef}
@@ -963,6 +965,11 @@ export function useConversationColumnTurns({
         // must not silently drop the files the turn was asked about.
         ...(original.attachments && original.attachments.length > 0
           ? { attachments: original.attachments }
+          : {}),
+        // The names were written for the old text: with another one, only those that have a
+        // mark go on asking (cinatra#7877).
+        ...(newContent !== original.content && original.askedBy
+          ? { askedBy: Object.fromEntries(Object.entries(original.askedBy).filter(([id]) => original.mentionState?.[id])) }
           : {}),
       };
       const history = [...current.slice(0, idx), edited];

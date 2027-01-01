@@ -194,7 +194,7 @@ describe("cinatra#2696 — a Workspace: All install threads the workspace anchor
       },
       installedByUserId: "admin-1",
     });
-    expect(redirectMock).toHaveBeenCalledWith("/configuration/extensions");
+    expect(redirectMock).toHaveBeenCalledWith("/configuration/extensions/installations");
   });
 
   it('"Workspace: Admins only" behaves identically with the ["admin"] audience', async () => {

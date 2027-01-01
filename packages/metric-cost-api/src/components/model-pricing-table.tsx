@@ -15,9 +15,9 @@ import {
   ToolbarSearchInput,
   ToolbarSeparator,
 } from "@/components/ui/toolbar";
-import { upsertModelPricingAction, triggerLiteLlmSyncAction } from "../actions";
+import { upsertModelPricingAction, triggerPriceListSyncAction } from "../actions";
 import type { ModelPricingRow } from "../store";
-import type { LiteLlmSyncResult } from "../litellm-sync";
+import type { PriceListSyncResult } from "../price-list-sync";
 
 function formatPrice(raw: string): string {
   const v = parseFloat(raw);
@@ -34,7 +34,7 @@ type ModelPricingTableProps = {
 export function ModelPricingTable({ rows }: ModelPricingTableProps) {
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [syncResult, setSyncResult] = useState<LiteLlmSyncResult | null>(null);
+  const [syncResult, setSyncResult] = useState<PriceListSyncResult | null>(null);
   const [isSyncing, startTransition] = useTransition();
 
   const filtered = query.trim() === ""
@@ -51,7 +51,7 @@ export function ModelPricingTable({ rows }: ModelPricingTableProps) {
     setSyncResult(null);
     startTransition(async () => {
       try {
-        const result = await triggerLiteLlmSyncAction();
+        const result = await triggerPriceListSyncAction();
         setSyncResult(result);
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : "Unknown error";

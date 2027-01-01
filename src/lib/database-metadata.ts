@@ -23,8 +23,9 @@ import {
 // ---------------------------------------------------------------------------
 // Core-store key/value metadata primitives (extracted from database.ts, #303).
 //
-// These are the low-level synchronous readers/writers over the single-row
-// `metadata` table. They remain on the synchronous Postgres bridge
+// These are the low-level readers/writers over the single-row `metadata` table.
+// A request that must not stop the server reads with the awaited
+// `readMetadataValuesAsync` (cinatra#9008). The synchronous ones remain on the synchronous Postgres bridge
 // (`runPostgresQueriesSync`) deliberately: this is BOOT-TIME / settings state
 // (startup dataset, connector/agent config, LLM provider pins) read on cold
 // paths, NOT a per-request hot store — see the #303 sync-bridge inventory
@@ -56,6 +57,25 @@ export function readMetadataValueInternal<T>(key: string, fallback: T): T {
   return safeParseJson(row.value, fallback);
 }
 
+/** The parsed values of several keys with one awaited query, for a request that must not
+ *  stop the server (cinatra#9008). A key without a row, or with a value that is not JSON,
+ *  is absent from the answer. */
+export async function readMetadataValuesAsync(keys: string[]): Promise<Map<string, unknown>> {
+  ensurePostgresSchema();
+  const { runPostgresQueriesAsync } = await import("@/lib/postgres-async");
+  const table = `"${postgresSchema.replaceAll('"', '""')}"."metadata"`;
+  const [result] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text: `SELECT key, value FROM ${table} WHERE key = ANY($1::text[])`, values: [keys] }],
+  });
+  const values = new Map<string, unknown>();
+  for (const row of (result?.rows ?? []) as Array<{ key: string; value?: string }>) {
+    const value = row.value ? safeParseJson<unknown>(row.value, undefined) : undefined;
+    if (value !== undefined) values.set(row.key, value);
+  }
+  return values;
+}
+
 export function writeMetadataValueInternal(key: string, value: unknown) {
   ensurePostgresSchema();
   runPostgresQueriesSync({
@@ -81,22 +101,24 @@ export function readRawMetadataStringInternal(key: string): string | null {
 // `writeMetadataValueInternal` (unconditional upsert) this can NEVER clobber a
 // concurrent writer's value — the lease-bootstrap path depends on that
 // (cinatra#1364): two racing bootstrappers both attempt the seed, one no-ops,
-// and the CAS that follows elects exactly one lease winner.
-export function writeMetadataValueIfAbsentInternal(key: string, value: unknown) {
+// and the CAS that follows elects exactly one lease winner. Returns true when
+// the row was written, false when there was one already.
+export function writeMetadataValueIfAbsentInternal(key: string, value: unknown): boolean {
   ensurePostgresSchema();
   // Raw SQL kept HERE (not a drizzle-store builder): drizzle-store.ts sits at
   // its file-size-ratchet ceiling, and this module already owns the sibling
   // raw guarded-fence statement below.
   const table = `"${postgresSchema.replaceAll('"', '""')}"."metadata"`;
-  runPostgresQueriesSync({
+  const [result] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
-        text: `INSERT INTO ${table} (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`,
+        text: `INSERT INTO ${table} (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING key`,
         values: [key, JSON.stringify(value)],
       },
     ],
   });
+  return (result?.rows?.length ?? 0) > 0;
 }
 
 // Atomically update a metadata row's value to `newValue` ONLY when the stored

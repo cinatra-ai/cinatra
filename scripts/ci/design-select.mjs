@@ -136,7 +136,6 @@ const SELECTOR_TEST = /^scripts\/ci\/__tests__\/design-select[A-Za-z0-9-]*\.test
 // files and fails when one names a script missing here).
 export const COMPARISON_TOOLING = [
   "scripts/next-build.mjs",
-  "scripts/vendor-anthropic-skills.mjs",
   "scripts/apply-public-schema.mjs",
   "scripts/ci/sync-dev-extensions.mjs",
   "scripts/ci/design-build-cache.sh",

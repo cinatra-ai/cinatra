@@ -3,8 +3,6 @@
   "conditions": [],
   "kinds": [
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "context-selector", "issue": "cinatra#5849" },
-    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "final-list-review", "issue": "cinatra#5849" },
-    { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "scrape-schema-review", "issue": "cinatra#5849" },
     { "file": "packages/agents/src/register-default-renderers.ts", "table": "RENDERER_KIND_TABLE", "key": "wayflow-setup-form", "issue": "cinatra#5849" }
   ],
   "propertyKeyed": [],

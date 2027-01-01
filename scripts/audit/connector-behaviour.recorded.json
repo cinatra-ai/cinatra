@@ -3,6 +3,7 @@
   "not compared": {
     "metadata.value: ciphertext": "Encryption produces different text each time.",
     "metadata.value: iv": "Encryption uses a new IV each time.",
+    "metadata.value of connector_config:nango_connections: connections: []": "The settings of the connection service name every connector. An empty list says nothing about the connector under test, and each new connector would change every record. A list with an entry is compared, also that of another connector.",
     "nango_connection.created_at": "PostgreSQL defaults to now().",
     "nango_connection.deleted_at": "PostgreSQL sets now() on deletion.",
     "extension_access_policy.updated_at": "PostgreSQL sets now() on write.",
@@ -13,7 +14,2215 @@
     "extension_access_policy.resource_id": "The policy carries the random ID of its connection.",
     "notifications.id": "Each notification gets a random ID."
   },
+  "installed": {
+    "@cinatra-ai/a2a-server-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/anthropic-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/apify-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/apollo-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/apollo-prospecting-agent": "required",
+        "@cinatra-ai/company-discovery-agent": "optional",
+        "@cinatra-ai/contact-discovery-agent": "optional"
+      }
+    },
+    "@cinatra-ai/blog-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/crm-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/apollo-prospecting-agent": "required",
+        "@cinatra-ai/company-discovery-agent": "required",
+        "@cinatra-ai/contact-discovery-agent": "required",
+        "@cinatra-ai/email-outreach-agent": "required",
+        "@cinatra-ai/email-recipient-selection-agent": "required",
+        "@cinatra-ai/list-curator-agent": "required",
+        "@cinatra-ai/twenty-connector": "required"
+      }
+    },
+    "@cinatra-ai/drupal-assistant-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/drupal-mcp-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/drupal-agent": "required"
+      }
+    },
+    "@cinatra-ai/email-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/email-delivery-agent": "required",
+        "@cinatra-ai/email-outreach-agent": "required",
+        "@cinatra-ai/email-test-delivery-agent": "required",
+        "@cinatra-ai/resend-connector": "required"
+      }
+    },
+    "@cinatra-ai/gemini-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/github-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/gmail-connector": {
+      "access scope": {
+        "default": "user"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/google-appointment-schedules-connector": {
+      "access scope": {
+        "default": "user"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/google-calendar-connector": {
+      "access scope": {
+        "default": "user"
+      },
+      "needed by": {
+        "@cinatra-ai/google-appointment-schedules-connector": "required"
+      }
+    },
+    "@cinatra-ai/google-oauth-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {
+        "@cinatra-ai/gmail-connector": "required"
+      }
+    },
+    "@cinatra-ai/linkedin-connector": {
+      "access scope": {
+        "default": "user"
+      },
+      "needed by": {
+        "@cinatra-ai/blog-linkedin-publish-agent": "required"
+      }
+    },
+    "@cinatra-ai/linkedin-oauth-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {
+        "@cinatra-ai/linkedin-connector": "required"
+      }
+    },
+    "@cinatra-ai/llm-provider-price-list-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/mcp-client-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/mcp-server-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/media-feeds-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/media-feed-lister-agent": "required"
+      }
+    },
+    "@cinatra-ai/nango-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/openai-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/plane-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/resend-connector": {
+      "access scope": {
+        "only": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/social-media-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/linkedin-connector": "required"
+      }
+    },
+    "@cinatra-ai/tailscale-connector": {
+      "access scope": {
+        "default": "admin"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/twenty-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/wordpress-assistant-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {}
+    },
+    "@cinatra-ai/wordpress-mcp-connector": {
+      "access scope": {
+        "default": "workspace"
+      },
+      "needed by": {
+        "@cinatra-ai/blog-wordpress-publish-agent": "required",
+        "@cinatra-ai/wordpress-agent": "required"
+      }
+    },
+    "@cinatra-ai/youtube-connector": {
+      "access scope": {
+        "default": "user"
+      },
+      "needed by": {}
+    }
+  },
+  "nothing to save": {
+    "@cinatra-ai/blog-connector": "It hands calls on to the blog systems that are connected, and stores no settings of its own.",
+    "@cinatra-ai/crm-connector": "It hands calls on to the CRM that is connected, and stores no settings of its own.",
+    "@cinatra-ai/llm-provider-price-list-connector": "It reads a public price list, which needs no key and no settings.",
+    "@cinatra-ai/media-feeds-connector": "It reads feeds, for YouTube with the connection of the YouTube connector, and stores no settings of its own.",
+    "@cinatra-ai/resend-connector": "It takes its key from the environment. Its function that saves settings is called by nothing in the product.",
+    "@cinatra-ai/social-media-connector": "It hands calls on to the social media systems that are connected, and stores no settings of its own."
+  },
   "connectors": {
+    "@cinatra-ai/apify-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "https://api.apify.com/v2/users/me",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-first-key"
+                ],
+                "accept": [
+                  "application/json"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider\":\"apify\",\"unique_key\":\"cinatra-apify\",\"display_name\":\"Apify\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-apify\",\"connection_id\":\"cinatra-apify\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-first-key\"}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/cinatra-apify?provider_config_key=cinatra-apify&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:apify",
+                "value": "{\"lastValidatedAt\":\"2026-01-02T03:04:05.678Z\",\"username\":\"made-up-name\",\"nangoConnectionId\":\"cinatra-apify\"}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"apify\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-apify\",\"providerConfigKey\":\"cinatra-apify\",\"displayName\":\"made-up-name\",\"metadata\":{},\"connectorKey\":\"apify\"}]}}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "inserted",
+              "row": {
+                "id": {
+                  "random id": 1
+                },
+                "created_at": "not compared",
+                "deleted_at": null,
+                "connection_id": "cinatra-apify",
+                "connector_key": "apify",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/apify-connector"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "inserted",
+              "row": {
+                "policy": {
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
+                    "workspace"
+                  ],
+                  "runListVisibility": [
+                    "workspace"
+                  ],
+                  "runExecuteVisibility": [
+                    "workspace"
+                  ]
+                },
+                "updated_at": "not compared",
+                "resource_id": {
+                  "random id": 1
+                },
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "https://api.apify.com/v2/users/me",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-second-key"
+                ],
+                "accept": [
+                  "application/json"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "PATCH",
+              "address": "http://connection-service.invalid/integrations/cinatra-apify",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"display_name\":\"Apify\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-apify\",\"connection_id\":\"cinatra-apify\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-second-key\"}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/cinatra-apify?provider_config_key=cinatra-apify&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:apify",
+                "value": "{\"lastValidatedAt\":\"2026-01-02T04:04:05.678Z\",\"username\":\"made-up-name\",\"nangoConnectionId\":\"cinatra-apify\"}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"apify\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-apify\",\"providerConfigKey\":\"cinatra-apify\",\"displayName\":\"made-up-name\",\"metadata\":{},\"connectorKey\":\"apify\"}]}}"
+              }
+            }
+          ]
+        },
+        "refused save": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "The connection service (Nango) could not be reached or did not accept the request. Check that it is running and that this instance uses its secret key, then try again."
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "https://api.apify.com/v2/users/me",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-third-key"
+                ],
+                "accept": [
+                  "application/json"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "PATCH",
+              "address": "http://connection-service.invalid/integrations/cinatra-apify",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"display_name\":\"Apify\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-apify\",\"connection_id\":\"cinatra-apify\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-third-key\"}}"
+            }
+          ],
+          "database": []
+        },
+        "disconnect": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "DELETE",
+              "address": "http://connection-service.invalid/connections/cinatra-apify?provider_config_key=cinatra-apify",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{}}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:apify",
+                "value": "{}"
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 403,
+            "body": {
+              "error": "You do not have permission to change this connector."
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      }
+    },
+    "@cinatra-ai/apollo-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "https://api.apollo.io/v1/auth/health",
+              "headers": {
+                "accept": [
+                  "application/json"
+                ],
+                "x-api-key": [
+                  "made-up-first-key"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "POST",
+              "address": "https://api.apollo.io/api/v1/mixed_people/api_search",
+              "headers": {
+                "accept": [
+                  "application/json"
+                ],
+                "content-type": [
+                  "application/json"
+                ],
+                "x-api-key": [
+                  "made-up-first-key"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": "{\"q_organization_domains_list\":[\"example.com\"],\"person_titles\":[\"Founder\"],\"page\":1,\"per_page\":1}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider\":\"apollo\",\"unique_key\":\"cinatra-apollo\",\"display_name\":\"Cinatra Apollo\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-apollo\",\"connection_id\":\"cinatra-apollo\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-first-key\"}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/cinatra-apollo?provider_config_key=cinatra-apollo&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"apollo\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-apollo\",\"providerConfigKey\":\"cinatra-apollo\",\"metadata\":{},\"connectorKey\":\"apollo\"}]}}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "inserted",
+              "row": {
+                "id": {
+                  "random id": 1
+                },
+                "created_at": "not compared",
+                "deleted_at": null,
+                "connection_id": "cinatra-apollo",
+                "connector_key": "apollo",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/apollo-connector"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "inserted",
+              "row": {
+                "policy": {
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
+                    "workspace"
+                  ],
+                  "runListVisibility": [
+                    "workspace"
+                  ],
+                  "runExecuteVisibility": [
+                    "workspace"
+                  ]
+                },
+                "updated_at": "not compared",
+                "resource_id": {
+                  "random id": 1
+                },
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:apollo",
+                "value": "{\"lastValidatedAt\":\"2026-01-02T03:04:05.678Z\",\"peopleSearchAvailable\":true,\"peopleSearchCheckedAt\":\"2026-01-02T03:04:05.678Z\",\"peopleSearchDetail\":\"Apollo People API Search is available for this API key.\"}"
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "https://api.apollo.io/v1/auth/health",
+              "headers": {
+                "accept": [
+                  "application/json"
+                ],
+                "x-api-key": [
+                  "made-up-second-key"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "POST",
+              "address": "https://api.apollo.io/api/v1/mixed_people/api_search",
+              "headers": {
+                "accept": [
+                  "application/json"
+                ],
+                "content-type": [
+                  "application/json"
+                ],
+                "x-api-key": [
+                  "made-up-second-key"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": "{\"q_organization_domains_list\":[\"example.com\"],\"person_titles\":[\"Founder\"],\"page\":1,\"per_page\":1}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "PATCH",
+              "address": "http://connection-service.invalid/integrations/cinatra-apollo",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"display_name\":\"Cinatra Apollo\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-apollo\",\"connection_id\":\"cinatra-apollo\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-second-key\"}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/cinatra-apollo?provider_config_key=cinatra-apollo&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"apollo\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-apollo\",\"providerConfigKey\":\"cinatra-apollo\",\"metadata\":{},\"connectorKey\":\"apollo\"}]}}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:apollo",
+                "value": "{\"lastValidatedAt\":\"2026-01-02T04:04:05.678Z\",\"peopleSearchAvailable\":true,\"peopleSearchCheckedAt\":\"2026-01-02T04:04:05.678Z\",\"peopleSearchDetail\":\"Apollo People API Search is available for this API key.\"}"
+              }
+            }
+          ]
+        },
+        "refused save": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "The connection service (Nango) could not be reached or did not accept the request. Check that it is running and that this instance uses its secret key, then try again."
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "https://api.apollo.io/v1/auth/health",
+              "headers": {
+                "accept": [
+                  "application/json"
+                ],
+                "x-api-key": [
+                  "made-up-third-key"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "POST",
+              "address": "https://api.apollo.io/api/v1/mixed_people/api_search",
+              "headers": {
+                "accept": [
+                  "application/json"
+                ],
+                "content-type": [
+                  "application/json"
+                ],
+                "x-api-key": [
+                  "made-up-third-key"
+                ],
+                "pragma": [
+                  "no-cache"
+                ],
+                "cache-control": [
+                  "no-cache"
+                ]
+              },
+              "body": "{\"q_organization_domains_list\":[\"example.com\"],\"person_titles\":[\"Founder\"],\"page\":1,\"per_page\":1}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "PATCH",
+              "address": "http://connection-service.invalid/integrations/cinatra-apollo",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"display_name\":\"Cinatra Apollo\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-apollo\",\"connection_id\":\"cinatra-apollo\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-third-key\"}}"
+            }
+          ],
+          "database": []
+        },
+        "disconnect": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "DELETE",
+              "address": "http://connection-service.invalid/connections/cinatra-apollo?provider_config_key=cinatra-apollo",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:apollo",
+                "value": "{}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{}}"
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 403,
+            "body": {
+              "error": "You do not have permission to change this connector."
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      }
+    },
+    "@cinatra-ai/gemini-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider\":\"google-gemini\",\"unique_key\":\"cinatra-google-gemini\",\"display_name\":\"Cinatra Gemini\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-google-gemini\",\"connection_id\":\"cinatra-google-gemini\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-first-key\"}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"gemini\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-google-gemini\",\"providerConfigKey\":\"cinatra-google-gemini\",\"metadata\":{},\"connectorKey\":\"gemini\"}]}}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "inserted",
+              "row": {
+                "id": {
+                  "random id": 1
+                },
+                "created_at": "not compared",
+                "deleted_at": null,
+                "connection_id": "cinatra-google-gemini",
+                "connector_key": "gemini",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/gemini-connector"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "inserted",
+              "row": {
+                "policy": {
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
+                    "workspace"
+                  ],
+                  "runListVisibility": [
+                    "workspace"
+                  ],
+                  "runExecuteVisibility": [
+                    "workspace"
+                  ]
+                },
+                "updated_at": "not compared",
+                "resource_id": {
+                  "random id": 1
+                },
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:gemini",
+                "value": "{\"lastSavedAt\":\"2026-01-02T03:04:05.678Z\"}"
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "saved"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "PATCH",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-gemini",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"display_name\":\"Cinatra Gemini\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-google-gemini\",\"connection_id\":\"cinatra-google-gemini\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-second-key\"}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini&force_refresh=true&refresh_token=false&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"gemini\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-google-gemini\",\"providerConfigKey\":\"cinatra-google-gemini\",\"metadata\":{},\"connectorKey\":\"gemini\"}]}}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:gemini",
+                "value": "{\"lastSavedAt\":\"2026-01-02T04:04:05.678Z\"}"
+              }
+            }
+          ]
+        },
+        "refused save": {
+          "answer": {
+            "status": 500,
+            "body": {
+              "error": "The connection service (Nango) could not be reached or did not accept the request. Check that it is running and that this instance uses its secret key, then try again."
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "PATCH",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-gemini",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"display_name\":\"Cinatra Gemini\"}"
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/connections",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider_config_key\":\"cinatra-google-gemini\",\"connection_id\":\"cinatra-google-gemini\",\"credentials\":{\"type\":\"API_KEY\",\"apiKey\":\"made-up-third-key\"}}"
+            }
+          ],
+          "database": []
+        },
+        "disconnect": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "banner": "cleared"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "DELETE",
+              "address": "http://connection-service.invalid/connections/cinatra-google-gemini?provider_config_key=cinatra-google-gemini",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:gemini",
+                "value": "{}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{}}"
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 403,
+            "body": {
+              "error": "You do not have permission to change this connector."
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Authentication required."
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      }
+    },
+    "@cinatra-ai/google-calendar-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "success": true,
+              "connectionId": "made-up-connection"
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-google-calendar&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/proxy/oauth2/v3/userinfo",
+              "headers": {
+                "connection-id": [
+                  "made-up-connection"
+                ],
+                "provider-config-key": [
+                  "cinatra-google-calendar"
+                ],
+                "base-url-override": [
+                  "https://www.googleapis.com"
+                ],
+                "nango-activity-log-id": [
+                  ""
+                ],
+                "retries": [
+                  "1"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"googleCalendar\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"user\",\"userId\":\"administrator\",\"connectionId\":\"made-up-connection\",\"providerConfigKey\":\"cinatra-google-calendar\",\"displayName\":\"account@example.invalid\",\"email\":\"account@example.invalid\",\"authMode\":\"OAUTH2\",\"connectorKey\":\"googleCalendar\"}]}}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "inserted",
+              "row": {
+                "id": {
+                  "random id": 1
+                },
+                "created_at": "not compared",
+                "deleted_at": null,
+                "connection_id": "made-up-connection",
+                "connector_key": "googleCalendar",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/google-calendar-connector"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "inserted",
+              "row": {
+                "policy": {
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
+                    "owner"
+                  ],
+                  "runListVisibility": [
+                    "owner"
+                  ],
+                  "runExecuteVisibility": [
+                    "owner"
+                  ]
+                },
+                "updated_at": "not compared",
+                "resource_id": {
+                  "random id": 1
+                },
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "success": true,
+              "connectionId": "made-up-connection"
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-google-calendar&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/proxy/oauth2/v3/userinfo",
+              "headers": {
+                "connection-id": [
+                  "made-up-connection"
+                ],
+                "provider-config-key": [
+                  "cinatra-google-calendar"
+                ],
+                "base-url-override": [
+                  "https://www.googleapis.com"
+                ],
+                "nango-activity-log-id": [
+                  ""
+                ],
+                "retries": [
+                  "1"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"googleCalendar\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"user\",\"userId\":\"administrator\",\"connectionId\":\"made-up-connection\",\"providerConfigKey\":\"cinatra-google-calendar\",\"displayName\":\"account@example.invalid\",\"email\":\"account@example.invalid\",\"authMode\":\"OAUTH2\",\"connectorKey\":\"googleCalendar\"}]}}"
+              }
+            }
+          ]
+        },
+        "refused save": {
+          "answer": {
+            "status": 400,
+            "body": {
+              "error": "Unable to load the Nango connection details."
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-google-calendar&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": []
+        },
+        "disconnect": {
+          "answer": {
+            "status": 303,
+            "body": {
+              "redirect": {
+                "to": "/connectors/cinatra-ai/google-calendar-connector/setup?notice=disconnected",
+                "history": "push",
+                "status": 307
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "DELETE",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-google-calendar",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{}}"
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "success": true,
+              "connectionId": "made-up-connection"
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-google-calendar&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/proxy/oauth2/v3/userinfo",
+              "headers": {
+                "connection-id": [
+                  "made-up-connection"
+                ],
+                "provider-config-key": [
+                  "cinatra-google-calendar"
+                ],
+                "base-url-override": [
+                  "https://www.googleapis.com"
+                ],
+                "nango-activity-log-id": [
+                  ""
+                ],
+                "retries": [
+                  "1"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"googleCalendar\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"user\",\"userId\":\"member\",\"connectionId\":\"made-up-connection\",\"providerConfigKey\":\"cinatra-google-calendar\",\"displayName\":\"account@example.invalid\",\"email\":\"account@example.invalid\",\"authMode\":\"OAUTH2\",\"connectorKey\":\"googleCalendar\"}]}}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "inserted",
+              "row": {
+                "id": {
+                  "random id": 1
+                },
+                "created_at": "not compared",
+                "deleted_at": null,
+                "connection_id": "made-up-connection",
+                "connector_key": "googleCalendar",
+                "owner_user_id": "member",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/google-calendar-connector"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "inserted",
+              "row": {
+                "policy": {
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
+                    "owner"
+                  ],
+                  "runListVisibility": [
+                    "owner"
+                  ],
+                  "runExecuteVisibility": [
+                    "owner"
+                  ]
+                },
+                "updated_at": "not compared",
+                "resource_id": {
+                  "random id": 1
+                },
+                "resource_kind": "connection",
+                "installed_by_user_id": "member"
+              }
+            }
+          ]
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Unauthorized."
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      }
+    },
+    "@cinatra-ai/google-oauth-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "status": "connected"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-oauth?include=credentials",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "POST",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"provider\":\"google\",\"unique_key\":\"cinatra-google-oauth\",\"display_name\":\"Cinatra Google OAuth\",\"credentials\":{\"type\":\"OAUTH2\",\"client_id\":\"made-up-client\",\"client_secret\":\"made-up-first-key\",\"scopes\":\"https://www.googleapis.com/auth/gmail.send,https://www.googleapis.com/auth/gmail.readonly,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/calendar.readonly,https://www.googleapis.com/auth/youtube.readonly,https://www.googleapis.com/auth/userinfo.email\"}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-oauth?include=credentials",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-oauth?include=credentials",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:google_oauth",
+                "value": "{\"redirectUri\":\"http://connection-service.invalid/oauth/callback\",\"clientId\":\"made-up-client\",\"clientSecret\":{\"__enc\":1,\"ciphertext\":\"not compared\",\"iv\":\"not compared\"}}"
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "status": "connected"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-oauth?include=credentials",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "PATCH",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-oauth",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"display_name\":\"Cinatra Google OAuth\",\"credentials\":{\"type\":\"OAUTH2\",\"client_id\":\"made-up-client\",\"client_secret\":\"made-up-second-key\",\"scopes\":\"https://www.googleapis.com/auth/gmail.send,https://www.googleapis.com/auth/gmail.readonly,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/calendar.readonly,https://www.googleapis.com/auth/youtube.readonly,https://www.googleapis.com/auth/userinfo.email\"}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-oauth?include=credentials",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-oauth?include=credentials",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:google_oauth",
+                "value": "{\"redirectUri\":\"http://connection-service.invalid/oauth/callback\",\"clientId\":\"made-up-client\",\"clientSecret\":{\"__enc\":1,\"ciphertext\":\"not compared\",\"iv\":\"not compared\"}}"
+              }
+            }
+          ]
+        },
+        "refused save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "result": {
+                "status": "incomplete"
+              }
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-oauth?include=credentials",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations",
+              "headers": {
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "PATCH",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-oauth",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": "{\"display_name\":\"Cinatra Google OAuth\",\"credentials\":{\"type\":\"OAUTH2\",\"client_id\":\"made-up-client\",\"client_secret\":\"made-up-third-key\",\"scopes\":\"https://www.googleapis.com/auth/gmail.send,https://www.googleapis.com/auth/gmail.readonly,https://www.googleapis.com/auth/gmail.settings.basic,https://www.googleapis.com/auth/calendar.readonly,https://www.googleapis.com/auth/youtube.readonly,https://www.googleapis.com/auth/userinfo.email\"}}"
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/integrations/cinatra-google-oauth?include=credentials",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:google_oauth",
+                "value": "{\"redirectUri\":\"http://connection-service.invalid/oauth/callback\",\"clientId\":\"made-up-client\",\"clientSecret\":{\"__enc\":1,\"ciphertext\":\"not compared\",\"iv\":\"not compared\"}}"
+              }
+            },
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:google_oauth_nango_sync",
+                "value": "{\"status\":\"failed\",\"code\":\"request-rejected\",\"at\":\"2026-01-02T04:04:05.678Z\"}"
+              }
+            }
+          ]
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 303,
+            "body": {
+              "redirect": {
+                "to": "/not-authorized",
+                "history": "push",
+                "status": 307
+              }
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 303,
+            "body": {
+              "redirect": {
+                "to": "/sign-in",
+                "history": "push",
+                "status": 307
+              }
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      }
+    },
+    "@cinatra-ai/linkedin-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "success": true,
+              "connectionId": "made-up-connection"
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-linkedin&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"linkedin\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"user\",\"userId\":\"administrator\",\"connectionId\":\"made-up-connection\",\"providerConfigKey\":\"cinatra-linkedin\",\"authMode\":\"OAUTH2\",\"connectorKey\":\"linkedin\"}]}}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "inserted",
+              "row": {
+                "id": {
+                  "random id": 1
+                },
+                "created_at": "not compared",
+                "deleted_at": null,
+                "connection_id": "made-up-connection",
+                "connector_key": "linkedin",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/linkedin-connector"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "inserted",
+              "row": {
+                "policy": {
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
+                    "owner"
+                  ],
+                  "runListVisibility": [
+                    "owner"
+                  ],
+                  "runExecuteVisibility": [
+                    "owner"
+                  ]
+                },
+                "updated_at": "not compared",
+                "resource_id": {
+                  "random id": 1
+                },
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "success": true,
+              "connectionId": "made-up-connection"
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-linkedin&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"linkedin\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"user\",\"userId\":\"administrator\",\"connectionId\":\"made-up-connection\",\"providerConfigKey\":\"cinatra-linkedin\",\"authMode\":\"OAUTH2\",\"connectorKey\":\"linkedin\"}]}}"
+              }
+            }
+          ]
+        },
+        "refused save": {
+          "answer": {
+            "status": 400,
+            "body": {
+              "error": "Unable to load the Nango connection details."
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-linkedin&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": []
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "success": true,
+              "connectionId": "made-up-connection"
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-linkedin&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"linkedin\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"user\",\"userId\":\"member\",\"connectionId\":\"made-up-connection\",\"providerConfigKey\":\"cinatra-linkedin\",\"authMode\":\"OAUTH2\",\"connectorKey\":\"linkedin\"}]}}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "inserted",
+              "row": {
+                "id": {
+                  "random id": 1
+                },
+                "created_at": "not compared",
+                "deleted_at": null,
+                "connection_id": "made-up-connection",
+                "connector_key": "linkedin",
+                "owner_user_id": "member",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/linkedin-connector"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "inserted",
+              "row": {
+                "policy": {
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
+                    "owner"
+                  ],
+                  "runListVisibility": [
+                    "owner"
+                  ],
+                  "runExecuteVisibility": [
+                    "owner"
+                  ]
+                },
+                "updated_at": "not compared",
+                "resource_id": {
+                  "random id": 1
+                },
+                "resource_kind": "connection",
+                "installed_by_user_id": "member"
+              }
+            }
+          ]
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Unauthorized."
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      }
+    },
     "@cinatra-ai/openai-connector": {
       "administrator": {
         "first save": {
@@ -111,7 +2320,7 @@
               "change": "inserted",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null},\"connectorKey\":\"openai\"}],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{\"openai\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null},\"connectorKey\":\"openai\"}]}}"
               }
             },
             {
@@ -284,7 +2493,7 @@
               "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null},\"connectorKey\":\"openai\"}],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{\"openai\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"app\",\"connectionId\":\"cinatra-openai\",\"providerConfigKey\":\"cinatra-openai\",\"metadata\":{\"projectId\":null,\"organizationId\":null},\"connectorKey\":\"openai\"}]}}"
               }
             },
             {
@@ -403,7 +2612,7 @@
               "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{}}"
               }
             },
             {
@@ -411,7 +2620,7 @@
               "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{}}"
               }
             },
             {
@@ -478,7 +2687,7 @@
               "change": "updated",
               "row": {
                 "key": "connector_config:nango_connections",
-                "value": "{\"connections\":{\"a2aServer\":[],\"apify\":[],\"apollo\":[],\"claude\":[],\"drupal\":[],\"gemini\":[],\"github\":[],\"gmail\":[],\"googleCalendar\":[],\"googleOAuth\":[],\"linkedin\":[],\"openai\":[],\"tailscale\":[],\"tailscaleOauth\":[],\"wordpress\":[],\"youtube\":[]}}"
+                "value": "{\"connections\":{}}"
               }
             },
             {
@@ -495,9 +2704,9 @@
       "member": {
         "first save": {
           "answer": {
-            "status": 500,
+            "status": 403,
             "body": {
-              "error": "NEXT_REDIRECT"
+              "error": "You do not have permission to change this connector."
             }
           },
           "requests": [],
@@ -510,6 +2719,307 @@
             "status": 401,
             "body": {
               "error": "Authentication required."
+            }
+          },
+          "requests": [],
+          "database": []
+        }
+      }
+    },
+    "@cinatra-ai/youtube-connector": {
+      "administrator": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "success": true,
+              "connectionId": "made-up-connection"
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-youtube&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/proxy/oauth2/v3/userinfo",
+              "headers": {
+                "connection-id": [
+                  "made-up-connection"
+                ],
+                "provider-config-key": [
+                  "cinatra-youtube"
+                ],
+                "base-url-override": [
+                  "https://www.googleapis.com"
+                ],
+                "nango-activity-log-id": [
+                  ""
+                ],
+                "retries": [
+                  "1"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"youtube\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"user\",\"userId\":\"administrator\",\"connectionId\":\"made-up-connection\",\"providerConfigKey\":\"cinatra-youtube\",\"displayName\":\"account@example.invalid\",\"email\":\"account@example.invalid\",\"authMode\":\"OAUTH2\",\"connectorKey\":\"youtube\"}]}}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "inserted",
+              "row": {
+                "id": {
+                  "random id": 1
+                },
+                "created_at": "not compared",
+                "deleted_at": null,
+                "connection_id": "made-up-connection",
+                "connector_key": "youtube",
+                "owner_user_id": "administrator",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/youtube-connector"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "inserted",
+              "row": {
+                "policy": {
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
+                    "owner"
+                  ],
+                  "runListVisibility": [
+                    "owner"
+                  ],
+                  "runExecuteVisibility": [
+                    "owner"
+                  ]
+                },
+                "updated_at": "not compared",
+                "resource_id": {
+                  "random id": 1
+                },
+                "resource_kind": "connection",
+                "installed_by_user_id": "administrator"
+              }
+            }
+          ]
+        },
+        "second save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "success": true,
+              "connectionId": "made-up-connection"
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-youtube&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/proxy/oauth2/v3/userinfo",
+              "headers": {
+                "connection-id": [
+                  "made-up-connection"
+                ],
+                "provider-config-key": [
+                  "cinatra-youtube"
+                ],
+                "base-url-override": [
+                  "https://www.googleapis.com"
+                ],
+                "nango-activity-log-id": [
+                  ""
+                ],
+                "retries": [
+                  "1"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "updated",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"youtube\":[{\"connectedAt\":\"2026-01-02T04:04:05.678Z\",\"scope\":\"user\",\"userId\":\"administrator\",\"connectionId\":\"made-up-connection\",\"providerConfigKey\":\"cinatra-youtube\",\"displayName\":\"account@example.invalid\",\"email\":\"account@example.invalid\",\"authMode\":\"OAUTH2\",\"connectorKey\":\"youtube\"}]}}"
+              }
+            }
+          ]
+        },
+        "refused save": {
+          "answer": {
+            "status": 400,
+            "body": {
+              "error": "Unable to load the Nango connection details."
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-youtube&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": []
+        }
+      },
+      "member": {
+        "first save": {
+          "answer": {
+            "status": 200,
+            "body": {
+              "success": true,
+              "connectionId": "made-up-connection"
+            }
+          },
+          "requests": [
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/connections/made-up-connection?provider_config_key=cinatra-youtube&force_refresh=false&refresh_token=true&refresh_github_app_jwt_token=false",
+              "headers": {
+                "content-type": [
+                  "application/json"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            },
+            {
+              "method": "GET",
+              "address": "http://connection-service.invalid/proxy/oauth2/v3/userinfo",
+              "headers": {
+                "connection-id": [
+                  "made-up-connection"
+                ],
+                "provider-config-key": [
+                  "cinatra-youtube"
+                ],
+                "base-url-override": [
+                  "https://www.googleapis.com"
+                ],
+                "nango-activity-log-id": [
+                  ""
+                ],
+                "retries": [
+                  "1"
+                ],
+                "authorization": [
+                  "Bearer made-up-service-key"
+                ]
+              },
+              "body": ""
+            }
+          ],
+          "database": [
+            {
+              "table": "metadata",
+              "change": "inserted",
+              "row": {
+                "key": "connector_config:nango_connections",
+                "value": "{\"connections\":{\"youtube\":[{\"connectedAt\":\"2026-01-02T03:04:05.678Z\",\"scope\":\"user\",\"userId\":\"member\",\"connectionId\":\"made-up-connection\",\"providerConfigKey\":\"cinatra-youtube\",\"displayName\":\"account@example.invalid\",\"email\":\"account@example.invalid\",\"authMode\":\"OAUTH2\",\"connectorKey\":\"youtube\"}]}}"
+              }
+            },
+            {
+              "table": "nango_connection",
+              "change": "inserted",
+              "row": {
+                "id": {
+                  "random id": 1
+                },
+                "created_at": "not compared",
+                "deleted_at": null,
+                "connection_id": "made-up-connection",
+                "connector_key": "youtube",
+                "owner_user_id": "member",
+                "organization_id": "sample",
+                "connector_package_id": "@cinatra-ai/youtube-connector"
+              }
+            },
+            {
+              "table": "extension_access_policy",
+              "change": "inserted",
+              "row": {
+                "policy": {
+                  "seededDefault": true,
+                  "allowRunSharing": false,
+                  "runDataVisibility": [
+                    "owner"
+                  ],
+                  "runListVisibility": [
+                    "owner"
+                  ],
+                  "runExecuteVisibility": [
+                    "owner"
+                  ]
+                },
+                "updated_at": "not compared",
+                "resource_id": {
+                  "random id": 1
+                },
+                "resource_kind": "connection",
+                "installed_by_user_id": "member"
+              }
+            }
+          ]
+        }
+      },
+      "nobody signed in": {
+        "first save": {
+          "answer": {
+            "status": 401,
+            "body": {
+              "error": "Unauthorized."
             }
           },
           "requests": [],

@@ -105,18 +105,6 @@ const RENDERER_KIND_TABLE: Readonly<Record<
     bareAliases: ["context-selector"],
     credentialSafe: true,
   },
-  // scrape-schema-review + final-list-review: the COMPONENTS migrated into
-  // @cinatra-ai/list-curator-agent (cinatra#1625 S8/M3). The KIND stays in the
-  // table — the binding still declares it (kind-vocabulary set-equality) and
-  // conditionFor() reads its bare aliases — but the host no longer ships a
-  // component: a bundled binding resolves map-first to the extension wrapper
-  // (hasFieldRendererComponent → makeExtensionFieldRenderer), and a NOT-in-build
-  // binding of this kind (runtime-installed absent from the map) degrades to the
-  // SchemaFieldRenderer floor here (AC4 never-blank), which is exactly this entry.
-  "final-list-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
-  // See the final-list-review note above — the component migrated; the kind + its
-  // floor stay host so the vocabulary holds and a not-in-build binding never blanks.
-  "scrape-schema-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },
   "wayflow-setup-form": { renderer: GroupedSetupFormRenderer, drawsOwnSubmit: true },
 };
 

@@ -220,6 +220,21 @@ describe("a flow with a list-form filing step (cinatra#5276)", () => {
   });
 });
 
+describe("list member keys", () => {
+  it("compiles a literal member key field", async () => {
+    const oas = buildOas(fileStepInput({ memberKeyField: "code" }));
+    const result = await compile(oas);
+    expect(result.ok ? "ok" : result.error).toBe("ok");
+    expect(scanOasForRuntimeInvariantFindings(oas).filter((f) => f.severity === "blocker")).toEqual([]);
+  });
+
+  it.each(["", " code", "{{ code }}", "nested.code", "__proto__"])("refuses %s as a key field", async (memberKeyField) => {
+    const result = await compile(buildOas(fileStepInput({ memberKeyField })));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("input.memberKeyField");
+  });
+});
+
 describe("a list-form filing step that echoes member fields (cinatra#5278)", () => {
   // red-first-pin: compiles and passes the runtime-invariant validator
   it("compiles and passes the runtime-invariant validator", async () => {

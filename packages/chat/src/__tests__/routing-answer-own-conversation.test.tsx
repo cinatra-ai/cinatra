@@ -177,6 +177,9 @@ async function openThread(threadId: string) {
   await pass(200);
 }
 
+// The message list is a lazy part of the column: loaded here, its first load is inside no wait (cinatra#8802).
+await import("../chat-messages-view");
+
 beforeEach(() => {
   turns.length = 0;
   stored = [];
@@ -234,6 +237,19 @@ describe("the answer to who answers a message", () => {
     await openThread(OTHER);
     await answer(CINATRA);
     expect(turns).toEqual([]);
+  });
+
+  it("saves with a sent and with an edited message who sent it", async () => {
+    // red-first-expect: to deeply equal
+    resolveMessageRouting.mockResolvedValue({ ...OUTSIDE, askedBy: "bea" });
+    const asked = () => (stored as Array<{ content: string; askedBy?: object }>).filter((m) => m.content.startsWith("@acme")).map((m) => [m.content, m.askedBy]);
+    const view = await mount(true);
+    await send(view, "@acme what is new?");
+    await pass(100);
+    expect(asked()).toEqual([["@acme what is new?", { "id-acme": "bea" }]]);
+    await submitEdit(view, "@acme and now?");
+    await pass(100);
+    expect(asked()).toEqual([["@acme and now?", { "id-acme": "bea" }]]);
   });
 
   it.each([["an outside assistant", OUTSIDE], ["Cinatra", CINATRA]])(

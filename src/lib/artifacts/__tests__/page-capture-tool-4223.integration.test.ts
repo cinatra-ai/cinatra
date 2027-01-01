@@ -86,8 +86,8 @@ const TEST_SCHEMA = H.schema;
 const ORG = "org-4223";
 const USER = "user-4223";
 const TEMPLATE = "tpl-4223";
-const SHOT_EXT = "@cinatra-ai/screenshot-artifact";
-const SHOT_TYPE = "@cinatra-ai/screenshot-artifact:screenshot";
+const SHOT_EXT = "@example/page-capture-artifact";
+const SHOT_TYPE = "@example/page-capture-artifact:page-capture";
 /** The connect-registered site, on loopback. */
 const SITE_ORIGIN = "http://localhost:4223";
 const PAGE_URL = `${SITE_ORIGIN}/about/`;
@@ -101,7 +101,7 @@ const PNG_RED =
 const PNG_BLUE =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC";
 
-/** The pack's own `objectTypes[0]` entry, copied from `@cinatra-ai/screenshot-artifact` `src/index.ts` at c901c855. */
+/** The type entry of the made-up pack: the screenshot pack's own `objectTypes[0]` (its `src/index.ts` at c901c855) under a made-up type id. */
 const SCREENSHOT_OBJECT_TYPE_ENTRY = {
   type: SHOT_TYPE,
   claim: "dedicated",

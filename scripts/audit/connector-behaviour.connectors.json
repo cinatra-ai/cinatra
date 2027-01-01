@@ -1,6 +1,45 @@
 {
   "connection service": "@cinatra-ai/nango-connector",
   "connectors": {
+    "@cinatra-ai/apify-connector": {
+      "save": { "action": "saveConnection", "body": { "apiKey": "<key>" } },
+      "disconnect": { "action": "clearConnection", "body": {} }
+    },
+    "@cinatra-ai/apollo-connector": {
+      "save": { "action": "saveConnection", "body": { "apiKey": "<key>" } },
+      "disconnect": { "action": "clearConnection", "body": {} }
+    },
+    "@cinatra-ai/gemini-connector": {
+      "save": { "action": "saveConnection", "body": { "apiKey": "<key>", "defaultModel": "" } },
+      "disconnect": { "action": "clearConnection", "body": {} }
+    },
+    "@cinatra-ai/google-calendar-connector": {
+      "save": {
+        "route": "/api/nango/connections/save",
+        "connection": {
+          "connection_id": "made-up-connection", "provider_config_key": "cinatra-google-calendar",
+          "credentials": { "type": "OAUTH2", "access_token": "<key>" }
+        },
+        "body": { "connectorKey": "googleCalendar", "providerConfigKey": "cinatra-google-calendar", "connectionId": "made-up-connection", "scope": "user" }
+      },
+      "disconnect": { "function": "src/setup-actions.ts#disconnectGoogleCalendarConnectionAction" }
+    },
+    "@cinatra-ai/google-oauth-connector": {
+      "save": {
+        "function": "src/actions.ts#saveGoogleOAuthConnectionAction",
+        "form": { "clientId": "made-up-client", "clientSecret": "<key>" }
+      }
+    },
+    "@cinatra-ai/linkedin-connector": {
+      "save": {
+        "route": "/api/nango/connections/save",
+        "connection": {
+          "connection_id": "made-up-connection", "provider_config_key": "cinatra-linkedin",
+          "credentials": { "type": "OAUTH2", "access_token": "<key>" }
+        },
+        "body": { "connectorKey": "linkedin", "providerConfigKey": "cinatra-linkedin", "connectionId": "made-up-connection", "scope": "user" }
+      }
+    },
     "@cinatra-ai/openai-connector": {
       "save": {
         "action": "saveConnection",
@@ -9,6 +48,16 @@
       "disconnect": {
         "action": "clearConnection",
         "body": { "apiKey": "", "projectId": "", "organizationId": "", "serviceTier": "default", "defaultModel": "" }
+      }
+    },
+    "@cinatra-ai/youtube-connector": {
+      "save": {
+        "route": "/api/nango/connections/save",
+        "connection": {
+          "connection_id": "made-up-connection", "provider_config_key": "cinatra-youtube",
+          "credentials": { "type": "OAUTH2", "access_token": "<key>" }
+        },
+        "body": { "connectorKey": "youtube", "providerConfigKey": "cinatra-youtube", "connectionId": "made-up-connection", "scope": "user" }
       }
     }
   }

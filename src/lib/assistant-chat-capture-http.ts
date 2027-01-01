@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import {
   readSkillAutosaveConfig,
   writeSkillAutosaveConfig,
-  readSkillAutosaveUserPref,
+  readSkillAutosaveForUser,
   writeSkillAutosaveUserPref,
 } from "@/lib/skill-autosave";
 import { getActorContext } from "@/lib/auth-session";
@@ -39,6 +39,14 @@ function jsonError(status: number, error: string): Response {
   });
 }
 
+async function settingsAnswer(userId: string): Promise<Response> {
+  const { config, userPref } = await readSkillAutosaveForUser(userId);
+  return Response.json({
+    ...config,
+    userChatCaptureEnabled: userPref.chatCaptureEnabled,
+  });
+}
+
 // GET: requires an authenticated session (the config drives admin/user UI).
 // No session -> 401 (do NOT redirect an API call). The response carries the
 // caller's OWN per-user chat-capture preference (cinatra#1367) alongside the
@@ -59,12 +67,7 @@ export async function handleGetChatCaptureConfig(
 ): Promise<Response> {
   const actor = brokeredActor ?? (await getActorContext());
   if (!actor) return jsonError(401, "Authentication required.");
-  const config = readSkillAutosaveConfig();
-  const userPref = readSkillAutosaveUserPref(actor.principalId);
-  return Response.json({
-    ...config,
-    userChatCaptureEnabled: userPref.chatCaptureEnabled,
-  });
+  return settingsAnswer(actor.principalId);
 }
 
 // PATCH: two arms.
@@ -164,10 +167,5 @@ export async function handlePatchChatCaptureConfig(
   }
 
   // Response mirrors GET so callers can re-sync rendered state.
-  const config = readSkillAutosaveConfig();
-  const userPref = readSkillAutosaveUserPref(actor.principalId);
-  return Response.json({
-    ...config,
-    userChatCaptureEnabled: userPref.chatCaptureEnabled,
-  });
+  return settingsAnswer(actor.principalId);
 }

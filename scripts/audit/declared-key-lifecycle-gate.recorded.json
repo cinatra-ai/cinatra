@@ -20,6 +20,7 @@
       "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
     },
     "a2uiSurfaceIdOverride": {
+      "remark": "not read by stage 1",
       "crossesNone": "Says how a step or an input is drawn or named; no setting of a person is read with it."
     },
     "approvalPolicy": {
@@ -27,6 +28,7 @@
       "crossesNone": "Read only when a package is published, and only when the compiler gives no policy; a run reads the compiled one."
     },
     "artifactReview": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "review-policy",
@@ -47,6 +49,7 @@
       "crossesNone": "Names the list a person picks from inside the run; it reads no setting made on a lifecycle screen."
     },
     "contextSlots": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "context",
@@ -128,6 +131,7 @@
       ]
     },
     "hitlOwnedBy": {
+      "remark": "not read by stage 1",
       "crossesNone": "Says whether a step or its child agent draws the question; who may answer is not read from it."
     },
     "hitlScreens": {
@@ -181,7 +185,7 @@
           "tests": [
             {
               "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
-              "name": "(a) inside an optional step an assigned skill reaches a model step under the list it keeps"
+              "name": "(a) inside an optional step an assigned skill reaches a model step whatever it lists"
             }
           ]
         },
@@ -190,7 +194,7 @@
           "tests": [
             {
               "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
-              "name": "(c) inside an optional step a skill chosen at run start reaches a model step under the list it keeps"
+              "name": "(c) inside an optional step a skill chosen at run start reaches a model step whatever it lists"
             }
           ]
         },
@@ -199,8 +203,8 @@
           "item": "tool-named-container-skills",
           "tests": [
             {
-              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
-              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(a) only Cinatra keeps a shared read and the assigned skill stays available"
             }
           ]
         },
@@ -209,8 +213,8 @@
           "item": "tool-named-container-skills",
           "tests": [
             {
-              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
-              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+              "file": "src/lib/__tests__/lifecycle-settings-take-effect.test.ts",
+              "name": "(c) the chosen set replaces the computed assignment and survives a connector sharing a built-in name"
             }
           ]
         },
@@ -218,19 +222,19 @@
           "function": "context",
           "item": "text-of-the-item",
           "open": "cinatra#7126",
-          "note": "A model step inside an optional step keeps its tool list. Whatever the list names, the step gets only the ids of the item a person picked: no tool of core's server returns the item's text."
+          "note": "An optional model step gets only Cinatra's marked reads and the web search. No tool on that server returns the text of the chosen item."
         },
         {
           "function": "code-execution",
           "item": "sandbox-not-listed",
           "tests": [
             {
-              "file": "packages/llm/src/execution-plane/__tests__/entry-point-injection.test.ts",
-              "name": "a step whose list leaves the sandbox out gets no sandbox, and no call tells it that it has one"
+              "file": "src/app/api/llm-bridge/__tests__/execution-switched-off.test.ts",
+              "name": "an optional model step is offered no sandbox and is not told that it has one, on each road, also with execution switched on"
             },
             {
-              "file": "packages/agents/src/__tests__/optional-step-declaration-6415.test.ts",
-              "name": "a built-in kind that runs code or touches files cannot be named by a model step in an optional step"
+              "file": "packages/llm/src/execution-plane/__tests__/entry-point-injection.test.ts",
+              "name": "a step whose list leaves the sandbox out gets no sandbox, and no call tells it that it has one"
             }
           ]
         },
@@ -278,6 +282,10 @@
           "tests": [
             {
               "file": "src/lib/artifacts/__tests__/context-route-multivendor-oas.test.ts",
+              "name": "a call of an embedded agent's step binds the declaring package and its signed slots on both routes"
+            },
+            {
+              "file": "src/lib/artifacts/__tests__/context-route-multivendor-oas.test.ts",
               "name": "accepts the mounted %s step without a parent install"
             }
           ]
@@ -288,6 +296,7 @@
       "crossesNone": "The version a definition or a copy says it has; it selects no setting."
     },
     "parentSatisfiedContextSlots": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "context",
@@ -436,6 +445,7 @@
       ]
     },
     "tools": {
+      "remark": "not read by stage 1",
       "crosses": [
         {
           "function": "assigned-skills",

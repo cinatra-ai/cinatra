@@ -736,7 +736,7 @@ describe("bridge run-token selection for MCP OBO minting", () => {
   it("the identity gate precedes every dispatch path in the source", () => {
     const src = readFileSync(join(__dirname, "..", "route.ts"), "utf8");
     const gate = src.indexOf("#1193 RUN-IDENTITY GATE");
-    const dispatchResolve = src.indexOf("resolveCinatraLlmDispatch(body.cinatra_llm");
+    const dispatchResolve = src.indexOf("await resolveStepDispatch(");
     const mediaBranch = src.indexOf("const wantsMediaInput");
     expect(gate).toBeGreaterThan(-1);
     // A regression that moves the gate below either of these reopens the
@@ -913,6 +913,24 @@ describe("bridge run-token-first selection (W3)", () => {
         runBy: VICTIM_RUN.runBy,
       }),
     );
+  });
+
+  // red-first-expect: to deeply equal { userId: 'user-victim', …(3) }
+  it("an outside server that the agent names is used for the person and the organization of the verified run", async () => {
+    const callOf = () => runResolvedSkillAwareDeterministicLlmTaskMock.mock.calls.at(-1)?.[0].connectionCall;
+    readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
+    readAgentRunByIdMock.mockResolvedValue(VICTIM_RUN);
+    await POST(makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }));
+    expect(callOf()).toEqual({
+      userId: VICTIM_RUN.runBy, organizationId: VICTIM_RUN.orgId, runId: VICTIM_RUN.id, authSource: "agent",
+    });
+    // A run that nobody started names no person, and a call without a run names nobody.
+    readAgentRunByTokenHashMock.mockResolvedValue({ ...PROBE, runBy: null });
+    readAgentRunByIdMock.mockResolvedValue({ ...VICTIM_RUN, runBy: null });
+    await POST(makeReqH({ user: "hi" }, { "x-cinatra-run-token": RUN_TOKEN }));
+    expect(callOf()).toMatchObject({ userId: null, organizationId: VICTIM_RUN.orgId });
+    await POST(makeReqH({ user: "hi" }, {}));
+    expect(callOf()).toMatchObject({ userId: null, organizationId: null });
   });
 
   it("TOKEN AGREES with body.agent_run_id ⇒ mints for the token-resolved run", async () => {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import "server-only";
 
 import { z } from "zod";
@@ -19,13 +20,10 @@ import {
   type AgentCreationRequestNotificationState,
 } from "@/lib/agent-creation-requests-store";
 import {
-  compareAndSwapMetadataValueFromDatabase,
   readConnectorConfigFromDatabase,
   readMetadataValueFromDatabase,
-  readRawMetadataStringFromDatabase,
-  writeMetadataValueIfAbsentToDatabase,
-  writeMetadataValueToDatabase,
 } from "@/lib/database";
+import { startSubmissionCheck } from "@/lib/extension-submission-limits";
 import { countOtherPlatformAdmins, readUserIsPlatformAdmin } from "@/lib/better-auth-db";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import {
@@ -295,14 +293,13 @@ export async function handleAgentCreationRequestPropose(
   // unambiguous place in the flow.
   const placement = placeSkillTextIntoFlow(snapshot.oas, snapshot.skillMd);
   if (!placement.ok) return { error: placement.error, code: placement.code };
-  // cinatra#6318 — the text and the limits, before any model review, build or write.
+  // cinatra#6318 — the text, before any model review, build or write.
   const textRefusal = proposalTextRefusal({
     names: [input.packageSlug, input.packageName, input.packageVersion],
     snapshot,
   });
   if (textRefusal) return textRefusal;
   // cinatra#6332 — the version the row shows is the version that is published.
-  // A refusal that costs nothing runs before the limit check takes its hold.
   const versionRefusal = proposalVersionRefusal(snapshot.packageJson, input.packageVersion);
   if (versionRefusal) return versionRefusal;
   // cinatra#6315 — an administrator outside the chat publishes at once only
@@ -315,15 +312,10 @@ export async function handleAgentCreationRequestPropose(
     const refusal = await agentApprovalAccessTargetRefusal({ userId, orgId, isAdmin: true, target: accessTarget });
     if (refusal) return { error: refusal.message, code: refusal.code };
   }
-  const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
-  if ("code" in allowed) return allowed;
   // cinatra#6317 — under the name of an installed chat-created agent, this is a
   // new version of it: only a person who may edit that agent proposes one.
   const update = await chatAgentUpdateOf({ actor: req.actor, orgId, packageSlug: input.packageSlug, version: input.packageVersion });
-  if (update && "error" in update) {
-    releaseReviewHold(allowed.ticket);
-    return update;
-  }
+  if (update && "error" in update) return update;
   // The proposal records which installed agent it is a new version of; the
   // approval and a retry install it over exactly that agent only.
   if (update) snapshot.updateOf = recordedUpdateOf(update.update);
@@ -346,6 +338,10 @@ export async function handleAgentCreationRequestPropose(
   } catch {
     // best-effort only; the hard collision check is in decide().
   }
+
+  // cinatra#8895 — everything that refuses without a check ran above.
+  const reached = await startSubmissionCheck({ orgId, authorId: userId, kind: "agent" });
+  if (reached) return reached;
 
   // Run the existing agent_creation_review primitive
   // on the proposed OAS + package.json + SKILL.md so admins see blockers /
@@ -373,31 +369,27 @@ export async function handleAgentCreationRequestPropose(
     } as any, "agent", { readInstalledAgentFlow: installedAgentFlowReader(orgId) })) as Record<string, unknown>;
     reviewReport = { ...reviewResult, ...(collisionWarning ? { collisionWarning } : {}) };
   } catch (err) {
-    // Non-fatal — admins can still decide on the proposal; surface the failure.
-    reviewReport = {
-      ...(collisionWarning ? { collisionWarning } : {}),
-      reviewError: err instanceof Error ? err.message : String(err),
-    };
+    console.error("[agent_creation_request] the review of a proposal did not finish:", err);
+    reviewReport = { reviewError: err instanceof Error ? err.message : String(err) };
   }
 
-  // cinatra#6341 — a blocker of the fixed rule check: nothing is saved, no
-  // administrator is asked and nothing is published; the author gets the
-  // blockers. Warnings and the review agents' advice still file.
+  // cinatra#6341 — a blocker of the fixed rule check, or a review that did not
+  // finish (cinatra#8895: no approval accepts such a request): nothing is saved,
+  // no administrator is asked and nothing is published; the author gets the
+  // reason. Warnings and the review agents' advice still file.
   const blocked = reviewFilingRefusal(reviewReport, "proposal");
-  if (blocked) {
-    recordBlockedReviewRun(allowed.ticket, { orgId, authorId: userId });
-    return { ...blocked };
-  }
+  if (blocked) return { ...blocked };
 
-  const saved = recordReviewRun(allowed.ticket, () => createAgentCreationRequest({
+  const saved = await createAgentCreationRequest({
     orgId,
     authorId: userId,
     packageSlug: input.packageSlug,
     packageName: input.packageName,
     packageVersion: input.packageVersion,
     proposalSnapshot: snapshot,
-    reviewReport: withReviewRun(reviewReport),
-  }));
+    reviewReport: withReviewId(reviewReport),
+  });
+  if ("code" in saved) return saved;
   // cinatra#6332 — the proposal is published to the local registry now, not
   // installed; a build error is answered here, before an admin decides. (The
   // instant grant below publishes it before its approval is recorded.)
@@ -543,28 +535,25 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
   const editPlacement = placeSkillTextIntoFlow(newSnapshot.oas, newSnapshot.skillMd);
   if (!editPlacement.ok) return { error: editPlacement.error, code: editPlacement.code };
   // cinatra#6318 — only a rejected request can be edited: refused before its
-  // review runs, then the text and the limits, before any model review, build or write.
+  // review runs, then the text, before any model review, build or write.
   if (cur.status !== "rejected") {
     return { error: new InvalidStateTransitionError(cur.status, "proposed").message };
   }
   const editTextRefusal = proposalTextRefusal({ names: [input.packageVersion], snapshot: newSnapshot });
   if (editTextRefusal) return editTextRefusal;
   // cinatra#6332 — the version the row shows is the version that is published.
-  // A refusal that costs nothing runs before the limit check takes its hold.
   const editedVersion = newSnapshot.packageJson.version;
   const editVersionRefusal = proposalVersionRefusal(newSnapshot.packageJson, typeof editedVersion === "string" ? editedVersion : "");
   if (editVersionRefusal) return editVersionRefusal;
-  const allowed = checkAgentCreationLimits({ orgId, authorId: userId });
-  if ("code" in allowed) return allowed;
   // cinatra#6317 — an edited new version of an installed chat-created agent: as at propose.
   const editUpdate = await chatAgentUpdateOf({
     actor: req.actor, orgId, packageSlug: cur.packageSlug, version: typeof editedVersion === "string" ? editedVersion : "",
   });
-  if (editUpdate && "error" in editUpdate) {
-    releaseReviewHold(allowed.ticket);
-    return editUpdate;
-  }
+  if (editUpdate && "error" in editUpdate) return editUpdate;
   if (editUpdate) newSnapshot.updateOf = recordedUpdateOf(editUpdate.update);
+  // cinatra#8895 — everything that refuses without a check ran above.
+  const reached = await startSubmissionCheck({ orgId, authorId: userId, kind: "agent" });
+  if (reached) return reached;
   // Rerun review on the edited snapshot (review-report generation also applies to edit).
   let editReviewReport: unknown | undefined;
   try {
@@ -584,31 +573,30 @@ export async function handleAgentCreationRequestEdit(req: PrimitiveReq): Promise
       mode: "deterministic",
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any, "agent", { readInstalledAgentFlow: installedAgentFlowReader(orgId) })) as unknown;
-  } catch {
-    editReviewReport = { reviewError: "edit-time review failed; admin should decide based on the snapshot." };
+  } catch (err) {
+    console.error("[agent_creation_request] the review of an edit did not finish:", err);
+    editReviewReport = { reviewError: err instanceof Error ? err.message : String(err) };
   }
   // cinatra#6341 — as at propose: the request stays rejected and nothing is published.
   const editBlocked = reviewFilingRefusal(editReviewReport, "edit");
-  if (editBlocked) {
-    recordBlockedReviewRun(allowed.ticket, { orgId, authorId: userId });
-    return { ...editBlocked };
-  }
+  if (editBlocked) return { ...editBlocked };
   try {
-    // A lost race for the same rejected request throws here; its run stays counted.
-    const row = recordReviewRun(allowed.ticket, () => editRejectedRequest({
+    const row = await editRejectedRequest({
       id: input.id,
       orgId,
       authorId: userId,
+      basedOn: cur,
       newSnapshot,
-      newReviewReport: withReviewRun(editReviewReport, cur),
+      newReviewReport: withReviewId(editReviewReport),
       packageVersion: editedVersion as string,
-    }));
+    });
+    if ("code" in row) return row;
     // cinatra#6332 — an edited proposal is published as a new version.
     const built = await publishProposalPackage({ request: row, actor: req.actor, orgId });
     if ("error" in built) return toEnvelope(row, { buildError: refusalFor(built, isPlatformAdminActor(req.actor)) });
     return toEnvelope({ ...row, publishResult: built.proposalPackage });
   } catch (err) {
-    if (err instanceof InvalidStateTransitionError) {
+    if (err instanceof InvalidStateTransitionError || err instanceof StaleProposalError) {
       return { error: err.message };
     }
     throw err;
@@ -660,103 +648,15 @@ function readAllowSelfApproval(): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// cinatra#6318 — bounds on new-agent proposals and on their creation reviews.
-//
-// Every propose and every edit runs the creation review: the fixed rule check
-// and one model call per declared reviewer agent. Without a bound one member
-// (or a chat that repeats the call) can file proposals and start model reviews
-// without end. The propose and edit handlers check the proposal's text
-// (`proposalTextRefusal`) and then the limits (`checkAgentCreationLimits`)
-// right after their free input checks, so a refusal comes before any model
-// call, any build and any write. Every author is bound, an administrator
-// included. An administrator's decision (approve or reject) is never limited:
-// it is what frees an open slot.
-//
-// What counts:
-//   - An OPEN proposal is a row at `proposed` (it waits for a decision). An
-//     approved, published or rejected row frees its slot. (`draft` is never
-//     written by any road today.) An edit reopens a rejected row, so it takes a
-//     slot too.
-//   - A REVIEW is one run of the creation review: one at propose, one per edit.
-//     The row keeps the times of its runs in its review report (`reviewRuns`);
-//     a row written before this rule counts one run at its creation time. A run
-//     whose filing was refused (cinatra#6341: a blocker of the fixed rule
-//     check) has no row: its time is kept in the instance's metadata store,
-//     one entry per author (`recordBlockedReviewRun`), so every server process
-//     counts it and a restart keeps it.
-//
-// The limits are the instance's `agent_creation` setting (the same stored
-// setting as `allowSelfApproval`); a missing or malformed value takes the
-// default below and a value over its ceiling takes the ceiling. The count reads
-// the proposal rows and the refused runs' metadata entry, so no table is added.
-//
-// This process also keeps a HOLD per call that passed the check (`recordReviewRun`):
-//   - while the call reviews, the hold counts as an open proposal and a run;
-//   - when the row is written, the row holds the run and the hold is removed;
-//   - when the filing is refused for a blocker, the metadata entry holds the
-//     run and the hold is removed;
-//   - when the write throws after the review ran (a database error, or an edit
-//     that lost a race for the same rejected request), the hold stays as a
-//     SPENT run for the review window, so the paid review still counts.
-// Holds live in this process's memory only. Another server process does not
-// see them and a restart forgets them; the rows are the shared count. So the
-// overshoot is bounded: per process, calls that overlap one review, plus spent
-// runs forgotten by a restart (at most the window's maximum per author per
-// process start).
+// cinatra#6318 — bounds of a proposal's text. The limits on how many submissions
+// may be open and how many checks a person may run hold for every kind together
+// (cinatra#8895, src/lib/extension-submission-limits.ts). The propose and edit
+// handlers start the check after everything that refuses without one, and before
+// the creation review, any build and any write. An administrator's decision is
+// never limited.
 // ---------------------------------------------------------------------------
 
-const AGENT_CREATION_LIMIT_REACHED = "agent_creation_limit_reached" as const;
 const PROPOSAL_TEXT_INVALID = "proposal_text_invalid" as const;
-
-type AgentCreationLimits = {
-  maxOpenProposalsPerAuthor: number;
-  maxOpenProposalsPerOrganization: number;
-  maxReviewsPerAuthorPerWindow: number;
-  reviewWindowMinutes: number;
-};
-
-const DEFAULT_AGENT_CREATION_LIMITS: AgentCreationLimits = {
-  maxOpenProposalsPerAuthor: 5,
-  maxOpenProposalsPerOrganization: 25,
-  maxReviewsPerAuthorPerWindow: 10,
-  reviewWindowMinutes: 24 * 60,
-};
-
-/** The highest value each setting takes; a larger stored value is clamped. */
-const AGENT_CREATION_LIMIT_CEILINGS: AgentCreationLimits = {
-  maxOpenProposalsPerAuthor: 1_000,
-  maxOpenProposalsPerOrganization: 10_000,
-  maxReviewsPerAuthorPerWindow: 10_000,
-  reviewWindowMinutes: 366 * 24 * 60,
-};
-
-const LIMITS_CONFIG_KEY = SELF_APPROVAL_CONFIG_KEY;
-/** Runs kept on a row: enough for any window the setting can name. */
-const MAX_KEPT_RUNS = 50;
-/** A hold whose call never ended (the process stalled) stops counting after this. */
-const IN_FLIGHT_TTL_MS = 15 * 60_000;
-
-function readAgentCreationLimits(): AgentCreationLimits {
-  let cfg: Partial<Record<keyof AgentCreationLimits, unknown>> = {};
-  try {
-    cfg = readConnectorConfigFromDatabase<typeof cfg>(LIMITS_CONFIG_KEY, {}) ?? {};
-  } catch {
-    cfg = {};
-  }
-  const pick = (key: keyof AgentCreationLimits): number => {
-    const value = cfg[key];
-    if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
-      return DEFAULT_AGENT_CREATION_LIMITS[key];
-    }
-    return Math.min(value, AGENT_CREATION_LIMIT_CEILINGS[key]);
-  };
-  return {
-    maxOpenProposalsPerAuthor: pick("maxOpenProposalsPerAuthor"),
-    maxOpenProposalsPerOrganization: pick("maxOpenProposalsPerOrganization"),
-    maxReviewsPerAuthorPerWindow: pick("maxReviewsPerAuthorPerWindow"),
-    reviewWindowMinutes: pick("reviewWindowMinutes"),
-  };
-}
 
 /** Bounds of a proposal's text; the database refuses NUL and lone surrogates. */
 const MAX_NAME_LENGTH = 214;
@@ -802,237 +702,13 @@ function proposalTextRefusal(input: {
   return null;
 }
 
-type InFlight = { orgId: string; authorId: string; at: number; spent: boolean; expiresAt: number };
-
-declare global {
-  var __cinatraAgentCreationInFlight: Map<string, InFlight> | undefined;
-}
-
-function inFlight(now: number): InFlight[] {
-  const map = (globalThis.__cinatraAgentCreationInFlight ??= new Map());
-  for (const [id, entry] of map) if (now >= entry.expiresAt) map.delete(id);
-  return [...map.values()];
-}
-
-function reviewRunsOf(row: AgentCreationRequestRow): string[] {
-  const runs = (row.reviewReport as { reviewRuns?: unknown } | null)?.reviewRuns;
-  return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [row.createdAt];
-}
-
-type AgentCreationLimitRefusal = {
-  error: string;
-  code: typeof AGENT_CREATION_LIMIT_REACHED;
-  limit: keyof Omit<AgentCreationLimits, "reviewWindowMinutes">;
-  max: number;
-  open?: number;
-  retryAfter?: string;
-};
-
 /**
- * Refuse, by name, a propose or edit that would go over a limit; otherwise
- * hold a place for this call (`recordReviewRun` ends the hold). It reads the
- * proposal rows and the setting only; nothing is written. The handlers ask it
- * after their checks that cost nothing (input, author, text, skill text
- * placement) and before the review, any build and any write.
+ * The review report to save, with an id of its review: two reviews of the same
+ * content are two reports, so an edit sees that the request changed (cinatra#8422).
  */
-function checkAgentCreationLimits(input: {
-  orgId: string;
-  authorId: string;
-  now?: Date;
-}): { ticket: string } | AgentCreationLimitRefusal {
-  const now = input.now ?? new Date();
-  const limits = readAgentCreationLimits();
-  const held = inFlight(now.getTime()).filter((p) => p.orgId === input.orgId);
-  const pending = held.filter((p) => !p.spent);
-  const ownHeld = held.filter((p) => p.authorId === input.authorId);
-  const ownPending = ownHeld.filter((p) => !p.spent);
-  const setting = `the "${LIMITS_CONFIG_KEY}" setting`;
-
-  const ownOpen = listAgentCreationRequests({
-    orgId: input.orgId,
-    authorId: input.authorId,
-    status: "proposed",
-    limit: limits.maxOpenProposalsPerAuthor,
-  }).length;
-  if (ownOpen + ownPending.length >= limits.maxOpenProposalsPerAuthor) {
-    return {
-      code: AGENT_CREATION_LIMIT_REACHED,
-      limit: "maxOpenProposalsPerAuthor",
-      max: limits.maxOpenProposalsPerAuthor,
-      error:
-        `You already have ${limits.maxOpenProposalsPerAuthor} agent proposals waiting for a decision, ` +
-        "the most one person may have open. Wait until an administrator approves or rejects one of them, " +
-        `then send this again. An administrator can raise the limit (maxOpenProposalsPerAuthor in ${setting}).`,
-    };
-  }
-
-  const orgOpen = listAgentCreationRequests({
-    orgId: input.orgId,
-    status: "proposed",
-    limit: limits.maxOpenProposalsPerOrganization,
-  }).length;
-  if (orgOpen + pending.length >= limits.maxOpenProposalsPerOrganization) {
-    // Only on a refusal: the exact number, read up to the ceiling.
-    const open =
-      listAgentCreationRequests({
-        orgId: input.orgId,
-        status: "proposed",
-        limit: AGENT_CREATION_LIMIT_CEILINGS.maxOpenProposalsPerOrganization,
-      }).length + pending.length;
-    return {
-      code: AGENT_CREATION_LIMIT_REACHED,
-      limit: "maxOpenProposalsPerOrganization",
-      max: limits.maxOpenProposalsPerOrganization,
-      open,
-      error:
-        `This organization has ${open} agent proposals waiting for an administrator's decision; it may have at ` +
-        `most ${limits.maxOpenProposalsPerOrganization} open. A slot frees only when an administrator approves or ` +
-        "rejects one of the open proposals. Ask an administrator to decide on them, then send this again. " +
-        `An administrator can also raise the limit (maxOpenProposalsPerOrganization in ${setting}).`,
-    };
-  }
-
-  const windowMs = limits.reviewWindowMinutes * 60_000;
-  const since = now.getTime() - windowMs;
-  const runs = listAgentCreationRequests({ orgId: input.orgId, authorId: input.authorId, status: "all" })
-    .flatMap(reviewRunsOf)
-    .concat(blockedReviewRunsOf(input.orgId, input.authorId))
-    .map((r) => Date.parse(r))
-    .concat(ownHeld.map((p) => p.at))
-    .filter((t) => Number.isFinite(t) && t > since);
-  if (runs.length >= limits.maxReviewsPerAuthorPerWindow) {
-    const oldest = Math.min(...runs);
-    const retryAfter = new Date(oldest + windowMs).toISOString();
-    return {
-      code: AGENT_CREATION_LIMIT_REACHED,
-      limit: "maxReviewsPerAuthorPerWindow",
-      max: limits.maxReviewsPerAuthorPerWindow,
-      retryAfter,
-      error:
-        `Your agent proposals and edits already ran ${limits.maxReviewsPerAuthorPerWindow} creation reviews in the ` +
-        `last ${limits.reviewWindowMinutes} minutes, the most one person may run. Each review runs the model ` +
-        `reviewers. Send this again after ${retryAfter}. An administrator can raise the limit ` +
-        `(maxReviewsPerAuthorPerWindow and reviewWindowMinutes in ${setting}).`,
-    };
-  }
-
-  const ticket = globalThis.crypto.randomUUID();
-  globalThis.__cinatraAgentCreationInFlight!.set(ticket, {
-    orgId: input.orgId,
-    authorId: input.authorId,
-    at: now.getTime(),
-    spent: false,
-    expiresAt: now.getTime() + IN_FLIGHT_TTL_MS,
-  });
-  return { ticket };
-}
-
-/** End the call's hold when it is refused before its review ran (cinatra#6317). */
-function releaseReviewHold(ticket: string): void {
-  globalThis.__cinatraAgentCreationInFlight?.delete(ticket);
-}
-
-/**
- * End the call's hold without a written record: the review ran, so the hold
- * stays as a SPENT run for the review window in this process.
- */
-function spendReviewRun(ticket: string): void {
-  const hold = globalThis.__cinatraAgentCreationInFlight?.get(ticket);
-  if (!hold) return;
-  hold.spent = true;
-  hold.expiresAt = Date.now() + readAgentCreationLimits().reviewWindowMinutes * 60_000;
-}
-
-/**
- * Write the row that records this call's review run, and end the call's hold:
- * removed when the write succeeded (the row now counts the run), kept as a
- * SPENT run for the review window when the write threw (then rethrown).
- */
-function recordReviewRun<T>(ticket: string, write: () => T): T {
-  const map = globalThis.__cinatraAgentCreationInFlight;
-  let written = false;
-  try {
-    const result = write();
-    written = true;
-    return result;
-  } finally {
-    if (written) map?.delete(ticket);
-    else spendReviewRun(ticket);
-  }
-}
-
-/** The metadata entry that keeps one author's refused review runs (cinatra#6341). */
-function blockedReviewRunsKey(orgId: string, authorId: string): string {
-  return `agent_creation_blocked_review_runs:${JSON.stringify([orgId, authorId])}`;
-}
-
-function blockedReviewRunsOf(orgId: string, authorId: string): string[] {
-  const runs = readMetadataValueFromDatabase<unknown>(blockedReviewRunsKey(orgId, authorId), []);
-  return Array.isArray(runs) ? runs.filter((r): r is string => typeof r === "string") : [];
-}
-
-/** Concurrent refused runs of one author retry their compare-and-swap this often. */
-const BLOCKED_RUN_WRITE_ATTEMPTS = 8;
-
-/**
- * Add this run's time to the author's refused review runs: a compare-and-swap
- * on the shared metadata entry, so a run written by another process is kept.
- * Runs older than the review window are dropped, and no more runs are kept
- * than the limit counts.
- */
-function writeBlockedReviewRun(input: { orgId: string; authorId: string }): void {
-  const key = blockedReviewRunsKey(input.orgId, input.authorId);
-  const limits = readAgentCreationLimits();
-  writeMetadataValueIfAbsentToDatabase(key, []);
-  for (let attempt = 0; attempt < BLOCKED_RUN_WRITE_ATTEMPTS; attempt++) {
-    const raw = readRawMetadataStringFromDatabase(key);
-    if (raw === null) {
-      writeMetadataValueIfAbsentToDatabase(key, []);
-      continue;
-    }
-    let stored: unknown;
-    try {
-      stored = JSON.parse(raw);
-    } catch {
-      stored = [];
-    }
-    const now = Date.now();
-    const since = now - limits.reviewWindowMinutes * 60_000;
-    const kept = (Array.isArray(stored) ? stored : []).filter(
-      (r): r is string => typeof r === "string" && Date.parse(r) > since,
-    );
-    const next = [...kept, new Date(now).toISOString()].slice(-limits.maxReviewsPerAuthorPerWindow);
-    if (compareAndSwapMetadataValueFromDatabase(key, next, raw)) return;
-  }
-  throw new Error(`the refused review run could not be recorded after ${BLOCKED_RUN_WRITE_ATTEMPTS} attempts`);
-}
-
-/**
- * End the hold of a call whose filing was refused for a blocker (cinatra#6341):
- * no row is written, so the run is written to the shared metadata entry and the
- * hold is removed. When that write fails, the hold stays as a SPENT run in this
- * process and the author still gets the blockers.
- */
-function recordBlockedReviewRun(ticket: string, input: { orgId: string; authorId: string }): void {
-  try {
-    recordReviewRun(ticket, () => writeBlockedReviewRun(input));
-  } catch (err) {
-    console.error(
-      "[agent-creation] the review run of a refused filing is counted in this process only:",
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-}
-
-/**
- * The review report to save: this run's time added to the runs the row already
- * had (an edit keeps the earlier ones).
- */
-function withReviewRun(report: unknown, previous?: AgentCreationRequestRow): Record<string, unknown> {
-  const earlier = previous ? reviewRunsOf(previous) : [];
-  const runs = [...earlier, new Date().toISOString()].slice(-MAX_KEPT_RUNS);
+function withReviewId(report: unknown): Record<string, unknown> {
   const base = report && typeof report === "object" && !Array.isArray(report) ? report : { review: report ?? null };
-  return { ...(base as Record<string, unknown>), reviewRuns: runs };
+  return { ...(base as Record<string, unknown>), reviewId: randomUUID() };
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,7 +775,7 @@ async function notifyAuthorOfDecision(after: AgentCreationRequestRow): Promise<v
       },
     );
     if (claim) {
-      markAgentCreationRequestNotificationSent({
+      await markAgentCreationRequestNotificationSent({
         id: after.id,
         orgId: after.orgId,
         decision: claim.decision,
@@ -1301,14 +977,10 @@ async function approveAndPublishCreationRequest(input: {
     if (target) return target;
   }
 
-  // cinatra#6315 — the access this approval states is kept with the request, so
-  // a retry of a failed publish applies exactly it. Written before the CAS: a
-  // failed write decides nothing; a lost CAS leaves an entry the next approval
-  // of this request overwrites.
-  writeApprovedAccessTarget(orgId, cur.id, accessDecision.target);
-
   // CAS update proposed → approved. StaleProposalError if the snapshot hash
-  // changed since this approval was prepared.
+  // changed since this approval was prepared. The access this approval states
+  // is kept with the request (cinatra#6315), so a retry of a failed publish
+  // applies exactly it: stored with the decision, never without it.
   let after: AgentCreationRequestRow;
   try {
     after = decideAgentCreationRequestCas({
@@ -1317,6 +989,10 @@ async function approveAndPublishCreationRequest(input: {
       decidedBy,
       decision: "approve",
       expectedSnapshotHash,
+      metadata: {
+        key: approvedAccessTargetKey(orgId, cur.id),
+        value: { level: accessDecision.target.level, id: accessDecision.target.id },
+      },
     });
   } catch (err) {
     if (err instanceof StaleProposalError || err instanceof InvalidStateTransitionError
@@ -1419,10 +1095,6 @@ async function approveAndPublishCreationRequest(input: {
 /** The access target an approval of this request stated (cinatra#6315). */
 function approvedAccessTargetKey(orgId: string, requestId: string): string {
   return `agent_creation_approved_access:${JSON.stringify([orgId, requestId])}`;
-}
-
-function writeApprovedAccessTarget(orgId: string, requestId: string, target: AgentApprovalAccessTarget): void {
-  writeMetadataValueToDatabase(approvedAccessTargetKey(orgId, requestId), { level: target.level, id: target.id });
 }
 
 function readApprovedAccessTarget(orgId: string, requestId: string): AgentApprovalAccessTarget | null {

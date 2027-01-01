@@ -30,6 +30,7 @@ describe("passthrough step failure text", () => {
     ["action_run_source_stale", "The run has stopped, or it no longer runs the flow this step belongs to."],
     ["action_person_decision_already_consumed", "This release was already used for one call. A person must release the step again."],
     ["action_release_on_earlier_reviews", "This release rests on a review of an earlier run, so a flow step cannot write with it."],
+    ["action_already_used_in_run", "This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run."],
   ])("reads the host sentence for %s", (code, sentence) => {
     expect(passthroughStepRefusalText(code)).toBe(sentence);
     // red-first-expect: is not a function

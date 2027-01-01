@@ -21,13 +21,12 @@ import "server-only";
 // deliberate and is the ratified decision's core rationale: a facade's probe
 // already reflects the real chained end-state (a saved connection cannot exist
 // unless its required base is satisfied), while the probe-less base connectors
-// (*-oauth / social-media / …) default to not-connected — folding or descending
+// (*-oauth / social-media / …) have unknown readiness. Folding or descending
 // into them would leave every facade perpetually not-ready. Each base's readiness
 // is surfaced as its OWN row on the /connectors grid, never folded here.
 //
-// FAIL-SOFT: an absent probe reads as not connected, and a failed one as
-// unknown. Both are surfaced as a Configure affordance instead of crashing the
-// screen, but an unknown connection does not refuse a start.
+// A failed or absent probe leaves readiness unknown. The badge still offers
+// setup, but only a confirmed missing connection can refuse a start.
 
 import {
   getConnectorSetupHref,
@@ -35,7 +34,7 @@ import {
   type ConnectorReadiness,
   type ConnectorReadinessContext,
 } from "@/lib/connectors-registry.server";
-import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
+import { getConnectorDescriptorByPackageId } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { connectorKeyFromPackageName } from "@/lib/connector-connection-declaration";
 import {
   summarizeConfigurationNeeds,
@@ -140,11 +139,12 @@ async function resolveConfigurationNeedsBatch(
     const edges: { packageName: string; slug: string; packageId: string; displayName: string }[] = [];
     for (const dep of target.dependencies) {
       if (!isRequiredEdge(dep)) continue; // optional/peer never gates the agent
-      // Catalog packageIds are `<scope>/<slug>`, so the descriptor keyed by slug
-      // is recoverable from any dependency's package name.
-      const slug = connectorKeyFromPackageName(dep.packageName);
-      const descriptor = getConnectorDescriptorBySlug(slug);
+      // An edge without a kind (an older row) is judged by its package name.
+      if (dep.kind !== undefined && dep.kind !== "connector") continue;
+      // By the full package name: another package may have the same short name.
+      const descriptor = getConnectorDescriptorByPackageId(dep.packageName);
       if (!descriptor) continue; // not a catalog connector — no setup surface
+      const slug = connectorKeyFromPackageName(dep.packageName);
       if (seen.has(descriptor.packageId)) continue;
       seen.add(descriptor.packageId);
       edges.push({
