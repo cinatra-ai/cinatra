@@ -526,6 +526,13 @@ describe("agent_export -> agent_import round trip", () => {
             message:
               'The package has no README.md at its root. Write one by the README contract: one H1, a description paragraph, an optional "## Works with" list and a "## Capabilities" list.',
           },
+          // The output "result" of the test package has no source (cinatra#7021).
+          {
+            rule: "flow.output-without-source",
+            severity: "warning",
+            file: "cinatra/oas.json",
+            message: expect.stringContaining('(OAS-RUNTIME-005): EndNode declares output "result"'),
+          },
         ],
         missingDependencies: [],
         sdkVersion: { declared: null, host: SDK_EXTENSIONS_ABI_VERSION, admitsHost: true },

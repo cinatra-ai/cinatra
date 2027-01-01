@@ -88,6 +88,9 @@ describe("an agent whose flow the flow service would not load", () => {
     ["an input of a step that no placeholder uses", flow({ call: { inputs: [text("agent_run_id"), text("note")] } }), "flow.step-inputs-not-as-used", "OAS-RUNTIME-001"],
     ["a condition in the form of another language", flow({ call: { data: { run: "{{ agent_run_id }}", note: "{{ note ? note : 'none' }}" } } }), "flow.placeholder-condition-form", "OAS-RUNTIME-002"],
     ["a number with a whole default", flow({ more: { outputs: [text("answer"), text("share", { type: "number", default: 1 })] } }), "flow.number-default-whole", "OAS-RUNTIME-003"],
+    ["a run id without an edge", flow({ more: { data_flow_connections: [edge("call", "body", "end", "answer")] } }), "flow.run-id-not-supplied", "OAS-RUNTIME-004"],
+    ["an output of the end step without a source", flow({ more: { data_flow_connections: [edge("start", "cinatra_run_id", "call", "agent_run_id")] } }), "flow.output-without-source", "OAS-RUNTIME-005"],
+    ["an output of the end step from an output that the step does not have", flow({ more: { data_flow_connections: [edge("start", "cinatra_run_id", "call", "agent_run_id"), edge("call", "text", "end", "answer")] } }), "flow.output-without-source", "OAS-RUNTIME-005"],
     ["a condition with an empty object", flow({ call: { data: { run: "{{ agent_run_id }}", note: "{{ ready ? {} : fallback }}" } } }), "flow.placeholder-condition-form", "OAS-RUNTIME-002"],
   ])("installs, and the warning is in the result: %s", async (_what, oas, rule, code) => {
     expect(await install(oas)).toEqual({ state: "checked", warnings: [
