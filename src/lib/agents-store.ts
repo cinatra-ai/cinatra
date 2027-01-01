@@ -981,8 +981,11 @@ export async function getAssignedSkillIdsForAgent(
   // writes no row and queues no job.
   // `failOnReadError: true` rejects when a source cannot be read, so a caller
   // that checks a person's choice never takes an unread assignment for a missing one.
-  options: { snapshot?: boolean; failOnReadError?: boolean } = {},
+  // `beforeRunLimit: true` keeps every assignment of the scopes, for the same
+  // caller: the limit per run only shapes what is delivered without a choice.
+  options: { snapshot?: boolean; failOnReadError?: boolean; beforeRunLimit?: boolean } = {},
 ) {
+  const runLimit = options.beforeRunLimit ? { cap: Number.POSITIVE_INFINITY } : {};
   const onUnread = (what: string, cause?: unknown) => {
     if (options.failOnReadError) throw new Error(`Assigned skills: ${what} could not be read.`, { cause });
   };
@@ -1133,6 +1136,7 @@ export async function getAssignedSkillIdsForAgent(
     const degradedTier = await resolveAssignedSkillTier(agentId, installed ?? null, {
       runScope: deliveryScope,
       customScopeRows,
+      ...runLimit,
     });
     return filterToRuntimeDeliverableSkillIds(
       Array.from(
@@ -1170,6 +1174,7 @@ export async function getAssignedSkillIdsForAgent(
   const assignedTierPromise = resolveAssignedSkillTier(agentId, agents, {
     runScope: deliveryScope,
     customScopeRows,
+    ...runLimit,
   });
 
   try {
@@ -1277,7 +1282,8 @@ export async function getAssignedSkillIdsForAgent(
   // the read overlapped everything above it. The custom-assignment picks come
   // back from the SAME resolution: both stores were placed by one snapshot
   // chain and counted against one per-run cap, so what arrives here is at most
-  // five distinct assigned skills whatever their source.
+  // five distinct assigned skills whatever their source, unless the caller asked
+  // for every assignment.
   const assignedTier = await assignedTierPromise;
   if (
     assignedTier.degraded === "assignment-read-failed" ||

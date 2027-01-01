@@ -105,6 +105,7 @@ import { issueAgentRunMcpActorToken } from "@/lib/agent-run-mcp-actor-token";
 import {
   resolveAgentRunMcpActor,
   resolveAssignedSkillIdsForRun,
+  resolveSkillIdsForRecordedChoice,
 } from "@/lib/agent-run-actor-resolve";
 import {
   verifyRunToken,
@@ -949,7 +950,12 @@ export function bridgeAssignments(
       agentId = (await readRunAgentPackageName(run, dispatchAgentId)) ?? dispatchAgentId;
     }
     // Both ports derive the owner from this same vetted run. No owner resolves actor-less.
-    const ids = agentId ? await resolveAssignedSkillIdsForRun(run, agentId, { failOnReadError: scope === "run" }) : [];
+    // "run" checks a recorded choice; "dispatch" is the list of a run without one.
+    const ids = !agentId
+      ? []
+      : scope === "run"
+        ? await resolveSkillIdsForRecordedChoice(run, agentId)
+        : await resolveAssignedSkillIdsForRun(run, agentId, { failOnReadError: false });
     if (scope === "run") permitted = ids;
     return ids;
   };

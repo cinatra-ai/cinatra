@@ -112,14 +112,17 @@ vi.mock("@/lib/agent-run-actor-resolve", () => {
     principalType: "HumanUser", principalId: RUN.runBy, organizationId: RUN.orgId, authSource: "ui", policyVersion: "v2",
     teamIds: ["team-2"], projectIds: ["project-2"], platformRole: "member",
   });
+  const assignedFor = async (run: typeof RUN | null, agentId: string, options = {}) => {
+    const { getAssignedSkillIdsForAgent } = await import("@/lib/agents-store");
+    const actor = (await resolveAssignedSkillsActorForRun(run)) as Parameters<typeof getAssignedSkillIdsForAgent>[1];
+    return getAssignedSkillIdsForAgent(agentId, actor, { snapshot: run?.assignmentScopeSnapshot, durableOrgId: run?.orgId ?? null }, options);
+  };
   return {
     resolveAssignedSkillsActorForRun,
     // As core asks it: with the run's person and the scopes recorded with the run.
-    resolveAssignedSkillIdsForRun: async (run: typeof RUN | null, agentId: string, options = {}) => {
-      const { getAssignedSkillIdsForAgent } = await import("@/lib/agents-store");
-      const actor = (await resolveAssignedSkillsActorForRun(run)) as Parameters<typeof getAssignedSkillIdsForAgent>[1];
-      return getAssignedSkillIdsForAgent(agentId, actor, { snapshot: run?.assignmentScopeSnapshot, durableOrgId: run?.orgId ?? null }, options);
-    },
+    resolveAssignedSkillIdsForRun: assignedFor,
+    resolveSkillIdsForRecordedChoice: (run: typeof RUN | null, agentId: string) =>
+      assignedFor(run, agentId, { failOnReadError: true, beforeRunLimit: true }),
     resolveAgentRunMcpActor: async () => null,
   };
 });

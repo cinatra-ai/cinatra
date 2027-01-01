@@ -147,6 +147,11 @@ export type AssignedSkillTierDeps = {
    */
   runScope?: AssignedSkillDeliveryScope;
   /**
+   * How many assigned skills the resolution keeps. Default = the limit per run.
+   * A caller that checks a choice keeps them all.
+   */
+  cap?: number;
+  /**
    * Rows from the OLDER custom-assignment store, already carrying their scope
    * as (`scopeKind`, `scopeId`), per cinatra#2815 S3.
    *
@@ -200,7 +205,7 @@ function customOnlySelection(deps: AssignedSkillTierDeps): string[] {
   return resolveEffectiveAssignedSkills(deps.customScopeRows ?? [], {
     snapshot: deps.runScope?.snapshot,
     durableOrgId: deps.runScope?.durableOrgId ?? null,
-    cap: EFFECTIVE_ASSIGNED_SKILLS_PER_RUN_CAP,
+    cap: deps.cap ?? EFFECTIVE_ASSIGNED_SKILLS_PER_RUN_CAP,
   }).skillIds;
 }
 
@@ -363,7 +368,7 @@ export async function resolveAssignedSkillTier(
     {
       snapshot: deps.runScope?.snapshot,
       durableOrgId: deps.runScope?.durableOrgId ?? null,
-      cap: EFFECTIVE_ASSIGNED_SKILLS_PER_RUN_CAP,
+      cap: deps.cap ?? EFFECTIVE_ASSIGNED_SKILLS_PER_RUN_CAP,
     },
   );
   // Which store won a pick decides which gate it still owes, not whether it was

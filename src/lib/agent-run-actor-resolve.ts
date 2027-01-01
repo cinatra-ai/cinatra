@@ -202,13 +202,23 @@ export type VerifiedRunForAssignedSkills = {
 } | null | undefined;
 
 /**
- * `failOnReadError` rejects when the person or an assignment cannot be read. A run
- * with chosen skills asks for it, so an unread assignment never drops a choice.
+ * The skills a choice recorded on the run may use: every skill assigned in the
+ * scopes recorded with the run, not only the ones the limit per run would keep.
+ * Rejects when a source cannot be read, so an unread assignment never drops a
+ * choice.
+ */
+export function resolveSkillIdsForRecordedChoice(run: VerifiedRunForAssignedSkills, agentId: string) {
+  return resolveAssignedSkillIdsForRun(run, agentId, { failOnReadError: true, beforeRunLimit: true });
+}
+
+/**
+ * The assigned skills of a run, with its person and recorded scopes. The options
+ * are those of `getAssignedSkillIdsForAgent`.
  */
 export async function resolveAssignedSkillIdsForRun(
   run: VerifiedRunForAssignedSkills,
   agentId: string,
-  options: { failOnReadError?: boolean } = {},
+  options: { failOnReadError?: boolean; beforeRunLimit?: boolean } = {},
 ) {
   const actor = await resolveAssignedSkillsActorForRun(run, options);
   const { getAssignedSkillIdsForAgent } = await import("@/lib/agents-store");

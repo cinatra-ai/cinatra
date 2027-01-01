@@ -60,6 +60,20 @@ const workspaceSkill = "@test/notes-skill:workspace";
 const requiredAgent = "@test/required-agent-7455";
 const ownSkill = "@test/notes-skill:own";
 const revision = (skillId: string) => `${skillId}@7`;
+const recommendationRule = {
+  orgId, checkpoint: "recommendation", artifactType: "*",
+  destinationClass: "none", originKind: "agent_produced",
+} as const;
+
+// The scorer as it answers an input that fits the skills `fits` names: it keeps
+// the restriction it is given, as the real one does.
+function scoreWithin(fits: (skillId: string) => boolean = () => true) {
+  return async ({ restrictToSkillIds }: { restrictToSkillIds?: readonly string[] }) =>
+    (restrictToSkillIds ?? []).filter(fits).map((skillId, index) => ({
+      skillId, skillRevisionId: revision(skillId), name: skillId, displayName: skillId,
+      vendorName: null, score: 1, rank: index + 1, recommended: true, scoredFeatures: [],
+    }));
+}
 
 let admin: Client;
 let db: typeof import("../../../packages/agents/src/db");
@@ -220,7 +234,8 @@ async function scheduledCopies(runId: string) {
     expect(jobs).toHaveLength(1);
     const copyId: string = jobs[0][1].runId;
     expect(copyId).not.toBe(runId);
-    expect(await store.readAgentRunById(copyId)).toMatchObject({ templateId, runBy: userId, orgId });
+    expect(await store.readAgentRunById(copyId)).toMatchObject(
+      { templateId: (await store.readAgentRunById(runId))?.templateId, runBy: userId, orgId });
     return copyId;
   }
   const first = await tick(1000);
@@ -470,19 +485,13 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
 
   it("With recommendations required, a repeated schedule's run keeps the person's answer -7455", async () => {
     const policy = await import("../../../packages/agents/src/lifecycle-policy-store");
-    const { autoApplyHeadlessRecommendation } = await import("../../../packages/agents/src/recommendation-interception");
     const scorer = await import("@cinatra-ai/skills/recommendation-server");
-    const rule = {
-      orgId, checkpoint: "recommendation", artifactType: "*",
-      destinationClass: "none", originKind: "agent_produced",
-    } as const;
 
-    async function applyOnCopy(id: string) {
+    // The real start of a copy, then its model step.
+    async function startCopy(id: string) {
       const runId = await secondCopyId(id);
-      await autoApplyHeadlessRecommendation({
-        runId, orgId, agentId, intent: { promptText: "{}" }, restrictToSkillIds: await workerAssignments(runId),
-      });
-      return { runId, skills: injectedCatalogSkillIds(await step(runId)) };
+      const recorded = await recordedByTheWorker(runId);
+      return { runId, recorded, skills: injectedCatalogSkillIds(await step(runId)) };
     }
 
     const some = await newRun();
@@ -491,32 +500,89 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     await clearEveryBox(none);
     const score = vi.spyOn(scorer, "recommendSkillsForAgentTask");
     try {
-      await policy.upsertLifecyclePolicyRule({ ...rule, bound: "required" });
-      score.mockResolvedValue(assigned.map((skillId, index) => ({
-        skillId, skillRevisionId: revision(skillId), name: skillId, displayName: skillId,
-        vendorName: null, score: 1, rank: index + 1, recommended: true, scoredFeatures: [],
-      })));
-      expect((await applyOnCopy(some)).skills).toEqual([beta]);
-      expect((await applyOnCopy(none)).skills).toEqual([]);
-      const unanswered = await applyOnCopy(await newRun());
-      expect(unanswered.skills).toEqual(assigned);
-      expect(choices.readRunSelectedSkillRevisions(unanswered.runId)).toMatchObject(
-        assigned.map((skillId) => ({ skillId, selectionSource: "recommended_auto_applied" })),
-      );
+      await policy.upsertLifecyclePolicyRule({ ...recommendationRule, bound: "required" });
+      score.mockImplementation(scoreWithin());
+      expect(await startCopy(some)).toMatchObject({ recorded: [beta], skills: [beta] });
+      expect(await startCopy(none)).toMatchObject({ recorded: [], skills: [] });
+      // The start of a run nobody answered reads without a person, so it finds
+      // none of the organization's assignments to apply.
+      const unanswered = await startCopy(await newRun());
+      expect(unanswered).toMatchObject({ recorded: [], skills: assigned });
+      expect(choices.readRunSelectedSkillRevisions(unanswered.runId)).toEqual([]);
     } finally {
       score.mockRestore();
-      await policy.deleteLifecyclePolicyRule(rule);
+      await policy.deleteLifecyclePolicyRule(recommendationRule);
     }
+  });
+
+  it("A required recommendation of a workspace skill reaches the step beside five project skills -7455", async () => {
+    const policy = await import("../../../packages/agents/src/lifecycle-policy-store");
+    const scorer = await import("@cinatra-ai/skills/recommendation-server");
+    const assignability = await import("@cinatra-ai/skills/agent-skill-assignability");
+    const { WORKSPACE_ASSIGNMENT_SCOPE } = await import("@/lib/agent-assigned-skills-store");
+    const projectId = randomUUID();
+    const agent = "@test/wide-agent-7455";
+    const template = randomUUID();
+    await store.createAgentTemplate({
+      id: template, orgId, name: "Wide notes", sourceNl: "Write notes", packageName: agent,
+      status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
+    });
+    await assign(agent, projectSkills, "project", projectId);
+    await admin.query(`INSERT INTO "${schema}".agent_assigned_skills
+      (agent_package_name, skill_id, scope_kind, scope_id, "position", created_by)
+      VALUES ($1, $2, 'workspace', $3, 0, $4)`,
+      [agent, workspaceSkill, WORKSPACE_ASSIGNMENT_SCOPE.scopeId, userId]);
+    // A direct assignment must name a skill of an installed extension. The
+    // workspace skill stands for such a skill.
+    const judge = assignability.resolveSkillAssignability;
+    const installed = vi.spyOn(assignability, "resolveSkillAssignability").mockImplementation(async (ids, deps) => {
+      const verdicts = await judge(ids, deps);
+      const verdict = verdicts.get(workspaceSkill);
+      if (verdict) verdicts.set(workspaceSkill, { ...verdict, assignable: true, reason: null });
+      return verdicts;
+    });
+    const score = vi.spyOn(scorer, "recommendSkillsForAgentTask");
+    try {
+      // Only the workspace skill fits the input.
+      score.mockImplementation(scoreWithin((skillId) => skillId === workspaceSkill));
+      await policy.upsertLifecyclePolicyRule({ ...recommendationRule, bound: "required" });
+      const runId = await newRun(template, projectId);
+      expect(await recordedByTheWorker(runId)).toEqual([workspaceSkill]);
+      expect(injectedCatalogSkillIds(await step(runId))).toEqual([workspaceSkill]);
+      // A later start finds the recorded choice and keeps the record.
+      expect(await recordedByTheWorker(runId)).toEqual([workspaceSkill]);
+      // Without a choice the limit still shapes the list.
+      expect(injectedCatalogSkillIds(await step(await newRun(template, projectId)))).toEqual(projectSkills);
+    } finally {
+      score.mockRestore();
+      installed.mockRestore();
+      await policy.deleteLifecyclePolicyRule(recommendationRule);
+    }
+  });
+
+  it("Five skills assigned to the project later do not drop a chosen skill from a repeated run -7455", async () => {
+    const projectId = randomUUID();
+    const agent = "@test/later-agent-7455";
+    const template = randomUUID();
+    await store.createAgentTemplate({
+      id: template, orgId, name: "Later notes", sourceNl: "Write notes", packageName: agent,
+      status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
+    });
+    await assign(agent, [alpha], "organization", orgId);
+    const source = await newRun(template, projectId);
+    keep(source, [alpha]);
+    const copy = await secondCopyId(source);
+    expect((await store.readAgentRunById(copy))?.projectId).toBe(projectId);
+    // Alpha stays assigned to the organization and now ranks behind these five.
+    await assign(agent, [...projectSkills.filter((id) => id !== alpha), workspaceSkill], "project", projectId);
+    expect(injectedCatalogSkillIds(await step(copy))).toEqual([alpha]);
+    expect(await recordedByTheWorker(copy)).toEqual([alpha]);
   });
 
   it("An unreadable installed agent does not drop a required recommendation of an unanswered run -7455", async () => {
     const policy = await import("../../../packages/agents/src/lifecycle-policy-store");
     const scorer = await import("@cinatra-ai/skills/recommendation-server");
-    const { resolveAssignedSkillIdsForRun } = await import("@/lib/agent-run-actor-resolve");
-    const rule = {
-      orgId, checkpoint: "recommendation", artifactType: "*",
-      destinationClass: "none", originKind: "agent_produced",
-    } as const;
+    const { resolveSkillIdsForRecordedChoice } = await import("@/lib/agent-run-actor-resolve");
     const template = randomUUID();
     await store.createAgentTemplate({
       id: template, orgId, name: "Required notes", sourceNl: "Write notes", packageName: requiredAgent,
@@ -530,16 +596,11 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
     vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", root);
     const score = vi.spyOn(scorer, "recommendSkillsForAgentTask");
     try {
-      // The scorer keeps the restriction it is given, as the real one does.
-      score.mockImplementation(async ({ restrictToSkillIds }) => (restrictToSkillIds ?? []).map((skillId, index) => ({
-        skillId, skillRevisionId: revision(skillId), name: skillId, displayName: skillId,
-        vendorName: null, score: 1, rank: index + 1, recommended: true, scoredFeatures: [],
-      })));
-      await policy.upsertLifecyclePolicyRule({ ...rule, bound: "required" });
+      score.mockImplementation(scoreWithin());
+      await policy.upsertLifecyclePolicyRule({ ...recommendationRule, bound: "required" });
       const runId = await newRun(template);
       const { run } = await runAgent(runId);
-      await expect(resolveAssignedSkillIdsForRun(run, requiredAgent, { failOnReadError: true }))
-        .rejects.toThrow("could not be read");
+      await expect(resolveSkillIdsForRecordedChoice(run, requiredAgent)).rejects.toThrow("could not be read");
 
       expect(await recordedByTheWorker(runId)).toEqual([ownSkill]);
       expect(choices.readRunSelectedSkillRevisions(runId)).toMatchObject(
@@ -547,7 +608,7 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
       );
     } finally {
       score.mockRestore();
-      await policy.deleteLifecyclePolicyRule(rule);
+      await policy.deleteLifecyclePolicyRule(recommendationRule);
       vi.stubEnv("CINATRA_EXTENSION_DATA_ROOT", dataRoot);
       await rm(root, { recursive: true, force: true });
     }

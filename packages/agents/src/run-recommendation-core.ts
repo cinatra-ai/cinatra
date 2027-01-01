@@ -1491,6 +1491,8 @@ export async function writeRunSkillSelectionForActor(input: {
         ...(viewer.organizationId ? { organizationId: viewer.organizationId } : {}),
       },
       { snapshot: run.assignmentScopeSnapshot, durableOrgId: run.orgId ?? null },
+      // A kept skill is checked against every assignment, as at the model step.
+      { beforeRunLimit: true },
     ).catch(() => [] as string[]);
     const allowed = new Set(assignedIds);
     const forcedRevisions = input.forcedRevisions

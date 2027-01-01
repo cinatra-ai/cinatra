@@ -51,7 +51,7 @@ import {
   assertValuesMatchDeclaredObjectTypes,
   assertUnsatisfiableHiddenInputs,
 } from "./input-schema-resolver";
-import { resolveAssignedSkillIdsForRun } from "@/lib/agent-run-actor-resolve";
+import { resolveSkillIdsForRecordedChoice } from "@/lib/agent-run-actor-resolve";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
 // cinatra#1939 wave 2 (§2b): the worker + WayFlow state handler drive a run's
@@ -4759,17 +4759,17 @@ async function runAgentBuilderExecutionJobInner(
     // is auto-applied, which would otherwise fail delivery), AND it is the
     // computed fallback the snapshot uses for an unanswered run.
     //
-    // The choice is read first. Only a run with a recorded choice takes the
-    // strict read of the skills it is permitted. A run nobody answered reads as
-    // before, so one unreadable source does not leave out a recommendation an
-    // organization requires.
-    let answered = false;
+    // The choice is read first, and a failed read stops the start. Only a run
+    // with a recorded choice takes the strict read of the skills it may use, with
+    // every assignment of its scopes. A run nobody answered reads as before, so
+    // one unreadable source does not leave out a recommendation an organization
+    // requires.
+    const answered = readRunSkillChoice(runId).kind !== "unanswered";
     let assignedSkillIds: string[] = [];
     let assignedRead = true;
     try {
-      answered = readRunSkillChoice(runId).kind !== "unanswered";
       assignedSkillIds = answered
-        ? await resolveAssignedSkillIdsForRun(run, template.packageName, { failOnReadError: true })
+        ? await resolveSkillIdsForRecordedChoice(run, template.packageName)
         : await getAssignedSkillIdsForAgent(template.packageName);
     } catch (err) {
       assignedRead = false;
