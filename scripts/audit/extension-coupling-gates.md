@@ -2783,7 +2783,15 @@ agents' declarations of a key that the hold reads. It keeps no word list.
   All are recorded under cinatra#6472, which removes the declared publishing
   steps and core's code that exists only for them. The list only shrinks: an
   item not on it fails, a listed item that is gone fails until its entry is
-  removed, and against the base a new entry fails. A hold read is compared
+  removed, and against the base a new entry fails. One entry is admitted
+  against the base, and the check names it (`ADMITTED_AFTER_LANDING`):
+  `@cinatra-ai/wordpress-agent`, `cinatra/oas.json`, `publishes`, under
+  cinatra#6472. The corrected WordPress agent declares its publishing step
+  since cinatra#7458, after the check landed, so that the publish card stands
+  in front of its write until the hold of cinatra#6468 to cinatra#6470 replaces
+  the declared steps. The declaration switches the confirmation on. The
+  admitted agent still passes only with its entry on the list, and when the
+  declaration goes the entry has to go. Every other new entry fails. A hold read is compared
   with the base together with the agent key it stands for, so a changed
   meaning is a removal plus a new entry. A `cinatra.<key>` read stands for
   its own key, and a read is recorded once.
