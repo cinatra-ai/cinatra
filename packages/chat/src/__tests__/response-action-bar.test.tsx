@@ -218,7 +218,7 @@ describe("ResponseActionBar (cinatra#7546) — Copy response gives the words the
 
   it("copies the drawn start line, with the title as it reads", () => {
     copyResponse();
-    expect(writeText.mock.calls).toEqual([["A_B has started."]]);
+    expect(writeText.mock.calls).toEqual([["A_B: The run is queued and will start on its own."]]);
   });
 
   it("copies what the turn says it shows", () => {

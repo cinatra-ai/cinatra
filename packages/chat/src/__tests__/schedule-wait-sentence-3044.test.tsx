@@ -56,6 +56,8 @@ const RUN_ID = "2315b02a-cda3-488c-ad1f-a634dce702b6";
 const CARD_REF = "sched-run-ref-3044";
 const PACKAGE = "@example/letter-idea-agent";
 const PROSE = "Starting the blog idea generator for you now.";
+/** The drawn form of the frozen sentence: the agent by name, and what its status says. */
+const STARTED_LINE = "Letter Idea Agent: The run is queued and will start on its own.";
 
 /** The exact sentence the pictures caught above the pending card. */
 const FROZEN_SENTENCE = describeStartedRun({
@@ -256,7 +258,7 @@ describe.each(["chat", "widget"] as const)(
         }
       });
       // The contradiction the pictures recorded, named so it cannot come back.
-      expect(container.textContent).not.toContain("Blog Idea Generator Agent has started.");
+      expect(container.textContent).not.toContain(STARTED_LINE);
       expect(container.textContent).not.toContain("status: `queued`");
       expect(container.textContent).not.toContain("queued");
       // AND IT NAMES NOTHING ELSE (cinatra#3174 fix leg 1). This pin used to
@@ -279,7 +281,7 @@ describe.each(["chat", "widget"] as const)(
           throw new Error("the settled card's turn fell back to the started sentence");
         }
       });
-      expect(container.textContent).not.toContain("Blog Idea Generator Agent has started.");
+      expect(container.textContent).not.toContain(STARTED_LINE);
     }, 30_000);
 
     it("corrects the turn on the page that STREAMED it, which carries no part", async () => {
@@ -294,7 +296,7 @@ describe.each(["chat", "widget"] as const)(
           throw new Error("the streamed turn was not corrected");
         }
       });
-      expect(container.textContent).not.toContain("Blog Idea Generator Agent has started.");
+      expect(container.textContent).not.toContain(STARTED_LINE);
     }, 30_000);
 
     it("shows the agent name for a run that truly started", async () => {
@@ -306,7 +308,7 @@ describe.each(["chat", "widget"] as const)(
           throw new Error("the run's own reading did not come back");
         }
       });
-      expect(container.textContent).toContain("Blog Idea Generator Agent has started.");
+      expect(container.textContent).toContain(STARTED_LINE);
       expect(container.textContent).not.toContain(RUN_START_SCHEDULE_WAIT_CLAUSE);
     }, 30_000);
   },
@@ -361,7 +363,7 @@ describe("the turn whose prose is flat content beside the card — the Slack lay
         throw new Error("the flat-content turn kept the frozen sentence above its card");
       }
     });
-    expect(container.textContent).not.toContain("Blog Idea Generator Agent has started.");
+    expect(container.textContent).not.toContain(STARTED_LINE);
     expect(container.textContent).not.toContain("queued");
     expect(container.textContent).toContain(PROSE);
   }, 30_000);
@@ -379,7 +381,7 @@ describe("the turn whose prose is flat content beside the card — the Slack lay
         throw new Error("the run's own reading did not come back");
       }
     });
-    expect(container.textContent).toContain("Blog Idea Generator Agent has started.");
+    expect(container.textContent).toContain(STARTED_LINE);
     expect(container.textContent).not.toContain(RUN_START_SCHEDULE_WAIT_CLAUSE);
   }, 30_000);
 });
@@ -422,7 +424,7 @@ describe("a copied answer says what the screen says about the run (cinatra#7546)
     runReading.current = RUN_PAST_SCHEDULE;
     widgetStub = installChatFetchStub();
     const { container } = await mountSurface("chat", { messages: flatDispatchTurn(), slackMode: true });
-    const line = "Blog Idea Generator Agent has started.";
+    const line = STARTED_LINE;
     await waitFor(() => {
       if (!container.querySelector("[data-inline-run-card]")) {
         throw new Error("the run's own reading did not come back");

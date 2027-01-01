@@ -821,7 +821,7 @@ describe("the agentic run progress card waits for the skills decision", () => {
     // The exact words of each state. A status decides the line, so a head and a
     // half-arrived clause already draw it whole; the last state adds words, which
     // only a renderer that reads the later chunks can draw.
-    const drawn = "Blog Draft Writer Agent has started. The run paused for a decision on the recommended skills.";
+    const drawn = "Letter Draft Agent: The run paused for a decision on the recommended skills.";
     const lines = [drawn, drawn, drawn, `${drawn} I will tell you when it goes on.`];
     const result = await mountSurface("chat", { messages: turnWith(states[0]!), streamingIds: ["a1"] });
     await waitFor(() => {
@@ -869,7 +869,7 @@ describe("the agentic run progress card waits for the skills decision", () => {
       const result = await mountSurface("chat", { messages: JSON.parse(stored), streamingIds });
       const card = await result.findByTestId("inline-run-panel");
       const line = result.container.querySelector("[data-embed-content]")!;
-      expect(line.textContent?.trim()).toBe("Author Agent has started.");
+      expect(line.textContent?.trim()).toBe("Author Agent: The run is queued and will start on its own.");
       expect(line.textContent).not.toMatch(/Dispatched|status/);
       expect(line.textContent).not.toContain(RUN_ID);
       expect(line.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

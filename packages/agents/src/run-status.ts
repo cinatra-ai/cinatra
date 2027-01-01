@@ -1560,56 +1560,75 @@ function unfinishedStartHead(line: string): boolean {
 }
 
 /**
- * A QUOTED SENTENCE IS NOT DRAWN. The platform's line opens a line, a list item
- * or a sentence. Words that lead into it, an open quotation mark, a quote block
- * or a code block make it a quotation, which keeps its characters.
+ * CORE'S SENTENCE BEGINS ITS LINE, because the assistant is told to say it back
+ * with nothing added. Before it stands at most one list marker, or the sentence
+ * drawn just before it. With anything else there, in a quote block or in a code
+ * block, it is a quotation and keeps its characters.
  */
-function opensItsOwnSentence(text: string, offset: number): boolean {
-  const lines = text.slice(0, offset).split("\n");
-  const line = lines.pop()!;
-  if (lines.filter((earlier) => /^\s*(?:```|~~~)/.test(earlier)).length % 2 === 1) return false;
-  const count = (mark: string) => line.split(mark).length - 1;
-  if (count('"') % 2 === 1 || count("\u201C") > count("\u201D")) return false;
-  return /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?$/.test(line) || /[.!?][ \t]*$/.test(line);
+function beginsItsLine(text: string, drawnTo: number, offset: number): boolean {
+  const earlier = text.slice(0, offset).split("\n");
+  const line = earlier.pop()!;
+  const opens = drawnTo > offset - line.length
+    ? /^[ \t]*$/.test(text.slice(drawnTo, offset))
+    : /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]+)?$/.test(line);
+  if (!opens) return false;
+  let fence = "";
+  let quoted = false; // an open quote block goes on until a blank line or a fence
+  for (const before of earlier) {
+    const mark = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}(?=[^`\n]*$)|~{3,})([^\n]*)$/.exec(before);
+    if (fence) {
+      if (mark && mark[1]!.startsWith(fence) && !mark[2]!.trim()) fence = "";
+    } else if (mark) {
+      fence = mark[1]!;
+      quoted = false;
+    } else if (before.trim() === "") {
+      quoted = false;
+    } else if (/^\s*(?:(?:[-*+]|\d+[.)])\s+)?>/.test(before)) {
+      quoted = true;
+    }
+  }
+  return !fence && !quoted;
 }
 
 /**
  * Keep run identifiers in the transcript until the last step before Markdown.
- * `plain` gives the words as a person reads them, for the copy buttons; without
- * it the title is escaped for the Markdown the screen draws.
+ * The drawn line names the agent and says what the stored status says: that it
+ * has started, or that status's own sentence. `plain` gives the words as a
+ * person reads them; without it the name is written as character references, so
+ * Markdown reads no mark in it.
  */
 export function drawRunStartSentence(text: string, { streaming = false, plain = false } = {}): string {
   if (!text.includes("Dispatched")) return text;
-  if (streaming) {
-    const start = text.lastIndexOf("\n") + 1;
-    if (unfinishedStartHead(text.slice(start).trimStart())) text = text.slice(0, start);
-  }
   let drawn = "";
   let cursor = 0;
   for (const match of text.matchAll(platformStartSentencePattern())) {
     const [, packageName, title, status, clause] = match;
     const offset = match.index ?? 0;
     const end = offset + match[0].length;
-    const partial = clause === undefined && endsInAMintedClauseStillArriving(text.slice(end));
-    if (!partial && !isThePlatformsOwnMatch(text, match[0], clause, offset)) continue;
-    if (!opensItsOwnSentence(text, offset)) continue;
+    const after = text.slice(end);
+    const arriving = clause === undefined && endsInAMintedClauseStillArriving(after);
+    // Core writes the status into every sentence. Without its clause, the sentence is all its line says.
+    if (status === undefined || (clause === undefined && !arriving && !/^[ \t]*\r?(?:\n|$)/.test(after))) continue;
+    if (!beginsItsLine(text, cursor, offset)) continue;
 
-    drawn += text.slice(cursor, offset);
-    cursor = partial ? text.length : end;
-    const waitsForAPerson = status === "pending_input" || status === "pending_approval";
-    const says = RUN_START_CLAUSES[status as AgentRunStatus] ?? RUN_START_NOT_STARTED_CLAUSE;
-    // The other clauses say themselves that the run has not started, or how it ended.
-    if (status !== undefined && !waitsForAPerson && !["queued", "running", "waiting_trigger", "completed"].includes(status)) {
-      drawn += says;
-      continue;
-    }
     const name = title?.trim() || packageName!.split("/").pop()!
       .split(/[-_.]+/)
       .filter(Boolean)
       .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
       .join(" ");
-    const shown = plain ? name : name.replace(/[\\*_[\]<>#|~$]/g, "\\$&");
-    drawn += shown + " has started." + (waitsForAPerson ? ` ${says}` : "");
+    const shown = plain ? name : name.replace(/[\p{P}\p{S}]/gu, (mark) => `&#${mark.codePointAt(0)};`);
+    drawn += text.slice(cursor, offset) + (EXECUTED_RUN_STATUSES.has(status)
+      ? `${shown} has started.`
+      : `${shown}: ${RUN_START_CLAUSES[status as AgentRunStatus] ?? RUN_START_NOT_STARTED_CLAUSE}`);
+    cursor = arriving ? text.length : end;
+  }
+  // A line that is still arriving shows no identifier: it waits until its head is whole.
+  if (streaming) {
+    const lineStart = text.lastIndexOf("\n") + 1;
+    const at = text.indexOf("Dispatched `", Math.max(cursor, lineStart));
+    if (at >= 0 && unfinishedStartHead(text.slice(at)) && beginsItsLine(text, cursor, at)) {
+      return drawn + text.slice(cursor, Math.max(cursor, lineStart));
+    }
   }
   return drawn + text.slice(cursor);
 }

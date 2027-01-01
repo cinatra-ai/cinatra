@@ -8,6 +8,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { AgUiEvent } from "@cinatra-ai/agent-ui-protocol";
+import { describeStartedRun } from "@cinatra-ai/agents/run-status";
+import { renderMarkdown } from "../index";
 import {
   ConversationTurn,
   InteractiveParts,
@@ -187,5 +189,55 @@ describe("InteractiveParts — streaming/partial trimming", () => {
     ]);
     render(<InteractiveParts parts={state.message.parts} renderers={{ renderText: plainText }} />);
     expect(screen.getByText(/\[chart:\{"type":"bar"/)).toBeTruthy();
+  });
+});
+
+describe("the start line shows an agent's title as it reads (cinatra#7546)", () => {
+  const started = (agentTitle: string, status: string) =>
+    describeStartedRun({ packageName: "@x/writer-agent", runId: "one", status, agentTitle });
+  const markdown = (text: string) => (
+    <div dangerouslySetInnerHTML={{ __html: renderMarkdown(text, "github-light", () => []) }} />
+  );
+  const shows = (content: string, renderers: { renderText?: typeof markdown }) =>
+    render(<InteractiveParts parts={[{ kind: "text", content }]} streaming={false} renderers={renderers} />)
+      .container;
+
+  it.each([
+    "1. Writer",
+    "12) Writer",
+    "- Writer",
+    "+ Writer",
+    "* Writer",
+    "> Writer",
+    "# Writer",
+    "---",
+    "=== Writer",
+    "**Writer** _of_ ~~drafts~~",
+    "A_B",
+    "Writer | Editor",
+    "Writer • Editor",
+    "[Writer](/campaigns/x)",
+    "<b>Writer</b>",
+    "Writer &amp; Editor",
+    "$x$ Writer",
+    "[chart:{}] Writer",
+    "www.example.com",
+    "Writer \\ Editor",
+  ])("draws %s as text and no Markdown", (title) => {
+    for (const [status, line] of [
+      ["running", `${title} has started.`],
+      ["queued", `${title}: The run is queued and will start on its own.`],
+    ] as const) {
+      const container = shows(started(title, status), { renderText: markdown });
+      expect(container.textContent?.trim()).toBe(line);
+      expect(
+        container.querySelectorAll("ol, ul, li, h1, h2, blockquote, hr, table, strong, em, del, a, b, code, .katex"),
+      ).toHaveLength(0);
+      cleanup();
+    }
+  });
+
+  it("gives the default renderer, which draws no Markdown, the words as they read", () => {
+    expect(shows(started("A_B [draft]", "running"), {}).textContent).toBe("A_B [draft] has started.");
   });
 });

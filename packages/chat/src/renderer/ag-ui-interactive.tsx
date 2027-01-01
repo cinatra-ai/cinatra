@@ -321,7 +321,8 @@ export function InteractiveParts({
           // Only the last text part of a live stream can hold an incomplete
           // embed; trim it so the renderer never flashes partial JSON.
           const live = streaming && idx === lastIdx;
-          const text = drawRunStartSentence(live ? trimIncompleteEmbeds(part.content) : part.content, { streaming: live });
+          // The default renderer draws no Markdown, so it takes the words as they read.
+          const text = drawRunStartSentence(live ? trimIncompleteEmbeds(part.content) : part.content, { streaming: live, plain: !renderers.renderText });
           if (text.trim().length === 0) return null;
           return (
             <div key={`text-${idx}`} className="max-w-none">

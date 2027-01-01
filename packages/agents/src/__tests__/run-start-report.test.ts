@@ -452,84 +452,109 @@ describe("cinatra#3174 — the schedule-wait line drops the status token", () =>
 
 describe("drawRunStartSentence", () => {
   const run = { packageName: "@x/author-agent", runId: "one", status: "queued" };
-  const head = "Dispatched `@x/author-agent` (runId: `one`).";
+  const head = "Dispatched `@x/author-agent` (runId: `one`, status: `queued`).";
+  const sentence = describeStartedRun({ ...run, agentTitle: "Writer" });
+  const line = `Writer: ${RUN_START_QUEUED_CLAUSE}`;
+  const live = (text: string) => drawRunStartSentence(text, { streaming: true });
 
-  it.each(["queued", "running", "waiting_trigger", "completed"])("draws %s by name", (status) => {
+  it.each(["running", "waiting_trigger", "completed"])("says for %s that the named agent has started", (status) => {
     expect(drawRunStartSentence(describeStartedRun({ ...run, status }))).toBe("Author Agent has started.");
     expect(drawRunStartSentence(describeStartedRun({ ...run, status, agentTitle: "Writer" }))).toBe("Writer has started.");
   });
 
   it.each([
+    ["queued", RUN_START_QUEUED_CLAUSE],
     ["pending_input", RUN_START_PARKED_CLAUSE],
     ["pending_approval", RUN_START_AWAITING_APPROVAL_CLAUSE],
-  ] as const)("says for %s that the agent has started and what it waits for", (status, clause) => {
-    expect(drawRunStartSentence(describeStartedRun({ ...run, status, agentTitle: "Writer" }))).toBe(`Writer has started. ${clause}`);
-  });
-
-  it.each([
     ["pending_trigger", RUN_START_TRIGGER_NOT_SET_CLAUSE],
     ["armed", RUN_START_AWAITING_TRIGGER_CLAUSE],
     ["failed", RUN_START_FAILED_CLAUSE],
     ["stopped", RUN_START_STOPPED_CLAUSE],
     ["unknown", RUN_START_NOT_STARTED_CLAUSE],
-  ] as const)("keeps only the clause for %s", (status, clause) => {
-    for (const agentTitle of ["", "Writer"]) {
-      expect(drawRunStartSentence(describeStartedRun({ ...run, status, agentTitle }))).toBe(clause);
-    }
+  ] as const)("names the agent before the sentence of %s and claims no start", (status, clause) => {
+    expect(drawRunStartSentence(describeStartedRun({ ...run, status }))).toBe(`Author Agent: ${clause}`);
+    expect(drawRunStartSentence(describeStartedRun({ ...run, status, agentTitle: "Writer" }))).toBe(`Writer: ${clause}`);
   });
 
-  it("normalizes the stored title and escapes Markdown only when drawing", () => {
+  it("keeps a head without a status as stored, which core does not write", () => {
+    const bare = "Dispatched `@x/author-agent` (runId: `one`).";
+    expect(drawRunStartSentence(bare)).toBe(bare);
+  });
+
+  it("normalizes the stored title and writes its marks as references only when drawing", () => {
     const text = describeStartedRun({ ...run, agentTitle: "  `A`\n *[B]*  " });
     expect(text).toContain("(agent: `A *[B]*`, runId: `one`, status: `queued`).");
-    expect(drawRunStartSentence(text)).toBe("A \\*\\[B\\]\\* has started.");
+    expect(drawRunStartSentence(text)).toBe(`A &#42;&#91;B&#93;&#42;: ${RUN_START_QUEUED_CLAUSE}`);
+    expect(drawRunStartSentence(text, { plain: true })).toBe(`A *[B]*: ${RUN_START_QUEUED_CLAUSE}`);
     expect(describeStartedRun({ ...run, agentTitle: " `\t " })).toBe(describeStartedRun(run));
   });
 
-  it("preserves quotations and CRLF around two runs, including a statusless head", () => {
+  it("keeps CRLF and the text around two runs", () => {
     const quoted = `See ${head} for details.\r\n`;
     const second = describeStartedRun({ ...run, runId: "two", agentTitle: "Editor" });
     expect(drawRunStartSentence(`${quoted}${head}\r\n${second}\r\n`))
-      .toBe(`${quoted}Author Agent has started.\r\nEditor has started.\r\n`);
+      .toBe(`${quoted}Author Agent: ${RUN_START_QUEUED_CLAUSE}\r\nEditor: ${RUN_START_QUEUED_CLAUSE}\r\n`);
   });
 
-  it("keeps a quotation of the whole sentence as it is", () => {
-    const sentence = describeStartedRun({ ...run, agentTitle: "Writer" });
-    for (const quoted of [
-      `The log said ${sentence} yesterday.`,
-      `The log said: "Done. ${sentence}" and stopped.`,
-      `> ${sentence}`,
-      "```\n" + sentence + "\n```",
-    ]) {
-      expect(drawRunStartSentence(quoted)).toBe(quoted);
-    }
+  it.each([
+    ["words on the same line", `The log said ${sentence} yesterday.`],
+    ["a finished sentence before it on the same line", `Sure. ${sentence}`],
+    ["quotation marks", `The log said: "Done. ${sentence}" and stopped.`],
+    ["a quote block", `> ${sentence}`],
+    ["a sentence inside a quote block", `> Done. ${sentence}`],
+    ["a line that a quote block takes along", `> The log said:\n${sentence}`],
+    ["a quote block in a list item", `- > The log said:\n${sentence}`],
+    ["a code block indented by four spaces", `The log:\n\n    ${sentence}`],
+    ["a finished sentence in an indented code block", `    Done. ${sentence}`],
+    ["a code block indented by a tab", `\t${sentence}`],
+    ["a fenced block", "```\n" + sentence + "\n```"],
+    ["a tilde fence", "~~~text\n" + sentence + "\n~~~"],
+    ["a longer fence around a shorter one", "````\n```\n" + sentence + "\n```\n````"],
+    ["a fence that opens on a list marker", "- ```\n  " + sentence + "\n  ```"],
+    ["a fence with CRLF", "```\r\n" + sentence + "\r\n```"],
+  ])("keeps %s as written", (_case, quoted) => {
+    expect(drawRunStartSentence(quoted)).toBe(quoted);
+    expect(drawRunStartSentence(quoted, { plain: true })).toBe(quoted);
+    expect(live(quoted)).toBe(quoted);
   });
 
-  it("draws the line where it opens a line, a list item or a sentence", () => {
-    const sentence = describeStartedRun({ ...run, agentTitle: "Writer" });
-    expect(drawRunStartSentence(`Sure. ${sentence} I will watch it.`)).toBe("Sure. Writer has started. I will watch it.");
-    expect(drawRunStartSentence(`- ${sentence}\n2. ${sentence}`)).toBe("- Writer has started.\n2. Writer has started.");
-    expect(drawRunStartSentence(`${sentence} ${sentence}`)).toBe("Writer has started. Writer has started.");
-  });
-
-  it("gives a title as it reads when the words are copied, not drawn", () => {
-    const text = describeStartedRun({ ...run, agentTitle: "A_B" });
-    expect(drawRunStartSentence(text)).toBe("A\\_B has started.");
-    expect(drawRunStartSentence(text, { plain: true })).toBe("A_B has started.");
+  it.each([
+    ["a line", `${sentence} I will watch it.`, `${line} I will watch it.`],
+    ["a line after up to three spaces", `   ${sentence}`, `   ${line}`],
+    ["list items", `- ${sentence}\n2. ${sentence}`, `- ${line}\n2. ${line}`],
+    ["a line after a closed fence", "```\ncode\n```\n" + sentence, "```\ncode\n```\n" + line],
+    ["a line after a closed quote block", `> quoted\n\n${sentence}`, `> quoted\n\n${line}`],
+    ["a line after a fence that holds a quote mark", "```\n> prompt\n```\n" + sentence, "```\n> prompt\n```\n" + line],
+    ["a line after inline code of three backticks", "```npm i``` installs it.\n" + sentence, "```npm i``` installs it.\n" + line],
+    ["the line of the sentence before it", `${sentence} ${sentence}`, `${line} ${line}`],
+  ])("draws the sentence that begins %s", (_case, text, drawn) => {
+    expect(drawRunStartSentence(text)).toBe(drawn);
   });
 
   it("consumes a trailing clause prefix and hides only a live unfinished line", () => {
-    expect(drawRunStartSentence(`${head} The run is que`)).toBe("Author Agent has started.");
+    expect(drawRunStartSentence(`${head} The run is que`)).toBe(`Author Agent: ${RUN_START_QUEUED_CLAUSE}`);
     const prose = "Dispatched `mail` yesterday";
-    expect(drawRunStartSentence(prose, { streaming: true })).toBe(prose);
-    const titled = describeStartedRun({ ...run, agentTitle: "Writer" });
-    for (let i = "Dispatched `".length; i <= titled.indexOf(").") + 1; i++) {
-      expect(drawRunStartSentence(titled.slice(0, i), { streaming: true })).toBe("");
+    expect(live(prose)).toBe(prose);
+    const whole = sentence.indexOf(").") + 2;
+    for (const marker of ["", "- ", "1. ", "  * "]) {
+      for (let i = "Dispatched `".length; i < whole; i++) {
+        expect(live(marker + sentence.slice(0, i))).toBe("");
+        expect(live("Before\n" + marker + sentence.slice(0, i))).toBe("Before\n");
+      }
+      for (let i = whole; i <= sentence.length; i++) {
+        expect(live(marker + sentence.slice(0, i)).trimEnd()).toBe(marker + line);
+      }
     }
     for (const partial of ["Dispatched `", head.slice(0, -1)]) {
       expect(drawRunStartSentence(partial)).toBe(partial);
-      expect(drawRunStartSentence("Before\n" + partial, { streaming: true })).toBe("Before\n");
-      expect(drawRunStartSentence("Before " + partial, { streaming: true })).toBe("Before " + partial);
+      for (const before of ["Before ", "> ", "    ", "```\n"]) {
+        expect(live(before + partial)).toBe(before + partial);
+      }
     }
+  });
+
+  it("hides an unfinished line behind a drawn one on the same line", () => {
+    expect(live(`${sentence} Dispatched \`@x/auth`)).toBe(line);
   });
 
   it("keeps all schedule corrections keyed to the titled run", () => {
