@@ -112,6 +112,47 @@ export type InstallRowForPrecedence = {
   isDefault?: boolean;
 };
 
+/** The rows at THIS install's ROW IDENTITY only: the pipeline and the dispatcher
+ *  must mean the same row, and another organization's row is unrelated.
+ *
+ *  cinatra#2698 (S4, change 1): without an organization the identity is the
+ *  ANCHOR, not the organization alone. A workspace row and a bundled platform row
+ *  can stand there for one package, and an organization-only filter matched both.
+ *  An organization has exactly one tier. A row that carries no tier (a partial
+ *  projection) matches, so that no row becomes invisible and is installed twice. */
+export function rowsAtInstallPlace<T extends { organizationId?: string | null; ownerLevel?: string | null }>(
+  all: readonly T[],
+  rowAnchor: { organizationId?: string | null; ownerLevel: string },
+): T[] {
+  const orgId = rowAnchor.organizationId ?? null;
+  return all.filter(
+    (r) =>
+      (r.organizationId ?? null) === orgId &&
+      (orgId !== null || (r.ownerLevel ?? rowAnchor.ownerLevel) === rowAnchor.ownerLevel),
+  );
+}
+
+/** The DEFAULT rows an install may retry or load again (cinatra#8353). A copy
+ *  (`isDefault === false`, a second version kept beside the default) is never one;
+ *  a row without the field is a default. A copy that is made beside the WORKSPACE's
+ *  default is stored at the platform's place, so when only copies stand there, their
+ *  default is the live one of the workspace. */
+export function defaultRowsForInstall<
+  T extends { organizationId?: string | null; ownerLevel?: string | null; isDefault?: boolean; status: string },
+>(all: readonly T[], rowAnchor: { organizationId?: string | null; ownerLevel: string }): T[] {
+  const atPlace = rowsAtInstallPlace(all, rowAnchor);
+  const defaults = atPlace.filter((r) => r.isDefault !== false);
+  if (defaults.length > 0 || atPlace.length === 0 || rowAnchor.ownerLevel !== "platform") return defaults;
+  return workspaceDefaultRows(all).filter((r) => r.status === "active" || r.status === "locked");
+}
+
+/** The default rows of the workspace, archived ones included. */
+export function workspaceDefaultRows<
+  T extends { organizationId?: string | null; ownerLevel?: string | null; isDefault?: boolean },
+>(all: readonly T[]): T[] {
+  return rowsAtInstallPlace(all, { ownerLevel: "workspace" }).filter((r) => r.isDefault !== false);
+}
+
 /** A live DEFAULT marketplace row: the override candidate. */
 function isMarketplaceOverrideRow(row: InstallRowForPrecedence): boolean {
   return row.isDefault !== false && row.source?.type === "verdaccio";

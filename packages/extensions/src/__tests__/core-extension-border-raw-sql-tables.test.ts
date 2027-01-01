@@ -23,7 +23,7 @@ beforeEach(() => {
   expect(gate.KNOWN_RULES.has(RULE), `the gate has the rule ${RULE}`).toBe(true);
 });
 
-function scan(text: string, { file = FILE, entries = [] as Entry[] } = {}) {
+function scan(text: string, { file = FILE, entries = [] as Entry[], vendor = "quill" } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "border-sql-"));
   function put(name: string, content: string) {
     mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
@@ -46,7 +46,7 @@ function scan(text: string, { file = FILE, entries = [] as Entry[] } = {}) {
       coreToolRegistrations: [],
       declaredTypeIds: new Map(),
       singleFamilyKinds: new Map(),
-      vendorShortNames: new Map([["quill", { packages, host: "fixture" }]]),
+      vendorShortNames: new Map([[vendor, { packages, host: "fixture" }]]),
       providerShortNames: new Map([["ink", { packages, host: "fixture" }]]),
       connectionKeyShortNames: new Map([["nib", { packages, host: "fixture" }]]),
     });
@@ -276,5 +276,22 @@ describe("tables that raw SQL in core declares", () => {
     const { entries } = JSON.parse(readFileSync(path.join(ROOT, gate.FLOOR_FILE), "utf8")) as { entries: Entry[] };
     const recorded = entries.filter((e) => e.rule === RULE);
     for (const entry of recorded) expect(entry.reason.match(/cinatra#\d+(?= removes it)/)?.[0], entry.key).toBe(entry.key.endsWith("::table nango_connection") ? "cinatra#7254" : "cinatra#5117");
+  });
+
+  it("reads the table a migration brings in and not the one its `down` gives back", () => {
+    const file = "migrations/core/core__0001_notes.mjs";
+    const migration = (up: string, down: string) => `export function up(pgm) { pgm.sql("${up}"); }\nexport function down(pgm) { pgm.sql("${down}"); }`;
+    const away = "ALTER TABLE quill_notes RENAME TO notes";
+    const back = "ALTER TABLE notes RENAME TO quill_notes";
+    expect(scan(migration(away, back), { file }).findings).toEqual([]);
+    expect(scan(migration(back, away), { file }).violations).toEqual([TABLE]);
+  });
+
+  it("does not refuse the table that a migration of the repository gives back", () => {
+    const file = "migrations/core/core__0152_drop-email-send-events.mjs";
+    const text = readFileSync(path.join(ROOT, file), "utf8");
+    expect(scan(text, { file, vendor: "email" }).findings).toEqual([]);
+    const other = text.replace("export function down(", "export function other(");
+    expect(scan(other, { file, vendor: "email" }).findings.map((f) => f.detail)).toEqual(["table email_send_events"]);
   });
 });
