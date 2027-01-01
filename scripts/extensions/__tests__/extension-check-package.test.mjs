@@ -296,20 +296,34 @@ describe("license declarations", () => {
       reads.push(path);
       return Buffer.from("terms");
     };
-    for (const license of ["MIT", "SEE LICENSE IN .env", "SEE LICENSE IN package.json", "SEE LICENSE IN terms", "UNLICENSED"]) {
-      licenseDeclarationFindings({ license }, paths, readBytes);
-    }
+    const found = ["MIT", "SEE LICENSE IN .env", "SEE LICENSE IN package.json", "SEE LICENSE IN terms", "UNLICENSED"].map((license) =>
+      licenseDeclarationFindings({ license }, paths, readBytes).map((finding) => finding.rule));
     expect(reads).toEqual(["terms", "LICENSE"]);
+    expect(found).toEqual([[], ["manifest.license-file-missing"], ["manifest.license-file-missing"], [], []]);
   });
 
   it.each([
-    ["UNLICENSED", "LICENSE", Buffer.from("terms")],
-    ["SEE LICENSE IN terms.txt", "terms.txt", Buffer.from("terms")],
-    ["UNLICENSED", "LICENSE", new TextEncoder().encode("terms").buffer],
-  ])("reads the license file of an agent through the one reader (%s, %s)", (license, path, content) => {
-    const call = () => licenseDeclarationFindings({ license, cinatra: { kind: "agent" } }, [path], () => content);
-    expect(call).not.toThrow();
-    expect(call()).toEqual([]);
+    ["Buffer", (text) => Buffer.from(text)],
+    ["Uint8Array", (text) => new TextEncoder().encode(text)],
+    ["ArrayBuffer", (text) => new TextEncoder().encode(text).buffer],
+  ])("reads the license file of an agent through the one reader, as %s", (_, encode) => {
+    // The fields, the file they lead to, a content that answers them, and the finding for a blank one.
+    for (const [fields, file, content, rule] of [
+      [{ license: "UNLICENSED" }, "LICENSE", "terms", "manifest.license-file-missing"],
+      [{ license: "SEE LICENSE IN terms.txt" }, "terms.txt", "terms", "manifest.license-file-missing"],
+      [{ licenses: "MIT" }, "LICENSE", "SPDX-License-Identifier: MIT\n", "manifest.license-missing"],
+    ]) {
+      for (const [text, expected] of [[content, []], [" \n", [rule]]]) {
+        const asked = new Set();
+        const readBytes = (path) => {
+          asked.add(path);
+          return encode(text);
+        };
+        const found = licenseDeclarationFindings({ ...fields, cinatra: { kind: "agent" } }, ["package.json", file], readBytes);
+        expect([...asked]).toEqual([file]);
+        expect(found.map((finding) => finding.rule)).toEqual(expected);
+      }
+    }
   });
 });
 

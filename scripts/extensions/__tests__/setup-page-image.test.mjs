@@ -3,12 +3,23 @@
 // (packages/extensions/src/connector-handler.ts). A submission says so. Every package here
 // is made up.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { checkExtensionFiles, RULE_DAYS } from "../../../packages/extensions/check/src/index.mjs";
 import { declaredUiSurface } from "../../../packages/extensions/check/src/constants.mjs";
 import { FIXES, formatFindings } from "../../../packages/extensions/check/src/result.mjs";
 import { findingsOf } from "../../../packages/extensions/check/src/run-findings.mjs";
 import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
+import { resolveConnectorUiSurfaceForPackage } from "../../../src/lib/connector-runtime-install-surface";
+
+// The registry answers the installation with the manifest of the case.
+const published = vi.hoisted(() => ({ manifest: null, asked: [] }));
+vi.mock("@cinatra-ai/registries", () => ({
+  getPublishedExtensionSummary: async ({ packageName }) => {
+    published.asked.push(packageName);
+    return { manifest: published.manifest };
+  },
+}));
+vi.mock("@/lib/verdaccio-config", () => ({ loadVerdaccioConfigForReads: async () => undefined }));
 
 const RULE = "connector.setup-page-only-in-image";
 const WARNING = {
@@ -45,7 +56,13 @@ describe("a connector with a setup page of its own", () => {
     expect(ofRule(checkExtensionFiles(connector("bundled-react")).findings)).toEqual([]);
   });
 
-  it("reads the surface as the installation reads it", () => {
-    expect([manifest({ uiSurface: "bundled-react" }), manifest({ uiSurface: "schema-config" }), manifest({ uiSurface: "other" }), manifest({}), null].map(declaredUiSurface)).toEqual(["bundled-react", "schema-config", null, null, null]);
+  it("reads the surface as the installation reads it", async () => {
+    for (const [cinatra, surface] of [[{ uiSurface: "bundled-react" }, "bundled-react"], [{ uiSurface: "schema-config" }, "schema-config"], [{ uiSurface: "other" }, null], [{}, null]]) {
+      expect(declaredUiSurface(manifest(cinatra))).toBe(surface);
+      published.manifest = manifest(cinatra);
+      expect(await resolveConnectorUiSurfaceForPackage("@example-org/made-up-connector")).toBe(surface);
+    }
+    expect(declaredUiSurface(null)).toBe(null);
+    expect(published.asked).toEqual(Array(4).fill("@example-org/made-up-connector"));
   });
 });

@@ -67,7 +67,7 @@ function agentImportFindings(pkg, paths, readText, bytesOf, found) {
     // "licenses". So a header it accepts answers what the rules above say about either field.
     // A package without any license field is still asked for one.
     if (headerAccepts(paths, readText)) return entry === undefined && pkg.licenses === undefined ? found : [];
-    return found.length > 0 ? found : refused("manifest.license-missing", NO_LICENSE_ENTRY);
+    return found.some((finding) => finding.rule === "manifest.license-missing") ? found : refused("manifest.license-missing", NO_LICENSE_ENTRY);
   }
   const verdict = judgeLicenseEntry(entry);
   if (!verdict.ok) {
