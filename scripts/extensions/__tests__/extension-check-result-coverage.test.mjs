@@ -13,13 +13,8 @@ const sources = readdirSync(src, { recursive: true, withFileTypes: true })
 
 // These functions serve other callers. Assert below that no code here calls them, their own bodies included.
 const outside = new Set([
-  "scanOasForUntrustedUrls", "scanOasForLlmBridgeWiring",
   "checkPacklist", "checkHygiene", "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
-  "scanApiNodePlaceholderInputsParity", "scanForJsTernaryPlaceholders", "scanForFloatPropertyIntegerDefault",
-  "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
-  "unsatisfiableHiddenInputFindings",
-  "inputGateMountFindings",
 ]);
 
 function check(condition, node) {
@@ -289,16 +284,16 @@ it("lists as serving other callers only functions that stand in the package", ()
 });
 
 it.each([
-  ["another listed one", "scanForFloatPropertyIntegerDefault(document);", "", true],
-  ["code that is not listed", "", "export const read = (document) => scanForFloatPropertyIntegerDefault(document);", true],
-  ["none but itself", "scanForJsTernaryPlaceholders(document);", "", false],
+  ["another listed one", "checkHygiene(document);", "", true],
+  ["code that is not listed", "", "export const read = (document) => checkHygiene(document);", true],
+  ["none but itself", "checkPacklist(document);", "", false],
 ])("sees a call of a listed function from %s", (_name, inListed, elsewhere, refused) => {
   const collect = () => collectExample({ "example.mjs": `
-    export function scanForJsTernaryPlaceholders(document) { ${inListed} return []; }
-    export function scanForFloatPropertyIntegerDefault(document) { return []; }
+    export function checkPacklist(document) { ${inListed} return []; }
+    export function checkHygiene(document) { return []; }
     ${elsewhere}
   ` });
-  if (refused) expect(collect).toThrow("scanForFloatPropertyIntegerDefault");
+  if (refused) expect(collect).toThrow("checkHygiene");
   else expect(collect()).toEqual(new Set());
 });
 

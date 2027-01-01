@@ -85,8 +85,7 @@ same("agent-llm-requirements-malformed", (v) => make("agent", { llmRequirements:
 // An agent with no flow definition: only the file under test can make it one.
 const agent = (path, value) => make("agent", {}, { [oas]: undefined, [path]: value });
 row("agent-missing-oas", "agent-missing-oas", (v) => agent(v, FLOW), "cinatra/agent.json", / to (\S+); do not/);
-same("agent-missing-oas", (v) => agent(v, FLOW), "cinatra/flow.json", /ship valid JSON at (\S+) or/);
-same("agent-missing-oas", (v) => agent(v, assistant), "cinatra/assistant.json", /an assistant in (\S+)\.$/);
+same("agent-missing-oas", (v) => agent(v, FLOW), "cinatra/flow.json", /ship valid JSON at (\S+)\.$/);
 row("agent-oas-invalid-json", "agent-missing-oas", (v) => agent(v, FLOW), "cinatra/flow.json", /^Write (\S+) as/);
 row("agent-assistant-config-invalid", "agent-missing-oas", (v) => agent(v, assistant),
   "cinatra/assistant.json", /JSON in (\S+)\. For/);
@@ -125,7 +124,7 @@ rows.push(["flow.environment-placeholder", "flow.environment-placeholder", input
 rows.push(["flow.environment-placeholder", "flow.environment-placeholder", input, "{{NAME}}", /inputs such as (\{\{\w+\}\})\./]);
 
 // Where a step stands: the wrong value is the old place, the other comes from the text.
-const step = { component_type: "ApiNode", id: "ask", url: "{{CINATRA_BASE_URL}}/api/llm-bridge" };
+const step = { component_type: "ApiNode", id: "ask", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: { agent_id: "made-up-agent" } };
 const modelStep = (place) => {
   const held = { [place === "nested" ? "$referenced_components" : place]: { ask: step } };
   const inner = { component_type: "Flow", nodes: [{ $component_ref: "ask" }], ...(place === "nested" ? held : {}) };
@@ -241,7 +240,8 @@ it.each(rows)("row %#: %s, judged by %s", (advice, judges, build, wrong, pattern
   const value = pattern.exec(FIXES[advice])?.[1];
   expect(value, `no literal in: ${FIXES[advice]}`).toBeDefined();
   expect(rules(build(wrong))).toContain(judges);
-  expect(rules(build(value)), value).toEqual([]);
+  // An agent with only an assistant keeps that warning, whatever its config holds (cinatra#7704).
+  expect(rules(build(value)).filter((rule) => rule !== "manifest.agent-assistant-without-oas"), value).toEqual([]);
 });
 
 it("imports.host-peer-value-import: the advice reaches a package of another kind", () => {

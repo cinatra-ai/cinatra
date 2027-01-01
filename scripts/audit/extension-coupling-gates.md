@@ -224,10 +224,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 5.
-     A base list of an earlier stage is not compared. In `.tsx` files it also
-     refuses a word for a kind of record that only an extension declares
-     (cinatra#8997).
+     also be absent from the base jobs. The list requires stage 6.
+     A base list of an earlier stage is not compared. In screen texts of `.tsx`
+     files and under text keys of `.ts` files it also refuses a word for a kind
+     of record that only an extension declares (cinatra#8997).
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
      string literals, template pieces and regular expressions in core's product
@@ -482,23 +482,32 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `packageFindings`, which `checkExtensionFiles` calls too (cinatra#7013).
      The rules that refuse no install stand in one list,
      `RULES_THAT_ONLY_WARN_AT_INSTALL` in that file, each with its reason.
-     A package that nothing refuses is read again with every rule; the rules
+     Both readings of a package run in one thread
+     (`src/lib/extension-install-check-worker.mjs`) that is ended after 20 seconds
+     and has 512 MB. The first one runs the rules that refuse. When it is not at its
+     end by then, or the thread fails before, the installation is refused with one
+     sentence: a package that was not read is not installed. A package that nothing
+     refuses is read again there with every rule; the rules
      about a finished package judge no repository and no uploaded archive. What
-     that finds is returned as warnings (`checkWarnings`). A reading that fails,
+     that finds is returned as warnings (`checkWarnings`). A second reading that fails,
      and one that would open more than 4 MiB of files, are returned as
-     `could-not-run`. The rules run in a thread of their own
-     (`src/lib/extension-install-check-worker.mjs`), which is ended after 20
-     seconds; that is returned as `stopped-after-20-seconds`. None of these
-     answers stops an installation. When that
+     `could-not-run`; one that is stopped is returned as
+     `stopped-after-20-seconds`. None of these answers stops an installation. When that
      reading ends, the server log has one line for each warning, with the package
      name and version, the rule id and, where the warning names a file of the
      package, that file (a warning about the limits of the file list has none, and
-     is written for a refused package too), one for `could-not-run`, with the
-     file or the folder it stopped at where the failure says it, and one for a
-     reading that was stopped. A line says what the check found: it
-     stands also when a later step refuses the package. The sentence of a rule,
-     which can quote a file of the package, is only in the result. No screen shows
+     is written for a refused package too), one for `could-not-run`, with why
+     (`out of memory` or `failed`) and the file or the folder it stopped at where the
+     failure says it, and one for a reading that was stopped. A line says what the
+     check found: it stands also when a later step refuses the package. The sentence of
+     a rule, which can quote a file of the package, is only in the result. No screen shows
      `checkWarnings` yet.
+     Installations run one at a time (`withGlobalExtensionLifecycleLock`), so they have
+     one such thread together. Reinstall reads the new package before it removes the
+     installed one (`src/lib/extension-reinstall-check.ts`), and the installation that
+     follows does not read the same content again. A proposed package
+     (`src/lib/extension-creation-request-files.ts`) is read the same way: one proposal
+     at a time in a server process, and one that waits 60 seconds is refused.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
@@ -657,6 +666,91 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      component of the flow around it, a reference from a component that is no `Flow` but holds its own
      `$referenced_components`, and an object in the data of a step that looks like a
      reference.
+     Three more (cinatra#7021, `agent-flow-runtime.mjs`) name what the flow service
+     does not load or run, and what only the roads on which an agent is written refuse
+     before that. `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) reads the root flow
+     and each flow below it, in `$referenced_components` or `subflow`: it compares the
+     declared inputs of each ApiNode in the flow's own `$referenced_components` with
+     the names of its plain placeholders, in each text and key of its `url`,
+     `http_method`, `api_spec_uri`, `data`, `query_params` and `headers`. It takes
+     placeholders in quoted texts, comments and raw blocks too, as the flow service
+     does. `flow.placeholder-condition-form` (OAS-RUNTIME-002) reads each text and key
+     of the document. A question mark or a colon in a quoted text, a comment or a raw
+     block is no part of a condition. A condition is also found when it holds braces
+     or a quoted brace, as in `{{ ready ? {} : fallback }}`.
+     `flow.number-default-whole` (OAS-RUNTIME-003) reads each object with a title and
+     a type. Limits: an ApiNode without a list of inputs is right by itself; one
+     written in place, one in a flow that a step written in place in `nodes` holds,
+     and one in a flow of another type than `Flow` are not compared (a later stage); a
+     title that stands twice in a list is not named. `{{CINATRA_BASE_URL}}` written
+     with a JSON escape for one of its letters passes, although the loader does not
+     fill it in. A condition whose text between backticks holds further backticks is
+     not always found, nor one behind a part of the template that never ends or that
+     holds an apostrophe or quote sign outside a quoted text; one in a statement (`{%
+     … %}`) is not looked for. They warn for some flows that the flow service may
+     take: an ApiNode that no flow lists in its `nodes`, a condition in a text that no
+     step fills in, such as a description, an object in a payload that has the form of
+     such a property, and a default written `10.0`, which is read as the whole number
+     10.
+     Two more (cinatra#7021, `agent-flow-runtime.mjs`) follow the values through each
+     of these flows. `flow.run-id-not-supplied` (OAS-RUNTIME-004) reads the ApiNodes
+     that the flow lists in its `nodes`, also one that stands with a flow around it,
+     and all its own when it has no such list. A call that uses the placeholder
+     `agent_run_id` has to declare it and to get it by a DataFlowEdge from the start
+     step, or to give it a default. Each edge into it has to come from the output
+     `cinatra_run_id` or `agent_run_id` of the start step, also beside a sound one or a
+     default. `flow.output-without-source` (OAS-RUNTIME-005) reads each
+     end step that the flow lists in its `nodes`, else all of its own, since the flow
+     service needs the sources of each, whichever way a run takes. Each of its inputs and outputs needs an edge, a default, or an input of the flow with
+     the same name that the start step takes. Each edge into it has to name a step that
+     the flow lists, no end step, and an output that this step has: one that it
+     declares, or, without `outputs`, the inputs of a start step or the one that the
+     flow service gives an ApiNode, InputMessageNode or LlmNode. An edge from a step of
+     another type without `outputs`, and one from a step written in place, is taken as
+     good. A start step gives a value only when the flow lists it and it has that
+     output. Limits: an edge into a name that the end step does not have is not read.
+     When the end step stands with a flow around it, only the first output without a
+     source is named, and of such end steps a flow's first 20 are read. An end step
+     or a call that is written in place in `nodes` is not read, and is not taken for a
+     component of the same id. A name in
+     `$referenced_components` that holds only a reference to another one is not followed,
+     by this rule, by OAS-RUNTIME-004 or by OAS-RUNTIME-010: a step that is listed under
+     such a second name is not judged, and an edge to it counts for no step. A step that
+     is written out whole under two names counts as two: an edge to one gives nothing to
+     the other. Not judged is
+     whether the source of an edge runs before the step that takes the value, whether
+     the types at both ends fit, and whether a list has a title twice. They warn for
+     some flows that the flow service may take: a value from a start step that is written in place, a flow
+     without any data edge, which the flow service connects by the names, an edge from
+     one end step to another, and a step
+     whose `agent_run_id` has no edge and stands under that name in the start step.
+     Four more (cinatra#7021) follow rules by which only the roads on which an agent is
+     written refuse. `flow.address-outside`
+     (`agent-flow-structure.mjs`) reads the `agent_url` of each A2AAgent and the `url`
+     of each MCPToolBox in the `$referenced_components` at the top: a text that is not
+     empty and starts neither with `{{CINATRA_BASE_URL}}` nor with `/` is named.
+     `flow.model-step-without-agent-id` (the same file) reads each ApiNode there whose
+     `url` ends with `/api/llm-bridge`: one of `data`, `body` and `config` has to be an
+     object with a text `agent_id` that is not empty. `flow.input-step-form`
+     (OAS-RUNTIME-013, its input step part, `agent-flow-runtime.mjs`) reads each object
+     of the document with the `component_type` InputMessageNode or
+     PluginInputMessageNode, at any depth. An InputMessageNode has one output, an
+     object of the type `string` where it says a type; with inputs it has no `message_template`, and
+     each input has its own title, a plain name. The form PluginInputMessageNode, which
+     only the loader writes, is named too. `flow.hidden-input-not-supplied`
+     (OAS-RUNTIME-014, `agent-flow-inputs.mjs`) reads the inputs of the root flow that
+     `metadata.cinatra.hidden` of its start step names: each needs a `default` in the
+     `inputs` of the flow, or is `cinatra_run_id` or `agent_run_id`, or is recorded for
+     the package in `OAS_RUNTIME_014_EXEMPTIONS`, by the package name that the document
+     states. The gate, the installation and the
+     import of an archive give that record to the check; a run of the package by itself
+     does not have it and warns. Not read: an address or a model step in a flow below the
+     root or written in place, an address in another field, as in the transport of a
+     toolbox, and a model step whose `url` has something behind the path; an
+     InputMessageNode without a list of outputs; a start step written in place; outside
+     an input step, an entry of a list of inputs or outputs that is no object. They warn
+     for some flows that the flow service may take: a component that no step uses, and an
+     object in the data of a step that has the form of an input step.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item`, `flow.publish-item-not-sent`,
@@ -1052,9 +1146,8 @@ that is removed (cinatra#5060, epic cinatra#5056): an extension may have any
 name, so a list of words cannot be the border, and a pin advance needs no
 declaration from an extension.
 
-The vendor and domain modules the word lists found in core (for example
-`src/lib/blog`) are tracked by their clean-up issues (cinatra#4513 to
-cinatra#4530), not by a check. The entry `node scripts/audit/vendor-token-core-gate.mjs`,
+The vendor and domain modules the word lists found in core are tracked by
+their clean-up issues (cinatra#4513 to cinatra#4530), not by a check. The entry `node scripts/audit/vendor-token-core-gate.mjs`,
 which the "Vendor-token core gate" step of `build-image.yml` and the closeout
 suite still call, prints that its word rules are retired and exits 0 until a
 workflow change removes the step.
@@ -1563,10 +1656,16 @@ These remain open in cinatra#4853, which stays open after this check lands.
 **The rule.** The files are every git-tracked TypeScript/JavaScript test file
 and JSON fixture under `src/`, `packages/` or `docker/` that lies in a test or
 fixture directory (`__tests__`, `__fixtures__`, `__mocks__`, `tests`, `test`,
-`fixtures`) or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, as
-`git ls-files` lists them. A test file is read with the TypeScript parser only
-to list its string literals and the cooked text of its template parts
-(comments are not read); a JSON fixture is read parsed, every string value and
+`fixtures`) or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, or whose name
+ends in `fixture` or `fixtures`, alone or followed by `data` (directly, or after
+a hyphen, an underscore, a dot or a space), in upper or lower case and whatever stands before it
+(`fixtures.ts`, `cardFixtures.ts`, `card-fixture-data.ts`), as `git ls-files`
+lists them. They end in `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`,
+`.cjs` or `.json`, declaration files (`.d.ts`) included; a file with another
+ending (`.jsonl`, `.md`, `.txt`) is not read. A test file is read with the
+TypeScript parser only to list its string literals and the cooked text of its
+template parts (comments, regular expressions and the text between JSX tags are
+not read); a JSON fixture is read parsed, every string value and
 every key, after its escapes decode. A string is a finding when it CONTAINS,
 without case and at a token boundary (no letter, digit, `.`, `_` or `-` before
 it; none after it, a `.` only when a name character follows), one of: a pinned
@@ -1597,10 +1696,13 @@ and judged like any other file's.
 
 **The list.** `core-pack-pin-gate.baseline.json` holds, per file, the count of
 findings per pinned package (no positions, so moving lines does not change
-it). The optional `reasons` object pairs each sentence with a sorted list of
-files that have to name a pinned pack. Each file must be on the committed
-list and may have only one reason. A reason excuses no count and
-`--write-baseline` drops it when its last file goes.
+it). The `reasons` object pairs each sentence with a sorted list of files that
+have to name a pinned pack. Each file must be on the committed list and may
+have only one reason; a listed file without a reason fails (cinatra#7621), so
+the list holds only places with a stated reason. The check reads that a reason
+is there, not whether it is true for the file: that is for the reader of the
+change. A reason excuses no count, `--write-baseline` adds none and drops one
+when its last file goes.
 A count above the list fails, so a new mention in a listed file fails; a
 count below it fails until `--write-baseline` lowers it. The writer only
 shrinks: each count becomes the least of the live count, the committed list's
@@ -1624,7 +1726,9 @@ structure. It knows no pack, no flow and no file name.
 reads: every git-tracked TypeScript/JavaScript test file or test helper and
 every JSON fixture under `src/`, `packages/` or `docker/` that lies in a
 folder named `__tests__`, `__fixtures__`, `__mocks__`, `tests`, `test` or
-`fixtures`, or is named `*.test.*`, `*.spec.*` or `*.fixture.*`. A file the
+`fixtures`, or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, or whose name
+ends in `fixture` or `fixtures`, alone or followed by `data` (directly, or after
+a hyphen, an underscore, a dot or a space), in upper or lower case. A file the
 extension manifest generator writes is not read, and what such a file exports
 is unknown to the check.
 
@@ -1913,6 +2017,16 @@ functions of its own; the check says it before.
 Only the first of these rules says something about a field that is not there. Another
 `cinatra.executionProvider` is not judged: which ones an installation runs is a matter of the
 instance. The members of `produces`, `consumes` and `lifecycle` are not read.
+
+**An agent that only declares an assistant** (`cinatra/config.json` with an `assistant`
+block and no published `cinatra/oas.json`). No install road makes an agent of it: an upload
+and a repository refuse the package at intake (`resolveSuppliedPackageTree`), and an
+install from the registry fails when the agent is built from its flow
+(`buildAgentTemplateInstallSeed`). The check says
+`manifest.agent-assistant-without-oas`: a warning in a repository check, an error in a
+submission. The gate of an installation refuses nothing for it and writes it to the server
+log with its other warnings; the refusal stays where it was. The rule goes, or narrows,
+when the installation learns the form (cinatra#1876).
 
 **Stated limits.**
 
@@ -2665,7 +2779,15 @@ agents' declarations of a key that the hold reads. It keeps no word list.
   All are recorded under cinatra#6472, which removes the declared publishing
   steps and core's code that exists only for them. The list only shrinks: an
   item not on it fails, a listed item that is gone fails until its entry is
-  removed, and against the base a new entry fails. A hold read is compared
+  removed, and against the base a new entry fails. One entry is admitted
+  against the base, and the check names it (`ADMITTED_AFTER_LANDING`):
+  `@cinatra-ai/wordpress-agent`, `cinatra/oas.json`, `publishes`, under
+  cinatra#6472. The corrected WordPress agent declares its publishing step
+  since cinatra#7458, after the check landed, so that the publish card stands
+  in front of its write until the hold of cinatra#6468 to cinatra#6470 replaces
+  the declared steps. The declaration switches the confirmation on. The
+  admitted agent still passes only with its entry on the list, and when the
+  declaration goes the entry has to go. Every other new entry fails. A hold read is compared
   with the base together with the agent key it stands for, so a changed
   meaning is a removal plus a new entry. A `cinatra.<key>` read stands for
   its own key, and a read is recorded once.

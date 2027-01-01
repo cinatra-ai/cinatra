@@ -392,10 +392,9 @@ describe("core/extension border — the repository itself", () => {
     }
   });
 
-  it("carries the standing debt the audit named", () => {
-    const baseline = gate.readBaseline(BASELINE_PATH);
-    const keys = [...baseline.keys].join("\n");
-    expect(keys).toContain("src/lib/blog");
+  it('the folder src/lib/blog is gone and no recorded key contains "src/lib/blog" (cinatra#4864)', () => {
+    expect(existsSync(path.join(REPO_ROOT, "src/lib/blog"))).toBe(false);
+    expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain("src/lib/blog");
   });
 
   it("records the drafts review screen no longer: the screen left core (cinatra#4852)", () => {
@@ -9653,7 +9652,8 @@ describe("core/extension border — more vendor name positions", () => {
   const ARGUMENT = "vendor-name-in-call-argument";
   const OBJECT = "vendor-name-in-call-object";
   const LIST = "vendor-name-in-call-list";
-  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE, ARGUMENT, OBJECT, LIST];
+  const ATTRIBUTE = "vendor-name-in-jsx-attribute";
+  const rules = [MEMBER, HOST, FOLDER, IMPORT, CONSTANT, FUNCTION, VALUE, ARGUMENT, OBJECT, LIST, ATTRIBUTE];
   const inspect = inspectVendorPositions;
   const scan = (rule: string, files: Record<string, string>) =>
     inspect(files).violations.filter((f) => f.rule === rule).map((f) => `${f.file}::${f.detail}`).sort();
@@ -10375,6 +10375,12 @@ describe("core/extension border — more vendor name positions", () => {
     ...["github.com", "www.github.com", "codeload.github.com"].map((host) => `${VALUE}::packages/skills/src/github.ts::list GITHUB_ARCHIVE_HOSTS value ${host} carries github`),
     `${VALUE}::packages/skills/src/skill-source.ts::list SKILL_SOURCE_ORIGINS value github carries github`,
     `${VALUE}::packages/skills/src/agent-skill-assignability.ts::list PACKAGE_ID_PREFIXES value github: carries github`,
+    // The form on which a person names the repository of an extension.
+    ...["TabsContent", "TabsTrigger"].map((name) => `${ATTRIBUTE}::packages/agents/src/upload-extension-screen-body.tsx::attribute value value github of ${name} carries github`),
+    ...[
+      "data-conformance-id value upload-github-form of form", "data-testid value github-upload-submit of Button", "htmlFor value github-ref of FieldLabel",
+      "htmlFor value github-repo-url of FieldLabel", "id value github-ref of Input", "id value github-repo-url of InputGroupInput",
+    ].map((place) => `${ATTRIBUTE}::packages/agents/src/upload-repository-link-form.tsx::attribute ${place} carries github`),
   ];
 
   // The files in which core skips folders of a repository it reads. Such a folder's name begins with a dot.

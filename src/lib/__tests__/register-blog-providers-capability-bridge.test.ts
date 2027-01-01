@@ -1,12 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-// Heavy host deps the binder pulls in at module load — stubbed so the boot-time
-// auto-run (registerBlogProviders()) completes in a unit context.
-vi.mock("@/lib/blog-project-store", () => ({
-  createBlogProjectStore: () => ({}),
-}));
-
 // Transport-registration cutover: the capability → facade bridge is realized by the blog facade's OWN
 // serverEntry activation (`register(ctx)` → configureBlogSystem with the lazy
 // ctx.capabilities resolver), not by a host import of the facade package. This
@@ -56,6 +50,16 @@ function activateBlogFacade() {
   });
   registerBlogExtension(fakeActivationCtx());
 }
+
+// Runs before the first reset of the registry, so it reads what the import of
+// the host binding published.
+describe("what the host binding publishes by itself (cinatra#4864)", () => {
+  it("publishes one blog-routing service with no project store, and the blog facade's register(ctx) does not throw with it", () => {
+    const published = resolveCapabilityProviders("@cinatra-ai/host:blog-routing");
+    expect(published.map((p) => p.impl)).toStrictEqual([{ projectStore: undefined }]);
+    expect(() => registerBlogExtension(fakeActivationCtx())).not.toThrow();
+  });
+});
 
 describe("blog facade serverEntry — capability → blog facade bridge", () => {
   beforeEach(() => {

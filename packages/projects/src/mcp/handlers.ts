@@ -169,6 +169,19 @@ function assertProjectGrantRole(
 }
 
 /**
+ * Making or changing a binding follows the access setting of the agent as well as
+ * the role in the project. Refused, it reads as for an agent that does not exist.
+ */
+async function assertCallerMayBindAgent(
+  actor: PrimitiveActorContext,
+  agentTemplateId: string,
+  projectOrgId: string | null,
+): Promise<void> {
+  const { assertMayBindAgent } = await import("@cinatra-ai/agents/agent-start-access");
+  await assertMayBindAgent(actor, agentTemplateId, projectOrgId);
+}
+
+/**
  * Agent-run OBO scope-ceiling gate for the NON-kernel project ops (W2/#1051).
  *
  * The single-project ops (`projects_archive/unarchive`, `project_access_*`,
@@ -1011,6 +1024,9 @@ export function createProjectsPrimitiveHandlers() {
         "write",
       );
 
+      // The access setting of the agent itself, read for the caller.
+      await assertCallerMayBindAgent(request.actor, input.agentTemplateId, existing.organizationId);
+
       const schema = (process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra").replaceAll('"', '""');
       const createdBy = userId ?? "system";
       const overridesJson =
@@ -1058,6 +1074,9 @@ export function createProjectsPrimitiveHandlers() {
         existing.id,
         "write",
       );
+
+      // The access setting of the agent itself, read for the caller.
+      await assertCallerMayBindAgent(request.actor, input.agentTemplateId, existing.organizationId);
 
       // Build a sparse UPDATE — only mutate the fields the caller provided.
       const setClauses: ReturnType<typeof sql>[] = [];

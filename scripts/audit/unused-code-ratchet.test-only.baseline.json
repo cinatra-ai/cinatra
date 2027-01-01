@@ -487,11 +487,6 @@
     ],
     [
       "exports",
-      "packages/agents/src/supplied-install-actions.ts",
-      "previewSuppliedArchiveAction"
-    ],
-    [
-      "exports",
       "packages/agents/src/supplied-install-refusal-copy.ts",
       "CONNECTOR_REFUSAL_MAX_LENGTH"
     ],
@@ -2212,36 +2207,6 @@
     ],
     [
       "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "isSafeReconcileType"
-    ],
-    [
-      "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "jsonRoundTrip"
-    ],
-    [
-      "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "transformAssetBlogBlobToObjectRows"
-    ],
-    [
-      "exports",
-      "src/lib/blog/store.ts",
-      "appendBlogPostSavedPrompt"
-    ],
-    [
-      "exports",
-      "src/lib/blog/store.ts",
-      "markBlogPostImageGenerationStoppedIfRunning"
-    ],
-    [
-      "exports",
-      "src/lib/blog/store.ts",
-      "updateBlogPostImageGenerationState"
-    ],
-    [
-      "exports",
       "src/lib/boot/boot-state.ts",
       "__resetBootStateForTests"
     ],
@@ -3332,16 +3297,6 @@
     ],
     [
       "files",
-      "src/components/extension-compat-badge.tsx",
-      "extension-compat-badge.tsx"
-    ],
-    [
-      "files",
-      "src/components/marketplace-detail-header.tsx",
-      "marketplace-detail-header.tsx"
-    ],
-    [
-      "files",
       "src/components/permissions-form-draft.tsx",
       "permissions-form-draft.tsx"
     ],
@@ -3394,11 +3349,6 @@
       "files",
       "src/lib/assistant-thread-dormant-content-purge.ts",
       "assistant-thread-dormant-content-purge.ts"
-    ],
-    [
-      "files",
-      "src/lib/blog-system-provider.ts",
-      "blog-system-provider.ts"
     ],
     [
       "files",

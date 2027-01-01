@@ -2,6 +2,8 @@
 // through the instance. On an attached instance WITHOUT
 // `MARKETPLACE_INSTANCE_TOKEN` the submission goes to the marketplace with the
 // stored login; an env token still wins; the login never reaches the response.
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({ identity: null as Record<string, unknown> | null }));
@@ -245,6 +247,114 @@ describe("POST /api/cli/extensions/submit", () => {
       notices: [{ code: "lower_than_published", message: "Version 1.2.3 is lower than the published version 2.0.0." }],
     });
     expect(stub.calls.map((c) => c.args)).toEqual([withDeps]);
+  });
+
+  // The stub is reached over http; a link of the marketplace is https on the same host.
+  const marketLink = () => `https://${new URL(process.env.MARKETPLACE_BASE_URL ?? "").host}/product/widget/`;
+
+  it("passes on state, date and link of a received submission", async () => {
+    const told = { state: "submitted", since: "2026-03-01 10:00:00" };
+    TOOLS["cinatra-extension-submit-for-review"] = (args) => ({
+      ...(ORIGINAL_SUBMIT_TOOL(args) as object),
+      ...told,
+      url: marketLink(),
+    });
+    const res = await POST(post(SUBMISSION));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toStrictEqual({
+      submission_id: "sub-from-cli-1",
+      target_final_identity: "@acme/widget@1.2.3",
+      status: "pending",
+      idempotent_replay: false,
+      ...told,
+      url: marketLink(),
+    });
+  });
+
+  it("passes on state, date and link of a refused submission without the marketplace's words", async () => {
+    const words = "The words of the marketplace about the refusal.";
+    const told = { state: "rejected", since: "2026-03-01 10:00:00" };
+    TOOLS["cinatra-extension-submit-for-review"] = () => ({
+      [RAW_RESULT]: {
+        isError: true,
+        content: [{ type: "text", text: words }],
+        _meta: { "ai.cinatra/refusal": { code: "cinatra.license_missing", ...told, url: marketLink() } },
+      },
+    });
+    const res = await POST(post(SUBMISSION));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toStrictEqual({
+      error: "The package.json of this extension names no license. Add one and submit again.",
+      ...told,
+      url: marketLink(),
+    });
+  });
+
+  /** A marketplace that answers `initialize` and then does `onCall` with the tool call. */
+  async function marketplaceThat(onCall: (res: ServerResponse) => void, always?: number) {
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        if (always) return void res.writeHead(always).end("no");
+        const message = req.method === "POST" ? JSON.parse(body) : {};
+        if (message.method === "tools/call") return onCall(res);
+        if (message.id === undefined) return void res.writeHead(202).end();
+        if (message.method !== "initialize") {
+          return void res
+            .writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "unknown" } }));
+        }
+        res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              protocolVersion: message.params.protocolVersion,
+              capabilities: { tools: {} },
+              serverInfo: { name: "s", version: "1.0.0" },
+            },
+          }),
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+    process.env.MARKETPLACE_BASE_URL = `http://localhost:${(server.address() as AddressInfo).port}`;
+    return () => new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  const FAILED = "The marketplace submit failed.";
+
+  it("answers marketplace-unreachable when no server answers", async () => {
+    const stop = await marketplaceThat(() => {});
+    await stop();
+    const res = await POST(post(SUBMISSION));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toStrictEqual({ error: FAILED, code: "marketplace-unreachable" });
+  });
+
+  it("answers marketplace-unreachable for a server fault before the call", async () => {
+    const stop = await marketplaceThat(() => {}, 502);
+    const res = await POST(post(SUBMISSION));
+    await stop();
+    expect(res.status).toBe(502);
+    expect(await res.json()).toStrictEqual({ error: FAILED, code: "marketplace-unreachable" });
+  });
+
+  it("answers marketplace-too-large with 413 when the marketplace refuses the size", async () => {
+    const stop = await marketplaceThat((res) => void res.writeHead(413).end("too large"));
+    const res = await POST(post(SUBMISSION));
+    await stop();
+    expect(res.status).toBe(413);
+    expect(await res.json()).toStrictEqual({ error: FAILED, code: "marketplace-too-large" });
+  });
+
+  it("names no code when the connection is lost after the submission was sent", async () => {
+    const stop = await marketplaceThat((res) => void res.destroy());
+    const res = await POST(post(SUBMISSION));
+    await stop();
+    expect(res.status).toBe(502);
+    expect(await res.json()).toStrictEqual({ error: FAILED });
   });
 
   const fallback = "The marketplace refused the submission (HTTP 502).";

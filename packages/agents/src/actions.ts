@@ -36,7 +36,6 @@ import {
   readActorRolesForInstall,
 } from "./install-target-authz";
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
-import { enqueueAgentRun } from "@/lib/agent-run-enqueue";
 import { approveReviewTaskInternal } from "./review-task-actions";
 import { withInstallLock } from "./materialize-agent-package";
 // cinatra#1061: close the agent-catalog removal-path gate bypass. The gate
@@ -53,23 +52,16 @@ import {
   deleteAgentTemplate,
   readAgentTemplateById,
   readAgentTemplateByPackageName,
-  readAgentVersionById,
-  createAgentTemplate,
   createAgentVersion,
   createShareBinding,
-  createAgentFork,
   checkRegistryPermission,
   readRegistryEntryById,
   updateAgentTemplate,
   updateShareBinding,
   createAgentTemplateVersionIfChanged,
   rollbackAgentTemplateToVersion,
-  // The run-start path at the end of this file drives the canonical CAS itself.
-  transitionRunStatus,
-  RunTransitionError,
 } from "./store";
 import type {
-  CompiledStep,
   AgentRunRecord,
   AgentTemplateRecord,
   CreateAgentRunInput,
@@ -932,61 +924,6 @@ export async function uninstallRegistryPackage(input: {
   });
 }
 
-// forkRegistryEntry — server action
-
-export async function forkRegistryEntry(entryId: string): Promise<void> {
-  "use server";
-  const session = await requireAuthSession();
-  const userId = session.user.id;
-  const isAdmin = isPlatformAdmin(session);
-
-  const entry = await readRegistryEntryById(entryId);
-  if (!entry) throw new Error("Registry entry not found");
-
-  const canRun = await checkRegistryPermission(entryId, userId, isAdmin, "canRun");
-  if (!canRun) throw new Error("Not authorized to fork");
-
-  // Load the pinned version snapshot from the registry entry
-  const version = await readAgentVersionById(entry.versionId);
-  if (!version) throw new Error("Version snapshot not found");
-
-  const snapshot = version.snapshot;
-  const sourceNl = (snapshot.sourceNl ?? "") as string;
-  const compiledPlan = (snapshot.compiledPlan ?? []) as CompiledStep[];
-  const inputSchema = (snapshot.inputSchema ?? {}) as Record<string, unknown>;
-  const outputSchema = (snapshot.outputSchema ?? null) as Record<string, unknown> | null;
-  const approvalPolicy = (snapshot.approvalPolicy ?? { steps: [] }) as { steps: Array<{ stepNumber: number; riskClass: string; requiresApproval: boolean }> };
-
-  const newTemplate = await createAgentTemplate({
-    id: randomUUID(),
-    orgId: undefined,
-    creatorId: userId,
-    name: "Fork of " + entry.title,
-    description: entry.description ?? undefined,
-    sourceNl,
-    compiledPlan,
-    inputSchema,
-    outputSchema: outputSchema ?? undefined,
-    approvalPolicy,
-    status: "draft",
-  });
-
-  await createAgentVersion({
-    id: randomUUID(),
-    templateId: newTemplate.id,
-    contentHash: version.contentHash,
-    snapshot: version.snapshot,
-  });
-
-  await createAgentFork({
-    registryEntryId: entryId,
-    forkedTemplateId: newTemplate.id,
-    forkedBy: userId,
-  });
-
-  redirect("/agents");
-}
-
 // runFromRegistry — server action
 
 export async function runFromRegistry(
@@ -1217,15 +1154,11 @@ export async function rollbackAgentTemplate(
 // THE RUN-START PATH THAT CONSULTS THE HOLD
 // ---------------------------------------------------------------------------
 //
-// Placed in THIS module rather than a new one, and the two constraints that
-// pick the home also agree with each other. `createAgentRun` and
-// `transitionRunStatus` sit inside the org-write perimeter, whose registry
-// enumerates their legitimate callers — this file is already one of them, and a
-// new importer is a reviewed design event, not something a slice decides on the
-// way past. The locked dev-perf routes are budget-pinned on reachable
-// first-party module count, so a new file would have raised four ceilings.
-// This module already owns a create-and-enqueue run-start (`runFromRegistry`
-// below); the sequence here is the same act, generalized over the launch frame.
+// Placed in THIS module rather than a new one: the locked dev-perf routes are
+// budget-pinned on reachable first-party module count, so a new file would have
+// raised four ceilings, and this module already owns a run-start
+// (`runFromRegistry` above). Both start their run through `launchAgentRun`
+// (`./lifecycle-coordinator`), so neither creates nor moves a run itself.
 //
 // PART 1 — the SERVER-DERIVED chat launch origin for the `agent_run` primitive.
 //

@@ -8,15 +8,12 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-import { rowsOf, type OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
-import { sql } from "drizzle-orm";
+import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { verifyGateNodeClaim, verifyHeldCallsStopClaim } from "@/lib/agent-run-token";
 import { AuthzError } from "@/lib/authz/errors";
 import { sessionAuthorityFromResolvedRole } from "@/lib/org-write/authority";
-import { orgWriteLeaseSchemaName } from "@/lib/org-write/schema-name";
 import type { ActorRoleHints } from "./auth-policy";
-import type { db } from "./db";
 import {
   claimPublishCall,
   decide,
@@ -52,6 +49,7 @@ import {
   type AgentRunRecord,
   type AgentRunStatus,
 } from "./store";
+import { waitingCallIdsInTx } from "./waiting-calls-of-step";
 import { resolveWayflowUrl } from "./wayflow-url";
 import type { SendFence } from "./run-status";
 import { isSendFenceLost } from "./run-send-fence";
@@ -1332,21 +1330,6 @@ export async function sweepPublishDecisions(opts: {
 
 // The stop of a run for the calls an AI step left waiting for a person (cinatra#6468, cinatra#6469), reported by the answer to
 // the run's first dispatch. The flow runtime does not stop there yet, so no run comes here today.
-
-/**
- * The ids of the calls that wait after the AI step `stepId` of the run's present attempt, in the order they were made.
- * `tx` holds the lock of the run row, so no call can be left between this reading and its commit.
- */
-async function waitingCallIdsInTx(tx: Pick<typeof db, "execute">, step: { runId: string; orgId: string; stepId: string }): Promise<string[]> {
-  const schema = sql.identifier(orgWriteLeaseSchemaName());
-  const answer = await tx.execute(sql`
-    SELECT c.id FROM ${schema}.connector_instance_pending_call c
-      JOIN ${schema}.agent_runs r ON r.id = c.run_id AND r.org_id = c.org_id
-     WHERE c.run_id = ${step.runId} AND c.org_id = ${step.orgId} AND c.run_step_id = ${step.stepId} AND c.status = 'pending'
-       AND c.run_generation = r.reset_generation AND c.run_attempt_id = r.execution_attempt_id
-     ORDER BY c.created_at, c.id`);
-  return (rowsOf(answer) as Array<{ id: string }>).map((row) => row.id);
-}
 
 /** Why a stop is not recorded. Thrown inside the move of the run, it rolls the move back. */
 class StopRefused extends Error {

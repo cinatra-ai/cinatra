@@ -158,7 +158,6 @@ export type { AgentRunScopeStage, RunScopeRef } from "./agent-run-serde";
 
 import type {
   AgentForkRecord,
-  CreateAgentForkInput,
   CreateRegistryEntryInput,
   CreateShareBindingInput,
   RegistryEntryRecord,
@@ -509,8 +508,8 @@ export async function createAgentTemplate(
   // serializing a dependent-edge write against the purge saga, a dependent
   // could be inserted AFTER purge's final dependents re-scan and BEFORE
   // dbPurgeAtomic deletes the dependency — an orphan pointing at deleted
-  // rows. This single chokepoint covers importAgentTemplateCore, agent_update,
-  // compile/save, and any future caller. Writes with no dependent edge skip
+  // rows. This single chokepoint covers importAgentTemplateCore, agent_update
+  // and any future caller. Writes with no dependent edge skip
   // the lock (hot metadata path). Re-entrant: install/purge holders pass
   // through as a no-op. Dynamic import avoids module init-order/TDZ coupling.
   if (templateWriteCreatesDependentEdge(input)) {
@@ -832,7 +831,7 @@ async function classifyZeroRowTemplateWrite(
 /**
  * For a caller that makes the write part of its own transaction, so that all
  * assistant guard arms apply there too: ./publish-template (cinatra#2653) and
- * ./agent-change. Every other caller goes through `updateAgentTemplate`.
+ * ./agent-change, and the rollback below. Every other caller goes through `updateAgentTemplate`.
  */
 export async function _runAgentTemplateUpdate(
   exec: AgentTemplateWriteExecutor,
@@ -2688,7 +2687,6 @@ export async function readAgentVersionsByTemplate(
 
 export type {
   AgentForkRecord,
-  CreateAgentForkInput,
   CreateRegistryEntryInput,
   CreateShareBindingInput,
   RegistryEntryRecord,
@@ -2839,24 +2837,6 @@ export async function updateShareBinding(
 // ---------------------------------------------------------------------------
 // CRUD — agent_forks
 // ---------------------------------------------------------------------------
-
-export async function createAgentFork(
-  input: CreateAgentForkInput,
-): Promise<AgentForkRecord> {
-  const id = randomUUID();
-  await db.insert(agentForks).values({
-    id,
-    registryEntryId: input.registryEntryId,
-    forkedTemplateId: input.forkedTemplateId,
-    forkedBy: input.forkedBy,
-  });
-  const rows = await db
-    .select()
-    .from(agentForks)
-    .where(eq(agentForks.id, id))
-    .limit(1);
-  return rows[0];
-}
 
 export async function readForksByEntry(
   registryEntryId: string,
@@ -3423,20 +3403,20 @@ export { computeSnapshotContentHash, buildSnapshotFromTemplate, diffSnapshots };
 // untouched.
 // ---------------------------------------------------------------------------
 
-// Local binding: rollbackAgentTemplateToVersion reads a version row below.
+// Local binding: the rollback below reads a version row.
 // The transactional publish-and-bind seam lives in ./publish-template (NOT
 // re-exported here — that edge would close an import cycle).
-import { readAgentTemplateVersionById } from "./store-template-versions";
+import { deserializeVersionRow } from "./store-template-versions";
 export {
   createAgentTemplateVersion,
   readLatestAgentTemplateVersion,
   readAgentTemplateVersions,
+  readAgentTemplateVersionById,
   readAgentTemplateVersionBySemver,
   determineBumpType,
   createAgentTemplateVersionIfChanged,
   describeBreakingChange,
 } from "./store-template-versions";
-export { readAgentTemplateVersionById };
 
 // ---------------------------------------------------------------------------
 // rollbackAgentTemplateToVersion — explicit rollback path (audit event row)
@@ -3449,43 +3429,60 @@ export async function rollbackAgentTemplateToVersion(
   targetVersionId: string,
   actorId: string | null,
 ): Promise<{ template: AgentTemplateRecord; restoredVersionId: string }> {
-  const target = await readAgentTemplateVersionById(targetVersionId);
-  if (!target) throw new Error(`rollbackAgentTemplateToVersion: version ${targetVersionId} not found`);
-  if (target.templateId !== templateId) {
-    throw new Error(
-      `rollbackAgentTemplateToVersion: version ${targetVersionId} does not belong to template ${templateId}`,
-    );
+  // The lock that `updateAgentTemplate` takes for the same fields, and for the same reason.
+  const { withGlobalExtensionLifecycleLock } = await import("./materialize-agent-package");
+  const result = await withGlobalExtensionLifecycleLock(() =>
+    db.transaction((tx) => _rollbackAgentTemplateToVersion(tx, templateId, targetVersionId)),
+  );
+  mirrorUpdatedAgentTemplate(result.template);
+  return result;
+}
+
+/** For a caller that makes the rollback part of its own transaction: ./agent-change. It mirrors the record itself. */
+export async function _rollbackAgentTemplateToVersion(
+  exec: AgentTemplateWriteExecutor,
+  templateId: string,
+  targetVersionId: string,
+): Promise<{ template: AgentTemplateRecord; restoredVersionId: string }> {
+  const [row] = await exec
+    .select()
+    .from(agentTemplateVersions)
+    .where(and(eq(agentTemplateVersions.id, targetVersionId), eq(agentTemplateVersions.templateId, templateId)));
+  if (!row) {
+    throw new Error(`rollbackAgentTemplateToVersion: version ${targetVersionId} not found for template ${templateId}`);
   }
+  const target = deserializeVersionRow(row);
 
   // 1. Restore the live template content from the target snapshot.
-  //    Calls updateAgentTemplate directly — does NOT go through save hooks,
-  //    so createAgentTemplateVersionIfChanged is NOT triggered (no new version row).
-  const updated = await updateAgentTemplate(templateId, {
+  //    Does NOT go through save hooks, so createAgentTemplateVersionIfChanged
+  //    is NOT triggered (no new version row).
+  const updated = await _runAgentTemplateUpdate(exec, templateId, {
     name: target.snapshot.name,
-    description: target.snapshot.description ?? undefined,
+    // A field the version does not have is cleared (null), not left as it is (undefined).
+    description: (target.snapshot.description ?? null) as never,
     sourceNl: target.snapshot.sourceNl,
     compiledPlan: target.snapshot.compiledPlan as never,
     inputSchema: target.snapshot.inputSchema as never,
     outputSchema: target.snapshot.outputSchema as never,
     approvalPolicy: target.snapshot.approvalPolicy as never,
     type: ((target.snapshot as { type?: string }).type ?? "leaf") as never,
-    taskSpec: target.snapshot.taskSpec ?? undefined,
+    taskSpec: target.snapshot.taskSpec ?? null,
     // restore LangGraph fields. Use `?? null` (not undefined) so
     // legacy snapshots clear the fields (no accidental retention of stale code).
     lgGraphCode: target.snapshot.lgGraphCode ?? null,
     lgGraphId: target.snapshot.lgGraphId ?? null,
-  });
+  }, undefined);
   if (!updated) throw new Error(`rollbackAgentTemplateToVersion: template ${templateId} not found`);
 
   // 2. Move the current_version_id pointer to the target version.
   //    No new version row — the history stays as-is; only the pointer moves.
   //    (The UI dialog makes this explicit: "the 'current' indicator simply moves to this version.")
-  await db
+  await exec
     .update(agentTemplates)
     .set({ currentVersionId: targetVersionId })
     .where(eq(agentTemplates.id, templateId));
 
-  return { template: updated, restoredVersionId: targetVersionId };
+  return { template: { ...updated, currentVersionId: targetVersionId }, restoredVersionId: targetVersionId };
 }
 
 // ---------------------------------------------------------------------------

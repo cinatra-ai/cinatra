@@ -1,7 +1,8 @@
 {
-  "stage": 5,
+  "stage": 6,
   "note": "Extension values repeated in core on main when the check landed (cinatra#7327, cinatra#8997). Remove entries and lower counts as places go away. See core-declared-value-gate.md.",
   "entries": [
+    {"kind": "family word", "file": "packages/agent-ui-protocol/src/a2ui-translator.ts", "value": "campaign", "count": 1, "issue": "cinatra#5375"},
     {"kind": "model id", "file": "packages/skills/src/llm-matching/constants.ts", "value": "gpt-4o-mini", "count": 1, "issue": "cinatra#5066"},
     {"kind": "skill name", "file": "src/lib/assistant-runtime/cinatra-assistant-sidecar.ts", "value": "blog-content", "count": 1, "issue": "cinatra#4524"},
     {"kind": "skill name", "file": "src/lib/assistant-runtime/cinatra-assistant-sidecar.ts", "value": "chat-assistant-core", "count": 1, "issue": "cinatra#4524"},

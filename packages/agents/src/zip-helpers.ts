@@ -66,18 +66,20 @@ export function readZipFiles(buf: Buffer): Map<string, string> {
   return new Map([...readZipBytes(buf)].map(([name, data]) => [name, data.toString("utf8")]));
 }
 
+/** One entry of an archive's directory, with its external attributes as they are stored. */
+type ZipEntry = { name: string; attributes: number; content: Buffer };
+
 /**
- * The members of an archive byte for byte. Nothing is unpacked here, so a compressed
+ * Every entry of an archive's directory, byte for byte. Nothing is unpacked here, so a compressed
  * member refuses the whole archive instead of passing on its packed bytes.
- * A symlink member is left out: its content is a path, not the file.
  */
-export function readZipBytes(buf: Buffer): Map<string, Buffer> {
-  const result = new Map<string, Buffer>();
+export function readZipEntries(buf: Buffer): ZipEntry[] {
+  const entries: ZipEntry[] = [];
   let eocdOffset = -1;
   for (let i = buf.length - 22; i >= 0; i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { eocdOffset = i; break; }
   }
-  if (eocdOffset < 0) return result;
+  if (eocdOffset < 0) return entries;
   const numEntries = buf.readUInt16LE(eocdOffset + 10);
   const centralDirOffset = buf.readUInt32LE(eocdOffset + 16);
   let pos = centralDirOffset;
@@ -99,9 +101,21 @@ export function readZipBytes(buf: Buffer): Map<string, Buffer> {
           "Only files that are stored without compression can be read. Create the archive again without compression.",
       );
     }
-    const isSymlink = ((buf.readUInt32LE(pos + 38) >>> 16) & 0o170000) === 0o120000;
-    if (!isSymlink) result.set(filename, buf.subarray(dataOffset, dataOffset + compressedSize));
+    const content = buf.subarray(dataOffset, dataOffset + compressedSize);
+    entries.push({ name: filename, attributes: buf.readUInt32LE(pos + 38), content });
     pos += 46 + filenameLen + extraLen + commentLen;
   }
-  return result;
+  return entries;
+}
+
+/**
+ * The members of an archive byte for byte, by name.
+ * A symlink member is left out: its content is a path, not the file.
+ */
+export function readZipBytes(buf: Buffer): Map<string, Buffer> {
+  return new Map(
+    readZipEntries(buf)
+      .filter((entry) => ((entry.attributes >>> 16) & 0o170000) !== 0o120000)
+      .map((entry) => [entry.name, entry.content]),
+  );
 }

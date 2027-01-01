@@ -588,6 +588,26 @@ describe("every other form at a loader is listed, never passed as fine", () => {
     expect(result.notRead).toEqual([{ file: "package.json", line: 1 }]);
   });
 
+  it("stays, with the findings and the hints, below what the caller reads", async () => {
+    const many = (count, value) => Array.from({ length: count }, () => value);
+    const result = {
+      state: "checked",
+      findings: many(499, { rule: "a.rule", severity: "error", file: "a.mjs", message: "m".repeat(1_700), fix: "Correct it." }),
+      hints: many(100, { text: "h".repeat(980) }),
+      notRead: many(200, { file: `${"p".repeat(400)}.mjs`, line: 1 }),
+    };
+    const server = createCheckServer({ run: async () => result, log: () => {} });
+    await new Promise((done) => server.listen(0, "localhost", done));
+    try {
+      const response = await fetch(`http://localhost:${server.address().port}/check`, { method: "POST", body: "x" });
+      const text = await response.text();
+      expect(Buffer.byteLength(text)).toBeLessThan(1024 * 1024);
+      expect(JSON.parse(text).notRead).toHaveLength(200);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+  });
+
   it("stands in the answer of the service", async () => {
     const result = await checkPackage({ bytes: packed({ "register.mjs": "await import(name);" }) });
     expect(result.notRead).toEqual([{ file: "register.mjs", line: 1 }]);

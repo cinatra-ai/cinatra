@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, link, readFile, rm, symlink, writeFile } from "node:fs/
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 import * as tar from "tar";
 import {
   executeMaterializationPlan,
@@ -395,6 +396,24 @@ describe("extractTarballHardened — shared hardened extraction", () => {
     await expect(
       extractTarballHardened({ bytes, destDir: dest, label: "ext@1.0.0", forbidNodeModules: false }),
     ).rejects.toThrow(/max decompression ratio exceeded/);
+  });
+
+  // Parts that another version of the tar library reads in another way.
+  const block = (file: string, linkpath?: string) => {
+    const header = new tar.Header({ path: file, type: "File", size: 0, mode: 0o644, linkpath });
+    header.encode();
+    return header.block!;
+  };
+  // red-first-expect: promise resolved "undefined" instead of rejecting
+  it.each([
+    ["a file with a link name", [block("package/a.js"), block("package/b.js", "package/a.js")], /a link name on an entry that is no link/],
+    ["an entry behind one block of zeros", [block("package/a.js"), Buffer.alloc(512), block("package/b.js")], /an entry behind a block of zeros/],
+  ])("refuses an archive with %s", async (_label, blocks, message) => {
+    const bytes = gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
+    const dest = await tempDir("hx-");
+    await expect(
+      extractTarballHardened({ bytes, destDir: dest, label: "ext@1.0.0", forbidNodeModules: false }),
+    ).rejects.toThrow(message);
   });
 
   it("names EVERY violation in one refusal", async () => {
