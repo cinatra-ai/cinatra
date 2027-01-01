@@ -2,7 +2,7 @@
 import { pathToFileURL } from "node:url";
 
 const policy = {
-  image: "skip_runtime", test: "skip_feedback", "skills-unit": "skip",
+  image: "skip_image", test: "skip_feedback", "skills-unit": "skip",
   "a2a-unit": "skip", "execution-plane-unit": "skip", "package-unit-suites": "skip",
   "hosted-mcp-wire-gate": "skip", "chat-hitl-held-turn-e2e": "skip_runtime",
   "steps-browser": "skip_steps_browser",
@@ -22,6 +22,9 @@ export function prerequisiteFailures(needs) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   let needs;
   try { needs = JSON.parse(process.env.CI_NEEDS ?? "null"); } catch { /* missing is refused */ }
+  if (needs?.detect?.result === "success" && needs.detect.outputs?.tested_in_group === "true") {
+    console.log(`Skipped tests rely on merge group run ${needs.detect.outputs.group_run}.`);
+  }
   const failures = prerequisiteFailures(needs);
   for (const failure of failures) console.error(`::error::${failure}`);
   if (failures.length) process.exit(1);

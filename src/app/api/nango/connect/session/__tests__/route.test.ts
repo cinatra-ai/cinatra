@@ -32,13 +32,13 @@ import { NANGO_SYSTEM_CAPABILITY } from "@cinatra-ai/sdk-extensions/internal";
 import { POST } from "../route";
 
 const handleNangoConnectSessionRequest = vi.fn(async () => ({
-  body: { token: "tok" } as Record<string, unknown>,
+  body: { sessionToken: "tok" } as Record<string, unknown>,
   status: 200,
 }));
 
 function registerNangoSurface() {
   registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
-    packageName: "@cinatra-ai/nango-connector",
+    packageName: "@example/vault-connector",
     impl: {
       isNangoConfigured: () => true,
       getNangoStatus: () => ({ status: "connected", detail: "" }),
@@ -61,7 +61,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   __resetCapabilityRegistry();
   registerNangoSurface();
-  handleNangoConnectSessionRequest.mockResolvedValue({ body: { token: "tok" }, status: 200 } as never);
+  handleNangoConnectSessionRequest.mockResolvedValue({ body: { sessionToken: "tok" }, status: 200 } as never);
   isPlatformAdmin.mockReturnValue(false);
   resolveOrgRoleForSession.mockResolvedValue(undefined);
 });

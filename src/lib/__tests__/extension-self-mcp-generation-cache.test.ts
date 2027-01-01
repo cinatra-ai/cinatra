@@ -23,7 +23,8 @@ vi.mock("@/lib/mcp-server", () => ({
       [
         "echo_primitive",
         {
-          handler: (input: unknown) => ({ structuredContent: input }),
+          // `answer` is the tool's whole answer; anything else comes back as its data.
+          handler: (input: unknown) => (input as { answer?: unknown }).answer ?? ({ structuredContent: input }),
           // cinatra#2817 slice 1 — the capture carries the PLANNED identity, so
           // this stub carries one too: the self-invoker reads the class off the
           // planned entry rather than off a bare declaration field.
@@ -74,6 +75,41 @@ beforeEach(() => {
   __resetActivationGenerationForTests();
 });
 
+// red-first-expect: instead of rejecting
+describe("callHostPrimitive with a tool that answers with an error", () => {
+  const content = [{ type: "text", text: "The mail service refused the message." }];
+
+  it("throws the words of an error that carries no data", async () => {
+    await expect(callHostPrimitive("echo_primitive", { answer: { isError: true, content } })).rejects.toThrow(
+      "The mail service refused the message.",
+    );
+  });
+
+  it("throws every readable text of the error", async () => {
+    const parts = [{ type: "text", text: "" }, { type: "text", text: "Delivery refused" }, { type: "text", text: "Recipient blocked" }];
+    await expect(callHostPrimitive("echo_primitive", { answer: { isError: true, content: parts } })).rejects.toThrow(
+      "Delivery refused\nRecipient blocked",
+    );
+  });
+
+  it.each([["no words", []], ["blank words", [{ type: "text", text: " " }]]])("throws also when the error has %s", async (_name, parts) => {
+    await expect(callHostPrimitive("echo_primitive", { answer: { isError: true, content: parts } })).rejects.toThrow(
+      "the tool answered with an error",
+    );
+  });
+
+  it("returns the data of an error that carries data, as before", async () => {
+    const structuredContent = { error: "refused" };
+    await expect(
+      callHostPrimitive("echo_primitive", { answer: { isError: true, content, structuredContent } }),
+    ).resolves.toEqual(structuredContent);
+  });
+
+  it("returns the words of an answer that is no error, as before", async () => {
+    await expect(callHostPrimitive("echo_primitive", { answer: { content } })).resolves.toBe(content[0]!.text);
+  });
+});
+
 describe("self-MCP handler cache keyed by control-plane generation", () => {
   it("builds the handler map ONCE while the generation is unchanged", async () => {
     await callHostPrimitive("echo_primitive", { a: 1 });
@@ -102,7 +138,6 @@ describe("self-MCP handler cache keyed by control-plane generation", () => {
     expect(out).toEqual({ hello: "world" });
   });
 
-  // red-first-expect: the pass failed under test
   it("does not keep a failed build: the next caller builds again, and that build is kept", async () => {
     buildSpy.mockRejectedValueOnce(new Error("the pass failed under test"));
     await expect(callHostPrimitive("echo_primitive", { a: 1 })).rejects.toThrow("the pass failed under test");

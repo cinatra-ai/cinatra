@@ -1,9 +1,6 @@
-// cinatra#4519. Two connector branches of the plugins registry could not change
-// what a request got and were removed. One loaded a settings-page module that
-// its connector no longer ships, so it answered the same as the default branch.
-// The other sat behind a redirect that the `[apiSlug]` route makes before it
-// calls the registry. Both connectors are served by the generic connector
-// setup route.
+// cinatra#4519. The connector branches of the plugins registry were removed: a
+// connector's setup page is served by the generic connector setup route. One
+// branch stays, because the Email page still links to its address.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
@@ -35,15 +32,18 @@ function switchCaseLabels(code: string): string[] {
 describe("plugins registry: the dead connector branches stay removed", () => {
   const labels = switchCaseLabels(source);
 
-  it("reads the live switch cases", () => {
-    expect(labels).toEqual(expect.arrayContaining(["github", "gmail", "youtube"]));
+  it("keeps the Email page redirect", () => {
+    expect(labels).toContain("gmail");
   });
 
-  it.each(["apollo", "drupal"])("has no switch case for %s", (slug) => {
+  it.each(["apollo", "drupal", "github", "youtube"])("has no switch case for %s", (slug) => {
     expect(labels).not.toContain(slug);
   });
 
-  it.each(["apollo-connector", "drupal-mcp-connector"])("does not name %s", (name) => {
-    expect(source).not.toContain(name);
-  });
+  it.each(["apollo-connector", "drupal-mcp-connector", "github-connector", "youtube-connector"])(
+    "does not name %s",
+    (name) => {
+      expect(source).not.toContain(name);
+    },
+  );
 });

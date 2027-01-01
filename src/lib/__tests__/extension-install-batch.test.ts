@@ -37,6 +37,17 @@ import {
 import type { Actor } from "@cinatra-ai/extension-types";
 import { agentRuntimeNotLoaded } from "../../../packages/agents/src/wayflow-preflight";
 
+// What another server did until this start gets the lock, and whether the lock is held now.
+const turn = vi.hoisted(() => ({ held: false, onTaken: () => {} }));
+vi.mock("@cinatra-ai/agents/materialize-agent-package", async (original) => ({
+  ...await original<typeof import("@cinatra-ai/agents/materialize-agent-package")>(),
+  withGlobalExtensionLifecycleLock: async (run: () => Promise<unknown>) => {
+    turn.onTaken();
+    turn.held = true;
+    try { return await run(); } finally { turn.held = false; }
+  },
+}));
+
 const actor: Actor = { actorType: "human", source: "ui", userId: "u1", orgId: null };
 const ROOT = "@cinatra-ai/root";
 const EMPTY_RELOAD_REPORT = {
@@ -468,6 +479,22 @@ describe("installExtensionWithDependencies — #1039 Option B committed dedupe-u
     expect(h.rowScopedUninstalls).not.toContain("@cinatra-ai/shared");
     // The fresh member IS rolled back.
     expect(h.rowScopedUninstalls).toContain("@cinatra-ai/dep-a");
+  });
+
+  // An installation refuses a member before its first lasting step (cinatra#7013: also one that was not read to the end).
+  // red-first-pin: leaves every version that was installed before when a member is refused: the update of a shared package
+  // red-first-pin: leaves every version that was installed before when a member is refused: a second version beside the first
+  // red-first-pin: leaves every version that was installed before when a member is refused: the update of the root
+  it.each([
+    ["the update of a shared package", [member("@cinatra-ai/dep-a"), member("@cinatra-ai/shared", { action: "update" }), member(ROOT)], "@cinatra-ai/shared"],
+    ["a second version beside the first", [member("@cinatra-ai/dep-a"), member("@cinatra-ai/shared", { action: "install-side-by-side" }), member(ROOT)], "@cinatra-ai/shared"],
+    ["the update of the root", [member("@cinatra-ai/dep-a"), member(ROOT, { action: "update" })], ROOT],
+  ] as Array<[string, PlannedMember[], string]>)("leaves every version that was installed before when a member is refused: %s", async (_what, plan, refused) => {
+    const h = makeHarness({ preInstalled: ["@cinatra-ai/shared", ROOT], plan, installFail: refused });
+    const attempt = installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps);
+    expect(await attempt.then(() => "it installed", (error: unknown) => (error as Error).message)).toContain(refused);
+    expect(h.allRowIds()).toEqual(h.preExistingRowIds);
+    expect(h.rowScopedUninstalls).toEqual(["@cinatra-ai/dep-a"]);
   });
 
   it("the boot sweeper leaves a committed update member untouched (preState.present)", async () => {
@@ -1999,6 +2026,48 @@ describe("installExtensionWithDependencies — #1040 S3 side-by-side members", (
   });
 });
 
+it.each([
+  { found: "ended", undone: 0 },
+  { found: "still open", undone: 1 },
+])("sweepStaleInstallBatches undoes $undone batches when the batch is $found once the start has the lock", async ({ undone }) => {
+  const batch = {
+    batchId: "b-stale", rootPackage: ROOT, orgId: null, phase: "installing", createdAt: "now", updatedAt: "now",
+    members: [{
+      packageName: ROOT, version: "1.0.0", typeId: "connector", status: "installed", action: "install",
+      preState: { present: false }, preRowIds: [], createdRowIds: ["iext_root"],
+    }],
+  } as InstallBatch;
+  let open = [batch];
+  turn.onTaken = () => { open = undone ? [batch] : []; };
+  const heldAtRead: boolean[] = [];
+  const listStale = async () => { heldAtRead.push(turn.held); return open; };
+  const heldAtUndo: boolean[] = [];
+  const uninstallMemberRowScoped = vi.fn(async () => { heldAtUndo.push(turn.held); });
+  const setPhase = vi.fn(async () => { heldAtUndo.push(turn.held); return batch; });
+  const { swept } = await sweepStaleInstallBatches(
+    { olderThanMs: 0 },
+    { listStale, setPhase, updateMember: async () => batch, uninstallMemberRowScoped },
+  );
+  turn.onTaken = () => {};
+  expect({ swept, removed: uninstallMemberRowScoped.mock.calls.length }).toEqual({ swept: undone, removed: undone });
+  expect(setPhase.mock.calls).toEqual(undone ? [["b-stale", "compensated"]] : []);
+  expect(heldAtUndo).toEqual(undone ? [true, true] : []);
+  expect(heldAtRead).toEqual([false, true]);
+});
+
+it("leaves an unfinished batch open for the next start when it gets no turn", async () => {
+  const refused = new Error("no turn");
+  turn.onTaken = () => { throw refused; };
+  const listStale = async () => [{ batchId: "b-stale", members: [] } as unknown as InstallBatch];
+  const setPhase = vi.fn();
+  const updateMember = vi.fn();
+  const uninstallMemberRowScoped = vi.fn();
+  await expect(sweepStaleInstallBatches({ olderThanMs: 0 }, { listStale, setPhase, updateMember, uninstallMemberRowScoped }))
+    .rejects.toBe(refused);
+  turn.onTaken = () => {};
+  for (const write of [setPhase, updateMember, uninstallMemberRowScoped]) expect(write).not.toHaveBeenCalled();
+});
+
 describe("sweepStaleInstallBatches — #1040 S3 side-by-side members", () => {
   function staleBatch(members: InstallBatchMember[]): InstallBatch {
     return {
@@ -2593,5 +2662,40 @@ describe("decideMemberCompensation (cinatra#2415)", () => {
       kind: "refuse",
       reason: "no-durable-provenance",
     });
+  });
+});
+
+describe("what the extension check said of the members of this batch (cinatra#7014)", () => {
+  const check = (total: number) => ({ state: "checked" as const, total, warnings: Array.from({ length: total }, (_, i) => ({ rule: `skill.rule-${i}`, sentence: `What to do about ${i} of ${total}.` })), note: "a note" });
+
+  it("names every member that was installed, updated or put beside another version, and none that was there", async () => {
+    const [OLD, UPDATED, BESIDE] = ["@cinatra-ai/old", "@cinatra-ai/updated", "@cinatra-ai/beside"];
+    const h = makeHarness({
+      preInstalled: [OLD, UPDATED, BESIDE],
+      plan: [
+        member(OLD, { alreadyInstalled: true }),
+        member(UPDATED, { action: "update" }),
+        member(BESIDE, { version: "2.0.0", action: "install-side-by-side" }),
+        member(ROOT),
+      ],
+    });
+    vi.mocked(h.deps.updateMemberPackage).mockResolvedValue(check(1));
+    vi.mocked(h.deps.installMemberSideBySide).mockResolvedValue(check(2));
+    vi.mocked(h.deps.installMember).mockResolvedValue(check(3));
+    const result = await installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps);
+    expect(result.checks).toEqual([
+      { packageName: UPDATED, check: check(1) },
+      { packageName: BESIDE, check: check(2) },
+      { packageName: ROOT, check: check(3) },
+    ]);
+  });
+
+  it("names the package that is updated alone, and says so when its check could not run", async () => {
+    const h = makeHarness({ preInstalled: [ROOT], plan: [member(ROOT, { action: "update" })] });
+    const update = () => installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor, rootAction: "update" }, h.deps);
+    const none = { state: "could-not-run" as const, sentence: "could not run" };
+    vi.mocked(h.deps.updateMemberPackage).mockResolvedValueOnce(check(1)).mockResolvedValueOnce(none);
+    expect((await update()).checks).toEqual([{ packageName: ROOT, check: check(1) }]);
+    expect((await update()).checks).toEqual([{ packageName: ROOT, check: none }]);
   });
 });

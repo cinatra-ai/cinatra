@@ -138,8 +138,8 @@ export async function writeExtensionLifecycleAuditEntry(input: {
 }): Promise<void> {
   const { insertExtensionLifecycleAudit } = await import("@/lib/database");
   // Prefer the actor's userId (set by trustworthy callers — UI form actions
-  // wire session.user.id; MCP registry wires session.user.id from the admin
-  // gate). Fall back to a clearly-marked sentinel "system:<source>" for any
+  // wire session.user.id; the MCP registry wires the caller of the
+  // request). Fall back to a clearly-marked sentinel "system:<source>" for any
   // legacy code path that still constructs an actor without a userId. This
   // avoids a literal "unknown" string masquerading as a real user in audit
   // queries.

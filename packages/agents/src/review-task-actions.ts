@@ -1,8 +1,9 @@
 import "server-only";
+import { choiceRetryPayload } from "./orchestrator-gate-predicate";
 import { randomUUID } from "node:crypto";
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY } from "@/lib/agent-run-token";
 import { GateNotPendingError, PAUSE_SEND_LEASE_SECONDS, RunTransitionError } from "./run-status";
-import { assertNoOpenPublishDecision, publishHoldFault } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, publishHoldFault, runWaitsAtPublishDecision } from "./publish-decision-actions";
 
 import { sql, type SQL } from "drizzle-orm";
 
@@ -32,6 +33,7 @@ import {
 } from "./store";
 import { claimPause, keepSenderAlive, type SenderAliveKeeper } from "./run-pause-claim";
 import {
+  emptyListRetryValue,
   choiceAnswerRefusalForPause,
   DECISION_REFUSAL_PREFIX,
   decisionAnswerRefusalForPause,
@@ -40,7 +42,7 @@ import {
   givePauseBackOnHoldFault,
   settleSendOrDescribe,
 } from "./run-resume-under-claim";
-import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest } from "./agent-run-hitl-prompts";
+import { readDurableHitlGateForContinue, captureHitlPromptForContinue, recordSuccessfulContinue, continueBindingDigest, continueGateDigest, type AnswerGiver } from "./agent-run-hitl-prompts";
 // cinatra#1939 wave 2 (§7.1): the guarded setup-resume writer — the setup-*
 // inputParams-merge + pending_approval->queued CAS now runs inside the org-write
 // kernel guard instead of directly on the module `db` (owner ruling 2026-07-26,
@@ -134,14 +136,11 @@ export function assertSetupValuesMatchDeclaredObjectTypes(
 // ---------------------------------------------------------------------------
 
 /**
- * The values to resume a paused gate with, or `GateAnswerMissingError`
- * (`requireGivenAnswer`, cinatra#5649). Used by the approve core below and by
- * the `agent_run_resume` tool. The question (its schema and the renderer that
- * draws it) is read from the gate row the pause wrote, else from the run's latest
- * interrupt when that names this gate. A gate
- * neither of them holds cannot be read as a question and keeps its values.
+ * The question of a paused gate as the server stored it: its schema and the
+ * renderer that draws it. It is read from the gate row the pause wrote, else from
+ * the run's latest interrupt when that names this gate; null when neither holds it.
  */
-export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T): Promise<T> {
+async function readPausedQuestion(runId: string, reviewTaskId: string): Promise<{ schema: unknown; xRenderer: string } | null> {
   let gate: { schema: unknown; xRenderer: string } | null = null;
   try {
     const stored = await readDurableHitlGateForContinue(runId, reviewTaskId);
@@ -158,6 +157,17 @@ export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: 
       // Neither can be read: the gate cannot be read as a question.
     }
   }
+  return gate;
+}
+
+/**
+ * The values to resume a paused gate with, or `GateAnswerMissingError`
+ * (`requireGivenAnswer`, cinatra#5649), for the `agent_run_resume` tool; the
+ * approve core below reads the question itself. A gate whose question cannot be
+ * read (`readPausedQuestion`) keeps its values.
+ */
+export async function requireAnswerToPausedGate<T>(runId: string, reviewTaskId: string, values: T): Promise<T> {
+  const gate = await readPausedQuestion(runId, reviewTaskId);
   return gate ? (requireGivenAnswer(gate.schema, values, gate.xRenderer) as T) : values;
 }
 
@@ -276,6 +286,9 @@ export async function approveReviewTaskInternal(
   schemaSnapshot?: Record<string, unknown> | null,
   actorContext?: PrimitiveActorContext,
   roleHints?: ActorRoleHints,
+  options?: { readListAgain: true },
+  /** cinatra#6472: only an entry that a person in Cinatra answers through says `person`. */
+  answeredBy: AnswerGiver = "service",
 ): Promise<void> {
   // When an `actorContext` is supplied the helper is reached from a
   // caller-class-only authenticated entry point (the A2A resume route), so it
@@ -362,6 +375,7 @@ export async function approveReviewTaskInternal(
     // enqueue. A null run throws a 404-shaped AuthzError so a caller-class
     // principal cannot probe foreign setup-<runId> ids via the error text.
     await enforceResumeAccess(run);
+    if (options?.readListAgain) throw new GateNotPendingError({ runId, currentStatus: run?.status ?? "unknown", message: "No list to read" });
     if (!run) {
       throw new Error(`[approveReviewTaskInternal] run ${runId} not found (setup path)`);
     }
@@ -376,6 +390,19 @@ export async function approveReviewTaskInternal(
         runId,
         currentStatus: run.status,
         message: `Setup approval rejected: run ${runId} is not pending_approval (current status: ${run.status})`,
+      });
+    }
+
+    // cinatra#6469: the status alone does not say that the run waits at its setup. A run that waits for the review of its
+    // output, or at a publish decision, asks no setup question: only that review or that decision lets it go on.
+    const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
+    const waitsElsewhere = isParkedOnProducedReview(run)
+      || await runWaitsAtPublishDecision(run).catch((err: unknown) => { throw publishHoldFault(err); });
+    if (waitsElsewhere) {
+      throw new GateNotPendingError({
+        runId,
+        currentStatus: run.status,
+        message: `Setup approval rejected: run ${runId} does not wait at its setup (current status: ${run.status})`,
       });
     }
 
@@ -788,6 +815,7 @@ export async function approveReviewTaskInternal(
       runId,
       inputParamsMerge,
       sessionAuthorityFromResolvedRole(run.orgId, setupRole),
+      { readAt: { pauseGeneration: run.pauseGeneration } },
     );
 
     // cinatra#3585 — A FRESH JOB ID PER CONFIRMATION, NEVER ONE A RUN CAN
@@ -948,6 +976,16 @@ export async function approveReviewTaskInternal(
         message: `WayFlow approval rejected: run ${run.id} is not pending_approval (status: ${run.status})`,
       });
     }
+    // A run that waits for the review of its output still names the task of its last question. That question is answered,
+    // and only the review lets the run go on. A run parked after this read has another pause generation: the claim refuses it.
+    const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
+    if (isParkedOnProducedReview(run)) {
+      throw new GateNotPendingError({
+        runId: run.id,
+        currentStatus: run.status,
+        message: `WayFlow approval rejected: gate ${taskId} on run ${run.id} is no longer the pause the run waits at`,
+      });
+    }
     // cinatra#2485 C — same install-scope gate as the setup- branch above, and
     // needed for the same reason: clearing this gate resumes the paused flow via
     // a DIRECT WayFlow `sendTask`, so it touches neither layer-2 chokepoint.
@@ -1003,10 +1041,16 @@ export async function approveReviewTaskInternal(
     }
     const resumeAuthority = sessionAuthorityFromResolvedRole(run.orgId, resumeRole);
 
+    if (options?.readListAgain) {
+      const text = await emptyListRetryValue(run, taskId, template.approvalPolicy?.steps);
+      if (text === null) throw new GateNotPendingError({ runId: run.id, currentStatus: run.status, message: "No list to read" });
+      values = choiceRetryPayload(text);
+    }
     // A question that has fields is never resumed as an approval without its
     // answer (cinatra#5649): refused here, before the gate is claimed, nothing
     // is recorded or sent and the question stays open.
-    values = await requireAnswerToPausedGate(run.id, reviewTaskId, values);
+    const question = await readPausedQuestion(run.id, reviewTaskId);
+    if (question) values = requireGivenAnswer(question.schema, values, question.xRenderer);
 
     // -------------------------------------------------------------------
     // THE GATE IS DECIDED ONCE (cinatra#3423).
@@ -1066,18 +1110,6 @@ export async function approveReviewTaskInternal(
     // userResponse wins over approvalNote when both are present — once a renderer
     // opts into structured round-trip, the JSON payload is the canonical message
     // and any free-text note must be embedded INSIDE the JSON.
-    //
-    // The WayFlow user envelope is the canonical wire format for a
-    // structured-form submission that ALSO carries artifact attachments:
-    //   userResponse = JSON.stringify({ text: string, attachments?: LlmAttachmentRef[] })
-    // The sendTask.parts payload below STAYS text-only by A2A design; the
-    // envelope rides as the text content. WayFlow's agent_loader.py is
-    // expected to forward this body verbatim to /api/llm-bridge with
-    // body.user_envelope=true so the bridge opt-in parser extracts the
-    // embedded attachments and the LLM sees only `text`. Without that
-    // downstream flag the bridge passes the JSON
-    // string through VERBATIM — that is the byte-identical legacy
-    // invariant, NOT a bug.
     const valuesObj =
       values && typeof values === "object" && !Array.isArray(values)
         ? (values as { userResponse?: unknown; approvalNote?: unknown })
@@ -1117,7 +1149,7 @@ export async function approveReviewTaskInternal(
     // Extract structured submission payload: a named single text answer under
     // its field (cinatra#4244), else parsed userResponse JSON, else values minus
     // userResponse, else null. The resume text above is unchanged by this.
-    const submittedValues = readWayflowSubmittedValues(values);
+    const submittedValues = readWayflowSubmittedValues(values, question);
 
     // THE CLAIM IS RELEASED WHEN THE ANSWER NEVER LEAVES (cinatra#3423).
     //
@@ -1267,9 +1299,8 @@ export async function approveReviewTaskInternal(
         }
       }
 
-      // UNCONDITIONAL write. Empty `message` is allowed (column NOT NULL accepts
-      // ""). Bare-approval flagged excluded=true.
-      capturedPromptId = await captureHitlPromptForContinue({
+      // A bare approval is recorded with excluded=true. An automatic read is no answer and is not recorded.
+      capturedPromptId = options?.readListAgain ? null : await captureHitlPromptForContinue({
         runId: run.id,
         agentId: template.packageName,
         stepKey: taskId,
@@ -1277,6 +1308,7 @@ export async function approveReviewTaskInternal(
         submittedValues,                                // null when no structured payload at all
         schemaSnapshot: schemaSnapshot ?? null,
         excluded: trimmedNote.length === 0,             // Pattern 4(b): autosave skips bare-approval rows
+        answeredBy,
       }).catch((e) => {
         // The first argument of a console call is a CONSTANT: a caller-derived
         // value in it is read as a format string, not as text (cinatra#3423).

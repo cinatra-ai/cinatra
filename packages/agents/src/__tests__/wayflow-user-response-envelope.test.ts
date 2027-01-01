@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
   wrapUserResponseWithAttachments,
-  tryParseWrappedUserResponse,
 } from "../wayflow-user-response-envelope";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 
@@ -239,119 +238,8 @@ describe("validation gate", () => {
   });
 });
 
-describe("tryParseWrappedUserResponse (strict bridge-rejection mirror)", () => {
-  it("round-trips a wrapped envelope BYTE-EXACTLY back to the sanitized refs", () => {
-    const wrapped = wrapUserResponseWithAttachments("hello", [REF_A, REF_B]);
-    const back = tryParseWrappedUserResponse(wrapped.userResponse);
-    expect(back).not.toBeNull();
-    expect(back!.text).toBe("hello");
-    expect(back!.attachments).toHaveLength(2);
-    // Exact shape — every field on the wrap side comes back.
-    expect(back!.attachments[0]).toEqual({
-      artifactId: "art-a",
-      representationRevisionId: "rep-a",
-      digest: "sha256:aaa",
-      mime: "application/pdf",
-      originKind: "upload",
-      filename: "deck.pdf",
-      title: "deck.pdf",
-      size: 4096,
-    });
-    expect(back!.attachments[1]).toEqual({
-      artifactId: "art-b",
-      representationRevisionId: "rep-b",
-      digest: "sha256:bbb",
-      mime: "image/png",
-      originKind: "email_attachment",
-    });
-  });
-
-  it("returns null for legacy plain text (NOT an envelope)", () => {
-    expect(tryParseWrappedUserResponse("[Approved by operator]")).toBeNull();
-    expect(
-      tryParseWrappedUserResponse(JSON.stringify({ campaignId: "c1" })),
-    ).toBeNull();
-  });
-
-  it("returns null for malformed JSON / missing required `text`", () => {
-    expect(tryParseWrappedUserResponse("{not json")).toBeNull();
-    // text missing → required field → null
-    expect(
-      tryParseWrappedUserResponse(JSON.stringify({ attachments: [] })),
-    ).toBeNull();
-    // attachments non-array → null
-    expect(
-      tryParseWrappedUserResponse(JSON.stringify({ text: "x", attachments: "not-array" })),
-    ).toBeNull();
-  });
-
-  it("bridge accepts text-only envelope (attachments OPTIONAL): tryParse mirrors this with attachments:[]", () => {
-    const back = tryParseWrappedUserResponse(JSON.stringify({ text: "x" }));
-    expect(back).toEqual({ text: "x", attachments: [] });
-    const back2 = tryParseWrappedUserResponse(
-      JSON.stringify({ text: "y", attachments: [] }),
-    );
-    expect(back2).toEqual({ text: "y", attachments: [] });
-  });
-
-  it("STRICT: rejects an envelope with top-level extra fields", () => {
-    const payload = JSON.stringify({
-      text: "x",
-      attachments: [REF_A],
-      smuggled: true,
-    });
-    expect(tryParseWrappedUserResponse(payload)).toBeNull();
-  });
-
-  it("STRICT: rejects attachments.length > 20", () => {
-    const many = Array.from({ length: 21 }, (_, i) => ({
-      ...REF_A,
-      artifactId: `art-${i}`,
-    }));
-    const payload = JSON.stringify({ text: "x", attachments: many });
-    expect(tryParseWrappedUserResponse(payload)).toBeNull();
-  });
-
-  it("STRICT: a single invalid ref FAILS THE WHOLE PARSE (no silent filter)", () => {
-    const payload = JSON.stringify({
-      text: "x",
-      attachments: [REF_A, { artifactId: "no-rest-of-fields" }],
-    });
-    expect(tryParseWrappedUserResponse(payload)).toBeNull();
-  });
-
-  it("STRICT: ref with UNKNOWN keys → null (refSchema.strict() rejection)", () => {
-    const badRef = { ...REF_A, smuggled: "x" };
-    const payload = JSON.stringify({ text: "x", attachments: [badRef] });
-    expect(tryParseWrappedUserResponse(payload)).toBeNull();
-  });
-
-  it("STRICT: ref with present-but-invalid `size` (-1) → null (bridge `.nonnegative()` rejection)", () => {
-    const badRef = { ...REF_A, size: -1 };
-    const payload = JSON.stringify({ text: "x", attachments: [badRef] });
-    expect(tryParseWrappedUserResponse(payload)).toBeNull();
-  });
-
-  it("STRICT: ref with present-but-invalid `title` (non-string) → null", () => {
-    const badRef = { ...REF_A, title: 42 };
-    const payload = JSON.stringify({ text: "x", attachments: [badRef] });
-    expect(tryParseWrappedUserResponse(payload)).toBeNull();
-  });
-
-  it("STRICT: ref with present-but-invalid `filename` (non-string) → null", () => {
-    const badRef = { ...REF_A, filename: false };
-    const payload = JSON.stringify({ text: "x", attachments: [badRef] });
-    expect(tryParseWrappedUserResponse(payload)).toBeNull();
-  });
-
-  it("STRICT: omitted optional fields (size/title/filename undefined) → still accepted", () => {
-    const payload = JSON.stringify({
-      text: "x",
-      attachments: [REF_B], // REF_B has no title/filename/size
-    });
-    const back = tryParseWrappedUserResponse(payload);
-    expect(back).not.toBeNull();
-    expect(back!.attachments).toHaveLength(1);
-    expect(back!.attachments[0].artifactId).toBe("art-b");
+describe("the module writes and does not read (cinatra#7570)", () => {
+  it("exports the writer only: no check takes an answer's text apart", async () => {
+    expect(Object.keys(await import("../wayflow-user-response-envelope"))).toEqual(["wrapUserResponseWithAttachments"]);
   });
 });

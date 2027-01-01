@@ -129,7 +129,7 @@ describe("markFirstPublishedIfCurrentScope", () => {
 
   it("does NOT freeze when the published package belongs to a different scope", () => {
     vi.mocked(readMetadataValueFromDatabase).mockReturnValue(PRE_PUBLISH_IDENTITY);
-    markFirstPublishedIfCurrentScope("@cinatra-ai/email-outreach-agent");
+    markFirstPublishedIfCurrentScope("@example/outreach-agent");
     expect(vi.mocked(writeMetadataValueToDatabase)).not.toHaveBeenCalled();
   });
 

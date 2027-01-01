@@ -10,7 +10,6 @@ const insert = vi.hoisted(() => vi.fn<(row: Record<string, unknown>) => Promise<
 vi.mock("../../../packages/metric-cost-api/src/store", () => ({ insertUsageEvent: insert }));
 vi.mock("../../../packages/metric-cost-api/src/pricing", () => ({
   computeLlmCostUsd: () => 1,
-  computeApolloCostUsd: () => 1,
   computeImageCostUsd: () => 1,
 }));
 
@@ -42,7 +41,21 @@ const forged = {
   costUsd: -5,
   idempotencyKey: "raw-key",
 };
-const apollo = {
+const llm = {
+  source: "llm",
+  provider: "@acme/model-connector",
+  model: "acme-large",
+  operation: "generate",
+  agentLabel: null,
+  inputTokens: 1,
+  outputTokens: 1,
+  cachedInputTokens: 0,
+  reasoningOutputTokens: 0,
+  idempotencyKey: "llm-1",
+  occurredAt: at,
+};
+/** An event kind of one connector that the SDK still declares. */
+const former = {
   source: "apollo",
   operation: "people_search",
   agentLabel: null,
@@ -61,7 +74,7 @@ async function rowsFor(event: unknown, after?: () => void) {
   emitUsage(event as HostUsageEvent);
   after?.();
   await new Promise((resolve) => setTimeout(resolve, 20));
-  emitUsage({ ...apollo, idempotencyKey: "marker" } as HostUsageEvent);
+  emitUsage({ ...llm, idempotencyKey: "marker" } as HostUsageEvent);
   await vi.waitFor(() => expect(insert.mock.lastCall?.[0].idempotencyKey).toBe("marker"));
   return insert.mock.calls.map(([row]) => row).slice(0, -1);
 }
@@ -93,7 +106,8 @@ describe("the ledger rows an extension can cause", () => {
     ["the host's own source", forged],
     ["core's knowledge graph source", { ...forged, source: "graphiti" }],
     ["a name every object has", { ...forged, source: "constructor" }],
-    ["an object that prints as a declared source", { ...apollo, source: new String("apollo") }],
+    ["the source of an event kind of one connector", former],
+    ["an object that prints as a declared source", { ...llm, source: new String("llm") }],
     ["no source", { ...forged, source: undefined }],
   ])("an event with %s stores no row and is counted", async (_what, event) => {
     expect(await rowsFor(event)).toEqual([]);
@@ -117,13 +131,13 @@ describe("the ledger rows an extension can cause", () => {
   it("a source that changes after the check is not believed", async () => {
     let reads = 0;
     const turning = Object.defineProperty({ ...forged }, "source", {
-      get: () => (reads++ === 0 ? "apollo" : "extension-service"),
+      get: () => (reads++ === 0 ? "llm" : "extension-service"),
     });
-    expect((await rowsFor(turning)).map((row) => row.source)).toEqual(["apollo"]);
+    expect((await rowsFor(turning)).map((row) => row.source)).toEqual(["llm"]);
 
     insert.mockClear();
-    const changed: Record<string, unknown> = { ...apollo };
+    const changed: Record<string, unknown> = { ...llm };
     const rows = await rowsFor(changed, () => Object.assign(changed, forged));
-    expect(rows.map((row) => row.source)).toEqual(["apollo"]);
+    expect(rows.map((row) => row.source)).toEqual(["llm"]);
   });
 });

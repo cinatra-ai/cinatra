@@ -18,7 +18,9 @@
 //   node scripts/extensions/inventory.mjs --check    # exit 1 on real drift (see decision table); exit 0 when no baseline yet
 //   node scripts/extensions/inventory.mjs --print     # print summary only, write nothing
 
-import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync } from "node:fs";
+import { builtInConnectorDescriptors } from "./lib/built-in-connectors.mjs";
+import { CONNECTOR_DESCRIPTORS } from "../../packages/connectors-catalog/src/descriptors.mjs";
+import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // The HOST-SERVED module id, imported from its ONE definition (the client-bundle
@@ -46,10 +48,7 @@ const EXT_ROOT = process.env.CINATRA_INVENTORY_EXT_ROOT
   ? join(process.env.CINATRA_INVENTORY_EXT_ROOT)
   : join(REPO_ROOT, "extensions");
 
-// No in-tree-exempt extensions: anthropic-connector is un-exempt — extractable
-// like every other connector. (The exemption only ever made sense for the
-// VENDORED `extensions/anthropics/skills` bundle, not the connector.) The set is
-// kept (empty) so `inTreeExempt` stays a real flag.
+// No extension is exempt from the inventory.
 const IN_TREE_EXEMPT = new Set([]);
 
 function readJson(p) {
@@ -83,12 +82,19 @@ export function stripComments(text) {
 // ---------------------------------------------------------------------------
 // 1. Connector tool-prefix catalog (agent -> connector inference source)
 // ---------------------------------------------------------------------------
-async function loadConnectorCatalog() {
-  const descMod = await import(
-    join(REPO_ROOT, "packages/connectors-catalog/src/descriptors.mjs")
-  );
+export function loadConnectorCatalog(entries) {
+  const records = entries.map(({ pkgPath, dir }) => {
+    const { name, cinatra } = readJson(pkgPath);
+    return {
+      packageName: name,
+      kind: cinatra?.kind,
+      hasSetupPage: existsSync(join(dir, "src/setup-page.tsx")),
+      uiSurface: cinatra?.uiSurface,
+      connectorConnectionDeclaration: cinatra,
+    };
+  });
   const prefixToPackage = [];
-  for (const d of descMod.CONNECTOR_DESCRIPTORS ?? []) {
+  for (const d of [...CONNECTOR_DESCRIPTORS, ...builtInConnectorDescriptors(records)]) {
     for (const prefix of d.mcpPrimitivePrefixes ?? []) {
       // A connector descriptor carries `packageId` (never `packageName`).
       if (prefix) prefixToPackage.push({ prefix, packageName: d.packageId });
@@ -98,7 +104,7 @@ async function loadConnectorCatalog() {
   prefixToPackage.sort((a, b) => b.prefix.length - a.prefix.length);
   return {
     prefixToPackage,
-    primitiveOverrides: deriveFacadePrimitiveOverrides(listExtensions()),
+    primitiveOverrides: deriveFacadePrimitiveOverrides(entries),
   };
 }
 
@@ -501,8 +507,7 @@ function stripVersionRange(spec) {
 /**
  * The extension universe the HOST DECLARES in its root package.json — the union
  * of the dev clone-back set (`cinatra.devExtensions`), the prod acquisition set
- * (`cinatra.extensions`), the locked system set (`cinatra.systemExtensions`) and
- * the vendored bundles (`cinatra.vendoredSkillBundles[].packageName`).
+ * (`cinatra.extensions`), and the locked system set (`cinatra.systemExtensions`).
  *
  * Why the scan needs it (cinatra#2543): `extensions/` is gitignored and populated
  * by a clone-back step (`cinatra instance setup` / `syncCinatraDevExtensions`)
@@ -541,11 +546,6 @@ export function readDeclaredExtensionUniverse(rootPkg) {
   }
   if (Array.isArray(cin.extensions)) cin.extensions.forEach(add);
   if (Array.isArray(cin.systemExtensions)) cin.systemExtensions.forEach(add);
-  if (Array.isArray(cin.vendoredSkillBundles)) {
-    for (const b of cin.vendoredSkillBundles) {
-      if (b && typeof b === "object" && !Array.isArray(b)) add(b.packageName);
-    }
-  }
   return names;
 }
 
@@ -586,15 +586,6 @@ export function assertDeclarationShapes(rootPkg) {
       }
     }
   }
-  if (cin.vendoredSkillBundles !== undefined && !Array.isArray(cin.vendoredSkillBundles)) {
-    problems.push("cinatra.vendoredSkillBundles must be an array");
-  } else if (Array.isArray(cin.vendoredSkillBundles)) {
-    for (const [i, b] of cin.vendoredSkillBundles.entries()) {
-      if (!isPlain(b) || typeof b.packageName !== "string" || b.packageName.trim().length === 0) {
-        problems.push(`cinatra.vendoredSkillBundles[${i}] must be an object with a non-empty packageName`);
-      }
-    }
-  }
   if (problems.length > 0) {
     throw new Error(
       `[extension-inventory] malformed root package.json extension declarations (they decide which on-disk packages become generated data):\n  - ${problems.join("\n  - ")}`,
@@ -602,7 +593,7 @@ export function assertDeclarationShapes(rootPkg) {
   }
   if (readDeclaredExtensionUniverse(rootPkg).size === 0) {
     throw new Error(
-      "[extension-inventory] root package.json declares no extension universe (cinatra.devExtensions / .extensions / .systemExtensions / .vendoredSkillBundles are all empty) — refusing to classify the on-disk tree",
+      "[extension-inventory] root package.json declares no extension universe (cinatra.devExtensions / .extensions / .systemExtensions are all empty) — refusing to classify the on-disk tree",
     );
   }
 }
@@ -667,10 +658,6 @@ function partitionExtensionDirs() {
     else undeclared.push({ ...e, name });
   }
   return { declared, undeclared };
-}
-
-function listExtensions() {
-  return partitionExtensionDirs().declared;
 }
 
 // ---------------------------------------------------------------------------
@@ -794,8 +781,8 @@ export function dependencyRoleProblem(dep) {
 // 4. Build
 // ---------------------------------------------------------------------------
 export async function buildInventory() {
-  const catalog = await loadConnectorCatalog();
   const { declared: raw, undeclared: undeclaredExtensionDirs } = partitionExtensionDirs();
+  const catalog = loadConnectorCatalog(raw);
   const allNames = new Set(
     raw.map((e) => {
       try {

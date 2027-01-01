@@ -99,6 +99,7 @@ const holdSpy = vi.hoisted(() =>
 );
 vi.mock("../run-produced-review-hold", () => ({
   holdRunForProducedReview: holdSpy,
+  isParkedOnProducedReview: vi.fn(() => false),
   releaseHeldRun: vi.fn(async () => ({ released: false, reason: "not-parked" })),
   readGateRunOwner: vi.fn(async () => null),
   listReleasableHeldRuns: vi.fn(async () => []),
@@ -318,5 +319,7 @@ describe("agent_run_resume at a step that declares a decision (cinatra#6390)", (
   it("sends exactly one declared answer", async () => {
     await resume(JSON.stringify({ decision: "reject", note: "Wrong rows" })).catch(() => undefined);
     expect(sendTaskSpy).toHaveBeenCalledTimes(1);
+    const { isParkedOnProducedReview } = await import("../run-produced-review-hold");
+    expect(isParkedOnProducedReview).toHaveBeenCalled();
   });
 });

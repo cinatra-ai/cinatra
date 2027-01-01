@@ -94,6 +94,11 @@ const storeMock = vi.hoisted(() => {
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
 
 vi.mock("@/lib/authz/audit", () => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit" })) }));
+// cinatra#8895 — the limits on submissions have their own test, on Postgres.
+const limitsMock = vi.hoisted(() => ({
+  startSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
+}));
+vi.mock("@/lib/extension-submission-limits", () => limitsMock);
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
   readConnectorConfigFromDatabase: vi.fn(() => state.config),
@@ -201,9 +206,9 @@ const sourceTools = vi.hoisted(() => ({
 vi.mock("../mcp/handlers", () => ({ createAgentBuilderPrimitiveHandlers: () => sourceTools }));
 
 import {
-  handleAgentCreationRequestPropose,
+  handleAgentCreationRequestPropose as proposeHandler,
   handleAgentCreationRequestDecide,
-  handleAgentCreationRequestEdit,
+  handleAgentCreationRequestEdit as editHandler,
   proposalBuildLimits,
 } from "../mcp/agent-creation-request-handlers";
 import { admitLocalRegistryPackage, instanceLocalRegistry } from "@/lib/extension-trust-config";
@@ -216,8 +221,12 @@ import {
   resolveMaxSatisfyingVersion,
 } from "@cinatra-ai/registries";
 import { InMemoryExtensionUpdateReadModelStore } from "@cinatra-ai/registries/src/update-read-model";
-import { buildMarketplaceSyncDeps } from "@/lib/marketplace-sync-deps";
 import { createNotificationForRecipient } from "@cinatra-ai/notifications/server";
+import { eachCheckRunsOnce } from "./each-check-runs-once";
+
+const atItsCost = eachCheckRunsOnce(limitsMock.startSubmissionCheck, reviewMock.handleAgentCreationReview);
+const handleAgentCreationRequestPropose = atItsCost(proposeHandler);
+const handleAgentCreationRequestEdit = atItsCost(editHandler);
 
 // ---------------------------------------------------------------------------
 // The local registry, served in this process.
@@ -368,8 +377,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     state.rows.clear();
     state.metadata.clear();
     state.config = { allowSelfApproval: false };
-    // The limits' holds live in this process; a refused filing's run is kept in the metadata store.
-    globalThis.__cinatraAgentCreationInFlight?.clear();
     state.token = "fixture-token";
     registry.packages.clear();
     registry.tarballs.clear();
@@ -491,17 +498,10 @@ describe("agent creation: built in a private folder, published under `proposed`,
 
   // cinatra#6341 — a blocker of the fixed rule check stops the filing itself.
   const ruleBlocker = {
-    source: "agent-lint-policy", severity: "blocker", code: "OAS-RUNTIME-003", message: "a step reads an input nobody gives",
+    source: "rule-check", severity: "blocker", code: "OAS-RUNTIME-003", message: "a step reads an input nobody gives",
   };
   const reviewWith = (report: { blockers?: unknown[]; warnings?: unknown[] }) =>
     reviewMock.handleAgentCreationReview.mockResolvedValue({ blockers: [], warnings: [], suggestions: [], findings: [], ...report } as never);
-  // The refused filings' review runs of one author, as the metadata store keeps them.
-  const blockedRunsOf = (actor: Record<string, unknown>) =>
-    (state.metadata.get(
-      `agent_creation_blocked_review_runs:${JSON.stringify([actor.organizationId, actor.userId])}`,
-    ) ?? []) as string[];
-  const heldCalls = () => globalThis.__cinatraAgentCreationInFlight?.size ?? 0;
-
   it("a proposal whose creation review found a blocker of its fixed rule check is not filed: no row, no notification, nothing published", async () => {
     reviewWith({ blockers: [ruleBlocker] });
 
@@ -519,34 +519,27 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(storeMock.decideAgentCreationRequestCas).not.toHaveBeenCalled();
     expect(registry.puts).toEqual([]);
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
-    // Each refused review run is kept in the shared metadata store, none only in this process.
-    expect(blockedRunsOf(author)).toHaveLength(1);
-    expect(blockedRunsOf(admin)).toHaveLength(1);
-    expect(heldCalls()).toBe(0);
   });
 
-  it("a refused filing's review run still counts after a restart: the review limit then refuses the next proposal", async () => {
-    state.config = { allowSelfApproval: false, maxReviewsPerAuthorPerWindow: 1 };
-    reviewWith({ blockers: [ruleBlocker] });
-
-    const blocked = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
-    expect(blocked.code).toBe("review_blocked");
-
-    // A fresh process: no hold of this process is left.
-    globalThis.__cinatraAgentCreationInFlight = undefined;
+  // That a check stays counted over a restart is proven on Postgres (extension-submission-limits-8895.integration.test.ts).
+  it("a proposal over a limit is answered with the refusal, and nothing reaches the registry (cinatra#8895)", async () => {
+    const reached = { code: "extension_submission_limit_reached", limit: "openPerPerson", max: 1, error: "reached" };
     reviewWith({});
-    const next = (await propose(proposal("lantern-notes-agent", "0.1.0"), author)) as Answer & { limit?: string };
-
-    expect(next.code).toBe("agent_creation_limit_reached");
-    expect(next.limit).toBe("maxReviewsPerAuthorPerWindow");
-    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(1);
-    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
+    limitsMock.startSubmissionCheck.mockResolvedValueOnce(reached);
+    const atTheStart = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    storeMock.createAgentCreationRequest.mockReturnValueOnce(reached as never);
+    const atTheWrite = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    expect([atTheStart, atTheWrite]).toEqual([reached, reached]);
     expect(registry.puts).toEqual([]);
+
+    // Control: the same proposal with room is published.
+    await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    expect(registry.puts).toHaveLength(1);
   });
 
   it("a proposal with warnings and review-agent advice only is filed and published", async () => {
     reviewWith({
-      warnings: [{ source: "agent-lint-policy", severity: "warning", code: "step_description_missing", message: "a step has no description" }],
+      warnings: [{ source: "rule-check", severity: "warning", code: "step_description_missing", message: "a step has no description" }],
       blockers: [{ source: "agent-security-reviewer", severity: "blocker", code: "SEC-ADVICE", message: "consider a narrower tool list" }],
     });
 
@@ -577,8 +570,6 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(state.rows.get(id)!.status).toBe("rejected");
     expect(Object.keys(packument("@fixture-ns/lantern-notes-agent")!.versions)).toEqual(["0.1.0"]);
     expect(createNotificationForRecipient).not.toHaveBeenCalled();
-    expect(blockedRunsOf(author)).toHaveLength(1);
-    expect(heldCalls()).toBe(0);
 
     reviewWith({});
     const edited = await edit("0.2.0");
@@ -593,7 +584,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     const out = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
     const id = out.structuredContent!.request!.id as string;
     await decide(state.rows.get(id)!, "reject", admin);
-    reviewMock.handleAgentCreationReview.mockClear();
+    const reviews = reviewMock.handleAgentCreationReview.mock.calls.length;
 
     const sameVersion = (await handleAgentCreationRequestEdit(call("agent_creation_request_edit", {
       id, oas: lanternFlow("lantern-notes-agent-v2"),
@@ -607,7 +598,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
     }, author))) as Answer;
 
     expect(edited.structuredContent?.buildError).toBeUndefined();
-    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(2);
+    expect(reviewMock.handleAgentCreationReview).toHaveBeenCalledTimes(reviews + 2);
     const row = state.rows.get(id)!;
     expect(row.packageVersion).toBe("0.2.0");
     expect(row.publishResult).toMatchObject({
@@ -630,6 +621,27 @@ describe("agent creation: built in a private folder, published under `proposed`,
     expect(decided.code).toBe("proposal_build_failed");
     expect(state.rows.get(row.id as string)!.status).toBe("proposed");
     expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+  });
+
+  it("a model step whose need cannot be read is a build error that names its place (cinatra#7022)", async () => {
+    const input = proposal("lantern-notes-agent", "0.1.0");
+    const flow = input.oas as { nodes: unknown[]; control_flow_connections: unknown[]; $referenced_components: Record<string, unknown> };
+    flow.nodes.push({ $component_ref: "ask" });
+    flow.control_flow_connections = [["start", "ask"], ["ask", "end"]].map(([from, to]) => (
+      { component_type: "ControlFlowEdge", name: `${from}-${to}`, from_node: { $component_ref: from }, to_node: { $component_ref: to } }
+    ));
+    flow.$referenced_components.ask = {
+      component_type: "ApiNode", id: "ask", name: "ask", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", http_method: "POST", inputs: [], outputs: [],
+      data: { agent_id: "lantern", cinatra_llm: { capabilityRequired: "media-input" } },
+    };
+
+    const out = await propose(input, author);
+
+    expect(out.structuredContent?.buildError).toMatchObject({
+      code: "proposal_build_failed",
+      error: expect.stringContaining("$.$referenced_components.ask.data.cinatra_llm.capabilityRequired"),
+    });
+    expect(registry.puts).toEqual([]);
   });
 
   it("a proposal may name every type of license, except one that needs an acknowledgement and an unclear one (cinatra#6986)", async () => {
@@ -686,36 +698,32 @@ describe("agent creation: built in a private folder, published under `proposed`,
   });
 
   it("an unapproved and a rejected proposal are not listed, swept or resolved; an approved one is", async () => {
-    vi.stubEnv("MARKETPLACE_SYNC_WORKER_TOKEN", "fixture-sync-token");
-    try {
-      await propose(proposal("pending-notes-agent", "0.1.0"), author);
-      const rejected = await propose(proposal("rejected-notes-agent", "0.1.0"), author);
-      await decide(rowOf(rejected), "reject", admin);
-      const approved = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
-      await decide(rowOf(approved), "approve", admin);
-      expect([...registry.packages.keys()].sort()).toEqual([
-        "@fixture-ns/lantern-notes-agent", "@fixture-ns/pending-notes-agent", "@fixture-ns/rejected-notes-agent",
-      ]);
+    await propose(proposal("pending-notes-agent", "0.1.0"), author);
+    const rejected = await propose(proposal("rejected-notes-agent", "0.1.0"), author);
+    await decide(rowOf(rejected), "reject", admin);
+    const approved = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
+    await decide(rowOf(approved), "approve", admin);
+    expect([...registry.packages.keys()].sort()).toEqual([
+      "@fixture-ns/lantern-notes-agent", "@fixture-ns/pending-notes-agent", "@fixture-ns/rejected-notes-agent",
+    ]);
 
-      // The registry list tool and the administration page (listAgentPackages).
-      const agents = await listAgentPackages({ limit: 100, viewerScope: "@fixture-ns" }, registryConfig());
-      expect(agents.map((a) => a.packageName)).toEqual(["@fixture-ns/lantern-notes-agent"]);
-      // The administration page's catalog and the Extensions page (listExtensionPackages).
-      const extensions = await listExtensionPackages({ limit: 500 }, registryConfig());
-      expect(extensions.map((e) => [e.packageName, e.packageVersion])).toEqual([["@fixture-ns/lantern-notes-agent", "0.1.0"]]);
-      // The marketplace catalog sweep.
-      const sweep = await buildMarketplaceSyncDeps({ updateReadModelStore: new InMemoryExtensionUpdateReadModelStore() });
-      expect(await sweep!.verdaccioPackageNames()).toEqual(["@fixture-ns/lantern-notes-agent"]);
-      await expect(sweep!.getPackageSource("@fixture-ns/pending-notes-agent")).rejects.toThrow(/no resolvable version/);
-      // An install by name or by range.
-      expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/pending-notes-agent", range: "*" }, registryConfig())).toBeNull();
-      expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "*" }, registryConfig())).toBe("0.1.0");
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    // The registry list tool and the administration page (listAgentPackages).
+    const agents = await listAgentPackages({ limit: 100, viewerScope: "@fixture-ns" }, registryConfig());
+    expect(agents.map((a) => a.packageName)).toEqual(["@fixture-ns/lantern-notes-agent"]);
+    // The administration page's catalog and the Extensions page (listExtensionPackages).
+    const extensions = await listExtensionPackages({ limit: 500 }, registryConfig());
+    expect(extensions.map((e) => [e.packageName, e.packageVersion])).toEqual([["@fixture-ns/lantern-notes-agent", "0.1.0"]]);
+    // The hourly run that stores the newest version of each package.
+    const { buildMarketplaceSyncDeps } = await import("@/lib/marketplace-sync-deps");
+    const newest = await buildMarketplaceSyncDeps({ updateReadModelStore: new InMemoryExtensionUpdateReadModelStore() });
+    expect((await newest!.newestVersions()).map((e) => [e.packageName, e.latestVersion])).toEqual([["@fixture-ns/lantern-notes-agent", "0.1.0"]]);
+    // An install by name or by range.
+    expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/pending-notes-agent", range: "*" }, registryConfig())).toBeNull();
+    expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/rejected-notes-agent", range: "*" }, registryConfig())).toBeNull();
+    expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "*" }, registryConfig())).toBe("0.1.0");
   });
 
-  it("a package with a newer proposed version lists and resolves its approved version only", async () => {
+  it("a package with a newer proposed version lists, resolves and stores its approved version only", async () => {
     const first = await propose(proposal("lantern-notes-agent", "0.1.0"), author);
     await decide(rowOf(first), "approve", admin);
     await propose(proposal("lantern-notes-agent", "0.2.0"), { ...author, userId: "user-ember" });
@@ -726,6 +734,58 @@ describe("agent creation: built in a private folder, published under `proposed`,
     const agents = await listAgentPackages({ limit: 100, viewerScope: "@fixture-ns" }, registryConfig());
     expect(agents.map((a) => a.packageVersion)).toEqual(["0.1.0"]);
     expect(await resolveMaxSatisfyingVersion({ packageName: "@fixture-ns/lantern-notes-agent", range: "^0.1.0 || ^0.2.0" }, registryConfig())).toBe("0.1.0");
+    // The hourly run that stores the newest version of each package.
+    const { buildMarketplaceSyncDeps } = await import("@/lib/marketplace-sync-deps");
+    const { runMarketplaceSync } = await import("../../../marketplace-sync/src");
+    const store = new InMemoryExtensionUpdateReadModelStore();
+    const run = await runMarketplaceSync((await buildMarketplaceSyncDeps({ updateReadModelStore: store }))!);
+    expect(run).toEqual({ total: 1, stored: 1, failures: [] });
+    expect((await store.read(["@fixture-ns/lantern-notes-agent"])).get("@fixture-ns/lantern-notes-agent")?.latestVersion).toBe("0.1.0");
+  });
+
+  it("the hourly run stores the private package of this instance's approved vendor, and no other private one", async () => {
+    // The own package takes the real road to its approval and is then marked private.
+    const own = "@fixture-ns/lantern-notes-agent";
+    await decide(rowOf(await propose(proposal("lantern-notes-agent", "0.1.0"), author)), "approve", admin);
+    const approved = packument(own)!.versions["0.1.0"] as { cinatra?: Record<string, unknown> };
+    approved.cinatra = { ...approved.cinatra, origin: { visibility: "private", scope: "@fixture-ns" } };
+    const seed = (slug: string, visibility: string, version = "1.4.0", scope = "@other-ns", name = `@other-ns/${slug}`) => {
+      registry.packages.set(name, {
+        name,
+        versions: { [version]: { name, version, cinatra: { kind: "agent", sdkAbiRange: "^2.4.0", origin: { visibility, scope } } } },
+        "dist-tags": { latest: version },
+      });
+      return name;
+    };
+    const foreign = seed("foreign-private-agent", "private");
+    // Another vendor's package that says it belongs to this one.
+    const posing = seed("posing-private-agent", "private", "1.4.0", "@fixture-ns");
+    // A private package whose name shows no vendor, and that names none.
+    const unowned = seed("", "private", "1.4.0", "", "unowned-private-agent");
+    const open = seed("public-agent", "public");
+    const { buildMarketplaceSyncDeps } = await import("@/lib/marketplace-sync-deps");
+    const { runMarketplaceSync } = await import("../../../marketplace-sync/src");
+    const storedFor = async (identity: Record<string, unknown>, afterTheListing = () => {}) => {
+      identityMock.readInstanceIdentity.mockReturnValue(identity as never);
+      const store = new InMemoryExtensionUpdateReadModelStore();
+      const deps = (await buildMarketplaceSyncDeps({ updateReadModelStore: store }))!;
+      const newestVersions = async () => {
+        const listed = await deps.newestVersions();
+        afterTheListing();
+        return listed;
+      };
+      await runMarketplaceSync({ ...deps, newestVersions });
+      return Object.fromEntries([...(await store.read([own, foreign, posing, unowned, open])).values()].map((entry) => [entry.packageName, [entry.latestVersion, entry.latestSdkAbiRange]]));
+    };
+    try {
+      expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "approved", vendorScope: "@fixture-ns" })).toEqual({ [own]: ["0.1.0", expect.stringMatching(/^\^\d+$/)], [open]: ["1.4.0", "^2.4.0"] });
+      // A name that this instance only chose, without an approved vendor, opens no private package.
+      expect(await storedFor({ instanceNamespace: "fixture-ns", vendorState: "applied" })).toEqual({ [open]: ["1.4.0", "^2.4.0"] });
+      // A package that turns private during the run: what is stored is the version whose visibility was checked.
+      expect(await storedFor({ instanceNamespace: "fixture-ns" }, () => seed("public-agent", "private", "2.0.0"))).toEqual({ [open]: ["1.4.0", "^2.4.0"] });
+    } finally {
+      identityMock.readInstanceIdentity.mockReturnValue({ instanceNamespace: "fixture-ns" });
+    }
   });
 
   it("a name check that cannot read gives the member a neutral refusal", async () => {
@@ -949,6 +1009,7 @@ describe("agent creation: built in a private folder, published under `proposed`,
         template: template as never,
         version: { id: "v1", templateId: "tpl-lantern", versionNumber: 1, contentHash: "abcdef0123456789", snapshot: {}, createdAt: new Date() } as never,
         semver: "1.2.0",
+        license: "MIT",
         packageName: "@fixture-ns/lantern-courier-agent",
         title: "Lantern courier",
         changelog: null,
@@ -961,8 +1022,8 @@ describe("agent creation: built in a private folder, published under `proposed`,
     );
 
     expect(result.published).toBe(true);
-    // The package a template publish builds names no license, so it is never recorded.
-    expect(result.checkRefusal).toMatchObject({ code: "license_refused" });
+    // The package states its license, so the check before a record passes.
+    expect(result.checkRefusal).toBeNull();
     const { createHash } = await import("node:crypto");
     const received = Buffer.from(registry.tarballs.get("@fixture-ns/lantern-courier-agent-1.2.0.tgz")!, "base64");
     expect(result.integrity).toBe(`sha512-${createHash("sha512").update(received).digest("base64")}`);

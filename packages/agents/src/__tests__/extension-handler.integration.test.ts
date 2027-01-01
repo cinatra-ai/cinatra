@@ -36,6 +36,9 @@ vi.mock("@cinatra-ai/skills", () => ({
 vi.mock("@/lib/agent-assigned-skills-store", () => ({
   deleteAssignedSkillsForAgentPackage: vi.fn(async () => ({ deletedCount: 0 })),
 }));
+vi.mock("@/lib/agent-assigned-context-store", () => ({
+  deleteAssignedContextForAgentPackage: async () => ({ removed: [] }),
+}));
 
 vi.mock("@cinatra-ai/registries", () => {
   class PluginDependencyCycleError extends Error {
@@ -193,7 +196,7 @@ describe("createAgentExtensionHandler", () => {
 
     await handler.uninstall(mockRef, mockActor);
 
-    expect(deleteAgentTemplate).toHaveBeenCalledWith("tpl-999");
+    expect(deleteAgentTemplate).toHaveBeenCalledWith("tpl-999", { withRecords: true });
     expect(deleteAgentSkillsForSlugs).toHaveBeenCalled();
     expect(callOrder).toEqual(["skills", "template"]);
   });

@@ -40,7 +40,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "@/lib/cinatra-toast";
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
-import { AlertCircle, ArrowRight, Check, Info, Loader2, Pause, X } from "lucide-react";
+import { ArrowRight, Check, Info, Loader2, OctagonXIcon, Pause, X } from "lucide-react";
 
 import {
   Stepper,
@@ -114,10 +114,10 @@ import {
   LIFECYCLE_VIEW_SCHEMA_VERSION,
 } from "./review-gate-card";
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
 import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
-import { GateBoxContext, GateContinueHoldContext, readGateBox, RendererFloorReportContext, SchemaOnlyFloorRenderer, useGateBoxSlot, useGateRendererFloor } from "./schema-field-renderer";
+import { GateBoxContext, GateContinueHoldContext, readGateBox, SchemaOnlyFloorRenderer, useGateBoxSlot } from "./schema-field-renderer";
 // Wrap the legacy `userResponse` text with the WayFlow `user_envelope`
 // shape when paperclip attachments are pending. Refs persist attachments
 // captured at Suggest time; consumed at gate Continue.
@@ -151,6 +151,7 @@ import {
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
   readSchemaFieldGate,
+  nameTypedText,
 } from "./hitl-gate-submit";
 import { readPassthroughStepRefusal } from "./run-status";
 // `resolveFieldLabel` joins it for cinatra#3532 fix leg 3: the answered step
@@ -171,7 +172,7 @@ import {
 } from "./run-surface-status";
 import { useRunRowWatch } from "./use-run-row-watch";
 import type { LlmAttachmentRef } from "@cinatra-ai/llm";
-import { continueAwaitsAPick, fieldRendererRegistry } from "./field-renderer-registry";
+import { fieldRendererRegistry } from "./field-renderer-registry";
 import type { FieldRendererContext, FieldRendererProps } from "./field-renderer-registry";
 import {
   ARTIFACT_REVIEW_REDIRECT_RENDERER_ID,
@@ -404,7 +405,7 @@ function SpinnerCard({
         })()}
         {progressError && (
           <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
+            <OctagonXIcon className="h-4 w-4" />
             <AlertDescription>{progressError}</AlertDescription>
           </Alert>
         )}
@@ -706,6 +707,7 @@ function HitlApprovalCard({
   onApproved,
   onApproveRejected,
   onApprovalSubmitted,
+  onAutomaticRead,
   onSetupAnswerAccepted,
   embedMode = false,
   surfaces,
@@ -723,6 +725,7 @@ function HitlApprovalCard({
   templateName: string;
   onApproved?: () => void;
   onApproveRejected?: () => void;
+  onAutomaticRead?: () => void;
   /** Called after the approval API call succeeds. Receives the submitted payload,
    *  the schema, and the xRenderer so the stepper can immediately populate the
    *  replay map without waiting for a DB refetch. */
@@ -803,9 +806,6 @@ function HitlApprovalCard({
   // only for non-null keys, so a transient null changes nothing.
   const bufferKey =
     interruptContext != null ? hitlGateIdentityKey(interruptContext) : null;
-  // cinatra#3035: the mounted gate renderer reports here when it settles on the
-  // floor, for this gate only: a later gate reads its own hold from its first frame.
-  const [rendererFloored, setRendererFloored] = useGateRendererFloor(bufferKey);
   const [prevBufferKey, setPrevBufferKey] = useState<string | null>(null);
   if (bufferKey !== null && bufferKey !== prevBufferKey) {
     setPrevBufferKey(bufferKey);
@@ -1105,14 +1105,8 @@ function HitlApprovalCard({
       approvedAt: new Date().toISOString(),
     };
     nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
-    // Renderer-specific approvalNote lifts (setup-form /
-    // scrape-schema-review / final-list-review) — snapshot exactly what was
-    // approved at this gate for the downstream continuation. Shared with
-    // agentic-run-panel via ./hitl-gate-submit.
-    const approvalNoteLift = liftRendererApprovalNote(
-      interruptContext.xRenderer,
-      answered,
-    );
+    // Only a declared setup form adds an empty approval note.
+    const approvalNoteLift = liftRendererApprovalNote(interruptContext.xRenderer);
     nextBuffered = { ...nextBuffered, ...approvalNoteLift };
     // #817: context-selector gate — synthesize the selection envelope when the
     // renderer emitted none (zero-candidate slot; /api/context-finalize would
@@ -1189,6 +1183,11 @@ function HitlApprovalCard({
   // Continue, and its answer goes through the same approval as the Continue.
   const gateSurface = selectGateSurface({ runId, gate: interruptContext, surfaces });
   const sendGateSurfaceAnswer = async (send: GateSurfaceSend) => {
+    if (send.automatic) {
+      const outcome = await readListAgain(interruptContext.reviewTaskId).catch(() => null);
+      if (outcome?.ok) onAutomaticRead?.();
+      return;
+    }
     if (!(await checkRunName())) return;
     onApproved?.();
     setIsApproving(true);
@@ -1407,7 +1406,7 @@ function HitlApprovalCard({
       // that is not finite) is refused here, the card stays, nothing is sent.
       let gatePayload: Record<string, unknown>;
       try {
-        gatePayload = buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
+        gatePayload = nameTypedText(interruptContext, buildSchemaFieldGatePayload({ schema: interruptContext.schema, next }));
       } catch (err) {
         toast.error(gateSubmitFailureText(err));
         return;
@@ -1563,7 +1562,6 @@ function HitlApprovalCard({
         {RendererComponent && !isGenericObjectSchema && !fallbackGateIsMalformed ? (
           <GateContinueHoldContext.Provider value={fallbackGateAsksForFields}>
           <GateBoxContext.Provider value={isSetupGateTaskId(interruptContext.reviewTaskId) ? null : putGateBox}>
-          <RendererFloorReportContext.Provider value={setRendererFloored}>
           <GateValidityOwner
             renderer={RendererComponent}
             store={gateValidity}
@@ -1642,13 +1640,8 @@ function HitlApprovalCard({
                           approved: true,
                           approvedAt: new Date().toISOString(),
                         };
-                        // Renderer approvalNote lift — for the grouped-setup
-                        // path only the `:setup-form` suffix matches (the
-                        // other lifted renderers are never grouped-setup).
-                        const groupedLift = liftRendererApprovalNote(
-                          interruptContext.xRenderer,
-                          nextBuffered,
-                        );
+                        // Only a declared setup form adds an empty approval note.
+                        const groupedLift = liftRendererApprovalNote(interruptContext.xRenderer);
                         approvalPayload = withAnswer(approvalPayload) as Record<string, unknown>;
                         if (groupedLift) {
                           approvalPayload = { ...approvalPayload, ...groupedLift };
@@ -1759,7 +1752,6 @@ function HitlApprovalCard({
                 : undefined
             }
           />
-          </RendererFloorReportContext.Provider>
           </GateBoxContext.Provider>
           </GateContinueHoldContext.Provider>
         ) : !isGenericObjectSchema ? (
@@ -1784,19 +1776,16 @@ function HitlApprovalCard({
 
         {showContinueButton && (
           <div className="flex justify-end pt-2 border-t border-line">
-            {/* cinatra#3380: held while the gate's declared renderer value is unwritten.
-                cinatra#3035: held while a gate whose kind declares the hold has no pick. */}
+            {/* cinatra#3380: held while the gate's declared renderer value is unwritten. */}
             <Button
               size="sm"
               // Unavailable while the gate's renderer reports its value
               // unsendable (cinatra#3562), while the gate's declared renderer
-              // value is unwritten (cinatra#3380), or while a gate whose kind
-              // declares the hold has no pick (cinatra#3035).
+              // value is unwritten (cinatra#3380).
               disabled={
                 isApproving ||
                 gateReportedInvalid ||
-                continueAwaitsRendererValue ||
-                (!rendererFloored && continueAwaitsAPick(entry, bufferedHitlValue))
+                continueAwaitsRendererValue
               }
               onClick={handleContinue}
               className="gap-1.5"
@@ -2852,7 +2841,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // transitions (i.e. user just submitted a HITL gate; the new row landed in
   // agent_run_hitl_prompts). This keeps same-session UX fresh without an
   // in-memory ref overlay.
-  const prevInterruptRef = useRef<unknown>(null);
+  const prevInterruptRef = useRef<typeof effectiveInterruptContext>(null);
   useEffect(() => {
     const prev = prevInterruptRef.current;
     prevInterruptRef.current = effectiveInterruptContext;
@@ -2986,10 +2975,6 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     return activeStep;
   })();
 
-  const spinnerLabel =
-    stepperSteps.find((s) => s.index === spinnerStepIndex)?.label ??
-    `Step ${spinnerStepIndex}`;
-
   // ---------------------------------------------------------------------------
   // Pause / Resume wiring
   // ---------------------------------------------------------------------------
@@ -3067,38 +3052,6 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status, effectiveInterruptContext === null]);
-
-  // ---------------------------------------------------------------------------
-  // Progress message — shown below spinner label in SpinnerCard
-  // ---------------------------------------------------------------------------
-  const spinnerStepData = stepperSteps.find(s => s.index === spinnerStepIndex);
-  const subAgentRaw = spinnerStepData?.childAgentPackageName?.split("/").pop() ?? null;
-  // "email-outreach-agent" → "email outreach agent"
-  const subAgentName = subAgentRaw
-    ? subAgentRaw.replace(/-agent$/, "").replace(/-/g, " ")
-    : null;
-
-  const progressMessage = (() => {
-    if (isPaused) return "Agent paused at current step.";
-    if (awaitingNextStep) return "Processing response…";
-    if (status === "queued" || status === "pending_input") return "Queueing agent…";
-    if (status === "pending_approval" && effectiveInterruptContext === null) {
-      return "Processing response…";
-    }
-    if (status === "running") {
-      if (elapsed < 5) {
-        return subAgentName ? `Spawning ${subAgentName}…` : "Starting agent…";
-      }
-      if (elapsed < 20) {
-        return subAgentName ? `${subAgentName} is running…` : "Agent is running…";
-      }
-      if (elapsed < 60) {
-        return subAgentName ? `${subAgentName} still running…` : "Still running…";
-      }
-      return "This is taking a while — still running…";
-    }
-    return null;
-  })();
 
   // ---------------------------------------------------------------------------
   // State-discriminated card — ORDER MATTERS (Pitfall 8): check stopped FIRST.
@@ -3331,6 +3284,45 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // The read alone decides it, never also this panel's status (the agentic panel's rule: the decision is written before
   // the run's status moves, so a `running` status beside a `pending` read is the same pause).
   const parkedAtPublishGate = publishGateIsOpen(publishRead, status);
+  // THE NAME OF THE STEP THAT RUNS, NEVER A NUMBER (cinatra#7954). A listed step has the name of the list. After "Allow"
+  // the run works on the allowed step, which is no entry of the list, so from then on neither the title nor the message
+  // of the box names a listed step. Without a name the title reads "Running" or "Paused" by the same local state as the
+  // icon, message and button, so they agree between a click on Pause or Resume and the stream's answer.
+  const listedStep =
+    publishRead.state?.state === "approved" ? undefined : stepperSteps.find((s) => s.index === spinnerStepIndex);
+  const spinnerLabel = listedStep?.label.trim() || (isPaused && !isResuming ? "Paused" : "Running");
+
+  // ---------------------------------------------------------------------------
+  // Progress message — shown below spinner label in SpinnerCard
+  // ---------------------------------------------------------------------------
+  const subAgentRaw = listedStep?.childAgentPackageName?.split("/").pop() ?? null;
+  // "email-outreach-agent" → "email outreach agent"
+  const subAgentName = subAgentRaw
+    ? subAgentRaw.replace(/-agent$/, "").replace(/-/g, " ")
+    : null;
+
+  const progressMessage = (() => {
+    if (isPaused) return "Agent paused at current step.";
+    if (awaitingNextStep) return "Processing response…";
+    if (status === "queued" || status === "pending_input") return "Queueing agent…";
+    if (status === "pending_approval" && effectiveInterruptContext === null) {
+      return "Processing response…";
+    }
+    if (status === "running") {
+      if (elapsed < 5) {
+        return subAgentName ? `Spawning ${subAgentName}…` : "Starting agent…";
+      }
+      if (elapsed < 20) {
+        return subAgentName ? `${subAgentName} is running…` : "Agent is running…";
+      }
+      if (elapsed < 60) {
+        return subAgentName ? `${subAgentName} still running…` : "Still running…";
+      }
+      return "This is taking a while — still running…";
+    }
+    return null;
+  })();
+
   // THE DECIDE DOOR (cinatra#4758) for this panel's transport: Allow and Do not allow go live for a reader who may decide.
   const publishDecide = usePublishDecisionDecide(ambientLifecycleAuth);
   // Keyed by the run alone under this panel's own `run_card` declaration; it draws nothing with no decision.
@@ -3449,6 +3441,10 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         isFirstStep={isFirstHitlStep}
         templateId={templateId}
         templateName={templateName}
+        onAutomaticRead={() => {
+          if (prevInterruptRef.current?.reviewTaskId === effectiveInterruptContext.reviewTaskId) setAwaitingNextStep(true);
+          if (!embedMode) router.refresh();
+        }}
         onApproved={() => setAwaitingNextStep(true)}
         onApproveRejected={() => setAwaitingNextStep(false)}
         onSetupAnswerAccepted={(gateKey, answer) => {
@@ -3666,7 +3662,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   let rightColumn: ReactNode;
   if (devActiveChild) {
     rightColumn = (
-      <div className="flex flex-col gap-3 rounded-card border border-warning/30 bg-warning/10 p-3 text-warning">
+      <div className="flex flex-col gap-3 rounded-2xl border border-warning/30 bg-warning/10 p-3 text-warning">
         <div className="flex items-center justify-between text-xs font-medium">
           <span>
             Dev preview · <span className="font-semibold">{devActiveChild.label}</span>
@@ -3708,7 +3704,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     );
   } else if (devLoading) {
     rightColumn = (
-      <div className="flex items-center gap-3 rounded-card border border-warning/30 bg-warning/10 p-6 text-warning">
+      <div className="flex items-center gap-3 rounded-2xl border border-warning/30 bg-warning/10 p-6 text-warning">
         <LoadingSpinner className="h-5 w-5" />
         <span className="text-sm">Starting dev preview…</span>
       </div>

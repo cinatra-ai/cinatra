@@ -111,7 +111,7 @@ const TYPES: Record<string, { identityKey?: (data: Record<string, unknown>) => s
   [CONNECTOR_RECORD]: { identityKey: keyOf },
 };
 
-type FixtureRow = { id: string; type: string; data: unknown; runId: string | null; orgId: string | null };
+type FixtureRow = { version: number; id: string; type: string; data: unknown; runId: string | null; orgId: string | null };
 type FixtureRun = { id: string; orgId: string; parentRunId: string | null; startedByRunId?: string | null; inputParams?: unknown };
 
 const RUNS: Record<string, FixtureRun> = {
@@ -122,21 +122,23 @@ const RUNS: Record<string, FixtureRun> = {
 };
 
 const ROWS: FixtureRow[] = [
-  { id: "obj-own", type: RECORD, data: { key: "k-own" }, runId: RUN.id, orgId: ORG },
-  { id: "obj-parent", type: RECORD, data: { key: "k-parent" }, runId: PARENT_RUN, orgId: ORG },
-  { id: "obj-unrelated", type: RECORD, data: { key: "k-x" }, runId: UNRELATED_RUN, orgId: ORG },
+  { id: "obj-own", type: RECORD, version: 7, data: { key: "k-own" }, runId: RUN.id, orgId: ORG },
+  { id: "obj-parent", type: RECORD, version: 7, data: { key: "k-parent" }, runId: PARENT_RUN, orgId: ORG },
+  { id: "obj-unrelated", type: RECORD, version: 7, data: { key: "k-x" }, runId: UNRELATED_RUN, orgId: ORG },
   {
     id: "obj-foreign-ancestor",
     type: RECORD,
+    version: 7,
     data: { key: "k-y" },
     runId: FOREIGN_GRANDPARENT_RUN,
     orgId: ORG,
   },
-  { id: "obj-other-org", type: RECORD, data: { key: "k-z" }, runId: RUN.id, orgId: OTHER_ORG },
-  { id: "obj-no-run", type: RECORD, data: { key: "k-n" }, runId: null, orgId: ORG },
+  { id: "obj-other-org", type: RECORD, version: 7, data: { key: "k-z" }, runId: RUN.id, orgId: OTHER_ORG },
+  { id: "obj-no-run", type: RECORD, version: 7, data: { key: "k-n" }, runId: null, orgId: ORG },
   {
     id: "obj-large",
     type: RECORD,
+    version: 7,
     data: { text: "x".repeat(EXTENSION_ARTIFACT_CONTENT_MAX_BYTES) },
     runId: RUN.id,
     orgId: ORG,
@@ -362,16 +364,19 @@ describe("CASE 4 — a save whose type gives the record no identity of its own i
 describe("CASE 5 — a read returns one object only when the object's run is the bound run or one of its ancestors", () => {
   const REFUSAL = (id: string) => new RegExp(`^extension_tool: objects\\.read: ${id} `);
 
+  // red-first-expect: to deeply equal
   it("returns an object of the bound run and an object of its parent run", async () => {
     const h = harness();
     await expect(h.port.read({ objectId: "obj-own" })).resolves.toEqual({
       objectId: "obj-own",
       type: RECORD,
+      version: 7,
       data: { key: "k-own" },
     });
     await expect(h.port.read({ objectId: "obj-parent" })).resolves.toEqual({
       objectId: "obj-parent",
       type: RECORD,
+      version: 7,
       data: { key: "k-parent" },
     });
     // The row is read in the run's own organisation, under the run's actor.
@@ -420,7 +425,7 @@ describe("CASE 5 — a read returns one object only when the object's run is the
     };
     const loop = harness({
       runs: looping,
-      rows: [{ id: "obj-far", type: RECORD, data: {}, runId: "run-never", orgId: ORG }],
+      rows: [{ id: "obj-far", type: RECORD, version: 7, data: {}, runId: "run-never", orgId: ORG }],
     });
     await expect(loop.port.read({ objectId: "obj-far" })).rejects.toThrow(REFUSAL("obj-far"));
     expect(loop.readRun.mock.calls.length).toBeLessThan(10);
@@ -432,8 +437,8 @@ describe("CASE 5 — a read returns one object only when the object's run is the
       chain[`run-up-${i}`] = { id: `run-up-${i}`, orgId: ORG, parentRunId: `run-up-${i + 1}` };
     }
     const rows = [
-      { id: "obj-near", type: RECORD, data: {}, runId: "run-up-16", orgId: ORG },
-      { id: "obj-beyond", type: RECORD, data: {}, runId: "run-up-17", orgId: ORG },
+      { id: "obj-near", type: RECORD, version: 7, data: {}, runId: "run-up-16", orgId: ORG },
+      { id: "obj-beyond", type: RECORD, version: 7, data: {}, runId: "run-up-17", orgId: ORG },
     ];
     const deep = harness({ runs: chain, rows });
     await expect(deep.port.read({ objectId: "obj-near" })).resolves.toMatchObject({ objectId: "obj-near" });
@@ -603,7 +608,7 @@ describe("a run that another run started reads the records of its starter that i
   const STARTERS_STARTER = "run-fixture-starters-starter";
   const SIBLING = "run-fixture-sibling";
   const FOREIGN_STARTER = "run-fixture-foreign-starter";
-  const row = (id: string, runId: string, orgId = ORG): FixtureRow => ({ id, type: RECORD, data: { key: id }, runId, orgId });
+  const row = (id: string, runId: string, orgId = ORG): FixtureRow => ({ id, type: RECORD, version: 7, data: { key: id }, runId, orgId });
   const rows = [
     row("obj-task", STARTER), row("obj-task-2", STARTER), row("obj-of-starters-parent", STARTERS_PARENT),
     row("obj-of-starters-starter", STARTERS_STARTER), row("obj-of-sibling", SIBLING), row("obj-of-foreign-run", FOREIGN_STARTER),
@@ -623,13 +628,12 @@ describe("a run that another run started reads the records of its starter that i
   const everyId = { ids: rows.map((entry) => entry.id) };
 
   // Fails when the starter is not admitted at all, or when only the top level of the inputs is read.
-  // red-first-expect: promise rejected "ExtensionToolRefusal: extension_tool
   it.each([
     ["at the top", { task: "obj-task" }],
     ["inside a list of the inputs", { work: { tasks: [{ id: "obj-other" }, { id: "obj-task" }] } }],
   ])("reads the record its inputs name %s", async (_where, inputs) => {
     const h = started(inputs);
-    await expect(h.port.read({ objectId: "obj-task" })).resolves.toEqual({ objectId: "obj-task", type: RECORD, data: { key: "obj-task" } });
+    await expect(h.port.read({ objectId: "obj-task" })).resolves.toEqual({ objectId: "obj-task", type: RECORD, version: 7, data: { key: "obj-task" } });
     expect(h.audit.mock.calls.map(([event]) => event.decision)).toEqual(["allowed"]);
     expect(h.readRun.mock.calls.filter(([id]) => id === RUN.id)).toHaveLength(1);
   });

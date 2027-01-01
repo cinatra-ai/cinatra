@@ -35,6 +35,8 @@
 //     connector's declared connection fields on installed_extension (additive,
 //     ships with migrations/core/core__0145).
 
+import { everyNewProcess } from "@/lib/agent-run-created-at-schema";
+
 /** DDL for the admin-approved `extension_capability_ownership_grant` table +
  * its anti-squat partial unique indexes. Spread into
  * `buildCreateStoreSchemaQueries`. */
@@ -175,7 +177,9 @@ export function versionIdentitySchemaQueries(schemaName: string): { text: string
     // — the COALESCE floor '0.0.0' for those is LOAD-BEARING (a NULL version
     // could never satisfy the NOT NULL identity column).
     { text: `ALTER TABLE "${q}"."installed_extension" ADD COLUMN IF NOT EXISTS version text` },
+    everyNewProcess(
     { text: `UPDATE "${q}"."installed_extension" SET version = COALESCE(source->>'version', '0.0.0') WHERE version IS NULL` },
+    ),
     { text: `ALTER TABLE "${q}"."installed_extension" ALTER COLUMN version SET NOT NULL` },
     // is_default: NOT NULL DEFAULT true self-backfills every existing row to the
     // default (each is the sole row for its identity today — see the one-default
@@ -220,6 +224,9 @@ export function versionIdentitySchemaQueries(schemaName: string): { text: string
     // be admitted — defeating the single-anchor invariant. The '0.0.0' floor
     // preserves it and matches the installed_extension floor.
     { text: `ALTER TABLE "${q}"."extension_install_ops" ADD COLUMN IF NOT EXISTS version text NOT NULL DEFAULT '0.0.0'` },
+    // cinatra#7137: the `cinatra.category` of the journaled version, written beside its digest. An empty
+    // column means that the version states no category.
+    { text: `ALTER TABLE "${q}"."extension_install_ops" ADD COLUMN IF NOT EXISTS category jsonb` },
     { text: `DROP INDEX IF EXISTS "${q}".extension_install_ops_one_finalized` },
     { text: `DROP INDEX IF EXISTS "${q}".extension_install_ops_one_finalized_global` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS extension_install_ops_one_finalized_v

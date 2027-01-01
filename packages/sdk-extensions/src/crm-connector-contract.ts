@@ -68,6 +68,15 @@ export interface CrmConnector {
   /** Stable provider id, e.g. "twenty" */
   providerId: string;
 
+  /**
+   * The workspace the connection reaches now, by the id the CRM itself gives
+   * it: opaque, stable, and never an address or a name, which two workspaces can
+   * share. Asked before every write, so it must not be remembered across a
+   * change of the connection. Throws when the CRM does not name exactly one.
+   * Absent on a provider whose CRM has no workspaces (cinatra#7129).
+   */
+  describeWorkspace?(): Promise<{ workspaceId: string }>;
+
   // ----- Contact (cinatra: contact ↔ Twenty: Person) -----
 
   /** crm_contact_search */

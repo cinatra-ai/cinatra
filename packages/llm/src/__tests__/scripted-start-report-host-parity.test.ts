@@ -52,7 +52,7 @@ function sink(): Emitted & {
 }
 
 const START_SENTENCE =
-  "Dispatched `@cinatra-ai/blog-draft-writer-agent` " +
+  "Dispatched `@cinatra-ai/draft-writer-agent` " +
   "(runId: `06a703fe-e779-4ba5-852c-73c41c513924`, status: `queued`). " +
   "The run is queued and will start on its own.";
 
@@ -78,7 +78,7 @@ const WIDGET_REFUSAL_ANSWER = JSON.stringify({ ok: false, message: REFUSAL });
 const CHAT_REFUSAL_ANSWER = JSON.stringify({ error: REFUSAL });
 
 const DRIVING_SENTENCE =
-  "use @cinatra-ai/blog-draft-writer-agent to draft a short post about retrieval augmented generation";
+  "use @cinatra-ai/draft-writer-agent to draft a short post about retrieval augmented generation";
 
 async function chatLine(answer: string): Promise<Emitted> {
   const s = sink();

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { writeDefaultLlmProviderToDatabase } from "@/lib/database";
 import { logAuditEventStrict } from "@/lib/authz/audit";
 import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
-import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
+import { defaultCapableProviders, type LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 
 // ---------------------------------------------------------------------------
 // Single chokepoint for mutating the GLOBAL default LLM provider.
@@ -19,6 +19,11 @@ import type { LlmProvider } from "@cinatra-ai/agents/llm-provider-policy";
 //      the resolved actor. Callers that have not resolved an actor fail closed.
 //   2. Strict audit BEFORE the write. If the audit insert throws we propagate
 //      and DO NOT write — no unaudited privileged mutation.
+//   3. The provider's connector is ACTIVE and declares it as a possible default
+//      (cinatra#5115). Asked before the audit, and again right before the write,
+//      because the connector can stop while the audit row is written. The boot
+//      arm below does not ask: `pnpm provision:dev-instance` runs in a process
+//      of its own, in which no connector is active.
 //
 // The provider value itself is still validated by the caller and re-validated
 // by `writeDefaultLlmProviderToDatabase` — the authoritative fail-closed sink,
@@ -44,11 +49,23 @@ export class DefaultLlmProviderAuditError extends Error {
   }
 }
 
+export class DefaultLlmProviderNotActiveError extends Error {
+  constructor() {
+    super("The provider was not changed: its connector is not installed or active.");
+    this.name = "DefaultLlmProviderNotActiveError";
+  }
+}
+
+function assertConnectorActive(provider: LlmProvider): void {
+  if (!defaultCapableProviders().includes(provider)) throw new DefaultLlmProviderNotActiveError();
+}
+
 /**
  * Authorize (platform-admin), strict-audit, then write the global default LLM
- * provider. Throws `DefaultLlmProviderAuthzError` for a non-platform actor and
- * `DefaultLlmProviderAuditError` if the pre-write audit insert fails (the write
- * is NOT performed in either case).
+ * provider. Throws `DefaultLlmProviderAuthzError` for a non-platform actor,
+ * `DefaultLlmProviderNotActiveError` when no active connector offers the provider
+ * as a default, and `DefaultLlmProviderAuditError` if the pre-write audit insert
+ * fails (the write is NOT performed in any of these cases).
  */
 export async function updateDefaultLlmProvider(args: {
   actor: ActorContext | undefined;
@@ -60,6 +77,7 @@ export async function updateDefaultLlmProvider(args: {
   if (!actor || actor.platformRole !== "platform_admin") {
     throw new DefaultLlmProviderAuthzError();
   }
+  assertConnectorActive(provider);
 
   try {
     await logAuditEventStrict({
@@ -79,6 +97,7 @@ export async function updateDefaultLlmProvider(args: {
     throw new DefaultLlmProviderAuditError();
   }
 
+  assertConnectorActive(provider);
   writeDefaultLlmProviderToDatabase(provider);
 }
 

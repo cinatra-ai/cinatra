@@ -120,7 +120,7 @@ const hookResultWithPresentation = {
   isLive: true,
   interruptContext: {
     schema: { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
-    xRenderer: "@cinatra-ai/email-drafting-agent:output",
+    xRenderer: "@example/letter-draft-agent:output",
     values: {
       presentation: {
         type: "card_list",
@@ -147,7 +147,7 @@ const hookResultWithoutPresentation = {
   isLive: true,
   interruptContext: {
     schema: { type: "object", properties: { approved: { type: "boolean" } }, required: ["approved"] },
-    xRenderer: "@cinatra-ai/email-recipient-selection-agent:output",
+    xRenderer: "@example/guest-selection-agent:output",
     values: { campaignId: "c1", recipients: [] },
     reviewTaskId: "lg-run-2",
   },

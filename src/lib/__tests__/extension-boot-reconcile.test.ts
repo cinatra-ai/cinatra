@@ -21,7 +21,7 @@ import {
   type ReconcilableRow,
 } from "@/lib/extension-boot-reconcile";
 
-const PKG = "@cinatra-ai/google-appointment-schedules-connector";
+const PKG = "@example/booking-slots-connector";
 
 const bundledRow: ReconcilableRow = {
   id: "plat",

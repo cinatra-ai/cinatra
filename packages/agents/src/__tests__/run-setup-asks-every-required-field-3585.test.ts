@@ -67,6 +67,13 @@ const H = vi.hoisted(() => ({
   seq: 0,
 }));
 
+// cinatra#4150: every resume road reads the run's newest publish decision. This suite is about another question, so no
+// publish decision holds its run.
+vi.mock("../publish-decision-store", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  readLatestDecisionForRun: async () => null,
+}));
+
 vi.mock("@/lib/background-jobs", () => ({
   BACKGROUND_JOB_NAMES: { AGENT_BUILDER_EXECUTION: "agent-builder-execution" },
   enqueueBackgroundJob: vi.fn(
@@ -206,7 +213,8 @@ vi.mock("../trigger-gate", () => ({ isTriggerReleased: vi.fn(async () => true) }
 vi.mock("../skill-autosave", () => ({
   runSkillAutosaveOnRunCompletion: vi.fn(async () => undefined),
 }));
-vi.mock("../wayflow-url", () => ({
+vi.mock("../wayflow-url", async (orig) => ({
+  ...(await orig<typeof import("../wayflow-url")>()),
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
   WAYFLOW_A2A_TIMEOUT_MS: 60_000,
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),

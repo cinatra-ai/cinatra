@@ -109,7 +109,7 @@ async function seedMaterialization(ev: ArtifactProducedEvent, path: string) {
       ev.producerRunId,
       "ideas",
       path,
-      "@cinatra-ai/json-artifact",
+      "@example/structured-note-artifact",
       `hash-${randomUUID()}`,
       ev.artifactId,
       ev.representationRevisionId,

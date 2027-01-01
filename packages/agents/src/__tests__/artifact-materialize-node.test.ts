@@ -14,7 +14,7 @@ import {
 // bypass — codex round 0 of the #925 lane).
 // ---------------------------------------------------------------------------
 
-const EXT = "@cinatra-ai/blog-post-artifact";
+const EXT = "@example/field-note-artifact";
 
 function validInput(overrides?: Record<string, unknown>): Record<string, unknown> {
   return {

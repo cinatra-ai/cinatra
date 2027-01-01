@@ -124,6 +124,9 @@ function statusLine(row: PendingToolConfirmationRow): string | null {
     case "failed":
       // The INDETERMINATE rendering (§3): an interrupted execution may or may
       // not have run — never present it as an ordinary failure.
+      if (row.failureCode === "outcome_unknown") {
+        return "Outcome unknown — the action may have run. Verify the result before retrying.";
+      }
       return row.failureCode === "execution_interrupted"
         ? "Outcome unknown — the confirmation was processed but the result did not come back in time. Verify on the site before retrying."
         : `Not executed — ${row.failureCode ?? "failed"}.`;
