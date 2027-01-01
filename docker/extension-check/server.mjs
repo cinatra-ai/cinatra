@@ -2,7 +2,9 @@
 //
 //   POST /check    the body is one package tarball, with its length declared. The
 //                  answer is { state, version, findings, hints }; without `findings`
-//                  and `hints` when the state is not "checked".
+//                  and `hints` when the state is not "checked". `notRead` lists
+//                  the places ({ file, line }) whose loading was not read, and
+//                  `notReadLeftOut` counts those over the limit of the list.
 //   GET  /version  { number, digest } of the check.
 //
 // Beside the common check, a step of the service finds an import of a library or
@@ -83,17 +85,17 @@ const sendable = (finding) =>
   Object.fromEntries(Object.entries({ file: "", ...finding }).map(([key, value]) => [key, typeof value === "string" ? value.toWellFormed() : value]));
 
 /** All findings, or, over a limit, the errors first, each that still fits, and how many are left out. */
-function bounded(findings) {
+function bounded(findings, limit) {
   const all = findings.map(sendable);
   const size = (finding) => Buffer.byteLength(JSON.stringify(finding)) + 1;
-  if (all.length <= ANSWER_FINDINGS_LIMIT && all.reduce((sum, finding) => sum + size(finding), 0) <= ANSWER_FINDINGS_BYTES) return all;
+  if (all.length <= ANSWER_FINDINGS_LIMIT && all.reduce((sum, finding) => sum + size(finding), 0) <= limit) return all;
   const ordered = all.sort((a, b) => (b.severity === "error") - (a.severity === "error"));
   const kept = [];
   let bytes = 0;
   for (const finding of ordered) {
     if (kept.length === ANSWER_FINDINGS_LIMIT - 1) break;
     // One that does not fit is left out; a smaller one behind it can still fit.
-    if (bytes + size(finding) > ANSWER_FINDINGS_BYTES) continue;
+    if (bytes + size(finding) > limit) continue;
     bytes += size(finding);
     kept.push(finding);
   }
@@ -161,7 +163,13 @@ export function createCheckServer({ run = checkWithHints, log = console.error, r
       if (result.state !== "checked") log(`The run answered ${result.state}.`);
       // So where the client ended its side: Node then ends the connection by itself.
       if (!request.socket.writable) log("The answer could not be sent: the connection had closed.");
-      send(200, { state: result.state, version, ...(result.state === "checked" ? { findings: bounded(result.findings), ...boundedHints(result.hints) } : {}) });
+      const checked = () => {
+        const { notRead, notReadLeftOut } = result;
+        // The places that are not read take their part of the bytes of the findings.
+        const limit = ANSWER_FINDINGS_BYTES - (notRead ? Buffer.byteLength(JSON.stringify(notRead)) : 0);
+        return { findings: bounded(result.findings, limit), ...boundedHints(result.hints), notRead, notReadLeftOut };
+      };
+      send(200, { state: result.state, version, ...(result.state === "checked" ? checked() : {}) });
     } catch (error) {
       // A request that was torn down before it arrived whole has no one left to answer.
       if (request.destroyed && !request.complete) return;

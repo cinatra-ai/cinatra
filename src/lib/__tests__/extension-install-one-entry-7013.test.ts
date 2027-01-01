@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import * as gate from "@/lib/extension-kind-role-install-gate";
 import * as check from "../../../packages/extensions/check/src/index.mjs";
@@ -15,7 +15,7 @@ const { packageFindings = () => ["the entry is missing"], RULES_BY_PART = {} } =
   packageFindings: (tree: unknown, pkg: unknown, options?: object) => Array<{ rule: string }>;
   RULES_BY_PART: Record<string, readonly string[]>;
 };
-const settings = (gate as { RULES_THAT_ONLY_WARN_AT_INSTALL?: typeof gate.RULES_THAT_ONLY_WARN_AT_INSTALL }).RULES_THAT_ONLY_WARN_AT_INSTALL ?? [];
+const settings = (gate as { RULES_THAT_REFUSE_NO_INSTALL?: typeof gate.RULES_THAT_REFUSE_NO_INSTALL }).RULES_THAT_REFUSE_NO_INSTALL ?? [];
 const known = [...Object.values(check.RULE_DAYS).flat(), ...(RULES_BY_PART.importedNames ?? []), ...(RULES_BY_PART.license ?? []), "files.too-many-entries", "files.file-too-large", "files.total-too-large", "files.unsafe-path"];
 
 const connector = { name: "@made-up/probe-connector", version: "1.0.0", cinatra: { kind: "connector", uiSurface: "bundled-react" } };
@@ -46,16 +46,12 @@ const TAKEN_FROM_THE_CHECK: Record<string, string> = {
   RUN_TIME_LIMIT_MS: "the time after which the thread is ended",
   FILE_LIST_RULES: "names of rules, for the list of settings",
   MORE_ROLE_RULES: "names of rules, for the list of settings",
-  OAS_RUNTIME_014_EXEMPTIONS: "the hidden inputs that known callers fill: an input of the entry",
   RULES_BY_PART: "names of rules, for the list of settings",
   ScannerError: "the class of a failure to read a file; the thread hands its name over",
   agentFilesShippedFromTree: "which files of a repository the agent ships: an input of the entry",
   connectorConnectionProblems: "only asks whether the list of sign-in methods is well formed, before the application compares it with its own library; the entry reports what it finds, and nothing of it is reported here",
-  builtInRules: "values that the rules compare with: an input of the entry",
   forEachNestedObject: "the walk over a flow that the compiler makes: an input of the entry",
-  formatFindings: "gives the findings of the entry one form and runs no rule",
   isAgentManifest: "which kind the manifest has: an input of the entry",
-  isOwnFile: "which files are of the package and not of a library that it brings: an input of the entry",
   isAgentPack: "which kind the package has: an input of the entry",
   loadTypeScriptParser: "hands the application's parser to the rules",
   packageFindings: "the one entry",
@@ -82,20 +78,20 @@ function takenFromTheRules(source: string): string[] {
 }
 
 describe("the one entry", () => {
-  // The gate and the two files of its thread. Without the file of the reading, `formatFindings` is not found below.
+  // The gate and the two files of its thread. Without the file of the reading, `packageFindings` is not found below.
   const gateSource = ["extension-kind-role-install-gate.ts", "extension-install-check-worker.mjs", "extension-install-check-reading.mjs"]
     .map((file) => new URL(`../${file}`, import.meta.url))
     .filter((file) => existsSync(file))
     .map((file) => readFileSync(file, "utf8"))
     .join("\n");
 
-  // red-first-expect: to deeply equal [ 'FILE_LIST_RULES'
+  // red-first-expect: to deeply equal
   it("is the only one of the names that the install gate imports from the check package that runs its rules", () => {
     expect(takenFromTheRules(gateSource)).toEqual(Object.keys(TAKEN_FROM_THE_CHECK).sort());
   });
 
   const RULES_FILE = "../../packages/extensions/check/src/conformance-rules.mjs";
-  // red-first-expect: to deeply equal [ 'FILE_LIST_RULES'
+  // red-first-expect: to deeply equal
   it.each([
     ["a named import", `import { readmeFindings as other } from "${RULES_FILE}";`, "readmeFindings"],
     ["a named import of the other path", 'import { readmeFindings } from "../../scripts/extensions/lib/conformance-rules.mjs";', "readmeFindings"],
@@ -108,28 +104,6 @@ describe("the one entry", () => {
     expect(takenFromTheRules(`${gateSource}\n${line}\n`)).toEqual([...Object.keys(TAKEN_FROM_THE_CHECK), name].sort());
   });
 
-  // Which rule cannot read the file is not the point: the warning is logged before any of them, and before
-  // the look for the files that the repository of an agent ships, which parses the file too.
-  // red-first-pin: logs an unsafe path also when a source file of a connector does not parse
-  // red-first-pin: logs an unsafe path also when a source file of a whole repository of an agent does not parse
-  it.each([
-    ["a connector", connector, false, `import { Panel } from "${check.SHARING_PANELS_SPECIFIERS[0]}";\nimport {`],
-    ["a whole repository of an agent", { name: "@made-up/probe-agent", version: "1.0.0", files: ["src"], cinatra: { kind: "agent" } }, true, "import {"],
-  ])("logs an unsafe path also when a source file of %s does not parse", async (_what, pkg, wholeTree, broken) => {
-    const dir = mkdtempSync(join(tmpdir(), "one-entry-"));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      mkdirSync(join(dir, "src"));
-      for (const [path, text] of [["package.json", JSON.stringify(pkg)], ["a\u0085b.txt", ""], ["src/a.ts", broken]]) writeFileSync(join(dir, path), text);
-      await expect(gate.readKindRoleFindingsFromStore(dir, pkg.cinatra.kind, wholeTree)).rejects.toThrow("src/a.ts does not parse");
-      expect(warn.mock.calls.map(([line]) => /\[(files\.[a-z-]+)\]/.exec(String(line))?.[1])).toEqual(["files.unsafe-path"]);
-    } finally {
-      warn.mockRestore();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  // red-first-expect: expected [ undefined ] to deeply equal
   it("reads the capitals of the names in imports for a list of files, and not at install", async () => {
     const pkg = { ...connector, cinatra: { kind: "connector", serverEntry: "./src/register.ts" } };
     const files = { "package.json": JSON.stringify(pkg), "src/register.ts": 'import "./Helper";\nexport function register() {}\n', "src/helper.ts": "export {};\n", "cinatra/Config.json": "{}" };
@@ -146,7 +120,6 @@ describe("the one entry", () => {
     }
   });
 
-  // red-first-expect: expected [ 'the entry is missing' ] to deeply equal
   it("gives what checkExtensionFiles gives for a connector that calls the chat route", () => {
     const files = { "package.json": JSON.stringify(connector), "src/a.ts": 'fetch("/api/chat");\n' };
     const listed = Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
@@ -155,8 +128,6 @@ describe("the one entry", () => {
     expect(packageFindings(treeOf(files), connector, { unusedRules: atASubmission })).toEqual(all);
   });
 
-  // red-first-pin: reports a path that starts with ./ and does not throw, through checkExtensionFiles
-  // red-first-expect: to deeply equal [ 'files.unsafe-path' ]
   it.each([
     ["packageFindings", (files: Record<string, string>) => packageFindings(treeOf(files), connector, { stripComments })],
     ["checkExtensionFiles", (files: Record<string, string>) => check.checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings],
@@ -166,7 +137,6 @@ describe("the one entry", () => {
     expect(found.filter((f) => f.file === "./notes.txt" || typeof f === "string").map((f) => f.rule)).toEqual(["files.unsafe-path"]);
   });
 
-  // red-first-expect: expected [Function] to throw an error
   it("does not run a part whose rules are all left out, so a file only that part reads cannot stop it", () => {
     // Outside what `files` publishes, so that the connector model rule, of another part, does not read it.
     const manifest = { ...connector, files: ["src"] };
@@ -179,7 +149,6 @@ describe("the one entry", () => {
     expect(() => packageFindings(published, manifest, { stripComments, unusedRules: new Set(RULES_BY_PART.connectorWork) })).toThrow("src/a.ts does not parse");
   });
 
-  // red-first-expect: expected [] to deeply equal [ 'manifest.package-identity'
   it("drops the findings of a single rule that is left out, and keeps the others of its part", () => {
     const pkg = { ...connector, version: undefined, cinatra: { ...connector.cinatra, visibility: "admin" } };
     const values = (unusedRules: Set<string>) => packageFindings(treeOf({ "package.json": JSON.stringify(pkg) }), pkg, { stripComments, unusedRules }).map((f) => f.rule).filter((rule) => RULES_BY_PART.manifestValues?.includes(rule));

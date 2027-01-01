@@ -69,7 +69,8 @@ export const RULES_BY_PART = Object.freeze({
   manifestValues: Object.freeze([...Object.values(MANIFEST_VALUE_RULES), ...Object.values(AGENT_MANIFEST_RULES)]),
   hostPeerImport: Object.freeze([MANIFEST_SHAPE_RULES.hostPeerValueImport]),
   sdkCopy: Object.freeze([MANIFEST_SHAPE_RULES.sdkCopy]),
-  agentFlow: Object.freeze([...Object.values(AGENT_FLOW_RULES), ...Object.values(INPUT_STEP_RULES), ...Object.values(LLM_NEED_RULES)]),
+  // More than one code of a flow finding can have the same rule.
+  agentFlow: Object.freeze([...new Set(Object.values(AGENT_FLOW_RULES)), ...Object.values(INPUT_STEP_RULES), ...Object.values(LLM_NEED_RULES)]),
   finished: Object.freeze(Object.values(FINISHED_PACKAGE_RULES)),
   source: Object.freeze(Object.values(SOURCE_RULES)),
   connectorSource: Object.freeze(Object.values(CONNECTOR_SOURCE_RULES)),
@@ -108,8 +109,6 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * - `rules`: the values the rules compare with.
  * - `finished`: see `checkExtensionFiles`.
  * - `listed`: the findings about the limits of the list, when the caller has them already.
- * - `onFileList`: is given the findings about the limits before any other rule runs, so a file
- *   that a later rule cannot read does not lose them.
  * - `manifest`: the manifest for the rules that report a missing `cinatra` block.
  * - `stepReading`: which file is a flow, and how its steps are walked
  *   (`checkMoreRoleRules`).
@@ -129,7 +128,7 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *   - `code`: the rules about imports, steps and roles, and `uiImports` the one about UI packages;
  *   - `published`: what npm publishes, where the caller has asked npm;
  *   - `shipped`: the rule about program files of an agent, each a path or `{ rel, link }`, or a
- *     function that gives them; it is asked when the rule runs, so after `onFileList`;
+ *     function that gives them; it is asked when the rule runs;
  *   - `isOwn`: whether the rule about ports follows an export of the start file to this file.
  *
  * Which of the three lists a rule reads:
@@ -149,10 +148,10 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *
  * @param {any} tree
  * @param {any} pkg
- * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, listed?: any[], onFileList?: (findings: any[]) => void, stepReading?: any, stripComments?: (text: string) => string, allowed?: { fs: ReadonlySet<string>, env: ReadonlySet<string> }, floors?: any, onFloors?: (border: { floored: any[], stale: any[] }) => void, recordedSteps?: any, packlist?: { files: string[] | null, error?: any }, repository?: boolean, files?: { regular?: string[], names?: string[], publishedNames?: string[], setupPages?: string[], code?: string[], uiImports?: string[], published?: string[], shipped?: any, isOwn?: (rel: string) => boolean } }} [options]
+ * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, listed?: any[], stepReading?: any, stripComments?: (text: string) => string, allowed?: { fs: ReadonlySet<string>, env: ReadonlySet<string> }, floors?: any, onFloors?: (border: { floored: any[], stale: any[] }) => void, recordedSteps?: any, packlist?: { files: string[] | null, error?: any }, repository?: boolean, files?: { regular?: string[], names?: string[], publishedNames?: string[], setupPages?: string[], code?: string[], uiImports?: string[], published?: string[], shipped?: any, isOwn?: (rel: string) => boolean } }} [options]
  */
 export function packageFindings(tree, pkg, options = {}) {
-  const { rules = builtInRules(), unusedRules = new Set(), finished = false, manifest = pkg, listed, onFileList, stepReading, stripComments } = options;
+  const { rules = builtInRules(), unusedRules = new Set(), finished = false, manifest = pkg, listed, stepReading, stripComments } = options;
   const { allowed = { fs: new Set(), env: new Set() }, floors = { roads: {}, objectWrites: {} }, onFloors, recordedSteps = null, files = {} } = options;
   const all = tree.paths.filter(outside(".git"));
   const { regular = all.filter(outside("node_modules")) } = files;
@@ -163,8 +162,6 @@ export function packageFindings(tree, pkg, options = {}) {
   const installed = files.published ?? tree.paths;
   const isInstalled = new Set(installed);
   const readText = (rel) => tree.readText(rel);
-  // The bytes of a file that a rule judges. A tree that counts what it opens counts them too (`readContent`).
-  const readContent = (rel) => (tree.readContent ?? tree.readBytes)(rel);
   // `<path>/` for each exact setup page path that is a folder.
   const setupFolders = () => SETUP_PAGE_FILES.filter((p) => all.some((rel) => rel.startsWith(`${p}/`))).map((p) => `${p}/`);
   const used = (part) => RULES_BY_PART[part].some((rule) => !unusedRules.has(rule));
@@ -184,7 +181,6 @@ export function packageFindings(tree, pkg, options = {}) {
 
   const limited = FILE_LIST_RULES.some((rule) => !unusedRules.has(rule));
   const limits = listed ?? (limited ? fileListFindings(tree.paths.map((path) => ({ path, size: tree.size(path) }))) : []);
-  onFileList?.(limits);
 
   return [
     ...limits,
@@ -193,7 +189,7 @@ export function packageFindings(tree, pkg, options = {}) {
     ...checkManifest(tree, manifest, rules, { unusedRules }),
     ...checkManifestShape(pkg, regular, rules),
     ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
-    ...ifUsed("license", () => [...licenseDeclarationFindings(pkg, tree.paths, readContent), ...licenseTextFindings(pkg, tree.paths, readText)]),
+    ...ifUsed("license", () => [...licenseDeclarationFindings(pkg, tree.paths, (rel) => tree.readBytes(rel)), ...licenseTextFindings(pkg, tree.paths, readText)]),
     ...checkAgentKindRoles(pkg),
     ...ifUsed("readme", () => readmeFindings(pkg, readText)),
     ...uiImportFindings(pkg, files.uiImports ?? code, readText),
