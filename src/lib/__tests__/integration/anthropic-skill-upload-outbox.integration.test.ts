@@ -1220,8 +1220,9 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(atFile(file).map(({ content }) => content)).toEqual([text]);
       expect(await readFile(file, "utf8")).toBe(text);
       // The removal of the agent finds the skill, whoever stored it last.
-      const { deleteAgentSkillsForSlugs } = await store();
-      expect(await deleteAgentSkillsForSlugs([`acme-${name}-agent`])).toEqual({ deletedIds: [id] });
+      const { removeRegisteredSkills } = await import("../../../../packages/agents/src/agent-skill-registration");
+      await removeRegisteredSkills(agentId);
+      expect(rows().skills.filter((row) => row.id === id)).toEqual([]);
     }, 120_000);
 
     it("leaves an edited skill of an installed agent as it is when a run mounts it, and gives the run its other files", async () => {
@@ -1311,6 +1312,26 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
         expect(stored(id)).toMatchObject({ agentId: agents[at], content: at === 0 ? text : delivered });
         expect(await readFile(stored(id).sourcePath, "utf8")).toBe(at === 0 ? text : delivered);
       }
+    }, 120_000);
+
+    it.each<[string, (agentId: string) => Promise<unknown>]>([
+      ["is removed", async (agentId) => (await import("../../../../packages/agents/src/agent-skill-registration")).removeRegisteredSkills(agentId)],
+      ["gets its earlier skills back, and had none", async (agentId) => (await import("../../../../packages/agents/src/agent-skill-registration")).restoreRegisteredSkills(agentId, [])],
+    ])("keeps the skills of every other agent and of a repository with these names when one agent %s", async (what, act) => {
+      const name = what.split(" ")[0]!;
+      const agents = [`@${name}/alike-agent`, `@${name}-alike/agent`, `@other/${name}-alike-agent`];
+      for (const agentId of agents) await (await agentWriters(agentId, "outline")).install();
+      const { compileAndRegisterAgentSkillsForRepo } = await import("../../../../packages/skills/src/compile-agent-skills");
+      const repoRoot = join(storePath, "source", name);
+      await writeFiles(join(repoRoot, "agents", `${name}-alike-agent`), { "package.json": JSON.stringify({ name: agents[0] }), "skills/outline/SKILL.md": delivered });
+      const { registered } = await compileAndRegisterAgentSkillsForRepo({ repoRoot });
+      const kept = [`${agents[1]}:outline`, `${agents[2]}:outline`, ...registered];
+      expect(kept).toHaveLength(3);
+      const state = async () => Promise.all(kept.map(async (id) => [stored(id), await readFile(stored(id).sourcePath, "utf8")]));
+      const before = await state();
+      await act(agents[0]!);
+      expect(rows().skills.filter((row) => row.agentId === agents[0]).map((row) => row.id)).toEqual(registered);
+      expect(await state()).toEqual(before);
     }, 120_000);
 
     it("records the files that a rollback restored, not those in the folder", async () => {

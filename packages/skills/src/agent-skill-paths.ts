@@ -18,6 +18,7 @@
 //   (c) trimmed.includes("/")    → legacy NON-scoped "<vendor>/<package>" split
 //   (d) else                     → unscoped single name
 
+import { createHash } from "node:crypto";
 import { parsePackageId, isSafePathSegment } from "@cinatra-ai/registries";
 
 /**
@@ -115,6 +116,33 @@ export function deriveAgentStoragePathFromPackageName(
 ): string | undefined {
   const parsed = parsePackageId(packageName.trim());
   return parsed && parsed.vendor ? `${parsed.vendor}/${parsed.name}` : undefined;
+}
+
+/** The place below `~agents/` for the skills that the import of a repository brings. No package name has a dot. */
+export const REPOSITORY_IMPORT_PATH = "repository.import";
+
+/**
+ * The name of a repository's agent folder in the ids (`custom:<name>:<skill>`) and
+ * in the place of its skills. A folder without a Latin letter or digit has no slug.
+ */
+export function importedFolderKey(folder: string): string {
+  return slugify(folder) || `folder-${createHash("sha256").update(folder).digest("hex").slice(0, 12)}`;
+}
+
+/**
+ * Whether the row is a skill of the installed agent `packageName`. The whole name
+ * counts: two names can give the same slug. A repository only claims the name that
+ * its rows carry, so a skill of an import is none.
+ */
+export function isSkillOfAgent(
+  skill: { level: string; agentId?: string; sourcePath?: string },
+  packageName: string,
+): boolean {
+  return (
+    skill.level === "agent" &&
+    skill.agentId === packageName &&
+    !skill.sourcePath?.includes(`/~agents/${REPOSITORY_IMPORT_PATH}/`)
+  );
 }
 
 /**

@@ -8,7 +8,7 @@ import {
   restoreSkillRows,
   upsertSkill,
 } from "@cinatra-ai/skills";
-import { slugify } from "@cinatra-ai/skills/agent-skill-paths";
+import { isSkillOfAgent } from "@cinatra-ai/skills/agent-skill-paths";
 
 /** Scan `<skillsDir>/<entry>/SKILL.md` and upsert each into the skills catalog
  *  (shared by the handler, for the package it was called for, and by the
@@ -53,7 +53,7 @@ type RegisteredSkill = Awaited<ReturnType<typeof readSkillsCatalog>>["skills"][n
 
 /** Removes the skills of the agent `packageName`, for an agent that is removed. */
 export async function removeRegisteredSkills(packageName: string): Promise<void> {
-  await deleteAgentSkillsForSlugs([slugify(packageName)]);
+  await deleteAgentSkillsForSlugs([packageName]);
 }
 
 /**
@@ -63,11 +63,8 @@ export async function removeRegisteredSkills(packageName: string): Promise<void>
  * names the package of both.
  */
 export async function readRegisteredSkills(packageName: string): Promise<RegisteredSkill[]> {
-  const slug = slugify(packageName);
   return (await readSkillsCatalog()).skills.filter(
-    (skill) =>
-      skill.id.startsWith(`${packageName}:`) ||
-      (skill.level === "agent" && (skill.id.startsWith(`custom:${slug}:`) || skill.packageSlug === slug)),
+    (skill) => skill.id.startsWith(`${packageName}:`) || isSkillOfAgent(skill, packageName),
   );
 }
 
@@ -82,7 +79,7 @@ export async function restoreRegisteredSkills(
   before: readonly RegisteredSkill[],
 ): Promise<void> {
   try {
-    await deleteAgentSkillsForSlugs([slugify(packageName)], before.map((skill) => skill.id));
+    await deleteAgentSkillsForSlugs([packageName], before.map((skill) => skill.id));
     const now = new Map((await readRegisteredSkills(packageName)).map((skill) => [skill.id, skill]));
     for (const skill of before) {
       const current = now.get(skill.id);

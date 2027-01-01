@@ -149,11 +149,10 @@ describe("agent extension uninstall — direct skill-assignment teardown", () =>
     expect(mocks.deleteAgentTemplate).not.toHaveBeenCalled();
   });
 
-  it("is keyed on the AGENT PACKAGE NAME, not the slug the skill cleanup uses", async () => {
+  it("is keyed on the AGENT PACKAGE NAME, as the skill cleanup is", async () => {
     await createAgentExtensionHandler().uninstall(ref, actor);
     expect(mocks.deleteAssignedSkillsForAgentPackage).toHaveBeenCalledWith(AGENT_PKG);
-    // The sibling agent-skill cleanup keys on the SLUG — a different key space.
-    expect(mocks.deleteAgentSkillsForSlugs).toHaveBeenCalledWith(["example-page-scrape-agent"]);
+    expect(mocks.deleteAgentSkillsForSlugs).toHaveBeenCalledWith([AGENT_PKG]);
   });
 
   it("ABORTS the uninstall when the sweep fails — nothing destructive has run", async () => {

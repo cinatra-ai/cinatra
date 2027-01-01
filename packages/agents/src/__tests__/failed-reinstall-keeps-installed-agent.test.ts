@@ -196,7 +196,7 @@ describe("what is still taken back", () => {
     await expect(upload("1.0.0")).rejects.toThrow("skill store error");
 
     expect(state.template).toBeNull();
-    expect(skills.deleteAgentSkillsForSlugs).toHaveBeenCalledTimes(1);
+    expect(skills.deleteAgentSkillsForSlugs.mock.calls).toEqual([[[PACK]]]);
     expect(existsSync(agentDir())).toBe(false);
   });
 });

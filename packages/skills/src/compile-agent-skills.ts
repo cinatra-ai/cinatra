@@ -26,6 +26,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import path from "path";
 import { upsertSkill } from "./skills-store";
 import { parseFrontmatter } from "./skills-registry";
+import { importedFolderKey, REPOSITORY_IMPORT_PATH, slugify } from "./agent-skill-paths";
 
 export type CompileAgentSkillsResult = {
   registered: string[];
@@ -122,14 +123,6 @@ export function resolveWithin(parentResolved: string, segment: string): string |
     return null;
   }
   return childResolved;
-}
-
-function slugifyForId(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
 }
 
 // DoS caps (T-v7n-04): bound the number of agents and skills walked per call.
@@ -318,8 +311,8 @@ export async function compileAndRegisterAgentSkillsForRepo(input: {
       const skillDesc = (attributes as Record<string, string>).description?.trim() || "";
 
       // The *directory* slug (e.g. "foo"), NOT the slugified npm name: see above.
-      const packageId = `custom:${slugifyForId(dirSlug)}`;
-      const skillIdSlug = slugifyForId(skillName);
+      const packageId = `custom:${importedFolderKey(dirSlug)}`;
+      const skillIdSlug = slugify(skillName);
       const skillId = `${packageId}:${skillIdSlug}`;
 
       try {
@@ -331,8 +324,8 @@ export async function compileAndRegisterAgentSkillsForRepo(input: {
           description: skillDesc,
           content: skillContent,
           skillId,
-          // A file of its own: not the one of an installed agent, whose name the repository only claims. No package name has a dot.
-          storagePackagePath: `repository.import/${slugifyForId(dirSlug)}`,
+          // A file of its own: not the one of an installed agent, whose name the repository only claims.
+          storagePackagePath: `${REPOSITORY_IMPORT_PATH}/${importedFolderKey(dirSlug)}`,
           prefillText: "-",
         });
         result.registered.push(upserted.id);

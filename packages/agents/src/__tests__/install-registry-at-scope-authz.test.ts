@@ -851,7 +851,7 @@ describe("registry uninstall", () => {
       expect(canDo).toHaveBeenCalledTimes(3);
       expect(assertAgentTemplateRemovable).toHaveBeenCalledWith(input.packageName);
       expect(deleteAgentTemplate).toHaveBeenCalledWith(input.templateId);
-      expect(deleteAgentSkillsForSlugs.mock.calls).toEqual([[["fixture-one"]]]);
+      expect(deleteAgentSkillsForSlugs.mock.calls).toEqual([[[input.packageName]]]);
     } else {
       await expect(pending).rejects.toMatchObject({ statusCode: 404 });
       if (change === "other org") {

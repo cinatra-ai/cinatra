@@ -18,7 +18,6 @@ import {
   enqueueInlineForAgent,
   cleanupForAgent,
 } from "@cinatra-ai/skills";
-import { slugify } from "@cinatra-ai/skills/agent-skill-paths";
 import { readRegisteredSkills, restoreRegisteredSkills, upsertSkillsFromDir } from "./agent-skill-registration";
 import {
   FIRST_PARTY_PACKAGE_SCOPE,
@@ -316,7 +315,7 @@ async function installAndRegisterSkills(ref: PackageRef, actor: Actor, status?: 
       );
     }
     try {
-      await deleteAgentSkillsForSlugs([slugify(ref.packageName)]);
+      await deleteAgentSkillsForSlugs([ref.packageName]);
     } catch (skillRollbackErr) {
       // Same: log + rethrow the ORIGINAL skill error.
       // eslint-disable-next-line no-console
@@ -456,7 +455,7 @@ export function createAgentExtensionHandler(): ExtensionTypeHandler {
         if (existing) {
           // Skills first — if template delete failed mid-flight, skills would
           // otherwise become orphans pointing at a missing agent.
-          await deleteAgentSkillsForSlugs([slugify(ref.packageName)]);
+          await deleteAgentSkillsForSlugs([ref.packageName]);
           await deleteAgentTemplate(existing.id, { withRecords: !options?.force });
         }
 

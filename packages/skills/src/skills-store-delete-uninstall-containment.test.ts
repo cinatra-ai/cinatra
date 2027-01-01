@@ -58,7 +58,7 @@ vi.mock("@/lib/database", () => ({
   })),
   writeConnectorConfigToDatabase: vi.fn(),
   readSkillCatalogFromDatabase: vi.fn(() => dbCatalog),
-  replaceSkillCatalogInDatabase: vi.fn(),
+  replaceSkillCatalogInDatabase: vi.fn((next: typeof dbCatalog) => void Object.assign(dbCatalog, next)),
   getPostgresConnectionString: vi.fn(() => ""),
   postgresSchema: "public",
   deleteCustomSkillAssignment: vi.fn(),
@@ -180,6 +180,7 @@ function agentSkillRow(over: Record<string, unknown>): Record<string, unknown> {
     packageName: "Evil Pkg",
     packageSlug: "evil-pkg",
     level: "agent",
+    agentId: "evil-pkg",
     isCustom: true,
     ...over,
   };
@@ -285,6 +286,32 @@ describe("uninstallSkillPackage disk-cleanup containment (#300)", () => {
 
     const rmTargets = rmSpy.mock.calls.map((c) => path.resolve(String(c[0])));
     expect(rmTargets).toContain(path.resolve(repoDir));
+  });
+
+  it("removes the skills that the repository brought, and not those of an installed agent with such a name", async () => {
+    const repoDir = path.join(legacyRoot, "workspace", "octo", "agents-repo");
+    for (const folder of ["acme-notes-agent", "要約"]) mkdirSync(path.join(repoDir, "agents", folder), { recursive: true });
+    dbCatalog.skillPackages = [
+      { id: "github:octo/agents-repo", packageId: "github:octo/agents-repo", name: "Agents", slug: "agents-repo", description: "d", isCustom: true, repositoryPath: repoDir },
+    ];
+    const row = (id: string, place: string) => {
+      const dir = path.join(legacyRoot, "~agents", place, "s1");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, "SKILL.md"), "x");
+      return agentSkillRow({ id, packageSlug: "acme-notes-agent", agentId: "@acme/notes-agent", sourcePath: path.join(dir, "SKILL.md") });
+    };
+    dbCatalog.skills = [
+      row("@acme/notes-agent:s1", "acme/notes-agent"),
+      row("custom:acme-notes-agent:s1", "repository.import/acme-notes-agent"),
+      row("custom:folder-e41f811e59e2:s1", "repository.import/folder-e41f811e59e2"), // the id that the import gives the folder without a Latin letter
+    ];
+
+    await uninstallSkillPackage("github:octo/agents-repo");
+
+    expect(dbCatalog.skills.filter((skill) => (skill as { agentId?: string }).agentId).map((skill) => (skill as { id: string }).id)).toEqual(["@acme/notes-agent:s1"]);
+    const rmTargets = rmSpy.mock.calls.map((c) => path.resolve(String(c[0])));
+    expect(rmTargets).toContain(path.resolve(legacyRoot, "~agents/repository.import/acme-notes-agent/s1"));
+    expect(rmTargets).not.toContain(path.resolve(legacyRoot, "~agents/acme/notes-agent/s1"));
   });
 
   it("REJECTS a repositoryPath resolving OUT of the root via a symlinked ancestor — no rm/read outside", async () => {

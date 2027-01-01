@@ -126,8 +126,8 @@ vi.mock("@cinatra-ai/skills", async () => ({
     state.skills = state.skills.map((now) => rows.find((row) => row.id === now.id && row.content === now.content) ?? now);
   },
   readSkillsCatalog: async () => ({ skillPackages: [], skills: state.skills }),
-  deleteAgentSkillsForSlugs: async (slugs: string[], keepIds: string[] = []) => {
-    state.skills = state.skills.filter((s) => s.level !== "agent" || !slugs.includes(s.packageSlug as string) || keepIds.includes(s.id));
+  deleteAgentSkillsForSlugs: async (names: string[], keepIds: string[] = []) => {
+    state.skills = state.skills.filter((s) => s.level !== "agent" || !names.includes(s.agentId as string) || keepIds.includes(s.id));
     return { deletedIds: [] };
   },
   parseFrontmatter: () => ({ attributes: {} }),

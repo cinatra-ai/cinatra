@@ -18,6 +18,8 @@ import {
   deriveAgentBindingVendorPackage,
   deriveAgentDiskVendorPackage,
   deriveAgentStoragePathFromPackageName,
+  importedFolderKey,
+  isSkillOfAgent,
   parseFrontmatter,
   slugify,
 } from "./agent-skill-paths";
@@ -2066,79 +2068,40 @@ export async function upsertRepositoryBackedSkillPackage(input: {
 }
 
 /**
- * Bulk-delete agent-level catalog rows whose
- * directory slug matches any of `slugs`. Removes each `level: "agent"`
- * row whose `id` starts with `custom:<slug>:` AND deletes the matching
- * on-disk directory under `data/skills/~agent/<slugifiedNpmName>/`
- * best-effort if it lives within the skills data root.
- *
- * Returns `{ deletedIds: string[] }`. Idempotent: no matching rows is a no-op.
+ * Remove the skills of the agents with these package names (see `isSkillOfAgent`).
  * A row whose id is in `keepIds` stays, with its files (cinatra#5567).
  */
 export async function deleteAgentSkillsForSlugs(
-  slugs: string[],
+  packageNames: string[],
   keepIds: readonly string[] = [],
 ): Promise<{ deletedIds: string[] }> {
-  if (!Array.isArray(slugs) || slugs.length === 0) {
-    return { deletedIds: [] };
-  }
+  return deleteAgentSkills((skill) => !keepIds.includes(skill.id) && packageNames.some((name) => isSkillOfAgent(skill, name)));
+}
 
-  // Validate slugs defensively — never trust caller-supplied paths.
-  const safeSlugs = slugs.filter(
-    (slug): slug is string =>
-      typeof slug === "string" &&
-      slug.length > 0 &&
-      slug !== "." &&
-      slug !== ".." &&
-      !slug.includes("..") &&
-      !slug.includes("/") &&
-      !slug.includes("\\"),
-  );
-
-  if (safeSlugs.length === 0) {
-    return { deletedIds: [] };
-  }
-
-  const slugifiedSet = new Set(safeSlugs.map((s) => slugify(s)));
-  const idPrefixes = Array.from(slugifiedSet).map((s) => `custom:${s}:`);
-
+/**
+ * Bulk-delete the agent-level catalog rows that `matches` names AND, best-effort,
+ * the directory of each below the skills data root.
+ *
+ * Returns `{ deletedIds: string[] }`. Idempotent: no matching rows is a no-op.
+ */
+async function deleteAgentSkills(matches: (skill: PersistedSkill) => boolean): Promise<{ deletedIds: string[] }> {
   const catalog = await readSkillsCatalog();
-  const deletedIds: string[] = [];
-
-  const remainingSkills = catalog.skills.filter((skill) => {
-    if (skill.level !== "agent" || keepIds.includes(skill.id)) return true;
-    const matchesPrefix = idPrefixes.some((prefix) => skill.id.startsWith(prefix));
-    const matchesPackageSlug =
-      typeof skill.packageSlug === "string" && slugifiedSet.has(skill.packageSlug);
-    if (matchesPrefix || matchesPackageSlug) {
-      deletedIds.push(skill.id);
-      return false;
-    }
-    return true;
-  });
+  const removed = catalog.skills.filter((skill) => skill.level === "agent" && matches(skill));
+  const deletedIds = removed.map((skill) => skill.id);
 
   if (deletedIds.length > 0) {
     replaceSkillCatalogInDatabase({
       skillPackages: catalog.skillPackages,
-      skills: remainingSkills,
+      skills: catalog.skills.filter((skill) => !removed.includes(skill)),
     });
   }
 
-  // Best-effort disk cleanup. Compute target directory as
-  // <skillsDataRoot>/~agent/<slugifiedNpmName>/ and verify the resolved real
-  // path stays within the skills data root before rm.
+  // Best-effort disk cleanup: verify that the resolved real path stays within
+  // the skills data root before rm.
   const skillsRoot = path.resolve(getSkillsDataRootPath());
-  for (const skill of catalog.skills) {
-    if (skill.level !== "agent" || keepIds.includes(skill.id)) continue;
-    const matchesPrefix = idPrefixes.some((prefix) => skill.id.startsWith(prefix));
-    const matchesPackageSlug =
-      typeof skill.packageSlug === "string" && slugifiedSet.has(skill.packageSlug);
-    if (!matchesPrefix && !matchesPackageSlug) continue;
-
-    // skill.packageSlug holds the slugified npm name (e.g. "x-foo") that
-    // upsertSkill writes for type:"agent" rows — the disk parent under
-    // ~agent/. We delete the per-skill subdirectory here; the parent
-    // ~agent/<slugifiedNpmName>/ is cleaned up below if it ends up empty.
+  for (const skill of removed) {
+    // We delete the per-skill subdirectory here; its parent is cleaned up
+    // below if it ends up empty.
     if (skill.sourcePath) {
       const resolvedSourcePath = path.resolve(skill.sourcePath);
       // Confine a STORED `sourcePath` before `rm` (#300). Two bugs the prior
@@ -2176,17 +2139,10 @@ export async function deleteAgentSkillsForSlugs(
     }
   }
 
-  // After per-skill deletes, attempt to remove the now-empty
-  // ~agent/<slugifiedNpmName>/ parents. Walk every catalog skill to find
-  // unique parent dirs; this avoids hardcoding the slug shape.
+  // After per-skill deletes, attempt to remove their now-empty parents.
   const seenParentDirs = new Set<string>();
-  for (const skill of catalog.skills) {
-    if (skill.level !== "agent") continue;
+  for (const skill of removed) {
     if (!skill.sourcePath) continue;
-    const matchesPrefix = idPrefixes.some((prefix) => skill.id.startsWith(prefix));
-    const matchesPackageSlug =
-      typeof skill.packageSlug === "string" && slugifiedSet.has(skill.packageSlug);
-    if (!matchesPrefix && !matchesPackageSlug) continue;
 
     const resolvedSourcePath = path.resolve(skill.sourcePath);
     // Confine the STORED `sourcePath` (lexical + realpath, #300) before
@@ -2326,10 +2282,12 @@ export async function uninstallSkillPackage(packageId: string) {
     // dirs we just deleted (the register-on-install path pairs with this).
     if (agentSlugsForCleanup.length > 0) {
       try {
-        await deleteAgentSkillsForSlugs(agentSlugsForCleanup);
+        // By the folder that the id names: an installed agent can have such a name, too.
+        const prefixes = agentSlugsForCleanup.map((folder) => `custom:${importedFolderKey(folder)}:`);
+        await deleteAgentSkills((skill) => prefixes.some((prefix) => skill.id.startsWith(prefix)));
       } catch (err) {
         console.warn(
-          `[skills-store] deleteAgentSkillsForSlugs failed for ${packageId}:`,
+          `[skills-store] Removing the skills of the agents failed for ${packageId}:`,
           err instanceof Error ? err.message : err,
         );
       }

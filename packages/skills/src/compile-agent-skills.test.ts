@@ -94,6 +94,26 @@ describe("compileAndRegisterAgentSkillsForRepo", () => {
     await rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it("gives each folder without a Latin letter or digit an id and a place of its own", async () => {
+    for (const folder of ["要約", "翻訳"]) {
+      const dir = path.join(tmpRoot, "agents", folder);
+      await mkdir(path.join(dir, "skills", "outline"), { recursive: true });
+      await writeFile(path.join(dir, "package.json"), JSON.stringify({ name: "@acme/outline-agent" }));
+      await writeFile(path.join(dir, "skills", "outline", "SKILL.md"), "---\nname: outline\n---\nText\n");
+    }
+    const load = async () => {
+      upsertSkillMock.mockClear();
+      expect((await compileAndRegisterAgentSkillsForRepo({ repoRoot: tmpRoot })).skipped).toEqual([]);
+      return upsertSkillMock.mock.calls.map(([input]) => input as { skillId: string; storagePackagePath: string });
+    };
+    const calls = await load();
+    const folders = calls.map(({ skillId }) => /^custom:([a-z0-9-]+):outline$/.exec(skillId)?.[1]);
+    expect(new Set(folders).size).toBe(2);
+    expect(folders).not.toContain(undefined);
+    expect(calls.map(({ storagePackagePath }) => storagePackagePath)).toEqual(folders.map((folder) => `repository.import/${folder}`));
+    expect(await load()).toEqual(calls);
+  });
+
   it("returns { registered: [], skipped: [] } when <repoRoot>/agents does not exist", async () => {
     const result = await compileAndRegisterAgentSkillsForRepo({ repoRoot: tmpRoot });
     expect(result).toEqual({ registered: [], skipped: [] });
