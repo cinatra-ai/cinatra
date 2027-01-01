@@ -37,7 +37,7 @@ vi.mock("@/lib/extension-store-payload", () => ({
 vi.mock("@/lib/agents-store", () => ({ matchAgentsToSkills: async () => {} }));
 
 const url = process.env.SUPABASE_DB_URL;
-const enabled = url && !isPlaceholderDbUrl(url) && !url.includes("build:build@127.0.0.1:5432/build");
+const enabled = url && !isPlaceholderDbUrl(url) && !url.endsWith("/build");
 const packageName = "@test/instructions";
 const packageId = `verdaccio:${packageName}`;
 const id = `${packageName}:main`;

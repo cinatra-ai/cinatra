@@ -29,7 +29,7 @@ export interface AnthropicSyncMapStatePort {
     stale: boolean;
     /** The stored revision the uploaded bytes derive from, when recorded. */
     revisionId?: string | null;
-    contentHash?: string | null;
+    bundleDigest?: string | null;
   } | null>;
 }
 
@@ -118,7 +118,7 @@ export class TableBackedAnthropicSkillSyncMap implements AnthropicSkillSyncMap {
       skillId: row.anthropicSkillId,
       version: row.anthropicVersion,
       catalogSkillId,
-      ...(row.contentHash ? { contentHash: row.contentHash } : {}),
+      ...(row.bundleDigest ? { bundleDigest: row.bundleDigest } : {}),
       ...(row.revisionId ? { revisionId: row.revisionId } : {}),
     };
   }

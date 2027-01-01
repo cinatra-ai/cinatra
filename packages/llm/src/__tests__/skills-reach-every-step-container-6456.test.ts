@@ -51,7 +51,12 @@ vi.mock("@/lib/database", () => ({
   readDefaultImageProviderFromDatabase: vi.fn(() => null),
 }));
 vi.mock("@cinatra-ai/metric-usage-api", () => ({ emitUsageEvent: vi.fn() }));
+vi.mock("@/lib/postgres-config", () => ({ postgresSchema: "example", getPostgresConnectionString: () => "" }));
+vi.mock("@/lib/postgres-async", () => ({}));
+vi.mock("@/lib/postgres-schema-init", () => ({}));
+vi.mock("@/lib/postgres-sync", () => ({}));
 vi.mock("@cinatra-ai/skills", () => ({
+  assertSkillFilePathInsideRoot: vi.fn(),
   parseFrontmatter: (body: string) => ({ body }),
   readSkillFileContent: (p: string) => fsp.readFile(p, "utf8"),
 }));
@@ -65,6 +70,7 @@ import { emitUsageEvent } from "@cinatra-ai/metric-usage-api";
 import { createLocalSkillShellTool } from "../tools/skills";
 import { setAnthropicSkillSyncMap, resetAnthropicSkillSyncMap } from "../tools/anthropic-skill-sync-map";
 import { withActorContext } from "../actor-context";
+import { bundleDigestForFiles } from "@/lib/skill-bundle-store";
 import type { ActorContext } from "@/lib/authz/actor-context";
 
 const actor: ActorContext = { principalType: "HumanUser", principalId: "u", organizationId: "o", authSource: "ui", policyVersion: "v2" };
@@ -199,6 +205,40 @@ describe("skills reach every model step on the container way, without code execu
     expect(captured!.system).not.toContain("BODY-OF-installed-copy");
     expect(drops).toEqual([DEPENDENCY]);
     expect(response.skillSelection?.droppedSkillIds).toEqual([DEPENDENCY]);
+  });
+
+  // The upload serves the step only when it holds exactly the files of the installed copy.
+  // red-first-expect: to contain 'BODY-OF-installed-copy'
+  it.each([
+    ["the installed files", "", "", true],
+    ["other instructions", "changed", "", false],
+    ["another reference", "", "changed", false],
+  ])("an upload of %s", async (_name, skillMd, reference, used) => {
+    const dir = dirOf("uploaded-copy");
+    const instructions = "BODY-OF-installed-copy\n";
+    mkdirSync(path.join(dir, "references"), { recursive: true });
+    writeFileSync(path.join(dir, "SKILL.md"), instructions, "utf8");
+    writeFileSync(path.join(dir, "references", "guide.md"), "guide", "utf8");
+    runSkillEntryMock.mockImplementationOnce(async () => ({ sourcePath: path.join(dir, "SKILL.md") }));
+    const bundleDigest = bundleDigestForFiles([
+      { path: "SKILL.md", bytes: Buffer.from(instructions + skillMd), isRouter: true },
+      { path: "references/guide.md", bytes: Buffer.from(`guide${reference}`), isRouter: false },
+    ]);
+    setAnthropicSkillSyncMap({ resolve: async (id) => ({ skillId: "skill_uploaded", version: "1", catalogSkillId: id, bundleDigest }) });
+    const injectedSkills = await makeInjectedSkillSet({ skillIds: [DEPENDENCY] });
+    await withActorContext(actor, () =>
+      runSkillAwareDeterministicLlmTask({
+        provider: "anthropic", system: "BASE", user: "u", injectedSkills,
+        stepToolPolicy: { kind: "declared", tools: ["container_skills"] },
+      }),
+    );
+    if (used) {
+      expect(kinds(captured!.tools)).toEqual(["container_skills"]);
+      expect(captured!.system).not.toContain("BODY-OF-installed-copy");
+    } else {
+      expect(captured!.system).toContain("BODY-OF-installed-copy");
+      expect(kinds(captured!.tools)).toEqual([]);
+    }
   });
 
   it("the agent's own mounted skill is exposed under its catalog id, not its folder slug", async () => {

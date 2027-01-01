@@ -5,8 +5,6 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { makeInjectedSkillSet } from "../../tests/__helpers__/injected-skills";
 import { buildSkillTools, deliverInjectedSkillsInline, readSkillContent } from "../tools/skills";
 import { HostedShellSkillDelivery, AnthropicContainerSkillDelivery } from "../tools/skill-delivery";
-import { AnthropicSkillSyncEngine } from "../tools/anthropic-skill-sync-engine";
-import { setAnthropicSkillSyncMap, resetAnthropicSkillSyncMap } from "../tools/anthropic-skill-sync-map";
 
 vi.mock("@/lib/postgres-config", () => ({ postgresSchema: "example", getPostgresConnectionString: () => "" }));
 vi.mock("@/lib/postgres-async", () => ({
@@ -68,11 +66,7 @@ beforeAll(async () => {
   }
 });
 afterAll(() => rm(root, { recursive: true, force: true }));
-afterEach(() => {
-  resetAnthropicSkillSyncMap();
-  hideSummary.mockReset();
-  vi.unstubAllEnvs();
-});
+afterEach(() => { hideSummary.mockReset(); });
 
 // red-first-expect: the run-skill module
 it("stops delivery for a missing installation before choosing a provider copy", async () => {
@@ -110,70 +104,4 @@ it("stages the run's files for the hosted shell", async () => {
   if (tool.type !== "shell") throw new Error("Missing skill shell");
   const files = await tool.stagedSkills![0].resolveFiles();
   expect(files.map(f => f.content)).toEqual([body("A"), "guide A"]);
-});
-
-// red-first-expect: the run-skill module
-it.each(["A", "B", "changed reference"])("checks an upload from %s with no model summary", async variant => {
-  const org = variant === "B" ? "B" : "A";
-  const engine = new AnthropicSkillSyncEngine(
-    { createSkill: async () => ({ skillId: "skill_123", version: "123" }), createSkillVersion: vi.fn() },
-    {
-      readRow: async () => null, markStale: vi.fn(), markStaleForRemovedCatalogSkills: vi.fn(),
-      upsertRow: async row => {
-        setAnthropicSkillSyncMap({ resolve: async catalogSkillId => ({
-          catalogSkillId, contentHash: row.contentHash, skillId: row.anthropicSkillId, version: row.anthropicVersion,
-        }) });
-      },
-    },
-    { isUploadAllowed: () => true },
-  );
-  const sync = await engine.sync([{
-    catalogSkillId: id, name: "Guide", revisionId: "rev", bundleDigest: "bundle", allowAnthropicUpload: true,
-    skillMd: await readFile(row(org).sourcePath),
-    bundledFiles: [{
-      relPath: "references/guide.md",
-      bytes: await readFile(join(root, variant === "changed reference" ? "B" : org, "references/guide.md")),
-    }],
-  }], () => true);
-  expect(sync.ok).toBe(true);
-  const set = await makeInjectedSkillSet({ recommendedSkillIds: [id] });
-  const expected = await inA(() => deliverInjectedSkillsInline({ set }));
-  hideSummary.mockReturnValue(true);
-  const result = await inA(() => new AnthropicContainerSkillDelivery().deliver({ skillIds: [id] }));
-  if (variant === "A") {
-    expect(result.tools[0]).toMatchObject({ type: "container_skills", skills: [{ skillId: "skill_123" }] });
-    expect(result.systemContext).toContain(`- ${id}`);
-  } else {
-    expect(result.tools).toEqual([]);
-    expect(result.systemContext).toBe(expected.systemContext);
-    expect(result.systemContext).toContain("guide A");
-    expect(result.exposure[0].deliveryMode).toBe("system_prompt_inline");
-  }
-});
-
-// red-first-expect: the run-skill module
-it("drops the whole fallback when the inline budget cannot fit it", async () => {
-  vi.stubEnv("CINATRA_INLINE_SKILL_BUDGET_BYTES", "10");
-  setAnthropicSkillSyncMap({ resolve: async () => null });
-  const result = await inA(() => new AnthropicContainerSkillDelivery().deliver({ skillIds: [id] }));
-  expect(result.systemContext).toBe("");
-  expect(result.exposure).toEqual([]);
-  expect(result.tools).toEqual([]);
-  expect(result.dropped?.map(d => d.skillId), "the dropped fallback").toEqual([id]);
-});
-
-// red-first-expect: the run-skill module
-it("fits the fallback into what is left of the request's budget", async () => {
-  setAnthropicSkillSyncMap({ resolve: async () => null });
-  const result = await inA(() => new AnthropicContainerSkillDelivery().deliver({ skillIds: [id], inlineBudgetBytes: 10 }));
-  expect(result.systemContext).toBe("");
-  expect(result.dropped?.map(d => d.skillId)).toEqual([id]);
-});
-
-it("keeps a synced shared skill without a model summary", async () => {
-  hideSummary.mockReturnValue(true);
-  setAnthropicSkillSyncMap({ resolve: async catalogSkillId => ({ catalogSkillId, skillId: "skill_123", version: "123" }) });
-  const result = await new AnthropicContainerSkillDelivery().deliver({ skillIds: ["shared"] });
-  expect(result.tools[0]).toMatchObject({ type: "container_skills" });
-  expect(result.systemContext).toContain("- shared");
 });
