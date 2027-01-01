@@ -189,7 +189,7 @@ async function compile(oas: Record<string, unknown>) {
 describe("a flow with a list-form filing step (cinatra#5276)", () => {
   it("is in the list form by the one grammar the compiler and the runtime shaper share", async () => {
     // Loaded where the test runs, so a missing module is an assertion failure.
-    const grammar = (await import("../artifact-materialize-list-form").catch(() => ({}))) as {
+    const grammar = (await import("../../../extensions/check/src/artifact-materialize.mjs").catch(() => ({}))) as {
       readArtifactMaterializeForm?: (input: Record<string, unknown>) => { form: string; errors: unknown[] };
     };
     expect(typeof grammar.readArtifactMaterializeForm).toBe("function");

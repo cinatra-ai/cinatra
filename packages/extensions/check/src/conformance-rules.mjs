@@ -39,7 +39,8 @@ import {
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
 import { checkParentSatisfiedContextSlots, contextSlotProblemsInFlow, readContextSlotComposition, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
-import { authoredCatchFindings, compileShapeRefusals, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
+import { authoredCatchFindings, compileShapeRefusals, environmentPlaceholderFindings, flowShapeErrors, modelStepPlaceFindings } from "./agent-flow.mjs";
+import { artifactStepRefusals } from "./artifact-materialize.mjs";
 import { agentLabelOf, packageNameOf, unsatisfiableHiddenInputFindings, visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
 import { iterFlowComponents } from "./agent-flow-graph.mjs";
@@ -2193,8 +2194,9 @@ function firstOfEach(findings) {
  * What the app refuses in the flow document of an agent package, as warnings: at an
  * installation (cinatra#7020), or only where an agent is written (cinatra#7021), by the
  * same functions. A package of another kind, one without the document (an
- * assistant) and a document that is no JSON object give nothing here; the manifest
- * rules judge those. A finding of one component names its place as `item`.
+ * assistant) and a document that is no JSON give nothing here; the manifest rules
+ * judge those. A list or `null` gives only what the compile says of it. A finding
+ * of one component names its place as `item`.
  * @param {any} pkg
  * @param {readonly string[]} files
  * @param {(rel: string) => string} readText
@@ -2213,8 +2215,10 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       if (err instanceof SyntaxError) return [];
       throw err;
     }
-    // What the compile of an installation says of the shape and the steps of the flow, one finding each.
+    // What the compile of an installation says of the shape and the steps of the flow, one finding
+    // each. The steps that file or save are read only once the shape passes, as the compile does.
     const refusals = compileShapeRefusals(document, textOrEmpty(pkg.name));
+    if (flowShapeErrors(document).length === 0) refusals.push(...artifactStepRefusals(document, pkg.cinatra?.produces));
     const compile = refusals.slice(0, LISTED_FLOW_FAULTS).map((message) => ({
       ...finding(COMPILE_RULES.refused, rel, `An installation refuses this flow: ${cutText(message)}`),
       severity: "advisory",
