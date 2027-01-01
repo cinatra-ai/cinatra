@@ -464,3 +464,21 @@ describe("a copy taken while the line arrives carries no identifier (cinatra#754
     expect(copiedBy(container, "Copy message").map((text) => text.trim())).toEqual([PROSE]);
   }, 30_000);
 });
+
+describe("a copy keeps the order the turn is drawn in (cinatra#7546)", () => {
+  it("puts the start line above the card before the words that followed the card", async () => {
+    runReading.current = RUN_PAST_SCHEDULE;
+    widgetStub = installChatFetchStub();
+    const messages = dispatchTurn(false).map((message) => {
+      if (!message.parts) return message;
+      const parts = [...message.parts];
+      parts.splice(parts.length - 1, 0, { kind: "text", content: "Fine." });
+      return { ...message, parts } as UiMessage;
+    });
+    const { container } = await mountSurface("chat", { messages, slackMode: true });
+    await waitFor(() => {
+      if (!container.textContent?.includes(STARTED_LINE)) throw new Error("the turn is not drawn");
+    });
+    expect(copiedBy(container, "Copy message")).toEqual([`${PROSE}\n\n${STARTED_LINE}\n\nFine.`]);
+  }, 30_000);
+});

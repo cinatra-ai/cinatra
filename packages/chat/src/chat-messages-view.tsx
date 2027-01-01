@@ -1593,10 +1593,14 @@ function OrderedPartsSection({
           ?? "";
       }
       if (runStandingLine !== null) return runStandingLine;
-      return parts
-        .flatMap((part, idx) => (part.kind === "text"
-          ? [shownPart(part.content, { plain: true, streaming: !!trimContent && idx === parts.length - 1 })]
-          : []))
+      // In the order the turn is drawn in, so a start line stands before the words it stands above.
+      return drawOrderWithRunStartLinesFirst(parts)
+        .flatMap((idx) => {
+          const part = parts[idx]!;
+          return part.kind === "text"
+            ? [shownPart(part.content, { plain: true, streaming: !!trimContent && idx === parts.length - 1 })]
+            : [];
+        })
         .filter((text) => text.trim() !== "")
         .join("\n\n");
     });
