@@ -119,6 +119,14 @@ vi.mock("@/lib/connector-mcp-registration.server", async (original) => {
     })) };
 });
 
+/** The shapes of the host's actor resolver, and the one of a run that has an organisation and no signed-in user. */
+const SERVED: typeof CONDITIONS = [...CONDITIONS,
+  { label: "an organisation without a signed-in user",
+    actor: { userId: null, organizationId: "org-made-up", orgRole: null } }];
+
+/** The actors the registration pass ran for. */
+const ranFor: (typeof CONDITIONS)[number]["actor"][] = [];
+
 type Handler = (input: unknown, extra: object) => Promise<{ isError?: boolean; content: unknown }>;
 let tools: Record<string, { handler: Handler }>;
 
@@ -177,7 +185,8 @@ async function register(repo: string, absent: string[], recorded: Set<string>) {
   const { mcpRequestContextStorage } = await import("../../../../packages/mcp-server/src/request-context");
   const { resolveExtensionActorSummary } = await import("@/lib/extension-host-actor");
   const { mapMembershipRoleToOrgRole } = await import("@cinatra-ai/mcp-server/auth-plugins");
-  for (const { actor, label } of CONDITIONS) {
+  for (const { actor, label } of SERVED) {
+    ranFor.push(actor);
     const capture = (name: string, config: unknown) => {
       const stamp = readPrimitiveProvenance(config);
       const owner = stamp.kind === "resolved" && stamp.provenance.dispatchTarget?.kind !== "host"
@@ -541,7 +550,8 @@ const ANSWERED: Record<string, (input: Record<string, unknown>) => string[]> = {
   objects_save: input => onlyIfAbsent(input) ? SAVED : WRITTEN,
   artifact_materialize: input => readArtifactMaterializeForm(input).form === "list" ? ["artifacts", "reviewTargets"]
     : ["artifactId", "representationRevisionId", "deduped",
-      ...(input.artifactId !== undefined && input.baseRepresentationRevisionId !== undefined ? ["revision"] : [])],
+      // As the route's shaper: a null id or a null base revision is none.
+      ...(input.artifactId != null && input.baseRepresentationRevisionId != null ? ["revision"] : [])],
 };
 
 /** The outputs of an `ApiNode` that the runtime fills itself: the whole answer as text, and its status. */
@@ -1049,6 +1059,8 @@ it("gives an output the route does not answer its declared default, whatever the
   const filing = at("artifact_materialize", {});
   expect(["artifactId", "deduped", "reviewTargets"].map(output => filing(output))).toEqual(["42", "42", "[]"]);
   expect(at("artifact_materialize", { artifactId: "a", baseRepresentationRevisionId: "r" })("revision")).toBe("42");
+  expect(() => at("artifact_materialize", { artifactId: null, baseRepresentationRevisionId: null })("revision"))
+    .toThrow("an output the call does not answer");
   expect(["artifacts", "reviewTargets"].map(output => at("artifact_materialize", list)(output))).toEqual(["42", "42"]);
   expect(["objectId", "type", "objectTypeServedVersion"].map(output => at("objects_save", {})(output)))
     .toEqual(["42", "42", "current"]);
@@ -1579,6 +1591,9 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
   // The recorded names say which steps to look at; what writes is what a registration states.
   const recorded: Set<string> = readOutwardSet(REPO_ROOT);
   await register(REPO_ROOT, notRead, recorded);
+  // The host was asked for its tools also for an organisation without a signed-in user.
+  expect(ranFor.map(actor => actor && [!!actor.userId, !!actor.organizationId]))
+    .toEqual([null, [true, false], [true, true], [false, true]]);
   const builtins: Set<string> = readBuiltinToolKinds(REPO_ROOT);
   const failures: string[] = [];
   let found = 0;
