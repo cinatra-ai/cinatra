@@ -246,6 +246,20 @@ describe("the filter works on a copy", () => {
     expect(reads).toBe(1);
   });
 
+  it("reads a getter once also when two places hold its object", async () => {
+    const { beforeSendFilter } = await load();
+    let reads = 0;
+    const shared = Object.defineProperty({}, "label", { enumerable: true, get: () => ++reads });
+    const out = beforeSendFilter({ contexts: { shared }, extra: { shared } });
+    expect([out.contexts, out.extra, reads]).toEqual([{ shared: { label: 1 } }, { shared: { label: 1 } }, 1]);
+  });
+
+  it("masks a list of pairs with an empty slot", async () => {
+    const { withoutCodeAndState } = await load();
+    const list = (code: string, state: string) => [["code", code], , ["state", state]];
+    expect(withoutCodeAndState(list("abc", "xyz"))).toEqual(list(FILTERED, FILTERED));
+  });
+
   it("keeps circles and shared parts, and carries other objects over", async () => {
     const { withoutCodeAndState } = await load();
     const shared: Record<string, unknown> = { url };

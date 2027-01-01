@@ -137,6 +137,21 @@ function maskedCopy<T>(value: T, place: Place, sentryEvent = false): T {
   // Filled from a list, not by recursion: no depth is too much for it.
   const open: [source: object, copy: object, place: Place][] = [];
   const lists: unknown[][] = [];
+  // What each property of each object gave, so that it is read once however many
+  // places hold the object. One that threw gave nothing.
+  const given = new Map<object, Map<string, { value: unknown } | null>>();
+  const read = (source: object, key: string) => {
+    const known = given.get(source) ?? new Map<string, { value: unknown } | null>();
+    given.set(source, known);
+    if (!known.has(key)) {
+      try {
+        known.set(key, { value: (source as Record<string, unknown>)[key] });
+      } catch {
+        known.set(key, null);
+      }
+    }
+    return known.get(key);
+  };
 
   const take = (entry: unknown, at: Place): unknown => {
     if (typeof entry === "string") return maskedText(entry, at);
@@ -169,10 +184,14 @@ function maskedCopy<T>(value: T, place: Place, sentryEvent = false): T {
     }
     for (const key of keys) {
       try {
-        const entry = () => (source as Record<string, unknown>)[key];
-        if (sentryEvent && source === value && key === "sdkProcessingMetadata") define(copy, key, entry());
-        else if (at === "body" && SENTRY_REDACTED_BODY_KEYS.has(key.toLowerCase())) define(copy, key, REDACTED_PLACEHOLDER);
-        else define(copy, key, take(entry(), placeOf(at, key)));
+        if (at === "body" && SENTRY_REDACTED_BODY_KEYS.has(key.toLowerCase())) {
+          define(copy, key, REDACTED_PLACEHOLDER);
+          continue;
+        }
+        const property = read(source, key);
+        if (!property) continue; // Left out.
+        const kept = sentryEvent && source === value && key === "sdkProcessingMetadata";
+        define(copy, key, kept ? property.value : take(property.value, placeOf(at, key)));
       } catch {
         // Left out.
       }
@@ -185,7 +204,10 @@ function maskedCopy<T>(value: T, place: Place, sentryEvent = false): T {
   // A list of pairs is known only when all its pairs are filled.
   for (const list of lists) {
     if (!list.every(isPair) || !isBoth(list.map(([name]) => name))) continue;
-    for (const pair of list) if (pair[0] === "code" || pair[0] === "state") pair[1] = REDACTED_PLACEHOLDER;
+    // By `forEach`, which passes over an empty slot as `every` does.
+    list.forEach((pair) => {
+      if (pair[0] === "code" || pair[0] === "state") pair[1] = REDACTED_PLACEHOLDER;
+    });
   }
   return root as T;
 }
