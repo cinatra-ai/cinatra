@@ -50,6 +50,5 @@ export {
 } from "./host-connector-services-contract";
 
 export { CHAT_USER_CONTEXT_CAPABILITY_ID } from "./chat-user-context-contract";
-export { EMAIL_SENDER_IDENTITIES_CAPABILITY_ID } from "./email-sender-identities-contract";
 export { APPOINTMENT_SCHEDULES_CAPABILITY_ID } from "./appointment-schedules-contract";
 export { NANGO_SYSTEM_CAPABILITY } from "./nango-system-contract";
