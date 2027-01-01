@@ -3,12 +3,20 @@ import "server-only";
 // The connection of this instance to an account on the marketplace
 // (marketplace#519): authorization code with PKCE, a request sent
 // ahead, the issuer in the answer. Nothing here logs, and no result carries a
-// code, a verifier or a key. Whoever changes something, here or on the
-// marketplace, holds the lease at that moment, and answers success only from its
-// last token-bound write. Every write is bound to the lease, and it is asked
-// before each call that activates or ends a stored key. A process that stalls
-// inside one such call for longer than the lease is the limit of this: the
-// connection then shown may no longer work, and the person connects again.
+// code, a verifier or a key.
+//
+// The rule of every operation that writes:
+//   1. Whoever changes something, here or on the marketplace, holds the lease at
+//      that moment: a write is bound to it, and it is asked before each call.
+//   2. Success is answered only from the operation's last token-bound write.
+//   3. A refused or replaced key is first moved to the keys to be ended and only
+//      then ended; nothing ever activates a key on that list.
+// Limits: a process that stalls inside one call for longer than the lease can
+// still change what another has taken over; the connection then shown may no
+// longer work, and the person connects again. A database that refuses a write
+// leaves the row as it was before that write; a refused key then still waits,
+// and a later activation asks the marketplace again, which refuses it while the
+// account is staff.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -169,6 +177,7 @@ async function startAlone(lease: Lease, admin: ConnectingAdmin): Promise<StartAn
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const name = (identity.instanceDisplayName || identity.instanceNamespace).replace(/\p{C}|\p{Zl}|\p{Zp}/gu, "");
+  lease.assertHeld();
   const answer = await requestConnection({
     instance_id: identity.instanceId,
     instance_name: Array.from(name).slice(0, 190).join(""),
@@ -236,6 +245,7 @@ async function completeAlone(lease: Lease, admin: ConnectingAdmin, answer: Callb
 
   if (!storePendingKey(lease, exchanged.data)) {
     // Not stored: never activated. The old connection stays as it is.
+    lease.assertHeld();
     await endConnection(exchanged.data.key);
     return "not_stored";
   }
@@ -317,20 +327,25 @@ async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> 
   const answer = await activateConnection(openKey(pending));
   if (!answer.ok) {
     if (isStaff(answer)) {
-      // Refused: it never waits for an activation again, ended or not.
-      const ended = await endStored(lease, pending);
-      const replaced = ended ? record.replaced : [...record.replaced, pending];
-      lease.write(CONNECTION_KEY, { ...record, pending: null, replaced });
+      // Refused: written down as one to be ended, so it never waits again.
+      const refused = { ...record, pending: null, replaced: [...record.replaced, pending] };
+      lease.write(CONNECTION_KEY, refused);
+      if (await endStored(lease, pending)) lease.write(CONNECTION_KEY, { ...refused, replaced: record.replaced });
       return "staff_account";
     }
     if (!isOver(answer)) return "activation_pending";
     lease.write(CONNECTION_KEY, { ...record, pending: null });
     return answer.code === "cinatra.account_ended" ? "account_ended" : "not_activated";
   }
-  // The old keys are ended before the one write that answers for all of it.
-  const replaced = await keysLeft(lease, [...record.replaced, ...(record.active ? [onlyKey(record.active)] : [])]);
-  lease.write(CONNECTION_KEY, { active: { ...pending, ...answer.data }, pending: null, replaced } satisfies Connection);
-  return replaced.length === 0 ? "connected" : "connected_old_not_ended";
+  const promoted: Connection = {
+    active: { ...pending, ...answer.data },
+    pending: null,
+    replaced: [...record.replaced, ...(record.active ? [onlyKey(record.active)] : [])],
+  };
+  lease.write(CONNECTION_KEY, promoted);
+  const left = await keysLeft(lease, promoted.replaced);
+  lease.write(CONNECTION_KEY, { ...promoted, replaced: left });
+  return left.length === 0 ? "connected" : "connected_old_not_ended";
 }
 
 export type MarketplaceConnectionStatus =
@@ -390,10 +405,10 @@ async function endAlone(lease: Lease): Promise<EndAnswer> {
   // A request still on its way must not connect again afterwards.
   lease.write(REQUEST_KEY, null);
   const record = readStored();
-  let endedOnMarketplace = true;
-  for (const stored of record ? [record.active, record.pending, ...record.replaced] : []) {
-    if (stored && !(await endStored(lease, stored))) endedOnMarketplace = false;
-  }
+  const keys = record ? [record.active, record.pending, ...record.replaced].filter((stored) => stored !== null) : [];
+  // Written down first: from here no key of it is used or activated again.
+  if (keys.length > 0) lease.write(CONNECTION_KEY, { active: null, pending: null, replaced: keys.map(onlyKey) });
+  const left = await keysLeft(lease, keys);
   lease.write(CONNECTION_KEY, null);
-  return { ended: true, endedOnMarketplace };
+  return { ended: true, endedOnMarketplace: left.length === 0 };
 }

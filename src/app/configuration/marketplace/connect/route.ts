@@ -10,6 +10,9 @@
  *
  * A request without a session gets the sign-in proxy's redirect, as on every
  * route under /configuration, and does not reach this handler.
+ *
+ * The check against other sites needs NEXT_PUBLIC_APP_URL set to the
+ * application's address, like the other routes with this check.
  */
 import { NextResponse } from "next/server";
 

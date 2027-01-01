@@ -13,6 +13,7 @@ const db = vi.hoisted(() => ({
   refuseWriteOf: null as string | null,
   failRelease: false,
   afterRead: null as ((key: string) => void) | null,
+  afterWrite: null as ((key: string) => void) | null,
   /** Runs before each token-bound write. */
   beforeWrite: null as ((key: string, value: unknown) => void) | null,
 }));
@@ -38,6 +39,7 @@ vi.mock("@/lib/database", () => ({
     db.beforeWrite?.(key, value);
     if (JSON.parse(db.rows.get(guard) ?? "null")?.token !== token) return false;
     db.rows.set(key, JSON.stringify(value));
+    db.afterWrite?.(key);
     return true;
   },
   compareAndSwapMetadataValueFromDatabase: (key: string, value: unknown, expected: string) => {
@@ -321,6 +323,8 @@ const logged: unknown[] = [];
 beforeEach(() => {
   vi.stubEnv("CINATRA_ENCRYPTION_KEY", Buffer.alloc(32, 7).toString("base64"));
   vi.stubEnv("BETTER_AUTH_URL", OWN);
+  // The return address is made from the variable above, the routes' origin check
+  // reads this one: a deployment sets both to the application's address.
   vi.stubEnv("NEXT_PUBLIC_APP_URL", OWN);
   vi.stubGlobal("fetch", (url: string, init: RequestInit) => market.fetch(url, init));
   for (const method of ["log", "info", "warn", "error", "debug"] as const) {
@@ -333,6 +337,7 @@ beforeEach(() => {
   db.failRelease = false;
   db.beforeWrite = null;
   db.afterRead = null;
+  db.afterWrite = null;
   db.rows.clear();
   db.rows.set(
     IDENTITY_KEY,
@@ -741,7 +746,8 @@ describe("whoever writes holds the lease, and answers success only from its last
         const reference = await start();
         return async () => (await arrive(reference)).outcome;
       },
-      lastWrite: (key, value) => key === CONNECTION_KEY && Boolean(value?.active) && market.count("activate") === 2,
+      lastWrite: (key, value) =>
+        key === CONNECTION_KEY && Boolean(value?.active) && market.count("end") === 1,
       answer: "busy",
     }],
     ["end", {
@@ -786,15 +792,23 @@ describe("whoever writes holds the lease, and answers success only from its last
     await connect();
     market.faults.activate = ["lost-before", "lost-before"];
     await connect();
-    let theirs: string | undefined;
     market.duringEnd = async () => {
       runOut();
-      expect((await refresh()).status).toBe("connected");
-      theirs = db.rows.get(CONNECTION_KEY);
+      expect((await refresh()).status).toBe("not_connected");
     };
     expect(await disconnect()).toEqual(BUSY_END);
-    expect(statuses()).toEqual(["ended", "active"]);
-    expect(db.rows.get(CONNECTION_KEY)).toBe(theirs);
+    expect(statuses()).toEqual(["ended", "ended"]);
+    // One by the end before it stalled, two by the refresh, none afterwards.
+    expect(market.count("end")).toBe(3);
+    expect(market.count("activate")).toBe(3);
+  });
+
+  it("a callback that lost its lease during the exchange leaves the new key to expire", async () => {
+    market.duringToken = async () => takenOver();
+    expect((await connect()).outcome).toBe("busy");
+    expect(market.count("end")).toBe(0);
+    expect(market.count("activate")).toBe(0);
+    expect(holdsNoKey()).toBe(true);
   });
 
   it("is asked after the row is read: a takeover meanwhile means no activation", async () => {
@@ -831,6 +845,56 @@ describe("whoever writes holds the lease, and answers success only from its last
     expect(await read()).toEqual({ status: "activation_pending" });
     expect(db.rows).toEqual(rows);
     expect(market.calls.length).toBe(calls);
+  });
+
+  it.each<[string, () => Promise<() => Promise<unknown>>]>([
+    ["a replaced key", async () => {
+      await connect();
+      market.account = "account-2";
+      const reference = await start();
+      return () => arrive(reference);
+    }],
+    ["a refused key", async () => {
+      const reference = await start();
+      market.staff = true;
+      return () => arrive(reference);
+    }],
+    ["every key of an end", async () => {
+      await connect();
+      return disconnect;
+    }],
+  ])("%s is written down as one to be ended before it is ended", async (_name, prepare) => {
+    const operation = await prepare();
+    let during: ReturnType<typeof stored> = null;
+    market.duringEnd = async () => {
+      during = stored();
+    };
+    await operation();
+    const row = during as ReturnType<typeof stored>;
+    expect(row?.pending).toBeNull();
+    expect(row?.replaced).toHaveLength(1);
+    const ending = market.calls.find((c) => c.route === "end")!.authorization!;
+    expect(ending).toContain(row!.replaced[0].connectionId);
+  });
+
+  it("stopped between that write and the end: never activated, and ended by the next operation", async () => {
+    const reference = await start();
+    market.staff = true;
+    db.afterWrite = (key) => {
+      if (key !== CONNECTION_KEY || stored()?.replaced.length !== 1) return;
+      db.afterWrite = null;
+      takenOver();
+    };
+    expect((await arrive(reference)).outcome).toBe("busy");
+    expect(market.count("end")).toBe(0);
+    expect(stored()?.pending).toBeNull();
+    expect(stored()?.replaced).toHaveLength(1);
+    market.staff = false;
+    runOut();
+    expect(await refresh()).toEqual({ status: "not_connected" });
+    expect(market.count("activate")).toBe(1);
+    expect(statuses()).toEqual(["ended"]);
+    expect(stored()?.replaced).toEqual([]);
   });
 
   it("takes over from a process that died, and frees the lease afterwards", async () => {
