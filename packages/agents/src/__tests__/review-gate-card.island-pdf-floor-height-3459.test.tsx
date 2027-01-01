@@ -12,7 +12,9 @@
 //
 // THE CONTRACT. A frame whose document draws the pdf floor is exactly as tall as
 // that document reports. A text is too. An embedded viewer, whose size follows
-// the window, keeps the minimum height beneath a shorter report.
+// the window, keeps the minimum height beneath a shorter report. A view that the
+// window only caps (the plain text display, a picture) is as tall as its content
+// as long as the cap cuts nothing of it.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
@@ -133,6 +135,41 @@ describe("the island frame in the pdf floor state", () => {
     islandDraws(frame, "<div data-review-representation-slot><p>One line</p></div>");
     await islandReports(frame, FLOOR_REPORT);
     expect(frame.style.height).toBe(`${FLOOR_REPORT}px`);
+  });
+
+  // The markup of the plain text display; `drawn` is the height its box has in a frame of 380px, whose cap is 285px.
+  const cappedText = async (drawn: number, reported: number, sizes = 'class="max-h-[75vh] overflow-auto"') => {
+    mockResolve();
+    const { container } = mountCard();
+    await settle();
+    const frame = frameIn(container);
+    fireEvent.load(frame);
+    islandDraws(frame, `<div data-review-representation-slot><pre ${sizes}>Hello</pre></div>`);
+    Object.defineProperty(frame.contentWindow, "innerHeight", { configurable: true, value: ISLAND_MIN_HEIGHT });
+    frame.contentDocument!.querySelector("pre")!.getBoundingClientRect = () => ({ height: drawn }) as DOMRect;
+    await islandReports(frame, reported);
+    const height = frame.style.height;
+    cleanup();
+    return height;
+  };
+
+  it("is as tall as a one-line text in the plain text display", async () => {
+    // red-first-expect: one line
+    expect(await cappedText(23, FLOOR_REPORT), "one line").toBe(`${FLOOR_REPORT}px`);
+    expect(await cappedText(23, FLOOR_REPORT, 'style="max-height: 75vh"'), "one line").toBe(`${FLOOR_REPORT}px`);
+  });
+
+  it("leaves a capped view the height at which its cap cuts nothing", async () => {
+    // 150px of text need a frame of (150 + 2) / 0.75 = 203px: 75% of the reported 180px would cut it.
+    // red-first-expect: uncut text
+    expect(await cappedText(150, 180), "uncut text").toBe("203px");
+  });
+
+  // red-first-pin: keeps the minimum height for a capped view that is cut, not drawn yet, or sized by the window
+  it("keeps the minimum height for a capped view that is cut, not drawn yet, or sized by the window", async () => {
+    expect(await cappedText(285, 317)).toBe(`${ISLAND_MIN_HEIGHT}px`);
+    expect(await cappedText(0, 32)).toBe(`${ISLAND_MIN_HEIGHT}px`);
+    expect(await cappedText(23, 55, 'class="h-[75vh] max-h-[75vh]"')).toBe(`${ISLAND_MIN_HEIGHT}px`);
   });
 
   it("keeps the minimum height beneath a shorter report from an embedded PDF", async () => {

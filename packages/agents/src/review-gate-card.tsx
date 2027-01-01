@@ -2548,13 +2548,13 @@ function ReviewTargetIsland({
   // document navigating, so the height it already reported still describes the
   // work on screen and must survive the repaint. A genuinely new target starts
   // from the floor again and reports its own.
-  const [measured, setMeasured] = useState<{ identity: string; height: number | null; fits: boolean }>({
+  const [measured, setMeasured] = useState<{ identity: string; height: number | null; least: number }>({
     identity,
     height: null,
-    fits: false,
+    least: ISLAND_MIN_HEIGHT,
   });
   if (measured.identity !== identity) {
-    setMeasured({ identity, height: null, fits: false });
+    setMeasured({ identity, height: null, least: ISLAND_MIN_HEIGHT });
   }
 
   const palette = useLifecycleCardColorScheme();
@@ -2585,11 +2585,11 @@ function ReviewTargetIsland({
       if (!current || !current.contentWindow || event.source !== current.contentWindow) return;
       const reported = islandReportedHeight(event.data);
       if (reported === null) return;
-      const fits = islandCanFitContent(current);
+      const least = islandLeastHeight(current);
       setMeasured((held) =>
-        held.identity === identity && held.height === reported && held.fits === fits
+        held.identity === identity && held.height === reported && held.least === least
           ? held
-          : { identity, height: reported, fits },
+          : { identity, height: reported, least },
       );
     };
     window.addEventListener("message", onMessage);
@@ -2616,8 +2616,8 @@ function ReviewTargetIsland({
   const framesItself = publish && state === "loaded";
   // Only a drawn preview is as small as its content. The skeleton and the failed state need the minimum height, and a
   // frame can report a height long before its pictures arrive, or without them ever arriving.
-  const height = state === "loaded" && measured.fits && measured.height !== null
-    ? measured.height
+  const height = state === "loaded" && measured.height !== null
+    ? Math.max(measured.least, measured.height)
     : Math.max(ISLAND_MIN_HEIGHT, measured.height ?? ISLAND_MIN_HEIGHT);
   // The host learns ONE bit: the island stands settled empty, or it does not.
   // The empty document is the same element for every denial and every absence,
@@ -2845,20 +2845,38 @@ export function islandFrameServedTheDenial(frame: HTMLIFrameElement | null): boo
   }
 }
 
-// A viewport-sized view can shrink again each time its frame shrinks.
-function islandCanFitContent(frame: HTMLIFrameElement): boolean {
+/**
+ * The least height of the frame: 0 when no view in it follows the window. A view with a size of the window can shrink
+ * again each time its frame shrinks, so it keeps `ISLAND_MIN_HEIGHT`. A view that the window only caps (`max-h-[75vh]`:
+ * a text, a picture) needs no more than the height at which the cap still cuts nothing of it.
+ */
+function islandLeastHeight(frame: HTMLIFrameElement): number {
   try {
     const doc = frame.contentDocument;
-    if (!doc) return false;
+    if (!doc) return ISLAND_MIN_HEIGHT;
     // A frame can hold several items, and one view that follows the window is enough to keep the minimum height.
     const pdfFloor = "[data-artifact-renderer='pdf-shell'][data-floor]";
-    if (doc.querySelector("[data-artifact-renderer='pdf-shell']:not([data-floor])")) return false;
+    if (doc.querySelector("[data-artifact-renderer='pdf-shell']:not([data-floor])")) return ISLAND_MIN_HEIGHT;
     const followsWindow = ["[class*='h-'][class*='vh']", "[class*='h-screen']", "[style*='height'][style*='vh']"]
       .map((view) => `[data-review-representation-slot] ${view}`).join(", ");
-    return Array.from(doc.querySelectorAll(followsWindow)).every((view) => view.closest(pdfFloor) !== null);
+    const windowHeight = frame.contentWindow?.innerHeight ?? 0;
+    return Math.max(0, ...Array.from(doc.querySelectorAll(followsWindow))
+      .filter((view) => view.closest(pdfFloor) === null)
+      .map((view) => cappedViewLeastHeight(view, windowHeight)));
   } catch {
-    return false;
+    return ISLAND_MIN_HEIGHT;
   }
+}
+
+function cappedViewLeastHeight(view: Element, windowHeight: number): number {
+  const sizes = `${view.getAttribute("class") ?? ""} ; ${view.getAttribute("style") ?? ""}`;
+  const cap = /(?:^|\s)max-h-\[([\d.]+)vh\](?=\s|$)|max-height:\s*([\d.]+)vh/;
+  const share = Number(cap.exec(sizes)?.[1] ?? cap.exec(sizes)?.[2] ?? 0) / 100;
+  if (share <= 0 || /vh|h-screen/.test(sizes.replace(cap, ""))) return ISLAND_MIN_HEIGHT;
+  const drawn = view.getBoundingClientRect().height;
+  // Not drawn yet, or already cut by the cap.
+  if (drawn <= 0 || drawn >= share * windowHeight - 1) return ISLAND_MIN_HEIGHT;
+  return Math.min(ISLAND_MIN_HEIGHT, Math.ceil((drawn + 2) / share));
 }
 
 /** The marker the island's DENIAL carries. The server half of this literal lives
