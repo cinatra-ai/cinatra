@@ -682,9 +682,31 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      take: an ApiNode that no flow lists in its `nodes`, a condition in a text that no
      step fills in, such as a description, an object in a payload that has the form of
      such a property, and a default written `10.0`, which is read as the whole number
-     10. The next stage is OAS-RUNTIME-004 (the run id of a step) and OAS-RUNTIME-005
-     (the outputs of the end step), which today only the roads on which an agent is
-     written run.
+     10.
+     Two more (cinatra#7021, `agent-flow-runtime.mjs`) follow the values through each
+     of these flows. `flow.run-id-not-supplied` (OAS-RUNTIME-004) reads the ApiNodes
+     that the flow lists in its `nodes`, also one that stands with a flow around it,
+     and all its own when it has no such list. A call that uses the placeholder
+     `agent_run_id` has to declare it and to get it by a DataFlowEdge from the start
+     step, or to give it a default. Each edge into it has to come from the output
+     `cinatra_run_id` or `agent_run_id` of the start step, also beside a sound one or a
+     default. `flow.output-without-source` (OAS-RUNTIME-005) reads the
+     first end step in the order of the `nodes`, else the first of the flow's own. Each
+     of its inputs and outputs needs an edge, a default, or an input of the flow with
+     the same name that the start step takes. Each edge into it has to name a step that
+     the flow lists, no end step, and an output that this step has: one that it
+     declares, or, without `outputs`, the inputs of a start step or the one that the
+     flow service gives an ApiNode, InputMessageNode or LlmNode. An edge from a step of
+     another type without `outputs`, and one from a step written in place, is taken as
+     good. A start step gives a value only when the flow lists it and it has that
+     output. Limits: a second end step is not
+     read, nor an edge into a name that the end step does not have. When the end step
+     stands with a flow around it, only the first output without a source is named. Not judged is whether the source of
+     an edge runs before the step that takes the value, whether the types at both ends
+     fit, and whether a list has a title twice. They warn for some flows that the flow
+     service may take: a value from a start step that is written in place, a flow
+     without any data edge, which the flow service connects by the names, and a step
+     whose `agent_run_id` has no edge and stands under that name in the start step.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item`, `flow.publish-item-not-sent`,

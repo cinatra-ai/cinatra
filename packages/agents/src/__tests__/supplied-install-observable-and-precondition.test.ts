@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * WHAT THE SCREEN PROMISES AFTER AN INSTALL, AND WHAT IT PROMISES BEFORE ONE
  * (cinatra#3204 criteria 9-10 and 21 — the two screen-side defects the second
@@ -28,6 +29,8 @@ const session = vi.hoisted(() => ({
 }));
 const authState = vi.hoisted(() => ({
   requireAdminSession: vi.fn(async () => session),
+  getAuthSession: vi.fn(async () => session),
+  isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
 vi.mock("@/lib/auth-session", () => authState);
@@ -99,7 +102,7 @@ vi.mock("@/lib/anthropic-skill-config-service", () => ({
   }),
 }));
 
-import { installSuppliedArchiveAction } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 import { selectHitlRunVisibleTemplates } from "../hitl-run-filter";
 
 const ZIP = Buffer.from("zip").toString("base64");
@@ -129,7 +132,7 @@ function installAgent() {
     provenance: { type: "local", path: "x.tgz", contentDigest: "a".repeat(64) },
     validatorRan: true,
   } as never);
-  return installSuppliedArchiveAction({
+  return installThroughRoute({
     zipBase64: ZIP,
     accessTarget: { level: "workspace", id: "org-1" },
   });
@@ -244,7 +247,7 @@ function installSkill() {
     provenance: { type: "local", path: "x.tgz", contentDigest: "b".repeat(64) },
     validatorRan: true,
   } as never);
-  return installSuppliedArchiveAction({
+  return installThroughRoute({
     zipBase64: ZIP,
     accessTarget: { level: "workspace", id: "org-1" },
   });
@@ -282,7 +285,7 @@ describe("the skill install points at the catalog queried by package name", () =
       provenance: { type: "local", path: "x.tgz", contentDigest: "c".repeat(64) },
       validatorRan: true,
     } as never);
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: { level: "workspace", id: "org-1" },
     });
@@ -317,7 +320,7 @@ function installConnector(packageName = CONNECTOR_PACKAGE) {
     provenance: { type: "local", path: "x.tgz", contentDigest: "d".repeat(64) },
     validatorRan: true,
   } as never);
-  return installSuppliedArchiveAction({
+  return installThroughRoute({
     zipBase64: ZIP,
     accessTarget: { level: "workspace", id: "org-1" },
   });

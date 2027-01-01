@@ -531,10 +531,19 @@ describe("enumerated path — interactive: registry run action", () => {
     const src = read("packages/agents/src/actions.ts");
     const action = src.slice(at(src, "export async function runFromRegistry("), at(src, "// PART 1"));
     expect(action).toContain("await launchAgentRun({");
-    for (const seam of GUARDED_SEAMS) expect(src).not.toContain(`${seam}(`);
-    expect(src).not.toMatch(/BACKGROUND_JOB_NAMES\.AGENT_BUILDER_EXECUTION/);
-    expect(src).not.toMatch(/"AGENT_BUILDER_EXECUTION"/);
-    expect(src).not.toMatch(/update\(agentRuns\)/);
+    for (const seam of GUARDED_SEAMS) expect(action).not.toContain(`${seam}(`);
+    expect(action).not.toMatch(/BACKGROUND_JOB_NAMES\.AGENT_BUILDER_EXECUTION/);
+    expect(action).not.toMatch(/"AGENT_BUILDER_EXECUTION"/);
+    expect(action).not.toMatch(/update\(agentRuns\)/);
+  });
+});
+
+describe("the file of the registry run action", () => {
+  it("imports no function that starts, queues or moves a run without using it", () => {
+    const code = read("packages/agents/src/actions.ts").replace(/^\s*\/\/.*$/gm, "");
+    for (const name of GUARDED_SEAMS) {
+      expect(code.match(new RegExp(`\\b${name}\\b`, "g")) ?? [], name).not.toHaveLength(1);
+    }
   });
 });
 

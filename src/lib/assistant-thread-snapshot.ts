@@ -1,6 +1,9 @@
 import "server-only";
 
 import {
+  IMPLICIT_DEFAULT_ASSISTANT_PACKAGE,
+  isContainerSlugUniqueViolation,
+  isImplicitDefaultThreadEligible,
   mapAssistantThreadRow,
   mapAssistantThreadSummaryRow,
   readerIsAdmitted,
@@ -13,6 +16,7 @@ import {
   type AssistantThread,
   type AssistantThreadSummary,
   type ThreadReader,
+  type UnboundThreadActor,
 } from "@/lib/assistant-thread-store";
 import { getPostgresAsyncPool, runPostgresQueriesAsync } from "@/lib/postgres-async";
 import { getPostgresConnectionString } from "@/lib/postgres-config";
@@ -54,7 +58,7 @@ export async function readAssistantThreadSnapshot(
 }
 
 // ---------------------------------------------------------------------------
-// The lists of chats and the read of a chat by its id (cinatra#9008). They are
+// The lists of chats and the reads of a chat by its address (cinatra#9008). They are
 // awaited, because a synchronous read stops the whole server until it is answered
 // or its time limit ends. While a snapshot above is open, a second process that
 // starts wants to alter the table and waits for the snapshot; a synchronous read
@@ -166,4 +170,178 @@ export async function getAssistantThreadByIdInContainer(
   if ((thread.assistantPackage ?? null) !== (assistantPackage ?? null)) return null;
   if ((thread.instanceId ?? null) !== (instanceId ?? null)) return null;
   return thread;
+}
+
+/**
+ * Resolve a thread by its container-scoped title-slug (cinatra#1878 W3) — the
+ * read the /chat route uses to turn `/chat/<vendor>/<slug>/[<instance>/]<slug>`
+ * back into the durable thread id. The container is `(assistantPackage,
+ * instanceId?)`; NULL package/instance collapse to '' exactly like the unique
+ * index, so the lookup key matches the mint key. No authorization — the caller
+ * applies the actor's audience/thread-access policy (the route guard + the
+ * downstream authorized thread load). Returns the thread, or null when no thread
+ * in that container carries the slug.
+ */
+export async function getAssistantThreadBySlug(
+  assistantPackage: string | null,
+  instanceId: string | null,
+  titleSlug: string,
+): Promise<AssistantThread | null> {
+  const [row] = await rowsOf({
+    text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
+           FROM "${schemaIdent()}"."assistant_threads"
+           WHERE COALESCE(assistant_package, '') = COALESCE($1, '')
+             AND COALESCE(instance_id, '') = COALESCE($2, '')
+             AND title_slug = $3
+           LIMIT 1`,
+    values: [assistantPackage, instanceId, titleSlug],
+  });
+  return row ? mapAssistantThreadRow(row) : null;
+}
+
+// The lookups of an UNBOUND chat, and its repair. Which chat is eligible is decided in
+// assistant-thread-store.ts (`isImplicitDefaultThreadEligible`, cinatra#2642).
+
+/**
+ * Resolve an UNBOUND thread the ACTOR OWNS by its durable id, as though it sat
+ * in the implicit-default container (cinatra#2642). READ-ONLY. Returns null for
+ * a non-UUID-shaped value (checked before touching the database, exactly like
+ * `getAssistantThreadByIdInContainer`), an absent row, or a row failing
+ * {@link isImplicitDefaultThreadEligible}.
+ */
+export async function getOwnedUnboundAssistantThreadById(
+  threadId: string,
+  actor: UnboundThreadActor,
+): Promise<AssistantThread | null> {
+  if (!UUID_RE.test(threadId)) return null;
+  const [row] = await rowsOf(threadRowQuery(schemaIdent(), threadId));
+  if (!row) return null;
+  const thread = mapAssistantThreadRow(row);
+  return isImplicitDefaultThreadEligible(thread, actor) ? thread : null;
+}
+
+/**
+ * The title-slug twin of {@link getOwnedUnboundAssistantThreadById}: resolve an
+ * UNBOUND thread the ACTOR OWNS by its `title_slug` (cinatra#2642). READ-ONLY.
+ *
+ * This class is real: `createAssistantThread` mints a slug at insert whenever a
+ * title is supplied (the MCP `assistant_send` path does), while NOTHING on the
+ * /chat path ever writes `assistant_package` — so a slugged-but-unbound row is
+ * addressed by the client at its slug and was 404-hidden by the exact-container
+ * slug lookup.
+ *
+ * The empty string is NOT a slug (it addresses nothing) and never matches.
+ * Ordered LAST by the route guard, so an EXPLICITLY bound thread owning the
+ * same slug in the default container always wins the segment.
+ */
+export async function getOwnedUnboundAssistantThreadBySlug(
+  titleSlug: string,
+  actor: UnboundThreadActor,
+): Promise<AssistantThread | null> {
+  if (!titleSlug) return null;
+  const [row] = await rowsOf({
+    text: `SELECT id, assistant_user_id, owner_user_id, org_id, project_id, team_id, origin, title, context_id, assistant_package, instance_id, title_slug, created_at, updated_at
+           FROM "${schemaIdent()}"."assistant_threads"
+           WHERE title_slug = $1
+             AND COALESCE(assistant_package, '') = ''
+             AND COALESCE(instance_id, '') = ''
+             AND COALESCE(team_id, '') = ''
+             AND owner_user_id = $2
+           ORDER BY updated_at DESC, id
+           LIMIT 1`,
+    values: [titleSlug, actor.userId],
+  });
+  if (!row) return null;
+  const thread = mapAssistantThreadRow(row);
+  // Re-apply the PURE decision on the mapped row — defense-in-depth against
+  // predicate drift between this SQL and the decision table (the same
+  // belt-and-braces the visible-thread list read uses).
+  return isImplicitDefaultThreadEligible(thread, actor) ? thread : null;
+}
+
+/**
+ * Make an eligible unbound thread's IMPLICIT default binding EXPLICIT
+ * (cinatra#2642) — the repair half of the alias above.
+ *
+ * BEST-EFFORT BY CONTRACT. Resolution never depends on it: the two lookups
+ * above already address the row read-only, so a failed/raced/refused repair
+ * strands nothing. That is what lets this run on a GET render at all — a
+ * prefetched or retried render performs an IDEMPOTENT normalization of a row
+ * into the container it already logically belongs to, and nothing else.
+ *
+ * - Takes NO destination package: it writes {@link IMPLICIT_DEFAULT_ASSISTANT_PACKAGE}
+ *   and a NULL instance, or nothing.
+ * - The full eligibility predicate is RE-ASSERTED in the UPDATE's WHERE clause,
+ *   so the write can never outrun a concurrent ownership/binding change (no
+ *   TOCTOU window between the read above and this write).
+ * - Does NOT bump `updated_at`: a repair is not thread ACTIVITY, and
+ *   `updated_at` orders the sidebar/list reads.
+ * - EVERY predicate is the SQL twin of {@link isImplicitDefaultThreadEligible},
+ *   including its empty-string-is-absent reading of `team_id`/`org_id`, so a row
+ *   the pure decision accepts is exactly a row this statement can repair.
+ *
+ * WHAT THE REPAIR DELIBERATELY CHANGES (accepted and
+ * documented rather than papered over): once the binding is explicit, the row
+ * leaves the owner-scoped alias and joins the ORDINARY, container-scoped
+ * resolution namespace — where, exactly like every already-bound thread since
+ * #1878 W3, route RESOLUTION is not owner-scoped. Another actor in the same
+ * assistant audience who addresses that URL therefore gets a resolved route
+ * (and, on a slug URL, sees the thread's durable id) instead of a 404, where
+ * before the repair the row resolved for nobody at all. That is the platform's
+ * established route contract, not a widening of it: the thread's CONTENT stays
+ * sealed by the tenant-scoped thread reads (assistant-thread-http.ts), and the
+ * repair only puts the row into the state every /chat thread was always meant
+ * to be created in. `chat-unbound-thread-repair.integration.test.ts` pins this
+ * end-to-end sequence explicitly.
+ * - `title_slug = NULLIF(title_slug, '')` normalizes the empty-string slug seen
+ *   on rows in the field. '' is not an addressable slug, yet it IS inside the
+ *   `WHERE title_slug IS NOT NULL` container-unique index, so two ''-slug rows
+ *   repaired into the same container would otherwise collide. A NON-empty slug
+ *   is never touched (the slug is stable forever by contract).
+ *
+ * Returns true iff this call performed the repair.
+ */
+export async function repairImplicitDefaultThreadBinding(
+  threadId: string,
+  actor: UnboundThreadActor,
+): Promise<boolean> {
+  if (!UUID_RE.test(threadId) || !actor.userId) return false;
+  try {
+    ensurePostgresSchema();
+    const schema = schemaIdent();
+    const [res] = await runPostgresQueriesAsync({
+      connectionString: getPostgresConnectionString(),
+      queries: [
+        {
+          text: `UPDATE "${schema}"."assistant_threads"
+                 SET assistant_package = $1,
+                     instance_id = NULL,
+                     title_slug = NULLIF(title_slug, '')
+                 WHERE id = $2
+                   AND COALESCE(assistant_package, '') = ''
+                   AND COALESCE(instance_id, '') = ''
+                   AND COALESCE(team_id, '') = ''
+                   AND owner_user_id = $3
+                   AND (COALESCE(org_id, '') = '' OR org_id = $4)`,
+          values: [IMPLICIT_DEFAULT_ASSISTANT_PACKAGE, threadId, actor.userId, actor.orgId],
+        },
+      ],
+    });
+    return (res?.rowCount ?? 0) > 0;
+  } catch (err) {
+    // A container-slug collision is the one EXPECTED refusal: an explicitly
+    // bound thread already owns this slug in the default container (the unique
+    // index keys `COALESCE(assistant_package,'')`, so an unbound row and a
+    // default-bound row may legally share a slug today). Staying unbound is the
+    // correct outcome — the read-only alias still addresses the row, and the
+    // bound thread keeps the slug. Anything else is unexpected: surface it in
+    // the log (no row data) rather than swallowing it silently.
+    if (!isContainerSlugUniqueViolation(err)) {
+      console.warn(
+        "[assistant-thread-snapshot] implicit-default binding repair failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+    return false;
+  }
 }
