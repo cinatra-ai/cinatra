@@ -286,6 +286,34 @@ maybe("AC#5 — registry reader audience filter (live)", () => {
     expect(withBuiltin.find((x) => x.handle === "cinatra")?.delivery).toBe("host-runtime");
   });
 
+  it("reads what ONE principal declares: name, stored config, delivery (cinatra#7915)", async () => {
+    const outside = await seedAssistant({
+      pkg: "@x/outside",
+      handle: "outsidebot",
+      declaration: { formatVersion: 1, block: { delivery: { kind: "mcp-poll" } } },
+    });
+    const archived = await seedAssistant({
+      pkg: "@x/put-away",
+      handle: "putawaybot",
+      status: "archived",
+      declaration: { formatVersion: 1, block: { delivery: { kind: "webhook" } } },
+    });
+    const builtIn = await seedAssistant({ pkg: "@x/built-in", handle: "builtinbot", installed: false });
+
+    // No audience row is seeded: the caller already has the assistant.
+    expect(await reader.readAssistantDeclarationByPrincipalId(outside)).toEqual({
+      name: "outsidebot",
+      assistantConfig: "{}",
+      delivery: "mcp-poll",
+    });
+    expect((await reader.readAssistantDeclarationByPrincipalId(archived))?.delivery).toBe("host-runtime");
+    expect((await reader.readAssistantDeclarationByPrincipalId(builtIn))?.delivery).toBe("host-runtime");
+    // An agent of the other kind, and an unknown principal, are no assistant.
+    await admin.query(`UPDATE "${schema}".agent_templates SET agent_kind='executor' WHERE assistant_user_id=$1`, [builtIn]);
+    expect(await reader.readAssistantDeclarationByPrincipalId(builtIn)).toBeNull();
+    expect(await reader.readAssistantDeclarationByPrincipalId("nobody")).toBeNull();
+  });
+
   it("aliases are attached to the visible entry (sorted, deduped)", async () => {
     await seedAssistant({
       pkg: "@x/aliased",

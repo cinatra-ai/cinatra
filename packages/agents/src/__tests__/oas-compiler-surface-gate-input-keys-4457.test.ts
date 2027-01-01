@@ -28,7 +28,7 @@ import {
 // the loader's own strict identity: any other value leaves the step as it was.
 // ---------------------------------------------------------------------------
 
-const PACKAGE = "@cinatra-ai/list-curator-agent";
+const PACKAGE = "@example/list-keeper-agent";
 const RENDERER = `${PACKAGE}:list-review`;
 
 const DECLARED_INPUTS: unknown[] = [

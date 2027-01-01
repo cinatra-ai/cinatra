@@ -193,8 +193,8 @@ async function mountPanel(railDrawsTheFrame: boolean) {
       initialError={null}
       initialMessages={[]}
       agUiEnabled
-      agentId="cinatra-ai/blog-draft-writer-agent"
-      agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+      agentId="example/draft-writer-agent"
+      agentPackageName="@example/draft-writer-agent"
       templateId="tmpl-3007-fx20-frame"
       initialReviewGate={{ ref: null, awaiting: false, producedReviewPark: false }}
       inputStepInRail={railDrawsTheFrame}

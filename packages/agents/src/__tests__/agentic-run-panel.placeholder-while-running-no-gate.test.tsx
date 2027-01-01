@@ -242,8 +242,8 @@ describe("while the run works, the run detail carries the placeholder (cinatra#3
         initialError={null}
         initialMessages={[]}
         agUiEnabled
-        agentId="cinatra-ai/blog-draft-writer-agent"
-        agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+        agentId="example/draft-writer-agent"
+        agentPackageName="@example/draft-writer-agent"
         templateId="tmpl-3007-f1"
         initialReviewGate={{ ref: null, awaiting: false, producedReviewPark: false }}
         inputStepInRail
@@ -261,8 +261,8 @@ describe("while the run works, the run detail carries the placeholder (cinatra#3
         initialError={null}
         initialMessages={[]}
         agUiEnabled
-        agentId="cinatra-ai/blog-draft-writer-agent"
-        agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+        agentId="example/draft-writer-agent"
+        agentPackageName="@example/draft-writer-agent"
         templateId="tmpl-3007-f1"
         initialReviewGate={{ ref: null, awaiting: false, producedReviewPark: false }}
         inputStepInRail
@@ -331,8 +331,8 @@ describe("while the run works, the run detail carries the placeholder (cinatra#3
         initialError={null}
         initialMessages={[]}
         agUiEnabled
-        agentId="cinatra-ai/blog-draft-writer-agent"
-        agentPackageName="@cinatra-ai/blog-draft-writer-agent"
+        agentId="example/draft-writer-agent"
+        agentPackageName="@example/draft-writer-agent"
         templateId="tmpl-3007-f1"
         initialReviewGate={{ ref: null, awaiting: false, producedReviewPark: false }}
         inputStepInRail

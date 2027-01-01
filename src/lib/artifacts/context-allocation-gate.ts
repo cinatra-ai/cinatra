@@ -25,9 +25,8 @@ import {
 // ---------------------------------------------------------------------------
 // THE GATE HALF of the manifest-wide planner (cinatra#2815 S3 part 3).
 //
-// The planner itself is pure; this is the one place that feeds it. It reads
-// EVERY slot the trusted package declares — not just the one the callback
-// names — resolves each slot's candidates, and plans the whole manifest once.
+// For a context step of an embedded agent that declares its slots, plan the
+// slots in the verified record together. Other steps use the installed manifest.
 //
 // CACHED PER GATE. One human gate produces several callbacks (a resolve for
 // the slot being drawn, then the finalize when the human answers, and in a
@@ -82,12 +81,14 @@ function gateCacheKey(input: {
   trustedSlotPackageName: string;
   projectId: string | undefined;
   manifestDigest: string;
+  readsAssignments: boolean;
 }): string {
   return JSON.stringify([
     input.runId,
     input.trustedSlotPackageName,
     input.projectId ?? null,
     input.manifestDigest,
+    input.readsAssignments,
   ]);
 }
 
@@ -173,6 +174,7 @@ export async function planAllocationForGate(
     actor: ActorContext;
     runId: string;
     trustedSlotPackageName: string;
+    verifiedSlots?: AgentContextSlot[] | null;
     projectId: string | undefined;
     /** The run's frozen assignment scopes (its snapshot and durable
      *  organization): the scopes whose assigned context this run receives. */
@@ -182,11 +184,15 @@ export async function planAllocationForGate(
 ): Promise<GateAllocation> {
   // Read the manifest FIRST, on every call: its digest is part of the gate's
   // identity, so a declaration that moved cannot be served from the memo.
-  const oas = await readInstalledOasForPackage(input.trustedSlotPackageName);
-  // A manifest that declares nothing still plans — to an empty allocation with
-  // its own stable token, which is a perfectly good thing to compare.
-  const slots = oas ? readAgentContextSlotsFromOas(oas) : [];
-  const key = gateCacheKey({ ...input, manifestDigest: computeContextManifestDigest(slots) });
+  // A manifest that declares nothing still plans, to an empty allocation with its own token.
+  let slots = input.verifiedSlots;
+  if (slots == null) {
+    const oas = await readInstalledOasForPackage(input.trustedSlotPackageName);
+    slots = oas ? readAgentContextSlotsFromOas(oas) : [];
+  }
+  // Slots that come with the call are an embedded agent's. Assigned context is not read for them.
+  const readsAssignments = input.verifiedSlots == null;
+  const key = gateCacheKey({ ...input, manifestDigest: computeContextManifestDigest(slots), readsAssignments });
   const now = Date.now();
   if (!options.fresh) {
     const cached = readCache(key, now);
@@ -196,7 +202,7 @@ export async function planAllocationForGate(
   const inFlight = (async (): Promise<GateAllocation> => {
     // A manifest that declares no slot takes no context, assigned or not.
     const assigned =
-      slots.length > 0
+      slots.length > 0 && readsAssignments
         ? await readAssignedArtifactsBySlot(input.trustedSlotPackageName, input.assignmentScope)
         : new Map<string, Map<string, number>>();
     const planned: PlannerSlotInput[] = [];
@@ -205,10 +211,11 @@ export async function planAllocationForGate(
       // An override slot's resolver keeps only its narrowest tier, which
       // would drop an artifact a person assigned from a broader one before
       // the planner sees it. The planner applies the override itself, after
-      // the assigned layer is placed first, so a slot that carries an
-      // assignment hands it the whole pool.
+      // the assigned layer is placed first, so it gets the whole pool once an
+      // assignment stands on any slot: one that stands on another slot can be
+      // all that this slot's narrowest tier holds.
       const resolverSlot: AgentContextSlot =
-        assignedOrder && slot.resolutionMode === "override"
+        assigned.size > 0 && slot.resolutionMode === "override"
           ? { ...slot, resolutionMode: "accumulate" }
           : slot;
       const candidates: PlannerCandidate[] = await resolveCandidates({

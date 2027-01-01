@@ -161,7 +161,7 @@ const REGISTRIES_HREF = "/configuration/environment?tab=registries";
  */
 const MANIFEST_ENTRIES = [
   { packageName: "@cinatra-ai/deep-research-agent", vendor: null },
-  { packageName: "@cinatra-ai/apify-connector", vendor: { key: "cinatra-ai", name: "Cinatra" } },
+  { packageName: "@cinatra-ai/page-crawler-connector", vendor: { key: "cinatra-ai", name: "Cinatra" } },
 ];
 
 const AGENT_PACKAGE = "@cinatra-ai/deep-research-agent";
@@ -343,7 +343,7 @@ describe("§V Marketplace group: one of the three drawn states, on the real load
   it("a runtime-installed connector (no catalog summary, so its row still defaults public): the Register state, no published line", async () => {
     const row = installedRow({
       kind: "connector",
-      packageName: "@cinatra-ai/apify-connector",
+      packageName: "@cinatra-ai/page-crawler-connector",
       displayName: "Apify",
       visibility: "public",
     });
@@ -361,7 +361,7 @@ describe("§V Marketplace group: one of the three drawn states, on the real load
   it("a registered vendor viewing a kind that can't be published yet: muted action beside the VISIBLE reason", async () => {
     const row = installedRow({
       kind: "connector",
-      packageName: "@cinatra-ai/apify-connector",
+      packageName: "@cinatra-ai/page-crawler-connector",
       displayName: "Apify",
       visibility: "private",
     });

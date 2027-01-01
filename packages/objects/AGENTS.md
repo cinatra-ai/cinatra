@@ -130,8 +130,7 @@ result. Shape:
 
 ### Retired host types (`registerRetired`, cinatra#4366)
 
-When a type's definer moves it (for example a pack that renames its type into
-its own namespace), the host keeps the former id registered with
+The host can keep a former id registered with
 `objectTypeRegistry.registerRetired(def)` so stored rows of it still resolve and
 fail closed on writes. The definition must declare projection `none` (the rows
 are never projected) or `artifact-safe` (the rows stay in the artifact library
@@ -154,11 +153,7 @@ and open read-only, as before the move); anything else throws.
 
 - the classifier catalog and `objects_types_list` leave it out.
 
-`objects_get`, `objects_list` and `objects_delete` are unchanged. The only
-retired host type is `@cinatra-ai/drupal:node`, the former id of the Drupal
-pack's pointer type. It keeps projection `artifact-safe`, so a stored row of it
-stays listed in the artifact library and its artifact page opens as before;
-only edits are refused.
+`objects_get`, `objects_list` and `objects_delete` are unchanged.
 
 ## Dynamic object type registry — REMOVED (engine teardown, epic #1785 entry 95, #1793)
 
@@ -410,7 +405,7 @@ onto the run's tool result by `normalizePrimitiveError`).
 |---|---|
 | `OBJECTS_SUBSTRATE_TYPE_NOT_PROJECT_SCOPED` | an explicit binding names a pan-project substrate type (CRM / catalog); dropping it silently would misreport where the row landed |
 | `OBJECTS_COLLISION_PROJECT_MOVE_REQUIRED` | the save resolves to an existing row whose project differs from the requested `projectId`, or (no `projectId` supplied) from the project the active frame resolves to while the row is bound to another one |
-| `OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED` | the save resolves to an existing row and requests a different `ownerLevel` / `ownerId` / `visibility` |
+| `OBJECTS_COLLISION_SCOPE_CHANGE_REJECTED` | the save resolves to an existing row and requests a different `ownerLevel` / `ownerId` / `visibility`, or the row is the own record of another person |
 | `OBJECTS_COLLISION_ROW_DELETED` | the save resolves to a soft-deleted row, which this writer would rewrite without undeleting |
 | `OBJECTS_WRITE_PRECONDITION_FAILED` | the writer's armed `collisionGuard` blocked the `DO UPDATE` arm and nothing was written |
 
@@ -456,13 +451,19 @@ record is refused as before (`OBJECTS_COLLISION_ROW_DELETED`).
 
 | Code | Raised when |
 |---|---|
+| `OBJECTS_EXACT_TYPE_NOT_HELD` | A save under `withAdmittedDefinition` (the host's own call, never an input) on data with neither an external id nor an identity of the type, data the type's schema does not accept, or the type's registration changed or ended before the write |
 | `OBJECTS_IF_ABSENT_NO_IDENTITY` | `ifAbsent: true` on data the type gives no identity, so there is no record it could be absent by |
+
+Such a save of a record that exists keeps its run, agent, source, versions and creator, and the parent where the call names none.
 
 `objectIdForIdentity(type, data, orgId)` (from `@cinatra-ai/objects/mcp-handlers`)
 gives the id the save mints for an identity in an organisation. The flow-step read
 `objects_read` with `{ type, identity }` uses it and then reads the row through
 `objects_get` under the run's actor (`src/lib/extension-objects-port.ts`). The id
 grants nothing; every read goes through the same access checks.
+Both reads return `objectId`, `type`, `version` and `data`. A flow can pass that
+`version` as `expectedVersion` to `objects_update` to refuse a stale write
+(cinatra#7580).
 
 ## Memory sync — the ingest gates and the preflight (cinatra#1378, epic #1373)
 

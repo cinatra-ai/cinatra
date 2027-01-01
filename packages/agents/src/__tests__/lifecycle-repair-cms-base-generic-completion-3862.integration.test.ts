@@ -28,6 +28,10 @@
  *                       code in the completer's log line, so a fixture that
  *                       reached another refusal would fail it.
  *
+ * The base's own outbox row is an older row of the removed capture writer in
+ * every case, so the suite also reads that such a row stays and is still
+ * reviewed (cinatra#4847).
+ *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
@@ -50,7 +54,9 @@ const q = (s: string) => s.replaceAll('"', '""');
 const ORG = "org-3862-s2-cms-base";
 const MEMBER_USER = "user-3862-s2-cms-base-member";
 const MANIFEST_REPAIR_CAPABLE = JSON.stringify({ repairCapable: true });
-const CMS_SNAPSHOT_EMITTER: ProducedEventEmitter = "object_cms_snapshot_capture";
+/** The removed capture writer's emitter. No new event can bear it (cinatra#4847);
+ * older rows of the outbox still do. */
+const CMS_SNAPSHOT_EMITTER = "object_cms_snapshot_capture";
 const CMS_SNAPSHOT_TYPE = "@cinatra-ai/objects:cms-content-snapshot";
 const CMS_FIELDS_MIME = "application/vnd.cinatra.cms-fields+json";
 
@@ -117,6 +123,15 @@ async function seedRunAnswer(input: {
   return { artifactId, revisionId };
 }
 
+/** Make the outbox row of `artifactId` an older row of the removed capture writer. */
+async function ageToCaptureRow(artifactId: string): Promise<void> {
+  const r = await pool(`UPDATE "${q(TEST_SCHEMA)}"."artifact_produced_outbox" SET emitter=$2 WHERE artifact_id=$1`, [
+    artifactId,
+    CMS_SNAPSHOT_EMITTER,
+  ]);
+  expect(r.rowCount).toBe(1);
+}
+
 async function revisionsOn(artifactId: string): Promise<number> {
   const r = await pool(`SELECT count(*)::int AS n FROM "${q(TEST_SCHEMA)}"."representation" WHERE artifact_id=$1`, [
     artifactId,
@@ -147,13 +162,14 @@ async function driveToFinishedCmsBaseRepair(): Promise<{ repairId: string; repai
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params) VALUES ($1,$2,$3,$4,'{}')`,
     [producerRunId, templateId, ORG, MEMBER_USER],
   );
-  const base = producedEvent({ producerRunId, emitter: CMS_SNAPSHOT_EMITTER });
+  const base = producedEvent({ producerRunId });
   await pool(`INSERT INTO "${q(TEST_SCHEMA)}"."objects" (id, type, data, org_id) VALUES ($1, $2, '{}'::jsonb, $3)`, [
     base.artifactId,
     CMS_SNAPSHOT_TYPE,
     ORG,
   ]);
   await outboxStore.emitArtifactProduced(base, dbMod.db);
+  await ageToCaptureRow(base.artifactId);
 
   await orch.sweepReviewOrchestration({ limit: 50 });
   const baseTaskId = autoReviewTaskId(base.eventId);
@@ -245,11 +261,22 @@ afterAll(async () => {
 });
 
 describe.skipIf(!HAS_DB)("cinatra#3862 leg 7 — the generic completer on a captured CMS base", () => {
+  it("OLDER ROW: a row of the removed capture writer stays, and its review is opened and answered", async () => {
+    const ctx = await driveToFinishedCmsBaseRepair();
+    const rows = await pool(
+      `SELECT emitter FROM "${q(TEST_SCHEMA)}"."artifact_produced_outbox" WHERE artifact_id=$1`,
+      [ctx.baseArtifactId],
+    );
+    expect(rows.rows).toEqual([{ emitter: CMS_SNAPSHOT_EMITTER }]);
+    expect(await repairRow(ctx.repairId)).toEqual({ status: "dispatched", successor_gate_id: null });
+  });
+
   it("CAPTURE ONLY: a repair run whose only write is a host capture is never claimed; the repair stays open, unresolved", async () => {
     const ctx = await driveToFinishedCmsBaseRepair();
     // A revision the snapshot type accepts, written by the repair run, but by
     // the retired capture writer's emitter.
-    await seedRunAnswer({ runId: ctx.repairRunId, type: CMS_SNAPSHOT_TYPE, mime: CMS_FIELDS_MIME, emitter: CMS_SNAPSHOT_EMITTER });
+    const capture = await seedRunAnswer({ runId: ctx.repairRunId, type: CMS_SNAPSHOT_TYPE, mime: CMS_FIELDS_MIME, emitter: "createSemanticArtifact" });
+    await ageToCaptureRow(capture.artifactId);
 
     const summary = await completion.completeDispatchedProducerRepairs({ limit: 50 });
 

@@ -436,11 +436,11 @@ describe.skipIf(!HAS_DB)("cinatra#2047 row 9 — org-scoped review-gate volume",
 
   it("VOLUME: the listing carries the producing run's package for the review deep-link", async () => {
     const g = await insertGate();
-    await seedRun(g.runId, "@cinatra-ai/blog-draft-writer-agent");
+    await seedRun(g.runId, "@example/draft-writer-agent");
     await linkEvent(g.gateId);
 
     const v = await policyStore.readOrgReviewGateVolume({ orgId: ORG });
-    expect(v.openGates[0].runPackageName).toBe("@cinatra-ai/blog-draft-writer-agent");
+    expect(v.openGates[0].runPackageName).toBe("@example/draft-writer-agent");
     expect(v.openGates[0].runId).toBe(g.runId);
     expect(v.openGates[0].reviewTaskId).toBe(g.reviewTaskId);
   });

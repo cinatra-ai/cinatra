@@ -482,7 +482,7 @@ describe("naming-conformance policy", () => {
     });
 
     it("accepts the -assistant dir suffix for kind=agent", () => {
-      expect(isAllowedDirShapeForKind("cinatra-assistant", "agent", "@cinatra-ai/cinatra-assistant")).toBe(true);
+      expect(isAllowedDirShapeForKind("made-up-assistant", "agent", "@cinatra-ai/made-up-assistant")).toBe(true);
       expect(isAllowedDirShapeForKind("wordpress-assistant", "agent", "@cinatra-ai/wordpress-assistant")).toBe(true);
     });
 
@@ -502,7 +502,7 @@ describe("naming-conformance policy", () => {
     });
 
     it("passes the full rule-set for a real -assistant agent package", () => {
-      const results = evaluateAllRules(synthAgent("@cinatra-ai/cinatra-assistant", "cinatra-assistant"));
+      const results = evaluateAllRules(synthAgent("@cinatra-ai/made-up-assistant", "made-up-assistant"));
       const failures = results.filter((r) => !r.ok);
       expect(failures, JSON.stringify(failures)).toHaveLength(0);
     });

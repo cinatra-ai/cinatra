@@ -10,9 +10,9 @@
 // here and sends the editor back to move the pair together rather than
 // discovering the mismatch as a fail-closed gate arm in CI.
 //
-// This pin (cinatra-ai/ci e643ec2e) carries the fix for the acknowledgement
-// step dying with "Argument list too long" on a long pull request body: the
-// body now travels by file, never as a process argument.
+// Every pin since cinatra-ai/ci e643ec2e carries the fix for the
+// acknowledgement step dying with "Argument list too long" on a long pull
+// request body: the body travels by file, never as a process argument.
 //
 // The caller's path is IMPORTED from skills-drift-watched-packages.mjs rather
 // than spelled here, the same discipline the sibling derivation tests follow,
@@ -26,7 +26,7 @@ import { describe, expect, it } from "vitest";
 import { GATE_CALLER, parseGateSkillsRepos } from "../skills-drift-watched-packages.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const EXPECTED_PIN = "e643ec2ef8474bae81bd93fabb87de09a701c8ad";
+const EXPECTED_PIN = "9cabaf2a7480001c2563dc42b03d40f2468b53ce";
 const SUPERSEDED_PIN = "58cf9476819aa528b711d4cce59ee24049a728ce";
 
 const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

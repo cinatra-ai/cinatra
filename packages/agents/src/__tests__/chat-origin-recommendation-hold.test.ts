@@ -287,7 +287,7 @@ vi.mock("@/lib/dev-extensions", () => ({ readEffectivePublishScopeOverride: vi.f
 const TEMPLATE = {
   id: "tpl-1",
   name: "Blog Draft Writer",
-  packageName: "@cinatra-ai/blog-draft-writer-agent",
+  packageName: "@example/draft-writer-agent",
   lifecycleConfig: null as string | null,
   agentAuthPolicy: null,
   status: "published",

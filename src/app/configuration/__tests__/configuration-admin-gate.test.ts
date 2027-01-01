@@ -93,18 +93,10 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
     gateFile: "src/app/configuration/agents/approvals/[id]/page.tsx",
     gate: "requireAdminSession",
   },
-  // SWEPT ×4 — the redirect shims had no gate of their own.
+  // SWEPT ×2 — the redirect shims had no gate of their own.
   "apps/page.tsx": { gateFile: "src/app/configuration/apps/page.tsx", gate: "requireAdminSession" },
-  "apps/gmail/page.tsx": {
-    gateFile: "src/app/configuration/apps/gmail/page.tsx",
-    gate: "requireAdminSession",
-  },
-  "apps/openai/page.tsx": {
-    gateFile: "src/app/configuration/apps/openai/page.tsx",
-    gate: "requireAdminSession",
-  },
-  "apps/openai-skills/page.tsx": {
-    gateFile: "src/app/configuration/apps/openai-skills/page.tsx",
+  "apps/[apiSlug]/page.tsx": {
+    gateFile: "src/app/configuration/apps/[apiSlug]/page.tsx",
     gate: "requireAdminSession",
   },
   "artifacts/page.tsx": {
@@ -134,15 +126,23 @@ const PAGE_ROUTES: Record<string, RouteEntry> = {
     gateFile: "src/app/configuration/execution/page.tsx",
     gate: "requireAdminSession",
   },
-  // SWEPT — the list was session-only (its screen used requireAuthSession).
   "extensions/page.tsx": {
     gateFile: "src/app/configuration/extensions/page.tsx",
+    gate: "requireAdminSession",
+  },
+  // SWEPT — the list was session-only (its screen used requireAuthSession).
+  "extensions/installations/page.tsx": {
+    gateFile: "src/app/configuration/extensions/installations/page.tsx",
     gate: "requireAdminSession",
   },
   "extensions/settings/[kind]/[...pkg]/page.tsx": {
     gateFile: "packages/extensions/src/screens/extension-settings-screen.tsx",
     gate: "requireAdminSession",
     note: "the route renders ExtensionSettingsScreen, which gates itself",
+  },
+  "extensions/submissions/page.tsx": {
+    gateFile: "src/app/configuration/extensions/submissions/page.tsx",
+    gate: "requireAdminSession",
   },
   "extensions/upload/page.tsx": {
     gateFile: "src/app/configuration/extensions/upload/page.tsx",
@@ -400,11 +400,6 @@ const ACTION_EXCEPTIONS: Record<string, string> = {
     "gated in the shared decide helper's primitive (not_admin refusal)",
   "src/app/configuration/agents/approvals/[id]/actions.ts::rejectAgentCreationRequest":
     "gated in the shared decide helper's primitive (not_admin refusal)",
-  // The whole body is `redirect("/configuration/llm")` — retired stubs kept for
-  // their signature. There is no effect to guard, and the destination is gated.
-  "src/app/campaigns/actions.ts::saveAnthropicPromptCachingAction": "no-op redirect stub",
-  "src/app/campaigns/actions.ts::setDefaultClaudeModelAction": "no-op redirect stub",
-  "src/app/campaigns/actions.ts::setAnthropicMcpModeAction": "no-op redirect stub",
   // Surface is `/connectors/...`, not `/configuration` — out of the epic's
   // scope, and each carries its own connector-manage authorization.
   "src/app/campaigns/actions.ts::saveNangoConnectionAction": "connector surface, gated in the connector",
@@ -433,6 +428,7 @@ const ACTION_MODULES = [
   "src/app/configuration/network/actions.ts",
   "src/app/configuration/permissions/actions.ts",
   "src/app/configuration/skills/actions.ts",
+  "src/app/configuration/telemetry/actions.ts",
 ];
 
 /**
@@ -480,7 +476,7 @@ describe("cinatra#2700 — the action sweep: every /configuration server action 
     for (const [key, reason] of Object.entries(ACTION_EXCEPTIONS)) {
       expect(reason.length, `${key} needs a reason`).toBeGreaterThan(10);
     }
-    expect(Object.keys(ACTION_EXCEPTIONS)).toHaveLength(9);
+    expect(Object.keys(ACTION_EXCEPTIONS)).toHaveLength(6);
   });
 
   it("names every `use server` module in the segment — a NEW action file fails until it is listed", () => {

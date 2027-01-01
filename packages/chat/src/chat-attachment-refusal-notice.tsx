@@ -1,10 +1,10 @@
 import Link from "next/link";
 import {
-  Alert,
   AlertAction,
   AlertDescription,
   AlertTitle,
 } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Button } from "@/components/ui/button";
 import type { ChatAttachmentRefusal } from "./ag-ui-chat-client";
 
@@ -26,15 +26,18 @@ export type ChatAttachmentRefusalNoticeProps = {
   refusals: ChatAttachmentRefusal[];
   /** Dismiss the whole notice (clears the refusal list upstream). */
   onDismiss: () => void;
+  /** The embedded conversation: an app page must not open inside the frame. */
+  openLinksInNewTab?: boolean;
 };
 
 export function ChatAttachmentRefusalNotice({
   refusals,
   onDismiss,
+  openLinksInNewTab = false,
 }: ChatAttachmentRefusalNoticeProps) {
   if (refusals.length === 0) return null;
   return (
-    <Alert variant="destructive" aria-label="Attachment not added" className="mb-2">
+    <StatusAlert tone="destructive" aria-label="Attachment not added" className="mb-2">
       <AlertTitle>
         {refusals.length === 1
           ? "1 file wasn't attached"
@@ -48,7 +51,11 @@ export function ChatAttachmentRefusalNotice({
               {refusal.marketplaceHref && (
                 <>
                   {" "}
-                  <Link href={refusal.marketplaceHref} className="whitespace-nowrap font-medium">
+                  <Link
+                    href={refusal.marketplaceHref}
+                    className="whitespace-nowrap font-medium"
+                    {...(openLinksInNewTab ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                  >
                     Install a type that accepts this →
                   </Link>
                 </>
@@ -62,6 +69,6 @@ export function ChatAttachmentRefusalNotice({
           Dismiss
         </Button>
       </AlertAction>
-    </Alert>
+    </StatusAlert>
   );
 }

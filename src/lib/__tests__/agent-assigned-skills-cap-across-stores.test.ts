@@ -18,13 +18,13 @@ import { resolveAssignedSkillTier } from "../agent-assigned-skills-injection";
 import type { SkillAssignability } from "@cinatra-ai/skills/agent-skill-assignability";
 import { buildAssignmentScopeSnapshot } from "../../../packages/agents/src/assignment-scope-snapshot";
 
-const AGENT_PKG = "@cinatra-ai/web-scrape-agent";
+const AGENT_PKG = "@example/page-scrape-agent";
 const POPULATION = [
   {
     packageId: AGENT_PKG,
-    id: "web-scrape-agent",
-    identifier: "web-scrape-agent",
-    packageSlug: "web-scrape-agent",
+    id: "page-scrape-agent",
+    identifier: "page-scrape-agent",
+    packageSlug: "page-scrape-agent",
   },
 ];
 
@@ -65,7 +65,7 @@ beforeEach(() => {
 
 describe("five per-scope picks plus one custom row deliver FIVE", () => {
   it("refuses the custom row over the cap and reports it", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => FIVE_SCOPED,
       customScopeRows: [row("c-workspace", "workspace", "")],
       resolveAssignability: approveAll,
@@ -87,7 +87,7 @@ describe("five per-scope picks plus one custom row deliver FIVE", () => {
   it("a custom row at a NARROWER layer wins its place and pushes a scoped row out", async () => {
     // The chain decides by scope, not by store. A custom PROJECT row outranks a
     // scoped WORKSPACE row, because the chain is project-first.
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => FIVE_SCOPED,
       customScopeRows: [row("c-project", "project", PROJECT)],
       resolveAssignability: approveAll,
@@ -100,7 +100,7 @@ describe("five per-scope picks plus one custom row deliver FIVE", () => {
   });
 
   it("the per-scope row holds the position when BOTH stores name one skill", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => [row("shared", "project", PROJECT)],
       customScopeRows: [row("shared", "organization", ORG)],
       resolveAssignability: approveAll,
@@ -111,7 +111,7 @@ describe("five per-scope picks plus one custom row deliver FIVE", () => {
   });
 
   it("a custom row the snapshot does not name is not delivered at all", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => [],
       customScopeRows: [
         row("c-foreign-project", "project", "proj_elsewhere"),
@@ -125,7 +125,7 @@ describe("five per-scope picks plus one custom row deliver FIVE", () => {
   });
 
   it("custom rows still deliver when the per-scope read FAILS, because a degraded arm is this tier's and not the other store's", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => {
         throw new Error("assignment table unreadable");
       },
@@ -139,7 +139,7 @@ describe("five per-scope picks plus one custom row deliver FIVE", () => {
   });
 
   it("the custom road takes the SOLE legacy fallback too: no project, user or team layer", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => [],
       customScopeRows: [
         row("c-project", "project", PROJECT),
@@ -157,7 +157,7 @@ describe("five per-scope picks plus one custom row deliver FIVE", () => {
 
   it("the personal layer of the custom road needs an originating human", async () => {
     const headless = buildAssignmentScopeSnapshot({ orgId: ORG, teamIds: [] });
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => [],
       customScopeRows: [row("c-user", "user", USER), row("c-org", "organization", ORG)],
       resolveAssignability: approveAll,

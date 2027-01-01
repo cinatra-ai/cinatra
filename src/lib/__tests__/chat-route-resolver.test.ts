@@ -3,6 +3,7 @@
 // Proves: unknown/out-of-audience ⇒ 404 on bare, instance, and thread paths;
 // actor A never resolves actor B's instance; grammar redirects/invalids.
 import { describe, expect, it, vi } from "vitest";
+import { DEFAULT_ASSISTANT_PACKAGE, packageNameToVendorSlug } from "@cinatra-ai/chat/chat-path-codec";
 import {
   resolveChatRoute,
   type ChatRouteResolverDeps,
@@ -24,7 +25,8 @@ function entry(over: Partial<AssistantRegistryEntry> & { packageName: string }):
   };
 }
 
-const CINATRA = entry({ packageName: "@cinatra-ai/cinatra-assistant", isBuiltin: true });
+const { vendor, slug } = packageNameToVendorSlug(DEFAULT_ASSISTANT_PACKAGE)!;
+const CINATRA = entry({ packageName: DEFAULT_ASSISTANT_PACKAGE, isBuiltin: true });
 const WORDPRESS = entry({
   packageName: "@cinatra-ai/wordpress-assistant",
   launch: { kind: "remote", targetProvider: "wordpress" },
@@ -43,7 +45,7 @@ function deps(over: Partial<ChatRouteResolverDeps> = {}): ChatRouteResolverDeps 
 describe("grammar", () => {
   it("bare /chat redirects to the canonical default", async () => {
     const r = await resolveChatRoute([], deps());
-    expect(r).toEqual({ kind: "redirect", to: "/chat/cinatra-ai/cinatra-assistant" });
+    expect(r).toEqual({ kind: "redirect", to: `/chat/${vendor}/${slug}` });
   });
   it("a lone legacy /chat/<uuid> segment is not-found (dead)", async () => {
     const r = await resolveChatRoute(["3f2504e0-4f89-11d3-9a0c-0305e82c3301"], deps());
@@ -53,12 +55,12 @@ describe("grammar", () => {
 
 describe("assistant audience gate (AC#3)", () => {
   it("resolves an in-audience assistant's bare route (new/empty chat)", async () => {
-    const r = await resolveChatRoute(["cinatra-ai", "cinatra-assistant"], deps());
+    const r = await resolveChatRoute([vendor, slug], deps());
     expect(r.kind).toBe("resolved");
     if (r.kind === "resolved") {
-      expect(r.assistant.packageName).toBe("@cinatra-ai/cinatra-assistant");
+      expect(r.assistant.packageName).toBe(DEFAULT_ASSISTANT_PACKAGE);
       expect(r.threadId).toBeNull();
-      expect(r.route).toEqual({ vendor: "cinatra-ai", slug: "cinatra-assistant" });
+      expect(r.route).toEqual({ vendor, slug });
     }
   });
 
@@ -79,7 +81,7 @@ describe("assistant audience gate (AC#3)", () => {
 
   it("the registry read is scoped to the actor (empty registry ⇒ everything 404s)", async () => {
     const r = await resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant"],
+      [vendor, slug],
       deps({ readVisibleRegistry: async () => [] }),
     );
     expect(r.kind).toBe("not-found");
@@ -88,16 +90,16 @@ describe("assistant audience gate (AC#3)", () => {
 
 describe("local vs remote disambiguation", () => {
   it("a LOCAL assistant: 3rd segment is a thread slug", async () => {
-    const r = await resolveChatRoute(["cinatra-ai", "cinatra-assistant", "weekly-sync"], deps());
+    const r = await resolveChatRoute([vendor, slug, "weekly-sync"], deps());
     expect(r.kind).toBe("resolved");
     if (r.kind === "resolved") {
-      expect(r.route).toEqual({ vendor: "cinatra-ai", slug: "cinatra-assistant", titleSlug: "weekly-sync" });
+      expect(r.route).toEqual({ vendor, slug, titleSlug: "weekly-sync" });
       expect(r.threadId).toBe("thread-uuid-1");
     }
   });
 
   it("a LOCAL assistant: a 2-segment tail is invalid (404)", async () => {
-    const r = await resolveChatRoute(["cinatra-ai", "cinatra-assistant", "a", "b"], deps());
+    const r = await resolveChatRoute([vendor, slug, "a", "b"], deps());
     expect(r.kind).toBe("not-found");
   });
 
@@ -164,7 +166,7 @@ describe("per-instance re-authorization (AC#3 — actor A ≠ actor B)", () => {
 describe("thread resolution (AC#3)", () => {
   it("404s a titleSlug with no matching thread in the container", async () => {
     const r = await resolveChatRoute(
-      ["cinatra-ai", "cinatra-assistant", "ghost-thread"],
+      [vendor, slug, "ghost-thread"],
       deps({ resolveThreadIdBySlug: async () => null }),
     );
     expect(r.kind).toBe("not-found");
@@ -195,13 +197,13 @@ describe("thread resolution (AC#3)", () => {
       const resolveThreadIdBySlug = vi.fn(async () => "SHOULD-NOT-BE-USED");
       const resolveThreadIdById = vi.fn(async () => "thread-uuid-9");
       const r = await resolveChatRoute(
-        ["cinatra-ai", "cinatra-assistant", "thread-uuid-9"],
+        [vendor, slug, "thread-uuid-9"],
         deps({ resolveThreadIdBySlug, resolveThreadIdById }),
       );
       expect(r.kind).toBe("resolved");
       if (r.kind === "resolved") expect(r.threadId).toBe("thread-uuid-9");
       expect(resolveThreadIdById).toHaveBeenCalledWith(
-        "@cinatra-ai/cinatra-assistant",
+        DEFAULT_ASSISTANT_PACKAGE,
         null,
         "thread-uuid-9",
       );
@@ -211,13 +213,13 @@ describe("thread resolution (AC#3)", () => {
     it("falls back to the slug lookup when the id lookup misses (the common, non-UUID-shaped segment)", async () => {
       const resolveThreadIdById = vi.fn(async () => null);
       const r = await resolveChatRoute(
-        ["cinatra-ai", "cinatra-assistant", "weekly-sync"],
+        [vendor, slug, "weekly-sync"],
         deps({ resolveThreadIdById }), // deps() default resolveThreadIdBySlug → "thread-uuid-1"
       );
       expect(r.kind).toBe("resolved");
       if (r.kind === "resolved") expect(r.threadId).toBe("thread-uuid-1");
       expect(resolveThreadIdById).toHaveBeenCalledWith(
-        "@cinatra-ai/cinatra-assistant",
+        DEFAULT_ASSISTANT_PACKAGE,
         null,
         "weekly-sync",
       );
@@ -225,7 +227,7 @@ describe("thread resolution (AC#3)", () => {
 
     it("404s when NEITHER an id nor a slug matches in the container", async () => {
       const r = await resolveChatRoute(
-        ["cinatra-ai", "cinatra-assistant", "ghost"],
+        [vendor, slug, "ghost"],
         deps({ resolveThreadIdBySlug: async () => null, resolveThreadIdById: async () => null }),
       );
       expect(r.kind).toBe("not-found");
@@ -239,7 +241,7 @@ describe("thread resolution (AC#3)", () => {
       const resolveThreadIdBySlug = vi.fn(async () => "slug-owner-thread");
       const resolveThreadIdById = vi.fn(async () => "id-owner-thread");
       const r = await resolveChatRoute(
-        ["cinatra-ai", "cinatra-assistant", "11111111-1111-1111-1111-111111111111"],
+        [vendor, slug, "11111111-1111-1111-1111-111111111111"],
         deps({ resolveThreadIdBySlug, resolveThreadIdById }),
       );
       expect(r.kind).toBe("resolved");

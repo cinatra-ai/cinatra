@@ -47,6 +47,7 @@ import {
   contentDigest,
 } from "../schema-migration-gate.mjs";
 import { buildManifestUnion, readManifestUnion } from "../../../migrations/manifest-reader.mjs";
+import { dropContentAtBase, fixtureGit, makeFloorRepo } from "./floor-base-fixture.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..", "..", "..");
@@ -1721,8 +1722,7 @@ test("unverifiedSchemaScopes refuses a schema the gate cannot TRACE to the escap
       assert.deepEqual([...unverifiedSchemaScopes(withForm)], ["gadgetSchemaQueries"], stmt);
     }
 
-    // Binding the qualified name in a way the gate CAN read keeps it traceable —
-    // the shipped buildEmailCorrelationIndexQueries shape.
+    // Binding the qualified name in a way the gate CAN read keeps it traceable.
     const bound = [
       "export function gadgetSchemaQueries(schemaName: string): { text: string }[] {",
       "  const t = `\"${schemaName.replaceAll('\"', '\"\"')}\".\"gadgets\"`;",
@@ -2024,14 +2024,36 @@ test("stripComments respects escapes, mixed quotes and block comments", () => {
   assert.ok(stripComments("const t = `line1\n// still text`;\nreal();").includes("// still text"));
 });
 
-test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in (the real file has one)", () => {
-  const content = readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8");
+test("findLocalDdlHelpers scopes the LOCAL helpers the DDL region spreads in", () => {
+  // Made-up text in the form of the schema file: one local and one imported
+  // function are spread into the DDL region, one local function outside it.
+  // The real file may have a local helper or none.
+  const content = [
+    'import { leafQueries } from "@/lib/leaf-schema";',
+    "export function buildEmailCorrelationIndexQueries(schemaName: string) {",
+    "  return [];",
+    "}",
+    "function outsideQueries(schemaName: string) {",
+    "  return [];",
+    "}",
+    "export function buildOtherQueries(schemaName: string) {",
+    "  return [...outsideQueries(schemaName)];",
+    "}",
+    "export function buildCreateStoreSchemaQueries(schemaName: string): QueryInput[] {",
+    "  return [",
+    "    ...buildEmailCorrelationIndexQueries(schemaName),",
+    "    ...leafQueries(schemaName),",
+    "  ];",
+    "}",
+  ].join("\n");
   const helpers = findLocalDdlHelpers(content);
-  assert.ok(
-    helpers.some((h) => h.name === "buildEmailCorrelationIndexQueries"),
-    `expected the live local helper; got ${helpers.map((h) => h.name).join(", ") || "none"}`,
-  );
+  assert.deepEqual(helpers.map((h) => h.name), ["buildEmailCorrelationIndexQueries"]);
   for (const h of helpers) assert.ok(h.end > h.start, `${h.name}: region must span lines`);
+
+  // The text of the real file is read too, not what the gate finds in it: the
+  // helper this name comes from has left it, declaration and spread.
+  const real = readFileSync(join(REPO_ROOT, IN_SCOPE_FILE), "utf8");
+  assert.ok(!real.includes("buildEmailCorrelationIndexQueries"), "the retired helper is back in the real schema file");
 });
 
 test("leaf: a destructive edit inside a LOCAL spread-in helper reds (its body is outside both named regions)", () => {
@@ -2410,4 +2432,55 @@ test("the relocation pass never cancels WITHIN one file — an inline drop is un
   });
   assert.equal(r.verdict, "fail");
   assert.deepEqual(r.destructive.map((d) => d.rule), ["column-removed-from-ddl"]);
+});
+
+// ---------------------------------------------------------------------------
+// The gate's main program against a base in git (cinatra#7543): a file or folder
+// that is on the base and cannot be read ends the gate red; one that is not on
+// the base is absent. The head changes none of the base's files, so the diff
+// itself never reads the content that is missing.
+// ---------------------------------------------------------------------------
+
+const ON_BASE = [IN_SCOPE_FILE, LEAF_PATH, MIGRATION_MANIFEST_PATH, `${MIGRATION_FRAGMENT_DIR}/core__0001_first.json`];
+
+/** Runs the gate in a repository whose base holds `files`; `prepare` may take content out first. */
+function runInRepo(files, prepare = () => {}) {
+  const copied = ["scripts/audit/schema-migration-gate.mjs", "scripts/audit/lib/floor-base-guard.mjs", "migrations/manifest-reader.mjs"];
+  const { root, cleanup } = makeFloorRepo({
+    base: { ...Object.fromEntries(copied.map((p) => [p, readFileSync(join(REPO_ROOT, p), "utf8")])), ...files },
+    head: { "README.md": "head" },
+  });
+  try {
+    prepare(root);
+    const run = spawnSync(process.execPath, [join(root, "scripts/audit/schema-migration-gate.mjs")], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, SCHEMA_MIGRATION_BASE: "origin/main" },
+    });
+    return { status: run.status, out: `${run.stdout}${run.stderr}`, base: fixtureGit(root, ["rev-parse", "origin/main"]).trim() };
+  } finally {
+    cleanup();
+  }
+}
+
+const baseFiles = () => ({
+  [ON_BASE[0]]: LEAF_SPREAD_STORE,
+  [ON_BASE[1]]: "export function leafQueries() { return []; }\n",
+  [ON_BASE[2]]: { migrations: [] },
+  [ON_BASE[3]]: { seq: 1, name: "core__0001_first" },
+});
+
+for (const path of [...ON_BASE, MIGRATION_FRAGMENT_DIR]) {
+  test(`main program: ends red and names ${path} when it is on the base and cannot be read`, () => {
+    const r = runInRepo(baseFiles(), (root) => dropContentAtBase(root, path));
+    assert.match(r.out, new RegExp(`FAIL — ${path.replaceAll(".", "\\.")} cannot be read on the base "${r.base}"`));
+    assert.equal(r.status, 1);
+  });
+}
+
+// red-first-pin: main program: a file or folder that is not on the base is absent
+test("main program: a file or folder that is not on the base is absent", () => {
+  const r = runInRepo({});
+  assert.match(r.out, /OK — no in-scope core-store schema changes/);
+  assert.equal(r.status, 0);
 });

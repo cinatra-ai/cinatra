@@ -13,7 +13,7 @@ import { cn } from "./lib/utils";
 // `--surface` panel with a hairline border and a heading over a divider):
 //
 //   ConnectionStatusCard  (single connection) — heading "Connection status", a
-//     status badge with icon + label, and a full-width Check action beneath it.
+//     status badge or unknown-status message, and a full-width Check action.
 //     The status badge that once sat top-right of the page header now lives
 //     HERE (spec §II intro).
 //
@@ -36,12 +36,12 @@ const CARD_HEADING =
 
 export interface ConnectionStatusCardProps
   extends Omit<React.ComponentProps<"div">, "children"> {
-  /** Live connection status — drives the badge (incl. the transient "checking"). */
-  status: ConnectionStatus;
-  /** Override the badge label. */
+  /** Live connection status, or null to show a message when the status is unknown. */
+  status: ConnectionStatus | null;
+  /** Override the badge label or the default "Status not known" message. */
   label?: string;
   /**
-   * The Check control, rendered full-width beneath the badge. Presentational by
+   * The Check control, rendered full-width beneath the status. Presentational by
    * design — pass the interactive button (e.g. `<Button variant="outline">`).
    */
   action?: React.ReactNode;
@@ -67,7 +67,13 @@ export function ConnectionStatusCard({
     >
       <div className={CARD_HEADING}>{heading}</div>
       <div className="mt-[14px]">
-        <ConnectionStatusBadge status={status} label={label} />
+        {status === null ? (
+          <p className="text-sm text-muted-foreground">
+            {label ?? "Status not known"}
+          </p>
+        ) : (
+          <ConnectionStatusBadge status={status} label={label} />
+        )}
       </div>
       {action ? (
         <div className="mt-[15px] [&>*]:w-full [&_[data-slot=button]]:w-full [&_[data-slot=button]]:justify-center">

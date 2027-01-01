@@ -123,7 +123,7 @@ function harness(opts: {
     ),
     listArtifacts: vi.fn(async () => [
       { artifactId: "res_kit", title: "Brand Kit 2026", eligibleExtensions: ["@cinatra-ai/brand-kit-artifact"], primaryExtension: null, projectId: null },
-      { artifactId: "res_post", title: "Launch Post", eligibleExtensions: ["@cinatra-ai/blog-post-artifact"], primaryExtension: null, projectId: null },
+      { artifactId: "res_post", title: "Launch Post", eligibleExtensions: ["@example/field-note-artifact"], primaryExtension: null, projectId: null },
     ]),
     expandAcceptedExtensions: vi.fn(async (accepted: readonly string[]) => [...accepted]),
     artifactKindLabel: (ext: string) => (ext.includes("brand") ? "Brand Kit" : "Blog Post"),
@@ -427,7 +427,7 @@ describe("the Artifacts pane's writes (agents only)", () => {
         PERSONAL,
         SLOT.slotId,
         "res_post",
-        harness({ artifact: { visible: true, extensions: ["@cinatra-ai/blog-post-artifact"] } }).deps,
+        harness({ artifact: { visible: true, extensions: ["@example/field-note-artifact"] } }).deps,
       ),
     ).toEqual({ ok: false, reason: "incompatible-artifact" });
     expect(await assignScopeContextArtifact(PERSONAL, SLOT.slotId, "res_kit", harness({ slots: "unreadable" }).deps)).toEqual({

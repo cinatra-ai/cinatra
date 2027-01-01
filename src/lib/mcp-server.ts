@@ -11,7 +11,7 @@ export type {
   CapturedMcpToolHandler,
   ReplayedExtensionRegistration,
 } from "./extension-mcp-registry";
-import { plannedServableNames, type CapabilityPlan, type PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
+import { type CapabilityPlan, type PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
 import type { DelegatedChatAdmissionSnapshot } from "@cinatra-ai/mcp-server/delegated-chat-admission";
 import {
   resolveDurableRunContext,
@@ -33,11 +33,9 @@ import { createLentActionMcpModule } from "@/lib/lifecycle/lent-action-mcp";
 import { createNamedAgentStartMcpModule } from "@/lib/lifecycle/named-agent-start-mcp";
 import { createBoundScreenFillMcpModule } from "@/lib/lifecycle/bound-screen-fill-mcp";
 import { createScheduleProposalMcpModule } from "@/lib/lifecycle/schedule-proposal-mcp";
-import { createProjectSeamMcpModule } from "@/lib/project-seam-mcp";
 import { createConnectorInventoryMcpModule } from "@/lib/connector-inventory-mcp";
 import { createAssistantMcpModule } from "@/lib/assistant-mcp";
 import { createProjectsModule } from "@cinatra-ai/projects/module";
-import { createBlogContentModule } from "@/lib/blog/integration/module";
 import { createDashboardsModule } from "@cinatra-ai/dashboards/module";
 // Vanilla drizzle-cube/mcp tools (discover, validate, load) are mounted under
 // /api/mcp with the existing Better Auth / OAuth gate.
@@ -60,8 +58,9 @@ import { setLiveAgentManifestProvider } from "@cinatra-ai/agents";
 import { readLiveAgentPackageNames } from "@/lib/a2a-manifest-gate";
 import { auth } from "@/lib/auth";
 import { getAuthSession } from "@/lib/auth-session";
-import { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } from "@/lib/database";
-import { resolveProviderAdapter } from "@cinatra-ai/llm";
+import { updateConnectorConfigInDatabase } from "@/lib/connector-config-update";
+import { readConnectorConfigFromDatabase } from "@/lib/database";
+import { resolveProviderAdapter, withoutBuiltinToolNames } from "@cinatra-ai/llm";
 import {
   listExtensionMcpTools,
   markEffectiveExtensionMcpTools,
@@ -111,7 +110,7 @@ const RESERVED_HOST_TOOL_NAMES = ["system_screen_lookup"];
 // they resolve from the generated extension manifest (loadConnectorMcpModules)
 // so no specific connector package is named on this registration path. The
 // split preserves the long-standing registration order: the connector block
-// registers between the blog-content module and the permissions module,
+// registers between the pre-connector modules and the permissions module,
 // exactly where the hand-curated list used to sit.
 const preConnectorPlatformModules = [
   createArtifactsModule(),
@@ -124,7 +123,6 @@ const preConnectorPlatformModules = [
   // source, so this module adds exactly one tool and no decide primitive.
   createMemoryPromotionModule(),
   createProjectsModule(),
-  createBlogContentModule(),
   // cinatra#2723 — `connector_inventory_list`, the platform's own read-only
   // "which connectors are live for this caller?" primitive. Deliberately in the
   // PRE-connector block: platform inventory is a HOST capability, not any one
@@ -185,10 +183,6 @@ const postConnectorPlatformModules = [
   // token and returns a card envelope, and writes nothing. Arming happens only
   // in a human session action carrying that token.
   createScheduleProposalMcpModule(),
-  // Project-manager pilot host tool seam (cinatra#1033 W3 / #1032 D3):
-  // project_instantiate / project_tick_context / project_dispatch_worker as
-  // run-token-authenticated MCP tools offered to the PM seat's own agent run.
-  createProjectSeamMcpModule(),
   // Generalized assistant MCP surface (cinatra#1037 P5.5): assistant_send /
   // assistant_thread_list / assistant_thread_get — registry-driven,
   // handle-generic tools over the STRUCTURED assistant_threads/assistant_turns
@@ -490,13 +484,13 @@ export async function buildDelegatedChatCapabilityPlan(input?: {
 }
 
 /**
- * cinatra#4150: the tool names this server serves an agent run's on-behalf-of
+ * The marked reads with no built-in name collision served on an agent run's
  * request, from the same pass and plan its `tools/list` comes from (the
  * `unrestricted` mode and the verified run id the transport uses for that
  * delegation). A ceiling for an offer, never a grant: every call is still
  * authorized by the server. No plan reads as no tool.
  */
-export async function listAgentRunServedToolNames(verifiedAgentRunId: string): Promise<string[]> {
+export async function listAgentRunServedReadOnlyToolNames(verifiedAgentRunId: string): Promise<string[]> {
   let captured: CapabilityPlan | undefined;
   await createMcpRuntimeServer({
     name: "cinatra-mcp-server",
@@ -507,7 +501,9 @@ export async function listAgentRunServedToolNames(verifiedAgentRunId: string): P
       captured = plan;
     },
   });
-  return captured ? plannedServableNames(captured) : [];
+  if (!captured) return [];
+  const reads = captured.servable.filter((entry) => entry.onlyReads).map((entry) => entry.registeredName);
+  return withoutBuiltinToolNames(reads).sort();
 }
 
 /** A captured MCP tool handler — the SDK callback `(args, extra) => CallToolResult`. */
@@ -667,8 +663,8 @@ function readMcpServerSettings() {
   return readConnectorConfigFromDatabase<Partial<McpServerSettings>>(MCP_SERVER_SETTINGS_KEY, {});
 }
 
-async function writeMcpServerSettings(value: McpServerSettings) {
-  writeConnectorConfigToDatabase(MCP_SERVER_SETTINGS_KEY, value);
+function updateMcpServerSettings(change: (stored: Partial<McpServerSettings>) => McpServerSettings) {
+  updateConnectorConfigInDatabase(MCP_SERVER_SETTINGS_KEY, change);
 }
 
 export const mcpServerAuthPlugins = createMcpServerAuthPlugins({
@@ -694,7 +690,7 @@ export const mcpServerMount = createMcpServerMount({
   serverVersion: "0.2.0",
   serverInstructions: CINATRA_MCP_INSTRUCTIONS,
   serverExperimental: CINATRA_MCP_EXPERIMENTAL,
-  writeSettings: writeMcpServerSettings,
+  updateSettings: updateMcpServerSettings,
   // #1195 durable run-context binding: resolve the run-token-keyed redis
   // binding through the ONE run-token seam (readAgentRunByTokenHash — the run
   // row stays the source of truth). App-wired because packages/mcp-server

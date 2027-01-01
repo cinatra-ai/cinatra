@@ -96,7 +96,7 @@ import {
   readRunTriggerByRunId,
 } from "./trigger-store";
 import { scheduleTrigger } from "./trigger-schedule";
-import { setRunTriggerForActor } from "./trigger-service";
+import { missedItsStart, setRunTriggerForActor } from "./trigger-service";
 import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import {
   ProposalAlreadyConsumedError,
@@ -461,7 +461,10 @@ export async function drainScheduleInstallIntents(opts?: {
  *
  * Every step is idempotent, because delivery is at-least-once: the row upsert
  * is an upsert, and `scheduleTrigger` keys the BullMQ job on a per-run id so
- * re-installing replaces rather than duplicates.
+ * re-installing replaces rather than duplicates. Both writes of the row name the lease:
+ * a pass whose lease was taken over writes nothing, so a time that a person saved since
+ * stays (cinatra#6981). A job it still hands to the queue starts nothing, because the row
+ * names another one.
  *
  * The EXPOSE is reached only for a run this pass OBSERVED as `armed` — either
  * because it armed it, or because it read `armed` back after a stale CAS. A run
@@ -510,6 +513,7 @@ export async function installScheduleForIntent(
       timezone: intent.timezone,
       enabled: true,
       jobSchedulerId: null,
+      installLease: leaseToken,
     });
 
     // 2. ARM — the step that makes a fire impossible to lose.
@@ -575,6 +579,7 @@ export async function installScheduleForIntent(
       timezone: intent.timezone,
       enabled: true,
       jobSchedulerId: scheduled.jobSchedulerId,
+      installLease: leaseToken,
     });
 
     await markInstallIntentDone(intent.runId, leaseToken);
@@ -907,14 +912,11 @@ export async function resolveProposalForReader(
 
   const consumed = await readProposalConsume(proposalConsumeKey(proposal.nonce));
   if (consumed) {
-    // THE RUN'S OWN ROW IS NOT READ HERE ANY MORE (cinatra#3174 fix leg 3,
-    // converge round). Fix leg 1 read it on this road for one question only —
-    // whether the one-off had actually run — and fix leg 3 settled that the
-    // schedule's firing is the trigger's own record, `releasedAt`, which is
-    // already in hand from the trigger row beside this. With the question gone
-    // the read is a round-trip and a failure mode this card no longer needs,
-    // and it was an unauthorized read of a run row: the narrowest thing to do
-    // with a read nothing consumes is not to make it.
+    // WHETHER THE SCHEDULE FIRED is the trigger's own record, `releasedAt`, and
+    // never the run's (cinatra#3174 fix leg 3). The run is read for one other
+    // question only (cinatra#6981): `missedItsStart` below asks it of a one-off
+    // whose time passed without a release, to know whether a time can still start
+    // the run. The card shows nothing of the run but that answer.
     const [trigger, intent, durationCopy] = await Promise.all([
       readRunTriggerByRunId(consumed.runId),
       readInstallIntent(consumed.runId),
@@ -974,7 +976,7 @@ export async function resolveProposalForReader(
         released: !!trigger?.releasedAt,
         arming: !!intent && intent.status !== "done" && intent.status !== "failed",
         stopped: trigger?.stoppedAt != null,
-      }),
+      }) || (!isArming(intent) && (await missedItsStart(trigger))),
       // THIS ROAD IS ALREADY ONE PERSON'S (cinatra#2934, the fourth graded
       // capture). The proposal token is read back under `expectedUserId` /
       // `expectedOrgId`, so a second person cannot resolve this card at all,
@@ -1299,7 +1301,10 @@ export async function resolveProposalForRun(
     // end refused. The person's own right is plan (A) §7.1's — the run's owner
     // or an administrator — read from the one predicate the write itself now
     // reads, so the surface and the write cannot disagree.
-    canSave: scheduleIsSavable && mayAct,
+    //
+    // A one-off that missed its start takes a new time from a person who may act
+    // (cinatra#6981). For everybody else its card stays as it is.
+    canSave: mayAct && (scheduleIsSavable || (!isArming(intent) && (await missedItsStart(trigger)))),
     // ONLY THE READER-SHAPED REASON TRAVELS, AND ONLY WHERE THERE IS A FLOOR TO
     // WRITE IT ON. A schedule that is over draws no floor at all and its window
     // answers instead (plan (A) §7.2), so a state refusal has nowhere on the
@@ -1494,6 +1499,9 @@ function naiveWallClockIn(at: Date, timezone: string): string {
     return at.toISOString().slice(0, 16);
   }
 }
+
+const isArming = (intent: InstallIntentRow | null) =>
+  !!intent && intent.status !== "done" && intent.status !== "failed";
 
 /**
  * May **Save changes** re-arm this installed trigger?

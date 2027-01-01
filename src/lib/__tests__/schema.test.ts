@@ -11,6 +11,10 @@ describe("project-scoped schema migration", () => {
   const has = (needle: string) => texts.some((t) => t.includes(needle));
   const idxOf = (needle: string) => texts.findIndex((t) => t.includes(needle));
 
+  it("leaves model pricing empty on a new installation", () => {
+    expect(texts.join("\n")).not.toMatch(/insert\s+into\s+(?:"cinatra_test"\.)?"?model_pricing\b/i);
+  });
+
   // ---- T1: objects.project_id (covers artifacts + objects) ----
   it("T1 objects.project_id column + composite + partial indexes", () => {
     expect(has('ALTER TABLE "cinatra_test"."objects" ADD COLUMN IF NOT EXISTS project_id text')).toBe(true);

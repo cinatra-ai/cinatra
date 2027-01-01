@@ -9,7 +9,7 @@
 //
 // Content only. The S3 renderer covers the CONTENT layer (marked GFM, shiki,
 // katex, and chart/mermaid DETECTION); the AG-UI event-to-UI interactive layer
-// (tool-call chips, run cards, HITL, thinking groups, RUN_ERROR, the change-diff
+// (tool-call chips, run cards, HITL, thinking groups, RUN_ERROR, the renderable-view
 // component) is the follow-up gated on S1's schema + S4's components and is not
 // in the packaged renderer yet (#1228 scope note). The AG-UI corpus is therefore
 // carried here as SCHEMA-locked wire fixtures (see render-parity.spec.ts), ready

@@ -39,7 +39,7 @@ import {
 } from "../run-status";
 
 const RUN = {
-  packageName: "@cinatra-ai/blog-draft-writer-agent",
+  packageName: "@example/draft-writer-agent",
   runId: "b6c2b0f4-52a3-4d7e-9c31-7a2b1f0e5d84",
 };
 

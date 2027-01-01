@@ -74,10 +74,11 @@ import {
 } from "./agent-run-steps";
 
 // Made up by this test. The slug carries a tag of this run, so a retry never
-// meets the agent of an earlier attempt.
+// meets the agent of an earlier attempt. The tag is in base 4: in base 36 the
+// credential check took some names for a secret (cinatra#8214).
 const NAMESPACE = "velmarsh";
 const FIRST_PARTY = "cinatra-ai";
-const SLUG = `tarnwick-${Date.now().toString(36)}w-agent`;
+const SLUG = `tarnwick-${Date.now().toString(4)}w-agent`;
 const PACKAGE = `@${NAMESPACE}/${SLUG}`;
 const PACKAGE_VERSION = ["1", "0", "0"].join(".");
 const INSTANCE_PAGE = "/configuration/environment?tab=instance";

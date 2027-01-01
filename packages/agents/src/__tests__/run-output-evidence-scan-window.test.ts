@@ -110,7 +110,7 @@ function producedRows(nonArtifactCount: number, artifactIds: string[]): Produced
     })),
     ...artifactIds.map((id) => ({
       id,
-      type: "@cinatra-ai/blog-post-artifact:post",
+      type: "@example/field-note-artifact:post",
       data: { title: `Artifact ${id}` },
     })),
   ];

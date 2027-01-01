@@ -74,7 +74,7 @@ import { RecommendationHoldCard } from "../run-recommendation-chip-row";
 import { resetDrawnRecommendationReadings } from "../run-recommendation-reading-register";
 
 const RUN_ID = "run-3047";
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 
 /** Two candidates: one the scorer RECOMMENDED, one it did not. */
 const HELD = {

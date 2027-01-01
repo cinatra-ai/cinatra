@@ -27,7 +27,7 @@ vi.mock("@/lib/extension-install-anchor", () => ({
 
 import { makeDefaultInstallAnchorResolver } from "@/lib/extension-install-anchor";
 
-const PKG = "@cinatra-ai/google-appointment-schedules-connector";
+const PKG = "@example/booking-slots-connector";
 
 // The heavy activation pass itself. It RE-RESOLVES the anchor through the
 // resolver it was handed, exactly as the real loader's trust filter does

@@ -42,8 +42,9 @@ import {
 } from "../graphiti-projector";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
 import { addEpisode, addTriplet, deleteEpisode } from "../graphiti-client";
-import { MEMORY_CONCEPT_TYPE_ID } from "../integration/register-types";
+import { MEMORY_CONCEPT_TYPE_ID, registerMemoryConceptType } from "../integration/register-types";
 import { deriveProjectionGroupId } from "../graphiti-projection-policy";
+import { objectTypeRegistry } from "../registry";
 
 const runPg = runPostgresQueriesSync as unknown as ReturnType<typeof vi.fn>;
 const addEp = addEpisode as unknown as ReturnType<typeof vi.fn>;
@@ -54,6 +55,8 @@ const ORG = "org-1";
 const BASE = deriveProjectionGroupId(ORG); // cinatra-org-org-1
 
 beforeEach(() => {
+  // The host registers the type; an unregistered one gets the selected fields only.
+  registerMemoryConceptType();
   runPg.mockReset();
   addEp.mockReset();
   delEp.mockReset();
@@ -154,6 +157,15 @@ describe("memory-concept projection — AC1 nested lane + AC3 capped body (end t
     const selectSql = runPg.mock.calls[0][0].queries[0].text;
     expect(selectSql).toMatch(/owner_level/);
     expect(selectSql).toMatch(/projected_group_id/);
+  });
+
+  it("sends only the selected fields of a memory row when nobody registers its type", async () => {
+    objectTypeRegistry._clearForTests();
+    runPg.mockReturnValueOnce([{ rows: [memoryRow()] }]);
+    runPg.mockReturnValue([{ rows: [], rowCount: 1 }]);
+    await projectObjectToGraphiti({ objectId: "obj-mem-1", objectVersion: 1, orgId: ORG });
+    const { _cinatra, ...body } = JSON.parse(addEp.mock.calls[0][0].episode_body);
+    expect(body).toEqual({ cinatra_object_id: "obj-mem-1" });
   });
 
   it("markProjected persists the derived lane in projected_group_id", async () => {

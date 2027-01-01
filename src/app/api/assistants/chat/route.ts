@@ -22,7 +22,9 @@ import type { WidgetPrincipal } from "@/lib/assistant-runtime/widget-principal";
 import { WIDGET_BROKER_ROUTE_PATH } from "@/lib/widget-broker-route";
 import { WIDGET_LIFECYCLE_READ_SCOPE } from "@/lib/widget-lifecycle-scope";
 import { resolveAssistantWidgetBinding, listAssistantWidgetBindings } from "@/lib/assistant-widget-handles";
+import { CINATRA_SELECTOR, getAssistantThread, listPausedParticipants, ownAssistantPackageOfChat } from "@/lib/assistant-thread-store";
 import {
+  findVisibleAssistantByPackage,
   isSelectedAssistantVisible,
   sessionSelectorCaller,
   widgetSelectorCaller,
@@ -60,7 +62,7 @@ import { randomUUID } from "node:crypto";
 //   1. COOKIE SESSION (default, byte-identical to before): same posture as
 //      POST /api/chat; the caller-supplied threadId is authorized against the
 //      PERSISTED ownership axes — never against request-body claims (the exact
-//      POST /api/chat/save matrix): personal → owner-or-admin; team →
+//      POST /api/chat/save matrix): personal → its owner alone; team →
 //      member-of-owning-org-or-admin; legacy unowned → allowed; absent →
 //      claimed for the caller.
 //
@@ -112,6 +114,9 @@ const SHORT_LIVED_TOKEN_PREFIX = "cit_";
  */
 const LLM_PROVIDER_UNAVAILABLE_CODE = "llm-provider-unavailable";
 
+/** What a website widget is told about a chat it may not use, as on its save and its read. */
+const WIDGET_REFUSAL = { status: 404, error: "Not found" };
+
 const attachmentRefSchema = z
   .object({
     artifactId: z.string().min(1),
@@ -140,12 +145,13 @@ const chatMessageSchema = z
   .strict();
 
 const assistantChatBodySchema = z.object({
-  threadId: z.string().min(1).max(200),
+  threadId: z.string().max(200).regex(/\S/),
   messages: z.array(chatMessageSchema),
   // OPTIONAL assistant selector (cinatra#1823, epic #1037 P4.1): the mention
   // handle of the registered assistant to drive this turn (e.g. "wordpress",
-  // "drupal", "cinatra"). ABSENT = the built-in @cinatra binding (backward
-  // compatible — the historical single-assistant behaviour). When present, the
+  // "drupal", "cinatra"). ABSENT = nobody was named: the assistant of the chat
+  // answers, read from the stored chat (cinatra#7877), and that is @cinatra in a
+  // chat without an assistant of its own. When present, the
   // turn is driven by that assistant's OWN persisted `assistant_config` resolved
   // through its `assistant_user_id` link — never the hardcoded Cinatra fallback.
   assistant: z.string().min(1).max(200).optional(),
@@ -470,9 +476,9 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
   // Thread binding. The widget user is the caller, in its own org, and — since
   // cinatra#2674 (convergence round 0, finding 5) — with its REAL admin standing. The
   // `isAdmin: false` that stood here was the last of the widget floors: it would
-  // have refused a platform admin a thread they can continue in the app, which is
-  // an under-grant and therefore still a divergence. `authorizeThreadForTurn`'s
-  // persisted-ownership matrix is otherwise byte-identical.
+  // have refused a platform admin a team thread they can continue in the app,
+  // which is an under-grant and therefore still a divergence. A personal thread
+  // is its owner's alone on both branches.
   const authz = authorizeThreadForTurn({
     threadId: parsed.data.threadId,
     callerId: widgetPrincipal.userId,
@@ -480,7 +486,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     sessionOrgId: widgetPrincipal.orgId,
   });
   if (!authz.ok) {
-    return Response.json({ error: authz.error }, { status: authz.status, headers: corsHeaders });
+    return Response.json({ error: WIDGET_REFUSAL.error }, { status: WIDGET_REFUSAL.status, headers: corsHeaders });
   }
 
   // cinatra#2094 F10 — see the cookie-session branch below for the full note. The
@@ -661,6 +667,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     // a widget platform admin losing it where an in-app one would not is the
     // same under-grant, in a place that is even harder to notice.
     isAdmin: widgetPrincipal.platformRole === "platform_admin",
+    refusal: WIDGET_REFUSAL,
     runProducer,
     // The turn's PRODUCER — the server-verified principal this branch already
     // resolved (cinatra#2823 round 3), recorded on the turn row so a recovered
@@ -710,7 +717,7 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
 }
 
 // ---------------------------------------------------------------------------
-// Branch 1 — the cookie-session turn (BYTE-IDENTICAL to before S5).
+// Branch 1 — the cookie-session turn.
 // ---------------------------------------------------------------------------
 async function handleCookieSessionTurn(request: Request): Promise<Response> {
   const raw = (await request.json().catch(() => null)) as unknown;
@@ -776,14 +783,21 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // default — the same container an unbound row already lives in for the
   // client's own URL builder and for #2649's alias, so behaviour is unchanged
   // for every caller that does not assert one.
-  const resolvedContainer = await resolveChatContainerForCurrentActor(
-    parsed.data.chatContainer
-      ? {
-          assistantPackage: parsed.data.chatContainer.assistantPackage,
-          instanceId: parsed.data.chatContainer.instanceId ?? null,
-        }
-      : null,
-  );
+  //
+  // A STORED CHAT HAS ITS HOME ALREADY (cinatra#7877): it is not resolved again, so
+  // what the request says about it changes nothing, and "@cinatra" still answers where
+  // the assistant of the chat is gone.
+  const thread = getAssistantThread(threadId);
+  const resolvedContainer = thread?.assistantPackage
+    ? { ok: true as const, container: { assistantPackage: thread.assistantPackage, instanceId: thread.instanceId } }
+    : await resolveChatContainerForCurrentActor(
+        parsed.data.chatContainer
+          ? {
+              assistantPackage: parsed.data.chatContainer.assistantPackage,
+              instanceId: parsed.data.chatContainer.instanceId ?? null,
+            }
+          : null,
+      );
   if (!resolvedContainer.ok) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
@@ -824,8 +838,11 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     );
   }
 
-  // Producer selection (cinatra#1823, epic #1037 P4.1). ABSENT `assistant` keeps
-  // the historical @cinatra binding (`runChatTurn`, byte-identical). A selector
+  // Producer selection (cinatra#1823, epic #1037 P4.1). ABSENT `assistant` means that
+  // the message names nobody: the assistant of the chat answers (cinatra#7877), looked up
+  // among those this person may use, and where it is gone the turn is refused. One that
+  // answers through an outside service is not told here yet: Cinatra answers in its chat,
+  // as in a chat of its own and where "cinatra" is named (`runChatTurn`). A selector
   // resolves the target assistant's OWN runtime config from its PERSISTED sidecar
   // via the `assistant_user_id` link (the generalized resolution ladder) and
   // drives the SAME extracted runtime — so WordPress/Drupal (or any registered
@@ -838,7 +855,23 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   // so a recovered turn keeps its attribution (cinatra#2823 round 3). Stays null
   // on the historical @cinatra binding, which names no assistant principal.
   let producerAssistantUserId: string | null = null;
-  if (parsed.data.assistant === undefined) {
+  const named = parsed.data.assistant?.trim().toLowerCase();
+  const caller = sessionSelectorCaller(userId, sessionOrgId, platformRole);
+  const ownPackage =
+    named === undefined
+      ? ownAssistantPackageOfChat({
+          thread,
+          place: container.assistantPackage,
+          actor: { userId, orgId: sessionOrgId },
+        })
+      : null;
+  const own = ownPackage ? await findVisibleAssistantByPackage(ownPackage, caller) : null;
+  const answersHere = own?.delivery === "host-runtime" ? own : null;
+  // Gone for this person, as below when it is paused: nobody answers in its place.
+  if (ownPackage && !own) {
+    return Response.json({ error: "Assistant not found" }, { status: 404 });
+  }
+  if (named === CINATRA_SELECTOR || (named === undefined && !answersHere)) {
     runProducer = (send, signal, turnIdentity) =>
       runChatTurn({
         messages,
@@ -860,9 +893,9 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         ...(boundCardClaim ? { boundCard: boundCardClaim } : {}),
       });
   } else {
-    const handle = parsed.data.assistant.trim().toLowerCase();
-    const resolvedHandles = await resolveAssistantHandles([handle]);
-    const assistantUserId = resolvedHandles.get(handle);
+    const handle = answersHere?.handle ?? named ?? "";
+    const assistantUserId =
+      answersHere?.assistantUserId ?? (await resolveAssistantHandles([handle])).get(handle);
     if (!assistantUserId) {
       return Response.json({ error: "Assistant not found" }, { status: 404 });
     }
@@ -871,12 +904,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     // actor+audience-scoped HERE so a forged out-of-audience selection 404-hides
     // instead of dispatching. The built-in @cinatra is always visible (the reader
     // unions it); an installed assistant is gated by its audience grants.
-    if (
-      !(await isSelectedAssistantVisible(
-        assistantUserId,
-        sessionSelectorCaller(userId, sessionOrgId, platformRole),
-      ))
-    ) {
+    if (!answersHere && !(await isSelectedAssistantVisible(assistantUserId, caller))) {
       return Response.json({ error: "Assistant not found" }, { status: 404 });
     }
     const resolved = await resolveAssistantRuntimeConfigByPrincipal({ assistantUserId, handle });
@@ -902,7 +930,15 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         // that id, and every turn of every thread falls back to the narrowest
         // answer, losing the layers somebody granted the conversation.
         sessionId: threadId,
+        // cinatra#2932 — the bound-card claim, as for @cinatra: a typed answer reaches
+        // the waiting card whichever assistant answers it (cinatra#7877).
+        ...(boundCardClaim ? { boundCard: boundCardClaim } : {}),
       });
+  }
+
+  // Paused until now: no wait follows before the turn is written.
+  if (answersHere && listPausedParticipants(threadId).includes(answersHere.assistantUserId ?? "")) {
+    return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
 
   return streamAgUiChatTurn({
@@ -920,5 +956,6 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     // The thread's HOME (cinatra#2650) — server-resolved above, never the
     // producer selected just below it.
     container,
+    namesNobody: named === undefined,
   });
 }

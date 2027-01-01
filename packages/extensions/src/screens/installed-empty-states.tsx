@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 //
 // Extracted from registry-catalog-screen.tsx (cinatra#986) so the
 // design-conformance seeded harness can mount the SAME empty-state
-// presentations the real /configuration/extensions screen renders — a single
+// presentations the real /configuration/extensions/installations screen renders — a single
 // source of truth, not a copy. Server-renderable, no data reads.
 // data-testid attrs: conformance stable-id contract (testid-contract.json).
 // ---------------------------------------------------------------------------

@@ -30,7 +30,7 @@
  *
  * DB-gated: self-skips unless a real SUPABASE_DB_URL is provided.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
 
@@ -41,6 +41,21 @@ import {
 import { autoReviewTaskId } from "@/lib/lifecycle/lifecycle-orchestration";
 import { LIFECYCLE_REVIEW_ORCHESTRATION_ENV } from "@/lib/lifecycle/lifecycle-activation";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+// The role core repairs for is claimed by an optional extension, so the generated
+// map has no claimant when only the required extensions are present. A made-up
+// claimant takes its place in every tree; the resolver and the routing stay real.
+// The real claimant is checked in src/lib/__tests__/extension-roles.test.ts.
+vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/lib/generated/agent-bindings")>();
+  return {
+    ...original,
+    GENERATED_AGENT_ROLE_BINDINGS: {
+      ...original.GENERATED_AGENT_ROLE_BINDINGS,
+      "artifact-blog-post-body": "@example-org/repairable-artifact",
+    },
+  };
+});
 
 const TEST_SCHEMA = "cinatra_test_lifecycle_2047_d1";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -100,12 +115,16 @@ async function seedTemplate(packageName: string, lifecycleConfig: string | null)
 /** `runBy` defaults to the seeded real member (cinatra#2286 S10 PR2 — the
  * dispatch-time principal gate needs a live-resolvable org role); pass
  * `runBy: null` explicitly for the no-human-principal cases. */
-async function seedRun(templateId: string, runBy: string | null = MEMBER_USER): Promise<string> {
+async function seedRun(
+  templateId: string,
+  runBy: string | null = MEMBER_USER,
+  startPlace: object | null = null,
+): Promise<string> {
   const runId = `run-${randomUUID()}`;
   await pool(
-    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params)
-     VALUES ($1,$2,$3,$4,'{}')`,
-    [runId, templateId, ORG, runBy],
+    `INSERT INTO "${q(TEST_SCHEMA)}"."agent_runs" (id, template_id, org_id, run_by, input_params, launch_scope_anchor)
+     VALUES ($1,$2,$3,$4,'{}',$5)`,
+    [runId, templateId, ORG, runBy, startPlace && JSON.stringify(startPlace)],
   );
   return runId;
 }
@@ -224,7 +243,8 @@ beforeAll(async () => {
 
   const { resolveExtensionRole } = await import("@/lib/extension-roles");
   const claimant = resolveExtensionRole("artifact-blog-post-body");
-  coreRepairableObjectType = `${claimant ?? "@unresolved/role"}:post`;
+  if (!claimant) throw new Error("fixture: the role core repairs for has no claimant");
+  coreRepairableObjectType = `${claimant}:post`;
 }, 90_000);
 
 beforeEach(() => {
@@ -322,6 +342,32 @@ describe.skipIf(!HAS_DB)("cinatra#2047 D-1 — the repair round-trip is reachabl
       dispatchStore.repairRunId(cr.repairId),
     ]);
     expect(runs.rows.length).toBe(0);
+  });
+
+  it.each([
+    ["the start place of the run it repairs", { v: 1, kind: "team", id: "team-7660" }],
+    ["no start place when that run has none", null],
+  ])("the repair run stores %s (cinatra#7660)", async (_what, startPlace) => {
+    const templateId = await seedTemplate(`@cinatra-ai/declared-${randomUUID()}-agent`, MANIFEST_REPAIR_CAPABLE);
+    const producerRunId = await seedRun(templateId, MEMBER_USER, startPlace);
+    const ev = await produce({ producerRunId });
+    await orch.sweepReviewOrchestration({ limit: 50 });
+    const cr = await crStore.recordReviewSurfaceChangesRequested({
+      runId: producerRunId,
+      reviewTaskId: autoReviewTaskId(ev.eventId),
+      baseTarget: { artifactId: ev.artifactId, representationRevisionId: ev.representationRevisionId },
+      currentBaseRevisionId: ev.representationRevisionId,
+      feedback: "tighten the headline",
+    });
+    if (!cr.ok) throw new Error("the change request was not taken");
+    expect((await dispatchStore.dispatchPendingProducerRepairs()).dispatched).toBe(1);
+    const { rows } = await pool(
+      `SELECT parent_run_id, launch_producer, launch_scope_anchor FROM "${q(TEST_SCHEMA)}"."agent_runs" WHERE id=$1`,
+      [dispatchStore.repairRunId(cr.repairId)],
+    );
+    expect(rows).toEqual([
+      { parent_run_id: producerRunId, launch_producer: "lifecycle_repair", launch_scope_anchor: startPlace },
+    ]);
   });
 
   it("REPRO INVERTED + DELIVER + CHAIN: changes_requested to repair to successor gate to verification record", async () => {

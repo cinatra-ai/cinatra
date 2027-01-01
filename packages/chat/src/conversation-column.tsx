@@ -48,7 +48,7 @@
 //     declaration — not through a second per-surface flag (`./app-route-link`).
 //
 //   · THE HOST DECLARATION ITSELF (`lifecycleSurface`), and the widget's
-//     apply-intent uplink + a11y/bridge wiring, which the embed already owns.
+//     a11y/bridge wiring, which the embed already owns.
 //
 // §3.D IS UNTOUCHED. Nothing here decides, schedules or mutates anything: the
 // column renders a transcript and posts a turn. Every decision affordance it
@@ -105,7 +105,6 @@ import {
 } from "./composer-reserved-space";
 import dynamic from "next/dynamic";
 import type { UiMessage } from "./types";
-import type { ApplyIntentRef } from "./renderable-views";
 import type {
   ChatMessagesViewProps,
   ChatViewComponents,
@@ -134,7 +133,6 @@ const ChatMessagesView = dynamic(
 // Re-exported so a HOST can type its adapters against ONE subpath instead of
 // reaching into five internal modules. Types only — no runtime edge.
 export type { ChatViewComponents, LifecycleSurfaceDeclaration } from "./chat-messages-view";
-export type { ApplyIntentRef } from "./renderable-views";
 export type { UiMessage } from "./types";
 export type { ChatWidgetRuntime } from "./widget-runtime";
 export type { Mentionable } from "@cinatra-ai/sdk-ui/prompt-field";
@@ -163,13 +161,6 @@ export type ConversationHostAdapter = {
    * is signed in on that browser. Every mount says who it is.
    */
   lifecycleSurface: LifecycleSurfaceDeclaration;
-  /**
-   * §6e apply-intent gesture. A host that owns an apply flow (the widget, which
-   * uplinks the gesture to its parent page over the bridge) wires it; a host
-   * that does not (`/chat`) passes none and the proposal card stays
-   * display-only. The seam ADDS a gesture — it never changes which card renders.
-   */
-  onApplyIntent?: (ref: ApplyIntentRef) => void;
   /**
    * COMPOSER FOCUS (cinatra#2566). The store that binds this column's composer
    * to ONE review card, so a typed message can become a comment on the review
@@ -211,6 +202,8 @@ export type ConversationColumnProps = {
 
   // ----- the list -----
   messages: UiMessage[];
+  /** The conversation that `messages` belong to, when the host can show another one for a while. */
+  messagesOf?: string | null;
   isSlackMode: boolean;
   animating: boolean;
   theme: ThemeName;
@@ -234,7 +227,7 @@ export type ConversationColumnProps = {
    */
   streamingCount: number;
   isStreaming: (messageId: string) => boolean;
-  onEditAndResend: (messageId: string, newContent: string) => void;
+  onEditAndResend: (messageId: string, newContent: string) => void | false;
   onActivateResource: (resourceType: string, resourceId: string) => void;
   widgetRuntime: ChatWidgetRuntime;
   widgetSubmitRef: RefObject<WidgetSubmitHandle | null>;
@@ -268,6 +261,7 @@ export type ConversationColumnProps = {
 export function ConversationColumn({
   host,
   messages,
+  messagesOf,
   isSlackMode,
   animating,
   theme,
@@ -460,7 +454,9 @@ export function ConversationColumn({
   }, [hasActiveStream, promptRef]);
 
   const column = (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    // `min-w-0`: the chat page lays this column in a flex row, where it would
+    // otherwise be as wide as the longest address in an answer (#6942).
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
 
       <div
         ref={messagesContainerRef}
@@ -486,6 +482,7 @@ export function ConversationColumn({
         <div ref={messagesContentRef}>
           <ChatMessagesView
             messages={messages}
+            messagesOf={messagesOf}
             isSlackMode={isSlackMode}
             animating={animating}
             theme={theme}
@@ -513,7 +510,6 @@ export function ConversationColumn({
             typingIndicators={typingIndicators}
             chatViews={chatViews}
             lifecycleSurface={host.lifecycleSurface}
-            {...(host.onApplyIntent ? { onApplyIntent: host.onApplyIntent } : {})}
           />
         </div>
       </div>
@@ -969,6 +965,11 @@ export function useConversationColumnTurns({
         // must not silently drop the files the turn was asked about.
         ...(original.attachments && original.attachments.length > 0
           ? { attachments: original.attachments }
+          : {}),
+        // The names were written for the old text: with another one, only those that have a
+        // mark go on asking (cinatra#7877).
+        ...(newContent !== original.content && original.askedBy
+          ? { askedBy: Object.fromEntries(Object.entries(original.askedBy).filter(([id]) => original.mentionState?.[id])) }
           : {}),
       };
       const history = [...current.slice(0, idx), edited];

@@ -166,16 +166,8 @@ const INVENTORY: Record<string, Entry> = {
     why: "The Upload Extension screen's extracted JSX body; AgentBuilderImportScreen renders it under /configuration/extensions/upload only.",
     disposition: "admin-only-mount",
   },
-  "packages/sdk-ui/src/nango-managed-api-card.tsx": {
-    why: "Renders on /configuration/llm only.",
-    disposition: "admin-only-mount",
-  },
   "src/components/instance-setup-required-card.tsx": {
     why: "Rendered by /configuration/extensions and /configuration/environment only.",
-    disposition: "admin-only-mount",
-  },
-  "src/components/marketplace-detail-header.tsx": {
-    why: "Rendered by /configuration/marketplace/[scope]/[name] only.",
     disposition: "admin-only-mount",
   },
   "packages/permissions/src/settings-card.tsx": {
@@ -202,10 +194,6 @@ const INVENTORY: Record<string, Entry> = {
   },
   "src/app/campaigns/actions.ts": {
     why: "Post-action redirect()s; the actions carry their own requireAdminSession gates (S1, #2700).",
-    disposition: "not-a-renderer",
-  },
-  "src/app/plugins-registry.tsx": {
-    why: "Server redirect() for a plugin modal deep link — no rendered control.",
     disposition: "not-a-renderer",
   },
   "packages/agents/src/actions.ts": {

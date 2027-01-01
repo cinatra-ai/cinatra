@@ -251,8 +251,9 @@ fi
 DB_URL_HOST="postgresql://postgres:postgres@127.0.0.1:${HOST_PORT}/postgres"
 
 echo "==> waiting for postgres readiness (host port ${HOST_PORT})"
+# Use TCP because the temporary setup server listens only on the Unix socket.
 for i in $(seq 1 30); do
-  if docker exec "$PG" pg_isready -U postgres -q 2>/dev/null; then break; fi
+  if docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; then break; fi
   if [ "$i" -eq 30 ]; then fail "postgres did not become ready within 60s."; fi
   sleep 2
 done

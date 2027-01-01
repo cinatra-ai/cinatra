@@ -46,9 +46,9 @@ afterEach(() => {
 });
 
 const sampleRow: GeneratedWebhookRegistryMeta = {
-  scope: "@cinatra-ai/wordpress-mcp-connector",
-  vendor: "cinatra-ai",
-  slug: "wordpress-mcp-connector",
+  scope: "@example/site-connector",
+  vendor: "example",
+  slug: "site-connector",
   hook: "post-published",
   label: "Post published",
 };
@@ -56,7 +56,7 @@ const sampleRow: GeneratedWebhookRegistryMeta = {
 describe("webhookPublicPath", () => {
   it("derives /webhook/<vendor>/<slug>/<hook>", () => {
     expect(webhookPublicPath(sampleRow)).toBe(
-      "/webhook/cinatra-ai/wordpress-mcp-connector/post-published",
+      "/webhook/example/site-connector/post-published",
     );
   });
 });
@@ -94,12 +94,12 @@ describe("WebhooksTable", () => {
   it("renders a row per registered webhook with the derived public path", () => {
     const container = render([sampleRow]);
     const text = container.textContent ?? "";
-    expect(text).toContain("cinatra-ai");
-    expect(text).toContain("@cinatra-ai/wordpress-mcp-connector");
+    expect(text).toContain("example");
+    expect(text).toContain("@example/site-connector");
     expect(text).toContain("post-published");
     expect(text).toContain("Post published");
     expect(text).toContain(
-      "/webhook/cinatra-ai/wordpress-mcp-connector/post-published",
+      "/webhook/example/site-connector/post-published",
     );
     expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
     expect(text).not.toContain("No webhooks registered yet");

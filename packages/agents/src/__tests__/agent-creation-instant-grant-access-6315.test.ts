@@ -25,6 +25,11 @@ const storeMock = vi.hoisted(() => ({
   InvalidStateTransitionError: class extends Error {},
 }));
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
+// cinatra#8895 — the limits on submissions have their own test, on Postgres.
+const limitsMock = vi.hoisted(() => ({
+  startSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
+}));
+vi.mock("@/lib/extension-submission-limits", () => limitsMock);
 
 const auditMock = vi.hoisted(() => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit-1" })) }));
 vi.mock("@/lib/authz/audit", () => auditMock);
@@ -197,10 +202,14 @@ const accessMock = vi.hoisted(() => ({ setExtensionInstallAccess: vi.fn(async ()
 vi.mock("@cinatra-ai/extensions/install-access-contract", () => accessMock);
 
 import {
-  handleAgentCreationRequestPropose,
+  handleAgentCreationRequestPropose as proposeHandler,
   handleAgentCreationRequestRetryPublish,
 } from "../mcp/agent-creation-request-handlers";
 import { handleAgentCreationReview } from "../agent-creation-review";
+import { eachCheckRunsOnce } from "./each-check-runs-once";
+
+const atItsCost = eachCheckRunsOnce(limitsMock.startSubmissionCheck, vi.mocked(handleAgentCreationReview));
+const handleAgentCreationRequestPropose = atItsCost(proposeHandler);
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
   return {
@@ -254,7 +263,7 @@ const ROW = {
   packageVersion: "0.1.0", proposalSnapshot: SAMPLE_INPUT,
 };
 const LINT_BLOCKER = {
-  code: "OAS-LITERAL-SECRET", severity: "blocker", source: "agent-lint-policy",
+  code: "OAS-LITERAL-SECRET", severity: "blocker", source: "rule-check",
   message: "A literal credential is in the flow.",
 };
 
@@ -287,15 +296,16 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
     vi.clearAllMocks();
     metadata.clear();
     dbMock.readMetadataValueFromDatabase.mockImplementation((k: string, d: unknown) => (metadata.has(k) ? metadata.get(k) : d));
-    dbMock.writeMetadataValueToDatabase.mockImplementation((k: string, v: unknown) => {
-      metadata.set(k, v);
-    });
     storeMock.computeSnapshotHash.mockReturnValue("fakehash");
     dbMock.readConnectorConfigFromDatabase.mockReturnValue({ allowSelfApproval: false });
     storeReadMock.readAgentTemplates.mockResolvedValue({ items: [], total: 0 });
     storeReadMock.templateRowsByPackageName.clear();
     storeMock.createAgentCreationRequest.mockReturnValue(ROW);
-    storeMock.decideAgentCreationRequestCas.mockReturnValue({ ...ROW, status: "approved" });
+    // A decision that lands stores what comes with it, as the store's one statement does.
+    storeMock.decideAgentCreationRequestCas.mockImplementation((input: { metadata?: { key: string; value: unknown } }) => {
+      if (input.metadata) metadata.set(input.metadata.key, input.metadata.value);
+      return { ...ROW, status: "approved" };
+    });
     // The install writes the agent's template row under its published name.
     pipelineMock.installExtensionWithDependencies.mockImplementation(async () => {
       storeReadMock.templateRowsByPackageName.set(PUBLISHED_NAME, { id: "tmpl-1", orgId: "org-1" });
@@ -324,6 +334,7 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
       kind: "agent_template",
       resourceId: "tmpl-1",
       policy: expect.objectContaining({ runExecuteVisibility: ["workspace"] }),
+      installedFor: ORG_TARGET,
       installedByUserId: "user-admin",
     });
     expect(auditMock.logAuditEventStrict).toHaveBeenCalledWith(
@@ -364,6 +375,17 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
     );
   });
 
+  it("an approval that does not land stores no access scope", async () => {
+    storeMock.decideAgentCreationRequestCas.mockImplementation(() => {
+      throw new storeMock.InvalidStateTransitionError("already decided");
+    });
+    const out = await propose({ ...SAMPLE_INPUT, accessTarget: { level: "team", id: "team-ops" } });
+    expect(out.error).toBe("already decided");
+    expect(dbMock.writeMetadataValueToDatabase).not.toHaveBeenCalled();
+    expect(metadata.size).toBe(0);
+    expect(pipelineMock.installExtensionWithDependencies).not.toHaveBeenCalled();
+  });
+
   it("a retry of a request with no recorded access scope publishes nothing", async () => {
     storeMock.readAgentCreationRequestById.mockReturnValue({ ...ROW, status: "approved" });
     const out = (await handleAgentCreationRequestRetryPublish(
@@ -397,13 +419,13 @@ describe("an administrator's proposal outside the chat (cinatra#6315)", () => {
     expectNothingApproved();
   });
 
-  it("with an access scope and no review report: stays proposed", async () => {
+  it("with an access scope and a review that breaks: nothing is saved (cinatra#8895)", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.mocked(handleAgentCreationReview).mockRejectedValueOnce(new Error("review lane failed"));
-    storeMock.createAgentCreationRequest.mockImplementationOnce((input: Record<string, unknown>) => ({
-      ...ROW, reviewReport: input.reviewReport,
-    }));
     const out = await propose({ ...SAMPLE_INPUT, accessTarget: ORG_TARGET });
-    expect(out).toMatchObject({ code: "review_report_missing", requestId: "req-1", instantGrant: true });
+    log.mockRestore();
+    expect(out).toMatchObject({ code: "review_report_missing" });
+    expect(storeMock.createAgentCreationRequest).not.toHaveBeenCalled();
     expectNothingApproved();
   });
 

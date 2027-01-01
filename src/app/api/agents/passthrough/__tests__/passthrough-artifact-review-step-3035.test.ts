@@ -83,7 +83,7 @@ const RUN = {
   packageVersion: null,
   oboCeiling: null,
 };
-const EXT = "@cinatra-ai/blog-post-artifact";
+const EXT = "@example/field-note-artifact";
 
 const ATTEST_BEFORE = process.env.CINATRA_CONTEXT_ATTEST_KEY;
 

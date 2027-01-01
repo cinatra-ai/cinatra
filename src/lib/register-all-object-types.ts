@@ -5,9 +5,6 @@ import "server-only";
 // registers at activation — resolved generically here, never by importing an
 // extension package by name (lazy/guarded host-access cutover).
 import { runExtensionObjectTypeRegistrars } from "@/lib/extension-object-type-registrars";
-// Blog object types are registered from the host module. The host helper
-// delegates to the asset-blog implementation.
-import { registerBlogObjectTypes } from "@/lib/blog-project-store";
 import { registerAgentBuilderObjectTypes } from "@cinatra-ai/agents/integration/register-object-types";
 import path from "node:path";
 // Object-registry descriptor bridge: scans the extensions tree for packages
@@ -43,9 +40,6 @@ export const ENTITY_TYPE_IDS = new Set(objectTypeIdsForFamily("entity"));
 
 export const OBJECT_TYPE_NEW_URLS: Record<string, string> = {
   "@cinatra-ai/agent-builder:agent-template":          "/chat",
-  // Blog types (`@cinatra-ai/assets:blog-project|blog-idea|blog-post`) have
-  // NO standalone /new route — creation flows through the dashboard portlets
-  // shipped by the `@cinatra-ai/blog-content-workflow` extension.
   // CRM types (account / contact / list) — creation flows through agent
   // dispatch (`company-discovery-agent`, `contact-discovery-agent`,
   // `apollo-prospecting-agent`, `list-curator-agent`) rather than a cinatra
@@ -73,7 +67,7 @@ export function registerAllObjectTypes(): void {
   // template, url-import, matcher-runtime — instead of incidental HTTP import
   // ordering. Runs FIRST to establish the foundational package built-ins before
   // the host/extension registrars run; the ids are DISJOINT from the host
-  // registrars below (email/campaign/… vs blog/agent-builder/artifact-ref), so
+  // registrars below (email/campaign/… vs agent-builder/artifact-ref), so
   // ordering is not a correctness lever here. All of these register as
   // null-definer built-ins, so the registry's guard treats a same-id repeat as
   // an idempotent replace and throws `ObjectTypeDefinitionConflictError` only on
@@ -83,7 +77,6 @@ export function registerAllObjectTypes(): void {
   // byte-for-byte unchanged.
   registerObjectsPackageObjectTypes();
   runExtensionObjectTypeRegistrars();
-  registerBlogObjectTypes();
   registerAgentBuilderObjectTypes();
   // Bridge built-in + any added kind:"artifact" extensions into the object
   // registry as generic artifact-bearing types. Pass the extensions ROOT (not
@@ -259,8 +252,8 @@ function registerCmsContentSnapshotObjectType(): void {
 }
 
 // Typed artifact-ref reference contract.
-// Distinct from the generic `@cinatra-ai/artifact:object` catch-all above: a
-// blog-post (and other object types) carry artifact refs (blob/version pointers
+// Distinct from the generic `@cinatra-ai/artifact:object` catch-all above: an
+// object type can carry artifact refs (blob/version pointers
 // from packages/artifacts/) in their `data`; registering this type makes those
 // refs a CLASSIFIED, typed surface rather than a silently-dynamic second object
 // surface. No row is created per ref — the type exists for classification;
@@ -287,7 +280,7 @@ function registerArtifactRefObjectType(): void {
     },
     // Artifact refs are MATERIALIZER-OWNED:
     // the artifact-creation pipeline writes the blob + the ref together (see
-    // `src/lib/blog-image-materializer.ts` and friends). An agent should never
+    // the artifact materializers). An agent should never
     // auto-create or auto-overwrite an artifact-ref via the auto-mapping
     // dispatcher — those are real persistence side-effects that must go
     // through the materializer's lock + idempotency contract. Always HITL.

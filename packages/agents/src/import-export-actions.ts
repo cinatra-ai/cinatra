@@ -13,7 +13,8 @@
 //                     never read as literal fields.
 //   - manifest.json : { version: 1, ... } — importAgentTemplateCore rejects
 //                     any other version.
-//   - package.json  : optional sibling carrying packageName/packageVersion +
+//   - package.json  : sibling carrying the `@vendor/slug` package name (an
+//                     archive without one is refused) and the version,
 //                     cinatra.agentDependencies (and the SPDX `license` field
 //                     consumed by detectSpdxLicense).
 //   - LICENSE / LICENSE.md / COPYING / .spdx : optional license sidecars,
@@ -265,9 +266,7 @@ export async function importAgentTemplate(
     /** Set true after user acknowledges LicenseWarningDialog for copyleft.
      *  importAgentTemplateCore re-validates the flag before registering. */
     licenseAcknowledged?: boolean;
-    /** Upload-time permissions captured by PermissionsFormDraft on
-     *  the ZIP upload form. The new template lands in cinatra.agent_templates
-     *  and its polymorphic permission rows are seeded after registration. */
+    /** Optional access policy and co-owners applied after the template import. */
     permissions?: {
       policy?: import("./auth-policy-types").AgentAuthPolicy;
       coOwnerUserIds?: string[];
@@ -289,11 +288,13 @@ export async function importAgentTemplate(
      *  primitive) passes false and keeps its previous contract — nothing on
      *  that road claims the agent is installed and published. */
     requireRuntimeMount?: boolean;
+    /** cinatra#7738 — see `importAgentTemplateCore`. */
+    refuseInstalledPackage?: boolean;
   },
 ): Promise<{ templateId: string; upserted: boolean; warnings: string[] }> {
   const session = await requireAdminSession();
   // Capture the import actor as the agent template's creator. This attributes
-  // the template so /configuration/extensions list views can show "installed by"
+  // the template so /configuration/extensions/installations list views can show "installed by"
   // and supports per-template access-policy gates.
   const creatorId = session.user?.id ?? undefined;
   const { permissions, publishAndBind, requireRuntimeMount, ...coreOptions } = options ?? {};
@@ -320,8 +321,8 @@ export async function importAgentTemplate(
     creatorId,
     claimantOrgId,
     // cinatra#3493 — THIS action is the supplied-install road: the import
-    // screen's File tab and the `agent_import` primitive both land here with an
-    // archive a person supplied. The uploaded package must be materialized
+    // screen's File tab requires a runtime mount. The agent_import primitive
+    // opts out for draft restores. A live upload must be materialized
     // under the agent runtime mount and actually mounted by the runtime, or the
     // import fails RIGHT HERE — before the installed-extensions registration
     // and the go-live flip below could record an agent the runtime cannot
@@ -331,55 +332,37 @@ export async function importAgentTemplate(
     }),
   );
 
-  // Record install actor + seed upload-time policy / co-owners via the generic
-  // permissions backend. Same shape as the GitHub flow: best-effort, warnings
-  // surfaced to the operator.
+  // The creator can manage access without a primary owner.
   const warnings: string[] = [];
-  if (creatorId) {
-    try {
-      const { setExtensionInstaller } = await import("@cinatra-ai/extensions/permissions-actions");
-      const setResult = await setExtensionInstaller(
-        "agent_template",
-        result.templateId,
-        creatorId,
-      );
-      if (!setResult.ok) {
-        warnings.push(
-          `Could not record install actor as primary owner — manage access at /configuration/extensions/${result.templateId}.`,
-        );
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.warn(
-        "[agents/import-export-actions] setExtensionInstaller failed (non-fatal):",
-        message,
-      );
-      warnings.push(
-        `Could not record install actor as primary owner — manage access at /configuration/extensions/${result.templateId}.`,
-      );
-    }
-  }
-
   if (permissions) {
     const { policy, coOwnerUserIds } = permissions;
     if (policy) {
+      let saved = false;
       try {
         const { saveExtensionAccessPolicy } = await import("@cinatra-ai/extensions/permissions-actions");
-        const policyResult = await saveExtensionAccessPolicy(
-          "agent_template",
-          result.templateId,
-          policy,
-        );
-        if (!policyResult.ok) {
-          warnings.push(`Could not save access policy — re-save from the agent template detail page.`);
-        }
+        const policyResult = await saveExtensionAccessPolicy("agent_template", result.templateId, policy);
+        saved = policyResult.ok;
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
         console.warn(
           "[agents/import-export-actions] saveExtensionAccessPolicy failed (non-fatal):",
-          message,
+          err instanceof Error ? err.message : String(err),
         );
-        warnings.push(`Could not save access policy — re-save from the agent template detail page.`);
+      }
+      if (!saved) {
+        warnings.push("Could not save access policy — re-save from the agent template detail page.");
+      } else if (creatorId) {
+        const warning = `Could not set the primary owner — manage access at /configuration/extensions/${result.templateId}.`;
+        try {
+          const { setExtensionInstaller } = await import("@cinatra-ai/extensions/permissions-actions");
+          const owner = await setExtensionInstaller("agent_template", result.templateId, creatorId);
+          if (!owner.ok) warnings.push(warning);
+        } catch (err) {
+          console.warn(
+            "[agents/import-export-actions] setExtensionInstaller failed (non-fatal):",
+            err instanceof Error ? err.message : String(err),
+          );
+          warnings.push(warning);
+        }
       }
     }
     if (coOwnerUserIds && coOwnerUserIds.length > 0) {
@@ -414,7 +397,7 @@ export async function importAgentTemplate(
   //
   //   1. REGISTER the upload in the canonical installed-extensions store
   //      through the sanctioned lifecycle primitive, so the EXISTING
-  //      installed list on /configuration/extensions shows it (the ZIP
+  //      installed list on /configuration/extensions/installations shows it (the ZIP
   //      upload previously wrote no installed_extension row, so the list
   //      could never surface it). Probe first: the store insert is not an
   //      upsert, and a re-upload of an already-registered package is a
@@ -474,7 +457,7 @@ export async function importAgentTemplate(
           !existingRows.some((r) => r.status === "active" || r.status === "locked")
         ) {
           warnings.push(
-            "This package is archived in the installed-extensions store — restore it from the Archived tab on /configuration/extensions to relist it.",
+            "This package is archived in the installed-extensions store — restore it from the Archived tab on /configuration/extensions/installations to relist it.",
           );
         }
       }
