@@ -17,9 +17,9 @@ import React, { type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const nav = vi.hoisted(() => ({ push: vi.fn() }));
+const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: nav.push, replace: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({ push: nav.push, replace: nav.replace, refresh: vi.fn() }),
 }));
 
 vi.mock("@/lib/cinatra-toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -172,8 +172,23 @@ async function settle() {
   await act(() => new Promise<void>((done) => setTimeout(done, 0)));
 }
 
+/** All that a press of "Start new run" can do, each read exactly. */
+function expectDone(
+  open: { mock: { calls: unknown[][] } },
+  { opened = [], created = [], pushed = [] }: { opened?: unknown[][]; created?: unknown[][]; pushed?: unknown[][] },
+) {
+  expect(open.mock.calls).toEqual(opened);
+  expect(createRun.mock.calls).toEqual(created);
+  expect(nav.push.mock.calls).toEqual(pushed);
+  expect(nav.replace).not.toHaveBeenCalled();
+}
+
+/** The request for a new tab on an agent's launcher. */
+const newTabOn = (address: string) => [address, "_blank", "noopener,noreferrer"];
+
 beforeEach(() => {
   nav.push.mockClear();
+  nav.replace.mockClear();
   createRun.mockReset();
   createRun.mockImplementation(async () => ({ ok: true, runId: "run next" }));
 });
@@ -238,48 +253,46 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
     pressStartNewRun();
     // Asked for in the press itself, before anything is awaited, or the browser
     // blocks it; "noopener" so the new tab has no handle on the conversation.
-    expect(open.mock.calls).toEqual([[`/agents/${AGENT}/new`, "_blank", "noopener,noreferrer"]]);
-    // The launcher creates the run (new-run-refusal-draws-reason-3961.test.tsx
-    // drives it), so a blocked tab leaves none behind.
+    expect(open.mock.calls).toEqual([newTabOn(`/agents/${AGENT}/new`)]);
+    // Nothing is created or navigated here, so a blocked tab leaves no run
+    // behind. The run is the launcher's at that address, which this case does
+    // not drive.
     await settle();
-    expect(createRun).not.toHaveBeenCalled();
-    expect(nav.push).not.toHaveBeenCalled();
-    expect(open).toHaveBeenCalledTimes(1);
+    expectDone(open, { opened: [newTabOn(`/agents/${AGENT}/new`)] });
   });
 
   it("asks for no second tab 999 ms after the press that opened one, and for one at 1000 ms", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const clock = vi.spyOn(performance, "now").mockReturnValue(5_000);
+    const tab = newTabOn(`/agents/${AGENT}/new`);
     render(inEmbed(<StartNewRunButton agentId={AGENT} />));
     pressStartNewRun();
     // Every tab that opens starts a run of its own.
     clock.mockReturnValue(5_999);
     pressStartNewRun();
     await settle();
-    expect(open).toHaveBeenCalledTimes(1);
+    expectDone(open, { opened: [tab] });
     clock.mockReturnValue(6_000);
     pressStartNewRun();
     await settle();
-    expect(open).toHaveBeenCalledTimes(2);
+    expectDone(open, { opened: [tab, tab] });
   });
 
   it("/chat opens the new run in place", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(onChat(<StartNewRunButton agentId={AGENT} />));
-    await act(async () => pressStartNewRun());
-    expect(createRun.mock.calls).toEqual([[{ templateSlug: AGENT }]]);
-    expect(nav.push.mock.calls).toEqual([[NEW_RUN]]);
-    expect(open).not.toHaveBeenCalled();
+    pressStartNewRun();
+    await settle();
+    expectDone(open, { created: [[{ templateSlug: AGENT }]], pushed: [[NEW_RUN]] });
   });
 
   it("asks for the launcher of a scoped run in a new tab in the embedded conversation", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(inEmbed(<StartNewRunButton agentId={AGENT} launchBase="/teams/t-1" />));
     pressStartNewRun();
-    expect(open.mock.calls).toEqual([[LAUNCHER, "_blank", "noopener,noreferrer"]]);
+    expect(open.mock.calls).toEqual([newTabOn(LAUNCHER)]);
     await settle();
-    expect(nav.push).not.toHaveBeenCalled();
-    expect(createRun).not.toHaveBeenCalled();
+    expectDone(open, { opened: [newTabOn(LAUNCHER)] });
   });
 
   it("/chat opens the launcher of a scoped run in place", async () => {
@@ -287,9 +300,7 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
     render(onChat(<StartNewRunButton agentId={AGENT} launchBase="/teams/t-1" />));
     pressStartNewRun();
     await settle();
-    expect(createRun).not.toHaveBeenCalled();
-    expect(nav.push.mock.calls).toEqual([[LAUNCHER]]);
-    expect(open).not.toHaveBeenCalled();
+    expectDone(open, { pushed: [[LAUNCHER]] });
   });
 
   it('opens a "View" link to an app path in a new tab in the embedded conversation', () => {

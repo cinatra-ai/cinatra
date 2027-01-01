@@ -10,14 +10,15 @@
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const nav = vi.hoisted(() => ({ push: vi.fn() }));
+const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: nav.push, replace: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({ push: nav.push, replace: nav.replace, refresh: vi.fn() }),
   usePathname: () => "/chat",
   useSearchParams: () => new URLSearchParams(),
 }));
 
 const createRun = vi.hoisted(() => vi.fn());
+const readEvidence = vi.hoisted(() => vi.fn());
 
 // The run card mounts the panel from the agents package's client entry, whose
 // other exports this package's runner cannot resolve: the real panel alone.
@@ -29,12 +30,7 @@ vi.mock("@cinatra-ai/agents/client-entry", async () => ({
 vi.mock("../../../agents/src/run-actions", () => ({
   createAndTriggerRun: createRun,
   resetAgentRun: async () => ({ ok: true }),
-  readRunOutputEvidence: async () => ({
-    ok: true,
-    outputs: [{ id: "obj-1", type: "blog_post", title: "How to ship" }],
-    hasTranscript: false,
-    hasStepResults: false,
-  }),
+  readRunOutputEvidence: readEvidence,
 }));
 vi.mock("../../../agents/src/run-recommendation-actions", () => ({
   getRunRecommendationHoldStateAction: async () => ({ state: "none" }),
@@ -76,6 +72,9 @@ import {
   type SurfaceName,
 } from "./conversation-column-harness";
 
+/** The run the conversation's messages name. */
+const RUN = "run-2683";
+
 const SEED = {
   status: "completed",
   error: null,
@@ -98,12 +97,20 @@ beforeAll(async () => {
 
 beforeEach(() => {
   nav.push.mockClear();
+  nav.replace.mockClear();
   createRun.mockReset();
   createRun.mockImplementation(async () => ({ ok: true, runId: "run-next" }));
+  readEvidence.mockReset();
+  readEvidence.mockImplementation(async () => ({
+    ok: true,
+    outputs: [{ id: "obj-1", type: "blog_post", title: "How to ship" }],
+    hasTranscript: false,
+    hasStepResults: false,
+  }));
   services = installWidgetServiceStub();
   const serviceFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
-    String(input).startsWith("/api/agents/runs/")
+    new URL(String(input), "http://conversation").pathname === `/api/agents/runs/${RUN}`
       ? new Response(JSON.stringify(SEED), { headers: { "Content-Type": "application/json" } })
       : serviceFetch(input, init)) as typeof fetch;
 });
@@ -121,6 +128,8 @@ async function runCard(surface: SurfaceName) {
     (candidate) => candidate.textContent === "Start new run",
   );
   expect(button).toBeDefined();
+  // The result shown is the one read for the conversation's own run.
+  expect([...new Set(readEvidence.mock.calls.map(([asked]) => asked.runId))]).toEqual([RUN]);
   return { link: find()!, button: button! };
 }
 
@@ -129,6 +138,7 @@ describe("the run card in the conversation column (cinatra#6985)", () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const { link, button } = await runCard("widget");
     expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toContain("noopener");
     await act(async () => {
       fireEvent.click(button);
       // Let what the press left for later run before "nothing" is read.
@@ -139,6 +149,7 @@ describe("the run card in the conversation column (cinatra#6985)", () => {
     ]);
     expect(createRun).not.toHaveBeenCalled();
     expect(nav.push).not.toHaveBeenCalled();
+    expect(nav.replace).not.toHaveBeenCalled();
   });
 
   it("the run card on /chat stays in place", async () => {
@@ -150,6 +161,7 @@ describe("the run card in the conversation column (cinatra#6985)", () => {
     });
     expect(createRun.mock.calls).toEqual([[{ templateSlug: "example/draft-writer-agent" }]]);
     expect(nav.push.mock.calls).toEqual([["/agents/example/draft-writer-agent/run-next"]]);
+    expect(nav.replace).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
   });
 });

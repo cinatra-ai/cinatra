@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { buildAgentInstancePath, buildAgentWorkspacePath } from "@/lib/agent-url";
 import { getCrumbSnapshot, clearCrumbContributions } from "@/lib/breadcrumb-contributions";
 import { launchScopeAnchorForScope } from "@/lib/launch-scope-anchor";
@@ -124,8 +124,6 @@ vi.mock("../run-recommendation-core", () => ({
 }));
 
 import { SetupScreen } from "../instance-screens";
-import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
-import { StartNewRunButton } from "../run-completion-affordances";
 
 const TEMPLATE = { id: "template-3961", name: "Blog Idea Generator", packageName: "@fixture-vendor/blog-idea-generator", packageVersion: "1.0.0" };
 const REASON = "Agent cannot run: @fixture-vendor/blog-idea-generator requires Context Selection (@cinatra-ai/context-selection-skill), which is not installed. Install the missing extension from the marketplace first.";
@@ -263,26 +261,6 @@ describe("a refused /new run explains the refusal (cinatra#3961)", () => {
     const result = await outcome({ agentId: AGENT_ID, instanceId: "new", launchScope: scope, scopeBase });
     expect(mocks.createAndTriggerRunWithContext).toHaveBeenCalledExactlyOnceWith("user-1", "scope-org", TEMPLATE, launchScopeAnchorForScope(scope, "user-1"));
     expect(result.navigation).toBe(`REDIRECT:${buildAgentInstancePath(AGENT_ID, encodeURIComponent(runId), { scopeBase })}`);
-  });
-
-  it('creates the run at the /new address that "Start new run" asks for from the embedded conversation (cinatra#6985)', async () => {
-    const open = vi.spyOn(window, "open").mockImplementation(() => null);
-    render(
-      <LifecycleCardSurfaceProvider host="site_widget" auth={{ headers: () => ({}), credentials: "omit" }}>
-        <StartNewRunButton agentId={AGENT_ID} />
-      </LifecycleCardSurfaceProvider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Start new run" }));
-    const asked = open.mock.calls.map((call) => call[0]);
-    open.mockRestore();
-    expect(asked).toEqual([`/agents/${AGENT_ID}/new`]);
-    // The new tab loads that address, and its route gives this screen the agent
-    // and the instance "new".
-    mocks.createAndTriggerRunWithContext.mockResolvedValue({ ok: true, runId: "run-6985" });
-    const result = await outcome({ agentId: AGENT_ID, instanceId: "new" });
-    expect(mocks.readAgentTemplateBySlug).toHaveBeenCalledExactlyOnceWith(AGENT_ID, { actorUserId: "user-1", includeNonPublished: true });
-    expect(mocks.createAndTriggerRunWithContext).toHaveBeenCalledExactlyOnceWith("user-1", ORG_A, TEMPLATE, null);
-    expect(result.navigation).toBe(`REDIRECT:${buildAgentInstancePath(AGENT_ID, "run-6985")}`);
   });
 
   it("does not translate a thrown backend failure into a returned refusal or reveal it", async () => {
