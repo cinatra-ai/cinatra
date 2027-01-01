@@ -167,6 +167,7 @@ const SOUND = [
   ["the other name of the id of the run as a hidden input", hiding(text("agent_run_id"))],
   ["a hidden name that is no input of the flow", hiding(text("topic", { default: "" }), TOPIC, ["gone"])],
   ["a hidden input of a flow inside the flow, which the flow around fills", flow({ steps: inside(hidingFirst) })],
+  ["a hidden input of a flow in a document that is an agent", { agentspec_version: "26.1.0", component_type: "Agent", id: "made-up-agent", name: "Made up", metadata: hiding(TOPIC).metadata, [COMPONENTS]: { held: { ...hidingFirst, id: "held" } } }],
   ["a component that is null", flow({ components: { gone: null } })],
 ];
 
@@ -209,7 +210,7 @@ describe("what is refused only where an agent is written is a warning of the che
 });
 
 describe("an address outside that holds a key", () => {
-  it.each([["a toolbox", box, "box.url"], ["an agent", agent, "other.agent_url"]])("is not repeated in the warning, nor where an agent is written: %s", (_, at, place) => {
+  it.each([["a toolbox", box, "box.url"], ["an agent", agent, "other.agent_url"]])("is not repeated in the warning, nor in the refusal of the same rule where an agent is written: %s", (_, at, place) => {
     const oas = at("https://someone:a-key@example.com/mcp?token=another-key");
     const warnings = ofGroups(fromList(oas));
     // red-first-expect: to deeply equal
@@ -361,6 +362,14 @@ describe("the end steps of a flow", () => {
     expect(outputs(flow({ steps: ends }))).toEqual(names.flatMap((id) => [[at(id), "first"], [at(id), "second"]]));
     const listing = { ...flow(), nodes: ["start", ...names].map(ref) };
     expect(outputs(flow({ steps: inside(listing), components: ends }))).toEqual(names.slice(0, 20).map((id) => [at(id, "sub"), "first"]));
+  });
+
+  it("that are its own do not count among the 20 that stand with a flow around", () => {
+    const names = Array.from({ length: 25 }, (_, i) => `e${i}`);
+    const entries = names.map((id) => [id, node("EndNode", id, { outputs: [text("first")] })]);
+    const sub = { ...flow({ components: Object.fromEntries(entries.slice(0, 5)) }), nodes: ["start", ...names].map(ref) };
+    // red-first-expect: to deeply equal
+    expect(outputs(flow({ steps: inside(sub), components: Object.fromEntries(entries.slice(5)) }))).toEqual(names.map((id) => [at(id, "sub"), "first"]));
   });
 });
 
