@@ -74,7 +74,7 @@ import { listReviewGatesForRun } from "../artifact-review-gate-store";
 import { readLatestDecisionForRun } from "../publish-decision-store";
 import { createExternalA2AClient } from "@cinatra-ai/a2a";
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
-import { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
+import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 
 function useSteps(steps: unknown[]) {
   storeMock.readAgentTemplateById.mockResolvedValue({
@@ -155,7 +155,7 @@ describe("7462 stopped flow eligibility", () => {
     ["d missing review", false], ["e armed then stopped", false],
     ["f working", false], ["f already answered", false], ["g stopped child", false],
     ["unauthorized", false], ["outside scope", false], ["regenerate segment", false],
-  ] as const)("%s — button and action agree", async (kind, allowed) => {
+  ] as const)("%s — opens only a pause without an answer", async (kind, allowed) => {
     const question = {
       runId: "run-1", reviewTaskId: "wayflow-task-1", xRenderer: "question",
       inputSchema: { type: "object", title: "Which colour?" }, values: { stepNumber: 2 },
@@ -188,18 +188,15 @@ describe("7462 stopped flow eligibility", () => {
     if (kind === "regenerate segment") {
       const { refuseRegenerateSegmentResume } = await import("../regenerate-segment");
       const error = new Error("Cannot resume this segment");
-      vi.mocked(refuseRegenerateSegmentResume).mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+      vi.mocked(refuseRegenerateSegmentResume).mockRejectedValueOnce(error);
     }
     if (kind === "outside scope") {
       const denied = { code: "AGENT_TEMPLATE_SCOPE_DENIED" };
-      vi.mocked(assertAgentRunDispatchAuthorized).mockRejectedValueOnce(denied).mockRejectedValueOnce(denied);
+      vi.mocked(assertAgentRunDispatchAuthorized).mockRejectedValueOnce(denied);
     }
     if (kind === "d missing review") run.error = "No approved review came before this change outside Cinatra.";
     storeMock.readAgentRunById.mockResolvedValue(run);
-    const shown = await canResumeStoppedOrchestratorAction(run.id);
-    expect(shown).toBe(allowed);
-    expect(storeMock.resumeStoppedRun).not.toHaveBeenCalled();
-    expect((await resumeStoppedOrchestratorAction(run.id)).ok).toBe(shown);
+    expect((await resumeStoppedOrchestratorAction(run.id)).ok).toBe(allowed);
     expect(createExternalA2AClient).not.toHaveBeenCalled();
     expect(sendTask).not.toHaveBeenCalled();
     expect(storeMock.setAgentRunTokenHash).not.toHaveBeenCalled();

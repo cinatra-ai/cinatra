@@ -494,30 +494,29 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
   const stopChild = (id: string) => pool(`UPDATE ${schema}.agent_runs SET status = 'stopped' WHERE id = $1`, [id]);
 
   it.each([
-    // State, event after Stop, kept, can resume, action error
-    ["open question", "Resume", true, true, null],
-    ["flow review", "Resume", true, true, null],
-    ["optional choice", "Resume", true, false, "choice"],
-    ["required choice", "Resume", true, false, "choice"],
-    ["decision", "Resume", true, false, "decision"],
-    ["publish decision", "Resume", true, false, "publish_decision_required"],
-    ["gate before parking", "Resume", false, false, "no-context"],
-    ["finished output review", "Resume", false, false, "no-context"],
-    ["answered question", "Resume", false, false, "no-context"],
-    ["working", "Resume", false, false, "no-context"],
-    ["earlier task", "Resume", false, false, "no-context"],
-    ["other context", "Resume", false, false, "no-context"],
-    ["expired", "Resume", true, false, "no-context"],
-    ["stopped child", "Resume", true, false, "no-context"],
-    ["archived organization", "Resume", true, false, "Forbidden"],
-    ["open question", "two Resumes", true, true, null],
-    ["open question", "Stop after Resume", true, true, null],
-    ["open question", "answer and next question", true, true, null],
-    ["open question", "archive before write", true, true, "Forbidden"],
-    ["open question", "child Stop before write", true, true, "no-context"],
-    ["open question", "publication fails", true, true, null],
-  ] as const)("%s — Stop, check, %s", async (kind, event, kept, allowed, error) => {
-    const { canResumeStoppedOrchestratorAction: canResume } = await import("../orchestrator-actions");
+    // State, event after Stop, kept, action error
+    ["open question", "Resume", true, null],
+    ["flow review", "Resume", true, null],
+    ["optional choice", "Resume", true, "choice"],
+    ["required choice", "Resume", true, "choice"],
+    ["decision", "Resume", true, "decision"],
+    ["publish decision", "Resume", true, "publish_decision_required"],
+    ["gate before parking", "Resume", false, "no-context"],
+    ["finished output review", "Resume", false, "no-context"],
+    ["answered question", "Resume", false, "no-context"],
+    ["working", "Resume", false, "no-context"],
+    ["earlier task", "Resume", false, "no-context"],
+    ["other context", "Resume", false, "no-context"],
+    ["expired", "Resume", true, "no-context"],
+    ["stopped child", "Resume", true, "no-context"],
+    ["archived organization", "Resume", true, "Forbidden"],
+    ["open question", "two Resumes", true, null],
+    ["open question", "Stop after Resume", true, null],
+    ["open question", "answer and next question", true, null],
+    ["open question", "archive before write", true, "Forbidden"],
+    ["open question", "child Stop before write", true, "no-context"],
+    ["open question", "publication fails", true, null],
+  ] as const)("%s — Stop, %s", async (kind, event, kept, error) => {
     const expiry = kept ? 30 * 86400 : 3600;
     vi.stubEnv("BETTER_AUTH_SECRET", randomUUID());
     try {
@@ -534,7 +533,6 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
       if (kind === "stopped child") await stopChild(await seedChild());
       const saved = await savedConversation();
       expect(Boolean(saved)).toBe(kept);
-      expect(await canResume(h.runId)).toBe(allowed);
       h.publish.mockClear();
       h.events = [];
       if (event === "archive before write" || event === "child Stop before write") {
@@ -559,18 +557,16 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
       if (error) {
         expect(await rows()).toEqual(stopped);
         await expectExpiry(expiry);
-        expect(await canResume(h.runId)).toBe(false);
         return;
       }
       const attempt = (await rows()).runAttempt!;
       await expectSaved("pending_approval", attempt, saved);
       if (event !== "answer and next question") await expectExpiry(-1);
-      expect(await canResume(h.runId)).toBe(false);
       if (event === "Stop after Resume") {
         expect(await stop()).toEqual({ ok: true });
         await expectSaved("stopped", attempt, saved);
         await expectExpiry(expiry);
-        expect(await canResume(h.runId)).toBe(true);
+        expect(await reopen()).toEqual({ ok: true });
       }
       if (event === "answer and next question") {
         const next = await answerAndParkAgain();
@@ -745,8 +741,6 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
           await pool(`UPDATE ${schema}.artifact_review_resume_outbox SET status = 'pending', attempts = 0,
             lease_token = NULL, lease_expires_at = NULL WHERE gate_id = $1`, [intent.gateId]);
         }
-        const { canResumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
-        expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(true);
         expect(await reopen()).toEqual({ ok: true });
         expect((await rows()).status).toBe("pending_approval");
         expect(h.events).toMatchObject([start, { type: "INTERRUPT", reviewTaskId: intent.reviewTaskId }]);
@@ -880,8 +874,6 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
       const { readLatestAgUiInterrupt } = await import("@cinatra-ai/agent-ui-protocol/server");
       expect(await readLatestAgUiInterrupt(h.runId)).toMatchObject({ reviewTaskId: question().reviewTaskId });
     }
-    const { canResumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
-    expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(false);
     expect(await reopen()).toEqual({ ok: false, error: "no-context" });
     await expectSaved("stopped", prior, saved);
     expect(h.publish).not.toHaveBeenCalled();
@@ -1179,8 +1171,7 @@ describe.skipIf(!HAS_DB)("the claim's other exits", () => {
   it("(c) a foreign binding leaves the run stopped and sends nothing", async () => {
     await seedDispatchedRun("stopped");
     const foreign = await rebindToForeignAttempt();
-    const { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
-    expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(false);
+    const { resumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
     expect(await resumeStoppedOrchestratorAction(h.runId)).toEqual({ ok: false, error: "resume failed" });
     expect(h.sends).toBe(0);
     expect(await rows()).toMatchObject({ status: "stopped", boundAttempt: foreign });
@@ -1354,11 +1345,7 @@ describe.skipIf(!HAS_DB)("a resumed dispatch moves its step-tool binding in the 
   it("T11 (c) a stale attempt cannot claim the locked row", async () => {
     const attemptB = await seedDispatchedRun("stopped");
     const saved = await savedConversation();
-    const { canResumeStoppedOrchestratorAction } = await import("../orchestrator-actions");
-    const stale = { executionAttemptId: randomUUID() };
-    h.runPatch = stale;
-    expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(false);
-    h.runPatch = stale;
+    h.runPatch = { executionAttemptId: randomUUID() };
     expect(await reopen()).toEqual(race);
     await expectSaved("stopped", attemptB, saved);
     expect(h.publish).not.toHaveBeenCalled();

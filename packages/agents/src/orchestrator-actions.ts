@@ -346,14 +346,6 @@ async function checkStoppedResume(runId: string): Promise<
   }
 }
 
-export async function canResumeStoppedOrchestratorAction(runId: string): Promise<boolean> {
-  try {
-    return (await checkStoppedResume(runId)).ok;
-  } catch {
-    return false;
-  }
-}
-
 export async function resumeStoppedOrchestratorAction(
   runId: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
