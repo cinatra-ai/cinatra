@@ -5,14 +5,14 @@
 // panel and screen card, and stands in what the server answers. Each case reads
 // one place and fails when that place loses its new tab. /chat is not read
 // here, and neither is the launcher that "Start new run" opens.
-import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATE_DRAWING_HINT } from "@cinatra-ai/agent-ui-protocol";
 import { ViewerAdminProvider } from "@/components/crumb-epoch-context";
 
-const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: nav.push, replace: nav.replace, refresh: vi.fn() }),
+  useRouter: () => nav,
   usePathname: () => "/embed/assistant",
   useSearchParams: () => new URLSearchParams(),
 }));
@@ -25,40 +25,43 @@ const readEvidence = vi.hoisted(() => vi.fn());
 vi.mock("@cinatra-ai/agents/client-entry", async () => ({
   AgenticRunPanel: (await import("../../../agents/src/agentic-run-panel")).AgenticRunPanel,
 }));
-// The server actions the column imports, each answering in the action's shape.
+// The server actions the column imports. The cases reach the two above and the
+// two of the panel's reads below; any other answers nothing, and a case fails
+// if it is called.
+const unused = vi.hoisted(() => vi.fn(() => new Promise<never>(() => {})));
 vi.mock("../../../agents/src/run-actions", () => ({
   createAndTriggerRun: createRun,
-  resetAgentRun: async () => ({ ok: true }),
+  resetAgentRun: unused,
   readRunOutputEvidence: readEvidence,
 }));
 vi.mock("../../../agents/src/run-recommendation-actions", () => ({
-  getRunRecommendationHoldStateAction: async () => ({ state: "none" }),
-  confirmRunRecommendationAction: async () => ({ ok: true, dispatched: true }),
-  skipRunRecommendationAction: async () => ({ ok: true, dispatched: true }),
+  getRunRecommendationHoldStateAction: unused,
+  confirmRunRecommendationAction: unused,
+  skipRunRecommendationAction: unused,
 }));
 vi.mock("../../../agents/src/agent-hitl-screen-actions", () => ({
-  getAgentHitlScreenStateAction: async () => ({ state: "none" }),
+  getAgentHitlScreenStateAction: unused,
 }));
 vi.mock("../../../agents/src/a2a-actions", () => ({
-  getAgentBuilderTask: () => new Promise<never>(() => {}),
-  sendAgentBuilderMessage: async () => ({}),
+  getAgentBuilderTask: unused,
+  sendAgentBuilderMessage: unused,
 }));
 vi.mock("../../../agents/src/hitl-actions", () => ({
-  approveReviewTask: async () => undefined,
-  rejectReviewTask: async () => undefined,
+  approveReviewTask: unused,
+  rejectReviewTask: unused,
 }));
 vi.mock("../../../agents/src/server-actions", () => ({
-  getRunRecommendedSkillsAction: async () => [],
+  getRunRecommendedSkillsAction: unused,
   getSkillsForAgentAction: async () => [],
   getFieldRendererContextForAgentBuilderAction: async () => ({ connectedApps: [] }),
-  confirmRunSkillSelectionAction: async () => ({ ok: true }),
+  confirmRunSkillSelectionAction: unused,
 }));
 vi.mock("../pending-call-actions", () => ({
-  listPendingToolConfirmations: async () => ({ rows: [] }),
-  decidePendingToolCall: async () => ({ ok: true }),
+  listPendingToolConfirmations: unused,
+  decidePendingToolCall: unused,
 }));
 vi.mock("../undo-actions", () => ({
-  recentUndoableChangeSetForRunAction: async () => null,
+  recentUndoableChangeSetForRunAction: unused,
 }));
 vi.mock("@/components/data-safety/undo-toast", () => ({
   undoDeepLink: (id: string) => `/objects?undo=${id}`,
@@ -95,9 +98,19 @@ const COMPLETED = {
 
 const failed = (error: string) => ({ ...COMPLETED, status: "failed", error });
 
-/** A gate of a run during its work, as the run API and the screen read name it. */
+/** A gate of a run during its work, as the run API names it. */
 function gate(xRenderer: string, inputSchema: Record<string, unknown>) {
   return { xRenderer, childRunId: null, reviewTaskId: `wayflow-${TASK}`, inputSchema, currentValues: {} };
+}
+
+/** The screen read's answer for that gate, of a run that states no moment. */
+function screenOf({ reviewTaskId, xRenderer, inputSchema, currentValues }: ReturnType<typeof gate>) {
+  return {
+    state: "asking",
+    runId: RUN,
+    screenRef: null,
+    gate: { reviewTaskId, xRenderer, inputSchema, currentValues, fieldName: null },
+  };
 }
 
 const waiting = (hitlContext: Record<string, unknown>) => ({
@@ -117,6 +130,8 @@ beforeAll(async () => {
 beforeEach(() => {
   nav.push.mockClear();
   nav.replace.mockClear();
+  nav.refresh.mockClear();
+  unused.mockClear();
   createRun.mockReset();
   createRun.mockImplementation(async () => ({ ok: true, runId: "run-next" }));
   readEvidence.mockReset();
@@ -134,6 +149,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  expect(unused).not.toHaveBeenCalled();
   cleanup();
   services.restore();
   vi.restoreAllMocks();
@@ -150,6 +166,8 @@ function mountWidget(
 ) {
   services = installWidgetServiceStub({
     runSeed: (id) => (id === RUN ? run : null),
+    recommendationHold: () => ({ state: "none" }),
+    autosave: { enabled: false, userCanConfigure: false, userCanSeeIndicator: false },
     ...(screen ? { hitlScreen: (id: string) => (id === RUN ? screen : null) } : {}),
   });
   const server = globalThis.fetch;
@@ -210,6 +228,7 @@ describe("links of a run in the embedded conversation (cinatra#6985)", () => {
     ]);
     expect(nav.push).not.toHaveBeenCalled();
     expect(nav.replace).not.toHaveBeenCalled();
+    expect(nav.refresh).not.toHaveBeenCalled();
     expect(createRun).not.toHaveBeenCalled();
   });
 
@@ -217,9 +236,7 @@ describe("links of a run in the embedded conversation (cinatra#6985)", () => {
     const asked = gate("cinatra.schema-field:output", {
       [GATE_DRAWING_HINT]: { type: "card_list", items: [{ title: "Inside", viewUrl: "/artifacts/a-1" }] },
     });
-    const column = mountWidget(waiting(asked), {
-      screen: { state: "asking", runId: RUN, screenRef: "hitl-screen-ref-6985", gate: { ...asked, fieldName: null } },
-    });
+    const column = mountWidget(waiting(asked), { screen: screenOf(asked) });
     expectNewTab(await link(column, /view/i), "/artifacts/a-1");
   });
 
@@ -232,9 +249,7 @@ describe("links of a run in the embedded conversation (cinatra#6985)", () => {
         rows: [{ Doc: "Inside", docUrl: "/artifacts/a-1" }],
       },
     });
-    const column = mountWidget(waiting(asked), {
-      screen: { state: "asking", runId: RUN, screenRef: "hitl-screen-ref-6985", gate: { ...asked, fieldName: null } },
-    });
+    const column = mountWidget(waiting(asked), { screen: screenOf(asked) });
     expectNewTab(await link(column, "Inside"), "/artifacts/a-1");
   });
 });
