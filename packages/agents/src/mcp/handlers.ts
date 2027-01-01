@@ -2012,23 +2012,29 @@ async function handleAgentBuilderExport(
       { name: "cinatra/oas.json", content: agentJson },
       { name: "manifest.json", content: manifestJson },
     ];
-    const { listPackageLicenseFiles, readLicenseFile, readPackageManifest } = await import(
-      "@cinatra-ai/extensions/license-files"
-    );
+    const { listLicenseFiles, readLicenseFile } = await import("@cinatra-ai/extensions/license-files");
     // cinatra#6311: agent_import writes the row of the package the archive
     // names and refuses one that names none, so only an archive that names this
-    // agent's package is exported. A package.json that cannot be read is refused
-    // by the reader.
-    const manifestName = (await readPackageManifest(resolved.rootDir))?.name;
-    if (manifestName !== template.packageName || !STRICT_PACKAGE_NAME_RE.test(template.packageName)) {
+    // agent's package is exported. package.json is read once: the bytes whose
+    // name is checked are the bytes that are archived.
+    const manifestBytes = await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, "package.json")).catch(
+      () => null,
+    );
+    let manifest: { name?: unknown; license?: unknown } | null = null;
+    try {
+      manifest = manifestBytes && JSON.parse(manifestBytes.toString("utf8"));
+    } catch {
+      // Not JSON, so it names no package.
+    }
+    if (!manifestBytes || manifest?.name !== template.packageName || !STRICT_PACKAGE_NAME_RE.test(template.packageName)) {
       return {
         error:
           `Export unavailable: the source package of ${template.packageName} has no package.json with that ` +
           "name in the form @vendor/slug, so the archive would not restore this agent.",
       };
     }
-    const licenseFiles = await listPackageLicenseFiles(resolved.rootDir);
-    zipEntries.push({ name: "package.json", content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, "package.json")) });
+    const licenseFiles = await listLicenseFiles(resolved.rootDir, manifest.license);
+    zipEntries.push({ name: "package.json", content: manifestBytes });
     for (const name of licenseFiles) zipEntries.push({ name, content: await readLicenseFile(resolved.rootDir, name) });
 
     const zipBuf = createZipBuffer(zipEntries);

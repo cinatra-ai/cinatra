@@ -45,6 +45,7 @@ const state = vi.hoisted(() => ({
   updateCalls: [] as Array<{ id: string; patch: Record<string, unknown> }>,
   versionCalls: [] as Array<Record<string, unknown>>,
   installedRows: [] as Array<Record<string, unknown>>,
+  afterRead: undefined as ((file: string) => void) | undefined,
 }));
 
 // ---------------------------------------------------------------------------
@@ -53,6 +54,17 @@ const state = vi.hoisted(() => ({
 // (oas-compiler, zip-helpers, license-detection, import-agent-core,
 // import-export-actions) stays REAL.
 // ---------------------------------------------------------------------------
+
+// A test can act right after a file was read, as another writer would.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const readFile = (async (...args: Parameters<typeof actual.readFile>) => {
+    const read = await actual.readFile(...args);
+    state.afterRead?.(String(args[0]));
+    return read;
+  }) as typeof actual.readFile;
+  return { ...actual, default: { ...actual, readFile }, readFile };
+});
 
 vi.mock("../agent-runtime-mount", () => ({
   resolveAgentRuntimeMountDir: () => state.installDir,
@@ -428,6 +440,32 @@ describe("agent_export canonical path", () => {
 
     expect(result.error).toContain("has no package.json with that name");
     expect(result.zipBase64).toBeUndefined();
+  });
+
+  it("archives the package.json it checked, also when the file changes during the export", async () => {
+    stageCanonicalPackage();
+    seedTemplate();
+    const file = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG, "package.json");
+    const other = JSON.stringify({ name: "@cinatra/another-agent", version: "1.2.3", license: "MIT" });
+    // Another writer replaces package.json right after it was read, through either reader.
+    const change = (read: string) => {
+      if (read.endsWith(path.join(PACKAGE_SLUG, "package.json"))) writeFileSync(file, other);
+    };
+    state.afterRead = change;
+    const original = promises.readFile;
+    const spy = vi.spyOn(promises, "readFile").mockImplementation((async (...args: Parameters<typeof original>) => {
+      const read = await original(...args);
+      change(String(args[0]));
+      return read;
+    }) as never);
+
+    const result = await runExport("tpl-1").finally(() => {
+      spy.mockRestore();
+      state.afterRead = undefined;
+    });
+
+    const files = readZipFiles(Buffer.from(result.zipBase64 as string, "base64"));
+    expect(JSON.parse(files.get("package.json")!)).toMatchObject({ name: PACKAGE_NAME });
   });
 
   it("ships cinatra/oas.json byte-for-byte plus manifest + real on-disk sidecars", async () => {
