@@ -74,6 +74,7 @@ let binding: typeof import("../../../../packages/agents/src/artifact-binding");
 let invariants: typeof import("../../../../packages/agents/src/validate-oas-runtime-invariants");
 let steps: typeof import("../../../../scripts/ci/lib/passthrough-steps.mjs");
 let compiler: typeof import("../../../../packages/agents/src/oas-compiler");
+let stepTools: typeof import("../../../../scripts/audit/step-tools-provided-gate.mjs");
 
 const url = process.env.SUPABASE_DB_URL ?? "";
 const enabled = !!url && !isPlaceholderDbUrl(url);
@@ -268,6 +269,7 @@ beforeAll(async () => {
   invariants = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
   steps = await import("../../../../scripts/ci/lib/passthrough-steps.mjs");
   compiler = await import("../../../../packages/agents/src/oas-compiler");
+  stepTools = await import("../../../../scripts/audit/step-tools-provided-gate.mjs");
 }, 120_000);
 
 afterAll(async () => {
@@ -949,7 +951,7 @@ const valuesAt = (made: Pick<Trial, "flow" | "rows" | "nodeId">, kind: Call["kin
 it("hands an input without a row what the flow feeds it on a step with text rows only, also a model step", () => {
   const flow = madeUpFlow({ form: template("{{ x | tojson }}", "a"), publish: passing("note_send") },
     [["form", "output", "publish", "binding"]]);
-  const rows = { publish: [{ kind: "text", input: "items" }] } as unknown as PublishRowsMap;
+  const rows = { publish: [{ label: "Items", input: "items" }] } as unknown as PublishRowsMap;
   for (const kind of ["passthrough", "model"] as const) {
     expect(valuesAt({ flow, rows, nodeId: "publish" }, kind), kind)
       .toEqual({ items: "row-1@example.test", binding: '"a"' });
@@ -1217,7 +1219,7 @@ it("keeps the ordinary item of an items row that no filing step fills, beside a 
     { source_node: ref("form"), source_output: "output", destination_node: ref("check"), destination_input: "text" },
     { source_node: ref("check"), source_output: "none", destination_node: ref("publish"), destination_input: "bare" },
     { source_node: ref("check"), source_output: "words", destination_node: ref("publish"), destination_input: "title" });
-  (made.rows.publish as unknown[]).push({ kind: "artifacts", input: "bare" }, { kind: "text", input: "title" });
+  (made.rows.publish as unknown[]).push({ kind: "artifacts", input: "bare" }, { label: "Title", input: "title" });
   const items = [{ artifactId: "a", representationRevisionId: "a-1" }, { artifactId: "b", representationRevisionId: "b-1" }];
   const trial = { ...made, gate: { inputs: [{ title: "items" }, { title: "bare" }, { title: "title" }] } } as unknown as Trial;
   const { values } = gateValues(trial, items, filed(made, "w"), { outward: {} }, "w");
@@ -1228,7 +1230,8 @@ it("reads a filing step whose data is written as a text, and fails on a text tha
   const known = madeUpFiling({ content: "{{ page | tojson }}" });
   const file = known.flow.$referenced_components.file!;
   file.data = JSON.stringify(file.data);
-  expect(filed(known, "w")[0]?.objectType).toBe(NOTE_TYPE);
+  expect(filed(known, "w")[0])
+    .toMatchObject({ objectType: NOTE_TYPE, content: JSON.stringify('{"title": "\\"a\\""}') });
   file.data = "{{ payload }}";
   expect(() => filed(known, "w")).toThrow("file has data this test cannot read");
 });
@@ -1251,16 +1254,17 @@ it("follows a read back to the filing step only where the read gives that one it
     }, [["form", "output", "file", "page"], [...id, "gather", "id"], [...revision, "gather", "rev"],
       ["gather", taken, "publish", "items"]]);
     const rows = { publish: [{ kind: "artifacts", input: "items" }] } as unknown as PublishRowsMap;
-    return () => filed({ flow, rows, nodeId: "publish" }, "w")[0]?.objectType;
+    return () => filed({ flow, rows, nodeId: "publish" }, "w")[0];
   };
-  expect(read({ artifactId: "{{ id }}", list: [item] })()).toBe(NOTE_TYPE);
+  const page = { objectType: NOTE_TYPE, content: JSON.stringify('{"title": "a"}') };
+  expect(read({ artifactId: "{{ id }}", list: [item] })()).toMatchObject(page);
   // A read that names a type names the one the item is filed as.
-  expect(read({ artifactId: "{{ id }}", objectType: NOTE_TYPE, list: [item] })()).toBe(NOTE_TYPE);
+  expect(read({ artifactId: "{{ id }}", objectType: NOTE_TYPE, list: [item] })()).toMatchObject(page);
   expect(read({ artifactId: "{{ id }}", objectType: "@made-up/other:page", list: [item] }))
     .toThrow("the item is read as another type than it is filed as");
   // The field named `id` is handed on where the step has the call's id written elsewhere.
   const elsewhere = { result_input_passthrough: true, result_id_field: "ok" };
-  expect(read({ artifactId: "{{ id }}", id: [item] }, elsewhere, undefined, undefined, "id")()).toBe(NOTE_TYPE);
+  expect(read({ artifactId: "{{ id }}", id: [item] }, elsewhere, undefined, undefined, "id")()).toMatchObject(page);
   for (const wrong of [read({ artifactId: "{{ id }}", list: [] }), read({ artifactId: "{{ id }}", list: [item, item] }),
     read({ artifactId: "{{ id }}" }), read({ artifactId: "{{ rev }}", list: [item] }),
     read({ artifactId: "{{ id }}", list: [{ ...item, representationRevisionId: "made up" }] }),
@@ -1348,15 +1352,16 @@ it("fills a template's filters in their order, and fails on any other form", () 
 
 it("gives each row of a publishing step its own item and value", () => {
   const items = ["a", "b"].map(id => ({ artifactId: id, representationRevisionId: `${id}-1` }));
-  const rows = { publish: [
-    { kind: "artifacts", input: "first" }, { kind: "artifacts", input: "second" },
-    { kind: "text", input: "title" }, { kind: "text", input: "note" },
+  // Rows as the compiler writes them, four at most: a text row has no kind of its own.
+  const stepOf = (declared: { input: string }[]) => {
+    const gate = { inputs: declared.map(row =>
+      ({ title: row.input, type: ["count", "total"].includes(row.input) ? "integer" : undefined })) };
+    return { nodeId: "publish", gate, rows: { publish: declared } } as unknown as Trial;
+  };
+  const trial = stepOf([
+    { kind: "artifacts", input: "first" }, { kind: "artifacts", input: "second" }, { input: "title" },
     { kind: "list", input: "people", columns: [{ field: "email" }, { field: "name" }] },
-    { kind: "text", input: "count" }, { kind: "text", input: "total" },
-  ] } as unknown as PublishRowsMap;
-  const gate = { inputs: rows.publish!.map(row =>
-    ({ title: row.input, type: ["count", "total"].includes(row.input) ? "integer" : undefined })) };
-  const trial = { nodeId: "publish", gate, rows } as unknown as Trial;
+  ] as { input: string }[]);
   const fed = madeUpFlow({ start: { component_type: "StartNode", inputs: declaring("one", "two") },
     publish: passing("note_send") }, [["start", "one", "publish", "first"], ["start", "two", "publish", "second"]]);
   expect(filed({ ...trial, flow: fed }, "w")).toEqual([undefined, undefined]);
@@ -1366,9 +1371,11 @@ it("gives each row of a publishing step its own item and value", () => {
   const { values, args } = inputs(trial, items, { outward: {
     subject: { artifactId: "item", representationRevisionId: "revision" },
     bind: { fromRow: { to: { input: "people", field: "email", key: "about" } } } } });
-  expect(values).toEqual({ first: [items[0]], second: [items[1]], title: "row-3@example.test", note: "row-4@example.test",
-    people: [{ email: "row-5-email@example.test", name: "row-5-name@example.test", about: "a" }], count: 12, total: 13 });
+  expect(values).toEqual({ first: [items[0]], second: [items[1]], title: "row-3@example.test",
+    people: [{ email: "row-4-email@example.test", name: "row-4-name@example.test", about: "a" }] });
   expect(args).toEqual({ item: "a", revision: "a-1" });
+  expect(inputs(stepOf([{ input: "note" }, { input: "count" }, { input: "total" }]), items, { outward: {} }).values)
+    .toEqual({ note: "row-1@example.test", count: 8, total: 9 });
 });
 
 /** What is wrong with the tools a publishing step lists: none of them acts outward, or one states nothing or is
@@ -1410,13 +1417,57 @@ function judgedStep(flow: Flow, nodeId: string, rows: PublishRowsMap,
   return { problems, writes: listed.filter(call => known.outward.has(call.tool)) };
 }
 
+/** Each writing call of a step is tried on its own: a try that fails is that call's failure, and the next is still tried. */
+async function tryEach(where: string, writes: Call[], attempt: (call: Call) => Promise<void>): Promise<string[]> {
+  const failed: string[] = [];
+  for (const call of writes) {
+    try {
+      await attempt(call);
+    } catch (error) {
+      failed.push(`${where} ${call.stepId} ${call.tool} Do not allow — ${String(error)}`);
+    }
+  }
+  return failed;
+}
+
+/** What the steps inside one publishing step of a flow name, as the product's readers find them. */
+function insideStep(flow: Flow, nodeId: string, { tools: named, withoutList }: { tools: Call[]; withoutList: string[] },
+  builtins: Set<string>) {
+  return stepsInside(named, withoutList, stepId => {
+    const parent = invariants.findPublishingAncestor(flow, stepId);
+    return parent.kind === "resolved" && parent.nodeId === nodeId;
+  }, builtins);
+}
+
+it("tries every listed tool that writes, each on its own, also after one that fails", async () => {
+  const known = { outward: new Set(["note_send", "note_post"]), stated: new Set(["note_read"]),
+    registered: new Set(["note_send", "note_post", "note_read"]), unstated: new Set<string>() };
+  const listed = ["note_send", "note_read", "note_post"]
+    .map(tool => ({ stepId: "publish", kind: "passthrough" as const, tool }));
+  const { writes } = judgedStep(madeUpFlow({ publish: passing("note_send") }), "publish", {}, { listed, unjudged: [] }, known);
+  const tried: string[] = [];
+  expect(await tryEach("pack publish", writes, async ({ tool }) => {
+    tried.push(tool);
+    throw new Error("refused");
+  })).toEqual(["pack publish publish note_send Do not allow — Error: refused",
+    "pack publish publish note_post Do not allow — Error: refused"]);
+  expect(tried).toEqual(["note_send", "note_post"]);
+});
+
 it("judges every step inside a publishing step, and no built-in tool of a model step", () => {
-  const call = (stepId: string, tool: string, more: Partial<Call> = {}): Call => ({ stepId, kind: "model", tool, ...more });
-  const named = [call("write", "note_send"), call("write", "shell"), call("broken", "?", { reason: "no list to read" }),
-    call("pass", "shell", { kind: "passthrough" }), call("elsewhere", "note_read")];
-  const read = stepsInside(named, ["open", "outside"], id => id !== "elsewhere" && id !== "outside", new Set(["shell"]));
+  const model = (id: string, list?: unknown) => ({ id, component_type: "ApiNode",
+    url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: {},
+    ...(list === undefined ? {} : { metadata: { cinatra: { tools: list } } }) });
+  const parts: Part[] = [model("write", ["note_send", "shell"]), model("broken", "note_send"), model("open"),
+    { ...passing("shell"), id: "pass" } as unknown as Part];
+  const holder = { component_type: "FlowNode", metadata: { cinatra: { publishes: true } }, subflow: {
+    component_type: "Flow", nodes: parts.map(part => ({ $component_ref: part.id! })),
+    $referenced_components: Object.fromEntries(parts.map(part => [part.id!, part])) } } as unknown as Part;
+  const flow = madeUpFlow({ publish: holder, elsewhere: passing("note_read"), outside: model("outside") as unknown as Part });
+  const read = insideStep(flow, "publish", stepTools.namedTools(invariants, flow), new Set(["shell"]));
   expect(read.listed.map(c => `${c.stepId} ${c.tool}`)).toEqual(["write note_send", "pass shell"]);
-  expect(read.unjudged).toEqual(["contains broken: no list to read", "contains open, a model step without a tool list"]);
+  expect(read.unjudged).toEqual(["contains broken: its tool list cannot be read (the value is not a list)",
+    "contains open, a model step without a tool list"]);
 });
 
 it("takes a tool without a statement for an error of its own, never for a write", () => {
@@ -1480,15 +1531,17 @@ it("takes an agent for a writer by a declared step, by a named tool, or by its r
   const known = { outward: new Set<string>(), stated: new Set<string>(), unstated: new Set<string>(),
     registered: new Set<string>(), writers: new Set<string>(), configs: new Map<string, unknown>() };
   noteServed("note_send", { outward: {} }, connector, new Set([connector]), new Set(), known);
-  const why = (parts: Record<string, Part>, requirement = "required", named: Call[] = []) =>
-    writerReasons(madeUpFlow(parts) as unknown as Agent["flow"],
-      { cinatra: { dependencies: [{ kind: "connector", requirement, packageName: connector }] } }, named, new Set(), known);
+  const why = (parts: Record<string, Part>, requirement = "required") => {
+    const flow = madeUpFlow(parts);
+    return writerReasons(flow as unknown as Agent["flow"],
+      { cinatra: { dependencies: [{ kind: "connector", requirement, packageName: connector }] } },
+      stepTools.namedTools(invariants, flow).tools, new Set(), known);
+  };
   const review = { component_type: "InputMessageNode",
     metadata: { cinatra: { artifactReview: { targetsInput: "items" } } } } as Part;
   const declared = { ...passing("note_read"), metadata: { cinatra: { publishes: true } } } as Part;
   expect(why({ send: declared })).toEqual(["publishes at send"]);
-  expect(why({}, "required", [{ stepId: "send", kind: "passthrough", tool: "note_send" }]))
-    .toEqual(["send names outward tool note_send"]);
+  expect(why({ send: passing("note_send") })).toEqual(["send names outward tool note_send"]);
   expect(why({ review })).toEqual([`reviews artifacts and requires outward connector ${connector}`]);
   expect(why({ review }, "optional")).toEqual([]);
   expect(why({})).toEqual([]);
@@ -1515,7 +1568,7 @@ it("reports at a publishing step what runs above it, what cannot be judged and w
 
 it("keeps the declared default of an input that no row shows", () => {
   const items = [{ artifactId: "a", representationRevisionId: "a-1" }];
-  const rows = { publish: [{ kind: "text", input: "title" }] } as unknown as PublishRowsMap;
+  const rows = { publish: [{ label: "Title", input: "title" }] } as unknown as PublishRowsMap;
   const gate = { inputs: [{ title: "title", default: "Draft" }, { title: "status", default: "draft" },
     { title: "count", type: "integer", default: 0 }, { title: "note" }] };
   const trial = { nodeId: "publish", gate, rows } as unknown as Trial;
@@ -1655,20 +1708,11 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
       const templateId: string = template.rows[0].id;
       for (const nodeId of publishing.steps) {
         const { problems, writes } = judgedStep(flow as unknown as Flow, nodeId, compiled.rows,
-          stepsInside(named, withoutList, stepId => {
-            const parent = product.findPublishingAncestor(flow, stepId);
-            return parent.kind === "resolved" && parent.nodeId === nodeId;
-          }, builtins));
+          insideStep(flow as unknown as Flow, nodeId, { tools: named, withoutList }, builtins));
         failures.push(...problems.map(problem => `${name} ${nodeId} ${problem}`));
-        for (const call of writes) {
-          const trial = { ...call, nodeId, gate: partOf(flow as unknown as Flow, nodeId) as Step, step: steps.get(call.stepId)!,
-            templateId, flow, rows: compiled.rows };
-          try {
-            await exercise(trial);
-          } catch (error) {
-            failures.push(`${[name, nodeId, call.stepId, call.tool, "Do not allow"].join(" ")} — ${String(error)}`);
-          }
-        }
+        failures.push(...await tryEach(`${name} ${nodeId}`, writes, call => exercise({ ...call, nodeId,
+          gate: partOf(flow as unknown as Flow, nodeId) as Step, step: steps.get(call.stepId)!, templateId, flow,
+          rows: compiled.rows })));
       }
     } catch (error) {
       failures.push(`${name} — ${String(error)}`);
