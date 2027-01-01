@@ -458,11 +458,21 @@ export async function streamAssistantTurn(
       credentials,
       signal: options.signal,
     });
-    if (!resume.ok || !resume.body) throw new Error("Chat request failed.");
+    const log = resume.body;
+    if (!resume.ok || !log) throw new Error("Chat request failed.");
     let fresh = initialConversationState();
-    fresh = await foldSseBody(resume.body, fresh, (event, next) => {
+    fresh = await foldSseBody(log, fresh, (event, next) => {
+      // The log keeps about its last 1000 events, and each piece of text is one. So a long
+      // answer has lost its start there, and its words with it. What the page shows stays.
+      if (next.runId === null && next.status !== "error") {
+        last ??= next;
+        throw new Error(GENERIC_TURN_REJECTION);
+      }
       fresh = next;
       emit(event, next);
+    }).catch((err) => {
+      void log.cancel().catch(() => {});
+      throw err;
     });
     return fresh;
   };

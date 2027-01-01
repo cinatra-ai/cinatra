@@ -57,6 +57,15 @@ const card: Events = [...tool, { type: "DATA_PART", toolCallId: "t1", data: { vi
 /** A card that stands in the message itself: both layouts draw it. */
 const ownCard: Events = [started, { type: "DATA_PART", data: { viewType: "a_card" } } as unknown as AgUiEvent];
 const end: AgUiEvent = { type: "RUN_FINISHED", threadId: "th1", runId: "r1" };
+/** A run that the answer started. Its card hangs on the run, and both layouts draw it. */
+const ownRun: Events = [
+  started,
+  { type: "TOOL_CALL_START", toolCallId: "t1", toolCallName: "agent_run" },
+  { type: "TOOL_CALL_END", toolCallId: "t1" },
+  { type: "DATA_PART", data: { kind: "agent_run", toolCallId: "t1", runId: "x9" } } as unknown as AgUiEvent,
+];
+/** The log keeps about its last 1000 events: of a long answer it has only the last ones. */
+const withoutStart: Events = [{ type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "last words" }, { type: "TEXT_MESSAGE_END", messageId: "m1" }, end];
 const blank: Events = [started, { type: "TEXT_MESSAGE_START", messageId: "m1" }, { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: " \n" }];
 const endedWithoutWords: Events = [started, end];
 const endedBadly: Events = [started, { type: "RUN_ERROR", threadId: "th1", runId: "r1", message: "The assistant failed." }];
@@ -105,6 +114,8 @@ const CASES: Array<{
   },
   // The answer is over, and it has no words. A stream that reaches the page shows the same.
   { name: "the log says that the answer ended without words", replies: [gives([], named), gives(endedWithoutWords)], asks: ["turn", "log r1"], reads: { one: "an empty message", several: "no message" } },
+  { name: "the answer was too long for the log", replies: [gives([], named), gives(withoutStart)], asks: ["turn", "log r1"], reads: `error: ${error}` },
+  { name: "the log has only an error", replies: [gives([], named), gives(endedBadly.slice(1))], asks: ["turn", "log r1"], reads: "error: The assistant failed." },
   { name: "the log is gone", replies: [gives([], named), gives([])], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "the server does not let this person read it", replies: [gives([], named), refuses(404)], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "no network for the log: the turn is not asked again", replies: [gives([], named), noNetwork], asks: ["turn", "log r1"], reads: `error: ${error}` },
@@ -121,6 +132,8 @@ const CASES: Array<{
     reads: { one: `error: ${error} + ${drawnCard}`, several: `error: ${error}` },
   },
   { name: "it breaks, and the whole answer is a card", replies: [breaksAfter([], named), gives([...ownCard, end])], asks: ["turn", "log r1"], reads: drawnCard },
+  { name: "it breaks, and the whole answer is a run", replies: [breaksAfter([], named), gives([...ownRun, end])], asks: ["turn", "log r1"], reads: "card of the run x9" },
+  { name: "it breaks, and the answer was too long for the log: the turn is not asked again", replies: [breaksAfter([], named), gives(withoutStart)], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "it breaks, and the log says that the answer failed", replies: [breaksAfter([], named), gives(endedBadly)], asks: ["turn", "log r1"], reads: "error: The assistant failed." },
   { name: "it breaks, and no network for the log: the turn is asked again", replies: [breaksAfter([], named), noNetwork, gives(whole)], asks: ["turn", "log r1", "3 s later: turn"], reads: "Hello" },
   { name: "it breaks, and the log closes without an event: the turn is asked again", replies: [breaksAfter([], named), gives([]), gives(whole)], asks: ["turn", "log r1", "3 s later: turn"], reads: "Hello" },
@@ -136,6 +149,8 @@ const CASES: Array<{
     asks: ["turn omit Bearer cit", "log r1 omit", "3 s later: turn omit Bearer cit"], reads: "Hello",
   },
   { name: "the person stops while the log is read", replies: [gives([], named), gives([])], stops: true, asks: ["turn", "log r1"], reads: { one: "an empty message", several: "no message" } },
+  { name: "a part, and the answer was too long for the log: the part stays", replies: [gives(part, named), gives(withoutStart)], asks: ["turn", "log r1"], reads: "Hello" },
+  { name: "it breaks after a part, and the answer was too long for the log", replies: [breaksAfter(part, named), gives(withoutStart)], asks: ["turn", "log r1"], reads: "error: network error" },
   // As before.
   { name: "as before: one event, then the log", replies: [gives([started], named), gives(whole)], asks: ["turn", "log r1"], reads: "Hello" },
   { name: "as before: a part, and the log cannot be read", replies: [gives(part, named), noNetwork], asks: ["turn", "log r1"], reads: "Hello" },
@@ -156,7 +171,8 @@ function readPage(messages: UiMessage[], several: boolean): string {
   if (messages.length === 0) return "no message";
   expect(messages).toHaveLength(1);
   const { container, unmount } = render(<ChatMessagesView {...view(messages, several)} />);
-  const drawn = [...container.querySelectorAll("[data-embed-content], [data-chat-error-card] p + p, [data-view-type]")].map((element) =>
+  const drawn = [...container.querySelectorAll("[data-embed-content], [data-chat-error-card] p + p, [data-view-type], [data-agent-run-slot]")].map((element) =>
+    element.matches("[data-agent-run-slot]") ? `card of the run ${element.getAttribute("data-agent-run-slot")}` :
     `${element.matches("p") ? "error: " : element.matches("[data-view-type]") ? "card: " : ""}${element.textContent?.trim()}`);
   unmount();
   return drawn.join(" + ") || "an empty message";
