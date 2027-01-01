@@ -44,12 +44,12 @@ describe("classifyMentions — registry lookup wins for scoped refs", () => {
 
   it("falls a scoped ref through to agent_run dispatch ONLY when the registry misses", async () => {
     const out = await classifyMentions(
-      "run @cinatra-ai/contact-discovery-agent on acme.com",
+      "run @example/contact-finder-agent on acme.com",
       resolver({ byRef: {} }), // not an assistant
     );
     expect(out).toHaveLength(1);
     expect(out[0].kind).toBe("agent-dispatch");
-    expect(agentDispatchRefs(out)).toEqual(["@cinatra-ai/contact-discovery-agent"]);
+    expect(agentDispatchRefs(out)).toEqual(["@example/contact-finder-agent"]);
     expect(assistantMentions(out)).toEqual([]);
   });
 });
@@ -64,7 +64,7 @@ describe("classifyMentions — flat handles", () => {
     // defect in cinatra#1875 W2.)
     const out = await classifyMentions(
       "@cinatra please help",
-      resolver({ byHandle: { cinatra: { assistantUserId: "u-cin", handle: "cinatra-2", packageName: "@cinatra-ai/cinatra-assistant" } } }),
+      resolver({ byHandle: { cinatra: { assistantUserId: "u-cin", handle: "cinatra-2", packageName: "@example/helper-assistant" } } }),
     );
     expect(out[0]).toMatchObject({ kind: "assistant", assistantUserId: "u-cin", handle: "cinatra-2" });
   });
@@ -93,7 +93,7 @@ describe("classifyMentions — mixed + audience isolation", () => {
     const out = await classifyMentions(
       "@cinatra and @other-vendor/secret-assistant",
       resolver({
-        byHandle: { cinatra: { assistantUserId: "u-cin", handle: "cinatra-2", packageName: "@cinatra-ai/cinatra-assistant" } },
+        byHandle: { cinatra: { assistantUserId: "u-cin", handle: "cinatra-2", packageName: "@example/helper-assistant" } },
         // @other-vendor/secret-assistant is NOT in this actor's audience → null.
         byRef: {},
       }),

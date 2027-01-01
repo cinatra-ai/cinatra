@@ -175,7 +175,8 @@ export type BoundScheduleForm = {
  * there is a trigger already armed behind them, so two more facts travel with
  * the form and neither is derived here:
  *
- *   · `canSave` is `canSaveInstalled(...)` as the settled card computes it — the
+ *   · `canSave` is `canSaveInstalled(...)`, or a one-off that missed its start
+ *     (cinatra#6981), as the settled card computes it — the
  *     VERY boolean the form's own **Save changes** is gated by. It is read from
  *     `resolveProposalForRun`, the same call the card resolves through, so the
  *     window and the button cannot disagree about which schedules are still

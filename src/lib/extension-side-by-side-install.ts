@@ -56,6 +56,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { ExtensionStoreKind } from "@/lib/extension-package-store-core";
+import { installCheckAnswer, type InstallCheckAnswer } from "@cinatra-ai/extensions/manifest-dependencies";
 // TYPES from the ledger module (already in the install route graph); the runtime
 // capsule module is reached ONLY via dynamic import (route-graph-ratchet).
 import type {
@@ -630,7 +631,7 @@ export async function installExtensionVersionSideBySide(input: {
    * (durable capsule + survivor-aware unwind). Absent → the S3
    * DECLARES_OWNERSHIP_KEYS refusal stands. */
   grantUnion?: SideBySideGrantUnionHooks;
-}): Promise<{ rowId: string }> {
+}): Promise<{ rowId: string; checkWarnings?: InstallCheckAnswer }> {
   const { withInstallLock } = await import("@cinatra-ai/agents");
   return withInstallLock(input.packageName, () => runLocked(input));
 }
@@ -642,7 +643,7 @@ async function runLocked(input: {
   orgId: string | null;
   actorUserId?: string | null;
   grantUnion?: SideBySideGrantUnionHooks;
-}): Promise<{ rowId: string }> {
+}): Promise<{ rowId: string; checkWarnings?: InstallCheckAnswer }> {
   const { packageName, version, typeId, orgId } = input;
 
   // ---- MUTATION-FREE PREFLIGHT --------------------------------------------
@@ -996,7 +997,7 @@ async function runLocked(input: {
         reason: "side-by-side version — activation deferred to versioned loader anchors (cinatra#1040 S4)",
       }),
     };
-    await installExtensionFromRegistry(
+    const result = await installExtensionFromRegistry(
       {
         packageName,
         version,
@@ -1009,7 +1010,7 @@ async function runLocked(input: {
       },
       deps,
     );
-    return { rowId };
+    return { rowId, checkWarnings: installCheckAnswer(packageName, result.checkWarnings, result.storeDir) };
   } catch (err) {
     // cinatra#1391: DIRECT-FAILURE restore of the shared host-port grant —
     // armed only when this attempt actually reached the union mutation. Still

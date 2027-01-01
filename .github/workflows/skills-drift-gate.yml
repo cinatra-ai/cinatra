@@ -59,7 +59,7 @@ jobs:
     # `ref` input below are pinned to the SAME cinatra-ai/ci commit (the
     # multi-repo-capable gate, cinatra-ai/ci#82), so the gate code is never
     # pulled from mutable main.
-    uses: cinatra-ai/ci/.github/workflows/skills-drift-gate.yml@e643ec2ef8474bae81bd93fabb87de09a701c8ad # v0.1.4-next.e643ec2
+    uses: cinatra-ai/ci/.github/workflows/skills-drift-gate.yml@9cabaf2a7480001c2563dc42b03d40f2468b53ce # v0.1.4-next.9cabaf2
     with:
       # Successor-skill pins (cinatra#2090 S3): the former single
       # @cinatra-ai/assistant-skills pack was consolidated into six successor
@@ -76,10 +76,10 @@ jobs:
       # fef2b294).
       skills_repos: |
         cinatra-ai/chat-assistant-core-skill@9f890dff963c475ffe05b5bb7049a41d8e515c8e
-        cinatra-ai/extension-authoring-skill@564e7285df5437bf0ad03ec8876c65c2643ffa1d
-        cinatra-ai/automation-authoring-skill@bd1e82a0deed8b68deacf77499ffe2fc65a0778d
-        cinatra-ai/company-research-skill@7763dedeefe52cd9bf61438c5935bcaff0ac518a
-        cinatra-ai/blog-content-skill@a998e4fc22343865b18dc2252ed0ce836864cdb9
-        cinatra-ai/hitl-prompt-drive-skill@81b5269c0ddede85a6570cb9783cc34a708d23f8
+        cinatra-ai/extension-authoring-skill@b25e9fb2f8621178cf4c51dca29c04a755ce87d4
+        cinatra-ai/automation-authoring-skill@afafe36c2d0f1b59887a8b90450b8078b0369e49
+        cinatra-ai/company-research-skill@e38bd664fada4f9589a31382bfbc8048997f104e
+        cinatra-ai/blog-content-skill@22b6905e31c618a2e9682f4410359d0204d337e0
+        cinatra-ai/hitl-prompt-drive-skill@49a491f516acc9f004e1ee895c8e2816ef2f1dac
       mode: enforce
-      ref: e643ec2ef8474bae81bd93fabb87de09a701c8ad # same SHA as the workflow @ref
+      ref: 9cabaf2a7480001c2563dc42b03d40f2468b53ce # same SHA as the workflow @ref

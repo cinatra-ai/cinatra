@@ -1,9 +1,9 @@
 // Declared-vs-used closure validator tests (engineering#422 PR-1).
 //
 // The acceptance bar: the validator CATCHES a deliberate under-declaration
-// (the `blog-linkedin-publish-agent` shape — consumes a connector primitive
+// (the `note-publish-agent` shape — consumes a connector primitive
 // while declaring `cinatra.dependencies: []`) and PASSES a correctly-declared
-// extension (the `linkedin-connector` shape — declares the edges its consumed
+// extension (the `feed-post-connector` shape — declares the edges its consumed
 // primitives resolve to).
 import { describe, expect, it } from "vitest";
 
@@ -33,23 +33,23 @@ const OWNERS: Record<string, PrimitiveOwnership> = {
   // linkedin-connector-owned primitives
   blog_post_publish_linkedin_publish: {
     ownerType: "extension",
-    owningPackage: "@cinatra-ai/linkedin-connector",
+    owningPackage: "@example/feed-post-connector",
     kind: "connector",
   },
   blog_post_publish_linkedin_update: {
     ownerType: "extension",
-    owningPackage: "@cinatra-ai/linkedin-connector",
+    owningPackage: "@example/feed-post-connector",
     kind: "connector",
   },
-  // blog-post-artifact-owned primitives
+  // field-note-artifact-owned primitives
   artifact_representation_get: {
     ownerType: "extension",
-    owningPackage: "@cinatra-ai/blog-post-artifact",
+    owningPackage: "@example/field-note-artifact",
     kind: "artifact",
   },
   artifact_authoring_emit: {
     ownerType: "extension",
-    owningPackage: "@cinatra-ai/blog-post-artifact",
+    owningPackage: "@example/field-note-artifact",
     kind: "artifact",
   },
   // host-injected primitive (no declared edge required)
@@ -63,11 +63,11 @@ const ownership: OwnershipLookup = (p) => OWNERS[p];
 describe("validateDependencyDeclarations — under-declaration (the core gap)", () => {
   it("CATCHES a deliberate under-declaration (consumes a connector primitive, declares [])", () => {
     const consumes: ConsumedPrimitiveInput[] = [
-      { primitive: "blog_post_publish_linkedin_publish", requirement: "required" },
       { primitive: "artifact_representation_get", requirement: "required" },
+      { primitive: "blog_post_publish_linkedin_publish", requirement: "required" },
     ];
     const result = validateDependencyDeclarations({
-      packageName: "@cinatra-ai/blog-linkedin-publish-agent",
+      packageName: "@example/note-publish-agent",
       consumes,
       declaredDependencies: [], // <-- the bug
       ownership,
@@ -75,13 +75,13 @@ describe("validateDependencyDeclarations — under-declaration (the core gap)", 
     expect(result.ok).toBe(false);
     const missing = result.findings.filter((f) => f.code === "MISSING_REQUIRED_DECLARATION");
     expect(missing.map((f) => f.owningPackage).sort()).toEqual([
-      "@cinatra-ai/blog-post-artifact",
-      "@cinatra-ai/linkedin-connector",
+      "@example/feed-post-connector",
+      "@example/field-note-artifact",
     ]);
     // The expected required-owner set is surfaced for the sweep report.
     expect(result.expectedRequiredPackages).toEqual([
-      "@cinatra-ai/blog-post-artifact",
-      "@cinatra-ai/linkedin-connector",
+      "@example/feed-post-connector",
+      "@example/field-note-artifact",
     ]);
   });
 
@@ -93,11 +93,11 @@ describe("validateDependencyDeclarations — under-declaration (the core gap)", 
       { primitive: "artifact_authoring_emit", requirement: "required" },
     ];
     const result = validateDependencyDeclarations({
-      packageName: "@cinatra-ai/blog-linkedin-publish-agent",
+      packageName: "@example/note-publish-agent",
       consumes,
       declaredDependencies: [
-        edge("@cinatra-ai/linkedin-connector", { kind: "connector" }),
-        edge("@cinatra-ai/blog-post-artifact", { kind: "artifact" }),
+        edge("@example/feed-post-connector", { kind: "connector" }),
+        edge("@example/field-note-artifact", { kind: "artifact" }),
       ],
       ownership,
     });
@@ -123,7 +123,7 @@ describe("validateDependencyDeclarations — finding cases", () => {
       packageName: "@cinatra-ai/x",
       consumes: [{ primitive: "blog_post_publish_linkedin_publish", requirement: "required" }],
       declaredDependencies: [
-        edge("@cinatra-ai/linkedin-connector", { requirement: "optional" }),
+        edge("@example/feed-post-connector", { requirement: "optional" }),
       ],
       ownership,
     });
@@ -135,7 +135,7 @@ describe("validateDependencyDeclarations — finding cases", () => {
     const result = validateDependencyDeclarations({
       packageName: "@cinatra-ai/x",
       consumes: [{ primitive: "blog_post_publish_linkedin_publish", requirement: "required" }],
-      declaredDependencies: [edge("@cinatra-ai/linkedin-connector", { edgeType: "peer" })],
+      declaredDependencies: [edge("@example/feed-post-connector", { edgeType: "peer" })],
       ownership,
     });
     expect(result.findings[0]!.code).toBe("REQUIREMENT_MISMATCH");

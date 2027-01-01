@@ -8,7 +8,7 @@ import {
   agentIdSchema,
   upsertSkillSchema,
   deleteSkillSchema,
-  installFromGitHubSchema,
+  installFromRepositorySchema,
   uninstallPackageSchema,
   libraryListSchema,
   installedSkillIdSchema,
@@ -69,7 +69,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   },
   "skills_packages_install_from_github": {
     description: "Install a skill package from a GitHub repository. Pass owner/repo (e.g. 'acme/my-skills'). The repository is cloned into data/skills/third-party/ and its skills become available immediately.",
-    inputSchema: installFromGitHubSchema,
+    inputSchema: installFromRepositorySchema,
     annotations: { title: "Install a skill package", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "skills_packages_uninstall": {

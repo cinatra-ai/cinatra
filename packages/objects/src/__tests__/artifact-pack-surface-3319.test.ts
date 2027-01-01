@@ -77,6 +77,15 @@ describe("artifact pack surface channel (cinatra#3319)", () => {
     expect(matcherManifestRegistry.get(PKG)?.matcherSkillIds).toEqual(["t46-matcher"]);
   });
 
+  it("records the types the manifest marks sensitive, its own and those of others, and no other (cinatra#7743)", () => {
+    const marks = (sensitivity?: string) => ({ claim: "dedicated", dispositions: { projection: "artifact-safe", ...(sensitivity ? { sensitivity } : {}) } });
+    registerParsedArtifactManifest({ accepts: { file: { mimeTypes: ["text/markdown"] } }, objectTypes: [
+      { type: `${PKG}:own`, ...marks("sensitive") }, { type: "@example/other:table", ...marks("sensitive") },
+      { type: `${PKG}:open`, ...marks("normal") }, { type: `${PKG}:silent`, ...marks() }, { type: `${PKG}:bare`, claim: "dedicated" },
+    ] } as never, PKG, { version: "1.0.0", record: null });
+    expect(artifactPackSurfaceRegistry.get(PKG, null)?.sensitiveTypeIds).toEqual([`${PKG}:own`, "@example/other:table"]);
+  });
+
   it("3319 T46 (b) the bundled scan records the development tree as the record, with the pack's folder in it", () => {
     writeAt(path.join(root, "cinatra-ai", "t46-artifacts"), manifest());
     registerArtifactExtensions(root);

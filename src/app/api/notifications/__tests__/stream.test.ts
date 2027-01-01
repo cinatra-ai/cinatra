@@ -111,7 +111,7 @@ describe("GET /api/notifications/stream", () => {
 
   it("pushes notification events scoped to the session's userId only", async () => {
     getAuthSessionMock.mockResolvedValue({ user: { id: "u-1" } });
-    listForUserMock.mockReturnValue([
+    listForUserMock.mockResolvedValue([
       {
         id: "n-1",
         userId: "u-1",
@@ -152,5 +152,44 @@ describe("GET /api/notifications/stream", () => {
     expect(collected).not.toContain("n-foreign");
     expect(listForUserMock).toHaveBeenCalledWith("u-1");
     abort();
+  });
+
+  it("reads for one event at a time and pushes the events in the order they were raised (cinatra#9008)", async () => {
+    getAuthSessionMock.mockResolvedValue({ user: { id: "u-1" } });
+    const answers: Array<(rows: unknown[]) => void> = [];
+    listForUserMock.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const { request, abort } = makeRequest();
+    const res = await GET(request);
+    __emitForTest("u-1", { id: "n-1" });
+    __emitForTest("u-1", { id: "n-2" });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
+    // The first read has no answer yet, so the second event asks nothing.
+    expect(answers).toHaveLength(1);
+    const rows = [{ id: "n-2" }, { id: "n-1" }];
+    answers[0]!(rows);
+    await settle();
+    expect(answers).toHaveLength(2);
+    answers[1]!(rows);
+    const out = await readChunks(res.body!, 200);
+    expect([...out.matchAll(/"id":"(n-\d)"/g)].map((m) => m[1])).toEqual(["n-1", "n-2"]);
+    abort();
+  });
+
+  it("goes on after a failed read, and reads nothing once the stream is closed (cinatra#9008)", async () => {
+    getAuthSessionMock.mockResolvedValue({ user: { id: "u-1" } });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    listForUserMock.mockRejectedValueOnce(new Error("no answer")).mockResolvedValue([{ id: "n-2" }]);
+    const { request, abort } = makeRequest();
+    const res = await GET(request);
+    __emitForTest("u-1", { id: "n-1" });
+    __emitForTest("u-1", { id: "n-2" });
+    const out = await readChunks(res.body!, 200);
+    expect(out).toContain('"id":"n-2"');
+    expect(warn.mock.calls.filter(([text]) => String(text).includes("failed to push event"))).toHaveLength(1);
+    __emitForTest("u-1", { id: "n-2" });
+    abort();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(listForUserMock).toHaveBeenCalledTimes(2);
   });
 });

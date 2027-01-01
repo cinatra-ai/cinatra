@@ -53,7 +53,7 @@ import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { RecommendationHoldCard } from "../run-recommendation-chip-row";
 
 const RUN_ID = "run-3047-reopen";
-const PKG = "@cinatra-ai/author-agent";
+const PKG = "@example/flow-author-agent";
 const HOLD_REF = "hold-ref-3047-reopen";
 
 function pill(skillId: string, name: string, rank: number) {

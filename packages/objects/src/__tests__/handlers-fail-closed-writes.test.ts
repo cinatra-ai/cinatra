@@ -194,7 +194,7 @@ describe("known type → persisted unchanged", () => {
     // The LLM returns a well-formed, confident, non-dynamic id — but no
     // installed extension registered it, so there is no defining extension.
     mockClassify.mockResolvedValue(
-      matched({ type: "@cinatra-ai/blog-post-artifact:post" }),
+      matched({ type: "@example/field-note-artifact:post" }),
     );
     const err = await saveExpectingRefusal({ rawData: { name: "Test" } });
     expect(err.code).toBe("OBJECTS_TYPE_NOT_REGISTERED");
@@ -208,23 +208,23 @@ describe("known type → persisted unchanged", () => {
 describe("structured error shape", () => {
   it("names the attempted type and is non-retryable", async () => {
     mockClassify.mockResolvedValue(
-      matched({ type: "@cinatra-ai/blog-post-artifact:post" }),
+      matched({ type: "@example/field-note-artifact:post" }),
     );
     const err = await saveExpectingRefusal({ rawData: { name: "Test" } });
     expect(err.retryable).toBe(false);
-    expect(err.message).toContain('"@cinatra-ai/blog-post-artifact:post"');
-    expect(err.details?.attemptedType).toBe("@cinatra-ai/blog-post-artifact:post");
+    expect(err.message).toContain('"@example/field-note-artifact:post"');
+    expect(err.details?.attemptedType).toBe("@example/field-note-artifact:post");
   });
 
   it("suggests installing the defining extension when it is known-but-not-installed", async () => {
     // A namespaced type whose defining package registered no types → known
     // definer, not installed → install hint.
     mockClassify.mockResolvedValue(
-      matched({ type: "@cinatra-ai/blog-post-artifact:post" }),
+      matched({ type: "@example/field-note-artifact:post" }),
     );
     const err = await saveExpectingRefusal({ rawData: { name: "Test" } });
-    expect(err.message).toContain("install @cinatra-ai/blog-post-artifact");
-    expect(err.details?.suggestedExtension).toBe("@cinatra-ai/blog-post-artifact");
+    expect(err.message).toContain("install @example/field-note-artifact");
+    expect(err.details?.suggestedExtension).toBe("@example/field-note-artifact");
   });
 
   it("omits an install hint for an unclassifiable save with no concrete type", async () => {

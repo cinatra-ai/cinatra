@@ -36,11 +36,11 @@ vi.mock("@cinatra-ai/chat/chat-page", () => ({ ChatPage: () => null }));
 import ChatPageMount from "../chat/[[...slug]]/page";
 
 const THREAD_ID = "0f0f4a25-6a0d-4c60-9d3a-2f1a1b1c9d20";
-const ASSISTANT = { packageName: "@cinatra-ai/cinatra-assistant", remoteCapable: false };
+const ASSISTANT = { packageName: "@example/helper-assistant", remoteCapable: false };
 
 async function mount() {
   const element = await ChatPageMount({
-    params: Promise.resolve({ slug: ["cinatra-ai", "cinatra-assistant", "a-thread"] }),
+    params: Promise.resolve({ slug: ["example", "helper-assistant", "a-thread"] }),
   });
   return (element as unknown as { props: Record<string, unknown> }).props;
 }
@@ -83,8 +83,8 @@ describe("the /chat route and the thread's name", () => {
   });
 
   it("reads no name when the guard answers a redirect", async () => {
-    mocks.resolve.mockResolvedValue({ kind: "redirect", to: "/chat/cinatra-ai/cinatra-assistant" });
-    await expect(mount()).rejects.toThrow("REDIRECT:/chat/cinatra-ai/cinatra-assistant");
+    mocks.resolve.mockResolvedValue({ kind: "redirect", to: "/chat/example/helper-assistant" });
+    await expect(mount()).rejects.toThrow("REDIRECT:/chat/example/helper-assistant");
     expect(mocks.readTitle).not.toHaveBeenCalled();
   });
 });

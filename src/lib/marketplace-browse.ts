@@ -23,6 +23,7 @@ import {
   catalogEntryToCardData,
   type MarketplaceCardData,
 } from "@cinatra-ai/extensions/screens";
+import { resolveCardPriceLabel } from "@cinatra-ai/extensions/screens/marketplace-card-model";
 import { loadVerdaccioConfigForReads } from "@/lib/verdaccio-config";
 import { VendorCredentialsMissingError } from "@/lib/marketplace-credentials";
 // The host's generated manifest — the SAME source `/connectors` reads a
@@ -214,6 +215,17 @@ const KIND_LABEL: Record<string, string> = {
   artifact: "Artifact",
 };
 
+/**
+ * The price line of the detail window, worded as on the cards. The badge
+ * variant comes from the wire: an unknown one gives no line.
+ */
+function detailPriceLabel(badge: MarketplaceExtensionGetOutput["commerceBadge"]): string | null {
+  if (!badge) return null;
+  const { text, variant } = badge;
+  if (variant !== "oss" && variant !== "free" && variant !== "price") return null;
+  return resolveCardPriceLabel({ text, variant });
+}
+
 /** Project the marketplace ExtensionDetail into the client-safe modal view. */
 function toDetailView(
   packageName: string,
@@ -238,8 +250,12 @@ function toDetailView(
         ? detail.displayName
         : detail.name) || packageName,
     kindLabel,
-    cost: detail.commerceBadge?.text ?? null,
-    license: detail.commerceBadge?.license ?? detail.license ?? null,
+    cost: detailPriceLabel(detail.commerceBadge),
+    // The declared licence, whatever the price badge says.
+    license: detail.license,
+    licenseUrl: detail.licenseUrl,
+    termsUrl: detail.termsUrl,
+    privacyUrl: detail.privacyUrl,
     latestVersion: detail.latestVersion ?? null,
     freshnessAt: detail.freshnessAt ?? null,
     installCount: typeof detail.installCount === "number" ? detail.installCount : null,
@@ -255,7 +271,7 @@ function toDetailView(
     // NOTE: detail.bannerUrl is deliberately NOT projected — the §V drawing
     // has no banner surface in the modal (the hosted-banner idea came from a
     // wrong reopen premise on #739); it stays an unused wire field until the
-    // design ever specs one. The full-page route header keeps its own path.
+    // design ever specs one.
     //
     // §V "Compatible up to" + Changelog tab + Dependencies section
     // (cinatra#989). The storefront detail endpoint does not serve these

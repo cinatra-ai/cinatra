@@ -90,10 +90,6 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   "packages/marketplace-mcp-client/package.json",
   "packages/marketplace-mcp-client/README.md",
   // Call sites that import from the vendored name (the actual swap-PR scope).
-  "packages/marketplace-sync/package.json",
-  "packages/marketplace-sync/src/package-mapper.ts",
-  "packages/marketplace-sync/src/sync-worker.ts",
-  "packages/marketplace-sync/tests/sync-worker.test.ts",
   "src/app/configuration/environment/marketplace-publish-actions.ts",
   // Additional marketplace-side call sites — same migration story; the
   // published contract package doesn't ship until Verdaccio is functional,
@@ -108,10 +104,6 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   "src/app/configuration/marketplace/submissions/actions.ts",
   "src/app/configuration/marketplace/submissions/page.tsx",
   "src/app/configuration/marketplace/submissions/admin/page.tsx",
-  // Sync-worker production deps factory. Same swap-PR migration
-  // applies — the typed surface for the MCP client lives in the
-  // vendored package until the contract publishes.
-  "src/lib/marketplace-sync-deps.ts",
   // Workspace / build wire-up that declares the package by name.
   "next.config.ts",
   "tsconfig.json",
@@ -225,6 +217,14 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // proof) in a shrink-only list; no import. The entry leaves with the vendored
   // package.
   "scripts/ci/required-only-packages-suite.list.json",
+  // The two records of the unused-code check (#7808) name each unused export by the
+  // path of its file, and the vendored package holds some. Paths in a data file, no
+  // import; the entries leave with the vendored package.
+  "scripts/audit/unused-code-ratchet.baseline.json",
+  "scripts/audit/unused-code-ratchet.test-only.baseline.json",
+  // The check of the names this package holds, with its tests (cinatra#7998).
+  "scripts/audit/marketplace-service-names-gate.mjs",
+  "scripts/audit/__tests__/marketplace-service-names-gate.test.mjs",
 ]);
 
 /** Files / directories the scanner skips entirely (perf + accuracy).

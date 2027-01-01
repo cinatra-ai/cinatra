@@ -129,8 +129,8 @@ export type LockfileShape = {
 export type AgentPackageOrigin = {
   /** "public" → anyone can see + install. "locked_public" → same. "private" → same-scope only. */
   visibility: "public" | "locked_public" | "private";
-  /** The npm scope that published this package, e.g. "@acme". */
-  scope: string;
+  /** The npm scope that published this package, e.g. "@acme"; null when neither the block nor the package name shows one. */
+  scope: string | null;
 };
 
 export type AgentPackageSummary = {
@@ -153,6 +153,8 @@ export type AgentPackageSummary = {
   /** Human vendor identity declared by the extension, distinct from npm author. */
   vendorName?: string | null;
   kind: "agent" | "skill" | "connector" | "artifact" | "workflow" | null;
+  /** The raw `cinatra.sdkAbiRange` of this version, or null when it declares none. */
+  sdkAbiRange?: string | null;
   /**
    * Marketplace origin metadata (visibility + scope). Null when the
    * published manifest has no `cinatra.origin` block (legacy grandfathered

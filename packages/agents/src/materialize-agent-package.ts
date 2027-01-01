@@ -22,11 +22,13 @@ import "server-only";
 //      lets installAgentFromPackage own the materialize↔DB transaction
 //      atomicity and rollback chain.
 
+import { beforeDeadline, withDatabaseLock } from "./extension-lifecycle-database-lock";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { listPackageLicenseFiles } from "@cinatra-ai/extensions/license-files";
+import { placeInFolder } from "../../extensions/check/src/package-files.mjs";
 import { moveDirExdevSafe } from "./exdev-safe-move";
 
 // ---------------------------------------------------------------------------
@@ -43,6 +45,11 @@ import { moveDirExdevSafe } from "./exdev-safe-move";
 // flow while install-from-package's nested acquire is a no-op.
 // ---------------------------------------------------------------------------
 
+/** One turn, for all extensions or for one package. It ends when no call in it is open any more. */
+type LifecycleTurn = { openCalls: number; ended: PromiseWithResolvers<void> };
+/** One call of a lock. It is open exactly as long as its own function runs. */
+type LifecycleCall = { open: boolean; turn: LifecycleTurn };
+
 // Next.js compilations share the queues and their re-entry context.
 const lockKey = Symbol.for("@cinatra-ai/agents:extension-lifecycle-lock/v1");
 function createLockState() {
@@ -50,7 +57,7 @@ function createLockState() {
     installLocks: new Map<string, Promise<void>>(),
     heldLocks: new AsyncLocalStorage<Set<string>>(),
     globalChain: Promise.resolve(),
-    globalHeld: new AsyncLocalStorage<boolean>(),
+    globalHeld: new AsyncLocalStorage<LifecycleCall>(),
   };
 }
 const shared = globalThis as typeof globalThis & { [lockKey]?: ReturnType<typeof createLockState> };
@@ -91,8 +98,9 @@ async function _withInstallLockInner<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   const currentlyHeld = locks.heldLocks.getStore();
-  if (currentlyHeld && currentlyHeld.has(packageName)) {
-    return fn();
+  if (currentlyHeld?.has(packageName)) {
+    const caller = locks.globalHeld.getStore();
+    return caller ? runInTurn(caller.turn, fn) : fn();
   }
   let resolveOurDone!: () => void;
   const ourDone = new Promise<void>((res) => {
@@ -108,7 +116,7 @@ async function _withInstallLockInner<T>(
   );
   newHeld.add(packageName);
   try {
-    return await locks.heldLocks.run(newHeld, fn);
+    return await runWholeTurn(newHeld, fn);
   } finally {
     resolveOurDone();
     if (locks.installLocks.get(packageName) === ourDone) {
@@ -128,22 +136,71 @@ async function _withInstallLockInner<T>(
 // state as a normal "missing dependency" — never a half-done dependent).
 // Re-entrant via ALS so nested calls (install → materialize → withInstallLock,
 // purge → dbPurge) do not self-deadlock.
+const BOOT_EXTENSION_WAIT_MS = 10 * 60_000;
+// Set by src/lib/boot/boot-phase.ts while a start step runs.
+const inBootPhase = () =>
+  (globalThis as { __cinatraBootPhase?: AsyncLocalStorage<{ active: boolean }> })
+    .__cinatraBootPhase?.getStore()?.active === true;
+
+/** Runs `fn` as one more open call of the turn. */
+async function runInTurn<T>(turn: LifecycleTurn, fn: () => Promise<T>): Promise<T> {
+  const call: LifecycleCall = { open: true, turn };
+  turn.openCalls += 1;
+  let work: Promise<T>;
+  try {
+    work = locks.globalHeld.run(call, fn);
+  } catch (error) {
+    // Thrown before the first await: it ends the call one step later, like any other error.
+    work = Promise.reject(error);
+  }
+  try {
+    return await work;
+  } finally {
+    // In one step, so that no call can join a turn that has ended.
+    call.open = false;
+    turn.openCalls -= 1;
+    if (turn.openCalls === 0) turn.ended.resolve();
+  }
+}
+
+/** Runs `fn` as a new turn that holds `packages`, until every call made inside has ended. */
+async function runWholeTurn<T>(packages: Set<string>, fn: () => Promise<T>): Promise<T> {
+  const turn: LifecycleTurn = { openCalls: 0, ended: Promise.withResolvers<void>() };
+  try {
+    return await locks.heldLocks.run(packages, () => runInTurn(turn, fn));
+  } finally {
+    // A call made inside can still run, when nobody waited for it. Each reports its own error.
+    await turn.ended.promise;
+  }
+}
 
 export async function withGlobalExtensionLifecycleLock<T>(
   fn: () => Promise<T>,
+  waitMs = inBootPhase() ? BOOT_EXTENSION_WAIT_MS : 60_000,
 ): Promise<T> {
-  if (locks.globalHeld.getStore()) {
-    return fn(); // already holding it in this async context — re-entrant
+  // Only a call made while its caller still runs shares the caller's turn. Work that a
+  // call left behind, for example a timer, waits for a turn of its own, also while
+  // another call of the old turn is still running.
+  const caller = locks.globalHeld.getStore();
+  if (caller) {
+    // A microtask that the caller left behind runs before its handle can be closed. One step
+    // later the handle is closed if the caller had ended, and still open if it had not.
+    await null;
+    if (caller.open) return runInTurn(caller.turn, fn);
   }
-  let release!: () => void;
-  const ourDone = new Promise<void>((res) => {
-    release = res;
+  const deadline = Date.now() + waitMs;
+  const timeout = Object.assign(new Error("Another installation is running. Try again in a moment."), {
+    code: "EXTENSION_CHANGE_IN_PROGRESS",
   });
   const prev = locks.globalChain;
-  locks.globalChain = ourDone;
-  await prev.catch(() => undefined);
+  let release!: () => void;
+  const done = new Promise<void>((resolve) => { release = resolve; });
+  // A cancelled waiter must still pass on its predecessor's turn.
+  locks.globalChain = prev.then(() => done);
   try {
-    return await locks.globalHeld.run(true, fn);
+    await beforeDeadline(prev, deadline, timeout);
+    // A new turn holds no package, also when the work that asks for it was left by one that did.
+    return await withDatabaseLock(deadline, timeout, () => runWholeTurn(new Set(), fn));
   } finally {
     release();
   }
@@ -457,11 +514,13 @@ async function _copyDeclaredLogo(srcRoot: string, dstRoot: string): Promise<void
   // lexical check AND an `lstat` of the final component (that component is a
   // real file), so `/outside/mark.svg` would have been copied into the install.
   //
-  //   (1) LEXICAL — the normalized join must stay under srcRoot (`../` escapes).
-  const rel = path.normalize(declared);
-  const srcAbs = path.resolve(srcRoot, rel);
-  const rootWithSep = path.resolve(srcRoot) + path.sep;
-  if (!srcAbs.startsWith(rootWithSep)) return;
+  //   (1) LEXICAL — the path must stay under srcRoot (`../` escapes), and under
+  //       dstRoot: one that names srcRoot's own folder leaves the copy.
+  const from = placeInFolder(srcRoot, declared);
+  const to = placeInFolder(dstRoot, declared);
+  if (!from.inside || !to.inside) return;
+  // "./": on Windows a name such as "C:logo.svg" would be read as a drive.
+  const srcAbs = path.resolve(srcRoot, `./${from.rel}`);
 
   let st;
   try {
@@ -487,9 +546,7 @@ async function _copyDeclaredLogo(srcRoot: string, dstRoot: string): Promise<void
   }
   if (!realSrc.startsWith(realRoot + path.sep)) return;
 
-  const dstAbs = path.resolve(dstRoot, rel);
-  const dstRootWithSep = path.resolve(dstRoot) + path.sep;
-  if (!dstAbs.startsWith(dstRootWithSep)) return;
+  const dstAbs = path.resolve(dstRoot, `./${to.rel}`);
 
   try {
     await mkdir(path.dirname(dstAbs), { recursive: true });

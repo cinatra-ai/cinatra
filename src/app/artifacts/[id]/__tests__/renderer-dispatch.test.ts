@@ -45,16 +45,16 @@ const unbuiltSemantic: SemanticRendererResolution = {
 // terminal floor.
 const builtImageProvider: RepresentationRendererResolution = {
   tier: "extension",
-  packageName: "@cinatra-ai/image-artifact",
-  generatedKey: "@cinatra-ai/image-artifact::detail",
+  packageName: "@example/picture-artifact",
+  generatedKey: "@example/picture-artifact::detail",
   pattern: "image/png",
   slot: "detail",
   built: true,
 };
 const imageDispatch = {
   kind: "representation",
-  packageName: "@cinatra-ai/image-artifact",
-  generatedKey: "@cinatra-ai/image-artifact::detail",
+  packageName: "@example/picture-artifact",
+  generatedKey: "@example/picture-artifact::detail",
   pattern: "image/png",
 } as const;
 const builtRepProvider: RepresentationRendererResolution = {

@@ -6,7 +6,8 @@
  * `X-Cinatra-Step-Attestation: s1:<expiry>:<hex>`, the hex being HMAC-SHA256
  * with the runtime's dedicated key over `s1\n<contextId>\n<nodeId>\n<expiry>`.
  * A gate claim is `{ node, attestation: "g1:<hex>" }` over
- * `g1\n<contextId>\n<taskId>\n<nodeId>`. Each verifier answers the verified
+ * `g1\n<contextId>\n<taskId>\n<nodeId>`. The runtime's own stop for held calls has
+ * a claim of the form `h1`, which also signs the execution attempt (cinatra#6469). Each verifier answers the verified
  * node id or null. A source-bound pair (`s2`) also signs the execution attempt
  * the task was sent under and the three digests of the executing source, sent
  * in their own headers; its verifier answers the frozen step, attempt and
@@ -56,6 +57,8 @@ type SourceVerifyInput = {
 const api = runToken as unknown as {
   verifyRunStepAttestation: (input: StepVerifyInput) => string | null;
   verifyGateNodeClaim: (input: GateVerifyInput) => string | null;
+  verifyHeldCallsStopClaim: (input: { key?: string | null; contextId?: unknown; taskId?: unknown; attemptId?: unknown; claim?: unknown }) => string | null;
+  gateNodeClaimForm: (claim: unknown) => "g1" | "h1" | null;
   verifySourceBoundRunStep?: (input: SourceVerifyInput) => Record<string, string> | null;
   RUN_STEP_NODE_HEADER: string;
   RUN_STEP_ATTESTATION_HEADER: string;
@@ -65,6 +68,9 @@ const api = runToken as unknown as {
   RUN_EXECUTION_ATTEMPT_HEADER?: string;
   CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY?: string;
   verifyRunStepPublishDecision?: (input: Record<string, unknown>) => string | null;
+  RUN_STEP_CALL_HEADER?: string;
+  RUN_STEP_CALL_ATTESTATION_HEADER?: string;
+  verifyRunStepCall?: (input: Record<string, unknown>) => string | null;
   RUN_PUBLISH_DECISION_HEADER?: string;
   RUN_PUBLISH_DECISION_ATTESTATION_HEADER?: string;
   CINATRA_PUBLISH_DECISION_MESSAGE_KEY?: string;
@@ -218,6 +224,91 @@ describe("recorded pause step verification", () => {
     }
     expect(api.verifyGateNodeClaim({ key: undefined, contextId: CTX, taskId: TASK, claim })).toBeNull();
     expect(api.verifyGateNodeClaim({ key: KEY, contextId: CTX, taskId: "", claim })).toBeNull();
+  });
+});
+
+// The format of the runtime's own stop, on fixed bytes: the hex of each line comes from
+//   printf 'h1\nctx-run-1\ntask-gate-1\nstep-node-1\nattempt-1' | openssl dgst -sha256 -hmac 'step-attest-key-under-test'
+// so a change of the material, the key or the digest shows here and not only in both halves of a round trip.
+describe("the stop for held calls (h1, cinatra#6469)", () => {
+  const ATTEMPT = "attempt-1";
+  const H1 = "8ba7752119ce4c9b43a7e979b9287d4866178d9bcad498a5411d9d3d7eea2ebd";
+  const G1 = "612b404120dc0dd07283db2703d0db46b655f564598b91fc5bc8b733e966b0d4";
+  const verify = (attestation: unknown, over: { node?: unknown; key?: string | null; contextId?: unknown; taskId?: unknown; attemptId?: unknown } = {}) => {
+    const { node = NODE, ...input } = over;
+    return api.verifyHeldCallsStopClaim({ key: KEY, contextId: CTX, taskId: TASK, attemptId: ATTEMPT, claim: { node, attestation }, ...input });
+  };
+  const asPause = (attestation: string) => api.verifyGateNodeClaim({ key: KEY, contextId: CTX, taskId: TASK, claim: { node: NODE, attestation } });
+
+  // red-first-expect: api.verifyHeldCallsStopClaim is not a function
+  it("a claim of the form h1 answers its node for exactly its own bytes", () => {
+    expect(verify(`h1:${H1}`)).toBe(NODE);
+    // A name outside ASCII is signed as UTF-8.
+    expect(verify("h1:1cf1cd754fa65a06f64acd950be7623ef9d092d81ffb07f2f4de3c60c2c8c9a1", { node: "sch\u00f6ner Schritt" })).toBe("sch\u00f6ner Schritt");
+    for (const over of [{ key: OTHER_KEY }, { contextId: "ctx-run-2" }, { taskId: "task-gate-2" }, { node: "step-node-2" }, { attemptId: "attempt-2" }]) {
+      expect(verify(`h1:${H1}`, over)).toBeNull();
+    }
+    // A pair of surrogates is one character; half of one is written as U+FFFD, so it would pass for a name with that character.
+    expect(verify(`h1:${hmacHex(KEY, `h1\n${CTX}\n${TASK}\nstep-\u{1f600}\n${ATTEMPT}`)}`, { node: "step-\u{1f600}" })).toBe("step-\u{1f600}");
+    expect(verify(`h1:${hmacHex(KEY, `h1\n${CTX}\n${TASK}\nstep-\ufffd\n${ATTEMPT}`)}`, { node: "step-\ud800" })).toBeNull();
+    // The same text without the attempt.
+    expect(verify("h1:2ed3fe93f365086fdcb65bd11828145e03fb447bd205cb68a25955ed406d868e")).toBeNull();
+  });
+
+  // Each part of the material, with a value that no part may have. The claim is signed for the text the value turns into.
+  // red-first-expect: api.verifyHeldCallsStopClaim is not a function
+  it.each((["contextId", "taskId", "node", "attemptId"] as const).flatMap((part) =>
+    [undefined, null, "", false, 0, 42, {}, [], ["a"], "a\nb", "a\rb", "\na", "a\n", "a\ud800", "\udc00a"].map((value) => [part, value] as const)))("a claim whose %s is %j is no stop, also when it is signed for that text", (part, value) => {
+    const parts = { contextId: CTX, taskId: TASK, node: NODE, attemptId: ATTEMPT, [part]: value };
+    const attestation = `h1:${hmacHex(KEY, `h1\n${parts.contextId}\n${parts.taskId}\n${parts.node}\n${parts.attemptId}`)}`;
+    const { node, ...input } = parts;
+    expect(api.verifyHeldCallsStopClaim({ key: KEY, ...input, claim: { node, attestation } })).toBeNull();
+  });
+
+  // red-first-expect: api.verifyHeldCallsStopClaim is not a function
+  it.each([undefined, null, "", " ", "   ", "\t\n"])("with the key %j nothing is a stop, also when it is signed with that key", (key) => {
+    expect(verify(`h1:${hmacHex(key ?? "", `h1\n${CTX}\n${TASK}\n${NODE}\n${ATTEMPT}`)}`, { key })).toBeNull();
+  });
+
+  // red-first-expect: api.verifyHeldCallsStopClaim is not a function
+  it("a signature of the form g1 is never a stop for held calls", () => {
+    expect(asPause(`g1:${G1}`)).toBe(NODE);
+    expect(verify(`g1:${G1}`)).toBeNull();
+    expect(verify(`h1:${G1}`)).toBeNull();
+    expect(verify(`g1:${H1}`)).toBeNull();
+  });
+
+  // red-first-pin: a stop for held calls is never a pause at a step
+  it("a stop for held calls is never a pause at a step", () => {
+    for (const attestation of [`h1:${H1}`, `g1:${H1}`, `h1:${G1}`]) expect(asPause(attestation)).toBeNull();
+  });
+
+  // red-first-expect: api.verifyHeldCallsStopClaim is not a function
+  it("a stop whose signature is cut, empty or too long is not verified", () => {
+    for (const attestation of [`h1:${H1.slice(0, -1)}`, `h1:${H1.slice(0, 8)}`, "h1:", "h1", "", `h1:${H1}0`, `h1:${H1}${H1}`, `h1:${H1}${"0".repeat(100_000)}`, `h1:${H1}\n`, ` h1:${H1}`, `h1:h1:${H1}`]) {
+      expect(verify(attestation)).toBeNull();
+    }
+  });
+
+  // red-first-expect: api.gateNodeClaimForm is not a function
+  it.each<[shape: string, attestation: unknown, form: "g1" | "h1" | null]>([
+    ["a text", `h1:${H1}`, "h1"], ["a text", `g1:${G1}`, "g1"],
+    ["a text with a form and nothing else", "h1:", "h1"], ["a text with a form and nothing else", "h1", "h1"], ["a text with a form and nothing else", "g1", "g1"],
+    ["a text with a form and a wrong signature", "h1:wrong", "h1"], ["a text with a form and more behind it", "h10:", "h1"], ["a text with a form and more behind it", "h1x", "h1"], ["a text with a form and more behind it", "g12", "g1"], ["a text in capitals", `H1:${H1}`, "h1"], ["a text with a blank in front", ` h1:${H1}`, "h1"],
+    ["a text of no form", "made-up h1:", null], ["a text of no form", `s1:1:${H1}`, null], ["a text of no form", "h", null], ["an empty text", "", null], ["a blank", " ", null],
+    ["a list that begins with a text", [`h1:${H1}`], "h1"], ["a list that begins with a text", ["g1:", `h1:${H1}`], "g1"], ["a list that begins with a text", [`h1:${H1}`, "g1:"], "h1"],
+    ["a list that begins with a text of no form", ["", `h1:${H1}`], null],
+    ["a list in a list", [["h1"]], null], ["a list in a list", [[`h1:${H1}`]], null], ["a list in a list", [[["g1:"]]], null], ["an empty list in a list", [[], `h1:${H1}`], null],
+    ["a list that begins with no text", [null, `h1:${H1}`], null], ["a list that begins with no text", [{ attestation: `h1:${H1}` }], null], ["a list that begins with no text", [0, "h1:"], null],
+    ["an empty list", [], null], ["an object", {}, null], ["an object that turns into a text", { toString: () => `h1:${H1}` }, null],
+    ["a number", 42, null], ["zero", 0, null], ["true", true, null], ["false", false, null], ["null", null, null], ["missing", undefined, null],
+  ])("the form is read from the attestation alone, whatever the other fields are: %s (%j) says %j", (_shape, attestation, form) => {
+    for (const rest of [{ node: NODE }, {}, { node: "" }, { node: 42 }, { node: form === "h1" ? "g1:" : "h1:" }]) expect(api.gateNodeClaimForm({ ...rest, attestation })).toBe(form);
+  });
+
+  // red-first-expect: api.gateNodeClaimForm is not a function
+  it("what is no claim says no form", () => {
+    for (const claim of [null, undefined, `h1:${H1}`, 42, true, [], [{ attestation: `h1:${H1}` }], {}]) expect(api.gateNodeClaimForm(claim)).toBeNull();
   });
 });
 
@@ -415,6 +506,72 @@ describe("the publish decision a step's call was made under (s3)", () => {
     expect(verify(at("d\nx"))).toBeNull();
     expect(verify(at("d".repeat(513)))).toBeNull();
     expect(verify(at("d".repeat(512)))).toBe("d".repeat(512));
+  });
+});
+
+describe("the id of one visit of a model step (s4)", () => {
+  const RAW = "a".repeat(64);
+  const EXECUTED = "b".repeat(64);
+  const DECLARATION = "c".repeat(64);
+  const ATTEMPT = "attempt-a";
+  const CALL = "3f0f7c1e-2f43-4b0a-9c55-0d9a4a5b6c7d";
+  const proof = { stepId: NODE, contextId: CTX, executionAttemptId: ATTEMPT, sourceSha256: RAW,
+    executedSourceSha256: EXECUTED, declarationSourceSha256: DECLARATION };
+  const stepSigned = (expiry = NOW_S + 300) =>
+    `s2:${expiry}:${hmacHex(KEY, `s2\n${CTX}\n${NODE}\n${ATTEMPT}\n${RAW}\n${EXECUTED}\n${DECLARATION}\n${expiry}`)}`;
+  function signed(opts: { key?: string; expiry?: number; call?: string; node?: string; step?: string; prefix?: string } = {}): string {
+    const expiry = opts.expiry ?? NOW_S + 300;
+    const stepSig = (opts.step ?? stepSigned(expiry)).split(":")[2];
+    const prefix = opts.prefix ?? "s4";
+    return `s4:${expiry}:${hmacHex(opts.key ?? KEY,
+      `${prefix}\n${CTX}\n${opts.node ?? NODE}\n${ATTEMPT}\n${RAW}\n${EXECUTED}\n${DECLARATION}\n${opts.call ?? CALL}\n${stepSig}\n${expiry}`)}`;
+  }
+  const input = (over: Record<string, unknown> = {}) => ({ key: KEY, proof, stepCallId: CALL,
+    attestation: signed(), stepAttestation: stepSigned(), nowMs: NOW_MS, ...over });
+  function verify(value: Record<string, unknown>) {
+    expect(typeof api.verifyRunStepCall).toBe("function");
+    return api.verifyRunStepCall!(value);
+  }
+
+  it("names its two headers", () => {
+    expect([api.RUN_STEP_CALL_HEADER, api.RUN_STEP_CALL_ATTESTATION_HEADER])
+      .toEqual(["x-cinatra-step-call", "x-cinatra-step-call-attestation"]);
+  });
+
+  it("answers the id signed over the same step, attempt and source as the call's proof", () => {
+    expect(verify(input())).toBe(CALL);
+  });
+
+  it("answers null for a forged, expired or missing value", () => {
+    expect(verify(input({ stepCallId: "00000000-0000-4000-8000-000000000000" }))).toBeNull();
+    expect(verify(input({ attestation: signed({ node: "other-step" }) }))).toBeNull();
+    expect(verify(input({ attestation: signed({ key: OTHER_KEY }) }))).toBeNull();
+    expect(verify(input({ attestation: signed({ expiry: NOW_S - 61 }), stepAttestation: stepSigned(NOW_S - 61) }))).toBeNull();
+    expect(verify(input({ attestation: signed({ expiry: NOW_S + 601 }), stepAttestation: stepSigned(NOW_S + 601) }))).toBeNull();
+    for (const missing of [{ key: "" }, { key: " " }, { proof: null }, { stepCallId: null }, { stepCallId: "" },
+      { attestation: null }, { stepAttestation: null }]) expect(verify(input(missing)), JSON.stringify(missing)).toBeNull();
+    expect(verify(input({ proof: { ...proof, extra: "x" } }))).toBeNull();
+  });
+
+  it("a publish decision's signature is no step call's, and the other way round", () => {
+    expect(verify(input({ attestation: signed({ prefix: "s3" }) }))).toBeNull();
+    expect(verify(input({ attestation: signed().replace(/^s4/, "s3") }))).toBeNull();
+    expect(api.verifyRunStepPublishDecision!({ key: KEY, proof, publishDecisionId: CALL,
+      attestation: signed().replace(/^s4/, "s3"), stepAttestation: stepSigned(), nowMs: NOW_MS })).toBeNull();
+  });
+
+  it("is valid only beside the s2 value it was signed with", () => {
+    const later = stepSigned(NOW_S + 301);
+    expect(verify(input({ stepAttestation: later }))).toBeNull();
+    expect(verify(input({ attestation: signed({ expiry: NOW_S + 301 }), stepAttestation: later }))).toBe(CALL);
+    expect(verify(input({ stepAttestation: `s2:${NOW_S + 300}:${"e".repeat(64)}` }))).toBeNull();
+  });
+
+  it("refuses an id with a line break or longer than 512 characters", () => {
+    const at = (call: string) => input({ stepCallId: call, attestation: signed({ call }) });
+    expect(verify(at("c\nx"))).toBeNull();
+    expect(verify(at("c".repeat(513)))).toBeNull();
+    expect(verify(at("c".repeat(512)))).toBe("c".repeat(512));
   });
 });
 

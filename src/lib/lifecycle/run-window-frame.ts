@@ -40,6 +40,7 @@ import { readRunTriggerByRunId } from "@cinatra-ai/agents/trigger-store";
 // already enforced above … a plain run-scoped read behind that door").
 import { listReviewGatesForRun } from "@cinatra-ai/agents/artifact-review-gate-store";
 import type { RunWindowSurface } from "@cinatra-ai/agents/run-window-conversation-store";
+import type { PublishStepWait } from "@cinatra-ai/agents/publish-decision-card-core";
 // The target's own door and the review surface's own words for its type — not a
 // second query path around either.
 import { readArtifactForDetail } from "@/lib/artifacts/artifact-service";
@@ -96,7 +97,7 @@ export type RunWindowGate = {
    * it: composed from the paused HITL gate and the schedule alone, a run held
    * open by a review read as waiting on nothing.
    */
-  kind: "approval" | "schedule" | "review";
+  kind: "publish card" | "approval" | "schedule" | "review";
   /**
    * Is the run WAITING on this, right now?
    *
@@ -121,7 +122,25 @@ export type RunWindowFrame = {
   status: string;
   surface: RunWindowSurface;
   gates: RunWindowGate[];
+  /** Whether the run waits at its publish card could not be read. */
+  publishStepUnreadable: boolean;
 };
+
+/** The caller's reading of the publish step: null when the run does not wait there. */
+export type RunWindowPublishStep = PublishStepWait | "unreadable" | null;
+
+/** What the run waits for at its publish card. It names no row of the card, because a card can have none. */
+function publishStepWords({ allowAgain, mayDecide }: PublishStepWait): string {
+  const waitsFor = allowAgain
+    ? "a person who presses Allow again on this run's publish card: the change outside Cinatra was allowed, but the run did not go on"
+    : "a person's answer on this run's publish card, Allow or Do not allow: whether a change outside Cinatra is made";
+  const who = mayDecide
+    ? "The person typing here may decide it, with the card's own buttons"
+    : "The person typing here may not decide it: that needs approve access on the run, so the card's buttons are disabled for them";
+  // The card draws its note only for the first answer, and only for a reader who may give it.
+  const note = mayDecide && !allowAgain ? " and cannot fill in the card's note" : "";
+  return `${waitsFor}. ${who}. This window cannot press them${note}.`;
+}
 
 /** The run-scoped reads, injectable so the assembly is testable without a store. */
 export type RunWindowFramePorts = {
@@ -302,6 +321,7 @@ export async function buildRunWindowFrame(args: {
   surface: RunWindowSurface;
   /** The reader the window's access check cleared (see {@link RunWindowFrameViewer}). */
   viewer: RunWindowFrameViewer;
+  publishStep?: RunWindowPublishStep;
   ports?: Partial<RunWindowFramePorts>;
 }): Promise<RunWindowFrame> {
   const ports: RunWindowFramePorts = { ...DEFAULT_PORTS, ...(args.ports ?? {}) };
@@ -318,9 +338,21 @@ export async function buildRunWindowFrame(args: {
 
   const gates: RunWindowGate[] = [];
 
-  const hitl = await ports
-    .deriveHitlContext(args.run, { template: args.template })
-    .catch(() => null);
+  // THE PUBLISH CARD RAISES NO QUESTION OF ITS OWN (cinatra#7458), so at that step the run's newest stored question is
+  // one a person already answered. It is not read then, nor when the publish step could not be read.
+  const publishStep = args.publishStep ?? null;
+  if (publishStep !== null && publishStep !== "unreadable") {
+    gates.push({
+      kind: "publish card",
+      waiting: true,
+      detail: null,
+      reference: null,
+      fields: [{ name: "waiting for", value: publishStepWords(publishStep) }],
+    });
+  }
+  const hitl = publishStep !== null
+    ? null
+    : await ports.deriveHitlContext(args.run, { template: args.template }).catch(() => null);
   if (hitl) {
     gates.push({
       kind: "approval",
@@ -474,6 +506,7 @@ export async function buildRunWindowFrame(args: {
     status: renderLabel(run.status, "(unknown)"),
     surface: args.surface,
     gates,
+    publishStepUnreadable: publishStep === "unreadable",
   };
 }
 
@@ -518,8 +551,13 @@ export function renderRunWindowFrame(frame: RunWindowFrame): string {
     `- Status: ${frame.status}`,
   ];
 
+  if (frame.publishStepUnreadable) {
+    lines.push(
+      "- Whether this run waits at its publish card could not be read right now, so what it waits on may be missing here: say so when asked.",
+    );
+  }
   if (waiting.length === 0) {
-    lines.push("- Waiting on: nothing — this run is not waiting for a person right now.");
+    if (!frame.publishStepUnreadable) lines.push("- Waiting on: nothing — this run is not waiting for a person right now.");
   } else {
     for (const gate of waiting) lines.push(...gateLines(gate, "Waiting on"));
   }

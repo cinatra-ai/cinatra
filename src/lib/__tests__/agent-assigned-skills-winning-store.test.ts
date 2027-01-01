@@ -19,13 +19,13 @@ import { resolveAssignedSkillTier } from "../agent-assigned-skills-injection";
 import type { SkillAssignability } from "@cinatra-ai/skills/agent-skill-assignability";
 import { buildAssignmentScopeSnapshot } from "../../../packages/agents/src/assignment-scope-snapshot";
 
-const AGENT_PKG = "@cinatra-ai/web-scrape-agent";
+const AGENT_PKG = "@example/page-scrape-agent";
 const POPULATION = [
   {
     packageId: AGENT_PKG,
-    id: "web-scrape-agent",
-    identifier: "web-scrape-agent",
-    packageSlug: "web-scrape-agent",
+    id: "page-scrape-agent",
+    identifier: "page-scrape-agent",
+    packageSlug: "page-scrape-agent",
   },
 ];
 
@@ -54,7 +54,7 @@ beforeEach(() => {
 describe("a pick the CUSTOM store won", () => {
   it("stays a custom pick although an unrelated per-scope row names the same skill", async () => {
     const resolveAssignability = vi.fn(refuseAll);
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       // The per-scope row sits at a project this run's snapshot never names, so
       // the chain cannot place it and it wins nothing.
       readAssignments: async () => [row("s-shared", "project", OTHER_PROJECT)],
@@ -76,7 +76,7 @@ describe("a pick the PER-SCOPE store won", () => {
     // per-scope rows enter the chain first, so the per-scope row wins and the
     // custom one is the duplicate the dedupe drops.
     const resolveAssignability = vi.fn(refuseAll);
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => [row("s-shared", "project", PROJECT)],
       customScopeRows: [row("s-shared", "project", PROJECT)],
       resolveAssignability,

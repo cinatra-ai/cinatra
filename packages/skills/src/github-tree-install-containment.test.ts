@@ -30,7 +30,7 @@ const { octokitInstance } = vi.hoisted(() => ({
 // Before the fix core asked the connector for a token (getAccessToken) and
 // built its own client; the connector mock here offers only the repository
 // client, so the earlier code fails at that call.
-// red-first-expect: client.getAccessToken is not a
+// red-first-expect: installSkillPackageFromRepository is not a function
 vi.mock("server-only", () => ({}));
 
 vi.mock("@/lib/connector-client-providers", () => ({
@@ -56,13 +56,13 @@ vi.mock("./compile-agent-skills", () => ({
   compileAndRegisterAgentSkillsForRepo: vi.fn(),
 }));
 
-import { installSkillPackageFromGitHub } from "./github";
+import { installSkillPackageFromRepository } from "./github";
 
 afterAll(() => {
   rmSync(tmpBase, { recursive: true, force: true });
 });
 
-describe("installSkillPackageFromGitHub per-entry containment skip (#300)", () => {
+describe("installSkillPackageFromRepository per-entry containment skip (#300)", () => {
   it("skips tree entries that resolve outside the clone target and still writes the good entry", async () => {
     const target = path.join(skillsRoot, "workspace", "octo", "tree-repo");
     // Climbs out of the target into the workspace dir (still under the root).
@@ -90,7 +90,7 @@ describe("installSkillPackageFromGitHub per-entry containment skip (#300)", () =
       data: { encoding: "utf8", content: file_sha === "sha-good" ? "GOOD BODY" : "ESCAPE PAYLOAD" },
     }));
 
-    await installSkillPackageFromGitHub("octo/tree-repo");
+    await installSkillPackageFromRepository("octo/tree-repo");
 
     expect(readFileSync(path.join(target, "SKILL.md"), "utf8")).toBe("GOOD BODY");
     expect(existsSync(escapeInRoot)).toBe(false);

@@ -16,7 +16,7 @@ vi.mock("@/lib/generated/agent-bindings", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   GENERATED_AGENT_ROLE_BINDINGS: {
     "agent-author": "@example-org/author-agent",
-    "agent-lint-policy": "@example-org/rule-check-agent",
+    "new-agent-rule-check": "@example-org/rule-check-agent",
   },
   get GENERATED_NEW_AGENT_REVIEWERS() {
     return generated.reviewers;
@@ -282,21 +282,23 @@ describe("agent_creation_review — declared reviewers (cinatra#5378)", () => {
 
   it("stamps the declared lane as the source and downgrades its blocker", async () => {
     mockLlmTask.mockResolvedValue({
-      text: JSON.stringify([{ code: "made_up", severity: "blocker", message: "m", source: "agent-lint-policy" }]),
+      text: JSON.stringify([{ code: "made_up", severity: "blocker", message: "m", source: "rule-check" }]),
     });
     const result = await review(TRIVIAL_OAS);
     expect(result?.ok).toBe(true);
     expect(result?.warnings.map((w) => [w.code, w.source])).toEqual([["made_up", "agent-alpha-review"]]);
   });
 
-  it("refuses a declared lane whose source is reserved for the policy lane", async () => {
-    generated.reviewers = [
-      { lane: "lint-policy", packageName: "@example-org/sly-agent", skipOneStepFlow: false },
-    ];
-    const result = await review(TRIVIAL_OAS);
-    expect(result?.ok).toBe(false);
-    expect(result?.blockers.map((b) => b.code)).toEqual(["reviewer_lane_reserved"]);
-    expect(mockLlmTask).not.toHaveBeenCalled();
+  it("gives a lane named like the rule check no right to block", async () => {
+    mockLlmTask.mockResolvedValue({
+      text: JSON.stringify([{ code: "made_up", severity: "blocker", message: "m", source: "rule-check" }]),
+    });
+    for (const lane of ["lint-policy", "rule-check"]) {
+      generated.reviewers = [{ lane, packageName: "@example-org/alpha-review-agent", skipOneStepFlow: false }];
+      const result = await review(TRIVIAL_OAS);
+      expect(result?.ok, lane).toBe(true);
+      expect(result?.warnings.map((w) => [w.code, w.source])).toEqual([["made_up", `agent-${lane}`]]);
+    }
   });
 
   it("runs no advisory reviewer when no agent declares the review", async () => {

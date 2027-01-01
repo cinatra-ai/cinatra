@@ -20,8 +20,8 @@
  * their rows carry both a count and dollars. `generateImage` is billed PER IMAGE
  * rather than per token, so it is metered on its own arm — see
  * {@link IMAGE_METHOD}. An adapter that reports the ABI's optional image usage
- * makes its row PRICEABLE (the subscriber prices it when its per-image card has
- * a rate for that provider and model); one that reports nothing gets the
+ * makes its row PRICEABLE (the subscriber prices it when that provider's
+ * connector states an image rate for the model); one that reports nothing gets the
  * COUNTED, UNPRICED row (`cost_usd` NULL) instead of being dropped. "The call is
  * in the ledger" and "the spend is measured" are tracked separately on purpose;
  * collapsing them is how a $0 row starts reading as "free".
@@ -50,6 +50,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { emitUsageEvent } from "@cinatra-ai/metric-usage-api";
 import type { LlmUsageOperation } from "@cinatra-ai/metric-usage-api";
+import { hostArgumentsOf } from "./finish-tool-answer";
 import type {
   LlmImageResponse,
   LlmImageUsage,
@@ -234,8 +235,8 @@ const RESPONSE_METHODS = new Set([
  *
  * TWO STATES, both honest. The ABI's image response MAY carry `model` + `usage`
  * ({@link LlmImageUsage}, a per-image unit). An adapter that attests BOTH yields
- * a PRICEABLE row, which the subscriber prices when its per-image card holds a
- * rate for that provider and model. An adapter that reports nothing — or reports
+ * a PRICEABLE row, which the subscriber prices when the provider's connector
+ * states an image rate for the model. An adapter that reports nothing — or reports
  * usage it cannot attribute to a model — yields the COUNTED, UNPRICED row this
  * arm has always written (`cost_usd` NULL, the shape cinatra#2582 established
  * for the Graphiti hand-over): the ledger states the one thing that is true —
@@ -348,7 +349,7 @@ type GenerateImageResult = LlmImageResponse | null;
  *
  * A PROXY rather than a spread copy on purpose: `LlmProviderAdapter` has ten
  * OPTIONAL members and core probes their PRESENCE to decide behaviour
- * (`readBatchSupport` reads `submitBatch`/`batchV2`, `resolveDefaultImageAdapter`
+ * (`declaredBatchSurface` reads `batchV2`, `resolveDefaultImageAdapter`
  * reads `generateImage`, `uploadFile`/`deleteFile` are probed before use). A
  * spread would have to enumerate them and would silently drop any member added
  * to the ABI later.
@@ -444,6 +445,8 @@ export function meterLlmProviderAdapter(
         const attribution = getUsageAttribution();
         const response = (await Reflect.apply(value, target, [
           input,
+          // The other two response methods take no tools.
+          ...(prop === "generate" ? hostArgumentsOf(target) : []),
         ])) as LlmResponse;
         if (response?.usage) {
           emitLlmUsage({
@@ -490,6 +493,7 @@ export function meterLlmProviderAdapter(
         };
         return Reflect.apply(value, target, [
           { ...input, onUsageData },
+          ...hostArgumentsOf(target),
         ]) as Promise<void>;
       });
     }

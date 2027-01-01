@@ -43,7 +43,7 @@ const handleNangoConnectionSaveRequest = vi.fn(async () => ({
 
 function registerNangoSurface() {
   registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
-    packageName: "@cinatra-ai/nango-connector",
+    packageName: "@example/vault-connector",
     impl: {
       isNangoConfigured: () => true,
       getNangoStatus: () => ({ status: "connected", detail: "" }),
