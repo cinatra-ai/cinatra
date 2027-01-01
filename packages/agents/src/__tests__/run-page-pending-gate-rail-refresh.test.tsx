@@ -38,7 +38,9 @@ import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { buildRunStepRail } from "../run-step-rail";
 import { RunStepRailPanel } from "../run-step-rail-panel";
-import { RunSurfaceRail } from "../run-surface-rail";
+import { RunSurfaceRail, RunSurfaceRailRow } from "../run-surface-rail";
+import { RunMadeStepSurface } from "../run-made-step-surface";
+import { RUN_MADE_EMPTY_READING, RUN_MADE_STEP_LABEL } from "../run-made-reading";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { buildRunInputRailSteps } from "../run-input-rail-steps";
 import type { RunInputStep } from "../run-input-steps";
@@ -275,9 +277,19 @@ describe("finished steps in the run frame", () => {
       }],
       [4, { stepKey: "step-40", submittedValues: null, schemaSnapshot: null }],
     ], stepResults);
+    // The run's last entry, as the screen composes it for a finished run.
+    const made = {
+      key: "made" as const,
+      reached: true,
+      settled: true,
+      tail: true,
+      surface: <RunMadeStepSurface rows={[]} reading={RUN_MADE_EMPTY_READING} />,
+      row: <RunSurfaceRailRow selectionKey="made" label={RUN_MADE_STEP_LABEL} displayStep={rows.length + 1}
+        reached settled conformanceId="run-surface-rail-step" indicatorConformanceId="run-surface-rail-indicator" action="open-made-step" />,
+    };
     return (
       <RunSurfaceRail
-        steps={selections}
+        steps={status === "completed" ? [...selections, made] : selections}
         initialSelection={parseRunStepSelection(address) ?? "detail"}
         detail={
           <OrchestratorStepperPanel
@@ -321,6 +333,35 @@ describe("finished steps in the run frame", () => {
     const reload = render(frame("completed", "step:10"));
     marked(reload.getByRole("tab", { name: "1 Decide" }));
     expect(reload.getByDisplayValue("Proceed").closest("fieldset[disabled]")).not.toBeNull();
+  });
+
+  // A native button that no handler takes the key from: the browser turns Enter
+  // and Space on it into a press, which jsdom does not do by itself.
+  it.each(["mouse", "Enter", " "])("leaves a finished step by the run's last entry, by %j", (how) => {
+    const view = render(frame("completed"));
+    const decision = view.getByRole("tab", { name: "1 Decide" });
+    fireEvent.click(decision);
+    expect(view.getByDisplayValue("Proceed")).toBeTruthy();
+    const last = view.getByRole("button", { name: new RegExp(RUN_MADE_STEP_LABEL) });
+    expect(last.getAttribute("type")).toBe("button");
+    expect(last.getAttribute("aria-disabled")).toBeNull();
+    if (how !== "mouse") {
+      last.focus();
+      expect(document.activeElement).toBe(last);
+      expect(fireEvent.keyDown(last, { key: how })).toBe(true);
+      expect(fireEvent.keyUp(last, { key: how })).toBe(true);
+    }
+    fireEvent.click(last);
+    expect(view.queryByDisplayValue("Proceed")).toBeNull();
+    expect(view.getByText(RUN_MADE_EMPTY_READING)).toBeTruthy();
+    expect(last.getAttribute("aria-current")).toBe("step");
+    expect(document.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[role="tab"][aria-selected="true"]')).toHaveLength(0);
+    // And the finished step opens again from there.
+    fireEvent.click(decision);
+    marked(decision);
+    expect(view.getByDisplayValue("Proceed")).toBeTruthy();
+    expect(view.queryByText(RUN_MADE_EMPTY_READING)).toBeNull();
   });
 
   it("opens only the work output and leaves missing or hidden answers inert", () => {

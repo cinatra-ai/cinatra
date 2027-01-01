@@ -13,27 +13,44 @@ const row=(stepKey:string,submittedValues:Record<string,unknown>)=>({stepKey,sub
 const reviewA=row("review-A",{decision:"approve-A"});
 const reviewB=row("review-B",{decision:"approve-B"});
 async function read(rows:unknown[]){ports.prompts.mockResolvedValue(rows);return buildSubmissionMapByStepIndex("run","agent",policy,steps);}
-beforeEach(()=>{vi.clearAllMocks();ports.session.mockResolvedValue({user:{id:"reader"}});ports.run.mockResolvedValue({id:"run",orgId:"org"});});
-it("reads gates once and keeps only each answer's declared read-only texts", async () => {
-  const schemaSnapshot = { type: "object", properties: {
+beforeEach(()=>{vi.clearAllMocks();ports.session.mockResolvedValue({user:{id:"reader"}});ports.run.mockResolvedValue({id:"run",orgId:"org"});ports.gates.mockResolvedValue(new Map());});
+it("shows only what the gate's own schema names read-only, whatever the schema stored with the answer says", async () => {
+  // The answer's own schema names every value read-only, the private one included.
+  const claimed = { type: "object", properties: {
+    summary: { type: "string", readOnly: true },
+    details: { type: "string", readOnly: true },
+    note: { type: "string", readOnly: true },
+  } };
+  const first = { ...reviewA, schemaSnapshot: claimed };
+  const second = { ...reviewB, schemaSnapshot: claimed };
+  // The gate as it is stored: its keys reordered, the declared order beside them,
+  // and the host's own note about the pause.
+  const stored = { type: "object", "x-declared-field-order": ["summary", "details", "note"], "x-gate-signed-choice-node": "choose",
+    properties: { details: { type: "string", readOnly: true }, note: { type: "string" }, summary: { type: "string", readOnly: true } } };
+  ports.gates.mockResolvedValue(new Map([
+    ["wayflow-review-B", { schema: stored, values: { summary: "Second", details: 3, note: "private", raw: "hidden" } }],
+  ]));
+  const entries = await read([first, second]);
+  const shown = { type: "object", properties: {
     summary: { type: "string", readOnly: true },
     details: { type: "string", readOnly: true },
     note: { type: "string" },
   } };
-  const first = { ...reviewA, schemaSnapshot };
-  const second = { ...reviewB, schemaSnapshot };
-  ports.gates.mockResolvedValue(new Map([
-    ["wayflow-review-B", {
-      schema: { properties: { note: { readOnly: true } } },
-      values: { summary: "Second", details: 3, note: "private", raw: "hidden" },
-    }],
-  ]));
-  expect(await read([first, second])).toEqual([
+  expect(entries).toEqual([
     [3, first],
-    [7, { ...second, replayFacts: { summary: "Second" } }],
+    [7, { ...second, schemaSnapshot: shown, replayFacts: { summary: "Second" } }],
   ]);
+  expect(Object.keys((entries![1]![1].schemaSnapshot as { properties: object }).properties)).toEqual(["summary", "details", "note"]);
+  expect(JSON.stringify(entries)).not.toContain('"private"');
   expect(ports.gates).toHaveBeenCalledExactlyOnceWith("run", ["wayflow-review-A", "wayflow-review-B"]);
   expect(second.submittedValues).toEqual({ decision: "approve-B" });
+});
+
+it("names no text from an answer's own schema where no gate is stored", async () => {
+  const claimed = { type: "object", properties: { note: { type: "string", readOnly: true } } };
+  const first = { ...reviewA, schemaSnapshot: claimed };
+  ports.gates.mockResolvedValue(new Map());
+  expect(await read([first, reviewB])).toEqual([[3, first], [7, reviewB]]);
 });
 
 it("replays a chat answer with its gate schema and only its read-only texts", async () => {

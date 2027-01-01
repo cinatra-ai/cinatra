@@ -17,6 +17,7 @@ import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { agentStartRefusalSentence, resolveTemplateVisibilityActor } from "./auth-policy";
 import { runReaderFromSession } from "./run-reader";
 import { readReplayGates } from "./agent-run-hitl-prompts";
+import { GATE_SIGNED_CHOICE_NODE, restoreGateSchema } from "./gate-keys-not-from-run-inputs";
 import { enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import type { AgentTemplateRecord } from "./store";
 import { asActionablePreflightError, connectorSetupRoute, type ConnectorConfigurationRefusal } from "./actionable-preflight-error";
@@ -779,19 +780,20 @@ export async function buildSubmissionMapByStepIndex(
   // its record takes no place in the walk either.
   const prompts = allPrompts.filter((p) => !isContextSubmission(p.submittedValues) && !isChoiceRetryRecord(p.submittedValues));
 
-  // Gate values also contain private run inputs. Only the stored schema can
-  // name texts for display. Keep them separate from the answer.
-  const factNames = (schemaSnapshot: SubmissionMapEntry["schemaSnapshot"]) => {
-    const properties = schemaSnapshot?.properties;
+  // Gate values also contain private run inputs. Only the gate's own schema,
+  // stored when the run paused, names texts for display: the schema stored with
+  // an answer came with that answer and names nothing. Keep the texts separate
+  // from the answer.
+  const factNames = (schema: SubmissionMapEntry["schemaSnapshot"]) => {
+    const properties = schema?.properties;
     if (!properties || typeof properties !== "object" || Array.isArray(properties)) return [];
     return Object.entries(properties)
       .filter(([, field]) => field?.readOnly === true)
       .map(([name]) => name);
   };
-  const taskIds = prompts.flatMap(p =>
-    !p.schemaSnapshot || factNames(p.schemaSnapshot).length ? [`wayflow-${p.stepKey}`] : [],
-  );
-  const gates = taskIds.length ? await readReplayGates(runId, taskIds) : null;
+  const gates = prompts.length
+    ? await readReplayGates(runId, prompts.map((p) => `wayflow-${p.stepKey}`))
+    : null;
 
   // Align this filter with the canonical hitlSteps predicate in
   // instance-screens.tsx via the shared stepFiresRendererGate helper. Write
@@ -913,8 +915,12 @@ export async function buildSubmissionMapByStepIndex(
       // only the last gate's data is kept in the map.
       if (stepperEntry) {
         const gate = gates?.get(`wayflow-${prompt.stepKey}`);
-        const schemaSnapshot = prompt.schemaSnapshot ?? gate?.schema ?? null;
-        const replayFacts = Object.fromEntries(factNames(schemaSnapshot).flatMap(name => {
+        // The stored answer's own schema is drawn only where no gate is stored.
+        const gateSchema = gate?.schema ? restoreGateSchema(gate.schema) : null;
+        // The host's note beside the schema is not part of the question.
+        delete gateSchema?.[GATE_SIGNED_CHOICE_NODE];
+        const schemaSnapshot = gateSchema ?? prompt.schemaSnapshot ?? null;
+        const replayFacts = Object.fromEntries(factNames(gateSchema).flatMap(name => {
           const value = gate?.values?.[name];
           return typeof value === "string" ? [[name, value]] : [];
         }));
