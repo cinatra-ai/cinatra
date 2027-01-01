@@ -34,7 +34,7 @@ import {
 } from "@cinatra-ai/extensions/license-detection";
 import { llmRequirementsFromFlow, UnreadableNeed } from "../../../extensions/check/src/llm-requirements.mjs";
 import { templateLicense } from "./template-license";
-import { isReservedName } from "@cinatra-ai/extensions/license-files";
+import { isReservedName } from "../../../extensions/check/src/license-entry.mjs";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
