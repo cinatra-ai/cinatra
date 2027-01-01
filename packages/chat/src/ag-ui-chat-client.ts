@@ -502,9 +502,10 @@ export async function streamAssistantTurn(
   // The log gave nothing either, whether it refused, broke or closed. A broken connection
   // stays what it was, so the caller asks the turn again.
   if (!runId || !read) throw broken ? broken.err : new Error(GENERIC_TURN_REJECTION);
-  if (read.status === "finished" || read.status === "error") return read;
-  // The log gave a part and no end. The part stays, with the error: a throw would lose it
-  // where a turn is shown only as a whole.
+  // A part with words stays as it is, like a stream that breaks after its first event: the
+  // page hides the words of a message that has an error.
+  if (read.status === "finished" || read.status === "error" || read.message.content.trim()) return read;
+  // A part without words would be an empty message. What it holds (a card) stays beside the error.
   const failed: AgUiEvent = {
     type: "RUN_ERROR", threadId: options.threadId, runId, message: GENERIC_TURN_REJECTION, timestamp: Date.now(),
   };

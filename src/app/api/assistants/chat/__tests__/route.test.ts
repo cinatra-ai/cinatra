@@ -28,6 +28,8 @@ const appendAssistantTurn = vi.fn();
 const updateAssistantTurn = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
+/** The runs whose log was read, in their order. */
+const logReadOf = vi.fn();
 const expireRunStream = vi.fn();
 const resolveAssistantHandles = vi.fn();
 const resolveAssistantRuntimeConfigByPrincipal = vi.fn();
@@ -106,6 +108,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 // mocked xaddRunEvent captured, with synthetic monotonic entry ids.
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   subscribeToAgUiEventsWithId: async function* (runId: string) {
+    logReadOf(runId);
     // Wait until a terminal event has been appended, then replay everything —
     // an adequate model of the durable log for a completed-turn test.
     for (let i = 0; i < 200; i++) {
@@ -481,6 +484,7 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
     }).finally(() => vi.unstubAllGlobals());
     const { runId } = appendAssistantTurn.mock.calls[0][0];
     expect(asks).toEqual(["/api/assistants/chat", `/api/assistants/runs/${runId}/stream`]);
+    expect(logReadOf.mock.calls).toEqual([[runId], [runId]]); // The response of POST, and then the page.
     expect([message.content, status]).toEqual(["Hi there", "finished"]);
   });
 
