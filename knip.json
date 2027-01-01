@@ -18,6 +18,7 @@
         "src/lib/__tests__/support/connector-behaviour/headers.ts",
         "scripts/**/*.{ts,mjs,mts,js}!",
         "docker/extension-check/follow-imports.mjs!",
+        "docker/extension-check/hints-worker.mjs!",
         "!**/__tests__/**!",
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
@@ -91,7 +92,7 @@
       ]
     },
     "packages/extensions/check": {
-      "entry": [],
+      "entry": ["test-packages/*/register.mjs!"],
       "project": [
         "**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}!",
         "!**/__tests__/**!",

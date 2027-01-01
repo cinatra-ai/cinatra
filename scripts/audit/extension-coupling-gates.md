@@ -647,16 +647,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      document its root is. The rules stop no installation; the compile that follows
      there refuses some of these flows by itself, for example one without an end step.
      In CI all rules of `agentFlowFindings` read the file only when the package
-     publishes it, so a draft beside an assistant gives no warning.
+     publishes it, so a draft beside an assistant gives no warning. Of each of these rules
+     the check lists the first 100 warnings of a flow and then one with the number of the
+     others. A sentence is cut after 4,000 characters, one on the build of the flow after
+     1,000, and a place after 1,000. The roads on which an agent is written name every fault.
      `flow.old-field` reads `componentType` at the root and eight
      old fields in `metadata.cinatra`; `flow.agent-step-field-invalid` reads
      `hitlOwnedBy`, `a2uiSurfaceIdOverride` and `requiresApproval` of each AgentNode in
      the `$referenced_components` at the top; `flow.reference-without-target` reads
      each object with a text `$component_ref`, but neither what stands beside it in the
      same object nor the `$component_ref` of a `Flow` with its own
-     `$referenced_components`, because those roads accept both (of each of these rules the
-     check lists the first 100 warnings of a flow and then one with the number of the
-     others, each cut after 1,000 characters); `flow.node-listed-twice` reads the `nodes`
+     `$referenced_components`, because those roads accept both; `flow.node-listed-twice` reads the `nodes`
      of the root; `flow.start-step-not-one` and `flow.end-step-not-one` count the
      StartNodes and EndNodes in the `$referenced_components` at the top. They judge as
      those roads do. So they do not read the old fields, the agent steps, the `nodes` or
@@ -1996,7 +1997,9 @@ installation from that repository refuses it.
 
 A connector without a start file runs only from the image of the application. An uploaded
 package and a repository are refused without one, also with `"bundled-react"`; the check
-lets that form pass, because it is right for such a connector.
+lets that form pass, because it is right for such a connector. An installation from the
+registry refuses a connector whose `cinatra.uiSurface` is `"bundled-react"`, so a
+submission says `connector.setup-page-only-in-image`, a warning, for such a package.
 
 The check package names no connector whose scope is
 fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
@@ -2027,6 +2030,17 @@ install from the registry fails when the agent is built from its flow
 submission. The gate of an installation refuses nothing for it and writes it to the server
 log with its other warnings; the refusal stays where it was. The rule goes, or narrows,
 when the installation learns the form (cinatra#1876).
+
+**The context slots a composite agent fills for its parts** (cinatra#7704,
+`packages/extensions/check/src/context-slots.mjs`).
+`metadata.cinatra.parentSatisfiedContextSlots` of the published `cinatra/oas.json` says
+which slot of the agent satisfies a slot of an agent it embeds. An installation refuses a
+line that does not fit (`checkParentSatisfiedContextSlots`, called by
+`src/lib/extension-install-pipeline.ts`); the check calls the same function and says
+`manifest.context-slot-fit` for each conflict. The gate of an installation only warns of
+it, because the pipeline refuses it itself. The import of an agent file does not run this
+gate. The lines of a package with a wrong slot list are not judged: the list has its own
+finding.
 
 **What the import of an agent file asks of the license** (cinatra#7704,
 `packages/extensions/check/src/license-entry.mjs`). The check and the import
@@ -2801,7 +2815,15 @@ agents' declarations of a key that the hold reads. It keeps no word list.
   All are recorded under cinatra#6472, which removes the declared publishing
   steps and core's code that exists only for them. The list only shrinks: an
   item not on it fails, a listed item that is gone fails until its entry is
-  removed, and against the base a new entry fails. A hold read is compared
+  removed, and against the base a new entry fails. One entry is admitted
+  against the base, and the check names it (`ADMITTED_AFTER_LANDING`):
+  `@cinatra-ai/wordpress-agent`, `cinatra/oas.json`, `publishes`, under
+  cinatra#6472. The corrected WordPress agent declares its publishing step
+  since cinatra#7458, after the check landed, so that the publish card stands
+  in front of its write until the hold of cinatra#6468 to cinatra#6470 replaces
+  the declared steps. The declaration switches the confirmation on. The
+  admitted agent still passes only with its entry on the list, and when the
+  declaration goes the entry has to go. Every other new entry fails. A hold read is compared
   with the base together with the agent key it stands for, so a changed
   meaning is a removal plus a new entry. A `cinatra.<key>` read stands for
   its own key, and a read is recorded once.

@@ -38,6 +38,7 @@ import {
   scanOasForLlmBridgeWiring,
   scanOasForUntrustedUrls,
 } from "../../extensions/check/src/agent-flow-structure.mjs";
+import { isPlainObject } from "../../extensions/check/src/agent-flow.mjs";
 
 export { scanOasForLlmBridgeWiring, scanOasForUntrustedUrls };
 
@@ -516,14 +517,16 @@ export function scanOasForStartNodeInputsWithoutRequired(
 ): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
   const visit = (
-    refs: Record<string, Record<string, unknown>>,
+    refs: unknown,
     locationPrefix: string,
   ) => {
+    if (!isPlainObject(refs)) return;
     for (const [id, comp] of Object.entries(refs)) {
+      if (!isPlainObject(comp)) continue;
       const compPath = `${locationPrefix}.${id}`;
       if (comp.component_type === "StartNode") {
         const inputs = Array.isArray(comp.inputs)
-          ? (comp.inputs as Array<Record<string, unknown>>)
+          ? comp.inputs.filter(isPlainObject)
           : [];
         if (inputs.length > 0) {
           const cinatraMeta =
@@ -562,18 +565,11 @@ export function scanOasForStartNodeInputsWithoutRequired(
       }
       // Recurse into nested Flow $referenced_components for lane subflows.
       if (comp.component_type === "Flow") {
-        const nested = comp.$referenced_components as
-          | Record<string, Record<string, unknown>>
-          | undefined;
-        if (nested && typeof nested === "object") {
-          visit(nested, `${compPath}.$referenced_components`);
-        }
+        visit(comp.$referenced_components, `${compPath}.$referenced_components`);
       }
     }
   };
-  const topRefs =
-    (parsed.$referenced_components as Record<string, Record<string, unknown>> | undefined) ?? {};
-  visit(topRefs, "$referenced_components");
+  visit(parsed.$referenced_components, "$referenced_components");
   return findings;
 }
 
