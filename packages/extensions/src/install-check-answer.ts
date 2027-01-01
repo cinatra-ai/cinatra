@@ -66,20 +66,33 @@ export function installCheckAnswer(packageName: string, checked?: InstallCheckWa
   };
 }
 
-/** What an install answers about the check of `packageName` and of the packages installed with it. */
+/**
+ * What an install answers about the check of `packageName` and of the packages installed with it.
+ *
+ * `checks` is in the order of the installs and can name a package more than once: the needed
+ * packages of an upload are installed one after the other, and one can have brought the next.
+ * Each package counts once; a result stands over none, and warnings over a clean result.
+ */
 export function installChecks(packageName: string, checks: readonly PackageCheck[]): InstallChecks {
-  const dependencies = checks.filter((one) => one.packageName !== packageName);
+  const known = (check: InstallCheckAnswer) => (check.state !== "checked" ? 0 : check.total > 0 ? 2 : 1);
+  const dependencies = new Map<string, InstallCheckAnswer>();
+  let asked: InstallCheckAnswer | undefined;
+  for (const { packageName: name, check } of checks) {
+    const before = dependencies.get(name);
+    if (name === packageName) asked = check;
+    else if (!before || known(check) > known(before)) dependencies.set(name, check);
+  }
   const list = (which: (check: InstallCheckAnswer) => boolean): PackageList => {
-    const names = dependencies.filter(({ check }) => which(check)).map((one) => one.packageName);
+    const names = [...dependencies].filter(([, check]) => which(check)).map(([name]) => name);
     return { total: names.length, packageNames: names.slice(0, MOST_LISTED) };
   };
   return {
-    checkWarnings: checks.find((one) => one.packageName === packageName)?.check ?? installCheckAnswer(packageName),
-    ...(dependencies.length > 0
+    checkWarnings: asked ?? installCheckAnswer(packageName),
+    ...(dependencies.size > 0
       ? {
           dependencyCheckWarnings: {
-            withWarnings: list((check) => check.state === "checked" && check.total > 0),
-            withoutResult: list((check) => check.state !== "checked"),
+            withWarnings: list((check) => known(check) === 2),
+            withoutResult: list((check) => known(check) === 0),
           },
         }
       : {}),

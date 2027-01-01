@@ -112,6 +112,19 @@ describe("the answer about the packages installed with it", () => {
     });
   });
 
+  it("counts a package once that was installed twice, by its result and not by the run without one", async () => {
+    const none = { state: "not-checked" as const, sentence: "no result" };
+    const of = (packageName: string, ...all: Array<ReturnType<typeof found> | typeof none>) => all.map((check) => ({ packageName, check }));
+    const checks = [...of("@acme/a", found(1), none), ...of("@acme/b", none, found(2)), ...of("@acme/c", found(1), found(0)), ...of("@acme/d", found(0), none), ...of("@acme/e", none, none), ...of(ROOT, found(3), found(4))];
+    expect((await answerOf()).installChecks(ROOT, checks)).toEqual({
+      checkWarnings: found(4),
+      dependencyCheckWarnings: {
+        withWarnings: { total: 3, packageNames: ["@acme/a", "@acme/b", "@acme/c"] },
+        withoutResult: { total: 1, packageNames: ["@acme/e"] },
+      },
+    });
+  });
+
   it("names 20 at most and says how many there are", async () => {
     const checks = Array.from({ length: 21 }, (_, i) => ({ packageName: `@acme/d${i}`, check: found(1) }));
     expect((await answerOf()).installChecks(ROOT, checks)).toMatchObject({

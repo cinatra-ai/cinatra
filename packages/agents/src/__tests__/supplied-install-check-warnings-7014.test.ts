@@ -102,4 +102,16 @@ describe.each(ROADS)("an install from %s", (_road, install) => {
     expect(result.ok && result.notInstalledDependencies).toHaveLength(1);
     expect(batch.installExtensionWithDependencies.mock.calls.map(([input]) => input.packageName)).toEqual([NEEDED]);
   });
+  it("names a needed package once that an earlier needed package had brought", async () => {
+    needs(edge("@acme/first", "skill", "runtime"), edge(NEEDED, "skill", "runtime"));
+    const again = { state: "not-checked", sentence: "installed already" };
+    batch.installExtensionWithDependencies
+      .mockResolvedValueOnce({ checks: [{ packageName: NEEDED, check: warned }, { packageName: "@acme/first", check: clean }] })
+      .mockResolvedValueOnce({ checks: [{ packageName: NEEDED, check: again }] });
+    expect(await install()).toMatchObject({
+      ok: true,
+      dependencyCheckWarnings: { withWarnings: { total: 1, packageNames: [NEEDED] }, withoutResult: { total: 0, packageNames: [] } },
+    });
+    expect(batch.installExtensionWithDependencies).toHaveBeenCalledTimes(2);
+  });
 });
