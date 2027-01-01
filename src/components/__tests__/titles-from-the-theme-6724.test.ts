@@ -2,18 +2,15 @@
 // components hold the upright type of the default theme; retro.css draws the
 // display face, italic, at weight 800.
 //
-// The first tests read every .ts, .tsx and .css file under src and packages,
-// without tests, declaration files, build output and retro.css. They look for
-// italic type, a weight of 800 or more, the display face and a font stretch:
-//   - as a class token in each string and template text, also in a cn() or
-//     cva() list over several lines and in an @apply;
-//   - as a style property: in a style object, as an attribute of an svg text,
-//     and as a declaration in a stylesheet or in a text that holds CSS. The
-//     short form `font` counts too.
-// They do not know which element is a title, so they hold for every element.
-// ALLOWED names the exceptions. The text of a JSX attribute that is not a class
-// list (a description, a label) is not read, in quotes or as an expression. A
-// value that the code puts together from parts is not seen.
+// The first tests read the .ts, .tsx and .css files under src and packages,
+// without tests, declaration files, build output and retro.css. They read type
+// only where it is written:
+//   - in a class list: className and class, the arguments of cn() and cva(),
+//     class="..." in HTML text, and @apply;
+//   - in a style property: fontStyle, fontWeight, font, fontFamily,
+//     fontStretch and fontVariationSettings, and a declaration of a stylesheet.
+// A constant of the same file counts where it is used. No other string is read.
+// ALLOWED names the exceptions.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -41,118 +38,119 @@ const ALLOWED: Record<string, { finds: Record<string, number>; why: string }> = 
   },
 };
 
-/** The class tokens of a text. A `=`, a quote or a `>` in brackets belongs to its token. */
-function tokensOf(text: string): string[] {
-  const tokens = [""];
-  let depth = 0;
-  for (const sign of text) {
-    if (/\s/.test(sign) || (depth === 0 && /["'`<>=;]/.test(sign))) {
-      tokens.push("");
-      depth = 0;
-      continue;
-    }
-    if (sign === "[" || sign === "(") depth += 1;
-    else if (sign === "]" || sign === ")") depth = Math.max(0, depth - 1);
-    tokens[tokens.length - 1] += sign;
-  }
-  return tokens.filter(Boolean);
+/** True when a style property has a value that belongs to the theme. */
+function isThemeType(property: string, value: string): boolean {
+  const style = /(?<![\w-])(?:italic|oblique)(?![\w-])/.test(value);
+  const weight = /(?<![\w.-])(?:[89]\d\d|1000|bolder)(?![\w.%-])|--font-weight-(?:extrabold|black)\b/.test(value);
+  const face = /--font-(?:pack-)?display\b/.test(value);
+  if (property === "font-style") return style;
+  if (property === "font-weight") return weight;
+  if (property === "font-family") return face;
+  return property === "font" ? style || weight || face : /^font-(?:stretch|variation-settings)$/.test(property);
 }
 
-/** The class without its variants (`md:`, `[&_h1]:`) and without `!`. */
-function bareClass(token: string): string {
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < token.length; i += 1) {
-    const sign = token[i];
-    if (sign === "[" || sign === "(") depth += 1;
-    else if (sign === "]" || sign === ")") depth -= 1;
-    else if (sign === ":" && depth === 0 && token[i + 1] !== "/") start = i + 1;
-  }
-  return token.slice(start).replace(/^!|!$/g, "");
+/** The classes of a list that set such a type, without their variants (`md:`, `[&_h1]:`). */
+function findsOfClasses(list: string): string[] {
+  return list.split(/\s+/).flatMap((token) => {
+    const [, name, value, property, text] =
+      /(?:^|:)!?(italic|oblique|font-(?:display|extrabold|black)|font-stretch-\S+|font-[[(](\S+)[\])]|\[(font[a-z-]*):(\S+)\])!?$/.exec(token) ?? [];
+    if (!name) return [];
+    const bracket = value ?? text;
+    return bracket === undefined || isThemeType(property ?? "font", bracket.replaceAll("_", " ")) ? [name] : [];
+  });
 }
 
-const HEAVY = /^(?:[89]\d\d|1000|bolder)$/;
-const DISPLAY = /--font-(?:pack-)?display\b/;
-
-/** True when a declaration sets the type that belongs to the theme. */
-function isThemeDeclaration(property: string, value: string): boolean {
-  const words = value.replace(/!important/, "").split(/[\s_/,]+/).filter(Boolean);
-  if (property === "font-style") return words.some((word) => /^(?:italic|oblique)$/.test(word));
-  if (property === "font-weight") return words.some((word) => HEAVY.test(word));
-  if (property === "font-family") return DISPLAY.test(value);
-  if (property === "font") return DISPLAY.test(value) || words.some((word) => /^(?:italic|oblique)$/.test(word) || HEAVY.test(word));
-  return property === "font-stretch" || property === "font-variation-settings";
-}
-
-function isThemeClass(token: string): boolean {
-  const name = bareClass(token);
-  const declaration = /^\[([a-z-]+):(.*)\]$/.exec(name);
-  return (
-    /^(?:italic|oblique|font-display|font-extrabold|font-black|font-stretch-.+)$/.test(name) ||
-    /^font-\[(?:weight:)?(?:[89]\d\d|1000)\]$/.test(name) ||
-    (/^font-[[(]/.test(name) && DISPLAY.test(name)) ||
-    (declaration !== null && isThemeDeclaration(declaration[1]!, declaration[2]!))
-  );
-}
-
-/** Each find of a stylesheet, as `property: value` or as the class of an @apply. */
+/** The finds of a stylesheet: `property: value`, or the class of an @apply. */
 function findsOfCss(css: string): string[] {
-  return css
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .split(/[{};]/)
-    .flatMap((part) => {
-      const apply = /^\s*@apply\s+([\s\S]+)$/.exec(part);
-      if (apply) return tokensOf(apply[1]!).filter(isThemeClass).map(bareClass);
-      const declaration = /^\s*(font[a-z-]*)\s*:\s*([\s\S]+?)\s*$/.exec(part);
-      return declaration && isThemeDeclaration(declaration[1]!, declaration[2]!) ? [`${declaration[1]}: ${declaration[2]}`] : [];
-    });
+  return css.replace(/\/\*[\s\S]*?\*\//g, "").split(/[{};]/).flatMap((part) => {
+    const [, name, value] = /^\s*(@apply|font[a-z-]*)\s*:?\s*([\s\S]+?)\s*$/.exec(part) ?? [];
+    if (!name || !value) return [];
+    if (name === "@apply") return findsOfClasses(value);
+    return isThemeType(name, value) ? [`${name}: ${value}`] : [];
+  });
 }
 
-const cssName = (name: string) => name.replace(/^["']|["']$/g, "").replace(/[A-Z]/g, (sign) => `-${sign.toLowerCase()}`);
-const isFontProperty = (name: string) => /^font(?:-(?:style|weight|family|stretch|variation-settings))?$/.test(name);
+const CLASS_CALL = /^(?:cn|cx|clsx|cva|tv|twMerge|twJoin)$/;
 
-/** Each find of one source text, by its class token or style property. */
-function findsOf(source: string, fileName: string): string[] {
-  const finds: string[] = [];
+/** All nodes of a source text, and a function that gives the strings that a value can be. */
+function parse(source: string, fileName: string) {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
-
-  /** The value of a style property: each text and number in it, so both sides of a condition. */
-  const readValue = (property: string, node: ts.Node): void => {
-    const value = ts.isStringLiteralLike(node) || ts.isNumericLiteral(node) || ts.isTemplateLiteralToken(node) ? node.text : null;
-    if (value !== null && isThemeDeclaration(property, value)) finds.push(property);
-    ts.forEachChild(node, (child) => readValue(property, child));
-  };
-
-  /** `reads` is false in an attribute that holds no class list: a text there is words for a person. */
-  const visit = (node: ts.Node, reads: boolean): void => {
-    let inside = reads;
-    if (ts.isJsxAttribute(node)) {
-      const name = cssName(node.name.getText(file));
-      if (isFontProperty(name) && node.initializer) return readValue(name, node.initializer);
-      inside = /class/i.test(name);
-    } else if (ts.isPropertyAssignment(node) && !ts.isComputedPropertyName(node.name)) {
-      const name = cssName(node.name.getText(file));
-      if (isFontProperty(name)) return readValue(name, node.initializer);
-      if (/class/i.test(name)) inside = true;
-    } else if (ts.isBinaryExpression(node) && ts.isPropertyAccessExpression(node.left)) {
-      const name = cssName(node.left.name.text);
-      if (isFontProperty(name) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) return readValue(name, node.right);
-    } else if (ts.isFunctionLike(node) || ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) {
-      inside = true;
-    } else if (ts.isCallExpression(node) && /^(?:cn|cx|clsx|cva|tv|twMerge|twJoin)$/.test(node.expression.getText(file))) {
-      inside = true;
+  const nameOf = (node: ts.Node | undefined) => node?.getText(file).replace(/["']/g, "") ?? "";
+  const nodes: ts.Node[] = [];
+  // The constants of the file: `TITLE`, and `SIZE.lg` for each entry of an object.
+  const constants = new Map<string, ts.Node[]>();
+  const keep = (name: string, node: ts.Node) => constants.set(name, [...(constants.get(name) ?? []), node]);
+  const collect = (node: ts.Node): void => {
+    nodes.push(node);
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      let value = node.initializer;
+      while (ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) value = value.expression;
+      keep(nameOf(node.name), value);
+      const entries = ts.isObjectLiteralExpression(value) ? value.properties.filter(ts.isPropertyAssignment) : [];
+      for (const entry of entries) keep(`${nameOf(node.name)}.${nameOf(entry.name)}`, entry.initializer);
     }
-    if (reads && (ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node))) {
-      const css = node.text.replace(/style="([^"]*)"/g, "{$1}");
-      finds.push(...findsOfCss(css));
-      // A declaration is counted above; its words are no class tokens.
-      const words = css.replace(/(^|[\s{;])font[a-z-]*\s*:[^;{}]*/g, "$1");
-      finds.push(...tokensOf(words).filter(isThemeClass).map(bareClass));
-    }
-    ts.forEachChild(node, (child) => visit(child, inside));
+    ts.forEachChild(node, collect);
   };
-  visit(file, true);
-  return finds;
+  collect(file);
+
+  /** `seen` holds the nodes that are read already. */
+  const stringsOf = (node: ts.Node | undefined, seen: Set<ts.Node>): string[] => {
+    if (!node || seen.has(node) || ts.isTypeNode(node) || ts.isBlock(node)) return [];
+    seen.add(node);
+    const all = (parts: readonly (ts.Node | undefined)[]) => parts.flatMap((part) => stringsOf(part, seen));
+    if (ts.isStringLiteralLike(node) || ts.isNumericLiteral(node)) return [node.text];
+    if (ts.isTemplateExpression(node)) return [textOf(node), ...all(node.templateSpans.map((span) => span.expression))];
+    if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) return all(constants.get(nameOf(node)) ?? []);
+    if (ts.isElementAccessExpression(node)) return all([node.expression]);
+    if (ts.isPropertyAssignment(node)) return /^(?:default|compound)Variants$/.test(nameOf(node.name)) ? [] : all([node.initializer]);
+    // A condition and a comparison are no value.
+    if (ts.isConditionalExpression(node)) return all([node.whenTrue, node.whenFalse]);
+    if (ts.isBinaryExpression(node)) {
+      const sign = nameOf(node.operatorToken);
+      return sign === "&&" ? all([node.right]) : ["||", "??", "+"].includes(sign) ? all([node.left, node.right]) : [];
+    }
+    if (ts.isCallExpression(node)) {
+      // In cn({ italic: open }) the name is the class. In [...].join(" ") the list is before the dot.
+      const names = node.arguments.filter(ts.isObjectLiteralExpression).flatMap((part) => part.properties.map((entry) => nameOf(entry.name)));
+      if (CLASS_CALL.test(nameOf(node.expression))) return [...all(node.arguments), ...names];
+      return ts.isPropertyAccessExpression(node.expression) ? all([node.expression.expression]) : [];
+    }
+    return all(node.getChildren(file));
+  };
+  return { nodes, nameOf, stringsOf };
+}
+
+/** The text of a string. In a template the number of each expression is in its place. */
+const textOf = (node: ts.Node) =>
+  ts.isTemplateExpression(node)
+    ? node.head.text + node.templateSpans.map((span, at) => `\${${at}}${span.literal.text}`).join("")
+    : ts.isStringLiteralLike(node) ? node.text : "";
+
+/** The finds of a source text, by class or by style property. */
+function findsOf(source: string, fileName: string): string[] {
+  const { nodes, nameOf, stringsOf } = parse(source, fileName);
+  const seen = new Set<ts.Node>();
+  const classes = (node: ts.Node | undefined) => stringsOf(node, seen).flatMap(findsOfClasses);
+  return nodes.flatMap((node) => {
+    if (ts.isCallExpression(node)) return CLASS_CALL.test(nameOf(node.expression)) ? classes(node) : [];
+    if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) {
+      const spans = ts.isTemplateExpression(node) ? node.templateSpans : [];
+      return [...textOf(node).matchAll(/\bclass="([^"]*)"/g)].flatMap(([, list]) => [
+        ...findsOfClasses(list!),
+        ...[...list!.matchAll(/\$\{(\d+)\}/g)].flatMap(([, at]) => classes(spans[Number(at)]?.expression)),
+      ]);
+    }
+    const assigns = ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left);
+    const [name, value] =
+      ts.isJsxAttribute(node) || ts.isPropertyAssignment(node) ? [nameOf(node.name), node.initializer]
+      : ts.isShorthandPropertyAssignment(node) ? [nameOf(node.name), node.name]
+      : assigns ? [(node.left as ts.PropertyAccessExpression).name.text, node.right]
+      : [""];
+    if (/class(?:names?|es)?$/i.test(name)) return classes(value);
+    const property = name.replace(/[A-Z]/g, (sign) => `-${sign.toLowerCase()}`);
+    if (!/^font(?:-(?:style|weight|family|stretch|variation-settings))?$/.test(property)) return [];
+    return stringsOf(value, seen).filter((text) => isThemeType(property, text)).map(() => property);
+  });
 }
 
 function sourceFiles(dir: string): string[] {
@@ -181,72 +179,70 @@ describe("the source files and stylesheets of src and packages", () => {
     expect(found).toEqual(Object.fromEntries(Object.entries(ALLOWED).map(([path, { finds }]) => [path, finds])));
   }, 60_000);
 
-  it.each([
-    ["a class list", '<h1 className="font-display text-lg" />', ["font-display"]],
-    ["a cn() list over several lines", 'const a = <h2 className={cn(\n  "min-w-0",\n  open &&\n    "font-extrabold italic",\n)} />;', ["font-extrabold", "italic"]],
-    ["a constant", 'const TITLE = "text-lg md:italic";', ["italic"]],
-    ["a template text", "const a = `<h1 class=\"${size} font-black\">`;", ["font-black"]],
-    ["a bracket class", 'const a = cn("font-[850] [font-style:italic] [&_h1]:font-[family-name:var(--font-display)]");', ["font-[850]", "[font-style:italic]", "font-[family-name:var(--font-display)]"]],
-    ["the short form in a bracket class", 'const a = cn("[font:italic_600_1rem/1_serif]");', ["[font:italic_600_1rem/1_serif]"]],
-    ["a variant with a =", 'const a = cn("data-[state=active]:font-extrabold aria-[sort=\'up\']:italic [&>h1]:font-black");', ["font-extrabold", "italic", "font-black"]],
-    ["a style object", 'const a = <h1 style={{ fontStyle: "italic", fontWeight: 800 }} />;', ["font-style", "font-weight"]],
-    ["both sides of a condition", "const a = { fontWeight: open ? 600 : 900 };", ["font-weight"]],
-    ["the short form in a style object", 'const a = { font: "italic 600 1rem serif" };', ["font"]],
-    ["a style that the code sets", 'title.style.fontStyle = "italic";', ["font-style"]],
-    ["an svg text", '<text fontStyle="italic" fontWeight={800} />', ["font-style", "font-weight"]],
-    ["a text that holds CSS", 'const a = `h1 { font-weight: 800 } <p style="font-style: italic">`;', ["font-weight: 800", "font-style: italic"]],
-    ["a class list in the object of another attribute", '<Card titleProps={{ className: "italic" }} icon={<b className="font-black" />} draw={() => cn("oblique")} />', ["italic", "font-black", "oblique"]],
-    ["not: other type", '<h1 className="font-sans font-semibold not-italic italic-overhang-safe" style={{ fontWeight: 600, fontFamily: "var(--font-sans)" }} />', []],
-    ["not: words in quotes", '<h1 title="burgundy italic 800" />', []],
-    ["not: words in an expression", '<h1 title={"burgundy italic"} aria-label={open ? `italic ${name}` : "oblique"} />', []],
-  ])("the reader finds the type in %s", (_name, source, finds) => {
+  it.each<[source: string, finds: string[]]>([
+    // Class lists.
+    ['<h1 className="font-display text-lg" />', ["font-display"]],
+    ['<Card titleClassName="italic" parts={{ className: "font-black" }} />', ["italic", "font-black"]],
+    ['cn(\n  "min-w-0",\n  open &&\n    "font-extrabold italic",\n)', ["font-extrabold", "italic"]],
+    ['const title = "text-lg font-black"; const a = <h1 className={cn("min-w-0", title)} />;', ["font-black"]],
+    ['const SIZE = { sm: "text-sm", lg: "font-extrabold" } as const; cn(SIZE[size]);', ["font-extrabold"]],
+    ['cva("oblique", { variants: { size: { lg: "font-black" } }, defaultVariants: { size: "italic" } })', ["oblique", "font-black"]],
+    ["cn({ italic: open })", ["italic"]],
+    ['<Link className={({ isActive }) => (isActive ? "italic" : "")} />', ["italic"]],
+    ['<h1 className={["text-lg", "italic"].join(" ")} />', ["italic"]],
+    ['<h1 className={`text-lg italic ${open ? "font-black" : ""}`} />', ["italic", "font-black"]],
+    ['const LIST = "italic"; const a = `<h1 class="${LIST} font-black">`;', ["font-black", "italic"]],
+    ['cn("md:italic [&>h1]:font-black data-[state=active]:font-extrabold aria-[sort=\'up\']:oblique")', ["italic", "font-black", "font-extrabold", "oblique"]],
+    ['cn("font-[900] font-[var(--font-weight-black)] font-(--font-weight-extrabold)")', ["font-[900]", "font-[var(--font-weight-black)]", "font-(--font-weight-extrabold)"]],
+    ['cn("[font-style:italic] [font:italic_600_1rem/1_serif]")', ["[font-style:italic]", "[font:italic_600_1rem/1_serif]"]],
+    ['cn("[&_h1]:font-[family-name:var(--font-display)]")', ["font-[family-name:var(--font-display)]"]],
+    // Style properties.
+    ['<h1 style={{ fontStyle: "italic", fontWeight: 800 }} />', ["font-style", "font-weight"]],
+    ['<h1 style={{ fontWeight: open ? 600 : "var(--font-weight-extrabold)" }} />', ["font-weight"]],
+    ['const TITLE = { fontWeight: "var(--font-weight-black)" }; const a = <h1 style={{ ...TITLE, color }} />;', ["font-weight"]],
+    ['const fontWeight = "bolder"; const a = { fontWeight };', ["font-weight"]],
+    ['const a = { font: "italic 600 1rem serif" };', ["font"]],
+    ['<text fontStyle="oblique" fontWeight={900} />', ["font-style", "font-weight"]],
+    ['title.style.fontStyle = "italic";', ["font-style"]],
+    // Correct code: other type, and the words in other strings.
+    ['<h1 className="font-sans font-semibold not-italic italic-overhang-safe font-[650]" />', []],
+    ['<h1 style={{ font: "600 1rem serif", fontWeight: "var(--font-weight-semibold)", fontFamily: "var(--font-sans)" }} />', []],
+    ['const a = { value: "italic", label: "italic text" };', []],
+    ['type Mark = "bold" | "italic";', []],
+    ['editor.isActive("italic")', []],
+    ['<b className={editor.isActive("italic") ? "bg-muted" : ""} />', []],
+    ['const MARK = { value: "italic", list: "underline" }; cn(MARK.list, MARK.value === mark ? "px-1" : "px-2");', []],
+    ['cn(mark === "italic" && "underline", toggleVariants({ mark: "italic" }))', []],
+    ['<h1 title="burgundy italic 800" aria-label={open ? `italic ${name}` : "oblique"} />', []],
+  ])("%s", (source, finds) => {
     expect(findsOf(source, "sample.tsx")).toEqual(finds);
   });
 
-  it("the reader finds the type in a stylesheet", () => {
-    const css = `
-      /* font-style: italic */
-      h1 { font-style: italic; font-weight: 800 }
-      @media (width > 1px) { h2 { font: oblique 1rem serif; &:hover { font-weight: bolder } } }
-      h3 { font-family: var(--font-display, serif); font-stretch: 110%; @apply text-lg md:italic; }
-      h4 { font-weight: 600; font-family: var(--font-sans); --font-display: serif }`;
-    expect(findsOfCss(css)).toEqual([
-      "font-style: italic",
-      "font-weight: 800",
-      "font: oblique 1rem serif",
-      "font-weight: bolder",
-      "font-family: var(--font-display, serif)",
-      "font-stretch: 110%",
-      "italic",
-    ]);
+  it.each<[css: string, finds: string[]]>([
+    ["h1 { font-style: italic; font-weight: 800 }", ["font-style: italic", "font-weight: 800"]],
+    ["h1 { font-weight: var(--font-weight-extrabold); &:hover { font-weight: var(--font-weight-black) } }", ["font-weight: var(--font-weight-extrabold)", "font-weight: var(--font-weight-black)"]],
+    ["@media (width > 1px) { h2 { font: oblique 1rem serif; font-weight: bolder } }", ["font: oblique 1rem serif", "font-weight: bolder"]],
+    ["h3 { font-family: var(--font-display, serif); font-stretch: 110%; @apply text-lg md:italic; }", ["font-family: var(--font-display, serif)", "font-stretch: 110%", "italic"]],
+    ["/* font-style: italic */ h4 { font-style: normal; font-weight: 600; font-family: var(--font-sans); --font-display: serif }", []],
+  ])("%s", (css, finds) => {
+    expect(findsOfCss(css)).toEqual(finds);
   });
 });
 
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 
+const TYPE_CLASS = /^(?:font|leading|tracking)-|^(?:not-)?italic$|^text-(?!(?:muted-)?foreground$|center$|balance$)/;
+
 /** Each element of a file that has the attribute, with the classes of its list that set the type. */
 function typeOfElements(path: string, attribute: string, value: string): string[] {
-  const file = ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest, true);
-  const found: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-      const attributes = new Map(node.attributes.properties.filter(ts.isJsxAttribute).map((entry) => [entry.name.getText(file), entry.initializer]));
-      const mark = attributes.get(attribute);
-      if (mark && ts.isStringLiteral(mark) && mark.text === value) {
-        const classes: string[] = [];
-        const collect = (part: ts.Node): void => {
-          if (ts.isStringLiteralLike(part)) classes.push(...tokensOf(part.text));
-          ts.forEachChild(part, collect);
-        };
-        const list = attributes.get("className");
-        if (list) collect(list);
-        found.push(classes.filter((name) => /^(?:font|leading|tracking)-|^(?:not-)?italic$|^text-(?!(?:muted-)?foreground$|center$|balance$)/.test(bareClass(name))).join(" "));
-      }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(file);
-  return found;
+  const { nodes, nameOf, stringsOf } = parse(read(path), path);
+  return nodes.filter(ts.isJsxAttributes).flatMap((node) => {
+    const attributes = new Map(node.properties.filter(ts.isJsxAttribute).map((entry) => [nameOf(entry.name), entry.initializer]));
+    const mark = attributes.get(attribute);
+    if (!mark || !ts.isStringLiteral(mark) || mark.text !== value) return [];
+    const classes = stringsOf(attributes.get("className"), new Set()).flatMap((list) => list.split(/\s+/));
+    return [classes.filter((name) => TYPE_CLASS.test(name.replace(/^.*:/, ""))).join(" ")];
+  });
 }
 
 /** Each title outside the page header: its file, and the type of each element that draws it. An empty text is the type of the stock part (the title of a dialog, the initials of an avatar). */
