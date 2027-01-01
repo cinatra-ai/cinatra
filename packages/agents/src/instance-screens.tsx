@@ -2554,7 +2554,6 @@ export async function SetupScreen({
     ...settledGateSelectionSteps,
     ...auditSelectionSteps,
     ...optionalStepFailureSelectionSteps,
-    // The finished declared steps follow the same rule: the page's rail draws their rows.
   ];
 
   /**
