@@ -200,11 +200,44 @@ describe("the hints of the service", () => {
     expect(await checkWithHints({ bytes: sample() }, { ...options, timeLimitMs: 6_000 })).toEqual({ ...checked, hints: [1] });
   });
 
-  it("are left out where no time is left", async () => {
+  /** The answer and the log of a run whose clock stands still until the check or the copy moves it. */
+  async function timed({ checkedAt = 0, copiedAt = checkedAt, copy = (view) => new Uint8Array(view) }) {
+    let time = 0;
+    let copies = 0;
     const logged = [];
-    const answer = await checkWithHints({ bytes: sample() }, { check: async () => checked, worker: worker(posts), timeLimitMs: 0, log: (line) => logged.push(line) });
-    expect(answer).toEqual(checked);
-    expect(logged).toEqual(["The hints had no time left."]);
+    const check = async () => {
+      time = checkedAt;
+      return checked;
+    };
+    const copying = (view) => {
+      copies += 1;
+      time = copiedAt;
+      return copy(view);
+    };
+    const options = { check, worker: worker(posts), timeLimitMs: 10_000, now: () => time, copy: copying, log: (line) => logged.push(line) };
+    return { answer: await checkWithHints({ bytes: sample() }, options), logged, copies };
+  }
+  const noTime = ["The hints had no time left."];
+
+  it("are left out, with no copy made, where no time is left after the check", async () => {
+    expect(await timed({ checkedAt: 10_000 })).toEqual({ answer: checked, logged: noTime, copies: 0 });
+  });
+
+  it("are left out where the copy takes longer than what is left", async () => {
+    expect(await timed({ checkedAt: 9_000, copiedAt: 10_001 })).toEqual({ answer: checked, logged: noTime, copies: 1 });
+  });
+
+  it("give the thread only what is left after the copy", async () => {
+    // One millisecond is left, and no thread answers within it.
+    const stopped = ["The hints answered stopped-after-20-seconds."];
+    expect(await timed({ checkedAt: 9_000, copiedAt: 9_999 })).toEqual({ answer: checked, logged: stopped, copies: 1 });
+  });
+
+  it("are left out where the package cannot be copied", async () => {
+    const copy = () => {
+      throw new RangeError("secret text of the package");
+    };
+    expect(await timed({ copy })).toEqual({ answer: checked, logged: ["The hints answered could-not-run."], copies: 1 });
   });
 
   it("run in a thread with a heap limit of their own", async () => {

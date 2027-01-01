@@ -2,33 +2,45 @@
 // (packages/extensions/check/src/submission-hints.mjs). They stand beside the findings, never
 // among them: no state, finding or verdict depends on them.
 //
-// They run in a thread of their own with a heap limit and the time that the check has left of
-// the run. Where they fail or do not finish, the answer has no `hints` and the check still counts.
-// The time that is left is taken before the package is copied to that thread: the copy, a few
-// milliseconds as for the run of the check, comes on top of it.
+// They run in a thread of their own with a heap limit and what is left of the time of the run
+// after the check and after the copy of the package for that thread. Where they fail, do not
+// finish or have no time left, the answer has no `hints` and the check still counts.
 
-import { RUN_TIME_LIMIT_MS } from "../../packages/extensions/check/src/run-check.mjs";
-import { superviseRun } from "../../packages/extensions/check/src/run-supervisor.mjs";
+import { Worker } from "node:worker_threads";
+import { HEAP_LIMIT_MB, RUN_TIME_LIMIT_MS, superviseThread } from "../../packages/extensions/check/src/supervise.mjs";
 import { checkPackage } from "./imports.mjs";
 
 const WORKER = new URL("./hints-worker.mjs", import.meta.url);
-const HEAP_LIMIT_MB = 512;
+const NO_TIME = "The hints had no time left.";
 
 /** As `checkPackage`, with `hints` beside the findings of a checked package. */
-export async function checkWithHints({ bytes }, { check = checkPackage, timeLimitMs = RUN_TIME_LIMIT_MS, worker = WORKER, log = console.error } = {}) {
-  const began = performance.now();
+export async function checkWithHints(
+  { bytes },
+  { check = checkPackage, timeLimitMs = RUN_TIME_LIMIT_MS, worker = WORKER, log = console.error, now = () => performance.now(), copy = (view) => new Uint8Array(view) } = {},
+) {
+  const endsAt = now() + timeLimitMs;
   const result = await check({ bytes });
   if (result.state !== "checked") return result;
-  const leftMs = timeLimitMs - (performance.now() - began);
-  if (leftMs <= 0) {
-    // Nothing is copied and no thread is made.
-    log("The hints had no time left.");
+  /** The answer of the check alone, and why in the log. */
+  const alone = (line) => {
+    log(line);
     return result;
+  };
+  // Nothing is copied.
+  if (endsAt - now() <= 0) return alone(NO_TIME);
+  let data;
+  try {
+    data = copy(bytes);
+  } catch {
+    return alone("The hints answered could-not-run.");
   }
-  // The supervisor of a run: what its worker posts stands in `findings`.
-  const run = await superviseRun({ bytes }, { timeoutMs: leftMs, heapMb: HEAP_LIMIT_MB, worker });
+  // Asked again: the copy takes its time too, and the thread gets only what is left after it.
+  const leftMs = endsAt - now();
+  if (leftMs <= 0) return alone(NO_TIME);
+  const options = { workerData: { bytes: data }, transferList: [data.buffer], resourceLimits: { maxOldGenerationSizeMb: HEAP_LIMIT_MB } };
+  // The supervisor of a thread: what the worker posts stands in `findings`.
+  const run = await superviseThread(() => () => new Worker(worker, options), { timeoutMs: leftMs });
   if (run.state === "checked") return { ...result, hints: run.findings };
   // The state alone: a reason can quote the package.
-  log(`The hints answered ${run.state}.`);
-  return result;
+  return alone(`The hints answered ${run.state}.`);
 }
