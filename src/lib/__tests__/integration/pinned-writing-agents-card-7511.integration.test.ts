@@ -486,7 +486,11 @@ const SAMPLE_READS: Record<string, (words: string) => Values> = {
   }),
 };
 
-/** One output of a step: a template and a check program run as written; the other kinds named above answer a sample. */
+/** The field of an input given back that the route writes the call's id over. */
+const writtenOver = (named: unknown) => typeof named === "string" ? named : "id";
+
+/** One output of a step: a template and a check program run as written, and a field the route gives back is the step's
+ * own written input; what the other kinds would answer is a sample. */
 function made(flow: Flow, part: Part, output: string, words: string): unknown {
   const unread = (what: string) => new Error(`${nameOf(part)}.${output}: ${what}, which this test cannot read`);
   if (part.component_type === "PluginExtractNode") {
@@ -509,7 +513,23 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
   if (!["StartNode", "ApiNode", "InputMessageNode", "FlowNode"].includes(part.component_type ?? "")) {
     throw unread(`a value from a ${part.component_type}`);
   }
-  const sample = SAMPLE_READS[passedCall(part)?.tool ?? ""]?.(words);
+  const call = passedCall(part);
+  if (call) {
+    const { result_input_passthrough: echoes, result_id_field: saved } = dataOf(part);
+    // Where the route gives a step's input back, that settles every field but the id's, and but the review targets
+    // a connector's tool files.
+    if (echoes === true && output !== writtenOver(saved)
+      && !(call.tool === "extension_tool" && output === "reviewTargets")) {
+      const echoed = call.tool === "objects_save" ? call.input?.rawData : call.input;
+      if (echoed && typeof echoed === "object" && Object.hasOwn(echoed, output)) {
+        return render((echoed as Values)[output], handed(flow, part, words));
+      }
+      const written = part.outputs?.find(p => p.title === output)?.default;
+      if (written === undefined) throw unread("an output the input given back does not contain");
+      return written;
+    }
+  }
+  const sample = SAMPLE_READS[call?.tool ?? ""]?.(words);
   if (sample && output in sample) return sample[output];
   // A step's outputs as the product reads them: its own list, and for a step that holds a flow without one, that flow's.
   const holds = part.component_type === "FlowNode";
@@ -581,8 +601,7 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page
     const list = input?.[field];
     // The route writes the call's own id over one field of the input it gives back, `id` where the step names none. An
     // artifacts read answers no id, so a row that takes that field would get nothing.
-    const overwritten = typeof saved === "string" ? saved : "id";
-    if (echoes !== true || field === overwritten || !Array.isArray(list) || list.length !== 1) throw unread;
+    if (echoes !== true || field === writtenOver(saved) || !Array.isArray(list) || list.length !== 1) throw unread;
     const item = list[0] as Partial<Item> | null;
     const id = slot(input?.artifactId), revision = slot(item?.representationRevisionId);
     if (!id || slot(item?.artifactId) !== id || !revision) throw unread;
@@ -925,6 +944,30 @@ it("takes the written default of a flow input from the flow, for the start of a 
     .toEqual(["draft", 5, "", "42", "42", "none"]);
   // A later step answers for itself, whatever a flow input of the same name holds.
   expect(at("read", "mode")).toBe("42");
+});
+
+it("takes a field the route gives back from the step's own input, not from a sample", () => {
+  const echo = (tool: string, input: Record<string, unknown>, more: object = {}, outputs: Port[] = []): Part => ({
+    ...passing(tool, input), inputs: [{ title: "id", default: "a-7" }, { title: "mode" }], outputs,
+    data: { tool, input, result_input_passthrough: true, ...more } });
+  const text = (...titles: string[]): Port[] => titles.map(title => ({ title, type: "string" }));
+  const flow = madeUpFlow({
+    form: template("{{ x | tojson }}", "draft"),
+    gather: echo("artifacts_get", { mode: "{{ mode }}", reviewTargets: '[{"artifactId": "{{ id }}"}]', ok: "{{ id }}" },
+      { result_id_field: "ok" },
+      [...text("mode", "reviewTargets", "ok", "gone"), { title: "kept", type: "string", default: "stays" }]),
+    saved: echo("objects_save", { rawData: { senderName: "{{ mode }}" } }, { result_id_field: "campaignId" },
+      text("senderName", "campaignId")),
+    named: echo("note_read", { id: "{{ id }}" }, {}, text("id")),
+    filed: echo("extension_tool", { reviewTargets: "written" }, {}, text("reviewTargets")),
+    plain: { ...passing("note_read", { mode: "{{ mode }}" }), inputs: [{ title: "mode" }], outputs: text("mode") },
+  }, [["form", "output", "gather", "mode"], ["form", "output", "saved", "mode"]]);
+  const read = (step: string, output: string) => made(flow, flow.$referenced_components[step]!, output, "w");
+  expect(["reviewTargets", "mode", "ok", "kept"].map(output => read("gather", output)))
+    .toEqual(['[{"artifactId": "a-7"}]', '"draft"', "42", "stays"]);
+  expect(() => read("gather", "gone")).toThrow("an output the input given back does not contain");
+  expect([read("saved", "senderName"), read("saved", "campaignId")]).toEqual(['"draft"', "42"]);
+  expect([read("named", "id"), read("filed", "reviewTargets"), read("plain", "mode")]).toEqual(["42", "42", "42"]);
 });
 
 it("keeps the ordinary item of an items row that no filing step fills, beside a filed one", () => {
