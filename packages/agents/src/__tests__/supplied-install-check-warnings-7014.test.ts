@@ -12,6 +12,7 @@ const SHA = "e".repeat(40);
 const state = vi.hoisted(() => ({ packageJson: "", dependencyRows: [] as Array<Record<string, unknown>> }));
 
 vi.mock("@/lib/auth-session", () => ({
+  getAuthSession: vi.fn(async () => ({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } })),
   requireAdminSession: vi.fn(async () => ({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } })),
   isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
@@ -52,11 +53,12 @@ vi.mock("@/lib/extension-install-batch", () => ({
   fetchRegistryExtensionSummary: async (packageName: string) => ({ resolvedVersion: "1.0.0", kind: "skill", manifest: { name: packageName } }),
 }));
 
-import { installSuppliedArchiveAction, installSuppliedRepositoryAction } from "../supplied-install-actions";
+import { installSuppliedRepositoryAction } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 
 const accessTarget = { level: "organization", id: "org-1" };
 const ROADS = [
-  ["an uploaded archive", () => installSuppliedArchiveAction({ zipBase64: Buffer.from("zip").toString("base64"), accessTarget })],
+  ["an uploaded archive", () => installThroughRoute({ zipBase64: Buffer.from("zip").toString("base64"), accessTarget })],
   ["a repository", () => installSuppliedRepositoryAction({ repoUrl: "https://github.com/example/thing", ref: "main", pin: { resolvedSha: SHA, contentDigest: DIGEST }, accessTarget })],
 ] as const;
 
