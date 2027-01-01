@@ -507,8 +507,8 @@ function scanForInternalA2aAgentMisuse(
           code: "OAS-RUNTIME-008",
           severity: "blocker",
           message:
-            `A2AAgent "${id}" at ${path} targets an internal URL (` +
-            `${agentUrl || "<empty agent_url>"}). A2A is the cross-instance/` +
+            `A2AAgent "${id}" at ${path} targets an internal URL in its ` +
+            `agent_url. A2A is the cross-instance/` +
             `external protocol; internal sub-agent composition must use ` +
             `FlowNode subflow inlining (the email-outreach-agent pattern) ` +
             `or a deterministic MCP primitive. wayflowcore's ` +

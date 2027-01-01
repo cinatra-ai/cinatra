@@ -251,6 +251,40 @@ describe("imports of a finished package", () => {
   });
 });
 
+describe("a package in which a key or a password was found", () => {
+  // A made-up password, put together here, that is also the name of a missing file.
+  it("has no name of its imports quoted", async () => {
+    const value = ["q7Bz", "93Lw"].join("");
+    const url = ["postgres", "://reader:", value, "@db.made-up.net/x"].join("");
+    const answer = await checkPackage({ bytes: packed({ "package.json": manifest({ files: ["register.mjs", "a.txt"] }), "register.mjs": `import "./lib/${value}.mjs";`, "a.txt": url }) });
+    expect(answer.state, answer.reason).toBe("checked");
+    expect(answer.findings.map((finding) => finding.rule)).toContain("secrets.key-in-package");
+    expect(JSON.stringify(answer.findings)).not.toContain(value);
+  });
+
+  it("is told of the other rules only their rule and severity by the check service", async () => {
+    const value = ["q7Bz", "93Lw"].join("");
+    const said = [value.toUpperCase(), Buffer.from(value).toString("base64")];
+    const url = ["postgres", "://reader:", value, "@db.made-up.net/x"].join("");
+    const answer = await checkPackage({ bytes: packed({ "package.json": manifest({ files: ["a.txt"], dependencies: { [said[0]]: "1.0.0" } }, { serverEntry: `./${said[1]}.mjs` }), "a.txt": url }) });
+    const others = answer.findings.filter((finding) => finding.rule !== "secrets.key-in-package");
+    expect(others.map((finding) => finding.rule)).toContain("manifest.server-entry-unresolved");
+    for (const finding of others) expect(Object.keys(finding).sort()).toEqual(["fix", "message", "rule", "severity"]);
+    for (const text of [value, ...said]) expect(JSON.stringify(answer.findings)).not.toContain(text);
+  });
+
+  it("has no place of it listed as not read", async () => {
+    const url = ["postgres", "://reader:", ["q7Bz", "93Lw"].join(""), "@db.made-up.net/x"].join("");
+    // A package.json that is no JSON ends the run behind the search for keys: the run then says only that the
+    // package cannot be read, and names no file.
+    for (const [broken, rule] of [[{}, "secrets.key-in-package"], [{ "sub/package.json": "{" }, "check.package-unreadable"]]) {
+      const answer = await checkPackage({ bytes: packed({ "register.mjs": "require(process.env.NAME);", "a.txt": url, ...broken }) });
+      expect(answer.findings.map((finding) => finding.rule)).toContain(rule);
+      expect(answer.notRead).toBeUndefined();
+    }
+  });
+});
+
 describe("a step that cannot finish never reads as a package without findings", () => {
   const bytes = () => packed({ "register.mjs": 'import "left-pad";' });
   const clean = async () => ({ state: "checked", findings: [] });

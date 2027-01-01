@@ -239,6 +239,10 @@ export const RULES_THAT_ONLY_WARN_AT_INSTALL: ReadonlyArray<{ rules: readonly st
     reason: 'The product reads a declaration without a scope as `default: "admin"` (packages/sdk-extensions/src/access-config.ts), and its own access gate refuses one with both.',
   },
   { rules: [MORE_ROLE_RULES.uiDependency], reason: "Packages still depend on a UI package; cinatra#5107 removes the last ones." },
+  {
+    rules: ["manifest.context-slot-fit"],
+    reason: "The install pipeline refuses this itself, with the same functions and its own message (src/lib/extension-install-pipeline.ts).",
+  },
   { rules: RULES_BY_PART.license, reason: "The license is a matter of publishing. An installed package runs without it." },
   { rules: RULES_BY_PART.readme, reason: "The README is a matter of publishing. An installed package runs without it." },
   { rules: RULES_BY_PART.manifestValues, reason: "Other functions of the installation judge the same, each named at its rule in the check package, with sentences of their own." },
