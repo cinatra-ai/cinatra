@@ -177,49 +177,49 @@ afterEach(() => {
 });
 
 describe("the row Update in the settings of an extension, state by state", () => {
-  // `reason` is the hover text of the greyed button; null means that the button is live.
-  const STATES: Array<{ name: string; seed: Seed; words: string; reason: string | null }> = [
-    { name: "a newer version is there", seed: {}, words: AVAILABLE, reason: null },
-    { name: "a locked extension", seed: { status: "locked" }, words: AVAILABLE, reason: null },
+  // `words` is what the row says to a person: it holds the reason of a greyed
+  // button, because a greyed button shows its `title` to nobody.
+  const STATES: Array<{ name: string; seed: Seed; words: string; live: boolean }> = [
+    { name: "a newer version is there", seed: {}, words: AVAILABLE, live: true },
+    { name: "a locked extension", seed: { status: "locked" }, words: AVAILABLE, live: true },
     {
       name: "an archived extension",
       seed: { status: "archived" },
-      words: AVAILABLE,
-      reason: "Activate the extension to update it",
+      words: "Version 0.5.0 is available. Activate the extension to update it.",
+      live: false,
     },
     {
       name: "nothing newer is there",
       seed: { latest: "0.4.2" },
       words: "Currently on version 0.4.2 — up to date.",
-      reason: "Already up to date",
+      live: false,
     },
     {
       name: "the newest version is not known",
       seed: { stale: true },
       words: "Currently on version 0.4.2 — up to date.",
-      reason: "Already up to date",
+      live: false,
     },
     {
       name: "the newer version needs a newer Cinatra",
       seed: { range: ">=99.0.0" },
       words: "Newer version needs a newer Cinatra.",
-      reason: "Newer version needs a newer Cinatra",
+      live: false,
     },
     {
       name: "the extension is not from a registry",
       seed: { installed: null },
       words: "No registry version to compare.",
-      reason: "No registry version to compare",
+      live: false,
     },
   ];
 
-  it.each(STATES)("$name", async ({ seed: state, words, reason }) => {
+  it.each(STATES)("$name", async ({ seed: state, words, live }) => {
     seed(state);
     const row = updateRow(render(await page()).container);
     expect(row.words).toBe(words);
     expect(row.button.textContent).toBe("Update");
-    expect(row.button.disabled).toBe(reason !== null);
-    expect(row.button.getAttribute("title")).toBe(reason);
+    expect(row.button.disabled).toBe(!live);
     expect(row.links).toBe(0);
   });
 

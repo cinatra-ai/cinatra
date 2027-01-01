@@ -91,7 +91,8 @@ export type SettingsUpdateRow =
  * verdict the installed card's chip renders from) to the §V Maintenance ·
  * Update row. Per-state wording from the design spec:
  *   • update-available → "Currently on version X — version Y is available."
- *     (the only live-button state, and greyed for an archived extension);
+ *     (the only live-button state); for an archived extension it is greyed and
+ *     says "Version Y is available. Activate the extension to update it.";
  *   • incompatible     → "Newer version needs a newer Cinatra.";
  *   • non-comparable   → "No registry version to compare." (github/dev/local
  *     sources — `installedVersion` may be null here);
@@ -124,12 +125,20 @@ export function resolveUpdateRow(input: {
     : `Currently on version ${installedVersion}`;
   switch (state) {
     case "update-available": {
-      const description = `${installedLabel} — version ${latestVersion} is available.`;
       // An update would make an archived extension active again without a word
       // (cinatra#9267). The Marketplace card offers no update for one either.
-      return input.isArchived
-        ? { enabled: false, description, disabledReason: "Activate the extension to update it" }
-        : { enabled: true, description };
+      // The row says so itself: a greyed button shows its `title` to nobody.
+      if (input.isArchived) {
+        return {
+          enabled: false,
+          description: `Version ${latestVersion} is available. Activate the extension to update it.`,
+          disabledReason: "Activate the extension to update it",
+        };
+      }
+      return {
+        enabled: true,
+        description: `${installedLabel} — version ${latestVersion} is available.`,
+      };
     }
     case "incompatible":
       return {
