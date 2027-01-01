@@ -1065,6 +1065,8 @@ describe("agent_import reports what the common check finds", () => {
     // The check names a finding that blocks nothing "advisory"; one without a severity is an error. The
     // import refuses nothing by the rules that refuse only before an installation, so it calls them warnings (cinatra#7019).
     const blocksNothing = (rule: string, severity?: string) => severity === "advisory" || RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION.includes(rule);
+    expect(RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION).toBeDefined();
+    expect(RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION).toContain("flow.output-without-source");
     expect(check.findings).toEqual(
       expected.map(({ rule, severity, file, detail }) => ({ rule, severity: blocksNothing(rule, severity) ? "warning" : "error", file, message: detail })),
     );
