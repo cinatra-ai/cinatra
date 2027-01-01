@@ -94,7 +94,7 @@ describe("a very long report", () => {
   it.each([
     ["conditions below a long key", flowWith({}, { metadata: { [LONG]: Array(500).fill("{{ a ? b : c }}") } }), "OAS-RUNTIME-002"],
     ["numbers below a long key", flowWith({}, { metadata: { [LONG]: Array(500).fill({ title: "share", type: "number", default: 1 }) } }), "OAS-RUNTIME-003"],
-    ["steps of a flow with a long id", flowWith(calls(500, { data: { run: "{{ agent_run_id }}" } }), { id: LONG }), "OAS-RUNTIME-004"],
+    ["steps of a flow with a long id", flowWith(calls(500, { data: { run: "{{ agent_run_id }}" } }), { id: LONG, nodes: Object.keys(calls(500)).map((name) => ({ $component_ref: name })) }), "OAS-RUNTIME-004"],
   ])("does not repeat a long name in each finding: %s", (_, oas, code) => {
     const found = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code === code);
     expect(found.length).toBe(500);

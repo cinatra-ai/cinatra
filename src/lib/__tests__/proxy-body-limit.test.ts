@@ -33,7 +33,7 @@ import { defaultConfig } from "next/dist/server/config-shared";
 import nextConfigForPhase from "../../../next.config";
 import { config, proxy } from "../../proxy";
 
-const LEFT_OUT = ["/api/artifacts/upload", "/api/cli/extensions/submit"];
+const LEFT_OUT = ["/api/artifacts/upload", "/api/cli/extensions/submit", "/api/extensions/upload"];
 
 let proxyRunsFor: (address: string) => boolean = () => true;
 
@@ -48,7 +48,7 @@ describe("request bodies and the proxy (cinatra#7212)", () => {
   it("has exactly this matcher", () => {
     expect(config).toEqual({
       matcher: [
-        "/((?!api/artifacts/upload$|api/cli/extensions/submit$|_next/static|_next/image|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|txt|xml)$).*)",
+        "/((?!api/artifacts/upload$|api/cli/extensions/submit$|api/extensions/upload$|_next/static|_next/image|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|txt|xml)$).*)",
       ],
     });
   });

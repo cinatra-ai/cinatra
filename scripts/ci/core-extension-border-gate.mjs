@@ -6514,6 +6514,7 @@ export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
 export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
 export const VENDOR_CALL_OBJECT_RULE = "vendor-name-in-call-object";
 export const VENDOR_CALL_LIST_RULE = "vendor-name-in-call-list";
+export const VENDOR_JSX_ATTRIBUTE_RULE = "vendor-name-in-jsx-attribute";
 export const VENDOR_RAW_SQL_TABLE_RULE = "vendor-name-in-raw-sql-table";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
@@ -6809,33 +6810,62 @@ function listValues(node, inList = false) {
   return n && inList ? [n] : [];
 }
 
+/** One finding per place and plain string among `values`, each with the text before and after the string in
+ *  its place, in the order of the file, so that a place points to its first line. `piecesOf` splits a string
+ *  into the parts over which no vendor name is joined. */
+function writtenValueFindings({ rule, message, values, piecesOf = (value) => value }, file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  for (const { node, before, after } of values.sort((a, b) => a.node.pos - b.node.pos)) {
+    const value = nameValue(node);
+    if (value === null) continue;
+    const label = `${before} value ${value} of ${after}`.replace(/\p{Cc}/gu, "");
+    if (seen.has(label)) continue;
+    seen.add(label);
+    const names = positionMatches(piecesOf(value), combined);
+    if (names.length) out.push(positionFinding({
+      rule, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, label, message,
+    }, names, combined, baselineKeys));
+  }
+  return out;
+}
+
 /** One finding per called name and plain string among the values that `valuesOf` takes from an argument,
  *  for calls and `new`. */
 function handedValueFindings({ rule, kind, holder, valuesOf }, file, sf, combined, baselineKeys) {
   const values = [];
   const visit = (n) => {
     if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
-      for (const node of (n.arguments ?? []).flatMap((argument) => valuesOf(argument))) values.push({ node, call: n });
+      for (const node of (n.arguments ?? []).flatMap((argument) => valuesOf(argument))) {
+        values.push({ node, before: kind, after: objectCallName(n.expression, sf) });
+      }
     }
     ts.forEachChild(n, visit);
   };
   visit(sf);
-  const out = [];
-  const seen = new Set();
-  // In the order of the file, so that a place points to its first line.
-  for (const { node, call } of values.sort((a, b) => a.node.pos - b.node.pos)) {
-    const value = nameValue(node);
-    if (value === null) continue;
-    const label = `${kind} value ${value} of ${objectCallName(call.expression, sf)}`.replace(/\p{Cc}/gu, "");
-    if (seen.has(label)) continue;
-    seen.add(label);
-    const names = positionMatches(value, combined);
-    if (names.length) out.push(positionFinding({
-      rule, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
-      label, message: `core hands a call ${holder} with a value named after an outside vendor`,
-    }, names, combined, baselineKeys));
-  }
-  return out;
+  const message = `core hands a call ${holder} with a value named after an outside vendor`;
+  return writtenValueFindings({ rule, message, values }, file, sf, combined, baselineKeys);
+}
+
+/** The parts of an attribute's value between the characters that stand in no name, such as `?`, `=` and `#`
+ *  in `/run?kind=quill` and `url(#quill)`. The characters that `nameWordParts` splits at stay for it. */
+const attributePieces = (value) => value.split(/[^\p{L}\p{Nd}\-_/.:\s[\]()@]+/u);
+
+/** One finding per component, attribute and plain string: the value of the attribute, bare or in braces,
+ *  and the values of an object or a list that is written there. */
+function jsxAttributeFindings(file, sf, combined, baselineKeys) {
+  const values = [];
+  const visit = (n) => {
+    if (ts.isJsxAttribute(n) && n.initializer) {
+      const value = ts.isJsxExpression(n.initializer) ? n.initializer.expression : n.initializer;
+      const place = { before: `attribute ${writtenText(n.name, sf)}`, after: objectCallName(n.parent.parent.tagName, sf) };
+      if (value) for (const node of [value, ...objectValues(value), ...listValues(value)]) values.push({ node, ...place });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  const message = "core gives a component an attribute with a value named after an outside vendor";
+  return writtenValueFindings({ rule: VENDOR_JSX_ATTRIBUTE_RULE, message, values, piecesOf: attributePieces }, file, sf, combined, baselineKeys);
 }
 
 const CALL_OBJECT = { rule: VENDOR_CALL_OBJECT_RULE, kind: "object", holder: "an object", valuesOf: objectValues };
@@ -6851,6 +6881,7 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
   out.push(...callArgumentFindings(file, sf, combined, baselineKeys));
   for (const handed of [CALL_OBJECT, CALL_LIST]) out.push(...handedValueFindings(handed, file, sf, combined, baselineKeys));
+  out.push(...jsxAttributeFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -7324,6 +7355,8 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-call-object",
   // cinatra#7326: a value in a list that core hands to a call.
   "vendor-name-in-call-list",
+  // cinatra#7326: a value in an attribute that core gives to a component or an element.
+  "vendor-name-in-jsx-attribute",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that

@@ -46,6 +46,17 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   listInstalledExtensions: async () => [],
 }));
 const reached: string[] = [];
+const registered: unknown[] = [];
+vi.mock("@/lib/extension-mcp-registry", async (original) => {
+  const real = await original<typeof import("@/lib/extension-mcp-registry")>();
+  return {
+    ...real,
+    registerExtensionMcpTool: (...args: Parameters<typeof real.registerExtensionMcpTool>) => {
+      registered.push({ packageName: args[0], ...args[2] });
+      real.registerExtensionMcpTool(...args);
+    },
+  };
+});
 vi.mock("@/lib/extension-self-mcp", () => ({
   callHostPrimitive: vi.fn(async (name: string) => {
     reached.push(name);
@@ -86,6 +97,7 @@ function manifest(name: string, version: string, consumes?: unknown): string {
       serverEntry: "./register.mjs",
       requestedHostPorts: ["mcp"],
       ...(consumes === undefined ? {} : { consumes }),
+      dependencies: [{ packageName: "@example-org/records", kind: "artifact", versionConstraint: version }],
     },
   });
 }
@@ -209,5 +221,17 @@ describe("the runtime-store loader hands the declaration to the host context", (
       /not declared in the package's cinatra\.consumes/,
     );
     expect(reached).toEqual([]);
+  });
+});
+
+describe("the manifest's artifact dependencies ride with the registration", () => {
+  it("a registered tool carries what its own version declares", async () => {
+    const declared = [{ packageName: "@example-org/records", kind: "artifact", versionConstraint: "0.2.0" }];
+    const records = await discoverStoreRecordsV2(root);
+    expect((records.find((r) => r.declaredDigest === DIGEST_A) as { declaredDependencies?: unknown }).declaredDependencies).toEqual(declared);
+
+    const contexts = await loadContexts();
+    contexts.get(`${PKG}@0.2.0`)!.mcp.registerTool({ name: "store_item_send", handler: async () => ({}) } as never);
+    expect(registered).toEqual([expect.objectContaining({ packageName: PKG, declaredDependencies: declared })]);
   });
 });
