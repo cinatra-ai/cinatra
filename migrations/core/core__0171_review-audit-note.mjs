@@ -1,4 +1,4 @@
-// core__0168 — the reviewer's note on the audit entry of a review decision
+// core__0171 — the reviewer's note on the audit entry of a review decision
 // (cinatra#7513). Operator-upgrade twin of the fresh-install bootstrap DDL (the
 // gate-store extension lines in src/lib/artifacts/artifact-review-gate-schema.ts),
 // shipped in the SAME change (the core__0135 precedent).
@@ -21,9 +21,8 @@
 //
 // DOWN drops the column and the notes it holds. The other audit columns stay.
 //
-// SEQ 0168: 0151 is the highest sequence on main (2026-12-27) and the numbers up
-// to 0167 are taken by open changes. Unqualified names ride the runner's
-// search_path (the app schema).
+// SEQ 0171: the next number after 0170, the highest sequence on main
+// (2027-01-01). Unqualified names ride the runner's search_path (the app schema).
 
 /** Idempotent DDL mirroring the bootstrap leaf — safe to run after it. */
 export const reviewAuditNoteDdlSql = `ALTER TABLE artifact_review_audit ADD COLUMN IF NOT EXISTS note text`;
