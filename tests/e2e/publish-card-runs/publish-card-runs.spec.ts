@@ -10,48 +10,42 @@
  *   E2E_PUBLISH_CARD_RUNS_BASE_URL=http://localhost:3000   the instance
  *   E2E_PUBLISH_CARD_RUNS_SITE_KIND=wordpress              or drupal
  *   E2E_PUBLISH_CARD_RUNS_SITE_URL=http://localhost:8080   the test site
- *   SUPABASE_DB_URL=...                                    the instance's database
- *   SUPABASE_SCHEMA=...                                    its schema, when it is not "cinatra"
  *   E2E_PUBLISH_CARD_RUNS_PROVIDER=1                       the instance has a working model provider
  *   E2E_PUBLISH_CARD_RUNS_SITE_CONTAINER=...               optional: the site's container
  *   pnpm exec playwright test -c tests/e2e/config/publish-card-runs.config.ts
  *
- * THROWAWAY INSTANCES ONLY. It opens registration, signs up an account of its own,
- * makes it a platform admin and an owner of the organization that holds the agent,
- * and closes registration again. It refuses an instance that is not on a loopback
- * address. It reads no account, password or key of the instance, and with the
- * database given it reads no environment file of the instance.
+ * AN INSTANCE WITH NO ACCOUNT ONLY. It signs up the instance's first account, which the application makes its
+ * administrator and the owner of its organization; both cases of a run use that account. It refuses an instance that
+ * is not on a loopback address. It reads no account, password, key, database or environment file of the instance.
  *
- * The WordPress agent changes a published post. The Drupal agent changes a draft
- * node: it saves a published page only on a site with a Content Moderation
- * workflow, which the test site does not have.
+ * The WordPress agent changes a published post, the Drupal agent a draft node. A change to a published Drupal page
+ * is not covered here.
  */
 import { randomUUID } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { expect, test, type Page } from "@playwright/test";
-import { Client } from "pg";
 
 import { driveHitlScreen, startAgentRun, waitForRunCompletion } from "../agents-run/hitl-actions";
 import { runRightAfterSetup } from "../extensions-upload/agent-run-steps";
 import type { AgentFixture } from "../agents-run/fixtures";
-import { closeRegistrationForFixtures, openRegistrationForFixtures } from "../open-registration";
 import { testSite, type SiteKind } from "./test-site";
 
 const BASE_URL = process.env.E2E_PUBLISH_CARD_RUNS_BASE_URL ?? "";
 const SITE_KIND = process.env.E2E_PUBLISH_CARD_RUNS_SITE_KIND ?? "";
 const SITE_URL = process.env.E2E_PUBLISH_CARD_RUNS_SITE_URL ?? "";
-const DATABASE_URL = process.env.SUPABASE_DB_URL ?? "";
-const SCHEMA = process.env.SUPABASE_SCHEMA || "cinatra";
 const CONTAINER = process.env.E2E_PUBLISH_CARD_RUNS_SITE_CONTAINER;
+// One account for the whole run: the config draws it once, so that a restarted worker signs in to it again. The
+// password is drawn on its own, so that the address does not give it away.
+const ACCOUNT = process.env.E2E_PUBLISH_CARD_RUNS_ACCOUNT ?? randomUUID();
+const PASSWORD = process.env.E2E_PUBLISH_CARD_RUNS_PASSWORD ?? `Pc-${randomUUID()}`;
 // Stated by the caller: the application answers for its whole setup, not for the model provider alone.
 const HAS_PROVIDER = process.env.E2E_PUBLISH_CARD_RUNS_PROVIDER === "1";
 
-const READY =
-  BASE_URL !== "" && SITE_URL !== "" && DATABASE_URL !== "" && HAS_PROVIDER && (SITE_KIND === "wordpress" || SITE_KIND === "drupal");
+const READY = BASE_URL !== "" && SITE_URL !== "" && HAS_PROVIDER && (SITE_KIND === "wordpress" || SITE_KIND === "drupal");
 
 const NOT_GIVEN =
   "opt-in: set E2E_PUBLISH_CARD_RUNS_BASE_URL, E2E_PUBLISH_CARD_RUNS_SITE_KIND (wordpress or drupal), " +
-  "E2E_PUBLISH_CARD_RUNS_SITE_URL, SUPABASE_DB_URL, SUPABASE_SCHEMA for another schema than \"cinatra\" and, for an instance with a working model provider, E2E_PUBLISH_CARD_RUNS_PROVIDER=1";
+  "E2E_PUBLISH_CARD_RUNS_SITE_URL and, for an instance with a working model provider, E2E_PUBLISH_CARD_RUNS_PROVIDER=1";
 if (!READY) console.log(`[publish-card-runs] skipped: ${NOT_GIVEN}`);
 
 test.skip(!READY, NOT_GIVEN);
@@ -62,41 +56,34 @@ const isLoopback = (url: string) => {
   return host === "localhost" || host === "[::1]" || (isIPv4(host) && host.startsWith("127."));
 };
 
-/** Sign up an account of this run's own and give it the agent's organization. */
-async function signInAsNewOwner(page: Page, agentPackage: string): Promise<void> {
+/**
+ * Sign in as the instance's first account, and sign it up where it does not stand yet. The application makes the first
+ * account, and no later one, its administrator and the owner of the organization that holds the installed agents.
+ */
+async function signInAsFirstAccount(page: Page): Promise<void> {
   const headers = { Origin: new URL(BASE_URL).origin };
-  const email = `publish-card-runs-${randomUUID()}@local.test`;
-  const password = `Pc-${randomUUID()}`;
-  await openRegistrationForFixtures({ databaseUrl: DATABASE_URL, schema: SCHEMA });
-  const client = new Client({ connectionString: DATABASE_URL, connectionTimeoutMillis: 5_000 });
-  let orgId = "";
-  try {
-    const signUp = await page.request.post("/api/auth/sign-up/email", {
-      data: { email, password, name: "Publish card runs" },
-      headers,
-      timeout: 240_000,
-    });
-    expect(signUp.ok(), `the instance refused a new account (HTTP ${signUp.status()})`).toBe(true);
-    await client.connect();
-    const user = await client.query<{ id: string }>(`UPDATE public."user" SET role = 'admin' WHERE email = $1 RETURNING id`, [email]);
-    const template = await client.query<{ org_id: string | null }>(
-      `SELECT org_id FROM "${SCHEMA}"."agent_templates" WHERE package_name = $1 LIMIT 1`,
-      [agentPackage],
-    );
-    orgId = template.rows[0]?.org_id ?? "";
-    expect(orgId, `no organization holds ${agentPackage} on this instance: the agent is not installed`).not.toBe("");
-    await client.query(
-      `INSERT INTO public."member" (id, "userId", "organizationId", role, "createdAt")
-         VALUES ($1, $2, $3, 'owner', now()) ON CONFLICT ("organizationId", "userId") DO NOTHING`,
-      [`publish-card-runs-${randomUUID()}`, user.rows[0]!.id, orgId],
-    );
-  } finally {
-    await client.end().catch(() => {});
-    await closeRegistrationForFixtures({ databaseUrl: DATABASE_URL, schema: SCHEMA });
-  }
+  const email = `publish-card-runs-${ACCOUNT}@local.test`;
+  const password = PASSWORD;
+  const needsEmpty = "this spec needs an instance with no account";
+  // The second case finds the account of the first one: its sign-up is refused and its sign-in succeeds.
+  const signUp = await page.request.post("/api/auth/sign-up/email", {
+    data: { email, password, name: "Publish card runs" },
+    headers,
+    timeout: 240_000,
+  });
   const signIn = await page.request.post("/api/auth/sign-in/email", { data: { email, password }, headers, timeout: 240_000 });
-  expect(signIn.ok(), `sign-in failed (HTTP ${signIn.status()})`).toBe(true);
-  const active = await page.request.post("/api/auth/organization/set-active", { data: { organizationId: orgId }, headers });
+  expect(signIn.ok(), `${needsEmpty}: sign-up answered HTTP ${signUp.status()}, sign-in HTTP ${signIn.status()}`).toBe(true);
+  // The application gives the first account its rights when that account opens a page.
+  await page.goto("/", { timeout: 240_000 });
+  const session = (await (await page.request.get("/api/auth/get-session", { headers })).json()) as {
+    user?: { role?: string | null };
+  };
+  expect(String(session.user?.role ?? "").split(","), `${needsEmpty}: this one is not its administrator`).toContain("admin");
+  const list = await page.request.get("/api/auth/organization/list", { headers });
+  expect(list.ok(), `the organizations could not be read (HTTP ${list.status()})`).toBe(true);
+  const organizations = (await list.json()) as Array<{ id: string }>;
+  expect(organizations, "the first account has no single organization").toHaveLength(1);
+  const active = await page.request.post("/api/auth/organization/set-active", { data: { organizationId: organizations[0]!.id }, headers });
   expect(active.ok(), `the organization could not be made active (HTTP ${active.status()})`).toBe(true);
 }
 
@@ -107,11 +94,11 @@ const DECISIONS = [
 
 for (const decision of DECISIONS) {
   test(`publish card runs :: ${SITE_KIND || "no site"} :: ${decision.name}`, async ({ page, browser }) => {
-    expect(isLoopback(BASE_URL), "this spec grants admin rights: it runs only against an instance on a loopback address").toBe(true);
+    expect(isLoopback(BASE_URL), "this spec signs up an administrator: it runs only against an instance on a loopback address").toBe(true);
     const site = testSite(SITE_KIND as SiteKind, CONTAINER);
     const agentPackage = `@cinatra-ai/${site.agentSlug}`;
 
-    await signInAsNewOwner(page, agentPackage);
+    await signInAsFirstAccount(page);
     // Until the setup is complete, the product routes lead to /setup: that is a fault of the instance, not a skip.
     const gate = (await (await page.request.get("/api/app/route-guard-status", { timeout: 240_000 })).json()) as {
       setupGate?: string;

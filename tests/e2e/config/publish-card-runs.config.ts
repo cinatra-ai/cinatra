@@ -3,8 +3,13 @@
  * suite runs against an instance that already stands, and skips itself when the
  * parameters are missing. No trace, no picture and no video is kept.
  */
+import { randomUUID } from "node:crypto";
 import { defineConfig } from "@playwright/test";
 import { baseUse, desktopChrome, repoPath, suitePath } from "./base";
+
+// Drawn once for the run and inherited by every worker: the account the suite signs up and in.
+process.env.E2E_PUBLISH_CARD_RUNS_ACCOUNT ??= randomUUID();
+process.env.E2E_PUBLISH_CARD_RUNS_PASSWORD ??= `Pc-${randomUUID()}`;
 
 export default defineConfig({
   testDir: suitePath("publish-card-runs"),

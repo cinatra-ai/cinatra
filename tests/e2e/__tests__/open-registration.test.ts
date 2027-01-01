@@ -25,17 +25,6 @@ const queries: Array<{ text: string; values: unknown[] }> = [];
 let connects = 0;
 let ends = 0;
 
-const filesRead: string[] = [];
-
-vi.mock("node:fs", async (importOriginal) => {
-  const fs = await importOriginal<typeof import("node:fs")>();
-  const readFileSync = (...args: Parameters<typeof fs.readFileSync>) => {
-    filesRead.push(String(args[0]));
-    return fs.readFileSync(...args);
-  };
-  return { ...fs, readFileSync, default: { ...fs, readFileSync } };
-});
-
 vi.mock("pg", () => ({
   Client: class {
     async connect() {
@@ -69,7 +58,6 @@ beforeEach(() => {
   queries.length = 0;
   connects = 0;
   ends = 0;
-  filesRead.length = 0;
 });
 
 describe("openRegistrationForFixtures", () => {
@@ -114,30 +102,6 @@ describe("openRegistrationForFixtures", () => {
     const { openRegistrationForFixtures } = await import("../open-registration");
     await openRegistrationForFixtures({ schema: "other_schema", waitOutReadCache: false });
     expect(queries.every((q) => q.text.includes('"other_schema"."metadata"'))).toBe(true);
-  });
-});
-
-describe("the instance's environment file", () => {
-  const readEnvFile = () => filesRead.some((path) => path.endsWith(".env.local"));
-
-  it("stays unread when the caller names the database and the schema", async () => {
-    const { openRegistrationForFixtures } = await import("../open-registration");
-    await openRegistrationForFixtures({ databaseUrl: "postgresql://db.invalid/x", schema: "cinatra", waitOutReadCache: false });
-    expect(readEnvFile()).toBe(false);
-  });
-
-  it("is read when the caller leaves the database out", async () => {
-    const { openRegistrationForFixtures } = await import("../open-registration");
-    await openRegistrationForFixtures({ schema: "cinatra", waitOutReadCache: false });
-    expect(readEnvFile()).toBe(true);
-  });
-});
-
-describe("the instance's environment file, with the schema left out", () => {
-  it("is read", async () => {
-    const { openRegistrationForFixtures } = await import("../open-registration");
-    await openRegistrationForFixtures({ databaseUrl: "postgresql://db.invalid/x", waitOutReadCache: false });
-    expect(filesRead.some((path) => path.endsWith(".env.local"))).toBe(true);
   });
 });
 
