@@ -765,6 +765,77 @@ export function classifyThreadContainerBind(
   return sameContainer(thread, container) ? "already-in-container" : "bound-elsewhere";
 }
 
+// WHICH ASSISTANT A CHAT BELONGS TO (cinatra#7877).
+//
+// A message that names no assistant is answered by the assistant of its chat. The
+// STORED chat says which one that is. What a request says about its place counts only
+// while nothing is stored: before the first save, or in a chat that takes that place
+// as its home with this request.
+//
+// Pure. The message routing (`packages/chat/src/actions.ts`) and the turn route
+// (`/api/assistants/chat`) both decide through it, so they cannot disagree. Both check
+// first that the person may use the chat. It stands here and not in a file of its own,
+// because the count of modules of /chat has a limit.
+
+/** What a turn request sends as `assistant` when Cinatra itself is to answer. A request
+ *  without a name goes to the assistant of the chat. */
+export const CINATRA_SELECTOR = "cinatra";
+
+/** The package of the assistant a chat belongs to, or null when that is Cinatra. Whether
+ *  the person may use that assistant is for the caller to look up. */
+export function ownAssistantPackageOfChat(input: {
+  /** The stored chat, or null when there is none yet. */
+  thread: AssistantThread | null;
+  /** The assistant whose chat the request says it is in. */
+  place: string | null;
+  actor: { userId: string; orgId: string | null };
+}): string | null {
+  const { thread, place, actor } = input;
+  if (thread?.assistantPackage) return unlessCinatra(thread.assistantPackage);
+  const named = unlessCinatra(place);
+  if (!named || !thread) return named;
+  // A chat that this request can not give a home, as the chat of a team, is Cinatra's.
+  const home = { assistantPackage: named, instanceId: null };
+  return classifyThreadContainerBind(thread, home, actor) === "bindable" ? named : null;
+}
+
+const unlessCinatra = (packageName: string | null): string | null =>
+  packageName && packageName.toLowerCase() !== IMPLICIT_DEFAULT_ASSISTANT_PACKAGE.toLowerCase() ? packageName : null;
+
+/** The conditional write of {@link bindThreadContainerIfUnbound}. */
+function threadContainerBindQuery(threadId: string, container: ThreadContainer, actor: UnboundThreadActor) {
+  return {
+    text: `UPDATE "${schemaIdent()}"."assistant_threads"
+                 SET assistant_package = $1,
+                     instance_id = $2,
+                     title_slug = NULLIF(title_slug, '')
+                 WHERE id = $3
+                   AND COALESCE(assistant_package, '') = ''
+                   AND COALESCE(instance_id, '') = ''
+                   AND COALESCE(team_id, '') = ''
+                   AND owner_user_id = $4
+                   AND (COALESCE(org_id, '') = '' OR org_id = $5)`,
+    values: [container.assistantPackage, container.instanceId, threadId, actor.userId, actor.orgId] as unknown[],
+  };
+}
+
+/**
+ * The same write for the save of a chat, which runs it in its own transaction: the messages
+ * and the assistant of a new chat are stored together or not at all (cinatra#7877). A title
+ * that is taken in the container leaves the chat as it is here too, and the save goes on.
+ */
+export function buildThreadHomeQuery(threadId: string, container: ThreadContainer, actor: UnboundThreadActor) {
+  if (!UUID_RE.test(threadId)) return null;
+  const { text, values } = threadContainerBindQuery(threadId, container, actor);
+  return {
+    text: `${text}
+                   AND NOT EXISTS (SELECT 1 FROM "${schemaIdent()}"."assistant_threads" AS there
+                     WHERE there.assistant_package = $1 AND COALESCE(there.instance_id, '') = COALESCE($2, '')
+                       AND there.title_slug = NULLIF(assistant_threads.title_slug, ''))`,
+    values,
+  };
+}
+
 /**
  * Bind an UNBOUND thread into `container` — the #2650 creation-seam write.
  *
@@ -793,31 +864,10 @@ export function bindThreadContainerIfUnbound(
     return { kind: "refused-ineligible" };
   }
   ensurePostgresSchema();
-  const schema = schemaIdent();
   try {
     const [res] = runPostgresQueriesSync({
       connectionString: getPostgresConnectionString(),
-      queries: [
-        {
-          text: `UPDATE "${schema}"."assistant_threads"
-                 SET assistant_package = $1,
-                     instance_id = $2,
-                     title_slug = NULLIF(title_slug, '')
-                 WHERE id = $3
-                   AND COALESCE(assistant_package, '') = ''
-                   AND COALESCE(instance_id, '') = ''
-                   AND COALESCE(team_id, '') = ''
-                   AND owner_user_id = $4
-                   AND (COALESCE(org_id, '') = '' OR org_id = $5)`,
-          values: [
-            container.assistantPackage,
-            container.instanceId,
-            threadId,
-            actor.userId,
-            actor.orgId,
-          ],
-        },
-      ],
+      queries: [threadContainerBindQuery(threadId, container, actor)],
     });
     if ((res?.rowCount ?? 0) > 0) return { kind: "bound" };
   } catch (err) {
