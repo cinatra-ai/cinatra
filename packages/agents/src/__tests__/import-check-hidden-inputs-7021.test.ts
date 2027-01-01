@@ -37,14 +37,20 @@ async function warned(name: string, title: string) {
   ]);
   const { findings, ...rest } = await checkImportedArchive(zip.toString("base64"));
   expect(rest.state, rest.reason).toBe("checked");
-  return (findings ?? []).filter((f) => f.rule === "flow.hidden-input-not-supplied").map((f) => f.severity);
+  return (findings ?? []).filter((f) => f.rule === "flow.hidden-input-not-supplied").map(({ severity, file, message }) => ({ severity, file, message }));
 }
+
+const warning = (name: string, title: string) => ({
+  severity: "warning",
+  file: "cinatra/oas.json",
+  message: expect.stringContaining(`The application refuses this flow when an agent is written or changed there (OAS-RUNTIME-014): ${name}: hidden Flow input "${title}" can never be supplied`),
+});
 
 describe("the check of an imported archive", () => {
   it("warns of a hidden input that nothing supplies, and not of one that a known caller fills", async () => {
     // red-first-expect: to deeply equal
-    expect(await warned("@example-org/made-up-agent", FILLED!)).toEqual(["warning"]);
-    expect(await warned(NAMED, "topic")).toEqual(["warning"]);
+    expect(await warned("@example-org/made-up-agent", FILLED!)).toEqual([warning("@example-org/made-up-agent", FILLED!)]);
+    expect(await warned(NAMED, "topic")).toEqual([warning(NAMED, "topic")]);
     expect(await warned(NAMED, FILLED!)).toEqual([]);
   });
 });

@@ -5,7 +5,7 @@
 // start step named by its bare id, a second end step, a step that stands with a flow around.
 
 import { afterAll, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
@@ -54,8 +54,13 @@ const flow = ({ inputs = [], start = {}, steps = {}, components = {}, edges = []
 const COMPONENTS = "$referenced_components";
 const inside = (sub) => ({ inner: node("FlowNode", "inner", { subflow: { ...sub, id: "sub" } }) });
 
+/** The good test agent with this flow, so that the gate finds nothing but what the flow gives. */
+const GOOD_AGENT = join(REPO_ROOT, "packages/extensions/check/test-packages/agent-good");
+const README = readFileSync(join(GOOD_AGENT, "README.md"), "utf8");
+const MANIFEST = JSON.parse(readFileSync(join(GOOD_AGENT, "package.json"), "utf8"));
 const filesOf = (oas, name = NAME) => ({
-  "package.json": JSON.stringify({ name, version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent" } }),
+  "package.json": JSON.stringify({ ...MANIFEST, name }),
+  "README.md": README,
   "cinatra/oas.json": JSON.stringify(oas),
 });
 const only = (rules) => (findings) => findings.filter((f) => rules.includes(f.rule));
@@ -73,7 +78,7 @@ function folderOf(oas, name) {
 function fromGate(oas, name) {
   const result = runConformanceGate({ packageDir: folderOf(oas, name), sdkRoot: REPO_ROOT, baseline: {} });
   expect(result.infra, result.message).toBe(false);
-  expect(ofGroups(result.blocking)).toEqual([]);
+  expect([result.blocking, result.conform]).toEqual([[], true]);
   return result.advisory;
 }
 /** The output that a finding of OAS-RUNTIME-005 names, and the input that one of OAS-RUNTIME-010 does. */
@@ -92,6 +97,10 @@ const ASK_PLACE = `$.${COMPONENTS}.ask`;
 
 /** A hidden input at a start step that is not named "start", and that the flow names by its bare id. */
 const unfilledFirst = flow({ inputs: [TOPIC], start: { inputs: [] }, components: { first: node("StartNode", "first", { inputs: [TOPIC], metadata: { cinatra: { hidden: ["topic"] } } }) }, start_node: "first" });
+
+/** A flow with a hidden input whose start step has a name of its own, for a place inside another flow. */
+const { start: itsStart, ...itsOthers } = hiding(TOPIC)[COMPONENTS];
+const hidingFirst = { ...hiding(TOPIC), start_node: ref("first"), nodes: ["first", "end"].map(ref), [COMPONENTS]: { ...itsOthers, first: { ...itsStart, id: "first", name: "first" } } };
 
 /** One warning: the rule, its place and words of its sentence. */
 const OTHER = [ADDRESS, `${COMPONENTS}.other.agent_url`, "untrusted agent_url on A2AAgent other: "];
@@ -127,6 +136,7 @@ const FAULTS = [
   ["an input step written in place", flow({ nodes: [ref("start"), node("InputMessageNode", "ask", { outputs: [] }), ref("end")] }), [step("declares an EMPTY outputs[]", "$.nodes[1]")]],
   ["a hidden input without a default", hiding(TOPIC), [hidden("topic")]],
   ["a hidden input with a default in the start step only", hiding(TOPIC, text("topic", { default: "" })), [hidden("topic")]],
+  ["a hidden input of a start step with another name", hidingFirst, [hidden("topic")]],
   ["a hidden input that the start step names twice", hiding(TOPIC, TOPIC, ["topic", "topic"]), [hidden("topic")]],
   ["a hidden input that is required too", hiding(TOPIC, TOPIC, ["topic"], { start: { inputs: [TOPIC], metadata: { cinatra: { hidden: ["topic"], required: ["topic"] } } } }), [hidden("topic")]],
   ["a hidden input of a start step that is named by its bare id", unfilledFirst, [hidden("topic")]],
@@ -155,7 +165,7 @@ const SOUND = [
   ["the id of the run as a hidden input", hiding(text("cinatra_run_id"))],
   ["the other name of the id of the run as a hidden input", hiding(text("agent_run_id"))],
   ["a hidden name that is no input of the flow", hiding(text("topic", { default: "" }), TOPIC, ["gone"])],
-  ["a hidden input of a flow inside the flow, which the flow around fills", flow({ steps: inside(hiding(TOPIC)) })],
+  ["a hidden input of a flow inside the flow, which the flow around fills", flow({ steps: inside(hidingFirst) })],
   ["a component that is null", flow({ components: { gone: null } })],
 ];
 
@@ -360,6 +370,7 @@ describe("a step that saves, and its inputs without a source (OAS-RUNTIME-010)",
     expect(said(flow({ inputs, steps: { save }, edges: [NOTE] }))).toEqual([["tone", at()]]);
     expect(said(flow({ inputs, steps: { save } }))).toEqual([["note", at()], ["tone", at()]]);
     expect(said(flow({ inputs, steps: { save }, nodes: undefined }))).toEqual([["note", at()], ["tone", at()]]);
+    expect(said(flow({ inputs, steps: { save: { ...save, inputs: [text("note"), text("note"), text("tone")] } } }))).toEqual([["note", at()], ["tone", at()]]);
     // red-first-expect: to deeply equal
     expect(said(flow({ inputs, components: { save } }))).toEqual([]);
   });
