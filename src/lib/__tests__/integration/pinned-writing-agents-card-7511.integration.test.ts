@@ -47,6 +47,7 @@
  * - A recording server observes registerTool calls during capability discovery.
  * - Delivery recorders replace external connector calls in the MCP runtime.
  * - buildHostSelfPrimitiveHandlers returns the same recorders for passthrough calls.
+ * - requireAuthSession and requireActorContext answer the signed-in person; the card's session entry runs as written.
  * - dispatchPlannedExtensionMcpTool, where the host runs an extension's own handler past a registration's callback,
  *   records the call as a delivery and never runs the handler.
  */
@@ -100,6 +101,12 @@ const registered = new Set<string>();
 const unstated = new Set<string>();
 const boot = vi.hoisted(() => ({ owners: [] as string[], owner: undefined as string | undefined }));
 
+// The signed-in person, as the card's session entry resolves them. The entry itself runs as written.
+vi.mock("@/lib/auth-session", async (original) => ({
+  ...await original<object>(),
+  requireAuthSession: async () => ({ user: { id: userId } }),
+  requireActorContext: async () => ({ platformRole: "member", orgRole: "org_owner", organizationId: orgId }),
+}));
 // An extension's own handler is run only through this, past the callback a registration was given. A call that gets
 // here has left the host: it counts as delivered, and the handler never runs.
 vi.mock("@/lib/extension-edge-bound-serving", async (original) => ({
@@ -833,19 +840,16 @@ async function exercise(t: Trial) {
     WHERE run_id=$1 AND status='parked'`, [runId]);
   expect(open.rows).toEqual([{ id: expect.any(String), node_id: t.nodeId }]);
   const decisionId: string = open.rows[0].id;
-  const actorContext = { actorType: "human", source: "ui", userId, orgId } as const;
-  const roleHints = { orgRole: "org_owner", actorOrganizationId: orgId, platformRole: "member" } as const;
-  // The card opens: what its reader answers this person is a pending card they may decide.
-  const card = await import("../../../../packages/agents/src/publish-decision-card-core");
-  const who = { actor: actorContext, roleHints, orgId };
-  const drawn = await card.resolvePublishDecisionCardStateForActor({ runId, who });
+  // The card opens through its session entry, as the host calls it: a pending card the signed-in person may decide.
+  const card = await import("../../../../packages/agents/src/publish-decision-card-actions");
+  const drawn = await card.getPublishDecisionCardStateAction({ runId });
   expect(drawn).toMatchObject({ state: "pending", runId, decisionId, mayDecide: true });
   // The card offers "Do not allow" for a decision still to be taken; one that was allowed already offers Allow alone.
   expect(drawn).not.toHaveProperty("resumeOnly");
   // "Do not allow" as the card sends it, with the run and the decision the card itself names.
   const named = drawn as { runId: string; decisionId: string };
-  expect(await card.decidePublishDecisionCardForActor(
-    { runId: named.runId, decisionId: named.decisionId, answer: "decline", note: "" }, who)).toBe("decided");
+  expect(await card.decidePublishDecisionCardAction(
+    { runId: named.runId, decisionId: named.decisionId, answer: "decline", note: "" })).toBe("decided");
   const decision = await admin.query(`SELECT status FROM "${schema}".agent_run_publish_decisions WHERE id=$1`, [decisionId]);
   expect(decision.rows).toEqual([{ status: "declined" }]);
   expect(await status()).toBe("stopped");
