@@ -184,11 +184,12 @@ describe("a model step without a tool list names the outward tools of its writte
     const steps = [
       unlisted("exact", { system: `Use ${OUTWARD}.` }),
       unlisted("longer_name", { system: `Never mind ${OUTWARD}_status and my_${OUTWARD} here.` }),
+      unlisted("wider_name", { system: `Read ${OUTWARD}\uFF12 and \u00E9${OUTWARD} here.` }),
       unlisted("no_name", { system: "Send the post to the site." }),
       unlisted("name_elsewhere", { system: "Read the post.", toolbox_ids: [OUTWARD] }),
       modelStep("listed", ["example_post_read"]),
     ];
-    steps[4].data.system = `Do not call ${OUTWARD}.`;
+    steps.at(-1).data.system = `Do not call ${OUTWARD}.`;
     const r = await check(makeRoot({ packs: { "post-agent": agent(flow(steps)) } }));
     expect([...r.found.keys()]).toEqual([line("exact")]);
     expect(r.counts.outwardSteps).toBe(1);

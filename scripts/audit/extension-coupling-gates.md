@@ -2606,9 +2606,12 @@ landed.
   connector's write tools); a tool leaves that list by stating `outward`, and
   falls under this check from then on. A tool that states `outward: "none"` and
   acts outward passes (a deliberate false statement; the review of the
-  connector covers it). Not read here, as in the first stage: a model step
-  without a tool list (the four pinned agents that write into the CRM name their
-  tools in their prompt text and declare no list on those steps), the step's
+  connector covers it). As in the first stage, a model step without a tool list
+  names the tools that its written prompt names (cinatra#7458; the four pinned
+  agents that write into the CRM name their tools so, and those tools state
+  nothing today). Not read here, as in the first stage: a write that such a
+  prompt asks for without naming the tool, or whose tool name comes from an
+  input at run time or from a skill delivered to the step, the step's
   toolbox, the inner
   name of `extension_tool`, a connector's `passthroughStep` declaration, the
   flags of nodes between a nested step and its top-level node, a child agent's

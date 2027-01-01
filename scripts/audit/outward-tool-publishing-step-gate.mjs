@@ -313,7 +313,7 @@ function writtenPrompt(product, flow, stepId) {
 /** Whether `tool` stands in `text` as a whole name: no letter, digit or underscore before or after it. */
 function namesTool(text, tool) {
   const name = tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(text);
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${name}(?![\\p{L}\\p{N}_])`, "u").test(text);
 }
 
 export function scan(root, product, outwardNames) {
