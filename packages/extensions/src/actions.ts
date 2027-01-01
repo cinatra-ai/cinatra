@@ -773,6 +773,10 @@ export async function reinstallLatestExtensionPackage(
     // installed) keeps the dispatcher's actor-derived anchor, byte-identically
     // to the pre-#2698 path.
     const priorRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
+    // cinatra#7137: an archived record of a taken category would refuse the installation below,
+    // after the removal: it is asked first.
+    const { assertArchivedRecordsCanComeBack } = await import("./connector-category");
+    await assertArchivedRecordsCanComeBack(packageName, priorRowAnchor ? priorRowAnchor.organizationId : (actor.orgId ?? null));
     // Step 1: uninstall (archive or hard-delete per predicate)
     await extensionRegistry.uninstall(
       typeId,

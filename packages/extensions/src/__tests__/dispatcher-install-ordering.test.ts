@@ -1205,6 +1205,15 @@ describe("an archived category connector comes back only while its category is f
     expect(transitionExtensionLifecycle.mock.calls.map((call) => (call as unknown[])[0])).toEqual([kept.id]);
   });
 
+  it("a further version listed first is not brought back when the default record is refused", async () => {
+    const kept = record(ARCHIVED, "archived", declares("parcel"));
+    const further = { ...record(ARCHIVED, "archived", declares("night-mail")), id: "id-further", isDefault: false };
+    seed(kept, record("@v/other-connector", "active", declares("parcel")));
+    rows = [further, kept];
+    expect(await refusalOf(extensionRegistry.install("connector", makeRef(ARCHIVED), orgActor))).toContain(TAKEN);
+    expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+  });
+
   it("beside a connector of another category it is restored", async () => {
     seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("night-mail")));
     await extensionRegistry.restore("connector", makeRef(ARCHIVED), orgActor);

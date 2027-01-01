@@ -1020,18 +1020,22 @@ async function syncCanonicalManifestInstall(
       // installed under the same name.
       const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
       let takeBack: (() => Promise<void>) | undefined;
+      // cinatra#7137: an archived record comes back only while its category is free, whatever is
+      // installed over it, because it is live before the new package is read. Every record is asked
+      // before any of them changes; a further version of a taken category just stays archived.
+      const stays = new Set<string>();
+      for (const row of existing) {
+        if (row.status !== "archived") continue;
+        const { recordCategoryProblem } = await import("./connector-category");
+        const problem = await recordCategoryProblem(row, row.organizationId);
+        if (!problem) continue;
+        if (row.isDefault !== false) throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
+        stays.add(row.id);
+      }
       for (const row of existing) {
         if (row.status === "archived") {
           // An upload replaces the default record only; a further version stays as it is.
-          if (suppliedSource && row.isDefault === false) continue;
-          // cinatra#7137: an archived record comes back only while its category is free, whatever
-          // is installed over it, because it is live before the new package is read.
-          const { recordCategoryProblem } = await import("./connector-category");
-          const problem = await recordCategoryProblem(row, row.organizationId);
-          if (problem) {
-            if (row.isDefault === false) continue;
-            throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
-          }
+          if (stays.has(row.id) || (suppliedSource && row.isDefault === false)) continue;
           if (suppliedSource) {
             const { sourceSwitchExtension } = await import("./lifecycle-primitive");
             await sourceSwitchExtension(row.id, suppliedSource, {

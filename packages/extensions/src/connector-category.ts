@@ -81,3 +81,15 @@ export async function assertRestoredCategoryIsFree(row: InstalledExtension): Pro
   const problem = await recordCategoryProblem(row, row.organizationId);
   if (problem) throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
 }
+
+/**
+ * Refuse a reinstall before it removes anything, where an archived record of `packageName`
+ * for `organizationId` could not come back under the installation that follows.
+ */
+export async function assertArchivedRecordsCanComeBack(packageName: string, organizationId: string | null): Promise<void> {
+  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+  for (const row of await readInstalledExtensionsByPackageName(packageName)) {
+    if (row.status !== "archived" || row.isDefault === false || (row.organizationId ?? null) !== organizationId) continue;
+    await assertRestoredCategoryIsFree(row);
+  }
+}
