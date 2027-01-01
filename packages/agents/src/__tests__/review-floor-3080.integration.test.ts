@@ -592,6 +592,28 @@ describe.skipIf(!HAS_DB)("item 4 — Regenerate rides the change road's canonica
     expect(repair.status).toBe("escalated");
   });
 
+  it("a TYPED change request keeps the person's words on its one audit entry, also when sent again (cinatra#7513)", async () => {
+    const runId = await seedRun({ repairCapable: true });
+    const base = target();
+    const reviewTaskId = await emitLifecycleGate(runId, [base]);
+    const send = () =>
+      changesRequested.recordReviewSurfaceChangesRequested({
+        runId,
+        reviewTaskId,
+        baseTarget: base,
+        currentBaseRevisionId: base.representationRevisionId,
+        feedback: "  make the sky bluer\nand the grass greener ",
+        decidedBy: OWNER_ID,
+        origin: "typed",
+      });
+    expect((await send()).ok).toBe(true);
+    expect((await send()).ok).toBe(true);
+    const after = await gateRow(runId, reviewTaskId);
+    expect((await gateStore.readGateAuditRows(after!.id)).map((r) => [r.disposition, r.note])).toEqual([
+      ["changes_requested", "make the sky bluer\nand the grass greener"],
+    ]);
+  });
+
   // -------------------------------------------------------------------------
   // ARM TWO — a run whose producing step CAN make the work again.
   // -------------------------------------------------------------------------
@@ -833,6 +855,18 @@ describe.skipIf(!HAS_DB)("item 5 — the note and the picture's prompt are two v
     expect(findings.find((f) => f.id === "picture-prompt")?.message).toBe(
       "a red bicycle at golden hour",
     );
+  });
+
+  it("the audit entry keeps the note of a Regenerate and never the picture's prompt (cinatra#7513)", async () => {
+    const runId = await seedRun();
+    const base = target();
+    const reviewTaskId = await emitLifecycleGate(runId, [base]);
+
+    const result = await regenerate(runId, reviewTaskId, base, "warmer light", "a red bicycle at golden hour");
+    expect(result.ok).toBe(true);
+
+    const after = await gateRow(runId, reviewTaskId);
+    expect((await gateStore.readGateAuditRows(after!.id)).map((r) => r.note)).toEqual(["warmer light"]);
   });
 
   it("keeps no prompt for work that records none: the request is the one without a prompt (cinatra#4264)", async () => {

@@ -5,7 +5,7 @@
 //
 // WHAT. ONE additive nullable column, `artifact_review_audit.note` (text): the
 // words the reviewer wrote in the Note field, written in the same insert as the
-// decision's audit row. It holds the note of a Continue, of a Comment and of a
+// decision's audit row. It keeps the note of a Continue, of a Comment and of a
 // change request (a Regenerate or a typed one). null = the reviewer wrote none,
 // or the row is older than the column.
 //
@@ -19,7 +19,7 @@
 // IDEMPOTENT. ADD COLUMN IF NOT EXISTS: a replay, or a run after the bootstrap
 // leaf, changes nothing.
 //
-// DOWN drops the column and the notes it holds. The other audit columns stay.
+// DOWN drops the column and the notes in it. The other audit columns stay.
 //
 // SEQ 0171: the next number after 0170, the highest sequence on main
 // (2027-01-01). Unqualified names ride the runner's search_path (the app schema).

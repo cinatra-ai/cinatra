@@ -667,12 +667,44 @@ afterAll(async () => {
     expect(entries.sort()).toEqual([["approve", "Good.\nShip it with the short title."], ["comment", "looks off"]]);
   });
 
-  it.each([null, "   "])("NOTE: a Continue with no words (%j) leaves no note on its audit entry", async (comment) => {
+  it.each([
+    ["approve", null],
+    ["approve", "   "],
+    ["comment", null],
+    ["comment", "   "],
+  ] as const)("NOTE: a decision %s with no words (%j) leaves no note on its audit entry", async (disposition, comment) => {
     const { runId, reviewTaskId } = freshGateIds();
     const targets: Target[] = [{ artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" }];
     const emit = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
-    await submitReviewDecisionCore(mkDecision({ runId, reviewTaskId, disposition: "approve", targets, comment }), makeDecidePorts());
+    await submitReviewDecisionCore(mkDecision({ runId, reviewTaskId, disposition, targets, comment }), makeDecidePorts());
     expect((await gateStore.readGateAuditRows(emit.gateId)).map((r) => r.note)).toEqual([null]);
+  });
+
+  it("NOTE: a Continue that keeps ticked rows stores the note on the same audit entry (cinatra#7513)", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const list: Target = { artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-2" };
+    const { gateId } = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets: [list] });
+    const decided = await submitReviewDecisionCore(
+      {
+        ...mkDecision({ runId, reviewTaskId, disposition: "approve", targets: [list], comment: "Without the second one." }),
+        tickedRows: { representationRevisionId: "rev-2", rows: ["row-1"] },
+      },
+      { ...makeDecidePorts(), readItemRowKeys: async () => ["row-1", "row-2"] },
+    );
+    expect(decided.ok).toBe(true);
+    expect(await gateStore.readGateAuditRows(gateId)).toMatchObject([{ tickedRows: ["row-1"], note: "Without the second one." }]);
+  });
+
+  it("NOTE: a Continue whose note has a U+0000, which a text column cannot store, still commits (cinatra#7513)", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const targets: Target[] = [{ artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" }];
+    const emit = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
+    const decided = await submitReviewDecisionCore(
+      mkDecision({ runId, reviewTaskId, disposition: "approve", targets, comment: "before\u0000after" }),
+      makeDecidePorts(),
+    );
+    expect(decided).toMatchObject({ ok: true });
+    expect((await gateStore.readGateAuditRows(emit.gateId)).map((r) => r.note)).toEqual(["beforeafter"]);
   });
 
   it("NOTE: the upgrade adds the column beside existing entries, which read null; a replay changes nothing", async () => {

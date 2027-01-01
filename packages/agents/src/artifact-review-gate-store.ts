@@ -1127,7 +1127,8 @@ export async function commitReviewDecision(
             rendererKind: r.rendererProvenance.kind,
             rendererPackage: r.rendererProvenance.packageName,
             rendererDigest: r.rendererProvenance.digest,
-            note: plan.comment?.trim() || null,
+            // A text column cannot store U+0000, and no note may make the decision fail on it.
+            note: plan.comment?.replaceAll("\u0000", "").trim() || null,
           })),
         )
         .onConflictDoNothing({
