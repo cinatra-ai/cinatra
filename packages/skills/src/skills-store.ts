@@ -1300,7 +1300,7 @@ export async function upsertSkill(input: {
     content: input.content,
     packageId,
     packageName: packageRecord.name,
-    packageSlug: packageRecord.slug, extensionPackage: input.extensionPackage,
+    packageSlug: packageRecord.slug, extensionPackage: input.extensionPackage ?? existingSkill?.extensionPackage,
     sourcePath: skillFilePath,
     // Dual-write: populate the SkillSource descriptor on every
     // upsertSkill write. `revision` carries the sha256 of the current content

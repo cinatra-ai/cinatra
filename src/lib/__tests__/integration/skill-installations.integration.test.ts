@@ -12,6 +12,7 @@ import { uninstallSkillPackage, writeSkillsStorageConfig } from "../../../../pac
 import { runSkillEntry, SkillNotInstalledError } from "../../../../packages/skills/src/run-skill";
 import { createSkillExtensionHandler } from "../../../../packages/skills/src/extension-handler";
 import { deriveSkillRegistration, registerColocatedWorkspaceSkills, scanSkillExtensions } from "../../../../packages/skills/src/extension-skill-resolver";
+import { registerExtensionSkill } from "../../../../packages/skills/src/register-extension-skill";
 import { editInstalledSkill, installationToEdit } from "../../../../packages/skills/src/installed-skill-edit";
 import * as db from "../../database";
 
@@ -298,4 +299,23 @@ describe.skipIf(!enabled)("installed skill versions", () => {
     const ids = (await readSkillsCatalogSnapshot()).skills.map(s => s.id).filter(s => s.includes("plain-instructions"));
     expect(ids).toEqual([plain]);
   }, 120_000);
+
+  // red-first-expect: expected
+  it.each([[RENAMED, "@cinatra-ai/chat"], ["plain-instructions", "@plain-instructions"]])(
+    "keeps the recorded package of %s when a later registration does not name it", async (name, prefix) => {
+      packageName = name;
+      const guide = `${prefix}:guide`;
+      await ship("0.1.0", ["guide"]);
+      const found = async () => {
+        const { installation, administers } = await installationToEdit({ id: guide }, { orgId: "A", orgRole: "org_admin" });
+        return [installation?.id, administers];
+      };
+      expect(await found()).toEqual(["platform-null", false]);
+      // As the bridge registers the skill file of an agent's package before a step.
+      await registerExtensionSkill({
+        skillId: guide, packageName: prefix,
+        skillMdPath: join(root, "image", name.split("/").pop()!, "skills", "guide", "SKILL.md"),
+      });
+      expect(await found()).toEqual(["platform-null", false]);
+    }, 120_000);
 });
