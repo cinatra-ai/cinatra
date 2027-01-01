@@ -68,7 +68,7 @@ function classLists(file: string): ClassList[] {
 }
 
 /** A class that moves the content to the side, with or without a variant (`sm:`). */
-const isSide = (name: string) => /^(?:[^\s[\]]+:)*!?-?(?:p|px|pl|pr|ps|pe|mx|ml|mr|ms|me)-(?!auto\b|0\b)/.test(name);
+const isSide = (name: string) => /^(?:[^\s[\]:]+:)*!?-?(?:p|px|pl|pr|ps|pe|mx|ml|mr|ms|me)-(?!auto\b|0\b)/.test(name);
 /** The same, already on a phone: no `sm:` or wider in front. */
 const isSideOnPhone = (name: string) => isSide(name) && !/(?:^|:)(?:sm|md|lg|xl|2xl|@[^:]+):/.test(name);
 const isCentredColumn = ({ classes }: ClassList) => classes.includes("mx-auto") && classes.some((name) => /^max-w-/.test(name));
