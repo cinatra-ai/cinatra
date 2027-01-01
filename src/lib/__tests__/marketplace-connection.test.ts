@@ -112,7 +112,15 @@ const market = {
   /** Runs once while the next end of a connection is on its way. */
   duringEnd: null as (() => Promise<unknown>) | null,
 
+  /** What a hook threw: the client would take it for a lost answer. */
+  failures: [] as unknown[],
+
+  async run(hook: () => Promise<unknown>) {
+    await hook().catch((failure: unknown) => void this.failures.push(failure));
+  },
+
   reset() {
+    this.failures = [];
     this.duringEnd = null;
     this.duringActivate = null;
     this.duringToken = null;
@@ -160,17 +168,17 @@ const market = {
     if (during) {
       if (route === "activate") this.duringActivate = null;
       else this.duringToken = null;
-      await during();
+      await this.run(during);
     }
     const starting = route === "request" ? this.duringRequest : null;
     if (starting) {
       this.duringRequest = null;
-      await starting();
+      await this.run(starting);
     }
     const ending = route === "end" ? this.duringEnd : null;
     if (ending) {
       this.duringEnd = null;
-      await ending();
+      await this.run(ending);
     }
     if (fault === "lost-after") throw new TypeError("fetch failed");
     return response;
@@ -364,6 +372,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  expect(market.failures).toEqual([]);
   vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -1027,6 +1036,16 @@ it("a HEAD request to the callback uses nothing up", async () => {
   expect(response.status).toBe(405);
   expect(market.count("token")).toBe(0);
   expect((await arrive(reference)).outcome).toBe("connected");
+});
+
+it("a refresh that lost its lease while it waited says so also when it has nothing to write", async () => {
+  market.faults.activate = ["lost-before", "lost-before"];
+  await connect();
+  market.faults.activate = ["lost-after"];
+  market.duringActivate = async () => {
+    db.rows.set(LEASE_KEY, JSON.stringify({ token: "another", until: Date.now() + 60_000 }));
+  };
+  expect(await refreshAnswer()).toEqual([409, { reason: "busy" }]);
 });
 
 describe("refreshing a connection", () => {

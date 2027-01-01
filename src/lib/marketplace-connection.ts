@@ -389,11 +389,16 @@ async function refreshAlone(lease: Lease): Promise<MarketplaceConnectionStatus> 
   await activatePendingKey(lease);
   await endListedKeys(lease);
   const record = readStored();
-  if (!record?.active) return statusOf(record);
+  // An answer that writes nothing is given only while the lease is held too.
+  const unwritten = (status: MarketplaceConnectionStatus) => {
+    lease.assertHeld();
+    return status;
+  };
+  if (!record?.active) return unwritten(statusOf(record));
   const answer = await readConnection(openKey(record.active));
   if (!answer.ok && !isOver(answer)) {
     // Not reached, or refused while the account is staff: the key stays.
-    return { status: isStaff(answer) ? "staff_account" : "unreachable", connection: details(record.active) };
+    return unwritten({ status: isStaff(answer) ? "staff_account" : "unreachable", connection: details(record.active) });
   }
   const next = { ...record, active: answer.ok ? { ...onlyKey(record.active), ...answer.data } : null };
   lease.write(CONNECTION_KEY, next);
