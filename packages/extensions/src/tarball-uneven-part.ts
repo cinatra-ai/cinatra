@@ -14,6 +14,7 @@ const MAX_RATIO = 1000;
 // One version leaves out an entry with a longer name, the other has no such limit.
 const MAX_NAME = 32768;
 const STRAY_LINK_NAME = "a link name on an entry that is no link";
+const TWO_READINGS = "an extended header with two readings";
 const LINK_TYPES = ["1", "2"];
 const EXTENDED_TYPES = ["x", "X", "g"];
 // What can be unpacked: an extended header before it is about it in both versions.
@@ -44,11 +45,9 @@ function unevenHeader(block: Buffer): string | null {
   return null;
 }
 
-// One version turns content into text piece by piece, and the first piece has at
-// least one block. A piece behind it can end inside a character that is not in
-// ASCII, which is then lost. Whether that can happen from byte `from` to `to`.
-const canBreak = (content: Buffer, from: number, to: number) =>
-  content.subarray(Math.max(from, BLOCK), to).some((byte) => byte > 0x7f);
+// One version turns content into text piece by piece. Each piece has at least one
+// block, and its end can be inside a character, which is then no longer that character.
+const inCharacter = (byte: number) => (byte & 0xc0) === 0x80;
 
 // Both versions end a name at its first NUL; one of them keeps what stands behind a
 // line break there. An empty name is no name for one of them.
@@ -62,19 +61,15 @@ function evenName(name: string): boolean {
 interface Given {
   path?: string;
   size?: number;
-  // Its target is not kept: no link is unpacked.
-  link?: boolean;
+  linkpath?: string;
 }
 
-// One record without its length: only the key decides whether it is a name or a size.
-// `cut` takes away what stands behind the NUL that ends a value.
-function take(given: Given, record: string, cut: (value: string) => string): boolean {
+// A record without its length. `end` is what stands behind the NUL that ends a value.
+function keyAndValue(record: string, end: RegExp): Given {
   const [key, ...rest] = record.split("=");
-  const value = cut(rest.join("="));
-  if (key === "linkpath") given.link = true;
-  if (key === "path") given.path = value;
-  if (key === "size" && Number(value) >= 0) given.size = Number(value);
-  return key === "path" || key === "size";
+  const value = rest.join("=").replace(end, "");
+  if (key === "size") return Number(value) >= 0 ? { size: Number(value) } : {};
+  return key === "path" || key === "linkpath" ? { [key]: value } : {};
 }
 
 // The records of an extended header by their lengths, as the format defines them:
@@ -85,42 +80,62 @@ function readByLength(body: Buffer): Given | null {
     const blank = body.indexOf(" ", at);
     const length = Number(body.toString("latin1", at, blank));
     if (!(length > 0)) return null;
-    take(given, body.toString("utf8", blank + 1, at + length - 1), (value) => value.split("\0", 1)[0]);
+    Object.assign(given, keyAndValue(body.toString("utf8", blank + 1, at + length - 1), /\0[^]*/));
     at += length;
   }
   return given;
 }
 
-// The same header line by line, as one version reads it: a line counts when it starts
-// with its own length. So a line inside a value can count, and a value with a line
-// break does not. Null when a lost character can decide whether a line counts.
-function readByLine(body: Buffer): Given | null {
-  const given: Given = {};
-  for (let at = 0, end = 0; at < body.length; at = end + 1) {
-    end = body.indexOf("\n", at);
-    if (end === -1) end = body.length;
-    const line = body.toString("utf8", at, end);
-    const length = parseInt(line, 10);
-    const needed = Buffer.byteLength(line) + 1;
-    // A lost character makes the text longer, never shorter.
-    const open = length >= needed && canBreak(body, at, end);
-    if (length !== needed && !open) continue;
-    // Behind the NUL this version keeps what follows a line separator.
-    const counts = take(given, line.slice(`${length} `.length), (value) => value.replace(/\0.*/, ""));
-    if (counts && open) return null;
+// What the version reading line by line can take from one line: a line counts when it
+// starts with its own length. First the whole line, then one reading for each place
+// where its text can be cut. Null when it is so long that it can be cut twice.
+function readLine(line: Buffer, at: number, keys: Set<string>): Given[] | null {
+  const read = (text: string) => {
+    const length = parseInt(text, 10);
+    return length === Buffer.byteLength(text) + 1 ? keyAndValue(text.slice(`${length} `.length), /\0.*/) : {};
+  };
+  const text = line.toString("utf8");
+  const length = parseInt(text, 10);
+  const all = [read(text)];
+  // A cut character becomes up to four marks of three bytes, so the text gets longer by
+  // at most eight bytes for each cut. A line that cannot count then is not cut.
+  const more = length - Buffer.byteLength(text) - 1;
+  if (!(more >= 0 && more <= 8 * (1 + Math.floor(line.length / BLOCK))) || !keys.has(text.slice(`${length} `.length).split("=", 1)[0])) return all;
+  for (let cut = Math.max(1, BLOCK - at); cut < line.length; cut++) {
+    if (!inCharacter(line[cut])) continue;
+    if (line.length > BLOCK) return "linkpath" in all[0] ? all : null;
+    all.push(read(line.toString("utf8", 0, cut) + line.toString("utf8", cut)));
   }
-  return given;
+  return all;
 }
 
-// The name and the size that an extended header gives, or null when the two readings
-// are not the same.
-function evenRecords(body: Buffer): Given | null {
+// Every value that the same header can come to when it is read line by line. The last
+// line with a key decides, so the lines are read from the end.
+function readByLine(body: Buffer): Record<keyof Given, Set<string | number | undefined>> | null {
+  type Values = Set<string | number | undefined>;
+  const values = { path: new Set() as Values, size: new Set() as Values, linkpath: new Set() as Values };
+  const open = new Set(Object.keys(values) as (keyof Given)[]);
+  for (let end = body.length; end > 0 && open.size > 0; ) {
+    const start = body.lastIndexOf("\n", end - 1) + 1;
+    const all = readLine(body.subarray(start, end), start, open);
+    if (!all) return null;
+    for (const key of open) {
+      for (const given of all) if (key in given) values[key].add(given[key]);
+      if (all.every((given) => key in given)) open.delete(key);
+    }
+    end = start - 1;
+  }
+  for (const key of open) values[key].add(undefined);
+  return values;
+}
+
+// What an extended header gives in both readings, or null when that is not clear.
+function readRecords(body: Buffer) {
   const given = readByLength(body);
   const byLine = readByLine(body);
   // An empty name is no name for one of them.
   if (!given || !byLine || given.path === "" || (given.path?.length ?? 0) > MAX_NAME) return null;
-  if (given.path !== byLine.path || given.size !== byLine.size) return null;
-  return { ...given, link: given.link || byLine.link };
+  return { given, byLine, link: [given.linkpath, ...byLine.linkpath].some(Boolean) };
 }
 
 /**
@@ -144,8 +159,9 @@ export async function findUnevenPart(bytes: Uint8Array): Promise<string | null> 
   // Blocks of content still to come, and the content when it is about an entry.
   let body = 0;
   let about: Buffer[] = [];
-  // The size that an extended header gives to the entry behind it.
-  let given: number | undefined;
+  // The extended header for the next entry, and the long name for it.
+  let before: ReturnType<typeof readRecords> = null;
+  let longName: string | undefined;
   // Whether a header before an entry gives it a link name. One version checks that name
   // for a file too, and leaves the file out when it goes outside the folder.
   let link = false;
@@ -177,10 +193,21 @@ export async function findUnevenPart(bytes: Uint8Array): Promise<string | null> 
         if (link && FILE_TYPES.includes(type) && !LINK_TYPES.includes(type)) return STRAY_LINK_NAME;
         if (LINK_TYPES.includes(type)) link = false;
         else if (type === "K") link = true;
-        if (FILE_TYPES.includes(type)) size = given ?? size;
         // By that size one version also decides whether to read a global header between them.
-        else if (type === "g" && size > 0 && given === 0) return "an extended header of another one";
-        if (type !== "g") given = undefined;
+        if (type === "g" && size > 0 && before?.byLine.size.has(0)) return "an extended header of another one";
+        if (!EXTENDED_TYPES.includes(type) && type !== "L" && type !== "K") {
+          if (before) {
+            const { given, byLine } = before;
+            const own = { path: longName ?? header.path, size };
+            for (const key of ["path", "size"] as const) {
+              // Without a value of the extended header the entry has its own.
+              if ([...byLine[key]].some((value) => (value ?? own[key]) !== (given[key] ?? own[key]))) return TWO_READINGS;
+            }
+            if (FILE_TYPES.includes(type)) size = given.size ?? size;
+          }
+          before = null;
+          longName = undefined;
+        }
         about = [];
         body = Math.ceil(size / BLOCK);
       } else {
@@ -199,14 +226,18 @@ export async function findUnevenPart(bytes: Uint8Array): Promise<string | null> 
       if (inBody && body === 0 && about.length > 0) {
         const text = Buffer.concat(about).subarray(0, size);
         if (EXTENDED_TYPES.includes(type)) {
-          const records = evenRecords(text);
-          if (!records) return "an extended header with two readings";
-          if (type !== "g") given = records.size;
-          // In a global header it holds for every entry behind it, not for the next one alone.
+          const records = readRecords(text);
+          if (!records) return TWO_READINGS;
+          if (type !== "g") before = records;
+          // In a global header these hold for every entry behind it, not for the next one alone.
           else if (records.link) return STRAY_LINK_NAME;
-          link ||= records.link === true;
-        } else if (!evenName(text.toString("utf8")) || canBreak(text, 0, text.length)) {
-          return "a long name with two readings";
+          else if ([...records.byLine.size].some((value) => value !== undefined)) return TWO_READINGS;
+          link ||= records.link;
+        } else {
+          const name = text.toString("utf8");
+          longName = name.split("\0", 1)[0];
+          const end = Buffer.byteLength(longName);
+          if (!evenName(name) || text.subarray(BLOCK, Math.max(BLOCK, end)).some(inCharacter)) return "a long name with two readings";
         }
       }
     }

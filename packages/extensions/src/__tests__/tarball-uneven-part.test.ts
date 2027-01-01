@@ -114,6 +114,22 @@ describe("findUnevenPart finds", () => {
   });
 });
 
+// A line in the second block of a header can be cut inside a character, and is longer
+// then: by 4 bytes for two bytes, by 3 or 6 for three, by 2, 5 or 8 for four.
+describe("findUnevenPart and a line with a length that it can only have when it is cut", () => {
+  const withLine = (line: string) => archive(extended(record(`comment=${"c".repeat(600)}\n${line}`)), entry("package/a", "abc"));
+  it.each([
+    ["é", 22, [22, 26], [21, 23, 25, 27, 99]],
+    ["€", 23, [23, 26, 29], [22, 24, 25, 27, 28, 30]],
+    ["😀", 24, [24, 26, 29, 32], [23, 25, 27, 28, 30, 31, 33]],
+  ])("%s", async (character, whole, counts, doesNot) => {
+    const line = (length: number) => `${length} path=package/caf${character}`;
+    expect(Buffer.byteLength(line(whole)) + 1).toBe(whole);
+    for (const length of counts) expect([length, await findUnevenPart(withLine(line(length)))]).toEqual([length, "an extended header with two readings"]);
+    for (const length of doesNot) expect([length, await findUnevenPart(withLine(line(length)))]).toEqual([length, null]);
+  });
+});
+
 describe("findUnevenPart finds nothing in", () => {
   it.each<[string, Uint8Array]>([
     ["files and folders", archive(entry("package/", "", "5"), manifest, entry("package/a", "", "\0"))],
@@ -145,6 +161,13 @@ describe("findUnevenPart finds nothing in", () => {
     ["a comment that looks like a whole record", archive(extended(record(`comment=${record("path=package/b").trim()}`)), entry("package/a"))],
     ["a comment with a line that is a whole record of another kind", archive(extended(record(`comment=first\n${record("uname=path size").trim()}`)), entry("package/a"))],
     ["a comment not in ASCII with a line about a size, in the second block", archive(extended(record(`comment=${"c".repeat(600)}\n2. größe: size and path`)), entry("package/a"))],
+    ["a comment with a line that is a name, before the name itself", archive(extended(record(`comment=a\n${record("path=package/c").trim()}`), record("path=package/b")), entry("package/a"))],
+    ["a comment with a line that is the size that the file has", archive(extended(record(`comment=a\n${record("size=3").trim()}`)), entry("package/a", "abc"))],
+    ["a comment with a line that is the name that the file has", archive(extended(record(`comment=a\n${record("path=package/a").trim()}`)), entry("package/a"))],
+    ["a comment with a line that is the long name that the file has", archive(entry("././@LongLink", "package/b\0", "L"), extended(record(`comment=a\n${record("path=package/b").trim()}`)), entry("package/a"))],
+    ["a comment with a line that is an empty link name", archive(extended(record(`comment=a\n${record("linkpath=").trim()}`)), entry("package/a"))],
+    ["a line that is the same size whether it is cut or not", archive(extended(record("size=3"), record(`comment=${"c".repeat(600)}\n13 size=3\0é`)), entry("package/a", "abc"))],
+    ["a long name with text not in ASCII behind its end, in the second block", archive(entry("././@LongLink", `package/${"d".repeat(600)}\0é`, "L"), entry("package/a"))],
     ["a comment of two lines", archive(extended(record("comment=first\n2nd line"), record("path=package/b")), entry("package/a"))],
     ["a value with a line that starts with no number", archive(extended(record("comment=first\n    path=second")), entry("package/a"))],
     ["a name that ends at a NUL", archive(extended(record("path=package/b\0c")), entry("package/a"))],
@@ -152,7 +175,7 @@ describe("findUnevenPart finds nothing in", () => {
     ["a size in an extended header before a global one", archive(extended(record("size=1")), entry("pax_global_header", record("comment=a"), "g"), entry("package/a"))],
     ["a long name with many NULs behind it", archive(entry("././@LongLink", `package/a${"\0".repeat(1_000_000)}`, "L"), entry("package/x", randomBytes(5000)))],
     ["a name with many NULs behind it in an extended header", archive(extended(record(`path=package/a${"\0".repeat(1_000_000)}`)), entry("package/x", randomBytes(5000)))],
-    ["a long name just below the limit for a path", archive(entry("././@LongLink", `package/${"d/".repeat(16_379)}ab\0`, "L"), entry("package/x", randomBytes(5000)))],
+    ["a long name of exactly 32768 characters, the limit for a path", archive(entry("././@LongLink", `package/${"d/".repeat(16_379)}ab\0`, "L"), entry("package/x", randomBytes(5000)))],
     ["a long name with a line separator", archive(entry("././@LongLink", `package/${"d".repeat(105)}\u2028ok.txt\0`, "L"), entry("package/a"))],
     ["an extended header without a size before a global one", archive(extended(record("path=package/b")), entry("pax_global_header", record("comment=a"), "g"), entry("package/a"))],
     ["the label of a volume", archive(entry("backup", "", "V"), manifest)],
