@@ -1,4 +1,9 @@
-import { getAuthSession } from "@/lib/auth-session";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
+import { maySendInStoredThread } from "@/lib/assistant-runtime/ag-ui-stream-route";
+import { getAssistantThread } from "@/lib/assistant-thread-store";
+import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
+import { AuthzError } from "@/lib/authz/errors";
+import { readProjectById } from "@/lib/projects-store-dao";
 import {
   authenticateWidgetConversationRequest,
   isWidgetBranchRequest,
@@ -28,6 +33,7 @@ import { BlobTooLargeError } from "@cinatra-ai/artifacts";
 export const runtime = "nodejs";
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const TOO_LARGE = `The file is larger than the ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB limit.`;
 
 function isAllowedOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
@@ -81,7 +87,12 @@ async function* webStreamToAsyncIterable(
 // The branch is decided by the presented credential and never falls back.
 async function resolveUploader(
   request: Request,
-): Promise<{ orgId: string | null | undefined; userId: string | undefined } | null> {
+): Promise<{
+  orgId: string | null | undefined;
+  userId: string | undefined;
+  /** Null for the website's chat window: a file that is added there is always private. */
+  app: { isAdmin: boolean } | null;
+} | null> {
   if (isWidgetBranchRequest(request)) {
     const authed = await authenticateWidgetConversationRequest(
       request,
@@ -90,7 +101,7 @@ async function resolveUploader(
     if (!authed) return null;
     // The org the TOKEN is bound to, and the user it names. Never a session's
     // active org — the widget has no business reading one.
-    return { orgId: authed.claims.orgId, userId: authed.claims.userId };
+    return { orgId: authed.claims.orgId, userId: authed.claims.userId, app: null };
   }
   const session = await getAuthSession();
   if (!session) return null;
@@ -99,7 +110,44 @@ async function resolveUploader(
     // The uploading user — owner of the upload (private, #1885 C1) AND the
     // recipient of the refusal advisory (cinatra#1890).
     userId: session.user?.id ?? undefined,
+    app: { isAdmin: isPlatformAdmin(session) },
   };
+}
+
+/**
+ * The chat that the page says this file belongs to (cinatra#7751), else null. Only the
+ * marker makes the route read the chat for this: a request without it gives a private
+ * file. The page sets it only for an id that a header and a web address leave as it is,
+ * and that is checked here again.
+ */
+function markedChat(request: Request): string | null {
+  if (request.headers.get("x-artifact-in-chat") !== "1") return null;
+  const id = request.headers.get("x-artifact-chat-thread-id");
+  if (!id || id.length > 256 || encodeURIComponent(id) !== id || id === "." || id === "..") return null;
+  return id;
+}
+
+/**
+ * The project that the stored chat is in now. Null is a private file: the chat is in no
+ * project of this organization, or it is not stored yet.
+ *
+ * One read of the chat decides both who may add the file, by the rule of the send, and
+ * the project. Throws an AuthzError when the rule refuses. An archived project is
+ * refused by the writer.
+ */
+async function projectOfChat(input: {
+  threadId: string;
+  userId: string;
+  isAdmin: boolean;
+  orgId: string;
+}): Promise<string | null> {
+  const thread = getAssistantThread(input.threadId);
+  if (!thread) return null;
+  if (!maySendInStoredThread(thread, input.userId, input.isAdmin)) {
+    throw new AuthzError({ statusCode: 403, reason: "forbidden" });
+  }
+  if (!thread.projectId || (await readProjectById(thread.projectId))?.organizationId !== input.orgId) return null;
+  return thread.projectId;
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -110,7 +158,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!uploader) {
     return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
-  const { orgId, userId } = uploader;
+  const { orgId, userId, app } = uploader;
   if (!orgId) {
     return Response.json(
       { ok: false, error: "No active organization" },
@@ -134,7 +182,7 @@ export async function POST(request: Request): Promise<Response> {
   const declaredLength = Number(request.headers.get("content-length") ?? "");
   if (Number.isFinite(declaredLength) && declaredLength > MAX_UPLOAD_BYTES) {
     return Response.json(
-      { ok: false, error: `File exceeds ${MAX_UPLOAD_BYTES} bytes` },
+      { ok: false, error: TOO_LARGE },
       { status: 413 },
     );
   }
@@ -159,16 +207,17 @@ export async function POST(request: Request): Promise<Response> {
       : undefined;
 
   try {
-    const result = await createUploadedArtifact({
+    const chat = app && markedChat(request);
+    const projectId = chat ? await projectOfChat({ threadId: chat, userId, isAdmin: app.isAdmin, orgId }) : null;
+    const upload: Parameters<typeof createUploadedArtifact>[0] = {
       orgId,
       createdBy: userId,
       // Write-time scope-derived visibility (#1885 C1 / D10, ruling 3): an
       // upload is owned by the SESSION USER and PRIVATE to them — never
-      // organization-wide. Any project refinement is server-derived ONLY (the
-      // request-context project frame the write path reads); this route sets no
-      // frame and accepts NO client-supplied project input, so uploads land at
-      // substrate (project_id null) until a server-derived surface context is
-      // plumbed. Canonical visibility vocabulary only (cinatra#1428).
+      // organization-wide. The project is server-derived ONLY: it is read from
+      // the stored chat and reaches the write path in the request-context
+      // project frame. This route accepts NO client-supplied project input.
+      // Canonical visibility vocabulary only (cinatra#1428).
       ownerLevel: "user",
       ownerId: userId,
       visibility: "private",
@@ -180,9 +229,15 @@ export async function POST(request: Request): Promise<Response> {
       ),
       maxBytes: MAX_UPLOAD_BYTES,
       ...(chatThreadId ? { chatContextSource: { threadId: chatThreadId } } : {}),
-    });
+    };
+    const result = await (projectId
+      ? mcpRequestContextStorage.run({ projectContext: { projectId } }, () => createUploadedArtifact(upload))
+      : createUploadedArtifact(upload));
     return Response.json({ ok: true, ...result }, { status: 201 });
   } catch (err) {
+    if (err instanceof AuthzError) {
+      return Response.json({ ok: false, error: "Forbidden" }, { status: 403 });
+    }
     // name-based check too: robust across module duplication / realms
     // (instanceof alone is brittle under bundler/test module isolation).
     if (
@@ -190,7 +245,7 @@ export async function POST(request: Request): Promise<Response> {
       (err instanceof Error && err.name === "BlobTooLargeError")
     ) {
       return Response.json(
-        { ok: false, error: `File exceeds ${MAX_UPLOAD_BYTES} bytes` },
+        { ok: false, error: TOO_LARGE },
         { status: 413 },
       );
     }

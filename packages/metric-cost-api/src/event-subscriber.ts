@@ -3,11 +3,7 @@ import { randomUUID } from "node:crypto";
 import { onUsageEvent } from "@cinatra-ai/metric-contracts";
 import type { UsageEvent } from "@cinatra-ai/metric-contracts";
 import { insertUsageEvent } from "./store";
-import {
-  computeLlmCostUsd,
-  computeApolloCostUsd,
-  computeImageCostUsd,
-} from "./pricing";
+import { computeImageCostUsd, computeLlmCostUsd } from "./pricing";
 
 /** `cost_usd` is numeric(12,8): four digits before the decimal point. */
 const COST_USD_LIMIT = 10_000;
@@ -36,7 +32,7 @@ export function startUsageEventSubscriber(): void {
     try {
       if (event.source === "llm") {
         // cinatra#2641. An image call's dominant charge is PER IMAGE, so it is
-        // priced off the PER-IMAGE card. The per-TOKEN completion card is never
+        // priced off the PER-IMAGE rate. The per-TOKEN completion card is never
         // run over it: an image row carries no completion tokens, that card
         // would answer 0, and a stored "0.00000000" reads as "this image was
         // free".
@@ -123,27 +119,6 @@ export function startUsageEventSubscriber(): void {
           reasoningOutputTokens: 0,
           creditsConsumed: 0,
           costUsd: null,
-          idempotencyKey: event.idempotencyKey,
-        });
-      } else if (event.source === "apollo") {
-        const costUsd = computeApolloCostUsd({
-          operation: event.operation,
-          creditsConsumed: event.creditsConsumed,
-        });
-        await insertUsageEvent({
-          id: randomUUID(),
-          occurredAt: new Date(event.occurredAt),
-          source: "apollo",
-          provider: "apollo",
-          model: null,
-          operation: event.operation,
-          agentLabel: event.agentLabel,
-          inputTokens: 0,
-          outputTokens: 0,
-          cachedInputTokens: 0,
-          reasoningOutputTokens: 0,
-          creditsConsumed: event.creditsConsumed,
-          costUsd: storableCostUsd(costUsd, event.operation),
           idempotencyKey: event.idempotencyKey,
         });
       } else if (event.source === "extension-service") {

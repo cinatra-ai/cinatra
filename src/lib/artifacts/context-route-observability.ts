@@ -96,14 +96,6 @@ function fsPath(value: unknown): string {
  *  for `packageName`. Emits one warn-level line naming the resolved extension
  *  data root and EVERY read root that was probed, with its concrete path.
  *
- *  Why its own line rather than a field on the `oas_missing` rejection: the
- *  same miss surfaces as TWO different rejections depending on the run shape —
- *  `404 oas_missing` from `loadTrustedSlot` on a direct dispatch, and
- *  `403 attestation_node_unrecognized` on a composed child, where the run-OAS
- *  read misses BEFORE `loadTrustedSlot` ever runs. Logging at the probe site
- *  explains both; extending only the `oas_missing` line would leave the
- *  composed-child rejection just as opaque as before.
- *
  *  Not counted: this is a diagnostic for a rejection the route already counts
  *  under its stable code — a second counter would double-count the same event. */
 export function recordContextTrustRootOasMiss(input: {

@@ -13,12 +13,12 @@ import { Separator } from "@/components/ui/separator";
 type DefaultProvidersCardProps = {
   defaultLlmProvider: string;
   /**
-   * S3 (cinatra#2388): the FULL default-capable provider set, serialized by
-   * the server page from the ABI v2 `defaultCapable` declarations. The LLM
-   * provider selector is ENABLED and offers exactly this set; the change posts
-   * to the EXPLICIT split action (`setDefaultLlmProviderAction`), which routes
-   * through the provider-commit machine's Administration transition. Optional
-   * + defaulted so existing callers keep the previous single-provider render.
+   * S3 (cinatra#2388): the providers whose active connector declares
+   * `defaultCapable`, serialized by the server page. The LLM provider selector
+   * is ENABLED and offers exactly this set, and is disabled when no such
+   * connector is active (cinatra#5115); the change posts to the EXPLICIT split action
+   * (`setDefaultLlmProviderAction`), which routes through the provider-commit
+   * machine's Administration transition.
    */
   defaultCapableProviders?: string[];
   defaultImageProvider: string;
@@ -29,16 +29,10 @@ type DefaultProvidersCardProps = {
    * Agent-creation per-purpose override. These props drive the "Agent creation
    * (preview)" section — a genuine per-purpose Anthropic selection that is
    * wired to `agent_creation_*` settings and NEVER to the global default.
-   * Serialized string[] is passed from the server page so the connector package
-   * never enters this client bundle.
+   * The server page passes one map from provider to the models its active
+   * connector declares, so the connector package never enters this client bundle.
    */
-  anthropicModels: string[];
-  /**
-   * OpenAI model option set for the agent-creation section. MUST match the
-   * server action's `AGENT_CREATION_OPENAI_MODELS` allow-list (gpt-5 family);
-   * anything outside it is silently rejected by the action.
-   */
-  agentCreationOpenaiModels: string[];
+  agentCreationModels: Record<string, string[]>;
   agentCreationProvider: string | null;
   agentCreationModel: string | null;
   /**
@@ -55,34 +49,30 @@ type DefaultProvidersCardProps = {
 
 export function DefaultProvidersCard({
   defaultLlmProvider,
-  defaultCapableProviders = ["openai"],
+  defaultCapableProviders = [],
   defaultImageProvider,
   openaiConnected,
   anthropicConnected,
   geminiConnected,
-  anthropicModels,
-  agentCreationOpenaiModels,
+  agentCreationModels,
   agentCreationProvider,
   agentCreationModel,
   agentCreationPinActive = false,
 }: DefaultProvidersCardProps) {
-  // S3 (cinatra#2388): the LLM provider selector is ENABLED with the full
-  // default-capable set. The provider change is an EXPLICIT split action —
-  // its own "Change provider" submit posting `setDefaultLlmProviderAction`
-  // (the transactional Administration transition) — and the combined
-  // "Save defaults" below never submits the provider.
-  const llmOptions =
-    defaultCapableProviders.length > 0 ? defaultCapableProviders : ["openai"];
-
   // Image generation provider — Anthropic deactivated; to re-enable: add "anthropic" back to the filter array and SelectItem below
   const imageConnected = { openai: openaiConnected, anthropic: anthropicConnected, gemini: geminiConnected };
   const imageConnectedProviders = (["openai", "gemini"] as const).filter((p) => imageConnected[p]);
   const imageLocked = imageConnectedProviders.length <= 1;
   const imageLockedValue = imageConnectedProviders[0] ?? "openai";
 
-  const [llmValue, setLlmValue] = useState(
-    llmOptions.includes(defaultLlmProvider) ? defaultLlmProvider : llmOptions[0],
-  );
+  // S3 (cinatra#2388): the LLM provider selector is ENABLED with the providers
+  // it is given. The provider change is an EXPLICIT split action —
+  // its own "Change provider" submit posting `setDefaultLlmProviderAction`
+  // (the transactional Administration transition) — and the combined
+  // "Save defaults" below never submits the provider.
+  // A stored default whose connector is not active is not in the list. The field
+  // still names it, so its text is given below and not taken from a list entry.
+  const [llmValue, setLlmValue] = useState(defaultLlmProvider);
   const [imageValue, setImageValue] = useState(imageLocked ? imageLockedValue : defaultImageProvider);
 
   // Agent-creation per-purpose override.
@@ -90,16 +80,14 @@ export function DefaultProvidersCard({
   // the stored provider's option set, so `openai` is never seeded with a Claude
   // model or vice-versa.
   const acInitialProvider = agentCreationProvider ?? "openai";
-  const acInitialOptions =
-    acInitialProvider === "anthropic" ? anthropicModels : agentCreationOpenaiModels;
+  const acInitialOptions = agentCreationModels[acInitialProvider] ?? [];
   const acInitialModel =
     agentCreationModel && acInitialOptions.includes(agentCreationModel)
       ? agentCreationModel
       : acInitialOptions[0] ?? "";
   const [acProvider, setAcProvider] = useState(acInitialProvider);
   const [acModel, setAcModel] = useState(acInitialModel);
-  const acModelOptions =
-    acProvider === "anthropic" ? anthropicModels : agentCreationOpenaiModels;
+  const acModelOptions = agentCreationModels[acProvider] ?? [];
 
   const [pending, startTransition] = useTransition();
   const [providerChangePending, startProviderChangeTransition] = useTransition();
@@ -142,12 +130,15 @@ export function DefaultProvidersCard({
   };
   const IMAGE_PROVIDER_LABELS = PROVIDER_LABELS;
 
-  const providerDirty = llmValue !== defaultLlmProvider;
+  // Only a provider of the list can be sent: a choice can outlive its connector
+  // while the page stays open.
+  const canChangeProvider =
+    llmValue !== defaultLlmProvider && defaultCapableProviders.includes(llmValue);
 
   return (
     <>
-      {/* Row 1: Default LLM provider — ENABLED, full default-capable set,
-          explicit split action (S3 cinatra#2388). */}
+      {/* Row 1: Default LLM provider — ENABLED, the providers of the active
+          connectors, explicit split action (S3 cinatra#2388). */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <p className="text-sm font-medium text-foreground">Standard</p>
@@ -157,12 +148,12 @@ export function DefaultProvidersCard({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Select value={llmValue} onValueChange={setLlmValue}>
+          <Select value={llmValue} onValueChange={setLlmValue} disabled={defaultCapableProviders.length === 0}>
             <SelectTrigger className="w-48" data-testid="default-llm-provider-select">
-              <SelectValue />
+              <SelectValue>{PROVIDER_LABELS[llmValue] ?? llmValue}</SelectValue>
             </SelectTrigger>
             <BoundedSelectContent>
-              {llmOptions.map((p) => (
+              {defaultCapableProviders.map((p) => (
                 <SelectItem key={p} value={p}>
                   {PROVIDER_LABELS[p] ?? p}
                 </SelectItem>
@@ -173,7 +164,7 @@ export function DefaultProvidersCard({
             type="button"
             variant="outline"
             onClick={handleChangeProvider}
-            disabled={!providerDirty || providerChangePending}
+            disabled={!canChangeProvider || providerChangePending}
             data-testid="default-llm-provider-change"
           >
             Change provider
@@ -235,11 +226,7 @@ export function DefaultProvidersCard({
                   value={acProvider}
                   onValueChange={(v) => {
                     setAcProvider(v);
-                    setAcModel(
-                      v === "anthropic"
-                        ? (anthropicModels[0] ?? "")
-                        : (agentCreationOpenaiModels[0] ?? ""),
-                    );
+                    setAcModel(agentCreationModels[v]?.[0] ?? "");
                   }}
                 >
                   <SelectTrigger className="w-44">

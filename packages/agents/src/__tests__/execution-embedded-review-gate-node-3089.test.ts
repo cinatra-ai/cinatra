@@ -60,7 +60,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => {
 });
 
 const storeMock = vi.hoisted(() => ({
-  readAgentRunById: vi.fn(),
+  readAgentRunById: vi.fn(async () => null),
   readAgentTemplateById: vi.fn(),
   // cinatra#3089: a pause reads the steps its dispatch compiled from the mounted source; none until the test binds them.
   readRunPauseSteps: vi.fn(async (): Promise<unknown> => { throw new Error("no pause steps were compiled from the source bound to the run"); }),
@@ -221,7 +221,7 @@ function makeTemplate(steps: Array<Record<string, unknown>>, packageVersion: str
     outputSchema: null,
     taskSpec: null,
     status: "published",
-    packageName: "@cinatra-ai/web-research-agent",
+    packageName: "@example/desk-research-agent",
     packageVersion,
     gatedSteps: [],
     triggerMode: "none",

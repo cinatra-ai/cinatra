@@ -21,6 +21,8 @@ const state = vi.hoisted(() => ({
   policy: "silent" as "silent" | "forbidden",
   /** The kind each artifact's objects row holds (cinatra#4117); an unnamed artifact keeps the post body kind. */
   kinds: {} as Record<string, string>,
+  /** How often an artifact's kind was read from the database. */
+  kindReads: 0,
 }));
 
 function params(where: SQL | undefined): unknown[] {
@@ -47,6 +49,7 @@ const dbFake = {
       if (keys.includes("templateId")) return [{ templateId: "template", packageVersion: "1.0.0" }];
       if (keys.includes("hasArtifactBindings")) return [{ lifecycleConfig: null, hasArtifactBindings: true, packageVersion: "1.0.0" }];
       if (keys.includes("path")) return [{ path: "end_node_binding" }];
+      if (keys.includes("type")) state.kindReads += 1;
       if (keys.includes("type")) return keys.includes("id")
         ? state.events.map(e => ({ id: e.artifactId, type: state.kinds[e.artifactId] ?? "artifact-blog-post-body" }))
         : [{ type: state.kinds[state.events.find(e => values.includes(e.artifactId))?.artifactId ?? ""] ?? "artifact-blog-post-body", deletedAt: null }];
@@ -116,7 +119,8 @@ vi.mock("../lifecycle-produced-outbox-store", () => ({
     if (e) e.status = "processed";
   }),
 }));
-vi.mock("../lifecycle-policy-store", () => ({ resolveOrgPolicyRule: vi.fn(async () => ({ bound: state.policy })) }));
+const policy = vi.fn<(orgId: string, input: { artifactType: string }) => Promise<{ bound: string }>>(async () => ({ bound: state.policy }));
+vi.mock("../lifecycle-policy-store", () => ({ resolveOrgPolicyRule: (orgId: string, input: { artifactType: string }) => policy(orgId, input) }));
 const park = vi.fn(async (_plan: unknown, bind: { eventId: string; policyDecisionId: string }) => {
   state.phase.push(`park:${bind.policyDecisionId}:${bind.eventId}`);
 });
@@ -126,8 +130,6 @@ vi.mock("../lifecycle-continuation-park-store", () => ({
 }));
 const notify = vi.fn<(input: unknown) => Promise<undefined>>(async () => undefined);
 vi.mock("../run-wait-notifier", () => ({ dispatchAutoGateOpen: (input: unknown) => notify(input), dispatchAutoGateResolved: vi.fn() }));
-const suggest = vi.fn<(input: unknown) => Promise<undefined>>(async () => undefined);
-vi.mock("../lifecycle-suggestion-producer-lane", () => ({ produceSuggestionsForGateTargets: (input: unknown) => suggest(input) }));
 const closeEpoch = vi.fn(async () => { state.phase.push("close"); state.epoch = null; });
 vi.mock("../lifecycle-repair-store", () => ({
   readRepair: vi.fn(async () => null),
@@ -160,7 +162,7 @@ const drain = () => drainProducedProductionForRun({ orgId: "org", runId: "run" }
 
 beforeEach(() => {
   vi.clearAllMocks(); state.events = []; state.gates.clear(); state.epoch = null;
-  state.failLinkOnce = false; state.phase = []; state.policy = "silent"; state.kinds = {};
+  state.failLinkOnce = false; state.phase = []; state.policy = "silent"; state.kinds = {}; state.kindReads = 0;
 });
 
 describe("a sealed production opens one gate per artifact revision", () => {
@@ -179,13 +181,10 @@ describe("a sealed production opens one gate per artifact revision", () => {
       expect(phases.indexOf(`park:${gate!.gateId}:${e.eventId}`)).toBeLessThan(phases.indexOf(`link:${gate!.gateId}`));
       expect(phases.indexOf(`link:${gate!.gateId}`)).toBeLessThan(phases.indexOf(`mark:${e.eventId}`));
       expect(notify).toHaveBeenCalledWith({ runId: "run", reviewTaskId: autoReviewTaskId(e.eventId) });
-      expect(suggest).toHaveBeenCalledWith({
-        gateId: gate!.gateId, orgId: "org",
-        targets: [{ target: gate!.targets[0], kind: "artifact-blog-post-body" }],
-      });
     }
     expect(notify).toHaveBeenCalledTimes(count);
-    expect(suggest).toHaveBeenCalledTimes(count);
+    // The kind is read for the policy alone; no second read asks for suggestions.
+    expect(state.kindReads).toBe(count);
     expect(closeEpoch).toHaveBeenCalledTimes(1);
   });
 
@@ -207,7 +206,6 @@ describe("a sealed production opens one gate per artifact revision", () => {
     expect(state.gates.size).toBe(2);
     expect(new Set(state.events.map(e => e.continuationAddress)).size).toBe(2);
     expect(notify).toHaveBeenCalledTimes(2);
-    expect(suggest).toHaveBeenCalledTimes(2);
   });
 
   it("a frozen epoch resumes its remaining member and leaves a newly arrived revision for a successor", async () => {
@@ -279,6 +277,8 @@ describe("a sealed production opens one gate per artifact revision", () => {
     state.events.push(...continued);
     expect((await drain()).gatesCreated).toBe(2);
     expect(state.gates.size).toBe(4);
+    // The policy is asked once per artifact, in the order they were made, with that artifact's own kind.
+    expect(policy.mock.calls.map(([, input]) => input.artifactType)).toEqual([DRAFT, IMAGE, DRAFT, IMAGE]);
     expect(emit).toHaveBeenCalledTimes(4);
     for (const [input] of emit.mock.calls) expect(input.targets).toHaveLength(1);
     for (const e of [...made, ...continued]) {
@@ -287,7 +287,6 @@ describe("a sealed production opens one gate per artifact revision", () => {
       expect(gate?.targets).toEqual([target]);
       expect(e.continuationAddress).toBe(gate?.gateId);
       expect(e.status).toBe("processed");
-      expect(suggest).toHaveBeenCalledWith({ gateId: gate!.gateId, orgId: "org", targets: [{ target, kind: state.kinds[e.artifactId] }] });
     }
     expect(closeEpoch).toHaveBeenCalledTimes(2);
   });
@@ -311,7 +310,7 @@ describe("a sealed production opens one gate per artifact revision", () => {
     expect(state.gates.get(`run/${reviewTaskId}`)).toBe(historical);
     expect(state.events.every(e => e.status === "processed" && e.continuationAddress === "old-combined")).toBe(true);
     expect(park).toHaveBeenCalledTimes(2);
-    expect(notify).not.toHaveBeenCalled(); expect(suggest).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
     expect(closeEpoch).toHaveBeenCalledTimes(1);
   });
 

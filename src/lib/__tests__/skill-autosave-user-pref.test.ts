@@ -20,6 +20,15 @@ vi.mock("@/lib/database", () => {
   };
 });
 
+// A settings change goes to the stored settings of the stand-in above.
+vi.mock("@/lib/connector-config-update", async () => {
+  const { readConnectorConfigFromDatabase, writeConnectorConfigToDatabase } = await import("@/lib/database");
+  return {
+    updateConnectorConfigInDatabase: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) =>
+      writeConnectorConfigToDatabase(id, change(readConnectorConfigFromDatabase(id, {}))),
+  };
+});
+
 import {
   isChatCaptureEnabledForUser,
   readSkillAutosaveUserPref,

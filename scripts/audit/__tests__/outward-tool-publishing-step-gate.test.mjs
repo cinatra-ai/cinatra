@@ -159,6 +159,45 @@ describe("a step that names an outward tool and is not a publishing step fails, 
   }, 120_000);
 });
 
+describe("a model step without a tool list names the outward tools of its written prompt (cinatra#7458)", () => {
+  /** A model step with no tool list, written with `data`. */
+  const unlisted = (id, data, cinatra) => ({ component_type: "ApiNode", id, name: id, url: MODEL_BRIDGE, http_method: "POST", data, ...(cinatra ? { metadata: { cinatra } } : {}) });
+  // The shape of a write step that gets the whole toolbox: its prompt tells the model which tool writes.
+  const WRITE_PROMPT = `You edit the post. The update goes through \`${OUTWARD}\`.\nReturn JSON.`;
+  const line = (id) => `@example-org/post-agent: cinatra/oas.json ${id} ${OUTWARD}`;
+
+  it("in its system or its user text: a finding while it is no publishing step, and none once it is", async () => {
+    const steps = (cinatra) => [
+      unlisted("by_system", { system: WRITE_PROMPT, user: "{{ instructions }}" }, cinatra),
+      unlisted("by_user", { user: `Call ${OUTWARD}, then stop.` }, cinatra),
+    ];
+    const r = await check(makeRoot({ packs: { "post-agent": agent(flow(steps())) } }));
+    expect(r.ok).toBe(false);
+    expect([...r.found.keys()].sort()).toEqual([line("by_system"), line("by_user")]);
+    expect(text(r)).toContain(`+ ${line("by_system")} — model step without a tool list names an outward tool in its prompt: it is not a publishing step`);
+    const publishing = await check(makeRoot({ packs: { "post-agent": agent(flow(steps({ publishes: true }))) } }));
+    expect(publishing.ok, text(publishing)).toBe(true);
+    expect(publishing.counts.outwardSteps).toBe(2);
+  }, 120_000);
+
+  it("only the exact name counts, only in the prompt, and a step with a tool list is judged by its list", async () => {
+    const steps = [
+      unlisted("exact", { system: `Use ${OUTWARD}.` }),
+      unlisted("beside_a_sign", { system: `Call ${OUTWARD}\u2469.` }),
+      unlisted("longer_name", { system: `Never mind ${OUTWARD}_status and my_${OUTWARD} here.` }),
+      unlisted("wider_name", { system: `Read ${OUTWARD}\uFF12 and \u00E9${OUTWARD} here.` }),
+      unlisted("no_name", { system: "Send the post to the site." }),
+      unlisted("name_elsewhere", { system: "Read the post.", toolbox_ids: [OUTWARD] }),
+      modelStep("listed", ["example_post_read"]),
+    ];
+    steps.at(-1).data.system = `Do not call ${OUTWARD}.`;
+    const r = await check(makeRoot({ packs: { "post-agent": agent(flow(steps)) } }));
+    // A circled number is a numeric sign, no letter and no digit, so the name beside it is the whole name.
+    expect([...r.found.keys()].sort()).toEqual([line("beside_a_sign"), line("exact")]);
+    expect(r.counts.outwardSteps).toBe(2);
+  }, 120_000);
+});
+
 describe("a publishing step, or a step under one, passes", () => {
   it("the same step declared publishing passes, as a model step and as a passthrough step", async () => {
     const r = await check(makeRoot({ packs: { "post-agent": agent(flow([modelStep("send", [OUTWARD], { publishes: true }), passStep("post", OUTWARD, { publishes: true })])) } }));

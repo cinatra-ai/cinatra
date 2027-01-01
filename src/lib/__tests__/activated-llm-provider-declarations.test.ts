@@ -1,7 +1,7 @@
 // cinatra#5115 — the host records the `cinatra.llmProvider` declaration of each
 // LLM provider connector when it ACTIVATES (registers its LLM provider adapter on
 // the live `ctx.capabilities` port), and forgets it at teardown. The connector
-// packages below are made up; their contexts state image code (so the reserved
+// packages below are made up; their contexts normally state image code (so the reserved
 // adapter capability is open to them) and they are added to the generated
 // declaration map, next to the real entries the generator wrote. The
 // installation-shape tests below take package names and blocks from the REAL
@@ -13,7 +13,11 @@ import {
   createExtensionProbeHostContext,
   createNonDefaultVersionHostContext,
 } from "@/lib/extension-host-context";
-import { __resetCapabilityRegistry } from "@/lib/extension-capabilities-registry";
+import {
+  buildKnownDefaultCapableProviders,
+  buildKnownWizardEligibleProviders,
+} from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+import { __resetCapabilityRegistry, resolveCapabilityProviders } from "@/lib/extension-capabilities-registry";
 import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardown";
 import { beginVersionKeyedRegistration, __resetVersionKeyedServingForTests } from "@/lib/extension-version-keyed-serving";
 
@@ -21,6 +25,7 @@ const MATCHING = "@example-org/alpha-llm-connector";
 const NO_BLOCK = "@example-org/bravo-llm-connector";
 const MISMATCH = "@example-org/charlie-llm-connector";
 const MALFORMED = "@example-org/delta-llm-connector";
+const NEW_CONNECTOR = "@example-org/made-up-connector";
 const TWIN = "@example-org/echo-llm-connector";
 
 
@@ -49,7 +54,7 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => {
   };
 });
 
-const MADE_UP = [MATCHING, NO_BLOCK, MISMATCH, MALFORMED, TWIN];
+const MADE_UP = [MATCHING, NO_BLOCK, MISMATCH, MALFORMED, TWIN, NEW_CONNECTOR];
 
 /** The real generated map's entries (package name, raw block, its provider), sorted by package name. */
 async function generatedEntries(): Promise<Array<{ packageName: string; block: unknown; provider: string }>> {
@@ -103,6 +108,38 @@ function warnedAbout(packageName: string, text: RegExp): boolean {
 }
 
 describe("recording on the live registerProvider path (made-up connectors)", () => {
+  it("records a made-up provider with its models without offering it as a default", async () => {
+    const s = await store();
+    const provider = "made-up-provider";
+    const declaration = { ...block(provider, "made-up-model"), defaultCapable: true, wizardEligible: true };
+    activate(NEW_CONNECTOR, provider, { llmProviderDeclaration: declaration });
+    expect(s.findActivatedLlmProviderDeclaration(provider)).toEqual(declaration);
+    expect(buildKnownWizardEligibleProviders()).not.toContain(provider);
+    expect(buildKnownDefaultCapableProviders()).not.toContain(provider);
+    // Read by its path: the suite points `@/lib/database` at a stand-in.
+    const { isGlobalDefaultLlmProviderEligible } = await import("../database");
+    expect(isGlobalDefaultLlmProviderEligible(provider)).toBe(false);
+  });
+
+  // red-first-pin: refuses adapter registration without image code and records nothing
+  it("refuses adapter registration without image code and records nothing", async () => {
+    const s = await store();
+    const provider = "made-up-provider";
+    const ctx = createExtensionHostContext(NEW_CONNECTOR, ["capabilities"], {}, {
+      llmProviderDeclaration: block(provider, "made-up-model"),
+    });
+    expect(() => ctx.capabilities.registerProvider(LLM_PROVIDER_ADAPTER_CAPABILITY, {
+      packageName: NEW_CONNECTOR,
+      impl: adapter(provider),
+    })).toThrow(
+      `[capabilities] "${NEW_CONNECTOR}" (not a first-party host-build extension) may not register ` +
+      `the host-internal system capability "${LLM_PROVIDER_ADAPTER_CAPABILITY}" via the extension port — it is a ` +
+      `host/first-party credential surface.`,
+    );
+    expect(s.findActivatedLlmProviderDeclaration(provider)).toBeUndefined();
+    expect(resolveCapabilityProviders(LLM_PROVIDER_ADAPTER_CAPABILITY)).toEqual([]);
+  });
+
   it("a connector whose block matches its adapter is recorded and found by provider", async () => {
     const s = await store();
     activate(MATCHING, "openai");

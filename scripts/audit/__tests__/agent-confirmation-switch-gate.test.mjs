@@ -61,9 +61,8 @@ function treeFiles({ hold = {}, recorded = EMPTY } = {}) {
  */
 function addPacks(at, packs, devOnly = []) {
   const pins = [];
-  for (const [dir, { oas = flow(), manifest = {} }] of Object.entries(packs)) {
-    const name = `@example-org/${dir}`;
-    const base = join(at, "extensions", "example-org", dir);
+  for (const [dir, { oas = flow(), manifest = {}, name = `@example-org/${dir}` }] of Object.entries(packs)) {
+    const base = join(at, "extensions", ...name.slice(1).split("/"));
     writeFile(join(base, "package.json"), { name, version: "1.0.0", cinatra: { kind: "agent", ...manifest } });
     writeFile(join(base, "cinatra", "oas.json"), oas);
     git(base, "init", "-q");
@@ -264,6 +263,48 @@ describe("a recorded read keeps its meaning", () => {
     expect(text(wrongKey)).toContain('reads cinatra.skipConfirmation, so its key is "skipConfirmation"');
     const twice = check({ recorded: { ...EMPTY, holdReads: [{ file: CARD, read: "template.x", key: "x", issue: "cinatra#1" }, { file: CARD, read: "template.x", key: "y", issue: "cinatra#1" }] } });
     expect(text(twice)).toContain(`records ${CARD} :: template.x a second time`);
+  }, 120_000);
+});
+
+describe("the one admission after the check landed (cinatra#7458)", () => {
+  // Written out here, not read from the check: the test states which single entry may be new.
+  const WP = { pack: "@cinatra-ai/wordpress-agent", file: "cinatra/oas.json", key: "publishes", issue: "cinatra#6472" };
+  const OTHER = { ...WP, pack: "@example-org/pub-agent" };
+  const PUB_READ = { file: ACTIONS, read: "template.publishingSteps", key: "publishes", issue: "cinatra#2" };
+  const HOLD = { [ACTIONS]: "const t = await readAgentTemplateById(id); export const n = t?.publishingSteps?.length;\n" };
+  const WP_PACK = (oas) => ({ "wordpress-agent": { name: WP.pack, oas } });
+
+  /** A pull request whose base holds the read and no agent, and whose head lists `agents` over the pinned `packs`. */
+  function againstBase(agents, packs) {
+    const files = (list) => treeFiles({ hold: HOLD, recorded: { ...EMPTY, holdReads: [PUB_READ], agents: list } });
+    const f = makeFloorRepo({ base: { ...files([]), "scripts/audit/agent-confirmation-switch-gate.mjs": "// the check\n" }, head: files(agents) });
+    roots.push(f.root);
+    addPacks(f.root, packs);
+    return runCheck({ repoRoot: f.root, env: { ...envWithoutBase(), ...PULL_REQUEST_RUN } });
+  }
+
+  it("the admitted entry passes against a base that does not hold it, and only with its record", () => {
+    const listed = againstBase([WP], WP_PACK(flow({ publishes: true })));
+    expect(listed.ok, text(listed)).toBe(true);
+    const unlisted = againstBase([], WP_PACK(flow({ publishes: true })));
+    expect(unlisted.ok).toBe(false);
+    expect(text(unlisted)).toContain(`+ ${WP.pack} :: cinatra/oas.json :: publishes`);
+    // The declaration goes: the record has to go.
+    const stale = againstBase([WP], WP_PACK(flow()));
+    expect(stale.ok).toBe(false);
+    expect(text(stale)).toContain(`- ${WP.pack} :: cinatra/oas.json :: publishes`);
+  }, 120_000);
+
+  it("every other new entry still fails against the base, a second agent with the same key too", () => {
+    const grown = (entry) => recordedGrowth(EMPTY, { ...EMPTY, agents: [entry] });
+    const named = (e) => [`agents ${e.pack} :: ${e.file} :: ${e.key} (new)`];
+    expect(grown(WP)).toEqual([]);
+    for (const other of [OTHER, { ...WP, file: "cinatra/other.json" }, { ...WP, key: "publishRows" }]) expect(grown(other)).toEqual(named(other));
+    expect(grown({ ...WP, issue: "cinatra#1" })).toEqual(named(WP));
+    const second = againstBase([OTHER, WP], { ...WP_PACK(flow({ publishes: true })), "pub-agent": { oas: flow({ publishes: true }) } });
+    expect(second.ok).toBe(false);
+    expect(text(second)).toContain(`agents ${OTHER.pack} :: cinatra/oas.json :: publishes (new)`);
+    expect(text(second)).not.toContain(`agents ${WP.pack} :: cinatra/oas.json :: publishes (new)`);
   }, 120_000);
 });
 

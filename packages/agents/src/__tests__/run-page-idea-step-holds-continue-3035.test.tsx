@@ -30,7 +30,7 @@ vi.mock("lucide-react", () => {
 vi.mock("@/lib/cinatra-toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
-  usePathname: () => "/agents/cinatra-ai/blog-pipeline-agent/run-3035",
+  usePathname: () => "/agents/example/story-pipeline-agent/run-3035",
 }));
 const ok = vi.hoisted(() => async () => ({ ok: true }));
 vi.mock("../orchestrator-actions", () => ({ cancelOrchestratorAction: vi.fn(ok), resumeStoppedOrchestratorAction: vi.fn(ok) }));
@@ -56,12 +56,12 @@ vi.mock("../use-ag-ui-run-stream", () => ({
   }),
 }));
 
-const IDEA_RENDERER_ID = "@cinatra-ai/blog-pipeline-agent:idea-selection";
+const IDEA_RENDERER_ID = "@example/story-pipeline-agent:idea-selection";
 type PanelProps = import("../orchestrator-stepper-panel").OrchestratorStepperPanelProps;
 
 const SPINE: PanelProps["stepperSteps"] = [
   { index: 1, stepNumber: 1, label: "Select blog idea", xRenderer: IDEA_RENDERER_ID },
-  { index: 2, stepNumber: 2, label: "Review blog draft", xRenderer: "@cinatra-ai/blog-pipeline-agent:draft-review" },
+  { index: 2, stepNumber: 2, label: "Review blog draft", xRenderer: "@example/story-pipeline-agent:draft-review" },
 ];
 
 const IDEAS = [
@@ -80,7 +80,7 @@ const HOLD_FREE_GATE = {
 function panelProps(overrides: Partial<PanelProps> = {}): PanelProps {
   return {
     runId: "run-3035", initialStatus: "pending_approval", initialError: null, agUiEnabled: false as boolean | null,
-    agentPackageName: "@cinatra-ai/blog-pipeline-agent", inputParams: {}, stepperSteps: SPINE, agentId: "cinatra-ai/blog-pipeline-agent",
+    agentPackageName: "@example/story-pipeline-agent", inputParams: {}, stepperSteps: SPINE, agentId: "example/story-pipeline-agent",
     lgThreadId: null, templateId: "tmpl-3035", templateName: "Blog Pipeline Agent", ...overrides,
   };
 }

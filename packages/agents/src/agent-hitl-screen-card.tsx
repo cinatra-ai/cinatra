@@ -54,9 +54,9 @@
 //     answers from the run's OWN stated moment. Until it answers this renders
 //     nothing — not a skeleton. A transport failure keeps the last authorized
 //     answer rather than inventing one.
-//  3. NO TIMER. The card re-reads on exactly the events that can change the
-//     answer: mount, a change in the run's wire ref, window focus, and its own
-//     submit landing.
+//  3. A BOUNDED REPEAT. Mount, a change in the run's wire ref, window focus and
+//     its own submit landing start a read. While the wire ref is set and the last
+//     read brought no form, it is repeated, at most five times for one event.
 //
 // ONE ANSWER, TWO DOORS — AND THE WIDGET'S CONTINUE ACTS.
 //
@@ -106,6 +106,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useInsertionEffect,
   useMemo,
   useRef,
@@ -143,7 +144,7 @@ import { hasMidRunHitlBinding, hasMidRunOutputBinding } from "./orchestrator-mid
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { GateBoxContext, GateContinueHoldContext, GateHeldReportContext, readGateBox, useGateBoxSlot, useGateFieldHold } from "./schema-field-renderer";
 import { DispatchRenderer, type PresentationHint } from "./result-renderers";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 import { toast } from "@/lib/cinatra-toast";
 import { getFieldRendererContextForAgentBuilderAction } from "./server-actions";
 import {
@@ -174,6 +175,7 @@ import {
   midRunBooleanFieldHidesSubmit,
   readSchemaFieldGateForm,
   setupFieldRendererValue,
+  nameTypedText,
   withContextSelectorEnvelope,
   withDeclaredRendererValues,
   wrapPrimitiveSetupPayload,
@@ -373,6 +375,8 @@ async function readHitlScreenThroughBroker(
           headers: { "Content-Type": "application/json", ...auth.headers() },
           body: JSON.stringify({ runId }),
           credentials: auth.credentials,
+          // The next event ends this read, so a request that hangs keeps no later read waiting.
+          signal: ended,
         }),
       ended,
     );
@@ -411,8 +415,9 @@ async function readHitlScreenThroughBroker(
 async function submitHitlScreenThroughBroker(input: {
   runId: string;
   reviewTaskId: string;
-  values: unknown;
-  fieldName: string | undefined;
+  readListAgain?: true;
+  values?: unknown;
+  fieldName?: string;
   auth: LifecycleCardAuth;
 }): Promise<boolean> {
   try {
@@ -422,7 +427,8 @@ async function submitHitlScreenThroughBroker(input: {
       body: JSON.stringify({
         runId: input.runId,
         reviewTaskId: input.reviewTaskId,
-        ...(input.values !== undefined ? { values: input.values } : {}),
+        readListAgain: input.readListAgain,
+        values: input.values,
         ...(input.fieldName !== undefined ? { fieldName: input.fieldName } : {}),
       }),
       credentials: input.auth.credentials,
@@ -469,6 +475,8 @@ export type AgentHitlScreenCarry = {
   runId: string;
   /** The last authorized answer, or `null` if none has landed yet. */
   state: AgentHitlScreenState | null;
+  /** The signal that answer was read for (cinatra#7673). */
+  wireRef: string | null;
   /** The gate the buffer below was typed into (`hitlGateKey`), so a buffer that
    *  belongs to a question no longer on screen is dropped exactly as it is
    *  inside one instance's lifetime. */
@@ -480,30 +488,37 @@ export type AgentHitlScreenCarry = {
 /** The box itself — a ref the moving container owns. */
 export type AgentHitlScreenCarrier = { current: AgentHitlScreenCarry | null };
 
-/**
- * The authorized state for one run, re-read on the four events that can change
- * it and on nothing else.
- *
- * `null` until the first read completes — the caller draws nothing while it is
- * null. A failed read is never turned into a state.
- */
+const HITL_READ_RETRY_MS = 3_000;
+const HITL_READ_MAX_RETRIES = 5;
+
+/** Every event starts a read. While the signal is present and the last read brought no form, it is repeated, at most
+ *  five times for one event; not after a failure when the form of this signal, or the form just answered here, is on the
+ *  screen. Keep the last authorized state on failure. */
 export function useAgentHitlScreenState(params: {
   runId: string;
   wireRef: string | null;
+  /** Raised when the answer given on this card was sent. */
   reloadToken: number;
   auth: LifecycleCardAuth | null;
   /** The answer a previous instance of this same card already held for this
    *  same run (cinatra#3193). Seeds the first frame so a card that was MOVED
    *  rather than opened does not blank while it re-reads. */
-  carried?: AgentHitlScreenState | null;
+  carried?: Pick<AgentHitlScreenCarry, "state" | "wireRef"> | null;
   /** Where to put every answer this hook lands, so it outlives the move. */
-  onResolved?: (state: AgentHitlScreenState) => void;
+  onResolved?: (state: AgentHitlScreenState, wireRef: string | null) => void;
 }): AgentHitlScreenState | null {
   const { runId, wireRef, reloadToken, auth, carried, onResolved } = params;
   const [resolved, setResolved] = useState<{ runId: string; state: AgentHitlScreenState } | null>(
-    () => (runId && carried ? { runId, state: carried } : null),
+    () => (runId && carried?.state ? { runId, state: carried.state } : null),
   );
   const [focusToken, setFocusToken] = useState(0);
+  // The read that is open, kept across restarts of the effect below: a server
+  // action cannot be cancelled, so the next read starts when this one has ended.
+  const openRead = useRef<Promise<void>>(Promise.resolve());
+  // The signal whose form is on the screen. A card that was moved brings both along.
+  const formOf = useRef(carried?.state?.state === "asking" ? { runId, wireRef: carried.wireRef } : null);
+  // The last sending a read was started for.
+  const sending = useRef(reloadToken);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -514,22 +529,40 @@ export function useAgentHitlScreenState(params: {
 
   useEffect(() => {
     if (!runId) return;
-    let live = true;
+    // Each start of this effect is one event, and each event has its own further reads.
+    const sent = sending.current !== reloadToken;
+    sending.current = reloadToken;
+    let retries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     // Ends a broker read's wait across the host's renewal (cinatra#4217 fold 3)
     // when this read goes stale.
     const ended = new AbortController();
-    void (async () => {
+    async function read() {
       const state = auth
         ? await readHitlScreenThroughBroker(runId, auth, ended.signal)
         : await getAgentHitlScreenStateAction({ runId }).catch(() => null);
-      // A read that could not be completed is a FAILURE, not a state: the last
-      // authorized answer stands, and an unread card stays silent.
-      if (!live || state === null) return;
-      setResolved({ runId, state });
-      onResolved?.(state);
-    })();
+      if (ended.signal.aborted) return;
+      if (state !== null) {
+        setResolved({ runId, state });
+        onResolved?.(state, wireRef);
+        formOf.current = state.state === "asking" ? { runId, wireRef } : null;
+      }
+      // A failed read leaves the form where it is. When it is the form of this signal, or the one just answered
+      // (for whichever signal it was read), a repeat could only take it away.
+      const formStands = formOf.current?.runId === runId && (sent || formOf.current.wireRef === wireRef);
+      if (wireRef !== null && !formStands && retries < HITL_READ_MAX_RETRIES) {
+        retries += 1;
+        timer = setTimeout(start, HITL_READ_RETRY_MS);
+      }
+    }
+    function start() {
+      openRead.current = openRead.current
+        .then(() => (ended.signal.aborted ? undefined : read()))
+        .catch(() => undefined);
+    }
+    start();
     return () => {
-      live = false;
+      clearTimeout(timer);
       ended.abort();
     };
     // `onResolved` is deliberately NOT a dependency: it is a write-through into
@@ -924,7 +957,7 @@ export function AgentHitlScreenFields({
                   if (hideRendererSubmit === true) {
                     setSetupDraft({ key: flushKey, value: next });
                   }
-                  await onSubmitField(payload, payloadFieldName);
+                  await onSubmitField(nameTypedText({ reviewTaskId: gate.reviewTaskId, schema: gate.inputSchema, xRenderer: gate.xRenderer }, payload), payloadFieldName);
                 }
           }
           context={context}
@@ -1139,7 +1172,7 @@ export function AgentHitlScreenCard({
       const base: AgentHitlScreenCarry =
         carrier.current?.runId === runId
           ? carrier.current
-          : { runId, state: null, gateKey: null, buffered: EMPTY_BUFFER };
+          : { runId, state: null, wireRef: null, gateKey: null, buffered: EMPTY_BUFFER };
       carrier.current = { ...base, ...patch, runId };
     },
     [carrier, runId],
@@ -1227,7 +1260,7 @@ export function AgentHitlScreenCard({
   // or one that supplies its own screen — asks for nothing, because the empty
   // run id short-circuits the read.
   const onResolvedState = useCallback(
-    (next: AgentHitlScreenState) => writeCarry({ state: next }),
+    (next: AgentHitlScreenState, readFor: string | null) => writeCarry({ state: next, wireRef: readFor }),
     [writeCarry],
   );
   const state = useAgentHitlScreenState({
@@ -1235,7 +1268,7 @@ export function AgentHitlScreenCard({
     wireRef: wireRef ?? null,
     reloadToken,
     auth,
-    carried: carriedRef.current?.state ?? null,
+    carried: carriedRef.current,
     onResolved: onResolvedState,
   });
 
@@ -1327,13 +1360,27 @@ export function AgentHitlScreenCard({
   const asking = hostSuppliesScreen || gate !== null;
 
   const submit = useCallback(
-    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void) => {
+    async (handedOver: unknown, payloadFieldName: string | undefined, onNotLanded?: () => void, automatic = false) => {
       if (!gate) return;
       // NO IDENTITY, NO REQUEST. A host that declares neither a cookie session
       // nor a credential has nothing to answer with, and firing either door
       // from it would be asking the server to guess who is calling. This is the
       // same silence the Continue's `blocked` state draws.
       if (!auth && !cookieSession) return;
+      if (automatic) {
+        const { reviewTaskId, xRenderer, fieldName } = gate;
+        const accepted = auth
+          ? await submitHitlScreenThroughBroker({ runId, reviewTaskId, readListAgain: true, auth })
+          : await readListAgain(reviewTaskId).then(result => result.ok, () => false);
+        if (!accepted) return;
+        // Also when the list has left the screen: the return to the window reads the screen too, and that read can find
+        // the run between its two pauses. Without this read the new rows would not be drawn.
+        const attempt = answeredRegister?.announceAnswered(runId, { reviewTaskId, xRenderer, fieldName });
+        answeredRegister?.acceptAnswered(attempt ?? null);
+        clearBufferOf(gateKey);
+        setReloadToken(n => n + 1);
+        return;
+      }
       // The person's answer is put into the text the run resumes with
       // (cinatra#5649), for every road into this submit and on both doors.
       const payload = carryGateAnswer({
@@ -1545,7 +1592,7 @@ export function AgentHitlScreenCard({
           gate={gate}
           submitting={submitting}
           presentation={hitlFieldPresentationFor(host)}
-          onSend={(send) => submit(send.payload, undefined)}
+          onSend={(send) => submit(send.payload, undefined, undefined, send.automatic)}
         />
       );
     }
@@ -1684,16 +1731,21 @@ export type GateSurfaceGate = {
 /** The surface a paused step is drawn as; a form carries the step's form it was built from. */
 export type GateSurface = { kind: "choice"; frames: unknown } | { kind: "form"; frames: unknown; step: FormStep };
 
-/** The field names the latest whole data model of a surface's frames states, or null. */
-function formSurfaceNames(frames: unknown): unknown {
+function latestSurfaceModel(frames: unknown) {
   if (!Array.isArray(frames)) return null;
-  let names: unknown = null;
+  let data: Record<string, unknown> | null = null;
   for (const frame of frames as unknown[]) {
     const message = (frame as { message?: { updateDataModel?: { path?: unknown; value?: unknown } } } | null)?.message;
     const model = message?.updateDataModel;
-    if (model && (model.path === undefined || model.path === "/")) names = (model.value as { names?: unknown } | null)?.names ?? null;
+    if (model && (model.path === undefined || model.path === "/")) data = model.value as Record<string, unknown> | null;
   }
-  return names;
+  return data;
+}
+
+function emptyChoiceRetry(surface: GateSurface): string | null {
+  const data = surface.kind === "choice" ? latestSurfaceModel(surface.frames) : null;
+  return data?.read === "ok" && Array.isArray(data.rows) && data.rows.length === 0 &&
+    typeof data.retry === "string" && data.retry.length > 0 ? data.retry : null;
 }
 
 /**
@@ -1707,7 +1759,7 @@ function decisionFormOf(gate: GateSurfaceGate, frames: unknown): FormStep | null
   if (schema === undefined) return null;
   const step = readSchemaFieldGateForm({ schema, values: gate.values ?? gate.currentValues ?? {}, reviewTaskId: gate.reviewTaskId });
   if (step === null || !step.fields.some((f) => f.kind === "decision")) return null;
-  const names = formSurfaceNames(frames);
+  const names = latestSurfaceModel(frames)?.names;
   const same = Array.isArray(names) && names.length === step.fields.length && step.fields.every((f, i) => names[i] === f.name);
   return same ? step : null;
 }
@@ -1736,7 +1788,7 @@ export function selectGateSurface(args: {
 }
 
 /** What a surface's pressed action sends: the step's payload, and whether a success consumes pending attachments. */
-export type GateSurfaceSend = { payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
+export type GateSurfaceSend = { automatic?: boolean; payload: Record<string, unknown>; clearAttachmentsOnSuccess: boolean };
 
 /**
  * The answer of a pressed action on the step's surface. A choice answers with
@@ -1838,6 +1890,29 @@ export function GateSurfaceMount({
 }) {
   const gateKey = hitlGateIdentityKey(gate);
   const [refusedGate, setRefusedGate] = useState<string | null>(null);
+  const retry = emptyChoiceRetry(surface);
+  const reading = useRef(false);
+  const readAgain = useEffectEvent(async () => {
+    if (retry === null || submitting || blocked || reading.current) return;
+    reading.current = true;
+    try {
+      await onSend({ automatic: true, payload: {}, clearAttachmentsOnSuccess: false });
+    } finally {
+      reading.current = false;
+    }
+  });
+  useEffect(() => {
+    if (retry === null) return;
+    const focus = () => void readAgain();
+    const visible = () => { if (document.visibilityState === "visible") focus(); };
+    focus();
+    window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [gateKey, retry]);
   return (
     <div
       className={HITL_FIELDS_REGION_CLASS[presentation]}

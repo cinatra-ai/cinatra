@@ -2,7 +2,7 @@
   "$comment": [
     "These database test files run in no required CI job.",
     "Remove a file when a required job runs it. This list may only get shorter.",
-    "The next change for cinatra#7514 adds the check. It compares this list with the one on main, so the list must land first."
+    "Direction 6 of scripts/audit/ci-pinned-tests-exist.mjs checks these files and rejects additions against the base branch (cinatra#7514)."
   ],
   "exceptions": [
     {
@@ -166,22 +166,12 @@
       "reason": "The root Vitest config excludes this file and no step runs it directly."
     },
     {
-      "file": "src/lib/__tests__/integration/dashboard-twin-scope-tuple-core0082.integration.test.ts",
-      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
-      "reason": "The root Vitest config excludes this file and no step runs it directly."
-    },
-    {
       "file": "src/lib/__tests__/integration/dashboards-visibility-drop-core0087.integration.test.ts",
       "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
       "reason": "The root Vitest config excludes this file and no step runs it directly."
     },
     {
       "file": "src/lib/__tests__/integration/drop-dynamic-object-types.test.ts",
-      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
-      "reason": "The root Vitest config excludes this file and no step runs it directly."
-    },
-    {
-      "file": "src/lib/__tests__/integration/email-correlation-query-seam.test.ts",
       "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
       "reason": "The root Vitest config excludes this file and no step runs it directly."
     },
@@ -237,11 +227,6 @@
     },
     {
       "file": "src/lib/__tests__/integration/objects-ownership-vocabulary.test.ts",
-      "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
-      "reason": "The root Vitest config excludes this file and no step runs it directly."
-    },
-    {
-      "file": "src/lib/__tests__/integration/org-anchor-backfill.test.ts",
       "issue": "https://github.com/cinatra-ai/cinatra/issues/7523",
       "reason": "The root Vitest config excludes this file and no step runs it directly."
     },

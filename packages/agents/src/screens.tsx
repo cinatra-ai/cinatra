@@ -292,7 +292,7 @@ export async function AgentApprovalDetailScreen({
         ) : (
           // Non-admin author (read-only) sees no decide affordances — only an
           // honest status line. Admins fall here only for a terminal status.
-          <div className="soft-panel rounded-card px-6 py-4 text-sm text-muted-foreground">
+          <div className="soft-panel rounded-2xl px-6 py-4 text-sm text-muted-foreground">
             {isPending ? (
               "This request is awaiting an administrator's decision."
             ) : (
@@ -789,7 +789,7 @@ export async function RegistryPermissionsScreen() {
           <h2 className="text-sm font-semibold text-foreground mb-3">What To Use Instead</h2>
           <div className="flex flex-col gap-3 text-sm text-muted-foreground leading-6">
             <p>
-              Browse published extensions in <Link href="/configuration/extensions" className="text-foreground hover:underline">Extensions</Link>,
+              Browse published extensions in <Link href="/configuration/extensions/installations" className="text-foreground hover:underline">Installations</Link>,
               then use <span className="text-foreground">Install</span> or <span className="text-foreground">Install &amp; Open Run</span> to bring an extension into the local workspace.
             </p>
             <p>

@@ -37,9 +37,8 @@
 // So this module keeps the diagnostics where they belong (the server log) and
 // answers the admin with ONE short sentence in product words: what the package
 // lacks, and what has to be true before it can be installed. It is a pure,
-// dependency-free string function on purpose — it is imported by a
-// `"use server"` module, which may export nothing but async functions, and it
-// is the unit under test for the refusal copy.
+// dependency-free string function on purpose — it is the unit under test for the
+// refusal copy.
 //
 // RECOGNITION is by the markers the composed message carries. The refusal
 // crosses three packages and arrives as a plain `Error` whose message is the

@@ -26,7 +26,7 @@ import "server-only";
 // bundled/ungoverned floor the runtime-lifecycle gate uses).
 //
 // FAIL-CLOSED on a DETERMINATE unconfigured result, and only on that: a
-// connection whose check failed is `unknown`, and it does not
+// connection whose check failed or is absent is `unknown`, and it does not
 // refuse the start. The structured refusal NAMES
 // each unconfigured connector (human-readable displayName + package id) so the
 // caller can deep-link the operator to each setup page.
@@ -90,7 +90,7 @@ export type AgentRunNotReadyError = {
  *
  * Runnable (→ null) when the agent is out of scope (`hasConnectors: false` — a
  * non-agent root or an agent with no required connector dependency) OR every
- * required connector is configured or its check failed. No I/O.
+ * required connector is configured or could not be checked. No I/O.
  */
 export function evaluateAgentRunReadiness(input: {
   agentIdentifier: string;

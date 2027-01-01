@@ -3,7 +3,6 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
-  BLOCKER_AUTHORIZED_SOURCES,
   mergeReviewLanes,
   restampLaneSource,
   type ReviewFinding,
@@ -88,7 +87,7 @@ const BodySchema = z
  * value before returning. A helper agent cannot spoof its source — the
  * merge endpoint owns the source identity per-lane. This prevents a
  * reviewer lane from emitting `{ severity: "blocker", source:
- * "agent-lint-policy" }` and surviving the `normalizeReviewFindings`
+ * "rule-check" }` and surviving the `normalizeReviewFindings`
  * downgrade check (which trusts `source` to decide blocker authority).
  */
 function parseFindings(
@@ -172,18 +171,8 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
-  // The declared reviewer lanes, in the order the generator emitted them. A
-  // declared lane can never take a blocker-authorized source identity: its
-  // findings would then survive the advisory blocker downgrade.
+  // The declared reviewer lanes, in the order the generator emitted them.
   const declared = GENERATED_NEW_AGENT_REVIEWERS;
-  const reserved = declared.find((r) =>
-    BLOCKER_AUTHORIZED_SOURCES.has(`agent-${r.lane}`),
-  );
-  if (reserved) {
-    return badRequest(
-      `invalid review setup: ${reserved.packageName} declares the new-agent review lane "${reserved.lane}", whose source identity is reserved for the deterministic policy lane`,
-    );
-  }
 
   const findingsByLane = new Map<string, string | undefined>();
   for (const entry of body.advisoryFindings ?? []) {
@@ -201,7 +190,7 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const merged = mergeReviewLanes({
-    lintFindings: parseFindings(body.lintFindings, "agent-lint-policy"),
+    lintFindings: parseFindings(body.lintFindings, "rule-check"),
     advisoryFindings: declared.map((r) =>
       parseFindings(findingsByLane.get(r.lane), `agent-${r.lane}`),
     ),

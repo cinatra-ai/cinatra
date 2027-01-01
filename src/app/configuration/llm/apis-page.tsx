@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense, type ComponentType } from "react";
-import { NangoManagedApiCard } from "@cinatra-ai/sdk-ui/nango";
+import { ManagedApiCard } from "@cinatra-ai/sdk-ui/connect";
 import Link from "next/link";
 
 import { maskApiKey } from "./mask-api-key";
@@ -9,10 +9,10 @@ import { PageHeader } from "@/components/page-header";
 import { PageContent } from "@/components/page-content";
 import { Main } from "@/components/layout/main";
 import { saveOpenAIConnectionAction } from "@/app/campaigns/actions";
-import { defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
-// S3 (cinatra#2388): the Administration selector offers the FULL default-capable
-// set (derived from the ABI v2 declarations), serialized for the client card.
-import { buildKnownDefaultCapableProviders } from "@cinatra-ai/sdk-extensions/llm-provider-contract";
+// S3 (cinatra#2388): the Administration selector offers every provider that may
+// be the default, serialized for the client card. The list holds only providers
+// whose connector is active and declares it (cinatra#5115).
+import { LLM_PROVIDERS, allowedModelIdsFor, defaultCapableProviders, defaultModelIdFor } from "@cinatra-ai/agents/llm-provider-policy";
 import { Label } from "@/components/ui/label";
 import { readDefaultLlmProviderFromDatabase, readDefaultImageProviderFromDatabase, readAgentCreationLlmProviderFromDatabase, readAgentCreationModelFromDatabase, isAgentCreationPinActive } from "@/lib/database";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
@@ -52,7 +52,6 @@ type ProviderStatus = { status: string };
 
 type AnthropicConnectorModule = {
   getAnthropicAPIStatus: () => ProviderStatus;
-  CLAUDE_MODELS: readonly string[];
 };
 
 type GeminiConnectorModule = {
@@ -149,7 +148,7 @@ async function OpenAIModalContent() {
 
   return (
     <ConnectorSettingsDialog closeHref="/configuration/llm">
-      <NangoManagedApiCard
+      <ManagedApiCard
         connectorKey="openai"
         title="OpenAI API"
         description="Connect your OpenAI account to power Cinatra's AI features."
@@ -159,7 +158,7 @@ async function OpenAIModalContent() {
         connectLabel="Add API key"
         reconnectLabel="Update API key"
         reconnectConnectionId={getPrimarySavedNangoConnection("openai")?.connectionId}
-        nangoFrontendConfig={nangoFrontendConfig}
+        connectSettings={nangoFrontendConfig}
         connectionServiceReady={connectionServiceReady}
         naked
       >
@@ -267,7 +266,7 @@ async function OpenAIModalContent() {
             <Button type="submit">Save</Button>
           </div>
         </form>
-      </NangoManagedApiCard>
+      </ManagedApiCard>
     </ConnectorSettingsDialog>
   );
 }
@@ -304,7 +303,6 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
     status: "not_connected",
   };
   const configuredOpenAIConnection = (await openai?.getConfiguredOpenAIConnection()) ?? null;
-  const anthropicModels = [...(anthropic?.CLAUDE_MODELS ?? [])];
   const currentDefaultProvider = readDefaultLlmProviderFromDatabase();
   const openaiConnected = Boolean(configuredOpenAIConnection?.apiKey);
   const anthropicConnected = claudeStatus.status === "connected";
@@ -364,16 +362,17 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
               <CardContent className="p-6">
                 <DefaultProvidersCard
                   defaultLlmProvider={currentDefaultProvider}
-                  defaultCapableProviders={[...buildKnownDefaultCapableProviders()]}
+                  defaultCapableProviders={defaultCapableProviders()}
                   defaultImageProvider={currentImageProvider}
                   openaiConnected={openaiConnected}
                   anthropicConnected={anthropicConnected}
                   geminiConnected={geminiConnected}
-                  anthropicModels={anthropicModels}
-                  // MUST mirror AGENT_CREATION_OPENAI_MODELS in src/app/campaigns/actions.ts
-                  // (gpt-5 family); anything outside that allow-list is rejected
-                  // by the agent-creation action.
-                  agentCreationOpenaiModels={["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5", "gpt-5-mini"]}
+                  // The models each provider's active connector declares, the
+                  // same lookup as in the agent-creation action (cinatra#5115).
+                  // `defaultCapable` governs the global default only.
+                  agentCreationModels={Object.fromEntries(
+                    LLM_PROVIDERS.map((provider) => [provider, [...(allowedModelIdsFor(provider) ?? [])]]),
+                  )}
                   agentCreationProvider={readAgentCreationLlmProviderFromDatabase()}
                   agentCreationModel={readAgentCreationModelFromDatabase()}
                   // The per-purpose agent-creation override is an inert subsystem
@@ -429,6 +428,12 @@ export default async function APIsPage({ searchParams }: APIsPageProps) {
                   value: "provider-change-conflict",
                   message:
                     "The provider was not changed: an AI-setup run (or another provider change) is completing right now. Retry once it finishes.",
+                  variant: "error" as const,
+                },
+                {
+                  param: "error",
+                  value: "provider-not-active",
+                  message: "The provider was not changed: its connector is not installed or active.",
                   variant: "error" as const,
                 },
               ]}

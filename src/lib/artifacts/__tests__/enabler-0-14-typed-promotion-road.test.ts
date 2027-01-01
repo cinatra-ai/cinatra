@@ -36,8 +36,8 @@ import {
   type PromotableRow,
 } from "@/lib/artifacts/typed-promotion";
 
-const BASE_TYPE = "@cinatra-ai/text-artifact:text";
-const OWN_TYPE = "@cinatra-ai/brand-voice-artifact:voice";
+const BASE_TYPE = "@example/plain-text-artifact:text";
+const OWN_TYPE = "@example/house-style-artifact:voice";
 
 const row = (over: Partial<PromotableRow> = {}): PromotableRow => ({
   objectType: BASE_TYPE,

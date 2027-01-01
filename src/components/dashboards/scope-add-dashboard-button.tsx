@@ -52,13 +52,13 @@ export function ScopeAddDashboardButton() {
 
   return (
     <span
+      data-slot="scope-add"
       data-conformance-id="scope-dashboards-write-access"
       data-field="manage-controls=collectionAdd.actorMayWriteScope"
       className="contents"
     >
       <Button
         type="button"
-        size="sm"
         className="flex-none"
         data-action="open-add-picker -> add-picker-open"
         onClick={() => setAddOpen(true)}

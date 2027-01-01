@@ -244,14 +244,31 @@ export function sealSecretFields(connectorId: string, value: unknown): unknown {
 // -----------------------------------------------------------------------------
 
 /**
+ * The settings of a caller as plain JSON. They are asked once, so what a save judges is what it
+ * stores. The error holds nothing of what the settings or their own error say.
+ */
+export function plainSettings(connectorId: string, settings: unknown): unknown {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(settings);
+  } catch {
+    // Refused below, like settings of which JSON makes nothing.
+  }
+  if (text === undefined) {
+    throw new Error(`[connector-config-secret] the settings connector_config:${connectorId} were not saved: they cannot be turned into plain JSON`);
+  }
+  return JSON.parse(text);
+}
+
+/**
  * Compute the value to PERSIST for a connector-config write, applying both the
  * preserve-on-blank-save merge (MF#3) and the encrypt-on-write seal (MF#1/#5).
  *
  * @param connectorId connector key being written.
- * @param incoming    the normalized incoming write value.
+ * @param incoming    the incoming write value, as plain JSON.
  * @param currentRaw  the RAW at-rest row (sealed blobs verbatim), or null when
  *                    there is no current row. Used only to fall back to an
- *                    existing sealed secret when the incoming write omits it.
+ *                    existing secret when the incoming write omits it.
  * @returns the value to persist (sealed at rest).
  * @throws fail-closed when a plaintext secret needs sealing but the encryption
  *   key is missing/invalid — the caller must NOT persist plaintext on throw.
@@ -267,10 +284,10 @@ export function prepareSealedWrite(
 }
 
 /**
- * Merge already-sealed secret fields from the raw at-rest row into `incoming`
- * when the incoming write provides no replacement plaintext/sealed value for
- * that field (MF#3). Operates on the RAW current row so the sealed blob is
- * preserved verbatim (never decrypted, never re-sealed).
+ * Merge secret fields from the raw at-rest row into `incoming` when the incoming
+ * write leaves that field out or blank (MF#3). Operates on the RAW current row so
+ * a sealed blob is preserved verbatim (never decrypted, never re-sealed); a value
+ * that is stored plain is sealed after this. null removes the field.
  */
 function mergePreservedSecretFields(
   connectorId: string,
@@ -279,12 +296,15 @@ function mergePreservedSecretFields(
 ): unknown {
   const record = asRecord(incoming);
   if (!record) return incoming;
-  const currentRecord = asRecord(currentRaw);
-  if (!currentRecord) return incoming;
+  const currentRecord = asRecord(currentRaw) ?? {};
 
   const out: Record<string, unknown> = { ...record };
   for (const field of secretFieldsFor(connectorId)) {
     const incomingField = out[field];
+    if (incomingField === null) {
+      delete out[field];
+      continue;
+    }
     const hasIncomingPlaintext =
       typeof incomingField === "string" && incomingField.length > 0;
     const hasIncomingSealed = isSealed(incomingField);
@@ -295,6 +315,8 @@ function mergePreservedSecretFields(
       // Canonicalize the preserved blob so a sealed-shaped at-rest row carrying
       // extra (potentially plaintext) properties is reduced to the ciphertext.
       out[field] = canonicalSealed(currentField);
+    } else if (!hasIncomingPlaintext && !hasIncomingSealed && typeof currentField === "string" && currentField) {
+      out[field] = currentField;
     }
   }
   return out;
