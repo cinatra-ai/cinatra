@@ -592,9 +592,11 @@ describe("every contextSlots agent carries explicit context-resolution wiring", 
 
   it("covers representative contextSlots agents", () => {
     const names = slotted.map((f) => f.agent);
+    // The drafting step declares the context slot; the campaign flow declares none of its own.
+    expect(names).not.toContain("email-outreach-agent");
     expect(names).toEqual(
       expect.arrayContaining([
-        "email-outreach-agent",
+        "email-drafting-agent",
         "blog-idea-generator-agent",
         "blog-draft-writer-agent",
         "blog-image-generator-agent",
