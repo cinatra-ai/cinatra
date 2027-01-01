@@ -432,6 +432,18 @@ describe("the assistant that answers a turn", () => {
       expect(appendAssistantTurn).not.toHaveBeenCalled();
     });
 
+  it.each([["another assistant", OTHER, 404, []], ["the same assistant", LOCAL, 200, ["au-own"]]])(
+    "when another request gives the chat its home until the turn starts: %s", async (_whose, home, status, expected) => {
+      // red-first-expect: to deeply equal
+      stored({});
+      resolveAssistantRuntimeConfigByPrincipal.mockImplementation(async (who: { assistantUserId: string }) => {
+        stored({ assistantPackage: home });
+        return { ok: true, runtimeConfig: { answersAs: who.assistantUserId } };
+      });
+      const res = await run({ ...turn, chatContainer: { assistantPackage: LOCAL } });
+      expect([res.status, answered(), appendAssistantTurn.mock.calls.length]).toEqual([status, expected, expected.length]);
+    });
+
   it("is Cinatra in the chat of an assistant that answers through an outside service, also while that one is paused", async () => {
     // red-first-pin: is Cinatra in the chat of an assistant that answers through an outside service
     stored({ assistantPackage: LOCAL });

@@ -857,14 +857,9 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   let producerAssistantUserId: string | null = null;
   const named = parsed.data.assistant?.trim().toLowerCase();
   const caller = sessionSelectorCaller(userId, sessionOrgId, platformRole);
-  const ownPackage =
-    named === undefined
-      ? ownAssistantPackageOfChat({
-          thread,
-          place: container.assistantPackage,
-          actor: { userId, orgId: sessionOrgId },
-        })
-      : null;
+  const ownPackageOf = (stored: typeof thread) =>
+    ownAssistantPackageOfChat({ thread: stored, place: container.assistantPackage, actor: { userId, orgId: sessionOrgId } });
+  const ownPackage = named === undefined ? ownPackageOf(thread) : null;
   const own = ownPackage ? await findVisibleAssistantByPackage(ownPackage, caller) : null;
   const answersHere = own?.delivery === "host-runtime" ? own : null;
   // Gone for this person, or paused in this chat: nobody answers in its place.
@@ -935,6 +930,12 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         // the waiting card whichever assistant answers it (cinatra#7877).
         ...(boundCardClaim ? { boundCard: boundCardClaim } : {}),
       });
+  }
+
+  // Another request gave the chat its home meanwhile, and that one has another assistant.
+  // Nothing is awaited between this and the first write of the turn.
+  if (named === undefined && !thread?.assistantPackage && ownPackageOf(getAssistantThread(threadId)) !== ownPackage) {
+    return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
 
   return streamAgUiChatTurn({
