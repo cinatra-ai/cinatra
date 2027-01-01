@@ -288,7 +288,7 @@ describe("the files that a package publishes", () => {
   };
 
   // red-first-expect: to deeply equal
-  it("are read alike by the gate, in a whole repository, in a package, and with the files of a submission", () => {
+  it("are read alike by the gate, at both forms of an installation, and with the files of a submission", () => {
     const host = `http://${[10, 0, 0, 1].join(".")}/`;
     const fault = 'import { a } from "@/lib/made-up";\nexport { a };\n';
     const pkg = { name: "@example-org/made-up-connector", version: "1.0.0", files: ["dist/**", "cinatra", "!cinatra/dev"], cinatra: { kind: "connector" } };
