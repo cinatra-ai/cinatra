@@ -88,7 +88,8 @@ function readByLength(body: Buffer): Given | null {
 
 // What the version reading line by line can take from one line: a line counts when it
 // starts with its own length. First the whole line, then one reading for each place
-// where its text can be cut. Null when it is so long that it can be cut twice.
+// where its text can be cut. Null when it is so long that it can be cut twice, and it
+// could count then.
 function readLine(line: Buffer, at: number, keys: Set<string>): Given[] | null {
   const read = (text: string) => {
     const length = parseInt(text, 10);
@@ -103,7 +104,9 @@ function readLine(line: Buffer, at: number, keys: Set<string>): Given[] | null {
   if (!(more >= 0 && more <= 8 * (1 + Math.floor(line.length / BLOCK))) || !keys.has(text.slice(`${length} `.length).split("=", 1)[0])) return all;
   for (let cut = Math.max(1, BLOCK - at); cut < line.length; cut++) {
     if (!inCharacter(line[cut])) continue;
-    if (line.length > BLOCK) return "linkpath" in all[0] ? all : null;
+    // With its own length it no longer counts once it is cut.
+    if (more === 0) return [...all, {}];
+    if (line.length > BLOCK) return null;
     all.push(read(line.toString("utf8", 0, cut) + line.toString("utf8", cut)));
   }
   return all;

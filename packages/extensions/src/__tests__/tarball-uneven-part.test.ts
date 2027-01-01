@@ -53,6 +53,7 @@ describe("findUnevenPart finds", () => {
     ["a file with a link name in an extended header before a global one", [extended(record("linkpath=../b")), entry("pax_global_header", record("comment=a"), "g"), entry("package/a")], stray],
     ["a file with a link name in a line of a comment", [extended(record(`comment=a\n${record("linkpath=../b").trim()}`)), entry("package/a")], stray],
     ["a file behind a link and a global header with a link name in a line of a comment", [entry("pax_global_header", record(`comment=a\n${record("linkpath=../b").trim()}`), "g"), entry("package/l", "", "2", [[157, "x"]]), manifest], stray],
+    ["a file with a link name before a long empty one that can be cut", [extended(record("linkpath=../b"), record(`linkpath=\0${"é".repeat(600)}`)), entry("package/a")], stray],
     ["a file with a long link name", [entry("././@LongLink", "../b\0", "K"), entry("package/a")], stray],
     ["a folder with a long link name", [entry("././@LongLink", "../b\0", "K"), entry("package/a/", "", "5")], stray],
     ["a link with its name in an extended header alone", [extended(record("path=package/l"), record("linkpath=x"), record("size=0")), entry("package/l", "", "2"), entry("package/data", manifest)], "a link without a link name of its own"],
