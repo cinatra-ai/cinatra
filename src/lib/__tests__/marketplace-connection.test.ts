@@ -922,6 +922,81 @@ describe("whoever writes holds the lease, and answers success only from its last
   });
 });
 
+it("activates the same key again after a write of the active one was refused", async () => {
+  const reference = await start();
+  market.duringActivate = async () => {
+    db.refuseWriteOf = CONNECTION_KEY;
+  };
+  expect((await arrive(reference)).outcome).toBe("failed");
+  expect(stored()?.pending).not.toBeNull();
+  db.refuseWriteOf = null;
+  expect((await refresh()).status).toBe("connected");
+  expect(market.count("activate")).toBe(2);
+  expect(statuses()).toEqual(["active"]);
+});
+
+describe("a key is opened only for the marketplace that issued it", () => {
+  const elsewhere = () => vi.stubEnv("MARKETPLACE_BASE_URL", "http://localhost:8099");
+  const back = () => vi.stubEnv("MARKETPLACE_BASE_URL", "");
+
+  it("refresh sends nothing, removes nothing and answers like after a changed encryption key", async () => {
+    await connect();
+    const row = db.rows.get(CONNECTION_KEY);
+    const calls = market.calls.length;
+    elsewhere();
+    await expect(refreshAnswer()).rejects.toThrow();
+    expect(market.calls.length).toBe(calls);
+    expect(db.rows.get(CONNECTION_KEY)).toBe(row);
+    back();
+    expect((await refresh()).status).toBe("connected");
+  });
+
+  it("a waiting key is neither sent nor dropped", async () => {
+    market.faults.activate = ["lost-before", "lost-before"];
+    await connect();
+    const calls = market.calls.length;
+    elsewhere();
+    await expect(refreshAnswer()).rejects.toThrow();
+    expect(market.calls.length).toBe(calls);
+    expect(stored()?.pending).not.toBeNull();
+    back();
+    expect((await refresh()).status).toBe("connected");
+  });
+
+  it("a key on the list of keys to be ended is neither sent nor dropped", async () => {
+    await connect();
+    market.account = "account-2";
+    const reference = await start();
+    market.faults.end = ["lost-before"];
+    await arrive(reference);
+    const listed = stored()!.replaced;
+    const calls = market.calls.length;
+    elsewhere();
+    await expect(refreshAnswer()).rejects.toThrow();
+    expect(market.calls.length).toBe(calls);
+    expect(stored()!.replaced).toEqual(listed);
+    back();
+    await refresh();
+    expect(statuses()).toEqual(["ended", "active"]);
+    expect(stored()!.replaced).toEqual([]);
+  });
+
+  it("the same origin written with a slash at the end still opens the key", async () => {
+    await connect();
+    vi.stubEnv("MARKETPLACE_BASE_URL", `${ISSUER}/`);
+    expect((await refresh()).status).toBe("connected");
+  });
+
+  it("disconnect clears the row, sends nothing and says the marketplace was not told", async () => {
+    await connect();
+    const calls = market.calls.length;
+    elsewhere();
+    expect(await disconnect()).toEqual({ ended: true, endedOnMarketplace: false });
+    expect(market.calls.length).toBe(calls);
+    expect(db.rows.get(CONNECTION_KEY)).toBe("null");
+  });
+});
+
 describe("refreshing a connection", () => {
   it.each<[string, Fault]>([
     ["cannot be reached", "lost-before"],

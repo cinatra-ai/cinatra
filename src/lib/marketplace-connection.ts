@@ -11,6 +11,7 @@ import "server-only";
 //   2. Success is answered only from the operation's last token-bound write.
 //   3. A refused or replaced key is first moved to the keys to be ended and only
 //      then ended; nothing ever activates a key on that list.
+//   4. A key is opened only for the marketplace that issued it.
 // Limits: a process that stalls inside one call for longer than the lease can
 // still change what another has taken over; the connection then shown may no
 // longer work, and the person connects again. A database that refuses a write
@@ -45,7 +46,8 @@ import {
  * never touches it, and nothing here writes it into that record.
  */
 const CONNECTION_KEY = "marketplace_connection";
-const KEY_AAD = "marketplace.connection.key";
+/** With the issuer in it, a key is opened only for the marketplace that issued it. */
+const keyContext = () => `marketplace.connection.key ${new URL(marketplaceIssuer()).origin}`;
 /** The one started request: a new start replaces it. */
 const REQUEST_KEY = "marketplace_connection_request";
 const REQUEST_AAD = "marketplace.connection.request";
@@ -257,7 +259,7 @@ async function completeAlone(lease: Lease, admin: ConnectingAdmin, answer: Callb
 
 function storePendingKey(lease: Lease, { connectionId, key }: { connectionId: string; key: string }): boolean {
   try {
-    const sealed = encryptSecret(key, KEY_AAD);
+    const sealed = encryptSecret(key, keyContext());
     const current = readStored();
     lease.write(CONNECTION_KEY, {
       active: current?.active ?? null,
@@ -271,7 +273,7 @@ function storePendingKey(lease: Lease, { connectionId, key }: { connectionId: st
 }
 
 function openKey(stored: ConnectionKey): string {
-  return decryptSecret({ ciphertext: stored.keyCiphertext, iv: stored.keyIv }, KEY_AAD);
+  return decryptSecret({ ciphertext: stored.keyCiphertext, iv: stored.keyIv }, keyContext());
 }
 
 const onlyKey = ({ connectionId, keyCiphertext, keyIv, keyAlgo }: ConnectionKey): ConnectionKey => ({
@@ -396,7 +398,9 @@ type EndAnswer = { ended: boolean; endedOnMarketplace: boolean; reason?: "busy" 
 
 /**
  * Ends the connection and removes its keys. When the marketplace cannot be
- * reached the keys go all the same, and `endedOnMarketplace` says so.
+ * reached, or a key was issued by a marketplace at another address, the keys go
+ * all the same and `endedOnMarketplace` says so: such a key has to be ended on
+ * its marketplace by hand.
  */
 export const endMarketplaceConnection = (): Promise<EndAnswer> =>
   alone<EndAnswer>(endAlone, () => ({ ended: false, endedOnMarketplace: false, reason: "busy" }));

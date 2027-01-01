@@ -218,7 +218,9 @@ const nextConfig: NextConfig = {
   // `next dev` would otherwise add a block of its own to AGENTS.md in the work tree.
   agentRules: false,
   // The development server logs each request with its query. The answer of the
-  // marketplace carries a one-time code there.
+  // marketplace carries a one-time code there. The framework's own trace file of
+  // the development server still records request addresses, this one included;
+  // the code works once, for a short time, and not without the stored verifier.
   logging: { incomingRequests: { ignore: [/^\/configuration\/marketplace\/connect\/callback/] } },
   // Skip `next build`'s redundant in-build TypeScript check IN CI ONLY. Types are
   // gated by the separate REQUIRED "Typecheck and unit tests" job, which runs
