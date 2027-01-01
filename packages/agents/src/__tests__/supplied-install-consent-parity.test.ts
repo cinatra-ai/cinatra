@@ -141,17 +141,8 @@ vi.mock("@/lib/anthropic-skill-config-service", () => ({
   },
 }));
 
-vi.mock("@/lib/archive-supplied-install", () => ({
-  previewSuppliedArchive: vi.fn(async () => ({
-    kind: supplied.kind,
-    packageName: supplied.packageName,
-    version: "1.0.0",
-    contentDigest: "a".repeat(64),
-  })),
-}));
-
 import {
-  previewSuppliedArchiveAction,
+  readSuppliedUploadConsentPromptAction,
 } from "../supplied-install-actions";
 import { installThroughRoute } from "./upload-route-harness";
 
@@ -263,11 +254,13 @@ describe("a skill install honours the upload-consent contract (recorded decision
   });
 });
 
-describe("the preview carries the consent prompt so the screen can ask FIRST", () => {
+describe("the screen's consent lookup, so the screen can ask FIRST", () => {
   it("returns the closure, the advisory and the digest for a skill package", async () => {
-    const result = await previewSuppliedArchiveAction(ZIP);
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.preview.consentPrompt).toMatchObject({
+    const prompt = await readSuppliedUploadConsentPromptAction({
+      kind: "skill",
+      packageName: "@acme/thing-skill",
+    });
+    expect(prompt).toMatchObject({
       consentApplies: true,
       closureDigest: "d".repeat(64),
     });
@@ -275,11 +268,11 @@ describe("the preview carries the consent prompt so the screen can ask FIRST", (
   });
 
   it("carries no consent prompt for a kind that cannot be uploaded to the skills API", async () => {
-    supplied.kind = "connector";
-    supplied.packageName = "@acme/thing-connector";
-    const result = await previewSuppliedArchiveAction(ZIP);
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.preview.consentPrompt).toBeUndefined();
+    const prompt = await readSuppliedUploadConsentPromptAction({
+      kind: "connector",
+      packageName: "@acme/thing-connector",
+    });
+    expect(prompt).toBeNull();
     expect(consent.buildInstallConsentPrompt).not.toHaveBeenCalled();
   });
 });

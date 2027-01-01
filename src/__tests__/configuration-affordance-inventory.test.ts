@@ -213,7 +213,7 @@ const INVENTORY: Record<string, Entry> = {
     disposition: "not-a-renderer",
   },
   "packages/agents/src/supplied-install-actions.ts": {
-    why: "Server actions of the upload screen; carry each kind observable href and the precondition fixHrefs inside their result payload. The only renderer, import-form.tsx, mounts under /configuration/extensions/upload alone.",
+    why: "The upload screen's install functions, called by its route and its server actions; carry each kind observable href and the precondition fixHrefs inside their result payload. The only renderer, import-form.tsx, mounts under /configuration/extensions/upload alone.",
     disposition: "not-a-renderer",
   },
   "src/lib/agent-llm-preflight.ts": {

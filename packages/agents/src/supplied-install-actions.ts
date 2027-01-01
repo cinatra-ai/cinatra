@@ -1176,38 +1176,6 @@ function failure(err: unknown): { ok: false; error: string } {
 // THE FILE ROAD
 // ---------------------------------------------------------------------------
 
-function decodeBase64(text: string): Uint8Array {
-  return new Uint8Array(Buffer.from(text, "base64"));
-}
-
-/** Read a supplied archive server-side and report what it is. Writes nothing. */
-export async function previewSuppliedArchiveAction(
-  zipBase64: string,
-): Promise<SuppliedPreviewResult> {
-  await requireAdminSession();
-  try {
-    const { previewSuppliedArchive } = await import("@/lib/archive-supplied-install");
-    const preview = await previewSuppliedArchive(decodeBase64(zipBase64));
-    const consentPrompt = await buildSuppliedConsentPrompt({
-      kind: preview.kind,
-      packageName: preview.packageName,
-      provenanceType: "local",
-    });
-    return {
-      ok: true,
-      preview: {
-        kind: preview.kind,
-        packageName: preview.packageName,
-        version: preview.version,
-        contentDigest: preview.contentDigest,
-        ...(consentPrompt ? { consentPrompt } : {}),
-      },
-    };
-  } catch (err) {
-    return failure(err);
-  }
-}
-
 export async function installSuppliedArchive(input: {
   /** The packed file, as it was uploaded. */
   archive: Uint8Array;
