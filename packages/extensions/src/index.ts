@@ -1037,9 +1037,12 @@ async function syncCanonicalManifestInstall(
               reason: "dispatcher re-install",
             });
             reactivatedArchivedRow = { id: row.id, source: row.source };
-          } catch {
-            /* locked / race — ignore */
+          } catch (err) {
             await takeBack?.();
+            // Only a refused transition (a lock, a race) is passed over. Any other failure, a
+            // category refusal (cinatra#7137) among them, is the answer: the record is not live.
+            const { LifecycleTransitionError } = await import("./lifecycle-primitive");
+            if (!(err instanceof LifecycleTransitionError)) throw err;
           }
         }
       }
@@ -1167,6 +1170,7 @@ async function syncCanonicalManifestInstall(
     );
     return { needsPipeline: true, rowId: id, ownsRollback: true };
   } catch (err) {
+    if ((err as { code?: unknown }).code === "EXTENSION_CATEGORY_REFUSED") throw err;
     // A failure ROW-CREATING / RE-ACTIVATING the canonical row (e.g.
     // installExtensionManifest provenance validation throws, transition throws).
     // For every store-pipeline-routed kind (connector + the cinatra#793

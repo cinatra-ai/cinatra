@@ -13,6 +13,11 @@ import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+// No other connector is installed here: a package that states a category asks the records for one.
+vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  listInstalledExtensions: async () => [],
+}));
 
 const inventory = vi.hoisted(() => ({ extensions: [] as Record<string, unknown>[] }));
 // The generator refuses a tree without the system extensions, so the made-up package joins the real inventory.
@@ -215,4 +220,22 @@ describe("a category of the wrong form", () => {
       expect(generated).toBe(`[extension-manifest] ${NAME}:\n  - ${sentence}`);
     });
   }
+});
+
+// The two of one image: the generator is where a second built-in category connector is refused.
+describe("a category has one category connector", () => {
+  it("two built-in ones stop the manifest generator", async () => {
+    const names = [NAME, "@made-up/second-connector"];
+    const builtIn = (second: unknown) =>
+      names.map((name, i) => ({
+        name, scope: "made-up", kind: "connector", version: "1.0.0", dir: path.relative(REPO_ROOT, madeUpConnector(i === 0 ? NO_PROVIDER_NEEDED : second)),
+      }));
+    // Of two categories they build, so it is the shared one that stops the generator.
+    inventory.extensions = builtIn({ ...NO_PROVIDER_NEEDED, is: "night-mail" });
+    await expect(generator.buildManifest()).resolves.toBeDefined();
+    inventory.extensions = builtIn(NO_PROVIDER_NEEDED);
+    await expect(generator.buildManifest()).rejects.toThrow(
+      `[extension-manifest] ${names[0]} and ${names[1]} both say that they are the category connector for "parcel" (cinatra.category.is), and a category has only one. Take the field out of one of them.`,
+    );
+  });
 });
