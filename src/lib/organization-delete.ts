@@ -352,8 +352,8 @@ export async function deleteOrganizationReferenceGuarded(
           DELETE FROM "${sql.raw(schema)}"."dashboards"
           WHERE organization_id = ${organizationId} AND is_default = true
         `);
-        // App-schema kernel-table furniture (org_archive_lease /
-        // org_write_completion_ticket) — derived from the ruling record.
+        // App-schema furniture (the kernel's own tables and the servers that
+        // connectors saved) — derived from the ruling record.
         for (const furniture of FURNITURE_RULINGS) {
           await tx.execute(sql`
             DELETE FROM "${sql.raw(schema)}"."${sql.raw(furniture.table)}"

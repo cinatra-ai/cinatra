@@ -87,8 +87,8 @@ export type ExtensionDevSetupHelpers = {
    *     they are and only the ownership moves (same key);
    *   - "cleared": the key no longer works ("unauthorized"); the connection is
    *     removed so the hook attaches one fresh key for the new owner;
-   *   - "deferred": kept as it is (the key could not be read or checked, or the
-   *     hand-over did not complete and was undone); a later boot retries;
+   *   - "deferred": kept as it is (the key could not be read or checked);
+   *     a later boot retries;
    *   - "failed": not handed over on this boot (a throwing check included);
    *   - "not-fixture-owned": the new owner keeps the connection in use; one that
    *     the refused account still had beside the new owner's own is ended;

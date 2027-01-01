@@ -889,7 +889,7 @@ export function upsertExternalMcpServer(input: ExternalMcpServerUpsertInput): vo
   }
   assertNotManagedConnectorEndpoint(input.serverUrl);
   ensurePostgresSchema();
-  runPostgresQueriesSync({
+  const [written] = runPostgresQueriesSync({
     connectionString: getPostgresConnectionString(),
     queries: [
       {
@@ -908,7 +908,8 @@ export function upsertExternalMcpServer(input: ExternalMcpServerUpsertInput): vo
                  allowed_catalog_tools = EXCLUDED.allowed_catalog_tools,
                  transport = EXCLUDED.transport,
                  updated_at = now()
-               WHERE NOT ${isOfConnector()}`,
+               WHERE NOT ${isOfConnector()}
+               RETURNING id`,
         values: [
           input.id,
           input.label,
@@ -926,6 +927,9 @@ export function upsertExternalMcpServer(input: ExternalMcpServerUpsertInput): vo
     ],
   });
   invalidateCache();
+  if (!written?.rowCount) {
+    throw new Error("This server or its connection was saved for a connector and is not changed here.");
+  }
 }
 
 export function deleteExternalMcpServer(id: string): void {

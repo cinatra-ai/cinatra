@@ -89,8 +89,9 @@ export function connectionSubjectUserId(actor: ActorContext): string | undefined
 // Declaration resolution (W1 cache; never the file).
 // ---------------------------------------------------------------------------
 
-/** Sentinel `connector_package_id` for external-MCP identity rows — external
- * MCP servers are host rows, not marketplace connector packages, so they have
+/** Sentinel `connector_package_id` for the identity rows of servers that people
+ * add themselves (a server that a connector saved carries the connector's package).
+ * They are host rows, not marketplace connector packages, so they have
  * no canonical `installed_extension` row and NO access declaration (default
  * semantics; grants govern). */
 export const EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL = "@cinatra-ai/host:external-mcp";
@@ -112,8 +113,8 @@ const EXTERNAL_MCP_SETUP_CONNECTOR_SLUG = "mcp-server-connector";
  *
  * Every row maps to its own package, with ONE exception. A server registered
  * on the MCP Servers connector's OWN Setup tab writes an identity row homed to
- * the sentinel above (external MCP servers are host rows, not marketplace
- * packages), yet §II of the ratified drawing says the Sharing tab "lists your
+ * the sentinel above (servers that people add themselves are host rows, not
+ * marketplace packages), yet §II of the ratified drawing says the Sharing tab "lists your
  * own saved connections for this connector" — and that form IS that
  * connector's, so the row is one of its saved connections. The function is
  * TOTAL and single-valued, so a sentinel-homed row resolves to exactly one
@@ -879,6 +880,11 @@ function rowsNotRemoved(
   });
 }
 
+/** An outside server serves the organization it was saved in, also for the person who saved it. */
+export function servesOrganization(row: NangoConnectionIdentity, organizationId: string | null): boolean {
+  return row.connectorKey !== "externalMcp" || row.organizationId === organizationId;
+}
+
 /**
  * The ONE connection of a connector's OWN package that a start would use for this
  * person: their own first, else the only one that is shared with them. It asks no provider.
@@ -900,9 +906,8 @@ async function selectConnectionForStart(packageId: string, actor: ActorContext):
   // Only the package's OWN rows: a connection saved for another package never
   // counts, also when both declare its key (the decision below then refuses it).
   const needsRecord = (row: NangoConnectionIdentity) => row.connectorKey !== "externalMcp";
-  // An outside server serves the organization it was saved in, also for the person who saved it.
   const isOffered = (row: NangoConnectionIdentity) =>
-    !row.deletedAt && row.connectorPackageId === packageId && (needsRecord(row) || row.organizationId === (actor.organizationId ?? null));
+    !row.deletedAt && row.connectorPackageId === packageId && servesOrganization(row, actor.organizationId ?? null);
   const rows = [...new Map(discovered.filter(isOffered).map(row => [row.id,row])).values()];
   const reading = rows.some(needsRecord)
     ? await readStoredConnectionRecords().then(records => ({ records, failed: false }), () => ({ records: undefined, failed: true }))

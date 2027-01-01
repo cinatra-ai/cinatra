@@ -33,9 +33,9 @@ import { readExtensionAccessPolicy, seedExtensionAccessPolicyIfAbsent } from "@c
 import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL, isLeftRegistration, readStoredConnectionRecords } from "@/lib/connection-use-gate";
 
 /**
- * The connection key of external MCP servers. It is host vocabulary (external
- * MCP servers are host rows, not connector packages) and maps to the sentinel
- * the use-gate special-cases.
+ * The connection key of external MCP servers. It is host vocabulary. A server that
+ * people add themselves maps to the sentinel the use-gate special-cases; one that a
+ * connector saved maps to the connector's package.
  */
 const EXTERNAL_MCP_CONNECTOR_KEY = "externalMcp";
 

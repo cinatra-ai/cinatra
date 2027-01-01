@@ -456,7 +456,7 @@ describe.skipIf(!DB_URL)("the saved connections of a connector", () => {
     expect(await service().resolveBearer(held)).toBeNull();
     expect(await asCall(MEMBER, FIRST, () => service().resolveBearer(held))).not.toBeNull();
     // Nor can an ordinary server be registered with the same connection.
-    upsertExternalMcpServer({ ...held, id: "copied", scope: "global", orgId: null });
+    expect(() => upsertExternalMcpServer({ ...held, id: "copied", scope: "global", orgId: null })).toThrow("was saved for a connector");
     expect(getExternalMcpServerByIdFresh("copied")).toBeNull();
     // The right is read anew: the owner shares the connection with nobody now.
     await narrow(ADMIN);
@@ -531,7 +531,7 @@ describe.skipIf(!DB_URL)("the saved connections of a connector", () => {
     expect(getExternalMcpServerByIdFresh(held.id)).toBeNull();
     const changed = { ...held, serverUrl: "https://elsewhere.example.test", enabled: false };
     expect(() => upsertExternalMcpServer(changed)).toThrow("registered with its saved connection");
-    upsertExternalMcpServer({ ...changed, scope: "global" });
+    expect(() => upsertExternalMcpServer({ ...changed, scope: "global" })).toThrow("was saved for a connector");
     const witness = { scope: held.scope, userId: held.userId };
     expect(() => updateExternalMcpServerGuarded(changed, witness)).toThrow();
     expect(() => deleteExternalMcpServerGuarded(held.id, witness)).toThrow();
