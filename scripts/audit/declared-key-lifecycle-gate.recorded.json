@@ -395,6 +395,10 @@
         }
       ]
     },
+    "rewriteStep": {
+      "remark": "not read by stage 1",
+      "crossesNone": "Names the model step that wrote a filed item; it is checked when the flow is compiled, and no setting of a person is read with it."
+    },
     "riskClass": {
       "remark": "not read by stage 1",
       "crosses": [
