@@ -27,6 +27,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { PrimitiveInvocationError } from "@cinatra-ai/mcp-client";
 
 vi.mock("server-only", () => ({}));
+const isTestAgentRun = vi.hoisted(() => vi.fn(async (_runId: string) => false));
+vi.mock("@/lib/authz/test-agent-run", async (original) => ({ ...(await original<object>()), isTestAgentRun }));
 
 // --- store seam -------------------------------------------------------------
 
@@ -967,5 +969,79 @@ describe("the registry-built actor carries the project axis (cinatra#1377 AC1/AC
     expect(upsertCalls).toHaveLength(1);
     expect(upsertCalls[0].hasExplicitKey).toBe(false);
     expect(probes.find((p) => p.action === "object.create")?.projectId).toBe("prj-ambient");
+  });
+});
+
+// cinatra#6310 — a test run saves onto an object of its own only.
+describe("objects_save in a test run (cinatra#6310)", () => {
+  const RUN_ACTOR = { actorType: "agent", source: "agent", orgId: ORG, userId: "usr-1", runId: "run-test", projectGrants: [] };
+  beforeEach(() => {
+    isTestAgentRun.mockReset().mockResolvedValue(true);
+    identityHash = "stable";
+  });
+
+  it.each([null, "run-other"])("refuses a save onto an object of run %s, writing nothing", async (runId) => {
+    existingRows.set("obj-stable", makeRow({ runId }));
+    const err = await save({}, RUN_ACTOR).catch((refusal: unknown) => refusal);
+    expect(err).toBeInstanceOf(PrimitiveInvocationError);
+    expect(err).toMatchObject({ code: "test_run_only_reads", message: expect.stringMatching(/only objects of their own/) });
+    expect(isTestAgentRun).toHaveBeenCalledWith("run-test");
+    expect(upsertCalls).toHaveLength(0);
+  });
+
+  it("saves a new object, and again onto its own, without a look at the run", async () => {
+    await save({}, RUN_ACTOR);
+    existingRows.set("obj-stable", makeRow({ runId: "run-test" }));
+    await save({}, RUN_ACTOR);
+    expect(upsertCalls).toHaveLength(2);
+    expect(isTestAgentRun).not.toHaveBeenCalled();
+  });
+
+  it("an ifAbsent save answers with the object it finds, writing nothing", async () => {
+    existingRows.set("obj-stable", makeRow({ runId: "run-other" }));
+    expect(await save({ ifAbsent: true }, RUN_ACTOR)).toMatchObject({ objectId: "obj-stable", isNew: false });
+    expect(upsertCalls).toHaveLength(0);
+  });
+
+  // A package job's call names no run; the run that queued it stands in the worker's frame.
+  describe("in a package job that a run queued", () => {
+    const WORKER_FRAME = Symbol.for("@cinatra-ai/host:package-job-worker-frame");
+    const JOB_ACTOR = { ...RUN_ACTOR, runId: undefined, actorType: "user", source: "worker" };
+    const written = () => vi.mocked(upsertObjectAndEnqueue).mock.calls.map(([write]) => (write as unknown as { upsertInput: { runId: string | null } }).upsertInput.runId);
+    beforeEach(() => {
+      (globalThis as Record<symbol, unknown>)[WORKER_FRAME] = { getStore: () => ({ agentRun: { runId: "run-test" } }) };
+    });
+    afterEach(() => {
+      delete (globalThis as Record<symbol, unknown>)[WORKER_FRAME];
+    });
+
+    it.each([null, "run-other"])("a test run's job does not save onto an object of run %s", async (runId) => {
+      existingRows.set("obj-stable", makeRow({ runId }));
+      const err = await save({}, JOB_ACTOR).catch((refusal: unknown) => refusal);
+      expect(err).toMatchObject({ code: "test_run_only_reads" });
+      expect(upsertCalls).toHaveLength(0);
+    });
+
+    it("a test run's job records the run on what it creates, and saves onto it again", async () => {
+      await save({}, JOB_ACTOR);
+      existingRows.set("obj-stable", makeRow({ runId: "run-test" }));
+      await save({}, JOB_ACTOR);
+      expect(written()).toEqual(["run-test", "run-test"]);
+    });
+
+    it("an ordinary run's job saves as before, and its rows name no run", async () => {
+      isTestAgentRun.mockResolvedValue(false);
+      await save({}, JOB_ACTOR);
+      existingRows.set("obj-stable", makeRow({ runId: "run-other" }));
+      await save({}, JOB_ACTOR);
+      expect(written()).toEqual([null, null]);
+    });
+  });
+
+  it("an ordinary run saves onto another run's object as before", async () => {
+    isTestAgentRun.mockResolvedValue(false);
+    existingRows.set("obj-stable", makeRow({ runId: "run-other" }));
+    await save({}, RUN_ACTOR);
+    expect(upsertCalls).toHaveLength(1);
   });
 });

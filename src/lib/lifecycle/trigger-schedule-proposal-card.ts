@@ -233,8 +233,8 @@ export async function resolveTriggerScheduleProposalCard(params: {
     // — the scheduler form with its rows editable and Confirm".
     //
     // THE ROWS ARE THE SCHEDULE MOMENT'S DEFAULT, APPLIED, through the ONE
-    // decision the run page's scheduling step opens on. Nothing was stated in
-    // this conversation — the run reached the moment on its own — so the answer
+    // decision the run page's scheduling step opens on. The time the person stated
+    // at the start is the chosen row (cinatra#7454); without one the answer
     // is the default row, and a refusal ("nobody is present for this run") draws
     // no card rather than an invented selection.
     //
@@ -243,7 +243,7 @@ export async function resolveTriggerScheduleProposalCard(params: {
     // every reader the run's own access control refuses, so a drawn body always
     // has a reader in front of it who may see this run.
     if (resolved.phase === "run_pending") {
-      const waitingRows = scheduleScreenSelection({ humanPresent: true });
+      const waitingRows = scheduleScreenSelection({ humanPresent: true, statedSchedule: resolved.statedSchedule });
       if (waitingRows === null) return ABSENT_PROPOSAL_CARD;
       const state: LifecycleCardState = resolved.canConfirm
         ? { state: "pending", canDecide: true, canComment: false }
@@ -844,7 +844,7 @@ async function confirmScheduleForWaitingRun(params: {
   }
   const rows =
     params.schedule === undefined
-      ? scheduleScreenSelection({ humanPresent: true })
+      ? scheduleScreenSelection({ humanPresent: true, statedSchedule: resolved.statedSchedule })
       : (() => {
           const parsed = proposedScheduleSchema.safeParse(params.schedule);
           return parsed.success ? parsed.data : null;

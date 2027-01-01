@@ -2,8 +2,8 @@
  * The common test of cinatra#7659 on a real database: a run belongs to the place
  * it was started from. Two organizations, two teams, a project with a member from
  * outside the teams, and an administrator of the workspace. cinatra#7661 brings the
- * stored owner and the second limit; each later step adds its rows, who may open
- * the run and what it writes.
+ * stored owner and the second limit, cinatra#7632 the owner of the artifacts a run
+ * writes; each later step adds its rows.
  *
  * Real agents with the place their install keeps, and real starts through
  * `launchAgentRun`; every expectation is read back from the row.
@@ -11,10 +11,19 @@
  * DB-gated like the other suites of this tier: pnpm test:install-semantics
  */
 import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import type { ActorContext } from "@/lib/authz/actor-context";
 import { buildLaunchScopeAnchor } from "@/lib/launch-scope-anchor";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+
+// The suite registers its one artifact type itself, and no matcher runs.
+vi.mock("@/lib/register-all-object-types", () => ({ registerAllObjectTypes: () => {} }));
+vi.mock("@/lib/artifacts/matcher-enqueue", () => ({ enqueueArtifactMatchRun: async () => {} }));
 
 const SCHEMA = "cinatra_test_run_owner_7661";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -56,7 +65,7 @@ const PLACES = {
 };
 type Place = keyof typeof PLACES;
 
-/** What the install of each agent keeps. The last three keep no place: the template says whose they are. */
+/** What the install of each agent keeps. The last four keep no place: the template says whose they are. */
 const AGENTS = {
   organization: { installedFor: { level: "organization", id: ORG } },
   team: { installedFor: { level: "team", id: TEAM } },
@@ -65,6 +74,7 @@ const AGENTS = {
   admins: { installedFor: { level: "admin", id: null } },
   "no place, of the organization": { owner: ["organization", ORG] },
   "no place, of a team": { owner: ["team", TEAM] },
+  "no place, of a project": { owner: ["project", PROJECT] },
   "no place, of a person": { owner: ["user", STARTER] },
 } as const;
 type Agent = keyof typeof AGENTS;
@@ -116,6 +126,7 @@ const TABLE: Record<Agent, Partial<Record<Place, Stored>>> = {
   },
   "no place, of the organization": ofTheOrganization,
   "no place, of a team": ofTheTeam,
+  "no place, of a project": { ...everywhere(["project", PROJECT]), "the personal area": person },
   "no place, of a person": everywhere(person),
 };
 const ROWS = (Object.keys(TABLE) as Agent[]).flatMap((agent) =>
@@ -132,9 +143,11 @@ async function stored(id: string) {
 }
 
 /** A start by a person. An agent for administrators is started by one. */
-async function start(agent: Agent, from: unknown, over: { pending?: boolean; startedByRunId?: string } = {}): Promise<string> {
+async function start(
+  agent: Agent, from: unknown, over: { pending?: boolean; startedByRunId?: string; projectId?: string } = {},
+): Promise<string> {
   const runBy = agent === "admins" ? ADMIN : STARTER;
-  const input = { templateId: templates[agent], orgId: ORG, runBy, inputParams: {} };
+  const input = { templateId: templates[agent], orgId: ORG, runBy, inputParams: {}, projectId: over.projectId };
   const { carrier } = await launch({
     producer: over.pending ? "run_page_pending" : "run_page_create_and_trigger",
     frame: { actorType: "human", source: "ui", userId: runBy, orgId: ORG },
@@ -149,6 +162,140 @@ async function start(agent: Agent, from: unknown, over: { pending?: boolean; sta
   if (carrier.kind !== "run") throw new Error("expected a run");
   return carrier.run.id;
 }
+
+/** An artifact row: its owner, who may open it, and its project. */
+type Filed = [ownerLevel: string, ownerId: string, visibility: string, projectId: string | null];
+const toTheOrganization: Filed = ["organization", ORG, "organization", null];
+const toTheTeam: Filed = ["team", TEAM, "team", null];
+const toTheProject: Filed = ["organization", ORG, "private", PROJECT];
+const toTheStarter: Filed = ["user", STARTER, "private", null];
+const toTheAdmin: Filed = ["user", ADMIN, "private", null];
+const all = (filed: Filed) => Object.fromEntries(Object.keys(PLACES).map((one) => [one, filed])) as Record<Place, Filed>;
+
+const fromTheOrganization: Record<Place, Filed> = {
+  ...all(toTheOrganization),
+  "the team": toTheTeam,
+  "another team": ["team", OTHER_TEAM, "team", null],
+  "the project": toTheProject,
+  "a project without a tie to the team": ["organization", ORG, "private", UNTIED_PROJECT],
+  "the personal area": toTheStarter,
+};
+const fromTheTeam: Record<Place, Filed> = {
+  ...all(toTheTeam),
+  // Until an artifact carries the second limit of its run (cinatra#7663): a project has members from outside the team.
+  "the project": toTheStarter,
+  "a project without a tie to the team": toTheStarter,
+  "the personal area": toTheStarter,
+};
+const fromTheWorkspace: Record<Place, Filed> = {
+  ...fromTheOrganization,
+  // The run belongs to a place outside its own organization, and the artifact is a row of that organization.
+  "another organization": toTheStarter,
+  "a team of another organization": toTheStarter,
+  "a project of another organization": toTheStarter,
+};
+/** To whom the artifacts of a run belong, for each agent and each start. */
+const ARTIFACTS: Record<Exclude<Agent, `no place${string}`>, Record<Place, Filed>> = {
+  organization: fromTheOrganization,
+  team: fromTheTeam,
+  project: { ...all(toTheProject), "the personal area": toTheStarter },
+  // This install keeps the place and leaves the owner of the template, the organization, as it is.
+  workspace: fromTheWorkspace,
+  // Until an artifact carries the second limit of its run (cinatra#7663): no row says "administrators only".
+  admins: all(toTheAdmin),
+};
+const ARTIFACT_ROWS = (Object.keys(ARTIFACTS) as (keyof typeof ARTIFACTS)[]).flatMap((agent) =>
+  (Object.entries(ARTIFACTS[agent]) as [Place, Filed][]).map(([from, filed]) => [agent, from, filed] as const));
+
+const EXTENSION = "@fixture/run-owner-artifact";
+const TYPE = `${EXTENSION}:artifact`;
+const MIME = "text/plain";
+const TARGET = { objectTypeId: TYPE, acceptedFileMimeTypes: [MIME] };
+let blobs: string;
+let authoring: typeof import("@/lib/artifacts/artifact-authoring");
+let filing: typeof import("@/lib/artifacts/first-artifact-filing");
+let materializer: typeof import("@/lib/artifacts/run-artifact-materializer");
+let service: typeof import("@/lib/artifacts/artifact-service");
+
+async function prepareWriters() {
+  blobs = mkdtempSync(join(tmpdir(), "run-owner-"));
+  process.env.CINATRA_ARTIFACT_DATA_ROOT = blobs;
+  const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+  objectTypeRegistry.register({
+    type: TYPE, category: "report", schema: z.record(z.string(), z.unknown()),
+    lifecycle: { sources: ["agent", "user", "import"], mutableBy: ["agent", "user"] },
+    renderers: { listRow: null, card: null, detail: null },
+    isArtifact: { accepts: { file: { mimeTypes: [MIME] } }, skills: { authoring: [`${EXTENSION}:write`] } },
+    dispositions: { projection: "artifact-safe" },
+  } as never, EXTENSION);
+  for (const org of [ORG, OTHER_ORG]) {
+    await client.query(
+      `INSERT INTO "${SCHEMA}".artifact_type_claims
+         (id, scope, object_type_id, claim_kind, extension_package, extension_version, status, generation, dispositions)
+       VALUES ($1, $2, $3, 'dedicated', $4, '1.0.0', 'active', 1, '{"projection":"artifact-safe"}')`,
+      [randomUUID(), `org:${org}`, TYPE, EXTENSION]);
+  }
+  authoring = await import("@/lib/artifacts/artifact-authoring");
+  filing = await import("@/lib/artifacts/first-artifact-filing");
+  materializer = await import("@/lib/artifacts/run-artifact-materializer");
+  service = await import("@/lib/artifacts/artifact-service");
+}
+
+const viewer = (principalId: string, teamIds: string[] = [], projectIds: string[] = []): ActorContext => ({
+  principalType: "HumanUser", principalId, organizationId: ORG, orgRole: "member", platformRole: "member",
+  authSource: "ui", policyVersion: "v2", teamIds, projectIds,
+  projectGrants: projectIds.map((projectId) => ({ projectId, effectiveRole: "read", accessSource: "user" })),
+});
+
+/** The artifact tool of an assistant or an agent; without a run it serves a chat. */
+async function emit(runId: string | null): Promise<string> {
+  const result = await authoring.authorArtifact({
+    orgId: ORG, actor: viewer(STARTER), extension: EXTENSION, content: `written ${randomUUID()}`, declaredMime: MIME, title: "Result", runId,
+  });
+  if (!result.ok) throw new Error(JSON.stringify(result));
+  return result.artifactId;
+}
+
+/** The three writers of a run: its declared outputs, the picture and page capture tools, and the artifact tool. */
+const WRITERS: Record<string, (runId: string) => Promise<string>> = {
+  async "declared output"(runId) {
+    const result = await materializer.writeClaimedArtifact({
+      orgId: ORG, runId, outputId: "output", nodeId: null, path: "end_node_binding", createdBy: STARTER, title: "Result",
+      extension: EXTENSION, content: `output ${runId}`, mime: MIME, mimeDescription: "output", resolvedTarget: TARGET,
+      ownership: await materializer.resolveRunScopeOwnership({ orgId: ORG, runId }),
+    });
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    return result.artifactId;
+  },
+  async "picture or page capture"(runId) {
+    const result = await filing.fileFirstArtifactWrite({
+      tool: "test", run: { orgId: ORG, runId, nodeId: "picture", extension: EXTENSION },
+      bytes: new TextEncoder().encode(`picture ${runId}`), mime: MIME, target: TARGET,
+      writerFields: () => ({ createdBy: STARTER, title: "Result" }), additionalTx2Ops: () => [],
+      resolveOwnership: () => materializer.resolveRunScopeOwnership({ orgId: ORG, runId }),
+      readStored: () => { throw new Error("no earlier write"); },
+      texts: { pathCollision: () => "collision", dataRejected: "rejected", writeFailed: "failed" }, logFields: () => ({}),
+    });
+    if (result.kind !== "filed") throw new Error(JSON.stringify(result));
+    return result.artifactId;
+  },
+  "artifact tool": emit,
+};
+
+async function filed(id: string): Promise<Filed> {
+  const { rows } = await client.query(`SELECT owner_level, owner_id, visibility, project_id FROM "${SCHEMA}".objects WHERE id = $1`, [id]);
+  expect(rows).toHaveLength(1);
+  return [rows[0].owner_level, rows[0].owner_id, rows[0].visibility, rows[0].project_id];
+}
+
+async function expectFiled(runId: string, expected: Filed) {
+  for (const [writer, write] of Object.entries(WRITERS)) {
+    expect([writer, ...await filed(await write(runId))]).toEqual([writer, ...expected]);
+  }
+}
+
+const mayOpen = (artifactId: string, actor: ActorContext) =>
+  service.readArtifactForDetail({ orgId: ORG, artifactId, actor }).kind === "ok";
 
 describe.skipIf(!HAS_DB)("a run belongs to the place it was started from (cinatra#7659)", () => {
   beforeAll(async () => {
@@ -196,6 +343,7 @@ describe.skipIf(!HAS_DB)("a run belongs to the place it was started from (cinatr
 
     store = await import("@cinatra-ai/agents/store");
     access = await import("@cinatra-ai/extensions/install-access-contract");
+    await prepareWriters();
     launch = (await import("@cinatra-ai/agents/lifecycle-coordinator")).launchAgentRun;
     for (const [agent, kept] of Object.entries(AGENTS) as [Agent, { installedFor?: never; owner?: readonly [string, string] }][]) {
       const id = randomUUID();
@@ -219,6 +367,7 @@ describe.skipIf(!HAS_DB)("a run belongs to the place it was started from (cinatr
 
   afterAll(async () => {
     if (!client) return;
+    if (blobs) rmSync(blobs, { recursive: true, force: true });
     await client.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
     await client.query(`DELETE FROM public."teamMember" WHERE "userId" = ANY($1)`, [PEOPLE]);
     await client.query(`DELETE FROM public."team" WHERE "organizationId" = ANY($1)`, [[ORG, OTHER_ORG]]);
@@ -263,6 +412,132 @@ describe.skipIf(!HAS_DB)("a run belongs to the place it was started from (cinatr
     const { rows } = await client.query(`SELECT launch_scope_anchor FROM "${SCHEMA}".agent_runs WHERE id = $1`, [second]);
     expect(rows).toEqual([{ launch_scope_anchor: PLACES["the workspace"] }]);
     expect(await stored(second)).toEqual(row(NONE));
+  });
+
+  it.each(ARTIFACT_ROWS)("the artifacts of an agent of: %s, started from %s", async (agent, from, expected) => {
+    await expectFiled(await start(agent, PLACES[from]), expected);
+  });
+
+  it("the artifacts of a run without a start place belong to the place the agent is installed for", async () => {
+    for (const [agent, expected] of [
+      ["organization", toTheOrganization], ["team", toTheTeam], ["project", toTheProject], ["admins", toTheAdmin],
+      ["workspace", toTheOrganization],
+      ["no place, of the organization", toTheOrganization], ["no place, of a team", toTheTeam], ["no place, of a person", toTheStarter],
+    ] as const) {
+      await expectFiled(await start(agent, null), expected);
+    }
+  });
+
+  it("the project of a run without a start place marks an artifact only where that opens it to nobody new", async () => {
+    for (const [agent, expected] of [
+      ["organization", ["organization", ORG, "organization", PROJECT]],
+      ["workspace", ["organization", ORG, "organization", PROJECT]],
+      ["project", toTheProject],
+      ["team", toTheTeam],
+      ["no place, of a team", toTheTeam],
+      ["no place, of a person", toTheStarter],
+      ["admins", toTheAdmin],
+    ] as [Agent, Filed][]) {
+      await expectFiled(await start(agent, null, { projectId: PROJECT }), expected);
+    }
+  });
+
+  it("the artifacts of a run that another run starts stay inside what its own agent is installed for", async () => {
+    const first = await start("organization", PLACES["the organization"]);
+    await expectFiled(await start("organization", null, { startedByRunId: first }), toTheOrganization);
+    await expectFiled(await start("workspace", null, { startedByRunId: first }), toTheOrganization);
+    // Until cinatra#7663: the run belongs to the organization, its agent only to the team, the project or administrators.
+    await expectFiled(await start("team", null, { startedByRunId: first }), toTheStarter);
+    await expectFiled(await start("project", null, { startedByRunId: first }), toTheStarter);
+    await expectFiled(await start("admins", null, { startedByRunId: first }), toTheAdmin);
+    const limited = await start("team", PLACES["the project"]);
+    await expectFiled(await start("organization", null, { startedByRunId: limited }), toTheStarter);
+  });
+
+  it("the people of the place open the artifacts of a run, and nobody else", async () => {
+    const people = {
+      "the organization": viewer("anybody"), "the team": viewer("teammate", [TEAM]),
+      "the project": viewer(PROJECT_MEMBER, [], [PROJECT]), "the personal area": viewer(STARTER, [TEAM], [PROJECT]),
+    };
+    for (const [agent, from, readers] of [
+      ["organization", "the organization", ["the organization", "the team", "the project", "the personal area"]],
+      ["organization", "the team", ["the team", "the personal area"]],
+      ["organization", "the project", ["the project", "the personal area"]],
+      ["organization", "the personal area", ["the personal area"]],
+      ["team", "the organization", ["the team", "the personal area"]],
+      ["team", "the project", ["the personal area"]],
+    ] as [Agent, Place, string[]][]) {
+      const runId = await start(agent, PLACES[from]);
+      for (const write of Object.values(WRITERS)) {
+        const id = await write(runId);
+        expect([agent, from, Object.entries(people).filter(([, actor]) => mayOpen(id, actor)).map(([who]) => who)])
+          .toEqual([agent, from, readers]);
+      }
+    }
+  });
+
+  it.each([
+    // The stored scope of these runs names the team or the project, and no row of a person lies in it. So until
+    // cinatra#7663 the artifact stays where the agent is installed, and a later step of the run still has it.
+    ["no place, of a team", "the project", toTheTeam],
+    ["no place, of a team", "the personal area", toTheTeam],
+    ["no place, of a project", "the personal area", toTheProject],
+    // And the same starts of agents whose scope is the organization.
+    ["team", "the project", toTheStarter],
+    ["team", "the personal area", toTheStarter],
+    ["project", "the personal area", toTheStarter],
+  ] as [Agent, Place, Filed][])("a run of an agent of: %s, started from %s, reads and updates its own artifacts", async (agent, from, expected) => {
+    const runId = await start(agent, PLACES[from]);
+    await expectFiled(runId, expected);
+    const { rows: [run] } = await client.query(`SELECT obo_ceiling, run_by FROM "${SCHEMA}".agent_runs WHERE id = $1`, [runId]);
+    const ofRun = { ...viewer(run.run_by, [TEAM], [PROJECT]), oboCeiling: JSON.parse(run.obo_ceiling) };
+    // A member changes its own rows. To change those of a team or a project takes a person who may do that.
+    const mayChange = { ...ofRun, orgRole: expected[0] === "user" ? "member" : "org_admin" } as typeof ofRun;
+    const { rows } = await client.query(
+      `SELECT DISTINCT artifact_id AS id FROM "${SCHEMA}".representation WHERE created_by_run_id = $1`, [runId]);
+    expect(rows).toHaveLength(3);
+    const { createSessionObjectsClient } = await import("@cinatra-ai/objects");
+    for (const { id } of rows) {
+      expect(mayOpen(id, ofRun)).toBe(true);
+      await createSessionObjectsClient(mayChange).update({ objectId: id, data: { note: "a later step" } });
+      const { rows: [after] } = await client.query(`SELECT data->>'note' AS note FROM "${SCHEMA}".objects WHERE id = $1`, [id]);
+      expect(after.note).toBe("a later step");
+      expect(await filed(id)).toEqual(expected);
+    }
+  });
+
+  it("an artifact of a run takes no project from the request, and one of a chat without a run does", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const inProject = <T>(write: () => Promise<T>) => mcpRequestContextStorage.run({ projectContext: { projectId: PROJECT } }, write);
+    const runId = await start("organization", PLACES["the team"]);
+    await inProject(() => expectFiled(runId, toTheTeam));
+    expect(await filed(await emit(null))).toEqual(toTheOrganization);
+    expect(await filed(await inProject(() => emit(null)))).toEqual(["organization", ORG, "organization", PROJECT]);
+  });
+
+  it.each([
+    ["without a stored scope", "organization", "obo_ceiling = NULL"],
+    ["with an unreadable stored scope", "organization", "obo_ceiling = '{'"],
+    ["with the scope of another organization", "organization", `obo_ceiling = '[{"tier":"organization","id":"${OTHER_ORG}"}]'`],
+    ["that no person started, where only a person may have it", "admins", "run_by = NULL"],
+  ] as const)("a run %s stores no artifact", async (_name, agent, set) => {
+    const runId = await start(agent, PLACES["the organization"]);
+    await change(runId, set);
+    const count = async () => (await client.query(`SELECT count(*) FROM "${SCHEMA}".objects`)).rows;
+    const before = await count();
+    for (const write of Object.values(WRITERS)) await expect(write(runId)).rejects.toThrow("the scope of the run does not hold");
+    expect(await count()).toEqual(before);
+  });
+
+  it("a run stores no artifact in an archived project", async () => {
+    const runId = await start("organization", PLACES["a project without a tie to the team"]);
+    const archive = (at: string) => client.query(`UPDATE "${SCHEMA}".projects SET archived_at = ${at} WHERE id = $1`, [UNTIED_PROJECT]);
+    await archive("now()");
+    try {
+      await expect(WRITERS["declared output"](runId)).rejects.toThrow(/archived/);
+    } finally {
+      await archive("NULL");
+    }
   });
 
   const change = (id: string, set: string, values: unknown[] = []) =>

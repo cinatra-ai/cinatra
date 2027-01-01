@@ -1,6 +1,9 @@
 import { startAtInputRefusal } from "./later-start";
+import { START_REFUSAL } from "./run-status";
 import { startKeyInputRefusal } from "./run-start-creation-preflight";
+import { statedTimeIsAhead } from "./trigger-schedule-propose";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "./wayflow-url";
+import { proposedScheduleSchema, type ProposedSchedule } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 
 /** What a caller of `agent_run` passes. */
 export type AgentRunInput = {
@@ -10,7 +13,39 @@ export type AgentRunInput = {
   timeoutSeconds?: number;
   idempotencyKey?: string;
   startAt?: string;
+  schedule?: ProposedSchedule;
 };
+
+/**
+ * The refusal of a time this caller cannot state this way (cinatra#7454), or null.
+ *
+ * A person who is present decides about their schedule: `schedule` opens the
+ * schedule step with their time, and `startAt`, which sets a schedule at once, is
+ * refused. A caller without a person has nobody who could confirm, so for it
+ * `startAt` stays and `schedule` is refused.
+ */
+export function statedTimeRefusal(
+  input: Pick<AgentRunInput, "schedule" | "startAt">,
+  personPresent: boolean,
+): { error: string } | null {
+  const { schedule, startAt } = input;
+  if (personPresent && startAt !== undefined) {
+    return { error: "A person is present, so the time goes into `schedule`, not into `startAt`. Nothing was started." };
+  }
+  if (schedule === undefined) return null;
+  if (!personPresent) {
+    return { error: "`schedule` needs a person who confirms it, and none is present. A start without a person takes `startAt`. Nothing was started." };
+  }
+  return proposedScheduleSchema.safeParse(schedule).success
+    ? null
+    : { error: "`schedule` is not a schedule the schedule form can show. Nothing was started." };
+}
+
+/** The refusal of a stated time that is over, or null. A repeated start with a key still learns its first run. */
+export function statedTimePastRefusal(schedule: ProposedSchedule | undefined): { error: string; code: string } | null {
+  if (schedule === undefined || statedTimeIsAhead(schedule)) return null;
+  return { error: "The time in `schedule` is over or does not exist in its timezone. Nothing was started.", code: START_REFUSAL.past };
+}
 
 /**
  * Every rule of an `agent_run` input that needs no store read: the refusal, or the
