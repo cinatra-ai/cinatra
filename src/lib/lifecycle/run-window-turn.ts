@@ -110,9 +110,10 @@ const FILES_PER_MESSAGE_MAX = 20;
 
 const isFilled = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
-/** A stored file reference in the assistant's form, or null when it is none. */
-function fileReference(value: Record<string, unknown>): AssistantTurnFile | null {
-  const { artifactId, representationRevisionId, digest, mime, title, filename } = value;
+/** A file reference in the assistant's form, or null when the browser's value is none. */
+function fileReference(value: unknown): AssistantTurnFile | null {
+  if (!value || typeof value !== "object") return null;
+  const { artifactId, representationRevisionId, digest, mime, title, filename } = value as Record<string, unknown>;
   if (!isFilled(artifactId) || !isFilled(representationRevisionId) || !isFilled(digest) || !isFilled(mime)) {
     return null;
   }
@@ -129,50 +130,54 @@ function fileReference(value: Record<string, unknown>): AssistantTurnFile | null
 }
 
 /**
- * One message of the window as the assistant gets it, with its files
- * (cinatra#7570).
- *
- * A run's window is shared by everyone who may answer the run, and the
- * reference of a file comes from the browser. So each file is checked at each
- * turn for the person who asks now, and its revision has to be one of that file.
- * A file this person may not see, or that is gone, is not handed over; the
- * assistant is told that there is one, without its name.
+ * The files among `attachments` that this person may read now, in the
+ * assistant's form. A value that is no reference, and a check that fails, cost
+ * that file only.
  */
-async function messageForAssistant(
-  message: { role: "user" | "assistant"; text: string; attachments?: readonly Record<string, unknown>[] | null },
-  { orgId, actor }: { orgId: string | null; actor: () => ReturnType<typeof buildActorContextFromPrimitive> },
-): Promise<AssistantTurnMessage> {
-  const given = message.role === "user" ? (message.attachments ?? []) : [];
-  if (given.length === 0) return { role: message.role, content: message.text };
-  const [{ readArtifactForDetail }, { resolveArtifactVersionForServe }] = await Promise.all([
-    import("@/lib/artifacts/artifact-service"),
-    import("@/lib/artifacts/artifact-read"),
-  ]);
-  const attachments: AssistantTurnFile[] = [];
-  for (const value of given.slice(0, FILES_PER_MESSAGE_MAX)) {
+async function readableFiles(attachments: unknown, who: ResolvedWindowActor): Promise<AssistantTurnFile[]> {
+  const { orgId } = who;
+  if (!orgId || !Array.isArray(attachments)) return [];
+  const reader = buildActorContextFromPrimitive(who.actor, orgId, who.roleHints);
+  const readable: AssistantTurnFile[] = [];
+  for (const value of attachments.slice(0, FILES_PER_MESSAGE_MAX)) {
     const file = fileReference(value);
     if (!file) continue;
     try {
-      const read = readArtifactForDetail({
-        artifactId: file.artifactId,
-        orgId,
-        actor: actor(),
-      });
-      // The right is the file's, so the revision has to be one of this file.
-      const version =
-        read.kind === "ok" && orgId
-          ? resolveArtifactVersionForServe({
-              orgId,
-              artifactId: file.artifactId,
-              representationRevisionId: file.representationRevisionId,
-              liveOnly: true,
-            })
-          : null;
-      if (version) attachments.push(file);
+      const { readArtifactRowForActor } = await import("@/lib/artifacts/artifact-read");
+      if (readArtifactRowForActor({ artifactId: file.artifactId, orgId, actor: reader })) readable.push(file);
     } catch (err) {
       console.error("[run-window] a file of the window could not be checked", err);
     }
   }
+  return readable;
+}
+
+/**
+ * One message of the window as the assistant gets it, with its files
+ * (cinatra#7570).
+ *
+ * A run's window is shared by everyone who may answer the run, and the
+ * reference of a file comes from the browser. So a file is handed over only when
+ * the writer of the message could read it when writing it (kept with the
+ * message, so it also applies when the writer has left) and the person who asks
+ * may read it now: nobody gets a file opened by naming it here. The runtime
+ * opens a file for the person of the turn and checks its revision, but it names
+ * a file that it refuses. So a file is left out here already, and the assistant
+ * is told that there is one, without its name.
+ */
+async function messageForAssistant(
+  message: {
+    role: "user" | "assistant";
+    text: string;
+    attachments?: readonly unknown[] | null;
+    writerReadableFiles?: readonly string[] | null;
+  },
+  asker: ResolvedWindowActor,
+): Promise<AssistantTurnMessage> {
+  const given = message.role === "user" && Array.isArray(message.attachments) ? message.attachments : [];
+  if (given.length === 0) return { role: message.role, content: message.text };
+  const writerCouldRead = new Set(message.writerReadableFiles ?? []);
+  const attachments = (await readableFiles(given, asker)).filter((file) => writerCouldRead.has(file.artifactId));
   return {
     role: message.role,
     content:
@@ -618,6 +623,11 @@ async function answerInWindow(
     ? []
     : [...(claim?.candidateRefs ?? []), ...surfaceBinding.candidateRefs];
 
+  // THE WRITER'S OWN RIGHT TO THE FILES, read as the message is written and kept
+  // with it (cinatra#7570): a file that the writer cannot read now is handed to
+  // nobody through this message, whoever asks later.
+  const writerReadableFiles = (await readableFiles(input.attachments, actor)).map((file) => file.artifactId);
+
   // The person's message is committed BEFORE the model runs. A turn that dies
   // in the model still leaves what the person typed on the run.
   const userRow = await appendRunWindowMessage({
@@ -626,7 +636,7 @@ async function answerInWindow(
     surface: input.surface,
     text: prompt,
     ...(input.attachments && input.attachments.length > 0
-      ? { attachments: input.attachments }
+      ? { attachments: input.attachments, writerReadableFiles }
       : {}),
     // THE TURN'S OWN IDENTITY, and it is the same string the grant is minted
     // against below — so the submit can read back THIS message's files rather
@@ -666,8 +676,6 @@ async function answerInWindow(
   // too. The review page's window used to answer "Waiting on Nothing" with a
   // review gate pending on the run, because the frame was composed from the
   // paused HITL gate and the schedule alone and a review gate is neither.
-  const viewerActor = () =>
-    buildActorContextFromPrimitive(actor.actor, actor.orgId, actor.roleHints);
   let runFrame = "";
   try {
     const { buildRunWindowFrame, renderRunWindowFrame } = await loadRunWindowFrame();
@@ -683,7 +691,11 @@ async function answerInWindow(
         // own door, which this actor is what opens.
         viewer: {
           orgId: actor.orgId,
-          actor: viewerActor(),
+          actor: buildActorContextFromPrimitive(
+            actor.actor,
+            actor.orgId,
+            actor.roleHints,
+          ),
         },
       }),
     );
@@ -706,9 +718,9 @@ async function answerInWindow(
     const messages: AssistantTurnMessage[] = [];
     for (const message of [
       ...history,
-      { role: "user" as const, text: prompt, attachments: input.attachments },
+      { role: "user" as const, text: prompt, attachments: input.attachments, writerReadableFiles },
     ]) {
-      messages.push(await messageForAssistant(message, { orgId: actor.orgId, actor: viewerActor }));
+      messages.push(await messageForAssistant(message, actor));
     }
     await runAssistantTurn(await getCinatraAssistantRuntimeConfig(), {
       messages,
