@@ -142,6 +142,29 @@ describe("the install finalize seam", () => {
     expect(d.deps.readCurrentConnectorConnectionDeclaration).not.toHaveBeenCalled();
   });
 
+  // cinatra#7137: the category is among the fields, and a lost answer is no proof of no write.
+  // red-first-expect: to deeply equal [ { …
+  it("an update whose write lands but gets no answer puts the prior value back", async () => {
+    const { captureConnectorConnectionDeclaration: capture } = await optional<Capture>(
+      "@/lib/extension-install-canonical-row-deps",
+    );
+    const prior = { mcpPrimitivePrefixes: ["old_"] };
+    const written: unknown[] = [];
+    const at = await capture!(
+      {
+        persistConnectorConnectionDeclaration: async (p: { declaration: unknown }) => {
+          written.push(p.declaration);
+          if (written.length === 1) throw new Error("connection lost");
+        },
+        readCurrentConnectorConnectionDeclaration: async () => prior,
+      },
+      { packageName: NAME, orgId: null, storeDir: madeUpPackage("connector", DECLARED), isUpdate: true },
+    );
+    await expect(at.persist()).rejects.toThrow("connection lost");
+    await at.restore(() => undefined);
+    expect(written).toEqual([DECLARED, prior]);
+  });
+
   it("a failed put-back is reported, never thrown", async () => {
     const { captureConnectorConnectionDeclaration: capture } = await optional<Capture>(
       "@/lib/extension-install-canonical-row-deps",

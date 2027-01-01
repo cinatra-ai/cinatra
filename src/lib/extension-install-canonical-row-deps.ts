@@ -453,15 +453,16 @@ export async function captureConnectorConnectionDeclaration(
     declaration !== undefined && input.isUpdate
       ? ((await d.readCurrentConnectorConnectionDeclaration?.(input.packageName, input.orgId)) ?? null)
       : null;
-  let written = false;
+  let attempted = false;
   return {
     async persist() {
       if (declaration === undefined || !d.persistConnectorConnectionDeclaration) return;
+      // cinatra#7137: before the write. One whose answer is lost may still have landed.
+      attempted = true;
       await d.persistConnectorConnectionDeclaration({ packageName: input.packageName, orgId: input.orgId, declaration });
-      written = true;
     },
     async restore(onFailure) {
-      if (!written || !input.isUpdate || !d.persistConnectorConnectionDeclaration) return;
+      if (!attempted || !input.isUpdate || !d.persistConnectorConnectionDeclaration) return;
       try {
         await d.persistConnectorConnectionDeclaration({
           packageName: input.packageName,
