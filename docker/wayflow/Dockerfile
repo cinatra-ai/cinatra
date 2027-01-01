@@ -95,6 +95,7 @@ COPY context_subflow_template.json .
 COPY step_snapshot.py .
 COPY regenerate_segment.py .
 COPY waiting_conversation.py .
+COPY waiting_calls.py .
 COPY tests/ ./tests/
 
 ENV PYTHONUNBUFFERED=1
