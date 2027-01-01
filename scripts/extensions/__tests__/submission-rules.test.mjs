@@ -582,6 +582,9 @@ describe("passwords in addresses", () => {
     ["a user of many signs", address(PASSWORD, { user: "u".repeat(300) })],
     ["an address with an example address behind a semicolon", `${address(PASSWORD, { host: "db.made-up.net" })};owner=ops@example.com`],
     ["an address with an example address behind a comma", `${address(PASSWORD, { host: "db.made-up.net" })},ops@example.com`],
+    ...[["a written line end", "\\nADMIN_EMAIL="], ["an ampersand", "&mail="], ["a bar", "|"], ["a bracket", ")"], ["an equals sign", "="]].map(([sign, joint]) =>
+      [`an address with an example address behind ${sign}`, `${address(PASSWORD, { host: "db.made-up.net:6379" })}${joint}ops@example.com`]),
+    ["an address whose scheme is a template", `\${scheme}://reader:${PASSWORD}@db.made-up.net`],
     ["a host that only begins like this machine", address(PASSWORD, { host: "localhost.made-up.net" })],
     ["a host that only ends like an example", address(PASSWORD, { host: "made-up-example.com" })],
     ["an address in a JSON text", JSON.stringify({ url: address(PASSWORD) })],
@@ -595,7 +598,7 @@ describe("passwords in addresses", () => {
     ...["localhost", "localhost:5432", "a.localhost", "127.0.0.1", "127.1.2.3:80", "0.0.0.0", "[::1]:5432", "host.docker.internal", "example.com", "db.example.org/x", "example.net.", "made.example", "db.test", "x.invalid", "EXAMPLE.COM", "localhost**"]
       .map((host) => [`the host ${host}`, address(PASSWORD, { host })]),
     ...["password", "PASSWORD", "passwd", "pass", "pwd", "pw", "p", "secret", "token", "changeme", "change-me", "change_me", "placeholder", "example", "redacted", "x-oauth-basic",
-      "your_password", "your-db-password", "mypassword", "my_secret_here", "${DB_PASSWORD}", "made-${PART}", "{{password}}", "$DB_PASSWORD", "%DB_PASSWORD%", "%s", "{password}", "[password]",
+      "your_password", "your-db-password", "mypassword", "my_secret_here", "${DB_PASSWORD}", "made-${PART}", "{{password}}", "$DB_PASSWORD", "%DB_PASSWORD%", "%s", "%(password)s", "{password}", "[password]",
       "****", "xxxx", "x", "*", "...", "aaaa", "DB_PASSWORD", "READER_SECRET_KEY"].map((password) => [`the placeholder ${password}`, address(password)]),
     ["a password in angle brackets", address("<password>")],
     ["a password from a call in a template", address("${encodeURIComponent(password)}")],
@@ -612,6 +615,13 @@ describe("passwords in addresses", () => {
     ["a password in a connection text", `Server=db.made-up.net;Password=${PASSWORD};`],
   ])("says nothing of %s, and reports the address beside it", async (_what, text) => {
     expect(await scan("a.txt", `${text}\n${address(PASSWORD)}`)).toEqual([secret("a.txt", 2)]);
+  });
+
+  it.each(["\\nADMIN_EMAIL=", "&mail=", "|", ")", ";owner=", "\\t"])("give the password alone to the run where a mail address stands behind %j", async (joint) => {
+    const text = `${address(PASSWORD, { host: "db.made-up.net" })}${joint}ops@made-up.net`;
+    const answer = await checkSubmissionFiles([file("a.txt", text)], { others: [{ rule: "made.up", severity: "error", file: "package.json", detail: `names ${PASSWORD}` }] });
+    expect(answer.findings).toEqual([secret("a.txt", 1)]);
+    expect(answer.others?.map((finding) => finding.detail)).toEqual(["names (left out)"]);
   });
 
   it.each(["README.md", "a.test.ts", "src/__tests__/data"])("says nothing of a password that is marked as an example in %s, only there", async (path) => {

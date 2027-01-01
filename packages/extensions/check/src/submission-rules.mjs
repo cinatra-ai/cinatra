@@ -22,8 +22,9 @@
 //   variable or a template in place of the password; a word or a filler that stands for one
 //   (`PLACEHOLDERS`); the name of the user once more; and a port with more text behind it.
 //   In a README or a test file a password that is marked as an example is not reported
-//   either. A password with a `/`, `?`, `#`, quote, angle bracket or blank written as such
-//   is not read, nor is one with a `;` or `,` behind an `@` of its own;
+//   either. A password with a `/`, `?`, `#`, quote, angle bracket, blank or written line
+//   end or tab in it is not read, nor is one with a `;` or `,` behind an `@` of its own.
+//   Of a list of hosts the first one counts;
 // - private keys: the opening words of a private key, and in the same text behind them the
 //   closing words of the same type, before another private key opens. The type is any words
 //   that end in "PRIVATE KEY", or in "PRIVATE KEY BLOCK" as for PGP. Between the two stand 40
@@ -131,10 +132,13 @@ const WORD_SIGN = /[0-9A-Za-z]/;
 const WRITTEN_BEFORE = /(?:\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2})$/;
 
 // What follows the `://` of an address with a password. The last `@` before the host ends the password; behind an
-// `@` of its own it has no `;` or `,`, so that a later address of a list is not taken for its host. Neither part can
-// run over the next `://`, so a long text costs one pass.
-const AFTER_SCHEME = /(?<user>[^\s/?#:"'`<>\\]*):(?<password>[^\s/?#"'`<>][^\s/?#"'`<>@]*(?:@[^\s/?#"'`<>@;,]*)*)@(?<host>\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})/uy;
-const SCHEME_SIGN = /[A-Za-z0-9+.-]/;
+// `@` of its own it has no `;` or `,`. A written line end or tab ends every address. Neither part can run over the
+// next `://`, so a long text costs one pass.
+const AFTER_SCHEME = /(?<user>[^\s/?#:"'`<>\\]*):(?<password>(?!\\[nrt])[^\s/?#"'`<>][^\s/?#"'`<>@\\]*(?:\\(?![nrt])[^\s/?#"'`<>@\\]*)*(?:@[^\s/?#"'`<>@;,\\]*(?:\\(?![nrt])[^\s/?#"'`<>@;,\\]*)*)*)@(?<host>\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})/uy;
+// A host with a port or not, and behind it a sign at which a text goes on with something else.
+const ADDRESS_ENDS = /^(\[[0-9A-Fa-f:.]{2,45}\]|[\p{L}\p{N}_.-]{1,255})(?::\d{1,5})?[\\&|)=]/u;
+// The sign before `://`: the last one of a scheme, or of a template that stands for one.
+const SCHEME_SIGN = /[A-Za-z0-9+.}-]/;
 const EXAMPLE_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal|sha256|sha512)$|(?:^|\.)(?:localhost|example|invalid|test|example\.(?:com|net|org))$/i;
 // What stands for a password in an example: a word, a variable or a template, a filler, the name of a
 // constant; and a port with more text behind it, which is no password.
@@ -142,10 +146,10 @@ const PLACEHOLDERS = [
   /^(?:password|passwd|pass|pwd|pw|p|secret|token|changeme|change[-_]me|placeholder|example|redacted|x-oauth-basic)$/i,
   /^(?:your|my)[-_]?(?:(?:db|database)[-_]?)?(?:password|passwd|pass|pwd|secret|token)(?:[-_]?here)?$/i,
   /\$\{|\{\{/,
-  /^(?:\$\w+|\$\(.*\)|%\w+%|%[sd]|\{.*\}|\[.*\])$/,
+  /^(?:\$\w+|\$\(.*\)|%\w+%|%[sd]|%\(\w+\)s|\{.*\}|\[.*\])$/,
   /^(?:[x*.]+|(.)\1{2,})$/i,
   /^[A-Z]+(?:_[A-Z]+)+$/,
-  /^\d{1,5}(?:[,;|)\]}]|\\[nrt"])/,
+  /^\d{1,5}[,;|)\]}]/,
 ];
 
 const LEFT_OUT = "(left out)";
@@ -235,7 +239,17 @@ function* googleKeys(text) {
   }
 }
 
-/** The addresses of a text whose password is none of an example. Read from each `://` on, so a long text costs one pass. */
+/** Whether the password before this host is one that counts. */
+const isSecret = (user, password, host) =>
+  password !== "" &&
+  user.toLowerCase() !== password.toLowerCase() &&
+  !PLACEHOLDERS.some((form) => form.test(password)) &&
+  !EXAMPLE_HOST.test(host.replace(/\.+$/, ""));
+
+/**
+ * The addresses of a text with a password that is none of an example. Read from each `://` on. The last `@` can be that
+ * of a mail address behind the address, so each earlier one behind which an address ends is read as its last one too.
+ */
 function* addresses(text) {
   for (let at = text.indexOf("://"); at !== -1; at = text.indexOf("://", at + 3)) {
     if (!SCHEME_SIGN.test(text.charAt(at - 1))) continue;
@@ -243,8 +257,16 @@ function* addresses(text) {
     const found = AFTER_SCHEME.exec(text);
     if (!found) continue;
     const { user, password, host } = found.groups;
-    if (user.toLowerCase() === password.toLowerCase() || PLACEHOLDERS.some((form) => form.test(password))) continue;
-    if (!EXAMPLE_HOST.test(host.replace(/\.+$/, ""))) yield { index: at, password, userinfo: `${user}:${password}@` };
+    const secrets = [];
+    const read = (secret, behind) => {
+      if (isSecret(user, secret, behind)) secrets.push({ password: secret, userinfo: `${user}:${secret}@` });
+    };
+    read(password, host);
+    for (let sign = password.indexOf("@"); sign !== -1; sign = password.indexOf("@", sign + 1)) {
+      const ends = ADDRESS_ENDS.exec(password.slice(sign + 1, sign + 320));
+      if (ends) read(password.slice(0, sign), ends[1]);
+    }
+    if (secrets.length) yield { index: at, secrets };
   }
 }
 
@@ -262,12 +284,15 @@ function formLines(text, most, matched, values, skip) {
     places.push(index);
   }
   const keys = places.length;
-  for (const { index, password, userinfo } of addresses(text)) {
+  for (const { index, secrets } of addresses(text)) {
     if (places.length - keys >= most) break;
-    if (skip(password)) continue;
-    values.add(userinfo);
-    if (password.length >= SHORTEST_ALONE) values.add(password);
-    const [first, behind] = [index + 3, index + 3 + userinfo.length];
+    const counted = secrets.filter(({ password }) => !skip(password));
+    if (!counted.length) continue;
+    for (const { password, userinfo } of counted) {
+      values.add(userinfo);
+      if (password.length >= SHORTEST_ALONE) values.add(password);
+    }
+    const [first, behind] = [index + 3, index + 3 + counted[0].userinfo.length];
     if (!matched.some(([from, to]) => from < behind && to > first)) places.push(index);
   }
   let line = 1;
