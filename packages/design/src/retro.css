@@ -45,8 +45,8 @@
  * did there: it wins against each utility, also a utility that a call site
  * sets. It names the retro pack first, then the element: a slot, an element
  * of the page (a heading, a field) or a class of the host (the sidebar
- * brand). The legacy class `.cinatra` (the light frame of the review island)
- * keeps its place in the light-mode list. No other stylesheet of the
+ * brand). A light frame inside the document (the review island) takes the
+ * light-mode rules by its own `data-mode` (cinatra#7928). No other stylesheet of the
  * application names a pack in a selector, except the token blocks
  * (`scan-theme-names` holds that).
  *
@@ -2344,19 +2344,19 @@
    would win against it. h2 and h3 take the heading role of the pack
    (`font-heading`, Archivo: `--font-display`, which reads the face that
    fonts.css sets per pack, cinatra#5875). */
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h2,
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h3 {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h2,
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) h3 {
   font-family: var(--font-display);
 }
 
 /* Outline button (a button or an asChild link), light mode: a white ground
    in place of the page ground (cinatra#5927). */
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"],
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"],
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background {
   background: var(--surface-strong);
 }
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .bg-background[data-slot="button"]:hover,
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="button"].bg-background:hover {
   background: var(--surface-muted);
 }
 
@@ -2364,22 +2364,22 @@
    textarea in an input group is not in the list: the group draws one surface
    across the addon and the field. The host gives the same ground to the
    select in each pack. */
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="input-group"],
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="select-trigger"] {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([data-slot="input-group-control"]),
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) textarea:not([data-slot="input-group-control"]),
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="input-group"],
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="select-trigger"] {
   background: var(--surface-strong);
   box-shadow: none;
 }
 
 /* Sidebar header, light mode: the mark and the wordmark in the logo ink. */
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-slot="sidebar-header"] a {
   color: var(--logo-color);
 }
 
 /* Sidebar brand wordmark, light mode: the heading role of the pack
    (`--font-display`, cinatra#5875). */
-:is(.cinatra, :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .sidebar-brand {
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) .sidebar-brand {
   font-family: var(--font-display);
   font-weight: 600;
   font-size: 20px;
@@ -2831,4 +2831,141 @@
   font-size: var(--text-sm);
   line-height: var(--text-sm--line-height);
   font-weight: var(--font-weight-bold);
+}
+
+/* The number of a rating. The default theme draws it in the grey of its stars;
+   the retro theme keeps the ink beside its own star colour. */
+[data-theme="retro"] :is([data-slot="marketplace-rating-average"], [data-slot="marketplace-rating-value"]) {
+  color: var(--foreground);
+}
+
+/* Schedule card (§VI). The card's classes draw the default look; these rules
+   hold the retro look of the card. The trigger screen keeps its own row
+   classes. */
+[data-theme="retro"] [data-conformance-id="schedule-proposal-card"] > div {
+  border-radius: var(--r-card);
+  border-color: var(--line);
+  padding-block: 1rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] {
+  gap: 0.5rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > p,
+[data-theme="retro"] [data-conformance-id="schedule-duration"] {
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+[data-theme="retro"] [data-slot="schedule-estimate"] {
+  gap: 0.25rem;
+  padding-top: 0.25rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option] {
+  border-radius: var(--r-control);
+  border-color: var(--input);
+  padding: 0.75rem 1rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option][data-chosen="true"] {
+  border-color: var(--indigo-ink);
+  background-color: color-mix(in oklab, var(--indigo-ink) 5%, transparent);
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option] > :first-child {
+  gap: 0.75rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option] > :first-child > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option] [data-slot="schedule-disc"] {
+  margin-right: 0;
+  opacity: 1;
+  border: 2px solid var(--muted-foreground);
+  background-color: transparent;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option][data-chosen="true"] [data-slot="schedule-disc"] {
+  border-color: var(--indigo-ink);
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option][data-chosen="true"] [data-slot="schedule-disc"] > span {
+  background-color: var(--indigo-ink);
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option="scheduled"] > div:nth-child(2) {
+  row-gap: 1rem;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option="recurring"] > div:nth-child(2) {
+  gap: 0.75rem;
+}
+[data-theme="retro"] [data-schedule-row] {
+  row-gap: 0.5rem;
+}
+[data-theme="retro"] [data-schedule-selector-row] {
+  flex-wrap: nowrap;
+}
+[data-theme="retro"] [data-schedule-row-label] {
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+[data-theme="retro"] [data-schedule-field] {
+  gap: 0.25rem;
+}
+[data-theme="retro"] [data-schedule-label],
+[data-theme="retro"] [data-schedule-field-label] {
+  font-size: var(--text-xs);
+  line-height: 1;
+  font-weight: 400;
+}
+[data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option] [data-weekday] {
+  border-radius: var(--r-control);
+}
+[data-theme="retro"] [data-schedule-weekdays] > button {
+  padding-inline: 0.625rem;
+}
+/* Light mode: an unpressed weekday takes the hover ground of the outline button. */
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-schedule-weekdays] > button[aria-pressed="false"]:hover {
+  background-color: var(--surface-muted);
+}
+[data-theme="retro"] span[data-weekday-selected="false"] {
+  background-color: var(--background);
+}
+[data-theme="retro"] [data-schedule-value] {
+  height: 2.25rem;
+  border-radius: var(--r-control);
+  border-color: var(--border);
+  background-color: var(--background);
+  padding-inline: 0.75rem;
+  color: var(--muted-foreground);
+  opacity: 1;
+}
+[data-theme="retro"] [data-schedule-segments] {
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--input);
+  border-radius: var(--r-control);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+[data-theme="retro"] [data-schedule-segments] > button {
+  height: 1.75rem;
+  min-width: auto;
+  padding-block: 0.25rem;
+  border-width: 0;
+  border-radius: 0;
+  background-color: var(--surface-strong);
+}
+[data-theme="retro"] [data-schedule-segments] > button:hover {
+  background-color: var(--muted);
+}
+[data-theme="retro"] [data-schedule-segments] > button[aria-pressed="true"] {
+  background-color: var(--indigo-ink);
+  color: var(--indigo-ink-foreground);
+}
+[data-theme="retro"] [data-conformance-id="schedule-proposal-floor"] > button {
+  height: 1.75rem;
+  gap: 0.25rem;
+  padding-inline: 0.625rem;
+  border-radius: min(var(--radius-md), 12px);
+  font-size: 0.8rem;
+  line-height: inherit;
+}
+[data-theme="retro"] [data-conformance-id="schedule-proposal-floor"] > button > svg {
+  width: 0.875rem;
+  height: 0.875rem;
 }

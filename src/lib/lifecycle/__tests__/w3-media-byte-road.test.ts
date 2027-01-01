@@ -41,9 +41,9 @@ const PRINCIPAL: IslandBytePrincipal = {
 
 const GATE = { runId: "run_w3", reviewTaskId: "wayflow-w3" };
 
-/** The nine kinds the plan enumerates for wave 3, by the form each display
- *  declares today, and which road the plan puts each on. */
-const NINE_KINDS: ReadonlyArray<{
+/** The kinds the plan enumerates for wave 3 that the build still carries, by the
+ *  form each display declares today, and which road the plan puts each on. */
+const WAVE_KINDS: ReadonlyArray<{
   extension: string;
   mime: string;
   road: "byte" | "content";
@@ -59,16 +59,16 @@ const NINE_KINDS: ReadonlyArray<{
   },
   { extension: "zip-artifact", mime: "application/zip", road: "byte" },
   { extension: "json-artifact", mime: "application/json", road: "content" },
-  {
-    extension: "cms-snapshot-artifact",
-    mime: "application/vnd.cinatra.cms-fields+json",
-    road: "content",
-  },
   { extension: "text-artifact", mime: "text/csv", road: "content" },
 ];
 
-describe("wave 3 — the six media kinds take the byte road, the three fetchers do not", () => {
-  it.each(NINE_KINDS)("$extension, $mime: the $road road", ({ mime, road }) => {
+describe("wave 3 — the six media kinds take the byte road, the content fetchers do not", () => {
+  it("no renderer in the image declares the retired page fields form (#9088)", () => {
+    const declared = Object.values(GENERATED_ARTIFACT_RENDERERS).flatMap((entry) => entry.representations ?? []);
+    expect(declared).not.toContain("application/vnd.cinatra.cms-fields+json");
+  });
+
+  it.each(WAVE_KINDS)("$extension, $mime: the $road road", ({ mime, road }) => {
     expect(isByteRoadForm(mime)).toBe(road === "byte");
   });
 
@@ -156,7 +156,7 @@ describe("wave 3 — the minter is enabler 0.6's first caller and emits only its
   const mint = buildIslandArtifactByteMinter({ principal: PRINCIPAL, ...GATE });
 
   it("addresses every media kind through the island byte route, never a session route", () => {
-    for (const kind of NINE_KINDS.filter((k) => k.road === "byte")) {
+    for (const kind of WAVE_KINDS.filter((k) => k.road === "byte")) {
       const urls = mint({
         artifactId: `art_${kind.extension}`,
         representationRevisionId: `rev_${kind.extension}`,
@@ -268,7 +268,7 @@ describe("wave 3 — the minter ENFORCES the partition it describes", () => {
   const mint = buildIslandArtifactByteMinter({ principal: PRINCIPAL, ...GATE });
 
   it("mints for the six media kinds and refuses every form off the road", () => {
-    for (const kind of NINE_KINDS) {
+    for (const kind of WAVE_KINDS) {
       const minted = mint({
         artifactId: `art_${kind.extension}`,
         representationRevisionId: `rev_${kind.extension}`,

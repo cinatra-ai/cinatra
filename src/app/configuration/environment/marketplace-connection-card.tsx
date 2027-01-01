@@ -10,7 +10,7 @@ import {
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { StatusPill } from "@/components/ui/status-pill";
 import { resolveMarketplaceBaseUrl } from "@cinatra-ai/marketplace-mcp-client/http-client";
-import type { InstanceIdentity } from "@/lib/instance-identity-store";
+import type { ConnectionCardIdentity } from "./card-identity";
 import {
   refreshConsumerAttachmentAction,
   rotateConsumerTokenAction,
@@ -34,7 +34,7 @@ export function MarketplaceConnectionCard({
   identity,
   catalogCount,
 }: {
-  identity: InstanceIdentity;
+  identity: ConnectionCardIdentity;
   catalogCount: number;
 }) {
   const attachment = identity.consumerAttachment ?? null;

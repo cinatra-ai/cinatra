@@ -73,7 +73,7 @@ function columns(table: Table) {
 }
 
 async function seed(db: Client) {
-  const { agentRuns } = await import("@cinatra-ai/agents/schema");
+  const { agentRuns, agentRunTriggers } = await import("@cinatra-ai/agents/schema");
   const { auditEvents } = await import("@/lib/authz/audit-schema");
   await db.query(`
     CREATE SCHEMA cinatra;
@@ -88,6 +88,7 @@ async function seed(db: Client) {
     CREATE TABLE cinatra.agent_templates (id text, name text, agent_auth_policy text);
     CREATE TABLE cinatra.agent_runs (${columns(agentRuns)});
     CREATE TABLE cinatra.run_co_owners (run_id text, user_id text);
+    CREATE TABLE cinatra.agent_run_triggers (${columns(agentRunTriggers)});
     CREATE TABLE cinatra.audit_events (${columns(auditEvents)});
     INSERT INTO public.team VALUES ('t', 'Team', 'a');
     INSERT INTO public."teamMember" VALUES ('t', 'team', 'member');
@@ -327,6 +328,15 @@ describe.skipIf(!enabled)("dashboard run access", () => {
       expect(ids(await (await web(userId))(detail)), userId).toEqual(readable);
     }
   }, 60000);
+
+  it("gives a former member only their own run through agent_run_list, also when the call still names the organization", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    useOtherBrowserSession("leaver");
+    await mcpRequestContextStorage.run({ userId: "leaver", orgId: "left", userIsCaller: true }, async () => {
+      const result = await tools.get("agent_run_list")!({});
+      expect(result.structuredContent).toMatchObject({ total: 1, items: [{ id: "leftown" }] });
+    });
+  });
 
   it("uses member access for a service account with the platform administrator's user id", async () => {
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");

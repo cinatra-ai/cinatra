@@ -43,12 +43,14 @@ export const NESTING_KEYS = Object.freeze(/** @type {const} */ ([
 /**
  * Every object a flow document holds through the nesting keys, with where it is written and its holder; a
  * `$referenced_components` entry also gets its name. A node's payload (data, metadata, headers, ...) is never
- * entered, so an object that only looks like a component inside it is not visited.
+ * entered, so an object that only looks like a component inside it is not visited. `keys`: the keys to follow
+ * instead, for a reader that takes in more places.
  * @param {unknown} document
  * @param {(value: Record<string, unknown>, path: string, holder: string, refName?: string) => void} visit
+ * @param {readonly string[]} [keys]
  * @returns {void}
  */
-export function forEachNestedObject(document, visit) {
+export function forEachNestedObject(document, visit, keys = NESTING_KEYS) {
   /** @type {(value: unknown, path: string, holder: string, refName?: string) => void} */
   function collect(value, path, holder, refName) {
     if (Array.isArray(value)) {
@@ -57,7 +59,7 @@ export function forEachNestedObject(document, visit) {
     }
     if (!isPlainObject(value)) return;
     visit(value, path, holder, refName);
-    for (const key of NESTING_KEYS) {
+    for (const key of keys) {
       if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
       const child = value[key];
       const childPath = `${path}.${key}`;
@@ -424,4 +426,317 @@ export function authoredCatchFindings(document) {
     });
   });
   return findings;
+}
+
+// ---------------------------------------------------------------------------
+// What the compile of an installation asks of the shape of a flow (cinatra#7704).
+// `compileOasAgentJson` (packages/agents/src/oas-compiler.ts) refuses through
+// these functions, and the check of a package reports what they say.
+// ---------------------------------------------------------------------------
+
+/** The one `agentspec_version` the compiler accepts. */
+export const OAS_AGENTSPEC_VERSION = "26.1.0";
+
+/** The values the compiler accepts for a Flow's `metadata.cinatra.type`. */
+export const OAS_CINATRA_TYPES = Object.freeze(/** @type {const} */ (["orchestrator", "leaf", "node", "flow"]));
+
+/** @typedef {(value: unknown, path: string, faults: string[]) => void} Shape */
+
+/** @param {unknown} value */
+const received = (value) => (value === null ? "null" : Array.isArray(value) ? "array" : typeof value);
+/** @param {string[]} faults @param {string} path @param {string} what @param {unknown} value */
+const wrong = (faults, path, what, value) => void faults.push(`${path}: Invalid input: expected ${what}, received ${received(value)}`);
+/** @param {string} path @param {string | number} key */
+const under = (path, key) => (path === "" ? String(key) : `${path}.${key}`);
+
+/** @type {Shape} */
+const text = (value, path, faults) => {
+  if (typeof value !== "string") wrong(faults, path, "string", value);
+};
+/** @type {Shape} */
+const record = (value, path, faults) => {
+  if (!isPlainObject(value)) wrong(faults, path, "record", value);
+};
+/** @param {string} want @returns {Shape} */
+const literal = (want) => (value, path, faults) => {
+  if (value !== want) faults.push(`${path}: Invalid input: expected "${want}"`);
+};
+/** @param {readonly unknown[]} values @returns {Shape} */
+const oneOf = (values) => (value, path, faults) => {
+  if (!values.includes(value)) faults.push(`${path}: Invalid option: expected one of ${values.map((name) => `"${name}"`).join("|")}`);
+};
+/** @param {Shape} shape @returns {Shape} */
+const optional = (shape) => (value, path, faults) => {
+  if (value !== undefined) shape(value, path, faults);
+};
+/** @param {Shape} shape @returns {Shape} */
+const nullish = (shape) => (value, path, faults) => {
+  if (value !== undefined && value !== null) shape(value, path, faults);
+};
+/** An object with these keys; other keys are not read. @param {Record<string, Shape>} keys @returns {Shape} */
+const object = (keys) => (value, path, faults) => {
+  if (!isPlainObject(value)) return wrong(faults, path, "object", value);
+  for (const [key, shape] of Object.entries(keys)) shape(value[key], under(path, key), faults);
+};
+/** @param {Shape} shape @param {number} [atLeast] @returns {Shape} */
+const list = (shape, atLeast = 0) => (value, path, faults) => {
+  if (!Array.isArray(value)) return wrong(faults, path, "array", value);
+  value.forEach((item, index) => shape(item, under(path, index), faults));
+  if (value.length < atLeast) faults.push(`${path}: Too small: expected array to have >=${atLeast} items`);
+};
+
+const reference = object({ $component_ref: text });
+const port = object({ title: text, type: text, format: optional(text), description: optional(text), cinatra: optional(object({ artifact: optional(record) })) });
+/** The keys that both kinds of edge have before their ends. */
+const edge = (kind) => ({ component_type: literal(kind), name: text, id: optional(text), description: optional(text), metadata: optional(record) });
+
+const flowShape = object({
+  agentspec_version: literal(OAS_AGENTSPEC_VERSION),
+  component_type: literal("Flow"),
+  id: text,
+  name: text,
+  metadata: object({ cinatra: object({ type: oneOf(OAS_CINATRA_TYPES), hitlScreens: optional(list(text)) }) }),
+  inputs: list(port),
+  outputs: list(port),
+  start_node: reference,
+  nodes: list(reference),
+  control_flow_connections: list(object({ ...edge("ControlFlowEdge"), from_node: reference, to_node: reference, from_branch: nullish(text) })),
+  data_flow_connections: optional(list(object({ ...edge("DataFlowEdge"), source_node: reference, source_output: text, destination_node: reference, destination_input: text }))),
+  $referenced_components: record,
+});
+
+const parallelShape = object({
+  component_type: literal("ParallelFlowNode"),
+  id: optional(text),
+  name: text,
+  description: nullish(text),
+  metadata: nullish(record),
+  inputs: nullish(list(port)),
+  outputs: nullish(list(port)),
+  // A reference, or a flow written in place.
+  subflows: list((value, path, faults) => {
+    if (!isPlainObject(value)) faults.push(`${path}: Invalid input`);
+  }, 1),
+});
+
+/**
+ * Where a flow document has not the shape the compiler reads: one `path: message`
+ * each, and none for a flow it goes on to read.
+ * @param {unknown} document
+ * @returns {string[]}
+ */
+export function flowShapeErrors(document) {
+  /** @type {string[]} */
+  const faults = [];
+  flowShape(document, "", faults);
+  const referenced = isPlainObject(document) || Array.isArray(document) ? /** @type {any} */ (document).$referenced_components : undefined;
+  if (referenced === null || typeof referenced !== "object") return faults;
+  for (const [id, component] of Object.entries(referenced)) {
+    if (component === null || typeof component !== "object") continue;
+    if (/** @type {any} */ (component).component_type === "ParallelFlowNode") parallelShape(component, `$referenced_components.${id}`, faults);
+  }
+  return faults;
+}
+
+/**
+ * cinatra#3035: the flow's control topology as the compiler reads it: the
+ * `control_flow_connections` adjacency (a repeated edge listed once) and the ids
+ * reachable from `start_node`, in breadth-first order.
+ * @param {Record<string, unknown>} doc
+ * @returns {{ adjacency: Map<string, string[]>, reachable: string[] }}
+ */
+export function readFlowControlTopology(doc) {
+  /** @type {Map<string, string[]>} */
+  const adjacency = new Map();
+  const edges = Array.isArray(doc.control_flow_connections) ? doc.control_flow_connections : [];
+  for (const item of edges) {
+    const e = /** @type {any} */ (item);
+    const fromId = e?.from_node?.$component_ref;
+    const toId = e?.to_node?.$component_ref;
+    if (!fromId || !toId) continue;
+    if (!adjacency.has(fromId)) adjacency.set(fromId, []);
+    const neighbors = /** @type {string[]} */ (adjacency.get(fromId));
+    if (!neighbors.includes(toId)) neighbors.push(toId);
+  }
+  const startId = /** @type {any} */ (doc.start_node)?.$component_ref;
+  /** @type {string[]} */
+  const reachable = [];
+  if (typeof startId !== "string") return { adjacency, reachable };
+  const visited = new Set();
+  const queue = [startId];
+  while (queue.length > 0) {
+    const id = /** @type {string} */ (queue.shift());
+    if (visited.has(id)) continue;
+    visited.add(id);
+    reachable.push(id);
+    for (const n of adjacency.get(id) ?? []) if (!visited.has(n)) queue.push(n);
+  }
+  return { adjacency, reachable };
+}
+
+/**
+ * The step ids of a flow in the order the compiler numbers them: those reached
+ * from the start, then any other id of `nodes`.
+ * @param {Record<string, unknown>} document a flow without `flowShapeErrors`
+ * @returns {string[]}
+ */
+export function flowStepIds(document) {
+  const { reachable } = readFlowControlTopology(document);
+  const ids = [...reachable];
+  const listed = new Set(ids);
+  for (const node of /** @type {Array<{ $component_ref: string }>} */ (document.nodes)) if (!listed.has(node.$component_ref)) ids.push(node.$component_ref);
+  return ids;
+}
+
+/** A node id as a message writes it. @param {string} id */
+export function quoteNodeId(id) {
+  return JSON.stringify(id.length > 120 ? `${id.slice(0, 120)}...` : id)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+/** cinatra#5542: the one form of a step `url` that calls the host's passthrough route. */
+export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
+
+/** True when a step's `url` calls the host's passthrough route: the exact string, compared whole. The publish check,
+ *  the artifact collectors and the runtime lint all read a step through this one function.
+ *  @param {unknown} url */
+export function isHostPassthroughUrl(url) {
+  return url === HOST_PASSTHROUGH_URL;
+}
+
+const PASSTHROUGH_SEGMENT = "/agents/passthrough";
+const BASE_URL_PREFIX = "{{cinatra_base_url}}";
+
+/** True when a `url` names the passthrough path in any other form, or calls the host on a path known only at run
+ *  time. The flow service sends the run's token to every call on the base host and the passthrough headers to every
+ *  such call whose URL contains `/agents/passthrough` (docker/wayflow/agent_loader.py), so this reads wider:
+ *  - percent-decoded until stable (at most three times), control and space characters removed, case-folded,
+ *    backslashes read as slashes; the segment anywhere in that text (path, query or fragment) is refused, because the
+ *    flow service's own test reads the whole URL;
+ *  - the path resolved as a URL parser resolves it (`new URL`: `.` and `..` segments removed), `;` path parameters
+ *    and doubled slashes folded; the segment in that path is refused;
+ *  - a `{{` template in the path of a base-host or relative URL is refused: it can render to any host route.
+ *  A URL whose host is a template input, or a template in the query, is read at run time only (cinatra#5686).
+ *  @param {unknown} url
+ *  @returns {boolean} */
+export function isOtherPassthroughUrlForm(url) {
+  if (typeof url !== "string" || isHostPassthroughUrl(url)) return false;
+  let text = url;
+  for (let i = 0; i < 3; i++) {
+    /** @type {string} */
+    let next;
+    try {
+      next = decodeURIComponent(text);
+    } catch {
+      break;
+    }
+    if (next === text) break;
+    text = next;
+  }
+  text = text.replace(/[\u0000-\u0020\u007f]/g, "").toLowerCase().replace(/\\/g, "/");
+  if (text.includes(PASSTHROUGH_SEGMENT)) return true;
+  const rest = text.startsWith(BASE_URL_PREFIX) ? text.slice(BASE_URL_PREFIX.length) : text;
+  const pathPart = rest.split(/[?#]/, 1)[0] ?? "";
+  const onHost = rest !== text || !/^[a-z][a-z0-9+.-]*:/.test(rest);
+  if (onHost && pathPart.includes("{{")) return true;
+  /** @type {string} */
+  let resolved;
+  try {
+    resolved = new URL(pathPart, "http://host.invalid").pathname;
+  } catch {
+    return false;
+  }
+  return resolved.replace(/;[^/]*/g, "").replace(/\/{2,}/g, "/").includes(PASSTHROUGH_SEGMENT);
+}
+
+/** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk).
+ *  @param {unknown} document
+ *  @returns {string[]} */
+export function findOtherPassthroughUrlForms(document) {
+  /** @type {Set<string>} */
+  const ids = new Set();
+  forEachNestedObject(document, (comp, path) => {
+    if (typeof comp.component_type === "string" && isOtherPassthroughUrlForm(comp.url)) {
+      ids.add(typeof comp.id === "string" ? comp.id : path);
+    }
+  });
+  return [...ids];
+}
+
+/**
+ * cinatra#5964: the id of the first `TriggerWaitNode` among the flow document's
+ * components, or undefined. No run moves into a wait for a trigger or records
+ * one, and nothing releases it, so such a step would park the run as a question
+ * nobody can answer. A node's payload is never entered.
+ * @param {unknown} doc
+ * @returns {{ id: unknown } | undefined}
+ */
+function findTriggerWaitNode(doc) {
+  /** @type {{ id: unknown } | undefined} */
+  let found;
+  forEachNestedObject(doc, (value) => {
+    if (!found && value["component_type"] === "TriggerWaitNode") found = { id: value["id"] };
+  });
+  return found;
+}
+
+// The refusals of the compile about the steps of a flow without `flowShapeErrors`,
+// each the message of the installation or null. The compiler asks them in this order.
+
+/** @param {unknown} document @param {string} packageName @returns {string | null} */
+export function passthroughFormRefusal(document, packageName) {
+  const forms = findOtherPassthroughUrlForms(document);
+  if (forms.length === 0) return null;
+  return `PASSTHROUGH_URL_FORM_REFUSED: ${packageName}: node ${forms.map(quoteNodeId).join(", ")} calls the passthrough path in a form other than ${HOST_PASSTHROUGH_URL}; write that exact URL.`;
+}
+
+/** The steps of one component type, in the compiler's order. @param {Record<string, unknown>} document @param {string} componentType */
+function stepsOfType(document, componentType) {
+  const components = /** @type {Record<string, any>} */ (document.$referenced_components ?? {});
+  return flowStepIds(document)
+    .filter((id) => components[id]?.component_type === componentType)
+    .map((id) => ({ id, component: components[id] }));
+}
+
+/** The end step that the compiler takes, in its order. @param {Record<string, unknown>} document @returns {string | undefined} */
+export function endStepId(document) {
+  return stepsOfType(document, "EndNode")[0]?.id;
+}
+
+export const NO_END_STEP = `flow has no EndNode (expected exactly one node with component_type: "EndNode")`;
+
+/** @param {Record<string, unknown>} document @returns {string | null} */
+export function endStepRefusal(document) {
+  return endStepId(document) ? null : NO_END_STEP;
+}
+
+/** @param {unknown} document @returns {string | null} */
+export function triggerWaitRefusal(document) {
+  const found = findTriggerWaitNode(document);
+  if (!found) return null;
+  const nodeId = typeof found.id === "string" ? quoteNodeId(found.id) : "(no id)";
+  return `TRIGGER_WAIT_NOT_SUPPORTED: node ${nodeId} waits for a trigger inside the flow, which is not supported; a run is scheduled by the schedule step before the flow starts`;
+}
+
+/** @param {Record<string, unknown>} document @returns {string | null} */
+export function inputMessageOutputRefusal(document) {
+  const silent = stepsOfType(document, "InputMessageNode").find(({ component }) => !Array.isArray(component.outputs) || component.outputs.length === 0);
+  return silent ? `MISSING_INPUT_MESSAGE_OUTPUT: InputMessageNode "${silent.id}" must declare at least one output` : null;
+}
+
+/**
+ * Every message of the compile about the shape and the steps of a flow. A flow
+ * whose shape the compiler refuses is not read further.
+ * @param {unknown} document
+ * @param {string} packageName
+ * @returns {string[]}
+ */
+export function compileShapeRefusals(document, packageName) {
+  const shape = flowShapeErrors(document);
+  if (shape.length > 0) return shape;
+  const flow = /** @type {Record<string, unknown>} */ (document);
+  return [passthroughFormRefusal(flow, packageName), endStepRefusal(flow), triggerWaitRefusal(flow), inputMessageOutputRefusal(flow)].filter(
+    (message) => message !== null,
+  );
 }

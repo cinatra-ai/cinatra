@@ -100,6 +100,9 @@ import regenerate_segment as _regenerate_segment
 # cinatra#5989: the paused conversation of a waiting run, kept by the host.
 import waiting_conversation as _waiting_conversation
 
+# cinatra#6469: the step after each AI step that asks whether it left calls for a person.
+import waiting_calls as _waiting_calls
+
 try:  # pragma: no cover — exercised inside the Docker image only
     from wayflowcore.agentserver import A2AServer  # type: ignore[import-not-found]
     from wayflowcore.agentspec import AgentSpecLoader  # type: ignore[import-not-found]
@@ -947,7 +950,8 @@ _PASSTHROUGH_STEP_REFUSALS = {
     "action_executed_source_missing_or_stale": "The run has stopped, or it no longer runs the flow this step belongs to.",
     "action_run_source_stale": "The run has stopped, or it no longer runs the flow this step belongs to.",
     "action_person_decision_already_consumed": "This release was already used for one call. A person must release the step again.",
-    "action_release_on_earlier_reviews": "This release rests on a review of an earlier run, so a flow step cannot write with it."
+    "action_release_on_earlier_reviews": "This release rests on a review of an earlier run, so a flow step cannot write with it.",
+    "action_already_used_in_run": "This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run."
 }
 
 #: cinatra#5686: the host routes this service sends run credentials to, each by
@@ -976,6 +980,7 @@ _HOST_ROUTE_PATHS = frozenset(
 ) | {
     _waiting_conversation.HOST_PATH,  # cinatra#5989: the service's own call, never a flow's
     OPTIONAL_STEP_FAILURE_PATH,  # cinatra#6415: the service's own call, never a flow's
+    _waiting_calls.HOST_PATH,  # cinatra#6469: the service's own call, never a flow's
 }
 
 #: The written `url` of each ApiNode id of the flow text being loaded (set by
@@ -1154,6 +1159,18 @@ def _written_api_node_urls(raw_text: str) -> Dict[str, str]:
     }
 
 
+def _signed_ai_steps(doc: Any) -> Callable[[Dict[str, Any]], bool]:
+    """cinatra#6469: whether an ApiNode of this document gets the signed identity
+    of an AI step for its call (`_step_host_route`, and `_step_proof` for the id).
+    Only under that identity can a step leave a call that waits, and only for it can
+    the application be asked."""
+    written = _written_api_node_urls(json.dumps(doc))
+    return lambda node: (
+        written.get(str(node.get("id"))) == node.get("url") and _HOST_ROUTE_WRITTEN_URLS.get(str(node.get("url"))) == "llm-bridge"
+        and re.fullmatch(r"[^\r\n]{1,%d}" % _RUN_SOURCE_PROOF_FIELD_MAX_CHARS, node["id"]) is not None
+    )
+
+
 def _record_written_url(step: Any, written: Optional[str]) -> None:
     """Record on `step` the url its node wrote, when the step's `url` is that
     text with the one base URL fill; otherwise record that it has none."""
@@ -1301,7 +1318,7 @@ def _step_host_route(step: Any, request_url: str, base_url: str) -> Optional[str
 
 # The no-retry stop applies to EVERY call the host compiler reads as a bridge
 # call (cinatra#4220, cinatra#4737): the rule is ``_targets_llm_bridge``, the
-# one rule of ``targetsLlmBridge`` in packages/agents/src/oas-compiler.ts,
+# one rule of ``targetsLlmBridge`` in packages/agents/src/artifact-binding.ts,
 # defined once further down (read at call time). A call to another path, even
 # one whose text contains it (``/api/llm-bridge-shadow``,
 # ``/api/llm-bridge/more``), keeps WayFlow's handling.
@@ -1544,7 +1561,7 @@ def _install_step_declared_failure_stop(request: Dict[str, Any]) -> None:
 
     EVERY call the host compiler reads as a bridge call gets it, whatever its
     host: the rule is ``_targets_llm_bridge``, the one rule of
-    ``targetsLlmBridge`` in packages/agents/src/oas-compiler.ts. Nothing on
+    ``targetsLlmBridge`` in packages/agents/src/artifact-binding.ts. Nothing on
     the step bypasses it: an auth of the request's own stays inside the hook
     (``_step_declared_failure_auth``), and a step that takes bad answers
     itself (``ignore_bad_http_requests``) still stops, because the hook raises
@@ -2646,7 +2663,11 @@ def _patch_wayflow_flow_skip_pre_execute() -> None:
                 )
             except Exception as _exc:
                 _print_task_exception("EXCEPTION", task["id"], _exc)
-                await self.storage.update_task(task["id"], state="failed")
+                if isinstance(_exc, _waiting_calls.StepLeftWaitingCalls):
+                    refusal = _answer_refusal(str(task["id"]), _waiting_calls.STEP_LEFT_WAITING_CALLS_REFUSAL)
+                    await self.storage.update_task(task["id"], state="failed", new_messages=[refusal])
+                else:
+                    await self.storage.update_task(task["id"], state="failed")
                 raise
             else:
                 # cinatra#4264 B1b: a segment that did not finish fails here,
@@ -3249,7 +3270,7 @@ def _patch_pyagentspec_deserialization_error_mask() -> None:
 # four patches; the bare-class entries cover the string-name predicate set.
 _LIVE_CLASS_BINDINGS: Tuple[Tuple[str, str, Optional[str]], ...] = (
     ("wayflowcore.steps", "ApiCallStep", "_execute_request"),
-    ("wayflowcore.steps", "InputMessageStep", None),
+    ("wayflowcore.steps", "InputMessageStep", "_invoke_step_async"),
     ("wayflowcore.steps", "AgentExecutionStep", None),
     ("wayflowcore.a2a.a2aagent", "A2AAgent", "start_conversation"),
     ("wayflowcore.agentserver", "A2AServer", "serve_agent"),
@@ -3516,6 +3537,50 @@ def _patch_pyagentspec_is_python_primitive_type_guard() -> None:
         "[agent_loader] _DeserializationContextImpl._is_python_primitive_type patched "
         "(guard against TypeError on non-class annotations)"
     )
+
+
+def _patch_input_step_asks_for_waiting_calls() -> None:
+    """cinatra#6469: what a waiting step does (`waiting_calls.py`).
+
+    Every other input step runs as before. A waiting step asks the application,
+    with the signed identity of the AI step in front of it. No: it is done, the
+    flow goes on, no message is added. Yes: StepLeftWaitingCalls ends the task.
+    A task whose message named no execution attempt is not asked about: its AI
+    step's call carried no signed identity, and the application records a
+    waiting call under one only.
+    """
+    from wayflowcore.steps import InputMessageStep  # type: ignore[import-not-found]
+    from wayflowcore.steps.step import StepResult  # type: ignore[import-not-found]
+
+    _original = InputMessageStep._invoke_step_async
+    if getattr(_original, "__cinatra_patched__", False):
+        return
+    prefix = _waiting_calls.WAITING_STEP_ID_PREFIX
+
+    async def _patched(self: Any, inputs: Dict[str, Any], conversation: Any) -> Any:
+        own_id = getattr(self, "id", "")
+        if not isinstance(own_id, str) or not own_id.startswith(prefix):
+            return await _original(self, inputs, conversation)
+        attempt = _WAYFLOW_EXECUTION_ATTEMPT.get()
+        if attempt:
+            step_id = own_id[len(prefix):]
+            ctx_id = _WAYFLOW_CONTEXT_ID.get()
+            token = os.environ.get("CINATRA_BRIDGE_TOKEN")
+            proof = _step_proof(
+                os.environ.get("CINATRA_CONTEXT_ATTEST_KEY"), ctx_id, step_id, attempt, _WAYFLOW_EXECUTED_SOURCE.get()
+            )
+            if not token or proof is None:
+                raise _waiting_calls.WaitingCallsUnread(
+                    "The AI step's identity cannot be signed, so its waiting calls cannot be read."
+                )
+            headers = {"X-Cinatra-Bridge-Token": token, "X-Cinatra-A2A-Context-Id": ctx_id, **proof[0]}
+            if await _waiting_calls.ask(os.environ.get("CINATRA_BASE_URL", "http://host.docker.internal:3000"), headers):
+                raise _waiting_calls.StepLeftWaitingCalls(step_id)
+        return StepResult(outputs={self.USER_PROVIDED_INPUT: ""})
+
+    _patched.__cinatra_patched__ = True  # type: ignore[attr-defined]
+    _patched.__wrapped__ = _original  # type: ignore[attr-defined]
+    InputMessageStep._invoke_step_async = _patched  # type: ignore[method-assign]
 
 
 def _patch_step_snapshot_capture() -> None:
@@ -4916,7 +4981,7 @@ def _read_bridge_token() -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 #: The host route the derivation applies to. Mirrors `targetsLlmBridge` in
-#: `packages/agents/src/oas-compiler.ts`: the bare path, the authored
+#: `packages/agents/src/artifact-binding.ts`: the bare path, the authored
 #: `{{CINATRA_BASE_URL}}` template form, or any absolute URL ending in it.
 #: The declared-failure stop reads the same rule at call time
 #: (`_install_step_declared_failure_stop`).
@@ -6650,6 +6715,10 @@ def _mount_one_sync(
     # cinatra#6415 — refuse any catch construct the flow wrote itself, before
     # any pass reads the document (the loader's wrapping below writes them).
     _refuse_reserved_optional_constructs(parsed_doc, label)
+    _waiting_calls.refuse_reserved_ids(parsed_doc, label)
+    # cinatra#6469 — refuse an AI step no waiting step can follow in the package as its author wrote it: a pass below
+    # may rewrite the place that says so. On a copy, because the steps are added after those passes.
+    _waiting_calls.insert_waiting_steps(copy.deepcopy(parsed_doc), label, _signed_ai_steps(parsed_doc))
     if isinstance(parsed_doc, dict):
         composed_doc, injection_report = inject_context_subflows(parsed_doc, label, records=records)
         if injection_report:
@@ -6716,6 +6785,25 @@ def _mount_one_sync(
                     for r in optional_report
                 )
             )
+
+    # cinatra#6469 — put a waiting step after each AI step, AFTER the optional
+    # steps are wrapped: an optional step's waiting step then stands inside its
+    # wrapper, where the wrapped step's own answer is. The flow is read a second
+    # time because the passes above moved steps and edges.
+    waiting_working_doc: Optional[Dict[str, Any]] = (
+        composed_oas if composed_oas is not None else parsed_doc
+    )
+    waiting_report = _waiting_calls.insert_waiting_steps(
+        waiting_working_doc, label, _signed_ai_steps(waiting_working_doc)
+    )
+    if waiting_report:
+        raw_text = json.dumps(waiting_working_doc)
+        if composed_oas is not None:
+            composed_sha256 = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+        print(
+            f"[agent_loader] waiting steps {label}: after "
+            + ", ".join(_quote_node_id(step_id) for step_id in waiting_report)
+        )
 
     # cinatra#1830 — reconcile HITL InputMessageNode gates that declare explicit
     # DFE-fed inputs into the pin-accepted PluginInputMessageNode form BEFORE
@@ -7445,6 +7533,7 @@ def build_parent_app(agents_dir: Path) -> Starlette:
     _patch_pyagentspec_is_python_primitive_type_guard()  # non-class annotation guard
     _patch_parallel_flow_node_extended_order()       # Extended ParallelFlowNode order
     _patch_step_snapshot_capture()             # cinatra#4264 step snapshots
+    _patch_input_step_asks_for_waiting_calls()  # cinatra#6469 the step after each AI step
     _validate_live_class_names()
 
     if A2AServer is None or AgentSpecLoader is None:

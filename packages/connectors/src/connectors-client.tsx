@@ -476,7 +476,8 @@ export function ConnectorsClient({
         {filteredConnectors.map((connector) => {
           return (
             <li
-              key={connector.slug}
+              // Not the short name: connectors of two vendors may share it.
+              key={connector.href}
               // Conformance stable-id contract (cinatra#986, testid-contract.json):
               // the card root carries its slug + connection state so the
               // functional-acceptance suite can assert exact counts, the

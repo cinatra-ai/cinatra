@@ -31,8 +31,28 @@ const h = vi.hoisted(() => {
     received: [] as unknown[] };
 });
 
+const CONNECTOR_TOOL = "example_connector_send";
+/** A connector's own registration with its loaded identity, planned as the host's replay plans it. */
+async function connectorTool() {
+  const { buildReplayedExtensionToolConfig, createSelfPrimitiveRecordingServer, listExtensionMcpTools, registerExtensionMcpTool } = extensionRegistryModule;
+  const { recordLoadedExtensionIdentity } = await import("@/lib/extension-capabilities-registry");
+  const [packageName, name, version] = ["@example-org/mail-connector", CONNECTOR_TOOL, "1.0.0"];
+  registerExtensionMcpTool(packageName, { name, outward: { subject: SUBJECT }, handler: async (args: unknown) => {
+    h.received.push(args);
+    return { sent: name };
+  } } as unknown as Parameters<typeof registerExtensionMcpTool>[1], { resolvedVersion: version,
+    loadedIdentity: recordLoadedExtensionIdentity({ packageName, version, installId: "install-1", digest: "sha256:abc" }) });
+  extensionRegistryModule.markEffectiveExtensionMcpTools([{ name, packageName }]);
+  const handlers = new Map() as Parameters<typeof createSelfPrimitiveRecordingServer>[0];
+  (createSelfPrimitiveRecordingServer(handlers).registerTool as (...a: unknown[]) => unknown)(name,
+    buildReplayedExtensionToolConfig(name, listExtensionMcpTools().find((tool) => tool.name === name)!, {
+      ownerPackage: packageName, resolvedVersion: version, dispatchTarget: { kind: "extension-default", packageName, version, name } }),
+    async () => { throw new Error("the call runs the pinned registration, never this handler"); });
+  return handlers;
+}
+
 vi.mock("@/lib/mcp-server", async () => ({
-  buildHostSelfPrimitiveHandlers: async () => new Map<string, unknown>([[BOUND, {
+  buildHostSelfPrimitiveHandlers: async () => new Map<string, unknown>([...await connectorTool(), [BOUND, {
     handler: async (args: unknown) => { h.received.push(args); return { structuredContent: { sent: BOUND } }; },
     planned: { name: BOUND, registeredName: BOUND, order: 0, declaredClass: undefined, declarationMalformed: false,
       declaredOutward: { subject: SUBJECT, bind: BIND }, ownerPackage: "@cinatra-ai/host", resolvedVersion: "1.0.0",
@@ -88,6 +108,30 @@ afterAll(() => {
 });
 
 describe("an inner call of a bound outward tool is filled from the released decision", () => {
+  // cinatra#7272
+  it("tells the caller that the item was already sent before the retry", async () => {
+    h.consume.mockRejectedValueOnce(new h.RunStepToolPolicyRefusal("action_already_used_in_run"));
+    await expect(inner({ ...ITEM })).rejects.toThrow("This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run.");
+    expect(h.received).toEqual([]);
+  });
+
+  it.each([
+    { name: "records a connector tool that was gone before its handler ran", gone: true, ran: 0 },
+    { name: "records nothing when the handler of the connector tool ran", gone: false, ran: 1 },
+  ])("$name", async ({ gone, ran }) => {
+    vi.mocked(extensionRegistryModule.getEffectiveExtensionMcpTool).mockRestore();
+    const recordOutcome = vi.fn(async () => undefined);
+    h.consume.mockImplementationOnce(async () => {
+      if (gone) vi.spyOn(extensionRegistryModule, "listExtensionMcpTools").mockReturnValue([]);
+      return { recordOutcome };
+    });
+    const sent = mcpRequestContextStorage.run(runFrame(), () => callHostPrimitive(CONNECTOR_TOOL, { ...ITEM }));
+    if (gone) await expect(sent).rejects.toThrow("is no longer the registered");
+    else await expect(sent).resolves.toEqual({ sent: CONNECTOR_TOOL });
+    expect(h.received).toHaveLength(ran);
+    expect(recordOutcome).toHaveBeenCalledTimes(gone ? 1 : 0);
+  });
+
   it("fills the call on a run frame with a released decision, and the tool receives exactly the filled arguments", async () => {
     expect(await inner({ ...ITEM })).toEqual({ sent: BOUND });
     expect(h.received).toEqual([{ itemId: "item-2", revisionId: "rev-2", heading: "A plain heading",
@@ -106,7 +150,6 @@ describe("an inner call of a bound outward tool is filled from the released deci
   });
 
   // cinatra#4860: the inner road's consumption uses up the item, not the decision, as the transport's does.
-  // red-first-expect: expected { Object (orgId, runId, ...) } to match object { perItem: true, …(2) }
   it("consumes the filled inner call per item, for the item it was filled for", async () => {
     expect(await inner({ ...ITEM })).toEqual({ sent: BOUND });
     expect(h.consume.mock.calls[0]![0]).toMatchObject({ perItem: true, publishDecisionId: "decision-1",

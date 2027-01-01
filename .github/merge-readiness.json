@@ -173,6 +173,26 @@
       "timeoutMinutes": 50
     },
     {
+      "context": "Chat-HITL real-DB tiers (lifecycle moment, extension tables)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": false,
+      "timeoutMinutes": 30
+    },
+    {
+      "context": "Chat-HITL real-DB tiers (object contract and the others)",
+      "app": "github-actions",
+      "workflow": ".github/workflows/build-image.yml",
+      "paths": [
+        "**"
+      ],
+      "skippable": false,
+      "timeoutMinutes": 30
+    },
+    {
       "context": "context-resolve route response shape",
       "app": "github-actions",
       "workflow": ".github/workflows/build-image.yml",

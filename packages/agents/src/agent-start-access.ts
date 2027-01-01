@@ -21,6 +21,12 @@ import "server-only";
 // It stands BESIDE the install-scope gate (`assertAgentRunScopeAuthorized`), not
 // in its place: a start needs both.
 //
+// THREE OUTCOMES. `assertAgentStartAllowed` allows a start, refuses it, or throws
+// `AgentStartAccessUnreadableError` when a fact it asked for could not be read. The
+// third is no permission and no refusal: nothing is recorded as denied, and the same
+// start may be asked again. The early look of the `agent_run` tool does not have it
+// yet: there a failed read admits nobody extra.
+//
 // AN AGENT WITHOUT A STORED SETTING is not decided by `assertAgentStartAllowed`:
 // the install scope alone decides, as before.
 //
@@ -29,10 +35,11 @@ import "server-only";
 // only for an agent that has a stored setting.
 // ---------------------------------------------------------------------------
 
-import { AuthzError, logAuditEvent, POLICY_VERSION, type ActorContext } from "@/lib/authz";
+import { AuthzError, logAuditEvent, POLICY_VERSION, type ActorContext, type AuditEventInput } from "@/lib/authz";
 import type { ActorRoleHints } from "@/lib/authz/build-actor-context";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import {
+  agentTemplateWithinOboCeiling,
   AgentTemplateScopeError,
   enforceRunAccess,
   OPERATION_PERMISSION,
@@ -43,7 +50,7 @@ import { readAgentTemplateById, type AgentTemplateRecord } from "./store";
 
 type StartTemplate = Pick<
   AgentTemplateRecord,
-  "id" | "ownerLevel" | "ownerId" | "creatorId" | "agentAuthPolicy"
+  "id" | "ownerLevel" | "ownerId" | "creatorId" | "agentAuthPolicy" | "agentAuthPolicyUnreadable"
 >;
 
 type Grants = NonNullable<ActorContext["projectGrants"]>;
@@ -53,18 +60,37 @@ export type AgentStartDecision =
   | { allowed: true; viaProject: ProjectReach | null }
   | { allowed: false; refusal: AuthzError };
 
+/** Who may start the agent could not be read: neither allowed nor refused. */
+export class AgentStartAccessUnreadableError extends Error {
+  readonly code = "AGENT_START_ACCESS_UNREADABLE" as const;
+  constructor(options?: { cause?: unknown }) {
+    super("Who may start this agent could not be read. Nothing was started. Try again.", options);
+    this.name = "AgentStartAccessUnreadableError";
+  }
+}
+
+/** One fact of the decision. A failed read is the third outcome when `strict`, else it is `missing`. */
+async function readFact<T>(strict: boolean, read: () => Promise<T>, missing: T): Promise<T> {
+  try {
+    return await read();
+  } catch (cause) {
+    if (strict) throw new AgentStartAccessUnreadableError({ cause });
+    return missing;
+  }
+}
+
 /**
  * The agent's own trusted parties for the start check: the user owner of a
  * user-level agent, its creator, its installer and its co-owners. Mirrors the
- * owner / installer / co-owner parties of the agent's published access. A
- * failed read of the install records admits nobody extra (fail closed): those
- * callers still pass when the agent's execute policy admits them.
+ * owner / installer / co-owner parties of the agent's published access. Unless
+ * `strict`, a failed read of the install records admits nobody extra (fail
+ * closed): those callers still pass when the agent's execute policy admits them.
  */
-async function readAgentTemplateTrustedUserIds(template: StartTemplate): Promise<string[]> {
+async function readAgentTemplateTrustedUserIds(template: StartTemplate, strict: boolean): Promise<string[]> {
   const ids = new Set<string>();
   if (template.ownerLevel === "user" && template.ownerId) ids.add(template.ownerId);
   if (template.creatorId) ids.add(template.creatorId);
-  try {
+  const recorded = await readFact(strict, async () => {
     const { readExtensionInstalledBy, readExtensionCoOwners } = await import(
       "@cinatra-ai/extensions/permissions-store"
     );
@@ -72,28 +98,24 @@ async function readAgentTemplateTrustedUserIds(template: StartTemplate): Promise
       readExtensionInstalledBy("agent_template", template.id),
       readExtensionCoOwners("agent_template", template.id),
     ]);
-    if (installedBy) ids.add(installedBy);
-    for (const row of coOwners) if (row.userId) ids.add(row.userId);
-  } catch {
-    // Fail closed: no extra trusted parties.
-  }
+    return [installedBy, ...coOwners.map((row) => row.userId)];
+  }, []);
+  for (const userId of recorded) if (userId) ids.add(userId);
   return [...ids];
 }
 
 /**
  * ADDITIVE project-scoped access: a write role on a project the agent is bound
  * to (project_agent_template_bindings) lets a person start it. It never takes
- * access away. A failed read grants nothing.
+ * access away. Unless `strict`, a failed read grants nothing.
  */
-async function reachThroughProject(templateId: string, grants: Grants): Promise<ProjectReach | null> {
+async function reachThroughProject(templateId: string, grants: Grants, strict: boolean): Promise<ProjectReach | null> {
   if (grants.length === 0) return null;
-  try {
+  return readFact(strict, async () => {
     const { resolveAgentProjectAccess } = await import("@/lib/authz/agent-project-access");
-    const reach = await resolveAgentProjectAccess(templateId, { projectGrants: grants }, { minRole: "write" });
+    const reach = await resolveAgentProjectAccess(templateId, { projectGrants: grants }, { minRole: "write", throwOnReadError: strict });
     return reach.granted ? { projectId: reach.viaProjectId, role: reach.role } : null;
-  } catch {
-    return null;
-  }
+  }, null);
 }
 
 /** Does the credential itself carry this permission? One without scopes is not limited by them. */
@@ -123,6 +145,42 @@ function standingInsideTheRun(actor: PrimitiveActorContext, roles: ActorRoleHint
 }
 
 /**
+ * The agent's own setting for one caller, without the projects the agent is
+ * bound to: the refusal, or null for a caller it lets start the agent.
+ *
+ * The probe stands for a run that does not exist yet, so the caller is not its
+ * owner for this check: `templateExecuteProbe` makes enforceRunAccess apply the
+ * agent's own execute policy and admit directly only the agent's trusted
+ * parties. An error that is not a decision is thrown on; under `strict` it is a
+ * fact that could not be read (`enforceRunAccess` reads the role of a person who
+ * has none once more).
+ */
+async function refusalOfSetting(
+  template: StartTemplate, actor: PrimitiveActorContext, standing: ActorRoleHints, orgId: string, strict: boolean,
+): Promise<AuthzError | null> {
+  try {
+    await enforceRunAccess(
+      {
+        id: "probe",
+        runBy: actor.userId ?? null,
+        orgId,
+        effectivePolicy: template.agentAuthPolicy ?? null,
+        coOwnerUserIds: [],
+        templateExecuteProbe: { trustedUserIds: await readAgentTemplateTrustedUserIds(template, strict) },
+      },
+      actor,
+      "execute",
+      standing,
+    );
+    return null;
+  } catch (err) {
+    if (err instanceof AuthzError) return err;
+    if (!strict || err instanceof AgentStartAccessUnreadableError) throw err;
+    throw new AgentStartAccessUnreadableError({ cause: err });
+  }
+}
+
+/**
  * Decide a start for one caller. `roles` is the standing of the caller's OWN
  * user, read from the store (`resolveStartProbeRoleHints`), never a cookie. A
  * project counts by the role the person has in it NOW.
@@ -130,10 +188,7 @@ function standingInsideTheRun(actor: PrimitiveActorContext, roles: ActorRoleHint
  * `carried`: the project grants the call itself states. When they are given, a
  * project admits only if they reach the agent too (the agent_run tool's own rule).
  *
- * The probe stands for a run that does not exist yet, so the caller is not its
- * owner for this check: `templateExecuteProbe` makes enforceRunAccess apply the
- * agent's own execute policy and admit directly only the agent's trusted
- * parties. An error that is not a decision is thrown on.
+ * `strict`: a fact that cannot be read is the third outcome (the launch asks so).
  */
 export async function decideAgentStart(input: {
   template: StartTemplate;
@@ -141,9 +196,9 @@ export async function decideAgentStart(input: {
   roles: ActorRoleHints;
   orgId: string;
   carried?: Grants;
+  strict?: boolean;
 }): Promise<AgentStartDecision> {
-  const { template, actor, roles, orgId, carried } = input;
-  const policy = template.agentAuthPolicy ?? null;
+  const { template, actor, roles, orgId, carried, strict = false } = input;
   const bounded = actor.tokenScopes !== undefined || actor.oboCeiling !== undefined;
   const home = (actor as { orgId?: string | null }).orgId;
   if (bounded && home && home !== orgId) {
@@ -151,33 +206,73 @@ export async function decideAgentStart(input: {
     return { allowed: false, refusal: new AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." }) };
   }
   const standing = standingInsideTheRun(actor, roles);
-  try {
-    await enforceRunAccess(
-      {
-        id: "probe",
-        runBy: actor.userId ?? null,
-        orgId,
-        effectivePolicy: policy,
-        coOwnerUserIds: [],
-        templateExecuteProbe: { trustedUserIds: await readAgentTemplateTrustedUserIds(template) },
-      },
-      actor,
-      "execute",
-      standing,
-    );
-    return { allowed: true, viaProject: null };
-  } catch (err) {
-    if (!(err instanceof AuthzError)) throw err;
-    // A project answers who a person is, never what a credential may do.
-    if (credentialCarries(actor, OPERATION_PERMISSION.execute) && actor.platformRole !== "platform_admin") {
-      // A caller without a person has no current grants to read: its own count.
-      const current = actor.userId ? ((standing.projectGrants ?? []) as Grants) : (carried ?? []);
-      const viaProject = await reachThroughProject(template.id, current);
-      if (viaProject && (!carried || (await reachThroughProject(template.id, carried)))) {
-        return { allowed: true, viaProject };
-      }
+  const refusal = await refusalOfSetting(template, actor, standing, orgId, strict);
+  if (!refusal) return { allowed: true, viaProject: null };
+  // A project answers who a person is, never what a credential may do.
+  if (credentialCarries(actor, OPERATION_PERMISSION.execute) && actor.platformRole !== "platform_admin") {
+    // A caller without a person has no current grants to read: its own count.
+    const current = actor.userId ? ((standing.projectGrants ?? []) as Grants) : (carried ?? []);
+    const viaProject = await reachThroughProject(template.id, current, strict);
+    if (viaProject && (!carried || (await reachThroughProject(template.id, carried, strict)))) {
+      return { allowed: true, viaProject };
     }
-    return { allowed: false, refusal: err };
+  }
+  return { allowed: false, refusal };
+}
+
+/**
+ * BINDING AN AGENT TO A PROJECT follows the agent's own access: a person binds an
+ * agent they may start themselves, by its setting and inside its install scope,
+ * as for a start, in the organization of the project. Access through a project
+ * the agent is bound to (`reachThroughProject`) does not count here. A platform
+ * administrator may bind any agent.
+ *
+ * A refusal is recorded, and it reads the same as for an agent that does not exist.
+ */
+export async function assertMayBindAgent(
+  actor: PrimitiveActorContext, templateId: string, projectOrgId: string | null,
+): Promise<void> {
+  const template = await readAgentTemplateById(templateId);
+  if (template) {
+    if (await mayBind(actor, template, projectOrgId)) return;
+    void logAuditEvent({
+      ...(projectOrgId ? { organizationId: projectOrgId } : {}),
+      actorPrincipalId: actor.userId,
+      actorPrincipalType: actor.actorType as AuditEventInput["actorPrincipalType"],
+      authSource: actor.source as AuditEventInput["authSource"],
+      resourceType: "agent_template",
+      resourceId: templateId,
+      operation: "bind_to_project",
+      decision: "denied",
+      deniedCooldown: "record_every",
+      policyVersion: POLICY_VERSION,
+    });
+  }
+  throw new AuthzError({ statusCode: 404, reason: "hidden", message: `Template not found: ${templateId}` });
+}
+
+async function mayBind(
+  actor: PrimitiveActorContext, template: AgentTemplateRecord, projectOrgId: string | null,
+): Promise<boolean> {
+  const { hasBorrowedUserId, isRecordedPlatformAdmin, resolveStartProbeRoleHints } = await import("./frame-role-hints");
+  const { userId } = actor;
+  if (!userId || hasBorrowedUserId(actor) || !agentTemplateWithinOboCeiling(actor.oboCeiling, template)) return false;
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
+  if (await isRecordedPlatformAdmin(actor, betterAuthDb)) return true;
+
+  // The organization the caller acts in is the one of the project.
+  const orgId = (actor as { orgId?: string | null }).orgId;
+  if (!orgId || orgId !== (projectOrgId ?? orgId)) return false;
+  const person: PrimitiveActorContext = { ...actor, platformRole: "member" };
+  const standing = standingInsideTheRun(person, await resolveStartProbeRoleHints(person, orgId));
+  if (await refusalOfSetting(template, person, standing, orgId, false)) return false;
+  try {
+    const { assertAgentRunScopeAuthorized } = await import("./agent-run-serde");
+    await assertAgentRunScopeAuthorized({ stage: "create", templateId: template.id, orgId, runBy: userId });
+    return true;
+  } catch (err) {
+    if (err instanceof AgentTemplateScopeError) return false;
+    throw err;
   }
 }
 
@@ -217,7 +312,8 @@ export function spendAgentStartPermit(permit: AgentStartPermit | null | undefine
  * Refuse a start that the agent's stored access setting does not allow. Every
  * party the start names has to pass, as in the install-scope gate. Throws the
  * refusal every start road already translates for its reader
- * (`agentStartRefusalSentence`); else answers with the permit of this start.
+ * (`agentStartRefusalSentence`), or `AgentStartAccessUnreadableError` when a fact
+ * could not be read; else answers with the permit of this start.
  */
 export async function assertAgentStartAllowed(request: AgentStartRequest): Promise<AgentStartPermit> {
   await askTheSetting(request);
@@ -227,7 +323,8 @@ export async function assertAgentStartAllowed(request: AgentStartRequest): Promi
 }
 
 async function askTheSetting(request: AgentStartRequest): Promise<void> {
-  const template = request.template ?? (await readAgentTemplateById(request.templateId));
+  const template = request.template ?? (await readFact(true, () => readAgentTemplateById(request.templateId), null));
+  if (template?.agentAuthPolicyUnreadable) throw new AgentStartAccessUnreadableError();
   // No agent: the creation's own gate answers. No stored setting: see the header.
   if (!template?.agentAuthPolicy) return;
   const policy = template.agentAuthPolicy;
@@ -236,8 +333,10 @@ async function askTheSetting(request: AgentStartRequest): Promise<void> {
   const caller = typeof envelope?.actorType === "string" ? envelope : null;
 
   const { resolveStartProbeRoleHints } = await import("./frame-role-hints");
-  const ask = async (actor: PrimitiveActorContext): Promise<boolean> =>
-    (await decideAgentStart({ template, actor, roles: await resolveStartProbeRoleHints(actor, orgId), orgId })).allowed;
+  const ask = async (actor: PrimitiveActorContext): Promise<boolean> => {
+    const roles = await readFact(true, () => resolveStartProbeRoleHints(actor, orgId, { throwOnReadError: true }), {});
+    return (await decideAgentStart({ template, actor, roles, orgId, strict: true })).allowed;
+  };
 
   const people = new Set<string>();
   if (request.userId) people.add(request.userId);
@@ -275,7 +374,7 @@ async function askTheSetting(request: AgentStartRequest): Promise<void> {
     const allowed =
       scopeActor.organizationId === orgId &&
       (settingNames(policy, scopeActor) ||
-        (await reachThroughProject(template.id, scopeActor.projectGrants ?? [])) !== null);
+        (await reachThroughProject(template.id, scopeActor.projectGrants ?? [], true)) !== null);
     if (!allowed) await refuse(request, scopeActor.principalId, "system");
     return;
   }
@@ -301,14 +400,12 @@ function settingNames(policy: AgentAuthPolicy, actor: ActorContext): boolean {
   return policyAllows(policy, "execute", actor);
 }
 
-/** Read live. A failed read is not an administrator. */
+/** Read live. A failed read is the third outcome. */
 async function isPlatformAdminUser(userId: string): Promise<boolean> {
-  try {
-    const { readUserIsPlatformAdmin } = await import("@/lib/better-auth-db");
-    return await readUserIsPlatformAdmin(userId);
-  } catch {
-    return false;
-  }
+  return readFact(true, async () => {
+    const { readUserIsPlatformAdminStrict } = await import("@/lib/better-auth-db");
+    return readUserIsPlatformAdminStrict(userId);
+  }, false);
 }
 
 async function refuse(

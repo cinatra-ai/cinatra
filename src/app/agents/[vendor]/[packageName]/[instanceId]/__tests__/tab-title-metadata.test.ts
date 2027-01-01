@@ -34,6 +34,8 @@ vi.mock("@/lib/auth-session", () => ({
   getAuthSession: mocks.getAuthSession,
   isPlatformAdmin: mocks.isPlatformAdmin,
   resolveOrgRoleForSession: mocks.resolveOrgRoleForSession,
+  // The agent is read with the reader's role in the active organization.
+  resolveOrgRoleForUser: async () => "member" as const,
   resolveActorGrantsForUserInOrg: async () => ({ projectGrants: [], teamIds: [], orgRole: "member" as const }),
   signInRedirectTarget: mocks.signInRedirectTarget,
 }));

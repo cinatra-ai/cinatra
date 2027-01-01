@@ -29,7 +29,7 @@ const PEOPLE: Record<string, Person> = {
 };
 
 type Row = Record<string, unknown>;
-const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile, account, organization } = vi.hoisted(() => {
+const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile, account, organization, facts } = vi.hoisted(() => {
   // The canonical store opens its own connection; the driver under it is a double.
   process.env.SUPABASE_DB_URL = "postgres://made-up.invalid/none";
   process.env.BETTER_AUTH_SECRET = "a made-up secret of this test";
@@ -48,6 +48,8 @@ const { tables, signedIn, jobs, events, finishes, sent, reach, meanwhile, accoun
     // The state of the organization, and who is no longer in it.
     organization: { archivedAt: null as string | null, readable: true, left: "" },
     events: [] as { runId: string; event: Record<string, unknown> }[],
+    // The facts whose read fails now, and the facts that were read for a decision.
+    facts: { down: new Set<string>(), read: [] as string[] },
   };
 });
 
@@ -87,6 +89,11 @@ vi.mock("@/lib/better-auth-db", async (importOriginal) => ({
   readProjectGrantsForUser: async (id: string) => projectsOf(id),
   readOrgsWithTeamsForUser: async (id: string) => [{ id: PEOPLE[id]!.org, teams: teamsOf(id) }],
   readUserIsPlatformAdmin: async (id: string) => id === "platform administrator",
+  readUserIsPlatformAdminStrict: async (id: string) => {
+    facts.read.push("account");
+    if (facts.down.has("account")) throw new Error("connection lost");
+    return id === "platform administrator";
+  },
 }));
 vi.mock("@/lib/auth-session", async (importOriginal) => {
   const session = async () => ({ user: { id: signedIn.id, role: "user" }, session: { activeOrganizationId: PEOPLE[signedIn.id]!.org } });
@@ -98,10 +105,13 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
     isPlatformAdmin: () => false,
     resolveOrgRoleForSession: async () => PEOPLE[signedIn.id]!.orgRole,
     resolveOrgRoleForUser: async (org: string, id: string) => roleIn(org, id),
-    resolveActorGrantsForUserInOrg: async (id: string, org: string) =>
-      roleIn(org, id)
+    resolveActorGrantsForUserInOrg: async (id: string, org: string, _tx?: unknown, _grants?: unknown, opts: { throwOnReadError?: boolean } = {}) => {
+      if (opts.throwOnReadError) facts.read.push("memberships");
+      if (facts.down.has("memberships")) throw new Error("connection lost");
+      return roleIn(org, id)
         ? { orgRole: roleIn(org, id), teamIds: PEOPLE[id]!.teams, projectGrants: projectsOf(id) }
-        : { teamIds: [], projectGrants: [] },
+        : { teamIds: [], projectGrants: [] };
+    },
   };
 });
 vi.mock("@/lib/authz", async (importOriginal) => ({
@@ -239,6 +249,7 @@ vi.mock("../../../packages/agents/src/db", async () => {
 });
 
 import { withActorContext } from "@cinatra-ai/llm/actor-context";
+import { logAuditEvent } from "@/lib/authz";
 import { resolveA2AActorContext } from "@/app/api/a2a/actor-context-resolver";
 import { verifyA2AAccessToken } from "@/lib/a2a-auth";
 import { resolveRunCreationAuthority } from "@/lib/org-write/run-creation-authority";
@@ -338,6 +349,11 @@ const ROADS: Record<string, Road> = {
   },
 };
 
+const UNREADABLE = "Who may start this agent could not be read. Nothing was started. Try again.";
+/** The confirmation of a schedule has a sentence of its own for every start that may be tried again. */
+const tryAgain = (road: string) =>
+  road === "the confirmation of a schedule" ? "The schedule could not be armed just now \u2014 please try again." : UNREADABLE;
+
 /** One start, from a clean table: the answer, and what THIS start left behind. */
 async function start(road: string, person: string): Promise<{ answer: string | null; left: Left }> {
   signedIn.id = person;
@@ -370,6 +386,9 @@ async function launch(producer: string, person: string | null, more: Record<stri
 beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   finishes.now = false;
+  facts.down.clear();
+  facts.read.length = 0;
+  vi.mocked(logAuditEvent).mockClear();
   meanwhile.run = () => undefined;
   Object.assign(reach, { projects: [], role: "write" });
   Object.assign(organization, { archivedAt: null, readable: true, left: "" });
@@ -408,6 +427,53 @@ describe("the access set on an agent decides who starts it (cinatra#7093)", () =
     // A run that another run started belongs to the start of that run.
     runs()[0]!.parentRunId = "run-parent";
     expect(await triggerAgentRun({ runId, templateSlug: AGENT_ID })).toMatchObject({ ok: true });
+  });
+});
+
+describe("who may start the agent cannot be read", () => {
+  const denials = () => vi.mocked(logAuditEvent).mock.calls.filter(([event]) => event.decision === "denied");
+
+  const STATES_THE_ROLE = ["the page of a new run", "a run that waits for the Run button", "the preview of an agent in development", "the agent_run tool"];
+
+  it.each(Object.keys(ROADS).flatMap((road) => ["the stored setting", "the memberships", "the account"].map((fact) => [road, fact] as const)))(
+    "%s: %s cannot be read, and the next try starts",
+    async (road, fact) => {
+      const setting = policy([`team:${TEAM}`]);
+      agent().agentAuthPolicy = fact === "the stored setting" ? "{" : setting;
+      if (fact !== "the stored setting") facts.down.add(fact.slice(4));
+      // These ways state the platform role of the person, so they do not ask the account.
+      const statesTheRole = fact === "the account" && STATES_THE_ROLE.includes(road);
+      const started = { answer: null, left: ROADS[road]!.leaves ?? QUEUED };
+      expect(await start(road, "owner")).toEqual(statesTheRole ? started : { answer: tryAgain(road), left: NOTHING });
+      expect(denials()).toEqual([]);
+      facts.down.clear();
+      agent().agentAuthPolicy = setting;
+      expect(await start(road, "owner")).toEqual(started);
+    },
+  );
+
+  // red-first-pin: an agent without a setting starts on every way, and no fact about people is read for it
+  it("an agent without a setting starts on every way, and no fact about people is read for it", async () => {
+    for (const fact of ["memberships", "account"]) facts.down.add(fact);
+    for (const road of Object.keys(ROADS)) {
+      // The early look of the agent_run tool reads the memberships for every agent.
+      if (road === "the agent_run tool") continue;
+      Object.assign(agent(), { sourceType: "internal", agentUrl: null });
+      expect({ road, ...(await start(road, "organization member")) }).toEqual({ road, answer: null, left: ROADS[road]!.leaves ?? QUEUED });
+    }
+    expect(facts.read).toEqual([]);
+  });
+
+  it("the same card of a schedule can be confirmed again", async () => {
+    signedIn.id = "teammate";
+    runs().length = 0;
+    const schedule = { kind: "scheduled" as const, runAt: "2099-01-01T09:00", timezone: "UTC" };
+    const { token } = mintTriggerScheduleProposalToken({ templateId: AGENT_ID, userId: "teammate", orgId: ORG, schedule })!;
+    const confirm = async () => sentence(await confirmTriggerScheduleProposal({ userId: "teammate", orgId: ORG }, token));
+    agent().agentAuthPolicy = "{";
+    expect([await confirm(), runs().length]).toEqual([tryAgain("the confirmation of a schedule"), 0]);
+    agent().agentAuthPolicy = policy([`team:${TEAM}`]);
+    expect([await confirm(), runs().length]).toEqual([null, 1]);
   });
 });
 

@@ -1079,107 +1079,6 @@ async function seedCampaignTypes() {
 }
 
 // ---------------------------------------------------------------------------
-// Canonical blog fixtures (cinatra.objects)
-//
-// Populates a demo blog project + idea + post at the canonical
-// `@cinatra-ai/assets:blog-*` namespace so the assets browser, draft editor,
-// and auto-mapping dispatcher all have something to render on a clean
-// `cinatra setup dev` boot. Without these the blog screens would render empty.
-//
-// Idempotent: prior seed rows (source='seed-v62-blog') are wiped before
-// re-inserting. ID prefixes are stable so consumers can link reliably.
-// Owner: blog-pipeline-agent (the consumer of these types).
-//
-// This function seeds only blog objects. Accounts and contacts are not seeded
-// canonically here.
-// ---------------------------------------------------------------------------
-
-async function seedCanonicalBlogFixtures() {
-  console.log("Seeding canonical blog fixtures (cinatra.objects)…");
-
-  await q(`DELETE FROM cinatra.objects WHERE source = 'seed-v62-blog'`);
-
-  const projectId = "seed-v62-blog-project-acme-cloud";
-  const ideaId    = "seed-v62-blog-idea-multi-region-launch";
-  const postId    = "seed-v62-blog-post-multi-region-launch-overview";
-  const now = new Date().toISOString();
-
-  const defaultGenerationState = (msg) => ({
-    status: "idle",
-    message: msg,
-    updatedAt: now,
-  });
-
-  await q(
-    `INSERT INTO cinatra.objects
-       (id, type, parent_id, parent_type, data, source, owner_level, visibility)
-     VALUES ($1, $2, NULL, NULL, $3, 'seed-v62-blog', 'organization', 'organization')`,
-    [
-      projectId,
-      "@cinatra-ai/assets:blog-project",
-      JSON.stringify({
-        id: projectId,
-        name: "ACME Cloud — Engineering Blog",
-        companyUrl: "https://acme-cloud.example",
-        ideasPerTranscript: 1,
-        transcriptIds: [],
-        ideaGeneration:            defaultGenerationState("demo seed row"),
-        postGeneration:            defaultGenerationState("demo seed row"),
-        imageGeneration:           defaultGenerationState("demo seed row"),
-        wordpressDraftGeneration:  defaultGenerationState("demo seed row"),
-        linkedinDraftGeneration:   defaultGenerationState("demo seed row"),
-        createdAt: now,
-        updatedAt: now,
-      }),
-    ],
-  );
-
-  await q(
-    `INSERT INTO cinatra.objects
-       (id, type, parent_id, parent_type, data, source, owner_level, visibility)
-     VALUES ($1, $2, $3, $4, $5, 'seed-v62-blog', 'organization', 'organization')`,
-    [
-      ideaId,
-      "@cinatra-ai/assets:blog-idea",
-      projectId,
-      "@cinatra-ai/assets:blog-project",
-      JSON.stringify({
-        id: ideaId,
-        projectId,
-        transcriptId: "seed-v62-transcript-multi-region",
-        transcriptTitle: "ACME Cloud Multi-Region Launch — Engineering AMA",
-        title: "Multi-region scaling: what we learned in the first 90 days",
-        createdAt: now,
-      }),
-    ],
-  );
-
-  await q(
-    `INSERT INTO cinatra.objects
-       (id, type, parent_id, parent_type, data, source, owner_level, visibility)
-     VALUES ($1, $2, $3, $4, $5, 'seed-v62-blog', 'organization', 'organization')`,
-    [
-      postId,
-      "@cinatra-ai/assets:blog-post",
-      ideaId,
-      "@cinatra-ai/assets:blog-idea",
-      JSON.stringify({
-        id: postId,
-        ideaId,
-        projectId,
-        title: "Multi-region scaling: what we learned in the first 90 days",
-        excerpt:
-          "How ACME Cloud sharded its control plane across three regions without a downtime window, plus three concrete pitfalls we'd avoid next time.",
-        createdAt: now,
-        updatedAt: now,
-      }),
-    ],
-  );
-
-  console.log("  created 1 blog-project + 1 blog-idea + 1 blog-post (demo).");
-}
-
-// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
@@ -1513,7 +1412,6 @@ async function main() {
   await seedRbacGrants(orgMap, admin.id);
   const lists = await seedCrmData(orgMap, admin.id);
   await seedCampaignTypes();
-  await seedCanonicalBlogFixtures();
   await seedV64CanonicalDemo({ q, schema: "cinatra", orgAcmeId: orgMap["acme-group"] ?? "org-acme-group" });
   await seedDashboards(orgMap, admin.id);
   await seedLists(admin.id, lists);

@@ -186,6 +186,8 @@ function mockArchivedDependentOnlyScenario() {
 
 describe("ExtensionRegistry", () => {
   beforeEach(() => {
+    // As in a server: without a hook an uninstall that deletes fails.
+    setExtensionDataTeardownHook(() => {});
     extensionRegistry._resetForTesting();
     vi.clearAllMocks();
   });
@@ -414,14 +416,47 @@ describe("ExtensionRegistry", () => {
     });
     afterEach(() => setExtensionDataTeardownHook(null));
 
-    it("uninstall HARD-DELETE branch fires the data-teardown hook", async () => {
+    /** Uninstalls while the k-th deletion of the settings fails: the message or "done", and the steps in order. */
+    async function uninstallWhileFailing(failing: number) {
+      const steps: string[] = [];
       const handler = makeHandler("agent");
+      vi.mocked(handler.uninstall).mockImplementation(async () => { steps.push("agent"); });
       extensionRegistry.register(handler);
-      const ref = makeRef();
+      let deletions = 0;
+      setExtensionDataTeardownHook(() => {
+        steps.push("settings");
+        deletions += 1;
+        return { dataDeleted: deletions !== failing };
+      });
+      vi.mocked(transitionExtensionLifecycle).mockImplementation(async () => { steps.push("record"); return null; });
       mockNeverUsedNoDepScenario();
-      await extensionRegistry.uninstall("agent", ref, makeActor());
-      expect(handler.uninstall).toHaveBeenCalled();
-      expect(fired).toEqual([ref.packageName]);
+      const outcome = await extensionRegistry.uninstall("agent", makeRef(), makeActor()).then(() => "done", (error: Error) => error.message);
+      vi.mocked(transitionExtensionLifecycle).mockImplementation(async () => null);
+      return { outcome, steps };
+    }
+
+    it("uninstall HARD-DELETE branch fires the data-teardown hook before the install record goes, and once more after it", async () => {
+      expect(await uninstallWhileFailing(0)).toEqual({ outcome: "done", steps: ["agent", "settings", "record", "settings"] });
+    });
+
+    it("uninstall fails and keeps the install record when the first deletion of the settings fails", async () => {
+      const { outcome, steps } = await uninstallWhileFailing(1);
+      expect(outcome).toBe(`The stored settings of ${makeRef().packageName} could not be deleted. Uninstall it again.`);
+      expect(steps).toEqual(["agent", "settings"]);
+    });
+
+    it("uninstall fails and keeps the install record when no hook is wired", async () => {
+      extensionRegistry.register(makeHandler("agent"));
+      setExtensionDataTeardownHook(null);
+      vi.mocked(transitionExtensionLifecycle).mockClear();
+      mockNeverUsedNoDepScenario();
+      const outcome = await extensionRegistry.uninstall("agent", makeRef(), makeActor()).then(() => "done", (error: Error) => error.message);
+      expect(outcome).toBe(`The stored settings of ${makeRef().packageName} could not be deleted. Uninstall it again.`);
+      expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+    });
+
+    it("uninstall does not fail when only the second deletion of the settings fails: the install record is gone", async () => {
+      expect(await uninstallWhileFailing(2)).toEqual({ outcome: "done", steps: ["agent", "settings", "record", "settings"] });
     });
 
     it("uninstall ARCHIVE branch does NOT fire the data-teardown hook (config preserved for restore)", async () => {
@@ -477,7 +512,7 @@ describe("ExtensionRegistry", () => {
       extensionRegistry.register(handler);
       mockNeverUsedNoDepScenario();
       await extensionRegistry.uninstall("agent", makeRef(), makeActor());
-      expect(firedContexts).toEqual([undefined]);
+      expect(firedContexts).toEqual([undefined, undefined]);
     });
   });
 
@@ -1013,7 +1048,7 @@ describe("ExtensionRegistry", () => {
       const uninstallOrder = (handler.uninstall as ReturnType<typeof vi.fn>).mock
         .invocationCallOrder[0];
       expect(writeOrder).toBeLessThan(uninstallOrder);
-      expect(fired).toEqual([ref.packageName]);
+      expect(fired).toEqual([ref.packageName, ref.packageName]);
     });
 
     it("aborts the destroy when the provenance write fails (handler.uninstall + data-teardown never run)", async () => {

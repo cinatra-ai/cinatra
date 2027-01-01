@@ -172,7 +172,8 @@ this contract generalizes that shape to the assistant endpoint. Descriptor:
   "No events lost" is therefore scoped to the retention window, not claimed
   unconditionally.
 - **Terminal frames.** After a `RUN_FINISHED` or `RUN_ERROR` the server closes
-  the stream (`TERMINAL_EVENT_TYPES`).
+  the stream (`TERMINAL_EVENT_TYPES`). A terminal frame that a later
+  `RUN_STARTED` follows is not sent: the run went on, and the reader goes on with it.
 - **Transport errors are not run errors.** A dropped connection closes silently
   and is logged server-side; it does **not** synthesize a `RUN_ERROR` frame. The
   browser reconnects with its cached `Last-Event-ID`. `RUN_ERROR` means the run
@@ -335,7 +336,8 @@ read the way that road reads them, with the config
   the turn would freeze from its columns; frozen scopes always count. The route
   never claims or writes a row. A chat created inside a project does not get the
   project's layer yet, neither here nor in its turns: the chat page names no
-  project when the chat is created.
+  project when the chat is created. A project's layer counts, here and in a
+  turn, only while the person can read the project.
 - Window — `runWindowTurn` (`src/lib/lifecycle/run-window-turn.ts`): the actor
   that `requireRunWindowAccess(runId, "read")` resolves;
   `resolveUserContextForUserId(actor.userId, { activeOrganizationId:
@@ -351,8 +353,9 @@ changes with it in the same change.
 **One snapshot.** Within one request the route does each read once for each
 distinct input value, and both roads use that one result: the provider adapter
 (resolved as `runAssistantTurn` resolves it), the skill registration state, the
-external MCP tools (`resolveChatExternalMcpTools(provider, { surface: "chat" })`
-in `packages/llm/src/registry.ts`), the self-MCP catalog state (one read for
+external MCP tools (`resolveChatExternalMcpTools(provider, { surface: "chat" },
+call)` in `packages/llm/src/registry.ts`; one read for each distinct subject user
+and organization, who decide which registered servers are open), the self-MCP catalog state (one read for
 each distinct subject user, organization and platform role), the injected skill
 set (one read for each distinct `sessionId` value, absent included), and the
 skill delivery (one call for each distinct list of catalog skill ids). A state
@@ -406,9 +409,9 @@ today:
   migration of the delegated-chat admission snapshot;
 - the external MCP registry list: its once-per-process managed-endpoint sweep
   and the notification of that sweep;
-- an external MCP server reached directly (no catalog allowlist): the
-  connection-use audit and the credential resolution through the connection
-  service;
+- each registered external MCP server of the list: the connection-use audit;
+  for one reached directly (no catalog allowlist) also the credential
+  resolution through the connection service;
 - the skill delivery: the migration of a legacy skill row that has content but
   no source path;
 - the extension toolbox builders that `resolveChatExternalMcpTools` runs: what

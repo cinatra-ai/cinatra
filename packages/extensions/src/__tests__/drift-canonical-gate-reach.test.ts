@@ -98,6 +98,11 @@ const ALLOWED_FILES = [
   // change goes through `transitionExtensionLifecycle`; the stub stores what
   // the primitive passes. Never a real write.
   "src/lib/__tests__/made-up-extension-border-proof.test.ts",
+  // Default-row-only test (cinatra#8353) — the same fixture class: it holds the
+  // rows in memory behind the canonical store's functions (vi.mock), so the real
+  // dispatcher, lifecycle primitive and activation run above them. Every status
+  // change goes through the primitive. Never a real write.
+  "src/lib/__tests__/install-default-row-only.test.ts",
   // Static-bundle anchor lifecycle tests — mock the canonical-store writers
   // (incl. _internalUpdateInstalledExtensionStatus) in vi.mock fixtures to
   // exercise the uninstall TOMBSTONE path through the public primitive. They
@@ -114,6 +119,9 @@ const ALLOWED_FILES = [
   // real dispatcher, authorization and lifecycle primitive run above them. The
   // undo under test goes through the primitive; this file never really writes.
   "packages/agents/src/__tests__/supplied-install-undo.test.ts",
+  // One category connector (cinatra#7137) — the same fixture class: the rows are kept in memory
+  // behind the canonical store's functions, and every status change goes through the primitive.
+  "src/lib/__tests__/connector-category-roads.test.ts",
 ];
 
 function findFilesWithPattern(pattern: RegExp): string[] {
@@ -288,6 +296,12 @@ describe("canonical lifecycle status reachability guard", () => {
         // INSERTs are fixture seeding only; the writers touch assistant_audience
         // and assistant_pause, never installed_extension).
         "src/lib/__tests__/integration/assistant-audience-pause.integration.test.ts",
+        // Audience of a save (cinatra#7877): the same fixture class as the entry
+        // above. Its FIXTURE seeds live install rows with raw INSERTs into a
+        // database of its own, and changes or removes them there while the real
+        // save routes read whom the person may see. That database is dropped in
+        // afterAll; the code under test never writes installed_extension.
+        "src/lib/__tests__/outside-answer-audience.integration.test.ts",
         // Image tool integration test (cinatra#5559): its FIXTURE seeds the
         // install rows of an uploaded agent into the test's own schema, so the
         // real tool reads them. Nothing outside the test writes through it.

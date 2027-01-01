@@ -504,7 +504,7 @@ describe("cinatra#7457: reading an empty list again", () => {
 
   beforeEach(async () => {
     vi.doMock("@/lib/artifacts/run-artifact-materializer", () => ({ materializeRunArtifacts: async () => [] }));
-    vi.doMock("../run-produced-review-hold", () => ({ holdRunForProducedReview: async () => ({ held: false, reason: "no-review" }) }));
+    vi.doMock("../run-produced-review-hold", () => ({ isParkedOnProducedReview: vi.fn(() => false), holdRunForProducedReview: async () => ({ held: false, reason: "no-review" }) }));
     vi.spyOn(await import("../run-send-fence"), "writeFencedHitlGateArtifact").mockImplementation(async (gate) => {
       await storeGate(gate);
       Object.assign(world.gates[gate.reviewTaskId]!, { materializedAt: new Date().toISOString() });
@@ -603,6 +603,8 @@ describe("cinatra#7457: reading an empty list again", () => {
     age();
     await expectRefused(NO_LIST);
     expect(world.sent).toEqual([]);
+    const { isParkedOnProducedReview } = await import("../run-produced-review-hold");
+    expect(isParkedOnProducedReview).toHaveBeenCalled();
   });
 
   it("takes the host's mark off a schema when the verified node has no message text", async () => {
@@ -676,6 +678,108 @@ describe("cinatra#7457: reading an empty list again", () => {
     await act(async () => deliver());
     await waitFor(() => expect(card()?.textContent ?? "").toContain("Swan"));
     expect(world.sent).toEqual([RETRY]);
+  });
+
+  const swan = { id: "q-2", title: "Swan" };
+  const swans = (count: number) => Array.from({ length: count }, (_, i) => (i === 0 ? swan : { id: `q-${i + 2}`, title: `Quill ${i}` }));
+  const seeSwanOffered = async () => {
+    open();
+    await waitFor(() => expect(region()?.querySelector('[role="radio"]') ?? null, "the picker offers rows").not.toBeNull());
+    expect(region()!.textContent).toContain(swan.title);
+  };
+  const pickSwan = (title = swan.title, id = swan.id) => {
+    const selected = [{ id, title }];
+    return approveReviewTask(task, { approved: true, selected, userResponse: JSON.stringify({ selected }) });
+  };
+
+  it.each([
+    { what: "201 rows", candidates: swans(201) },
+    { what: "a row id of 129 characters", candidates: [swan, { id: "q".repeat(129), title: "Quill" }] },
+    { what: "a title of 2001 characters", candidates: [swan, { id: "q-3", title: "q".repeat(2001) }] },
+    { what: "a detail of 2001 characters", candidates: [{ ...swan, detail: "q".repeat(2001) }] },
+    { what: "more bytes than one frame holds", candidates: swans(181).map((quill, i) => (i === 0 ? quill : { ...quill, title: "\u20ac".repeat(2000) })) },
+    { what: "201 rows and one id twice", candidates: [...swans(200), swan] },
+    { what: "201 rows and a row that is no object", candidates: [...swans(200), "Quill"] },
+    { what: "201 rows and a row id that is no text", candidates: [...swans(200), { id: 7, title: "Quill" }] },
+    { what: "201 rows and a title that is no text", candidates: [...swans(200), { id: "q-999", title: 7 }] },
+    { what: "201 rows and a detail that is no text", candidates: [...swans(200), { id: "q-999", title: "Quill", detail: 7 }] },
+    { what: "one id twice", candidates: [swan, swan] },
+  ])("a list with $what shows the failed read, takes no pick and can be read again", async ({ candidates }) => {
+    await pause([{ candidates }, { candidates: [{ id: "q-7", title: "Heron" }] }]);
+    open();
+    await waitFor(() => expect(alertText()).toContain("This list could not be read."));
+    await expect(pickSwan()).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+    await nextPause(2, await pressTryAgain());
+    await waitFor(() => expect(region()?.querySelector('[role="radio"]') ?? null, "the list read again is offered").not.toBeNull());
+    expect(region()!.textContent).toContain("Heron");
+    expect(world.sent).toEqual([RETRY]);
+  });
+
+  it("a list that is too large takes no pick after the claim of its step is gone", async () => {
+    await pause([{ candidates: swans(201) }]);
+    delete world.claims["task-1"];
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    await expect(pickSwan()).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  it.each([
+    { source: "a list whose step claim is gone", rowsFrom: "candidates", claimGone: true },
+    { source: "a list named output", rowsFrom: "output", claimGone: false },
+    { source: "a list named stepNumber", rowsFrom: "stepNumber", claimGone: false },
+  ])("$source takes the pick of a shown row and no other", async ({ rowsFrom, claimGone }) => {
+    await pause([{ [rowsFrom]: rows.candidates }], true, { rowsFrom });
+    await seeSwanOffered();
+    if (claimGone) delete world.claims["task-1"];
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    await expect(pickSwan("Cygnet")).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+    await expect(pickSwan(swan.title, "q-999")).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+    expect(await pickSwan()).toEqual({ ok: true });
+    expect(world.sent).toEqual([JSON.stringify({ selected: [swan] })]);
+  });
+
+  // red-first-pin: a step that asks for no pick takes an empty answer to a list it could not read
+  it("a step that asks for no pick takes an empty answer to a list it could not read", async () => {
+    const steps = (compiled: Array<Record<string, unknown>>) =>
+      compiled.map((step) => (step.choice ? { ...step, choice: { ...(step.choice as object), minSelected: 0 } } : step));
+    await pause([{ candidates: [swan, swan] }], true, { steps });
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    expect(await approveReviewTask(task, { approved: true, selected: [], userResponse: JSON.stringify({ selected: [] }) })).toEqual({ ok: true });
+    expect(world.sent).toEqual([JSON.stringify({ selected: [] })]);
+  });
+
+  it.each([1, 201])("a record without the signed message offers no row of %i candidates", async (count) => {
+    await pause([], true, { noHistory: true, pendingApproval: { candidates: swans(count) } });
+    expect(world.gates[task]?.inputSchema).not.toHaveProperty(GATE_SIGNED_CHOICE_NODE);
+    open();
+    await waitFor(() => expect(alertText()).toContain("This list could not be read."));
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    await expect(pickSwan()).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  it("a record that marks the message of another step offers no row", async () => {
+    await pause([{ candidates: rows.candidates }]);
+    await seeSwanOffered();
+    world.gates[task]!.inputSchema![GATE_SIGNED_CHOICE_NODE] = "another_step";
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    await expect(pickSwan()).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+  });
+
+  // red-first-pin: a list of 200 rows takes the pick of a shown row
+  it("a list of 200 rows takes the pick of a shown row", async () => {
+    await pause([{ candidates: swans(200) }]);
+    await seeSwanOffered();
+    world.answer = () => ({ id: "done", contextId: CTX, status: { state: "completed" }, history: [] });
+    await expect(pickSwan("Cygnet")).rejects.toThrow(/not one of the step's rows/);
+    await expect(pickSwan(swan.title, "q-999")).rejects.toThrow(/not one of the step's rows/);
+    expect(world.sent).toEqual([]);
+    expect(await pickSwan()).toEqual({ ok: true });
+    expect(world.sent).toEqual([JSON.stringify({ selected: [swan] })]);
   });
 
   const row = { id: "q-2", title: "Swan" };

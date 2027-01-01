@@ -104,6 +104,49 @@ describe("unbound-thread resolution (cinatra#2642)", () => {
   });
 });
 
+describe("another request records the assistant between two lookups (cinatra#9008)", () => {
+  // One chat without an assistant, opened twice at nearly the same time: the first request
+  // records the default assistant while the second stands between its lookups.
+  it.each([
+    { by: "id", segment: THREAD_UUID, before: "the lookup by id" },
+    { by: "title", segment: "my-chat", before: "the lookup by title" },
+  ])("the chat still opens by its $by when the note lands in front of $before", async ({ by, segment }) => {
+    let bound = false;
+    const asked: string[] = [];
+    const inContainer = (way: string) => async () => {
+      asked.push(`container ${way}`);
+      return bound && way === by ? THREAD_UUID : null;
+    };
+    const unbound = (way: string) => async () => {
+      asked.push(`unbound ${way}`);
+      if (way === by) bound = true;
+      return null;
+    };
+    const r = await resolveChatRoute(
+      [vendor, slug, segment],
+      deps({
+        resolveThreadIdById: inContainer("id"),
+        resolveUnboundThreadIdById: unbound("id"),
+        resolveThreadIdBySlug: inContainer("title"),
+        resolveUnboundThreadIdBySlug: unbound("title"),
+      }),
+    );
+    expect(r).toMatchObject({ kind: "resolved", threadId: THREAD_UUID });
+    expect(asked.slice(-2)).toEqual([`unbound ${by}`, `container ${by}`]);
+  });
+
+  it("a route of another assistant asks each lookup once", async () => {
+    const byId = vi.fn(async () => null);
+    const bySlug = vi.fn(async () => null);
+    const r = await resolveChatRoute(
+      ["acme", "helper-assistant", THREAD_UUID],
+      deps({ resolveThreadIdById: byId, resolveThreadIdBySlug: bySlug }),
+    );
+    expect(r.kind).toBe("not-found");
+    expect([byId.mock.calls.length, bySlug.mock.calls.length]).toEqual([1, 1]);
+  });
+});
+
 describe("ordering (cinatra#2642 preserves #2589's id-precedence)", () => {
   it("the unbound ID lookup runs BEFORE the container slug lookup", async () => {
     // A legacy UUID-shaped title_slug in this container must NOT shadow the

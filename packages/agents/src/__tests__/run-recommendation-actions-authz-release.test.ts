@@ -526,10 +526,10 @@ describe("the settled reading — one mark per skill, derived from the run's own
     // manifest title — NOT its catalog `name`, which for these ids is the slug.
     getRunRecommendations.mockResolvedValue([
       {
-        skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
+        skillId: "@cinatra-ai/article-writing-skill:article-writing",
         skillRevisionId: "rev-b",
-        name: "blog-writing",
-        displayName: "Blog Writing Skill",
+        name: "article-writing",
+        displayName: "Article Writing Skill",
         score: 0.9,
         rank: 1,
         recommended: true,
@@ -548,7 +548,7 @@ describe("the settled reading — one mark per skill, derived from the run's own
     ]);
     readRunSelectedSkillRevisions.mockReturnValue([
       {
-        skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
+        skillId: "@cinatra-ai/article-writing-skill:article-writing",
         selectionSource: "recommended_confirmed",
       },
     ]);
@@ -563,11 +563,11 @@ describe("the settled reading — one mark per skill, derived from the run's own
     expect(state).toMatchObject({
       state: "confirmed",
       // The field is called `skillNames`; it now truthfully holds names.
-      skillNames: ["Blog Writing Skill"],
+      skillNames: ["Article Writing Skill"],
       decided: [
         {
-          skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
-          name: "Blog Writing Skill",
+          skillId: "@cinatra-ai/article-writing-skill:article-writing",
+          name: "Article Writing Skill",
           mark: "confirmed",
         },
         {
@@ -580,7 +580,7 @@ describe("the settled reading — one mark per skill, derived from the run's own
     // THE GRADED DEFECT, pinned as a negative: neither settled chip may print
     // the slug the catalog row carries.
     const settled = state.state === "confirmed" ? state.decided : [];
-    expect(settled.map((d) => d.name)).not.toContain("blog-writing");
+    expect(settled.map((d) => d.name)).not.toContain("article-writing");
     expect(settled.map((d) => d.name)).not.toContain("schedule-send");
     // The name join is NOT viewer-intersected — the decided summary is the set
     // THIS run resolved, exactly as the branch's own comment states.

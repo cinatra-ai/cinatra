@@ -18,7 +18,8 @@ import { triggerSchemaQueries } from "@/lib/trigger-schema"; // cinatra#2569 —
 import { triggerScheduleProposalSchemaQueries } from "@/lib/trigger-schedule-proposal-schema"; // cinatra#2569 — the two NET-NEW proposal tables, born in their leaf
 import { assistantRegistrySchemaQueries, assistantPauseSchemaQueries } from "@/lib/assistant-registry-schema";
 import { orgWriteSchemaQueries } from "@/lib/org-write-schema";
-import { extensionUpdateReadModelSchemaQueries, extensionCreationRequestSchemaQueries } from "@/lib/extension-update-read-model-schema"; import { connectorInstanceToolPolicySchemaQueries } from "@/lib/connector-instance-tool-policy-schema"; import { connectorInstanceServerSchemaQueries } from "@/lib/connector-instance-server-schema"; import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema"; import { connectorInstanceConfirmationPolicySchemaQueries } from "@/lib/connector-instance-confirmation-policy-schema"; import { connectorInstanceNativeInjectionSchemaQueries } from "@/lib/connector-instance-native-injection-schema"; import { reviewIslandGrantSchemaQueries } from "@/lib/review-island-grant-schema"; import { lentActionGrantSchemaQueries } from "@/lib/lent-action-grant-schema"; import { agentRunCreatedAtSchemaQueries, agentRunStartedBySchemaQueries, agentRunPauseClaimSchemaQueries, agentRunConnectorInstanceBindingSchemaQueries, agentRunPauseSendAliveSchemaQueries, agentRunExecutionSecondsLeftSchemaQueries, agentRunWaitingConversationSchemaQueries, agentRunOptionalStepFailureSchemaQueries, agentRunModelSchemaQueries } from "@/lib/agent-run-created-at-schema"; import { agentRunLifecycleMomentSchemaQueries } from "@/lib/agent-run-lifecycle-moment-schema"; import { memoryPromotionRequestSchemaQueries } from "@/lib/objects/memory-promotion-request-schema"; import { agentRunAssignmentScopeSchemaQueries, agentRunWriteConsentSchemaQueries } from "@/lib/assignment-scope"; import { agentAssignedContextSchemaQueries } from "@/lib/agent-assigned-context-schema"; import { agentTemplateRunGateSchemaQueries } from "@/lib/extension-grant-schema"; // cinatra#2754 — the island credential's NET-NEW single-use ledger, born in its leaf; the import RIDES this line because the file-size ratchet's ceiling may only shrink
+import { extensionUpdateReadModelSchemaQueries, extensionCreationRequestSchemaQueries } from "@/lib/extension-update-read-model-schema"; import { connectorInstanceToolPolicySchemaQueries } from "@/lib/connector-instance-tool-policy-schema"; import { connectorInstanceServerSchemaQueries } from "@/lib/connector-instance-server-schema"; import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema"; import { connectorInstanceConfirmationPolicySchemaQueries } from "@/lib/connector-instance-confirmation-policy-schema"; import { connectorInstanceNativeInjectionSchemaQueries } from "@/lib/connector-instance-native-injection-schema"; import { reviewIslandGrantSchemaQueries } from "@/lib/review-island-grant-schema"; import { lentActionGrantSchemaQueries } from "@/lib/lent-action-grant-schema"; import { everyNewProcess, type SchemaStatement, setupRecordSchemaQueries, agentRunCreatedAtSchemaQueries, agentRunStartedBySchemaQueries, agentRunPauseClaimSchemaQueries, agentRunConnectorInstanceBindingSchemaQueries, agentRunPauseSendAliveSchemaQueries, agentRunExecutionSecondsLeftSchemaQueries, agentRunWaitingConversationSchemaQueries, agentRunOptionalStepFailureSchemaQueries, agentRunModelSchemaQueries } from "@/lib/agent-run-created-at-schema"; import { agentRunLifecycleMomentSchemaQueries } from "@/lib/agent-run-lifecycle-moment-schema"; import { memoryPromotionRequestSchemaQueries } from "@/lib/objects/memory-promotion-request-schema"; import { agentRunAssignmentScopeSchemaQueries, agentRunWriteConsentSchemaQueries } from "@/lib/assignment-scope"; import { agentAssignedContextSchemaQueries } from "@/lib/agent-assigned-context-schema"; import { agentTemplateRunGateSchemaQueries } from "@/lib/extension-grant-schema"; // cinatra#2754 — the island credential's NET-NEW single-use ledger, born in its leaf; the import RIDES this line because the file-size ratchet's ceiling may only shrink
+import { agentRunOwnerSchemaQueries } from "@/lib/agent-run-created-at-schema";
 import { skillLifecycleSchemaQueries, skillEfficacySchemaQueries, skillBundleSchemaQueries, skillUploadConsentSchemaQueries, agentAssignedSkillsSchemaQueries, skillMatchRunContextDdl } from "@/lib/skill-lifecycle-schema";
 import { chatCaptureSchemaQueries } from "@/lib/chat-capture-schema";
 import {
@@ -39,10 +40,7 @@ import {
   skillCoOwnerConstraintQueries,
 } from "@/lib/co-owner-constraint-schema";
 
-type QueryInput = {
-  text: string;
-  values?: unknown[];
-};
+type QueryInput = SchemaStatement;
 
 type TableName =
   | "metadata"
@@ -218,6 +216,7 @@ function addConstraintIfAbsentSql(schemaName: string, table: string, constraint:
 export function buildCreateStoreSchemaQueries(schemaName: string): QueryInput[] {
   const queries: QueryInput[] = [
     { text: `CREATE SCHEMA IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"` },
+    ...setupRecordSchemaQueries(schemaName),
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."metadata" (key text PRIMARY KEY, value text NOT NULL)` },
     // Pre-structured-column schema detection and cleanup.
     // Worktree schemas created before the payload→structured-column migration have
@@ -678,33 +677,42 @@ END $$` },
     // Idempotent via ON CONFLICT DO NOTHING. Re-runs are no-ops on already-
     // migrated deployments. The legacy tables are NOT dropped here — Wave F
     // does that after the generic API has switched all readers.
+    everyNewProcess(
     { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."extension_co_owners"
                (resource_kind, resource_id, user_id, granted_by, granted_at)
              SELECT 'agent_run', run_id, user_id, granted_by, granted_at
              FROM "${schemaName.replaceAll('"', '""')}"."run_co_owners"
              ON CONFLICT DO NOTHING` },
+    ),
+    everyNewProcess(
     { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."extension_co_owners"
                (resource_kind, resource_id, user_id, granted_by, granted_at)
              SELECT 'skill_package', package_id, user_id, granted_by, granted_at
              FROM "${schemaName.replaceAll('"', '""')}"."skill_package_co_owners"
              ON CONFLICT DO NOTHING` },
+    ),
+    everyNewProcess(
     { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."extension_co_owners"
                (resource_kind, resource_id, user_id, granted_by, granted_at)
              SELECT 'skill', skill_id, user_id, granted_by, granted_at
              FROM "${schemaName.replaceAll('"', '""')}"."skill_co_owners"
              ON CONFLICT DO NOTHING` },
+    ),
     // Agent-run policies live in the columnar agent_runs.auth_policy (text
     // JSON). Backfill into the polymorphic table; the column stays for
     // back-compat readers until Wave F.
+    everyNewProcess(
     { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."extension_access_policy"
                (resource_kind, resource_id, policy)
              SELECT 'agent_run', id, auth_policy::jsonb
              FROM "${schemaName.replaceAll('"', '""')}"."agent_runs"
              WHERE auth_policy IS NOT NULL AND auth_policy <> ''
              ON CONFLICT DO NOTHING` },
+    ),
     // Skill-package + skill policies live inside their respective payload
     // JSON blobs. Extract accessPolicy + installedByUserId (skill_packages
     // only) when present.
+    everyNewProcess(
     { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."extension_access_policy"
                (resource_kind, resource_id, policy, installed_by_user_id)
              SELECT
@@ -717,6 +725,8 @@ END $$` },
                AND (payload::jsonb->'accessPolicy') IS NOT NULL
                AND (payload::jsonb->'accessPolicy') <> 'null'::jsonb
              ON CONFLICT DO NOTHING` },
+    ),
+    everyNewProcess(
     { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."extension_access_policy"
                (resource_kind, resource_id, policy)
              SELECT
@@ -728,6 +738,7 @@ END $$` },
                AND (payload::jsonb->'accessPolicy') IS NOT NULL
                AND (payload::jsonb->'accessPolicy') <> 'null'::jsonb
              ON CONFLICT DO NOTHING` },
+    ),
 
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."notifications" (id text PRIMARY KEY, payload text NOT NULL)` },
     // Typed columns for the Postgres-backed notifications layer.
@@ -873,7 +884,9 @@ $body$` },
     // ACTIVATE the marker — arms the fence so a fresh install is born-cutover.
     // Idempotent (singleton PK). Not a chat_threads write, so the fence never
     // blocks it.
+    everyNewProcess(
     { text: `INSERT INTO "${schemaName.replaceAll('"', '""')}"."assistant_cutover_marker" (id) VALUES (true) ON CONFLICT (id) DO NOTHING` },
+    ),
     ...assistantThreadSchemaQueries(schemaName), ...assistantTurnSkillDeliverySchemaQueries(schemaName), // structured assistant threads + turns (cinatra#1037 P2a), additive; + the per-turn skill-delivery record (cinatra#2240, FK -> assistant_turns so it MUST follow), additive bootstrap DDL, no numbered migration
     ...assistantHandleSchemaQueries(schemaName), // assistant handle registry (cinatra#1037 P1.2/P5.1) + origin/package_name (#1874 W1), additive — mirrors core__0046/0065
     ...assistantRegistrySchemaQueries(schemaName), // assistant audience + tag-alias registry (cinatra#1874 W1), additive — mirrors core__0065
@@ -1052,11 +1065,13 @@ END $$` },
   END IF;
 END $$`,
     },
+    everyNewProcess(
     {
       text: `UPDATE "${schemaName.replaceAll('"', '""')}"."metadata"
   SET key = 'source_config:asset-blog'
   WHERE key = 'source_config:content-blog'`,
     },
+    ),
     // agent_templates, agent_versions, agent_runs for @cinatra/agent-builder
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."agent_templates" (
       id text PRIMARY KEY,
@@ -1314,6 +1329,7 @@ END $$`,
       excluded boolean NOT NULL DEFAULT false
     )` },
     { text: `CREATE INDEX IF NOT EXISTS agent_run_hitl_prompts_run_id_agent_idx ON "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" (run_id, agent_id)` },
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS answered_by text` },
     // submitted_values jsonb: structured renderer payload for HITL submission trail
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS submitted_values jsonb` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_run_hitl_prompts" ADD COLUMN IF NOT EXISTS schema_snapshot jsonb` },
@@ -1402,9 +1418,11 @@ END $$`,
     // BEFORE we tighten the CHECK constraint. Idempotent: the WHERE clause
     // is a no-op on fresh deployments where no 'third-party' rows ever
     // existed.
+    everyNewProcess(
     { text: `UPDATE "${schemaName.replaceAll('"', '""')}"."agent_run_skills_used"
              SET skill_kind = 'installed'
              WHERE skill_kind = 'third-party'` },
+    ),
     // Drop the legacy CHECK constraint when present, then add the narrower
     // one. Idempotent across re-runs: both arms gate on
     // information_schema.table_constraints so each transition is a no-op
@@ -1520,12 +1538,16 @@ END $$`,
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS source_type text NOT NULL DEFAULT 'agent_builder'` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS source_id text` },
     { text: `CREATE INDEX IF NOT EXISTS agent_runs_source_lookup_idx ON "${schemaName.replaceAll('"', '""')}"."agent_runs" (source_type, source_id, created_at DESC)` },
+    everyNewProcess(
     { text: `UPDATE "${schemaName.replaceAll('"', '""')}"."agent_runs" SET title = input_params::jsonb ->> '__agent_run_name' WHERE title IS NULL AND input_params::jsonb ? '__agent_run_name'` },
+    ),
     // Remove the system:* agent templates (scrape/research/enrichment packages
     // archived) that older builds seeded. Nothing seeds them any more: a seed
     // INSERT runs after every structural statement (see the end of this
     // function), so a seed here would come back after this DELETE.
+    everyNewProcess(
     { text: `DELETE FROM "${schemaName.replaceAll('"', '""')}"."agent_templates" WHERE id IN ('system:scrape', 'system:research', 'system:enrichment')` },
+    ),
     // agent_template_versions: immutable per-save snapshots with semver + diff support
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."agent_template_versions" (
       id text PRIMARY KEY,
@@ -1579,6 +1601,7 @@ END $$`,
     ...agentRunWaitingConversationSchemaQueries(schemaName), ...agentRunOptionalStepFailureSchemaQueries(schemaName), ...agentRunModelSchemaQueries(schemaName), // cinatra#5989: a waiting run's paused conversation, encrypted (core__0144). cinatra#6415: the tolerated failures of a run's optional steps (core__0149). cinatra#6978: the models a run keeps.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS launch_producer text` }, // launch_producer (cinatra#3450, epic #3248): WHAT STARTED THE RUN — the producer key the launch fence received, from the inventory RUN_PRODUCERS records — so a run's record names its origin instead of leaving a child run attested with a task and an attempt only. Stamped ONCE at creation from the key every product road already hands the fence, never inferred from another column, never backfilled and never updated; NULL on a pre-migration row reads as a start nobody wrote down. NOT a trigger record: the ABSENCE of an agent_run_triggers row is the shipped signal for "no schedule chosen yet", so a row written at launch would skip the schedule step for everyone. It takes a LINE OF ITS OWN for the same reason the anchor below does — extending a line that already carries an ADD COLUMN reads to the schema-migration gate as a column REMOVED from the idempotent DDL, and this change removes nothing. The parity suite pins this statement against the drizzle declaration and the migration. Operator-upgrade twin = migrations/core/core__0107.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS launch_scope_anchor jsonb` }, // launch_scope_anchor (cinatra#2809, epic #2806): the IMMUTABLE vantage the run was LAUNCHED from, which decides its ONE canonical address; absent / malformed resolves to unanchored and the flat bare route, with no backfill and no inference from another column. Written INLINE rather than in a shared builder beside the rule: a new leaf module would enter four LOCKED route graphs (every route reaches this DDL owner) whose module counts may only ever shrink. It takes a LINE OF ITS OWN rather than riding the composition line above, because extending a line that already carries an ADD COLUMN reads to the schema-migration gate as a column REMOVED from the idempotent DDL, and this change removes nothing; the file's line ceiling is paid instead by the stray second blank line dropped further down. The parity suite pins this statement against its assistant_threads twin and the migration. Operator-upgrade twin = migrations/core/core__0102.
+    ...agentRunOwnerSchemaQueries(schemaName), // cinatra#7661: whom a run belongs to and its second limit, fixed at its creation (core__0172).
     // Per-scope role_grant store. Subject
     // is always a user. Scope is one of user/team/organization/
     // workspace/project. Idempotent CREATE TABLE — no legacy rows exist
@@ -2175,6 +2198,7 @@ $body$` },
     // agentAuthPolicy on agent_templates: template-level default policy (JSON-as-text; nullable = use DEFAULT_AGENT_AUTH_POLICY).
     // authPolicy on agent_runs: per-run override (JSON-as-text; nullable = use template's agentAuthPolicy or DEFAULT_AGENT_AUTH_POLICY).
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS agent_auth_policy text` },
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS installed_for jsonb` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS auth_policy text` },
     // Interaction axis (#1037 P1): agent_kind ('assistant'|'executor', default 'executor', ORTHOGONAL to `type`) + typed assistant_config sidecar; invariant CHECKs (assistant⇒config, executor⇒none). Shape + write-time twin in src/lib/assistant-config.ts; transformational half in migration core__0019.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS agent_kind text NOT NULL DEFAULT 'executor', ADD COLUMN IF NOT EXISTS assistant_config text` },
@@ -2200,7 +2224,9 @@ $body$` },
     // agent_runs.org_id NOT NULL. Drops legacy NULL rows (PoC mode, no prod data
     // preservation) then SET NOT NULL. Order matters (DELETE before ALTER — PG
     // rejects SET NOT NULL with NULL rows) and both are idempotent no-ops after.
+    everyNewProcess(
     { text: `DELETE FROM "${schemaName.replaceAll('"', '""')}"."agent_runs" WHERE org_id IS NULL` },
+    ),
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ALTER COLUMN org_id SET NOT NULL` },
     // Backfill NULL package_name rows with deterministically-unique
     // values then enforce NOT NULL. Unconditional templateId suffix guarantees uniqueness
@@ -2215,12 +2241,14 @@ $body$` },
     // LOWER + REGEXP_REPLACE on creator_id/id, mixed-case better-auth user ids
     // ("Vqp7kZ9...") would produce package names that fail the manifest
     // round-trip and 502 against the catch-all proxy.
+    everyNewProcess(
     { text: `UPDATE "${schemaName.replaceAll('"', '""')}"."agent_templates"
        SET package_name = '@user-' ||
                           REGEXP_REPLACE(LOWER(COALESCE(creator_id::text, 'unknown')), '[^a-z0-9-]+', '-', 'g') || '/' ||
                           REGEXP_REPLACE(LOWER(COALESCE(name, 'untitled')), '[^a-z0-9-]+', '-', 'g') || '-' ||
                           REGEXP_REPLACE(LOWER(id::text), '[^a-z0-9-]+', '-', 'g')
        WHERE package_name IS NULL` },
+    ),
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ALTER COLUMN package_name SET NOT NULL` },
     // Objects scope columns + project_co_owners join table.
     // Objects has NO Drizzle binding by deliberate design (raw-SQL store at
@@ -2234,7 +2262,9 @@ $body$` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."objects" ADD COLUMN IF NOT EXISTS visibility text NOT NULL DEFAULT 'organization'` },
     // Backfill owner_id from org_id for any pre-existing rows. Idempotent:
     // once SET NOT NULL succeeds the WHERE filter matches zero rows.
+    everyNewProcess(
     { text: `UPDATE "${schemaName.replaceAll('"', '""')}"."objects" SET owner_id = org_id WHERE owner_id IS NULL AND org_id IS NOT NULL` },
+    ),
     { text: `CREATE INDEX IF NOT EXISTS objects_owner_idx ON "${schemaName.replaceAll('"', '""')}"."objects" (owner_level, owner_id)` },
     // objects.project_id. This ONE
     // column covers BOTH objects AND artifacts: artifacts are objects rows of
@@ -2802,6 +2832,7 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$` },
     // Idempotent: only updates rows where origin IS NULL and package_name IS NOT NULL.
     // Guarded by column existence check: structured-column schemas have package_name;
     // payload-format schemas (worktree copies) do not and are skipped safely.
+    everyNewProcess(
     { text: `DO $$ BEGIN
   IF EXISTS (
     SELECT 1 FROM information_schema.columns
@@ -2824,8 +2855,10 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$` },
     WHERE package_name IS NOT NULL AND origin IS NULL AND agent_kind IS DISTINCT FROM 'assistant';
   END IF;
 END $$` },
+    ),
     // Step 5: Grandfather backfill — existing skill_packages rows are public.
     // Idempotent: only updates rows where origin IS NULL and payload contains packageName.
+    everyNewProcess(
     { text: `UPDATE "${schemaName.replaceAll('"', '""')}"."skill_packages"
     SET origin = jsonb_build_object(
       'packageName', payload::jsonb->>'packageName',
@@ -2836,6 +2869,7 @@ END $$` },
       'registryUrl', 'https://registry.cinatra.ai'
     )
     WHERE origin IS NULL AND payload IS NOT NULL AND payload::jsonb->>'packageName' IS NOT NULL` },
+    ),
     // agent_templates ownership tier (owner_level + owner_id).
     // Backfill makes existing rows organization-owned; new installs land via
     // installRegistryPackageAtScope with the picker's chosen scope.
@@ -2856,7 +2890,9 @@ END $$` },
     // dedicated 'unassigned' sentinel and document its semantics. Until then
     // any reader that encounters owner_id='' MUST treat it the same as
     // legacy NULL-org rows (no implicit access).
+    everyNewProcess(
     { text: `UPDATE "${schemaName.replaceAll('"', '""')}"."agent_templates" SET owner_level = 'organization', owner_id = COALESCE(org_id, '') WHERE owner_level IS NULL` },
+    ),
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS obo_ceiling text` }, // additive nullable JSON-as-text OBO scope-ceiling; written at run creation, re-derived + containment-checked at mint (fail closed). Pre-existing rows backfilled by migrations/core/core__0017_backfill-agent-run-obo-ceiling.mjs (fresh installs ledger-fake it).
     // usage_events provider-routing telemetry.
     // requested_provider: what cinatra_llm.preferredProvider asked for (NULL when no preference).
@@ -3036,17 +3072,21 @@ END $$` },
     // Add nullable slug + identity columns
     // -------------------------------------------------------------------
     { text: `ALTER TABLE public."team" ADD COLUMN IF NOT EXISTS slug text` },
+    everyNewProcess(
     {
       text: `UPDATE public."team" SET slug = "${schemaName.replaceAll('"', '""')}"._normalize_slug(name)
               WHERE slug IS NULL OR slug = ''`,
     },
+    ),
 
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."projects" ADD COLUMN IF NOT EXISTS slug text` },
+    everyNewProcess(
     {
       text: `UPDATE "${schemaName.replaceAll('"', '""')}"."projects"
                 SET slug = "${schemaName.replaceAll('"', '""')}"._normalize_slug(name)
               WHERE slug IS NULL OR slug = ''`,
     },
+    ),
 
     {
       text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."skill_packages"
@@ -3062,6 +3102,7 @@ END $$` },
     // Backfill: legacy rows lack identity, but Recreate Library will wipe them.
     // Use 'user-authored' source_kind so the vendor-required CHECK doesn't
     // need backfilled vendor/package columns (NOT VALID also handles this).
+    everyNewProcess(
     {
       text: `UPDATE "${schemaName.replaceAll('"', '""')}"."skill_packages" SET
         owner_scope   = COALESCE(owner_scope, 'workspace'),
@@ -3069,8 +3110,10 @@ END $$` },
         source_kind   = COALESCE(source_kind, 'user-authored'),
         skill_slug    = COALESCE(skill_slug, id)`,
     },
+    ),
 
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS first_run_at timestamptz` },
+    everyNewProcess(
     {
       text: `UPDATE "${schemaName.replaceAll('"', '""')}"."agent_templates" t SET first_run_at = sub.min_created
               FROM (SELECT template_id, MIN(created_at) AS min_created
@@ -3078,6 +3121,7 @@ END $$` },
                      GROUP BY template_id) sub
              WHERE t.id = sub.template_id AND t.first_run_at IS NULL`,
     },
+    ),
 
     // -------------------------------------------------------------------
     // Pure-SQL de-collision (per-scope)
@@ -3199,6 +3243,7 @@ END $$` },
     // writer inserting a duplicate between them during a rolling deploy —
     // accepted (the auth-session.ts ordering guard keeps the expected dedup
     // count at 0).
+    everyNewProcess(
     {
       text: `DO $body$
         DECLARE deleted_count integer;
@@ -3228,6 +3273,7 @@ END $$` },
           END IF;
         END $body$`,
     },
+    ),
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS member_org_user_uniq ON public."member" ("organizationId", "userId")` },
 
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."projects" ALTER COLUMN slug SET NOT NULL` },
@@ -3627,8 +3673,8 @@ END $$` },
       PRIMARY KEY (api_key_fingerprint, environment, catalog_skill_id, anthropic_version, lease_id)
     )` },
     { text: `CREATE INDEX IF NOT EXISTS anthropic_skill_lease_skill_idx ON "${schemaName.replaceAll('"', '""')}"."anthropic_skill_lease" (api_key_fingerprint, environment, anthropic_skill_id)` },
-    { text: `CREATE INDEX IF NOT EXISTS anthropic_skill_lease_expires_idx ON "${schemaName.replaceAll('"', '""')}"."anthropic_skill_lease" (expires_at)` }, ...skillBundleSchemaQueries(schemaName), ...skillUploadConsentSchemaQueries(schemaName), // cinatra#2088 bundle authority + cinatra#2092 S5 consent ledger / reconcile outbox — spread HERE: needs skill_revisions (above) AND anthropic_skill_sync (just created)
-
+    { text: `CREATE INDEX IF NOT EXISTS anthropic_skill_lease_expires_idx ON "${schemaName.replaceAll('"', '""')}"."anthropic_skill_lease" (expires_at)` },
+    ...skillBundleSchemaQueries(schemaName), ...skillUploadConsentSchemaQueries(schemaName), // cinatra#2088 bundle authority + cinatra#2092 S5 consent ledger / reconcile outbox — spread HERE: needs skill_revisions (above) AND anthropic_skill_sync (just created)
     // authoring_step_artifacts — linkage from a committed ledger step to every
     // artifact representation it emitted. FK ON DELETE CASCADE so a ledger
     // rollback also unlinks. No FK on artifact_id: object lifecycle is owned
@@ -4044,15 +4090,15 @@ END $$` },
     )` },
     { text: `CREATE INDEX IF NOT EXISTS webhook_secret_bindings_site_idx ON "${schemaName.replaceAll('"', '""')}"."webhook_secret_bindings" (site_id)` },
     { text: `CREATE UNIQUE INDEX IF NOT EXISTS webhook_secret_bindings_active_uniq ON "${schemaName.replaceAll('"', '""')}"."webhook_secret_bindings" (vendor, slug, hook, site_id) WHERE revoked_at IS NULL` },
-    // webhook_outbound_dead_letter: the DURABLE dead-letter record for the
-    // host-owned OUTBOUND delivery engine (cinatra#341). The
-    // WEBHOOK_OUTBOUND_DELIVERY dispatcher arm writes one row on a `permanent`
-    // classification OR exhausted `attempts` on a `retryable` result — the
-    // durability the pre-#341 fire-and-forget assistant-webhook path lacked.
-    // payload_digest is a sha256 hex (NEVER the raw payload/secret); target_url
-    // is stored origin+pathname only (query + userinfo stripped). The UNIQUE
-    // (event_kind, message_id) index makes the writer's ON CONFLICT DO NOTHING
-    // insert idempotent. Migration parity: core__0010.
+    // webhook_outbound_dead_letter: the record of failed deliveries of the
+    // outgoing webhook job (cinatra#341). The job and the writer of this table
+    // are gone, so nothing writes or reads it. The table goes in a later change
+    // with its own migration (cinatra#7960).
+    // payload_digest is a sha256 hex (never the raw payload or secret);
+    // target_url is stored origin and path only.
+    // The UNIQUE (event_kind, message_id) index kept a repeated write from
+    // adding a second row.
+    // Migration parity: core__0010.
     { text: `CREATE TABLE IF NOT EXISTS "${schemaName.replaceAll('"', '""')}"."webhook_outbound_dead_letter" (
       id             bigserial PRIMARY KEY,
       event_kind     text NOT NULL,
