@@ -52,6 +52,10 @@ const tool: Events = [
   { type: "TOOL_CALL_START", toolCallId: "t1", toolCallName: "web_search" },
   { type: "TOOL_CALL_END", toolCallId: "t1" },
 ];
+/** A card that stands at its step. The list names a kind of card that it does not know. */
+const card: Events = [...tool, { type: "DATA_PART", toolCallId: "t1", data: { viewType: "a_card" } } as unknown as AgUiEvent];
+const blank: Events = [started, { type: "TEXT_MESSAGE_START", messageId: "m1" }, { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: " \n" }];
+const endedWithoutWords: Events = [started, { type: "RUN_FINISHED", threadId: "th1", runId: "r1" }];
 const endedBadly: Events = [started, { type: "RUN_ERROR", threadId: "th1", runId: "r1", message: "The assistant failed." }];
 
 const named = { "X-Cinatra-Run-Id": "r1" };
@@ -89,6 +93,14 @@ const CASES: Array<{
   { name: "the log has a part, and its reading breaks", replies: [gives([], named), breaksAfter(part)], asks: ["turn", "log r1"], reads: "Hello" },
   { name: "the log has only the start", replies: [gives([], named), gives([started])], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "the log has a tool call and no words", replies: [gives([], named), breaksAfter(tool)], asks: ["turn", "log r1"], reads: `error: ${error}` },
+  { name: "the log has white space and no words", replies: [gives([], named), gives(blank)], asks: ["turn", "log r1"], reads: `error: ${error}` },
+  {
+    name: "the log has a card at a step and no words", replies: [gives([], named), gives(card)], asks: ["turn", "log r1"],
+    // With several assistants the list draws no card of a step, also in a finished answer.
+    reads: { one: `error: ${error} + card: This assistant view (a_card) can’t be displayed on this surface.`, several: `error: ${error}` },
+  },
+  // The answer is over, and it has no words. A stream that reaches the page shows the same.
+  { name: "the log says that the answer ended without words", replies: [gives([], named), gives(endedWithoutWords)], asks: ["turn", "log r1"], reads: { one: "an empty message", several: "no message" } },
   { name: "the log is gone", replies: [gives([], named), gives([])], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "the server does not let this person read it", replies: [gives([], named), refuses(404)], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "no network for the log: the turn is not asked again", replies: [gives([], named), noNetwork], asks: ["turn", "log r1"], reads: `error: ${error}` },
@@ -125,20 +137,20 @@ const view = (messages: UiMessage[], isSlackMode: boolean): ChatMessagesViewProp
   widgetRefreshKey: 0, onActiveGateChange: () => {}, pendingExternalHandle: null, typingIndicators: new Map(), chatViews: {},
 });
 
-/** The words and the error that the list draws, in their order on the page. */
+/** The words, the errors and the cards that the list draws, in their order on the page. */
 function readPage(messages: UiMessage[], several: boolean): string {
   if (messages.length === 0) return "no message";
   expect(messages).toHaveLength(1);
   const { container, unmount } = render(<ChatMessagesView {...view(messages, several)} />);
-  const drawn = [...container.querySelectorAll("[data-embed-content], [data-chat-error-card] p + p")].map((element) =>
-    `${element.matches("p") ? "error: " : ""}${element.textContent?.trim()}`);
+  const drawn = [...container.querySelectorAll("[data-embed-content], [data-chat-error-card] p + p, [data-view-type]")].map((element) =>
+    `${element.matches("p") ? "error: " : element.matches("[data-view-type]") ? "card: " : ""}${element.textContent?.trim()}`);
   unmount();
   return drawn.join(" + ") || "an empty message";
 }
 
 describe("a turn whose stream gives no event (cinatra#7964)", () => {
   it.each([{ layout: "one", several: false }, { layout: "several", several: true }] as const)(
-    "shows the answer from its log or an error, and never an empty message: $layout",
+    "shows what its log gives, or an error: $layout",
     async ({ layout, several }) => {
       vi.useFakeTimers();
       const found: unknown[] = [];
