@@ -35,7 +35,7 @@ import {
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
 import { suppliedEntryNameRefusal } from "@cinatra-ai/extension-types";
-import { readZipBytes } from "./zip-helpers";
+import { readZipEntries } from "./zip-helpers";
 import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
 import { scanOasForInstallFindings } from "./validate-oas-runtime-invariants";
@@ -178,10 +178,11 @@ export async function importAgentTemplateCore(
   const effectiveOrgId =
     options?.orgId ?? agentTemplateIdentityClaimOrgToRecord(claim, options?.orgId);
   const zipBuf = Buffer.from(zipBase64, "base64");
-  // cinatra#6311: an archive has one entry per file. Every entry name is brought
-  // to its normal form here, before anything is read or staged, and all that
-  // follows reads this one map: the `package.json` whose name is checked is the
-  // `package.json` that is staged. Two entries of one normal form refuse the
+  // cinatra#6311: an archive has one entry per file. The name of every entry,
+  // folders and links too, is brought to its normal form and checked here, before
+  // anything is left out, read or staged, and all that follows reads this one
+  // map: the `package.json` whose name is checked is the `package.json` that is
+  // staged. Two entries of one normal form refuse the
   // archive; so do two names that the file system of the staging does not tell
   // apart (see below). A name that could leave the package
   // directory is refused by the rule of the other supplied roads. The files read
@@ -189,20 +190,22 @@ export async function importAgentTemplateCore(
   // import check too, sees the same ones.
   const readByName = [OAS_ARCHIVE_ENTRY, "package.json", "manifest.json", "agent.json"];
   const members = new Map<string, Buffer>();
-  for (const [entryName, content] of readZipBytes(zipBuf)) {
-    if (entryName.endsWith("/")) continue;
+  const names = new Set<string>();
+  for (const { name: entryName, isLink, content } of readZipEntries(zipBuf)) {
     const name = posix.normalize(entryName);
     const refusal =
       suppliedEntryNameRefusal(entryName) ??
       (name === "." ? `entry ${JSON.stringify(entryName)} names no file` : null);
     if (refusal) throw new Error(`Invalid archive: ${refusal}.`);
-    if (members.has(name)) {
+    if (names.has(name)) {
       throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} names a file the archive already carries.`);
     }
     if (name !== entryName && readByName.includes(name)) {
       throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} must be written as ${JSON.stringify(name)}.`);
     }
-    members.set(name, content);
+    names.add(name);
+    // Only now is an entry left out: a folder holds nothing, and a link holds a path, not the file.
+    if (!isLink && !entryName.endsWith("/")) members.set(name, content);
   }
   const textOf = (name: string) => members.get(name)?.toString("utf8");
 

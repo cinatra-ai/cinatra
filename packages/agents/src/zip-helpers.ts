@@ -66,19 +66,22 @@ export function readZipFiles(buf: Buffer): Map<string, string> {
   return new Map([...readZipBytes(buf)].map(([name, data]) => [name, data.toString("utf8")]));
 }
 
+/** One entry of an archive's directory: a file, a folder or a link. */
+export type ZipEntry = { name: string; isLink: boolean; content: Buffer };
+
 /**
- * The members of an archive byte for byte. Nothing is unpacked here, so a compressed
+ * Every entry of an archive's directory, byte for byte. Nothing is unpacked here, so a compressed
  * member refuses the whole archive instead of passing on its packed bytes.
- * A symlink member is left out: its content is a path, not the file.
- * Two members of one name refuse the archive: the map would keep only the last.
+ * One name that stands twice refuses the archive, whatever the two entries are.
  */
-export function readZipBytes(buf: Buffer): Map<string, Buffer> {
-  const result = new Map<string, Buffer>();
+export function readZipEntries(buf: Buffer): ZipEntry[] {
+  const entries: ZipEntry[] = [];
+  const names = new Set<string>();
   let eocdOffset = -1;
   for (let i = buf.length - 22; i >= 0; i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { eocdOffset = i; break; }
   }
-  if (eocdOffset < 0) return result;
+  if (eocdOffset < 0) return entries;
   const numEntries = buf.readUInt16LE(eocdOffset + 10);
   const centralDirOffset = buf.readUInt32LE(eocdOffset + 16);
   let pos = centralDirOffset;
@@ -100,14 +103,25 @@ export function readZipBytes(buf: Buffer): Map<string, Buffer> {
           "Only files that are stored without compression can be read. Create the archive again without compression.",
       );
     }
-    const isSymlink = ((buf.readUInt32LE(pos + 38) >>> 16) & 0o170000) === 0o120000;
-    if (!isSymlink) {
-      if (result.has(filename)) {
-        throw new Error(`Invalid archive: entry ${JSON.stringify(filename)} names a file the archive already carries.`);
-      }
-      result.set(filename, buf.subarray(dataOffset, dataOffset + compressedSize));
+    if (names.has(filename)) {
+      throw new Error(`Invalid archive: entry ${JSON.stringify(filename)} names a file the archive already carries.`);
     }
+    names.add(filename);
+    const isLink = ((buf.readUInt32LE(pos + 38) >>> 16) & 0o170000) === 0o120000;
+    entries.push({ name: filename, isLink, content: buf.subarray(dataOffset, dataOffset + compressedSize) });
     pos += 46 + filenameLen + extraLen + commentLen;
   }
-  return result;
+  return entries;
+}
+
+/**
+ * The members of an archive byte for byte, by name.
+ * A symlink member is left out: its content is a path, not the file.
+ */
+export function readZipBytes(buf: Buffer): Map<string, Buffer> {
+  return new Map(
+    readZipEntries(buf)
+      .filter((entry) => !entry.isLink)
+      .map((entry) => [entry.name, entry.content]),
+  );
 }

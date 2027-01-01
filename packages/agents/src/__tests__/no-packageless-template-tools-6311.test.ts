@@ -302,6 +302,19 @@ const zip = (entries: Entry[]) =>
 const archive = (name: unknown, ...more: Entry[]) =>
   zip([...DEFINITION, ["package.json", manifest(name)], ...more]);
 
+/** The archive with entry number `at` of its directory marked as a link (the
+ *  file type stands in the external attributes). */
+function asLink(zipBase64: string, at: number): string {
+  const bytes = Buffer.from(zipBase64, "base64");
+  const signature = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+  let offset = bytes.indexOf(signature);
+  for (let i = 0; i < at; i++) offset = bytes.indexOf(signature, offset + 1);
+  bytes.writeUInt32LE((0o120777 << 16) >>> 0, offset + 38);
+  return bytes.toString("base64");
+}
+// DEFINITION and package.json are entries 0 to 2, so the first further entry is 3.
+const TWICE_UNDER_ONE_NAME = archive(PKG, ["skills/a.md", "one"], ["skills/a.md", "two"]);
+
 const actor = {
   actorType: "user" as const,
   source: "mcp" as const,
@@ -426,6 +439,9 @@ describe("every file of an archive has one entry (cinatra#6311)", () => {
     ["another file beside a second way of writing it", archive(PKG, ["skills/a.md", "one"], ["./skills/a.md", "two"])],
     ["a file under the name of the folder of the definition", archive(PKG, ["cinatra", "x"])],
     ["a file and a folder of one name", archive(PKG, ["skills", "x"], ["skills/a.md", "y"])],
+    ["a file and a link of one name", asLink(TWICE_UNDER_ONE_NAME, 4)],
+    ["a link and a file of one name", asLink(TWICE_UNDER_ONE_NAME, 3)],
+    ["package.json beside a link named ./package.json", asLink(archive(PKG, ["./package.json", "x"]), 3)],
   ])("refuses %s and writes nothing", async (_form, zipBase64) => {
     await expectRefusal(zipBase64, /names a file the archive already carries/);
   });
@@ -437,8 +453,21 @@ describe("every file of an archive has one entry (cinatra#6311)", () => {
     ["an absolute path", "/package.json", /is an absolute path/],
     ["a backslash", "skills\\a.md", /contains a backslash/],
     ["no file", ".", /names no file/],
+    ["the parent directory as a folder", "../outside/", /traverses out of the archive root/],
+    ["an absolute path as a folder", "/absolute/", /is an absolute path/],
   ])("refuses an entry that names %s and writes nothing", async (_form, entry, message) => {
     await expectRefusal(archive(PKG, [entry, "x"]), message);
+  });
+
+  it.each<[string, string, RegExp]>([
+    ["the parent directory", "../outside", /traverses out of the archive root/],
+    ["an absolute path", "/absolute", /is an absolute path/],
+  ])("refuses a link entry that names %s and writes nothing", async (_form, entry, message) => {
+    await expectRefusal(asLink(archive(PKG, [entry, "x"]), 3), message);
+  });
+
+  it("leaves a link entry of a good name out and imports the rest", async () => {
+    await expectRowUnder(asLink(archive(PKG, ["skills/link.md", "a.md"]), 3), PKG);
   });
 
   it.each<[string, string, Entry[]]>([

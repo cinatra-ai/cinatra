@@ -91,9 +91,13 @@ describe("the markings of core's agent definition, source and proposal tools", (
     Object.fromEntries(Object.keys(table).map((name) => [name, seen.get(name)?.annotations]));
 
   it("the template and version tools; the lists and reads only read", () => {
-    // The three tools that wrote an agent row without a package are gone (cinatra#6311).
-    const removed = { agent_compile: undefined, agent_save: undefined, agent_template_duplicate: undefined };
-    expect(declared({ ...TEMPLATES, ...removed })).toStrictEqual({ ...TEMPLATES, ...removed });
+    expect(declared(TEMPLATES)).toStrictEqual(TEMPLATES);
+  });
+
+  it("registers none of the tools that wrote an agent row without a package", () => {
+    // cinatra#6311
+    const removed = ["agent_compile", "agent_save", "agent_template_duplicate"];
+    expect(removed.filter((name) => seen.has(name))).toEqual([]);
   });
 
   it("the source tools; a check of a package stores nothing", () => {

@@ -29,7 +29,7 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/agent-export-import-roundtrip.test.ts
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, mkdirSync, promises, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, promises, renameSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -427,7 +427,6 @@ describe("agent_export canonical path", () => {
   it.each<[string, string | null]>([
     ["has no package.json", null],
     ["has a package.json without a name", JSON.stringify({ version: "1.2.3", license: "MIT" })],
-    ["has a package.json with an unscoped name", JSON.stringify({ name: "roundtrip", license: "MIT" })],
     ["names another package", JSON.stringify({ name: "@cinatra/another-agent", version: "1.2.3", license: "MIT" })],
   ])("refuses a source package that %s, since its archive would not restore the agent", async (_what, manifest) => {
     stageCanonicalPackage();
@@ -439,6 +438,20 @@ describe("agent_export canonical path", () => {
     const result = await runExport("tpl-1");
 
     expect(result.error).toContain("has no package.json with that name");
+    expect(result.zipBase64).toBeUndefined();
+  });
+
+  it("refuses a package name that is not of the form, also when the agent and its package.json agree on it", async () => {
+    const name = "@cinatra-ai/Roundtrip-Agent";
+    stageCanonicalPackage();
+    seedTemplate({ packageName: name });
+    const directory = path.join(state.installDir, "cinatra-ai", "Roundtrip-Agent");
+    renameSync(path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG), directory);
+    writeFileSync(path.join(directory, "package.json"), JSON.stringify({ name, version: "1.2.3", license: "MIT" }));
+
+    const result = await runExport("tpl-1");
+
+    expect(result.error).toContain("has no package.json with that name in the form @vendor/slug");
     expect(result.zipBase64).toBeUndefined();
   });
 
