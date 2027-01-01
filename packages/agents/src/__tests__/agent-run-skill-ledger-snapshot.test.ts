@@ -295,21 +295,10 @@ describe("agent-run skill-usage ledger snapshot (#848)", () => {
     });
   });
 
-  it("stops the start when the first choice read fails", async () => {
+  it("writes no snapshot when the choice read fails", async () => {
     skillLedgerMock.readRunSkillChoice.mockImplementationOnce(() => {
       throw new Error("choice unavailable");
     });
-    await expect(startWithSkills()).rejects.toThrow("choice unavailable");
-    expect(skillLedgerMock.autoApplyHeadlessRecommendation).not.toHaveBeenCalled();
-    expect(skillLedgerMock.snapshotSkillsAtRunStart).not.toHaveBeenCalled();
-  });
-
-  it("writes no snapshot when the choice read for the record fails", async () => {
-    skillLedgerMock.readRunSkillChoice
-      .mockReturnValueOnce({ kind: "unanswered" })
-      .mockImplementationOnce(() => {
-        throw new Error("choice unavailable");
-      });
     await startWithSkills();
     expect(skillLedgerMock.snapshotSkillsAtRunStart).not.toHaveBeenCalled();
   });

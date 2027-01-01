@@ -4759,15 +4759,15 @@ async function runAgentBuilderExecutionJobInner(
     // is auto-applied, which would otherwise fail delivery), AND it is the
     // computed fallback the snapshot uses for an unanswered run.
     //
-    // The choice is read first, and a failed read stops the start. Only a run
-    // with a recorded choice takes the strict read of the skills it may use, with
-    // every assignment of its scopes. A run nobody answered reads as before, so
-    // one unreadable source does not leave out a recommendation an organization
-    // requires.
-    const answered = readRunSkillChoice(runId).kind !== "unanswered";
+    // The choice is read first. Only a run with a recorded choice takes the
+    // strict read of the skills it may use, with every assignment of its scopes.
+    // A run nobody answered reads as before, so one unreadable source does not
+    // leave out a recommendation an organization requires.
+    let answered = false;
     let assignedSkillIds: string[] = [];
     let assignedRead = true;
     try {
+      answered = readRunSkillChoice(runId).kind !== "unanswered";
       assignedSkillIds = answered
         ? await resolveSkillIdsForRecordedChoice(run, template.packageName)
         : await getAssignedSkillIdsForAgent(template.packageName);
