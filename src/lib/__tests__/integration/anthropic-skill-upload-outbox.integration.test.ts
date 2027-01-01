@@ -61,6 +61,71 @@ afterAll(() => {
   vi.unstubAllEnvs();
 });
 
+// The real bridge starts a thread for every call, and this file makes thousands of
+// calls: that was most of its time. Here one thread answers all of them. As in the
+// real one, each call has its own connection and reads the environment of its moment:
+// the setup of the schema holds a lock until its connection ends, and a test sets
+// PGOPTIONS.
+vi.mock("@/lib/postgres-sync", async (original) => {
+  const real = await original<typeof import("@/lib/postgres-sync")>();
+  type Input = Parameters<typeof real.runPostgresQueriesSync>[0];
+  const threads = await import("node:worker_threads");
+  const { MessageChannel, receiveMessageOnPort, Worker } = threads;
+  const { port1, port2 } = new MessageChannel();
+  const answered = new Int32Array(new SharedArrayBuffer(4));
+  let worker: InstanceType<typeof Worker> | undefined;
+  let silent = false;
+  const source = `
+    const { workerData: { port, answered } } = require("node:worker_threads");
+    const { Client } = require("pg");
+    port.on("message", async ({ connectionString, queries, transaction }) => {
+      const client = new Client({ connectionString });
+      let answer;
+      try {
+        await client.connect();
+        if (transaction) await client.query("BEGIN");
+        const results = [];
+        for (const { text, values, skipWhen } of queries) {
+          if (skipWhen && results[skipWhen.result]?.rows[0]?.[skipWhen.column] === true) {
+            results.push({ rows: [], rowCount: 0 });
+            continue;
+          }
+          const { rows, rowCount } = await client.query(text, values || []);
+          results.push({ rows, rowCount: rowCount ?? 0 });
+        }
+        if (transaction) await client.query("COMMIT");
+        answer = JSON.stringify({ results });
+      } catch (error) {
+        if (transaction) await client.query("ROLLBACK").catch(() => {});
+        answer = JSON.stringify({ error: { name: error.name, message: error.message, code: error.code, stack: error.stack } });
+      }
+      await client.end().catch(() => {});
+      port.postMessage(answer);
+      Atomics.store(answered, 0, 1);
+      Atomics.notify(answered, 0);
+    });`;
+  return {
+    ...real,
+    runPostgresQueriesSync: (input: Input) => {
+      if (!worker) {
+        worker = new Worker(source, { eval: true, env: threads.SHARE_ENV, workerData: { port: port2, answered }, transferList: [port2] });
+        worker.unref();
+      }
+      Atomics.store(answered, 0, 0);
+      port1.postMessage({ connectionString: input.connectionString, queries: input.queries, transaction: input.transaction === true });
+      // The signal of the call before this one can come as late as now and end a wait
+      // too: only the value says that this answer is there.
+      const until = Date.now() + (input.timeoutMs ?? 30_000);
+      while (!silent && Atomics.load(answered, 0) === 0) {
+        silent = Atomics.wait(answered, 0, 0, Math.max(0, until - Date.now())) === "timed-out";
+      }
+      // An answer that comes after this would be taken for that of a later call.
+      if (silent) throw new Error("Timed out while executing Postgres query.");
+      return real.resultsOrThrow(JSON.parse(receiveMessageOnPort(port1)!.message as string));
+    },
+  };
+});
+
 const dbUrl = process.env.SUPABASE_DB_URL;
 const hasDb =
   typeof dbUrl === "string" &&
@@ -2224,10 +2289,15 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
           await addExtensionCoOwner("skill", id, "reader", "writer");
         }],
       ];
-      it.each(shares)("refuses a personal skill shared with %s, also for an administrator, and a person still saves it", async (who, share) => {
+      it.each(shares)("refuses a personal skill shared with %s, also for an administrator", async (who, share) => {
         const { id } = await personalSkill("Shared with " + who);
         await share(id);
         for (const [, caller] of callers) await expectNothingWritten(id, caller, notPrivate);
+      }, 120_000);
+
+      it("leaves a shared personal skill to be saved by a person, as before", async () => {
+        const { id } = await personalSkill("Shared and saved by a person");
+        await (await store()).writeSkillAccessPolicy(id, readBy("owner", "workspace") as never);
         await expectOnlyTextChanged(id, {}, { userId: "writer", platformRole: "member" });
       }, 120_000);
 
@@ -2259,7 +2329,12 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
         expect(await (await store()).writeSkillAccessPolicy(id, readBy("owner") as never)).toEqual({ ok: true });
         expect(stored(id)).toMatchObject({ level: "personal", scope: "writer", isCustomSkill: false });
         for (const [, caller] of callers) await expectNothingWritten(id, caller, notPersonal);
-        // A person saves it as before: only the text changes.
+      }, 120_000);
+
+      it("leaves a skill of a package to be saved by a person, as before, also when its owner alone reads it", async () => {
+        const id = (await fromExtension("acme/run-saved-by-person", "@acme/run-saved-by-person:outline")).id;
+        patchSkill(id, { ownerUserId: "writer" });
+        expect(await (await store()).writeSkillAccessPolicy(id, readBy("owner") as never)).toEqual({ ok: true });
         await expectOnlyTextChanged(id, {});
         expect(stored(id)).toMatchObject({ level: "personal", scope: "writer", isCustomSkill: false });
       }, 120_000);
