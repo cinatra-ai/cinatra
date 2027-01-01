@@ -94,7 +94,7 @@ import { ConnectionsList, ConnectionRow } from "@cinatra-ai/sdk-ui/connections-l
 ```
 
 - **`ConnectorSetupColumns`** — the `minmax(0,1fr) 236px` body (fields left, status card right; emits `connector-setup` / `connector-multi-setup`), collapsing to one column on narrow viewports.
-- **`ConnectionStatusCard`** (single) / **`ConnectionsStatusCard`** (multi roll-up: one count badge per status in play, an "All connections" link, no Check). Both are the stock Card; the action stands at the bottom right in its own width.
+- **`ConnectionStatusCard`** (single) / **`ConnectionsStatusCard`** (multi roll-up: one count badge per status in play, an "All connections" link, no Check). Both are the stock Card. The action stands at the bottom right in its own width; the retro theme draws it over the full width in the single box. With no status in play, the action of `ConnectionsStatusCard` stands in the status row.
 - **`ConnectionStatusBadge`** — the solid green/red plug/unplug chip + the transient indigo **Checking…** state, in visual lockstep with the `@cinatra-ai/connectors` `ConnectorBadge`.
 - **`ConnectionsList` / `ConnectionRow`** — the Connections tab's stacked per-connection cards (name, URL, badge, per-row status-following action).
 

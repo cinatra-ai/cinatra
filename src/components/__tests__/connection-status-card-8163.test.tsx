@@ -83,9 +83,9 @@ describe.each(VARIANTS)("the box of the variant %s", (variant, element, action) 
     );
   });
 
-  it("puts the status in one row that wraps, under a line, at the line height of text", () => {
+  it("puts the status in one row that wraps, under a line, at the line height of the Card", () => {
     const rows = [...(slot(draw(element), "card-content")?.children ?? [])].map((row) => row.className);
-    expect(rows).toEqual(["flex flex-wrap gap-2 border-t pt-(--card-spacing) leading-normal"]);
+    expect(rows).toEqual(["flex flex-wrap gap-2 border-t pt-(--card-spacing)"]);
   });
 
   it("draws the action itself at the bottom right, and gives no width to it", async () => {

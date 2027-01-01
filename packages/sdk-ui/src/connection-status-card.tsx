@@ -24,7 +24,9 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "./ui/card"
 // Both are PRESENTATIONAL: the interactive control (Check button / All-
 // connections link) is passed as `action`, so the card stays server-safe and
 // the parent owns the probe + navigation. The action stands at the bottom
-// right, in its own width.
+// right, in its own width; retro.css draws it over the full width in the single
+// box. With no status in play, the several-connections box has its action in the
+// status row.
 // ---------------------------------------------------------------------------
 
 /** The box of both variants: the title, a line, the status, and the action at the bottom right. */
@@ -43,8 +45,7 @@ function StatusBox({
         <CardTitle>{heading}</CardTitle>
       </CardHeader>
       <CardContent>
-        {/* The badge takes its line height from here; the Card has a tighter one. */}
-        <div className="flex flex-wrap gap-2 border-t pt-(--card-spacing) leading-normal">
+        <div className="flex flex-wrap gap-2 border-t pt-(--card-spacing)">
           {children}
         </div>
       </CardContent>
