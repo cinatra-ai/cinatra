@@ -34,7 +34,7 @@
 import { isRunStartToolName } from "../run-start-tool-names";
 import type { ReactNode } from "react";
 import Link from "next/link";
-import { CircleAlert } from "lucide-react";
+import { OctagonXIcon } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { renderableViewType, safeUrl } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 import {
@@ -187,7 +187,7 @@ export function CitationsList({ citations }: { citations: UiCitation[] }) {
 export function RunErrorBanner({ error }: { error: string; errorRaw?: string }) {
   return (
     <Alert variant="destructive" className="max-w-full" data-run-error>
-      <CircleAlert aria-hidden="true" />
+      <OctagonXIcon aria-hidden="true" />
       <AlertDescription>{error}</AlertDescription>
     </Alert>
   );

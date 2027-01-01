@@ -53,7 +53,7 @@ describe("readAgentProducesFromPackageManifest", () => {
 
   it("returns the declared `produces` array (defensive copy of objects)", () => {
     const declared = [
-      { extension: "@cinatra-ai/marketing-icp-artifact" },
+      { extension: "@example/buyer-profile-artifact" },
       { extension: "@vendor/icp-artifact" },
     ];
     const out = readAgentProducesFromPackageManifest({

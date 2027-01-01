@@ -1,3 +1,5 @@
+import { SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions/register";
+import { llmRequirementsFromFlow } from "../../../extensions/check/src/llm-requirements.mjs";
 import type { AgentTemplateRecord, AgentVersionRecord } from "../store";
 import type { VerdaccioConfig } from "./config";
 import {
@@ -11,6 +13,16 @@ import {
   parseAgentPackageManifest,
   parseAgentPackagePayload,
 } from "./package-contract";
+
+/**
+ * The SDK versions a published package states (cinatra#7023): the text its
+ * author wrote, or `^` and the major version of the host's SDK. A blank text and
+ * a value that is no text state nothing, as the loader reads them.
+ */
+export function publishedSdkAbiRange(stated: unknown): string {
+  if (typeof stated === "string" && stated.trim() !== "") return stated;
+  return `^${SDK_EXTENSIONS_ABI_VERSION.split(".")[0]}`;
+}
 
 export type BuildAgentPackageInput = {
   template: AgentTemplateRecord;
@@ -72,7 +84,7 @@ function normalizeToolAccess(toolAccess: string[]): string[] {
 // ---------------------------------------------------------------------------
 //
 // Synthesize a structurally-valid OAS Flow document from the DB
-// AgentTemplateRecord so publishAgentPackage (the chat "save & publish" path,
+// AgentTemplateRecord so publishAgentPackage (the agent_registry_publish path,
 // which works purely from the DB template — there is NO authored OAS on disk
 // for a freshly-saved-but-not-installed agent) emits a package the post-
 // engineering#378 installer can seed. The installer
@@ -330,11 +342,11 @@ function buildAgentMetadata(
     // publish. Without these, the marketplace `?tab=agent` filter excludes the
     // card because kind derivation in packages/registries/src/verdaccio/client.ts
     // returns null when cinatra.kind is missing. This handler is agent-only
-    // (DB-template publish path via agent_registry_publish + UI publish +
-    // promotion), mirroring the same constants `publishAgentPackageFromGitDir`
-    // emits.
+    // (DB-template publish path via agent_registry_publish), mirroring the same
+    // constants `publishAgentPackageFromGitDir` emits.
     kind: "agent",
     apiVersion: "cinatra.ai/v1",
+    sdkAbiRange: publishedSdkAbiRange(undefined),
   };
   if (input.agentDependencies && Object.keys(input.agentDependencies).length > 0) {
     metadata.agentDependencies = { ...input.agentDependencies };
@@ -369,7 +381,8 @@ function buildReadme(
     "",
     description,
     "",
-    `Published package: \`${packageName}@${input.semver}\``,
+    // Two words: joined to its version a harmless name can look random (cinatra#8339).
+    `Published package: \`${packageName}\`, version \`${input.semver}\``,
     "",
     "## Package Metadata",
     "",
@@ -392,6 +405,7 @@ function buildReadme(
 export function buildAgentPackageFiles(
   input: BuildAgentPackageInput,
   config: VerdaccioConfig,
+  license?: string,
 ): AgentPackageFiles {
   const title = input.title.trim() || input.template.name;
   const description = input.description?.trim() || input.template.description || null;
@@ -404,9 +418,15 @@ export function buildAgentPackageFiles(
   const publishedAt = (input.publishedAt ?? new Date()).toISOString();
   const metadata = buildAgentMetadata(input.template, input.version, input);
 
+  // The flow is built first: the manifest states what it needs (cinatra#7022).
+  const oas = buildAgentOasFromTemplate(input.template);
+  const llmRequirements = llmRequirementsFromFlow(oas);
+  if (llmRequirements.length > 0) metadata.llmRequirements = llmRequirements;
+
   const manifest = parseAgentPackageManifest({
     name: packageName,
     version: input.semver,
+    ...(license !== undefined ? { license } : {}),
     description,
     keywords: ["cinatra", "cinatra-agent"],
     publishConfig: {
@@ -476,7 +496,7 @@ export function buildAgentPackageFiles(
       // Synthesize the OAS Flow document from the DB template so the published
       // package carries cinatra/oas.json, its one definition file. Without it
       // the post-engineering#378 installer throws; no root agent.json ships.
-      "cinatra/oas.json": `${JSON.stringify(buildAgentOasFromTemplate(input.template), null, 2)}\n`,
+      "cinatra/oas.json": `${JSON.stringify(oas, null, 2)}\n`,
     },
   };
 }

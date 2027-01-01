@@ -7,7 +7,7 @@ import {
   reviewTargetKey,
   type ArtifactReviewTarget,
 } from "@/lib/artifacts/artifact-review-target";
-import type { PublishRowDeclaration } from "./publish-decision-card";
+import { publishRowKind, type PublishRowDeclaration } from "./publish-decision-card";
 
 /**
  * cinatra#4312 — a review gate's created time in microseconds since the epoch, as
@@ -185,32 +185,49 @@ function approvedSet(reviews: ReviewOfRun[]): boolean {
 export type CardItems = {
   /** The rows the card declares and the values it was surfaced. A read that fails, or null, refuses. */
   card: () => Promise<{ declared: readonly PublishRowDeclaration[]; surfacedValues: Record<string, unknown> } | null>;
-  /** The person who releases the card (the decider at Allow, the recorded decider at the call), or CARD_NOT_ANSWERED
-   *  where no one has answered yet (the park, and the card drawn for a reader, whose own read access the review core
-   *  applies). Anything but a person's id refuses. */
+  /** The person whose access still needs checking, or CARD_NOT_ANSWERED for a review-only read. */
   releaser: string | null | typeof CARD_NOT_ANSWERED;
 };
-/** The releaser of a card that is only being opened or drawn: the releaser's read access is checked at Allow and at
- *  the call. */
+/** At park and preview there is no answer. Allow and the call check access before reading reviews. */
 export const CARD_NOT_ANSWERED: unique symbol = Symbol("card-not-answered");
 
-/** An artifacts row of the card, read by its OWN `kind` only, as the card's row reader (publishRowKind) reads it. */
-const isArtifactsRow = (row: PublishRowDeclaration): boolean =>
-  Object.prototype.hasOwnProperty.call(row, "kind") && (row as { kind?: unknown }).kind === "artifacts";
+/** The items of one artifacts row, at most MAX_REVIEW_TARGETS of them; undefined when the card has no value for it. */
+export function publishRowTargets(surfaced: Record<string, unknown>, input: string) {
+  if (!surfaced || typeof surfaced !== "object" || !Object.hasOwn(surfaced, input)) return undefined;
+  return normalizeReviewTargets(surfaced[input]);
+}
 
-/** The targets on the card's artifacts rows: null when it declares none, a declared row has no own value, a value is
- *  not a valid target list, or there are more than one read takes. Duplicates are folded. */
+/** The items of every artifacts row the card draws; null when one of the rows cannot be read. */
 function targetsOnCard(declared: readonly PublishRowDeclaration[], surfaced: Record<string, unknown>): ArtifactReviewTarget[] | null {
-  const rows = declared.filter(isArtifactsRow);
-  if (rows.length === 0 || !surfaced || typeof surfaced !== "object") return null;
   const targets = new Map<string, ArtifactReviewTarget>();
-  for (const row of rows) {
-    if (!Object.prototype.hasOwnProperty.call(surfaced, row.input)) return null;
-    const read = normalizeReviewTargets(surfaced[row.input]);
+  for (const row of declared) {
+    if (publishRowKind(row) !== "artifacts") continue;
+    const read = publishRowTargets(surfaced, row.input);
+    if (!read) continue;
     if (!read.ok) return null;
-    for (const t of read.targets) targets.set(reviewTargetKey(t), { artifactId: t.artifactId, representationRevisionId: t.representationRevisionId });
+    for (const target of read.targets) targets.set(reviewTargetKey(target), target);
   }
-  return targets.size > 0 && targets.size <= MAX_REVIEW_TARGETS ? [...targets.values()] : null;
+  return [...targets.values()];
+}
+
+/** Check every drawn item, including those made by this run. */
+export async function releaserMayReadCard(runId: string, orgId: string, items: CardItems): Promise<boolean> {
+  try {
+    const card = await items.card();
+    if (!card) return false;
+    const targets = targetsOnCard(card.declared, card.surfacedValues);
+    if (!targets) return false;
+    if (!targets.length) return true;
+    if (!isPersonDecider(items.releaser)) return false;
+    return await mayReadTargets(runId, orgId, items.releaser, targets);
+  } catch {
+    return false;
+  }
+}
+
+async function mayReadTargets(runId: string, orgId: string, userId: string, targets: ArtifactReviewTarget[]): Promise<boolean> {
+  const artifactIds = [...new Set(targets.map((t) => t.artifactId))];
+  return await itemReviewSeam().releaserMayReadArtifacts({ orgId, runId, userId, artifactIds }) === true;
 }
 
 /** The store reads of the items, reached through the same seam. An unbound read is a read error. */
@@ -240,11 +257,17 @@ export async function itemsReviewedElsewhere(input: {
   } catch {
     return null;
   }
-  const targets = card ? targetsOnCard(card.declared, card.surfacedValues) : null;
-  if (!targets) return null;
+  if (!card || card.declared.some((row) => publishRowKind(row) === "artifacts" && !publishRowTargets(card.surfacedValues, row.input))) return null;
+  const targets = targetsOnCard(card.declared, card.surfacedValues);
+  if (!targets?.length) return null;
   if (ownReviews && !approvedInThisAttempt(ownReviews, orgId, targets)) return null;
   const seam = itemReviewSeam();
-  const read = await seam.listReviewsOfRevisions({ orgId, targets }, ...via(executor));
+  // Each row is bounded, but a card can span several review reads.
+  const read: Awaited<ReturnType<ItemReviewReads["listReviewsOfRevisions"]>> = [];
+  for (let i = 0; i < targets.length; i += MAX_REVIEW_TARGETS) {
+    const batch = targets.slice(i, i + MAX_REVIEW_TARGETS);
+    read.push(...await seam.listReviewsOfRevisions({ orgId, targets: batch }, ...via(executor)));
+  }
   const reviewed = targets.every((t) => {
     const found = read.find((r) => r.artifactId === t.artifactId && r.representationRevisionId === t.representationRevisionId);
     if (!found || !Array.isArray(found.reviews)) return false;
@@ -254,10 +277,7 @@ export async function itemsReviewedElsewhere(input: {
   if (!reviewed) return null;
   if (items.releaser === CARD_NOT_ANSWERED) return targets;
   if (!isPersonDecider(items.releaser)) return null;
-  const readable = await seam.releaserMayReadArtifacts({
-    orgId, runId, userId: items.releaser, artifactIds: [...new Set(targets.map((t) => t.artifactId))],
-  });
-  return readable === true ? targets : null;
+  return await mayReadTargets(runId, orgId, items.releaser, targets) ? targets : null;
 }
 
 /** Only reviews raised by this attempt count. Once it shows two versions of an artifact, start a new run. */

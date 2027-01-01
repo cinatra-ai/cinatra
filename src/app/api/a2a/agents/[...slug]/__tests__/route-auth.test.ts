@@ -50,7 +50,7 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
   it("accepts request when X-Cinatra-Bridge-Token matches CINATRA_BRIDGE_TOKEN env", async () => {
     process.env.CINATRA_BRIDGE_TOKEN = "secret-token-32chars-XYZXYZXYZXYZ";
     const req = new Request(
-      "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
+      "http://localhost:3000/api/a2a/extensions/example/outreach-agent",
       {
         method: "POST",
         headers: { "x-cinatra-bridge-token": "secret-token-32chars-XYZXYZXYZXYZ" },
@@ -58,7 +58,7 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
       },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["cinatra", "email-outreach-agent"] }),
+      params: Promise.resolve({ slug: ["example", "outreach-agent"] }),
     });
     expect(res.status).toBe(200);
   });
@@ -66,7 +66,7 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
   it("rejects request with wrong X-Cinatra-Bridge-Token (403)", async () => {
     process.env.CINATRA_BRIDGE_TOKEN = "secret-token-32chars-XYZXYZXYZXYZ";
     const req = new Request(
-      "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
+      "http://localhost:3000/api/a2a/extensions/example/outreach-agent",
       {
         method: "POST",
         headers: { "x-cinatra-bridge-token": "wrong-token-32chars-AAAAAAAAAAAAA" },
@@ -74,7 +74,7 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
       },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["cinatra", "email-outreach-agent"] }),
+      params: Promise.resolve({ slug: ["example", "outreach-agent"] }),
     });
     expect(res.status).toBe(403);
   });
@@ -82,11 +82,11 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
   it("rejects request with no header when CINATRA_BRIDGE_TOKEN is set", async () => {
     process.env.CINATRA_BRIDGE_TOKEN = "secret-token-32chars-XYZXYZXYZXYZ";
     const req = new Request(
-      "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
+      "http://localhost:3000/api/a2a/extensions/example/outreach-agent",
       { method: "POST", body: "{}" },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["cinatra", "email-outreach-agent"] }),
+      params: Promise.resolve({ slug: ["example", "outreach-agent"] }),
     });
     expect(res.status).toBe(403);
   });
@@ -94,11 +94,11 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
   it("rejects request when CINATRA_BRIDGE_TOKEN is unset (no fallback)", async () => {
     delete process.env.CINATRA_BRIDGE_TOKEN;
     const req = new Request(
-      "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
+      "http://localhost:3000/api/a2a/extensions/example/outreach-agent",
       { method: "POST", body: "{}" },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["cinatra", "email-outreach-agent"] }),
+      params: Promise.resolve({ slug: ["example", "outreach-agent"] }),
     });
     expect(res.status).toBe(403);
   });
@@ -106,7 +106,7 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
   it("rejects on length mismatch without invoking timingSafeEqual (short-circuit)", async () => {
     process.env.CINATRA_BRIDGE_TOKEN = "secret-token-32chars-XYZXYZXYZXYZ";
     const req = new Request(
-      "http://localhost:3000/api/a2a/extensions/cinatra-ai/email-outreach-agent",
+      "http://localhost:3000/api/a2a/extensions/example/outreach-agent",
       {
         method: "POST",
         headers: { "x-cinatra-bridge-token": "short" },
@@ -114,7 +114,7 @@ describe("/api/a2a/agents/[...slug] auth gate", () => {
       },
     );
     const res = await POST(req, {
-      params: Promise.resolve({ slug: ["cinatra", "email-outreach-agent"] }),
+      params: Promise.resolve({ slug: ["example", "outreach-agent"] }),
     });
     expect(res.status).toBe(403);
   });

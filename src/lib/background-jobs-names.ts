@@ -20,18 +20,16 @@ export const BACKGROUND_JOB_NAMES = {
   //                                    (`draft_flow`)
   // - `BLOG_POST_LINKEDIN_DRAFT_CREATION` → `blog-linkedin-writer-agent`
   //                                    (`linkedin_flow`)
-  BLOG_POST_WORDPRESS_DRAFT_CREATION: "blog-post-wordpress-draft-creation",
-  BLOG_POST_LINKEDIN_DRAFT_PUBLISH: "blog-post-linkedin-draft-publish",
-  LITELLM_PRICING_SYNC: "litellm-pricing-sync",
+  MODEL_PRICE_LIST_SYNC: "model-price-list-sync",
   GRAPHITI_PROJECTION_REPAIR: "graphiti-projection-repair",
-  // Durable repair for Twenty→cinatra pointer writes. When a
+  // Durable repair for CRM→cinatra pointer writes. When a
   // crm_account_*/crm_contact_*_{create,update} handler fails to materialise
-  // the pointer row after Twenty has already accepted the write, the handler
+  // the pointer row after the CRM has already accepted the write, the handler
   // enqueues this job so the projection chain (pointer row → outbox →
-  // Graphiti episode) heals out of band rather than leaving the Twenty record
-  // unreachable from cinatra. Idempotent on Twenty's external_id via the
+  // Graphiti episode) heals out of band rather than leaving the CRM record
+  // unreachable from cinatra. Idempotent on the CRM's external_id via the
   // pointer's identityKey; per-call attempts/backoff configured at enqueue.
-  TWENTY_POINTER_REPAIR: "twenty-pointer-repair",
+  CRM_POINTER_REPAIR: "crm-pointer-repair",
   AGENT_BUILDER_EXECUTION: "agent-builder-execution",
   SKILL_PREFILL_GENERATION: "skill-prefill-generation",
   AGENT_RUN_TRIGGER_RELEASE: "agent-run-trigger-release",
@@ -72,7 +70,7 @@ export const BACKGROUND_JOB_NAMES = {
   // Iterates (orgId, provider) pairs and drives `evictExpiredProviderFiles`
   // so the cache (`artifact_provider_cache`) does not accumulate expired rows
   // forever. Self-scheduling at 4h cadence, matching the
-  // LITELLM_PRICING_SYNC / GRAPHITI_PROJECTION_REPAIR pattern. Enabled by
+  // MODEL_PRICE_LIST_SYNC / GRAPHITI_PROJECTION_REPAIR pattern. Enabled by
   // default with no admin toggle.
   //
   // NOTE: `runResourceBlobGc` is NOT yet scheduled here. Activating it would
@@ -105,15 +103,12 @@ export const BACKGROUND_JOB_NAMES = {
   // Durable audit-log retention sweep. Deletes authz
   // audit events older than the configured window (default 12 months;
   // admin-configurable). Self-scheduling at 24h cadence, matching the
-  // LITELLM_PRICING_SYNC pattern. Seeded once at boot in
+  // MODEL_PRICE_LIST_SYNC pattern. Seeded once at boot in
   // instrumentation.node.ts (jobId "audit-retention-daily" dedups restarts).
   AUDIT_RETENTION_ENFORCE: "audit-retention-enforce",
-  // Periodic Verdaccio → Cinatra Marketplace
-  // catalog reconciliation. Pulls `/-/all` from the configured Verdaccio
-  // registry, normalises each package's metadata + extracts the README
-  // (via `getPackageReadme` from `@cinatra-ai/registries`, size-capped),
-  // and POSTs `marketplace_package_sync_from_registry` per package to the
-  // marketplace MCP endpoint. Idempotent — re-runs converge.
+  // Stores the newest version of each package of the registry with the SDK range
+  // that it needs, for the update notice and the automatic updates. Sends
+  // nothing to the marketplace (cinatra#8007), whatever its name says.
   MARKETPLACE_CATALOG_SYNC: "marketplace-catalog-sync",
   // Vendor-application lifecycle. Periodic recovery
   // sweep for namespace-reservation rows stuck in the `applied` state on the
@@ -133,20 +128,6 @@ export const BACKGROUND_JOB_NAMES = {
   // skips, never throws (a PM outage must not poison the queue or alter local
   // schedules). See `@cinatra-ai/pm-schedule-reconcile`.
   PM_SCHEDULE_RECONCILE: "pm-schedule-reconcile",
-  // Host-owned OUTBOUND webhook delivery (cinatra#341). ONE shared engine that
-  // signs every outbound webhook via Standard-Webhooks (#340 `signOutbound`,
-  // through the lib's `deliverOutbound` primitive) and retries with
-  // exponential backoff, dead-lettering exhausted/permanent failures into
-  // `webhook_outbound_dead_letter`. One-shot-per-enqueue (NOT self-
-  // rescheduling): BullMQ's `attempts`/`backoff` (set at the enqueue site,
-  // default attempts:5) drive the retries; the dispatcher arm THROWS on a
-  // `retryable` result so BullMQ consumes an attempt, RETURNS on `delivered`,
-  // and on `permanent` (or last-attempt `retryable`) writes the DLQ row.
-  // Producers identify themselves by `eventKind`; identity-bearing material
-  // (url + secret) is NEVER in the job payload — both are resolved INSIDE the
-  // arm at each attempt (e.g. `assistant.mention` → readAssistantProfile) so
-  // the secret never reaches Redis and url/secret can't drift.
-  WEBHOOK_OUTBOUND_DELIVERY: "webhook-outbound-delivery",
   // Explicit content-addressed extension-store GC reaper (cinatra#796).
   // Daily self-rescheduling maintenance sweep enforcing the `current + 2`
   // per-{kind, slug} retention over the V2 runtime store via the lease-based
@@ -233,13 +214,8 @@ export const GRAPHITI_PROJECTION_REPAIR_LOOP_JOB_ID = "graphiti-projection-repai
 export const ARTIFACT_PROVIDER_CACHE_EVICT_LOOP_JOB_ID =
   "artifact-provider-cache-evict-loop";
 export const AUDIT_RETENTION_ENFORCE_LOOP_JOB_ID = "audit-retention-daily";
-export const LITELLM_PRICING_SYNC_LOOP_JOB_ID = "litellm-pricing-sync-weekly";
-/**
- * Canonical loop-job id for the marketplace catalog sync's periodic full
- * sweep. Per-promotion single-package reconciles are queued with their own
- * per-package id (`marketplace-catalog-sync:<package>@<version>`) so they
- * don't collide with the recurring loop's stable id.
- */
+export const MODEL_PRICE_LIST_SYNC_LOOP_JOB_ID = "model-price-list-sync-weekly";
+/** Loop-job id of the hourly run that stores the newest version of each package. */
 export const MARKETPLACE_CATALOG_SYNC_LOOP_JOB_ID = "marketplace-catalog-sync-loop";
 /**
  * Canonical loop-job id for the vendor-application state reconcile sweep.

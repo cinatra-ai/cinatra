@@ -18,12 +18,17 @@
 //     src/__tests__/durable-hitl-gate-store.test.ts
 import { describe, expect, it, vi } from "vitest";
 
+// The pool the fenced writer uses; the other writer takes its query as an argument.
+const poolQuery = vi.hoisted(() => vi.fn<(text: string, values: unknown[]) => Promise<unknown>>(async () => ({ rows: [{ held: 1 }] })));
+vi.mock("../db", async (orig) => ({ ...(await orig<typeof import("../db")>()), agentBuilderPool: { query: poolQuery } }));
+
 import {
   readLatestDurableHitlGateArtifact,
   writeDurableHitlGateArtifact,
 } from "../store";
 
 import { readDurableHitlGateForContinue } from "../agent-run-hitl-prompts";
+import { writeFencedHitlGateArtifact } from "../run-send-fence";
 
 /** Collapse SQL whitespace so assertions read on one line. */
 const flat = (text: string): string => text.replace(/\s+/g, " ").trim();
@@ -81,7 +86,7 @@ describe("writeDurableHitlGateArtifact", () => {
       "run-2748",
       "wayflow-task-a",
       ARTIFACT.xRenderer,
-      JSON.stringify(ARTIFACT.inputSchema),
+      JSON.stringify({ ...ARTIFACT.inputSchema, "x-declared-field-order": ["brief"] }),
       JSON.stringify(ARTIFACT.values),
       "brief",
       now,
@@ -168,10 +173,36 @@ describe("the internal Continue snapshot binds the exact task materialization",(
   it("returns server renderer/schema and exact materialization time",async()=>{
     const {query}=queryDouble([{run_id:ARTIFACT.runId,review_task_id:ARTIFACT.reviewTaskId,x_renderer:ARTIFACT.xRenderer,
       input_schema:ARTIFACT.inputSchema,gate_values:ARTIFACT.values,field_name:null,materialized_at:new Date("2026-10-08T00:00:00Z")}]);
-    expect(await readDurableHitlGateForContinue(ARTIFACT.runId,ARTIFACT.reviewTaskId,{query})).toEqual({...ARTIFACT,materializedAt:"2026-10-08T00:00:00.000Z"});
+    expect(await readDurableHitlGateForContinue(ARTIFACT.runId,ARTIFACT.reviewTaskId,{query})).toEqual({...ARTIFACT,storedInputSchema:ARTIFACT.inputSchema,materializedAt:"2026-10-08T00:00:00.000Z"});
   });
   it("rejects a returned row for another task/run",async()=>{
     const {query}=queryDouble([{run_id:"foreign",review_task_id:ARTIFACT.reviewTaskId}]);
     expect(await readDurableHitlGateForContinue(ARTIFACT.runId,ARTIFACT.reviewTaskId,{query})).toBeNull();
+  });
+});
+
+// cinatra#7457: the record's note of the proven list step comes from the host's own field, never from a schema.
+describe.each(["plain", "fenced"])("the proven list step in the stored record, %s writer", (writer) => {
+  const NOTE = "x-gate-signed-choice-node";
+  async function stored(artifact: Parameters<typeof writeDurableHitlGateArtifact>[0]) {
+    const { query, calls } = queryDouble();
+    if (writer === "plain") {
+      await writeDurableHitlGateArtifact(artifact, { query });
+      return JSON.parse(calls[0]!.values[3] as string) as Record<string, unknown>;
+    }
+    poolQuery.mockClear();
+    await writeFencedHitlGateArtifact(artifact, { token: "token-1" });
+    return JSON.parse(poolQuery.mock.calls[0]![1][3] as string) as Record<string, unknown>;
+  }
+  const claims = { ...ARTIFACT, inputSchema: { ...ARTIFACT.inputSchema, [NOTE]: "from_the_schema" } };
+
+  it.each(["setup-run-2748", "wayflow-task-a"])("a schema that brings the note itself loses it, at %s", async (reviewTaskId) => {
+    const schema = await stored({ ...claims, reviewTaskId });
+    expect(schema).toMatchObject(ARTIFACT.inputSchema);
+    expect(schema).not.toHaveProperty(NOTE);
+  });
+
+  it("the step the host proved is written, also over a schema that names another", async () => {
+    expect(await stored({ ...claims, signedChoiceNode: "pick_quill" })).toMatchObject({ [NOTE]: "pick_quill" });
   });
 });

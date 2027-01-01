@@ -65,7 +65,7 @@ if (
 }
 
 const RUN_ID = "8f2a1c44-64f1-4f4e-9a3b-2ad6c7e15b90";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 
 // The cookie-bound roads. They are mocked so the module graph resolves — and
 // asserted NEVER CALLED, which is the half that keeps "the widget decided under

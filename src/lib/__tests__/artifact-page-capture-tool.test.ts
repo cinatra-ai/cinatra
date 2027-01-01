@@ -56,9 +56,9 @@ import type { PageCaptureBudgetAnswer, PageCaptureBudgetRefusal } from "@/lib/ar
 import { PageCaptureFactsRecordError, type RecordedPageCaptureFacts } from "@/lib/artifacts/page-capture-facts-record";
 import { captureRegisteredPage, type CaptureRegisteredPageDeps } from "@/lib/artifacts/registered-page-capture";
 
-const EXT = "@cinatra-ai/screenshot-artifact";
-/** The type the screenshot pack declares; the tool itself names no type. */
-const SHOT_TYPE = "@cinatra-ai/screenshot-artifact:screenshot";
+const EXT = "@example/page-capture-artifact";
+/** The type the made-up page capture pack declares; the tool itself names no type. */
+const SHOT_TYPE = "@example/page-capture-artifact:page-capture";
 const ORIGIN = "https://blog.example.com";
 const PAGE_URL = `${ORIGIN}/about/`;
 const CLOCK = new Date("2026-10-17T16:30:00.000Z");

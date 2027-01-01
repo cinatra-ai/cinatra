@@ -1267,8 +1267,9 @@ export async function getAssignedSkillIdsForAgent(
   const customAssignmentIds = assignedTier.customSkillIds;
 
   // Deduplicated union — agent self-matches first (most specific), then the
-  // DIRECTLY ASSIGNED skills, then skill_matches results (recommender score
-  // DESC), then system globals, then custom assignments. Every tier is
+  // DIRECTLY ASSIGNED skills, then custom assignments (the older table of the
+  // same choice), then skill_matches results (recommender score DESC), then
+  // system globals. Every tier is
   // deterministically ordered (catalog tiers by skill id; assigned by stored
   // `position` ASC; recommender by score DESC, skill_id ASC; custom assignments
   // by skill_id ASC). The seen-set preserves the earlier position when a skill
@@ -1281,7 +1282,8 @@ export async function getAssignedSkillIdsForAgent(
   // survives the 8-cap WITHIN that rank is first-seen order, so placing the
   // human-configured tier ahead of the recommender's output is exactly the
   // epic's "assigned skills survive ahead of automatic matches under cap
-  // pressure". Declared dependencies and the personal delta still outrank both
+  // pressure". The custom assignments are a person's choice too, so they stand
+  // there as well (cinatra#6457). Declared dependencies and the personal delta still outrank both
   // (they are separate ranks, resolved through different ports), so this
   // position cannot let an assignment displace either.
   //
@@ -1292,10 +1294,10 @@ export async function getAssignedSkillIdsForAgent(
   for (const id of [
     ...directAgentMatches,
     ...assignedSkillIds,
+    ...customAssignmentIds,
     ...matchedSkillIds,
     ...systemSkillIds,
     ...sortedSystemGlobalIds,
-    ...customAssignmentIds,
   ]) {
     if (!seen.has(id)) {
       seen.add(id);

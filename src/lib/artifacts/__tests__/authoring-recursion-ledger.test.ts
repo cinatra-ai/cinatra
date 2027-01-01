@@ -51,7 +51,7 @@ describe("recordAuthoringInvocation — root step (no parent)", () => {
     const res = recordAuthoringInvocation({
       orgId: ORG,
       parentStepId: null,
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       runId: null,
     });
     expect(res.ok).toBe(true);
@@ -66,7 +66,7 @@ describe("recordAuthoringInvocation — root step (no parent)", () => {
       res.stepId,
       ORG,
       null,
-      "@cinatra-ai/marketing-icp-artifact",
+      "@example/buyer-profile-artifact",
       0,
       null,
     ]);
@@ -82,7 +82,7 @@ describe("recordAuthoringInvocation — chained step (with parent)", () => {
           authoring_step_id: "aut_root",
           org_id: ORG,
           parent_step_id: null,
-          extension: "@cinatra-ai/brand-voice-artifact",
+          extension: "@example/house-style-artifact",
           depth: 0,
           run_id: null,
           status: "open",
@@ -93,7 +93,7 @@ describe("recordAuthoringInvocation — chained step (with parent)", () => {
           authoring_step_id: "aut_parent",
           org_id: ORG,
           parent_step_id: "aut_root",
-          extension: "@cinatra-ai/competitive-analysis-artifact",
+          extension: "@example/rival-notes-artifact",
           depth: 1,
           run_id: null,
           status: "open",
@@ -108,7 +108,7 @@ describe("recordAuthoringInvocation — chained step (with parent)", () => {
     const res = recordAuthoringInvocation({
       orgId: ORG,
       parentStepId: "aut_parent",
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       runId: null,
     });
     expect(res.ok).toBe(true);
@@ -123,7 +123,7 @@ describe("recordAuthoringInvocation — chained step (with parent)", () => {
           authoring_step_id: "aut_root",
           org_id: ORG,
           parent_step_id: null,
-          extension: "@cinatra-ai/marketing-icp-artifact",
+          extension: "@example/buyer-profile-artifact",
           depth: 0,
           run_id: null,
           status: "open",
@@ -134,7 +134,7 @@ describe("recordAuthoringInvocation — chained step (with parent)", () => {
           authoring_step_id: "aut_parent",
           org_id: ORG,
           parent_step_id: "aut_root",
-          extension: "@cinatra-ai/brand-voice-artifact",
+          extension: "@example/house-style-artifact",
           depth: 1,
           run_id: null,
           status: "open",
@@ -146,13 +146,13 @@ describe("recordAuthoringInvocation — chained step (with parent)", () => {
     const res = recordAuthoringInvocation({
       orgId: ORG,
       parentStepId: "aut_parent",
-      extension: "@cinatra-ai/marketing-icp-artifact", // same as root
+      extension: "@example/buyer-profile-artifact", // same as root
       runId: null,
     });
     expect(res.ok).toBe(false);
     if (res.ok) return;
     expect(res.reason).toBe("cycle");
-    expect(res.detail).toMatch(/marketing-icp-artifact/);
+    expect(res.detail).toMatch(/buyer-profile-artifact/);
     // No INSERT issued.
     expect(runPgMock).toHaveBeenCalledTimes(1);
   });
@@ -163,7 +163,7 @@ describe("recordAuthoringInvocation — chained step (with parent)", () => {
     const res = recordAuthoringInvocation({
       orgId: ORG,
       parentStepId: "aut_DANGLING",
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       runId: null,
     });
     expect(res.ok).toBe(false);
@@ -260,7 +260,7 @@ describe("getAuthoringChain — chain debugging surface", () => {
           authoring_step_id: "aut_root",
           org_id: ORG,
           parent_step_id: null,
-          extension: "@cinatra-ai/brand-voice-artifact",
+          extension: "@example/house-style-artifact",
           depth: 0,
           run_id: "run_x",
           status: "committed",
@@ -275,7 +275,7 @@ describe("getAuthoringChain — chain debugging surface", () => {
       authoringStepId: "aut_root",
       orgId: ORG,
       parentStepId: null,
-      extension: "@cinatra-ai/brand-voice-artifact",
+      extension: "@example/house-style-artifact",
       depth: 0,
       runId: "run_x",
       status: "committed",

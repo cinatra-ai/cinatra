@@ -80,7 +80,7 @@ vi.mock("@/lib/generated/field-renderer-components", () => ({
   GENERATED_FIELD_RENDERER_COMPONENTS: {},
 }));
 
-const PACKAGE_NAME = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE_NAME = "@example/draft-writer-agent";
 /**
  * THE ONE READ THIS TIER STANDS IN FOR, and it is not the seam under test.
  *
@@ -235,7 +235,7 @@ async function ensureTemplate(): Promise<string> {
     `INSERT INTO "${q(TEST_SCHEMA)}"."agent_templates"
        (id, org_id, name, source_nl, compiled_plan, input_schema, approval_policy, package_name)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [id, ORG_ID, "Blog draft writer", "write a blog draft", "[]", "{}", "{}", PACKAGE_NAME],
+    [id, ORG_ID, "Draft writer", "write a draft", "[]", "{}", "{}", PACKAGE_NAME],
   );
   await c.end();
   templateId = id;

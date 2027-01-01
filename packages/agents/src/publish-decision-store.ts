@@ -11,15 +11,16 @@ import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
 import { types } from "node:util";
-import { and, asc, desc, eq, getTableColumns, gt, inArray, sql } from "drizzle-orm";
+import { rowsOf } from "@cinatra-ai/org-write-kernel";
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, sql } from "drizzle-orm";
 
 import { pgSchema, text } from "drizzle-orm/pg-core";
 
 import { normalizeReviewTargets, type ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
 
 import { db } from "./db";
+import { publishRowTargets } from "./declared-review-pause";
 import {
-  declaredPublishRowsFor,
   isPublishRowDeclaration,
   isPublishRowInput,
   publishDecisionCardRows,
@@ -27,8 +28,9 @@ import {
   PUBLISH_LIST_ROW_ITEMS_MAX,
   PUBLISH_ROW_INPUT_MAX,
   publishRowKind,
+  publishTargetsAt,
+  type PublishItemVersions,
   type PublishRowDeclaration,
-  type PublishRowsMap,
 } from "./publish-decision-card";
 import { agentRunOutwardActionPolicies, agentRunPublishDecisions, agentRuns } from "./schema";
 import type { SendFence } from "./run-status";
@@ -39,6 +41,10 @@ import { sendFenceLost, SendFenceLostError, sendFenceHolds } from "./run-send-fe
  *  is always current, so it always holds (fail closed); the reset that ends its attempt stamps it. False, never null,
  *  when the run row is gone. Exported so every reader of a run's decisions judges the attempt by this one predicate. */
 export const CURRENT_ATTEMPT = sql<boolean>`coalesce(coalesce(${agentRunPublishDecisions.runGeneration}, (select attempt_run.reset_generation from ${agentRuns} attempt_run where attempt_run.id = ${agentRunPublishDecisions.runId})) = (select attempt_run.reset_generation from ${agentRuns} attempt_run where attempt_run.id = ${agentRunPublishDecisions.runId}), false)`;
+
+/** The generation of the run a decision belongs to, read in the same statement as CURRENT_ATTEMPT: the attempt of a
+ *  current decision, also of one that has no generation of its own. */
+export const ATTEMPT_GENERATION = sql<number>`(select attempt_run.reset_generation from ${agentRuns} attempt_run where attempt_run.id = ${agentRunPublishDecisions.runId})`;
 
 export const PUBLISH_DECISION_STATUSES = ["parked", "released", "declined", "expired", "run_ended"] as const;
 export type PublishDecisionStatus = (typeof PUBLISH_DECISION_STATUSES)[number];
@@ -75,7 +81,7 @@ export interface PublishDecisionRow {
   a2aContextId: string | null;
   status: PublishDecisionStatus;
   surfacedValues: Record<string, unknown>;
-  /** The rows the template declared for this node at the park; null = not recorded (an older row). */
+  /** Rows recorded from the dispatched plan, or null if absent. */
   declaredRows: PublishDeclaredRow[] | null;
   /** The run's reset generation at the park; -1 = an ended attempt; null = a row older than the column (read as 0). */
   runGeneration: number | null;
@@ -86,6 +92,12 @@ export interface PublishDecisionRow {
    *  afterwards): `own_review` or `earlier_reviews`; null = not released, or released by code older than the column,
    *  so it cannot establish an own-review release. Absent on a row read without the column. */
   releaseBasis?: PublishReleaseBasis | null;
+  /** cinatra#7468: the recorded items the card showed at another revision when it was allowed, {recorded revision id:
+   *  shown revision id}, written in the releasing UPDATE and never changed; null = every item was allowed at its recorded
+   *  revision, or not released. Absent on a row read without the column. */
+  releasedItems?: PublishItemVersions | null;
+  /** cinatra#6469: the leg of the run that stopped for held calls. Only the decision of such a stop has it. */
+  heldCallsLeg?: number;
   decidedBy: string | null;
   decidedAt: Date | null;
   decisionNote: string | null;
@@ -108,6 +120,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isStatus(value: unknown): value is PublishDecisionStatus {
   return (PUBLISH_DECISION_STATUSES as readonly unknown[]).includes(value);
+}
+
+/** cinatra#7468: the stored `released_items` text; undefined on a row read without the column. */
+export function decodeReleasedItems(stored: unknown): PublishItemVersions | null | undefined {
+  if (stored === null || stored === undefined) return stored;
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(stored as string);
+  } catch { /* reported below */ }
+  if (!isPlainObject(parsed) || !Object.values(parsed).every((id) => typeof id === "string" && id.length > 0)) {
+    throw new PublishDecisionError("malformed-row", "a stored decision has unreadable released items");
+  }
+  return parsed as PublishItemVersions;
 }
 
 /** A stored row this module cannot read is an error, never a quiet default. Errors name no id or value. */
@@ -138,14 +163,18 @@ function deserialize(row: StoredRow): PublishDecisionRow {
   if (releaseBasis !== undefined && releaseBasis !== null && !(PUBLISH_RELEASE_BASES as readonly unknown[]).includes(releaseBasis)) {
     throw new PublishDecisionError("malformed-row", "a stored decision has an unreadable release basis");
   }
+  const releasedItems = decodeReleasedItems((row as { releasedItems?: unknown }).releasedItems);
   // The count of publishing calls in flight is the call check's own state (claimPublishCall), never part of the record.
   // The release basis is read as one of its two values (checked above); a row read without the column carries none.
   // cinatra#5983: the first call's time is not part of the record either: nothing reads it yet.
-  const { callsInFlight: _inFlight, releaseBasis: _basis, firstCallAt: _firstCall, ...record } = row;
+  // cinatra#6469: only the decision of a stop for held calls names a leg.
+  const { callsInFlight: _inFlight, releaseBasis: _basis, releasedItems: _items, firstCallAt: _firstCall, heldCallsLeg, ...record } = row;
   // cinatra#6437: a stored `infinity` (no expiry) reads as an invalid Date from the driver; it is answered as null.
   const expiresAt = record.expiresAt instanceof Date && Number.isFinite(record.expiresAt.getTime()) ? record.expiresAt : null;
   return { ...record, expiresAt, status: row.status, surfacedValues, declaredRows, runGeneration: row.runGeneration ?? null, releasedPauseGeneration,
-    ...(releaseBasis !== undefined ? { releaseBasis: releaseBasis as PublishReleaseBasis | null } : {}) };
+    ...(releaseBasis !== undefined ? { releaseBasis: releaseBasis as PublishReleaseBasis | null } : {}),
+    ...(releasedItems !== undefined ? { releasedItems } : {}),
+    ...(typeof heldCallsLeg === "number" ? { heldCallsLeg } : {}) };
 }
 
 /** The store's own decoder of a stored row, for a reader that selects the row itself (for example under a row lock in
@@ -220,6 +249,8 @@ export interface InsertParkedDecisionInput {
   surfacedValues: Record<string, unknown>;
   /** The rows the dispatched plan declares for this node, kept with the decision; null or absent = not recorded. */
   declaredRows?: ReadonlyArray<PublishDeclaredRow> | null;
+  /** cinatra#6469: given only for a stop for the calls an AI step left for a person: the leg of the run that stopped. */
+  heldCallsLeg?: number;
   /** cinatra#4762: the reset generation of the attempt that reached the stop. The insert lands only while the run is at
    *  it and held at a gate (running or pending_approval), checked under a share lock on the run row in the insert's own
    *  transaction, so a retry's reset cannot land between the check and the insert. A stale attempt inserts nothing and
@@ -240,7 +271,11 @@ export interface InsertParkedDecisionResult {
   decision: PublishDecisionRow;
 }
 
-export async function insertParkedDecision(input: InsertParkedDecisionInput): Promise<InsertParkedDecisionResult> {
+/** `executor`: a transaction to write in (the move of the run, cinatra#6469); the write then runs in a savepoint of it. */
+export async function insertParkedDecision(
+  input: InsertParkedDecisionInput,
+  executor: Pick<typeof db, "insert" | "select" | "transaction"> = db,
+): Promise<InsertParkedDecisionResult> {
   const runId = requireText(input.runId, "runId");
   const nodeId = requireText(input.nodeId, "nodeId");
   const gateTaskId = requireText(input.gateTaskId, "gateTaskId");
@@ -268,11 +303,19 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
   if (attempt !== undefined && !(Number.isSafeInteger(attempt) && attempt >= 0)) {
     throw new PublishDecisionError("invalid-input", "attemptGeneration must be a safe integer >= 0");
   }
-  const insertVia = (executor: Pick<typeof db, "insert">) => executor
+  const heldCallsLeg = input.heldCallsLeg;
+  if (heldCallsLeg !== undefined && !(Number.isInteger(heldCallsLeg) && heldCallsLeg >= 0 && heldCallsLeg < 2 ** 31)) {
+    throw new PublishDecisionError("invalid-input", "heldCallsLeg must be an integer >= 0 that its column can hold");
+  }
+  const insertVia = (via: Pick<typeof db, "insert">) => via
     .insert(agentRunPublishDecisions)
     .values({
       id: randomUUID(), orgId, runId, nodeId, gateTaskId, a2aContextId, status: "parked", surfacedValues: surfaced,
       declaredRows: declared,
+      heldCallsLeg: heldCallsLeg ?? null,
+      // cinatra#6469: in a transaction of the caller the time of this statement. That transaction can have begun before the
+      // wait for the run's lock, and the newest decision of the run is the one that was written last.
+      ...(executor === db ? {} : { createdAt: sql`clock_timestamp()` }),
       // The attempt's generation, checked under the run row's SHARE lock in this transaction; or, with no attempt named,
       // the run's generation read in this statement, only while the run is held at a gate; else -1 (an ended attempt).
       // The read takes a KEY SHARE lock on the run row, held until this statement commits. It conflicts with the FOR
@@ -291,7 +334,7 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
     })
     .returning();
   const fence = input.sendFence;
-  const [row] = attempt === undefined && fence === undefined ? await insertVia(db) : await db.transaction(async (tx) => {
+  const [row] = attempt === undefined && fence === undefined ? await insertVia(executor) : await executor.transaction(async (tx) => {
     // cinatra#4762: the generation check and the insert share this transaction; the share lock holds off the reset's
     // compare-and-set (an UPDATE of this row) until the insert commits, so a callback of an ended attempt writes no row.
     // cinatra#5983: the same lock holds off a stop or a sweep while the run still holds the sender's token.
@@ -319,7 +362,7 @@ export async function insertParkedDecision(input: InsertParkedDecisionInput): Pr
   });
   if (row) return { inserted: true, current: row.runGeneration !== null && row.runGeneration >= 0, decision: deserialize(row) };
 
-  const [existing] = await db
+  const [existing] = await executor
     .select({ ...getTableColumns(agentRunPublishDecisions), current: CURRENT_ATTEMPT })
     .from(agentRunPublishDecisions)
     .where(and(eq(agentRunPublishDecisions.runId, runId), eq(agentRunPublishDecisions.nodeId, nodeId),
@@ -345,6 +388,8 @@ export interface DecideInput {
   /** cinatra#5649: only a release carries it: the rule of the review fence the release passed on, read in the same
    *  transaction and stored in the same UPDATE. A release that names none passed on the run's own review. */
   releaseBasis?: PublishReleaseBasis;
+  /** cinatra#7468: only a release carries it: the moved items the card showed, stored in the same UPDATE. */
+  releasedItems?: PublishItemVersions;
   /** Wins only while no newer decision of the same run exists and the row belongs to the run's current attempt, checked in
    *  the same UPDATE: a decision of an ended attempt never stops the attempt a retry started. */
   newestOnly?: boolean;
@@ -366,6 +411,9 @@ function requireTransition(input: DecideInput): { actor: string | null; note: st
     if (!PUBLISH_RELEASE_BASES.includes(input.releaseBasis)) {
       throw new PublishDecisionError("invalid-input", "releaseBasis must be own_review or earlier_reviews");
     }
+  }
+  if (input.releasedItems !== undefined && input.to !== "released") {
+    throw new PublishDecisionError("invalid-transition", "only a release records released items");
   }
   const pauseGeneration = input.pauseGeneration ?? null;
   if (pauseGeneration !== null) {
@@ -437,7 +485,9 @@ export async function decide(id: string, input: DecideInput, executor: Pick<type
       .set({ status: input.to, decidedBy: actor, decidedAt: sql`now()`, decisionNote: note,
         ...(pauseGeneration !== null ? { releasedPauseGeneration: pauseGeneration } : {}),
         // cinatra#5649: the release's basis, in the releasing UPDATE; written only from `parked`, so never changed.
-        ...(input.to === "released" ? { releaseBasis: input.releaseBasis ?? "own_review" } : {}) })
+        ...(input.to === "released" ? { releaseBasis: input.releaseBasis ?? "own_review" } : {}),
+        ...(input.releasedItems !== undefined && Object.keys(input.releasedItems).length > 0
+          ? { releasedItems: JSON.stringify(input.releasedItems) } : {}) })
       .where(and(eq(agentRunPublishDecisions.id, decisionId), eq(agentRunPublishDecisions.status, "parked"),
         ...(ofRun ? [ofRun] : []), ...(input.newestOnly ? [NO_NEWER_DECISION, CURRENT_ATTEMPT] : [])))
       .returning();
@@ -529,7 +579,7 @@ export async function readRunBoundGraph(runId: string): Promise<string | null> {
   return createHash("sha256").update(policy.source).digest("hex") === policy.declarationSourceSha256 ? policy.source : null;
 }
 
-/** The newest decision of this step in the run's current attempt, whatever its status. */
+/** The newest decision of this step in the run's current attempt, whatever its status; never that of a stop for held calls. */
 /** `executor`: a transaction to read in (withRunRowLock's), so the read sees the run's attempt as the lock holds it. */
 export async function readDecisionForRunNode(
   runId: string,
@@ -543,6 +593,7 @@ export async function readDecisionForRunNode(
       and(
         eq(agentRunPublishDecisions.runId, requireText(runId, "runId")),
         eq(agentRunPublishDecisions.nodeId, requireText(nodeId, "nodeId")),
+        isNull(agentRunPublishDecisions.heldCallsLeg),
         CURRENT_ATTEMPT,
       ),
     )
@@ -567,6 +618,17 @@ export async function readDecisionOfRun(runId: string, decisionId: string): Prom
   return row ? deserialize(row) : null;
 }
 
+/** Whether a report of the run's leg `leg` comes after a stop for held calls: the decision of a stop of that leg or of a
+ *  later one is recorded, whatever its status, or the run is in another leg by now. Only the decision of such a stop has a
+ *  `held_calls_leg`. `executor`: a transaction to read in. */
+export async function reportComesAfterStop(runId: string, leg: number, executor: Pick<typeof db, "execute"> = db): Promise<boolean> {
+  const d = agentRunPublishDecisions;
+  const found = await executor.execute(sql`
+    SELECT 1 WHERE EXISTS (SELECT 1 FROM ${d} WHERE ${d.runId} = ${runId} AND ${d.heldCallsLeg} >= ${leg})
+      OR EXISTS (SELECT 1 FROM ${agentRuns} WHERE ${agentRuns.id} = ${runId} AND COALESCE(${agentRuns.executionLeg}, 0) <> ${leg})`);
+  return rowsOf(found).length > 0;
+}
+
 /** The newest decision of the run's current attempt still waiting for an answer. */
 export async function readOpenDecisionForRun(runId: string): Promise<PublishDecisionRow | null> {
   const [row] = await db
@@ -586,11 +648,12 @@ export async function readOpenDecisionForRun(runId: string): Promise<PublishDeci
 
 /** The newest decision of the run's current attempt, whatever its status: the one a resume of the run must read.
  *  `orEarlierAttempt`: when the current attempt has none, the newest decision of an earlier attempt instead (`current`
- *  false), in the same read, so a caller also learns whether the run ever met a publish gate. */
-export async function readLatestDecisionForRun(runId: string, opts?: { orEarlierAttempt?: boolean }): Promise<(PublishDecisionRow & { current: boolean }) | null> {
+ *  false), in the same read, so a caller also learns whether the run ever met a publish gate. `executor`: the transaction
+ *  to read in. */
+export async function readLatestDecisionForRun(runId: string, opts?: { orEarlierAttempt?: boolean }, executor: Pick<typeof db, "select"> = db): Promise<(PublishDecisionRow & { current: boolean }) | null> {
   const d = agentRunPublishDecisions;
   const anyAttempt = opts?.orEarlierAttempt === true;
-  const [row] = await db
+  const [row] = await executor
     .select({ ...getTableColumns(d), current: CURRENT_ATTEMPT })
     .from(d)
     .where(and(eq(d.runId, requireText(runId, "runId")), anyAttempt ? undefined : CURRENT_ATTEMPT))
@@ -602,21 +665,46 @@ export async function readLatestDecisionForRun(runId: string, opts?: { orEarlier
 }
 
 /**
- * cinatra#6042 — the decision a resume of the run names: the newest decision of the run's current attempt (the rows and
- * the order readDecisionForRunNode reads for the call check), when it is `released` and no publishing call was ever
+ * cinatra#6042 — the decision a resume of the run names: the newest decision of the run's current attempt (in the
+ * order readDecisionForRunNode reads for the call check; a stop for held calls counts here too), when it is `released` and no publishing call was ever
  * started under it; else null. claimPublishCall writes both columns when it takes the decision and neither is cleared,
  * so a resume after a started call names nothing, and its publishing call is not taken for the one a person allowed.
  * `calls_in_flight` is read too, since it is the older column: a row claimed before `first_call_at` existed has it.
+ * cinatra#6469: a run whose newest decision is a stop for held calls stands at that stop, so it names nothing.
  */
 export async function readUnusedReleasedDecisionId(runId: string): Promise<string | null> {
   const d = agentRunPublishDecisions;
   const [row] = await db
-    .select({ id: d.id, status: d.status, callsInFlight: d.callsInFlight, firstCallAt: d.firstCallAt })
+    .select({ id: d.id, status: d.status, callsInFlight: d.callsInFlight, firstCallAt: d.firstCallAt, heldCallsLeg: d.heldCallsLeg })
     .from(d)
     .where(and(eq(d.runId, requireText(runId, "runId")), CURRENT_ATTEMPT))
     .orderBy(desc(d.createdAt), desc(d.id))
     .limit(1);
-  return row?.status === "released" && row.callsInFlight === null && row.firstCallAt === null ? row.id : null;
+  return row?.status === "released" && row.callsInFlight === null && row.firstCallAt === null && row.heldCallsLeg === null ? row.id : null;
+}
+
+/**
+ * cinatra#7708 — how the run of an allowed decision stands, in ONE statement, so the run's status, its attempt and its
+ * publishing calls are read at the same moment and a retry in between never mixes two attempts:
+ *  - "ended_unchanged": the run is stopped or failed, and it never started a publishing call, under any decision of any
+ *    of its attempts, so it changed nothing outside Cinatra through its publishing steps;
+ *  - "other": the run has not ended, or it started a publishing call;
+ *  - null: the decision is not of the run's current attempt.
+ * `calls_in_flight` is read too: a row claimed before `first_call_at` existed has it.
+ */
+export async function readAllowedRunEnd(runId: string, decisionId: string): Promise<"ended_unchanged" | "other" | null> {
+  const d = agentRunPublishDecisions;
+  const [row] = await db
+    .select({
+      status: agentRuns.status,
+      callStarted: sql<boolean>`exists (select 1 from ${d} any_decision where any_decision.run_id = ${agentRuns.id} and (any_decision.first_call_at is not null or any_decision.calls_in_flight is not null))`,
+    })
+    .from(d)
+    .innerJoin(agentRuns, eq(agentRuns.id, d.runId))
+    .where(and(eq(d.id, requireText(decisionId, "decisionId")), eq(d.runId, requireText(runId, "runId")), CURRENT_ATTEMPT))
+    .limit(1);
+  if (!row) return null;
+  return (row.status === "stopped" || row.status === "failed") && row.callStarted === false ? "ended_unchanged" : "other";
 }
 
 /** Stops left unmade: the NEWEST decision of each run, when it is declined or expired, of the run's current attempt, and
@@ -807,9 +895,10 @@ export function releasedDecisionText(input: {
 // ---------------------------------------------------------------------------
 
 // The `representation` table, referenced the narrow way lifecycle-declared-review-store.ts references `objects`: this
-// package owns no artifact schema, and this read needs four columns of it. The table is append-only (a revision row is
+// package owns no artifact schema. The table is append-only (a revision row is
 // never updated), so the run that created a revision is a fact that cannot change after it is read.
-const appSchema = pgSchema(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
+const schemaName = process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra";
+const appSchema = pgSchema(schemaName);
 const representationRef = appSchema.table("representation", {
   id: text("id").primaryKey(),
   orgId: text("org_id").notNull(),
@@ -822,10 +911,151 @@ const REVISION_ID_MAX = 256;
 const ITEMS_ID_MAX = 128;
 const boundedId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= ITEMS_ID_MAX;
-const ownKey = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
 /** A reader of the revision rows: the pool, or a transaction (the release action reads in its run-row lock). */
 type RevisionReader = Pick<typeof db, "select">;
+
+/** Predicate for a row of the unaliased representation table. Revision numbers
+ * order all writes to an artifact, including revisions filed during repair. */
+function currentRepresentationSql(schema: string): string {
+  return `NOT EXISTS (
+    SELECT 1 FROM "${schema.replaceAll('"', '""')}"."representation" successor
+    WHERE successor.org_id = representation.org_id
+      AND successor.artifact_id = representation.artifact_id
+      AND successor.revision > representation.revision
+  )`;
+}
+
+/** Return the requested pins that are still current in this organization. */
+async function currentPublishTargets(orgId: string, targets: readonly ArtifactReviewTarget[], reader: RevisionReader = db) {
+  const r = representationRef;
+  try {
+    const rows = await reader.select({ currentId: r.id, artifactId: r.artifactId }).from(r)
+      .where(and(eq(r.orgId, orgId), inArray(r.id, targets.map(t => t.representationRevisionId)),
+        sql.raw(currentRepresentationSql(schemaName))));
+    const current = new Map(rows.map(row => [row.currentId, row.artifactId]));
+    return targets.filter(t => current.get(t.representationRevisionId) === t.artifactId);
+  } catch {
+    return [];
+  }
+}
+
+type DecisionArtifacts = {
+  declaredRows: readonly PublishRowDeclaration[] | null;
+  surfacedValues: Record<string, unknown>;
+};
+
+function decisionTargets({ declaredRows, surfacedValues }: DecisionArtifacts) {
+  const targets: ArtifactReviewTarget[] = [];
+  if (!Array.isArray(declaredRows)) return { targets, valid: false };
+  let valid = true;
+  function collect(raw: unknown) {
+    if (Array.isArray(raw) && raw.length === 0) return;
+    const parsed = normalizeReviewTargets(raw);
+    if (parsed.ok) targets.push(...parsed.targets);
+    else valid = false;
+  }
+  publishDecisionCardRows(declaredRows, surfacedValues, (_row, raw) => {
+    collect(raw);
+    return null;
+  });
+  return { targets, valid };
+}
+
+/** cinatra#7468: the artifact page's own record of a person's save (artifact-edit-audit.ts). A later revision counts
+ *  as saved by a person only when it was written by no run and carries this record. */
+function everyLaterRevisionSavedByAPersonSql(schema: string): string {
+  const s = `"${schema.replaceAll('"', '""')}"`;
+  return `NOT EXISTS (
+    SELECT 1 FROM ${s}."representation" later
+    WHERE later.org_id = representation.org_id
+      AND later.artifact_id = representation.artifact_id
+      AND later.revision > representation.revision
+      AND (later.created_by_run_id IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM ${s}."artifact_audit" edit
+        WHERE edit.org_id = later.org_id
+          AND edit.artifact_id = later.artifact_id
+          AND edit.representation_revision_id = later.id
+          AND edit.action = 'edit'
+          AND edit.actor IS NOT NULL
+          AND edit.detail->>'origin' = 'artifact-page-editor'))
+  )`;
+}
+
+/**
+ * cinatra#7468: which revision each recorded item of this decision's card stands at.
+ *   - A PARKED card with exactly one items row: an item whose recorded revision was replaced only by saves of a person
+ *     stands at the newest one. The card moves as one whole: when an item has any other later revision, every item stays
+ *     at its recorded one, and the row is not shown.
+ *   - A PARKED card with two items rows or more moves nothing (not covered yet).
+ *   - Any other card: what its release recorded. An answer given never moves to another revision.
+ * A read that fails moves nothing (fail closed: the replaced revision is not shown).
+ */
+export async function readPublishItemVersions(
+  orgId: string,
+  decision: DecisionArtifacts & { status?: PublishDecisionStatus; releasedItems?: PublishItemVersions | null },
+  reader: RevisionReader = db,
+): Promise<PublishItemVersions> {
+  if (decision.status !== "parked") return decision.releasedItems ?? {};
+  if (decision.declaredRows?.filter((row) => publishRowKind(row) === "artifacts").length !== 1) return {};
+  const { targets } = decisionTargets(decision);
+  if (!targets.length) return {};
+  const current = await currentPublishTargets(orgId, targets, reader);
+  const replaced = targets.filter((t) => !current.includes(t));
+  if (!replaced.length) return {};
+  const r = representationRef;
+  const table = `"${schemaName.replaceAll('"', '""')}"."representation"`;
+  try {
+    const rows = await reader
+      .select({
+        pinnedId: r.id,
+        artifactId: r.artifactId,
+        newestId: sql<string>`(SELECT newest.id FROM ${sql.raw(table)} newest WHERE newest.org_id = representation.org_id AND newest.artifact_id = representation.artifact_id ORDER BY newest.revision DESC LIMIT 1)`,
+      })
+      .from(r)
+      .where(and(eq(r.orgId, orgId), inArray(r.id, replaced.map((t) => t.representationRevisionId)),
+        sql.raw(everyLaterRevisionSavedByAPersonSql(schemaName))));
+    const moved: Record<string, string> = {};
+    for (const row of rows) {
+      const own = replaced.some((t) => t.representationRevisionId === row.pinnedId && t.artifactId === row.artifactId);
+      if (own && typeof row.newestId === "string" && row.newestId.length > 0 && row.newestId !== row.pinnedId) {
+        moved[row.pinnedId] = row.newestId;
+      }
+    }
+    if (replaced.some((t) => !Object.hasOwn(moved, t.representationRevisionId))) return {};
+    // Two recorded revisions never end on one revision: the frame draws it once, while the run could send it once for
+    // each record. Such a card moves nothing.
+    const recordedAs = new Map<string, string>();
+    for (const [i, standing] of publishTargetsAt(targets, moved).entries()) {
+      const recorded = targets[i]!.representationRevisionId;
+      if ((recordedAs.get(standing.representationRevisionId) ?? recorded) !== recorded) return {};
+      recordedAs.set(standing.representationRevisionId, recorded);
+    }
+    return moved;
+  } catch {
+    return {};
+  }
+}
+
+/** Share the revision writers' locks in artifact id order. */
+export async function lockDecisionArtifacts(
+  tx: Pick<RunRowLockTx, "execute">,
+  decision: DecisionArtifacts,
+): Promise<void> {
+  const ids = new Set(decisionTargets(decision).targets.map(t => t.artifactId));
+  for (const id of [...ids].sort()) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(hashtext(${id}))`);
+  }
+}
+
+/** A call without an item acts on the entire released card. `versions` (cinatra#7468): the revisions the card stands at;
+ *  none given, each item's recorded one. */
+export async function decisionRevisionsCurrent(orgId: string, decision: PublishDecisionRow, reader: RevisionReader, versions: PublishItemVersions = {}): Promise<boolean> {
+  const recorded = decisionTargets(decision);
+  const { valid } = recorded;
+  const targets = publishTargetsAt(recorded.targets, versions);
+  return valid && (!targets.length || (await currentPublishTargets(orgId, targets, reader)).length === targets.length);
+}
 
 /**
  * True only when EVERY target's revision row exists in the run's organization, for that target's artifact, and was
@@ -875,15 +1105,6 @@ export async function readRevisionsMadeByRun(input: {
 // callers: the release action has proven its decider before it asks.
 // ---------------------------------------------------------------------------
 
-/** The rows the publish card draws for a decision: the rows it kept at its park, or, for a decision older than that
- *  record (declaredRows null), the template's current rows for the decision's node, as the card reads them. */
-export function publishCardRowsOf(
-  decision: { declaredRows: readonly PublishRowDeclaration[] | null; nodeId: string },
-  templateRows: PublishRowsMap | null | undefined,
-): readonly PublishRowDeclaration[] {
-  return decision.declaredRows ?? declaredPublishRowsFor(templateRows, decision.nodeId);
-}
-
 /** Why the card draws no items for an artifacts row. */
 export type PublishRowNotShownReason =
   /** The input names no artifacts row the card declares (a text row, a list row, or no row). */
@@ -895,14 +1116,16 @@ export type PublishRowNotShownReason =
   /** The value is not a list of 1 to 50 `{artifactId, representationRevisionId}` entries (one malformed entry refuses
    *  all of them; duplicates are folded, not refused). */
   | "targets_invalid"
-  /** One revision is missing, of another organization, of another run, named with another artifact, or its id is too
+  /** One revision is missing, replaced, of another organization, of another run, named with another artifact, or its id is too
    *  long, or the revision read failed. */
   | "revisions_not_made_by_run";
 
 export type PublishRowItemsShown =
   /** `from` (cinatra#5649): present only when the run did not make every item of the row and the caller's `elsewhere`
    *  reading admitted every one of them; absent when the run made them all. */
-  | { shown: true; targets: ArtifactReviewTarget[]; from?: "earlier-reviews" }
+  /** `recorded` (cinatra#7468): present only when an item is shown at another revision than the recorded one; the run
+   *  made, or a review admitted, the recorded ones. */
+  | { shown: true; targets: ArtifactReviewTarget[]; recorded?: ArtifactReviewTarget[]; from?: "earlier-reviews" }
   | { shown: false; reason: PublishRowNotShownReason };
 
 /** The data an items answer reads: the run, its decision and the rows the card declares for the decision's node. */
@@ -918,21 +1141,17 @@ export type PublishRowItemsInput = {
    * one of its targets is in the answer, artifact and revision alike. Absent: no item the run did not make is shown.
    */
   elsewhere?: () => Promise<readonly ArtifactReviewTarget[] | null>;
+  /** cinatra#7468: the revisions the card stands at (readPublishItemVersions); absent, each item's recorded one. */
+  versions?: PublishItemVersions;
 };
 
-/**
- * Does the publish card draw the items of the artifacts row over `input`? Shown only when the card declares an
- * artifacts row over that input, the decision is of the run's organization (or names none), the decision's frozen value
- * for that input (own key) is a valid target list (1 to 50, deduped, every entry well formed), and every target's
- * revision was made by this run in its organization or the whole row is admitted by review. A failed read hides the row.
- */
-export async function publishRowItemsShown(args: PublishRowItemsInput & { input: string }): Promise<PublishRowItemsShown> {
+/** Check the recorded row's origin or review, including historical revisions. */
+export async function publishRowItemsRecorded(args: PublishRowItemsInput & { input: string }): Promise<PublishRowItemsShown> {
   const { run, decision, declared, input, executor, elsewhere } = args;
   if (!declared.some((r) => publishRowKind(r) === "artifacts" && r.input === input)) return { shown: false, reason: "row_not_declared" };
   if (decision.orgId !== null && decision.orgId !== run.orgId) return { shown: false, reason: "decision_other_org" };
-  const surfaced = decision.surfacedValues;
-  if (!surfaced || typeof surfaced !== "object" || !ownKey(surfaced, input)) return { shown: false, reason: "value_missing" };
-  const targets = normalizeReviewTargets(surfaced[input]);
+  const targets = publishRowTargets(decision.surfacedValues, input);
+  if (!targets) return { shown: false, reason: "value_missing" };
   if (!targets.ok) return { shown: false, reason: "targets_invalid" };
   const made = await readRevisionsMadeByRun({ orgId: run.orgId, runId: run.id, targets: targets.targets, executor });
   if (made === true) return { shown: true, targets: targets.targets };
@@ -950,6 +1169,24 @@ export async function publishRowItemsShown(args: PublishRowItemsInput & { input:
     }
   }
   return { shown: false, reason: "revisions_not_made_by_run" };
+}
+
+/** A named call checks its item, named by its recorded revision. A card checks the entire row. */
+export async function publishRowItemsShown(args: PublishRowItemsInput & {
+  input: string;
+  item?: ArtifactReviewTarget;
+}): Promise<PublishRowItemsShown> {
+  const recorded = await publishRowItemsRecorded(args);
+  if (!recorded.shown) return recorded;
+  const { item } = args;
+  const requested = item ? recorded.targets.filter(t =>
+    t.artifactId === item.artifactId && t.representationRevisionId === item.representationRevisionId) : recorded.targets;
+  // cinatra#7468: what stands for each recorded item must be its current revision.
+  const standing = publishTargetsAt(requested, args.versions ?? {});
+  const current = await currentPublishTargets(args.run.orgId, standing, args.executor);
+  if (!current.length || current.length !== requested.length) return { shown: false, reason: "revisions_not_made_by_run" };
+  const moved = current.some((t, i) => t.representationRevisionId !== requested[i]!.representationRevisionId);
+  return { ...recorded, targets: current, ...(moved ? { recorded: requested } : {}) };
 }
 
 /**

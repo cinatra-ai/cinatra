@@ -28,6 +28,7 @@ import {
   type PinnedPackageRootResolver,
 } from "@/lib/extension-tool-module-loader";
 import { logFailure } from "@/lib/failure-log";
+import { installServesOrg } from "@cinatra-ai/extensions/canonical-types";
 
 /** Every code this binding refuses with; a later 403 gives each a fixed sentence. */
 export const INSTALL_BINDING_CODES = [
@@ -122,9 +123,7 @@ async function materialize(
   r: Readers,
 ): Promise<InstallBindingOutcome<BoundInstall>> {
   const [scope, notMaterialized, manifestMismatch, manifestInvalid] = SIDE_CODES[side];
-  // Only an explicit null is platform-wide; a missing field is refused.
-  const rowOrg: unknown = row.organizationId;
-  if (rowOrg !== null && rowOrg !== orgId) return refuse(scope);
+  if (!installServesOrg(row.organizationId, orgId)) return refuse(scope);
   const anchor = await guarded("install-anchor", () =>
     r.readInstallAnchor({ packageName: row.packageName, orgId, installId: row.id }),
   );

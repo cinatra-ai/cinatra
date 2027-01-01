@@ -1,4 +1,4 @@
-// cinatra#5118: the CRM list reader and the CRM pointer writer choose by assignment, else the only eligible provider, else
+// cinatra#5118: the CRM pointer writer chooses by assignment, else the only eligible provider, else
 // none (the chooser of cinatra#5125). Made-up provider names: the choice must
 // work for a provider of ANY name.
 
@@ -27,23 +27,19 @@ import {
   __resetCapabilityRegistry,
 } from "@/lib/extension-capabilities-registry";
 import { setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
-import {
-  resolveCrmListReader,
-  resolveCrmPointerWriter,
-} from "@/lib/crm-integration-providers";
+import { resolveCrmPointerWriter } from "@/lib/crm-integration-providers";
 
 beforeEach(() => {
   __resetCapabilityRegistry();
   configStore.clear();
 });
 
+it("CRM provider selection no longer exposes a list reader", async () => {
+  const providers = await import("@/lib/crm-integration-providers");
+  expect(Object.keys(providers)).not.toContain("resolveCrmListReader");
+});
+
 const FAMILIES = [
-  {
-    name: "CRM list reader",
-    capability: "crm-list-reader",
-    make: () => ({ searchLists: vi.fn(async () => []) }),
-    resolve: () => resolveCrmListReader(),
-  },
   {
     name: "CRM pointer writer",
     capability: "crm-pointer-writer",

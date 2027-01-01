@@ -923,7 +923,7 @@ export async function syncInstalledSkillsToDatabase(options?: { catalogWriteGuar
   const current = readSkillCatalogFromDatabase();
   // Keep the DB-persisted rows this disk scanner cannot produce, under TWO keys:
   //  1. `isCustom` — custom rows, incl. the `github:owner/repo` rich rows from
-  //     installSkillPackageFromGitHub (dropping those forced the skills surface
+  //     installSkillPackageFromRepository (dropping those forced the skills surface
   //     onto the minimal `installed:<slug>` scanner row; the scanner honors the
   //     .cinatra-skill-source.json marker so it never duplicates them);
   //  2. EXTENSION PROVENANCE (cinatra#2398) — rows an extension registrar wrote
@@ -1883,9 +1883,7 @@ export async function upsertRepositoryBackedSkillPackage(input: {
    *
    * - GitHub backend: omit → defaults to packageId (`github:owner/repo`),
    *   preserving the established `github:owner/repo:slug` consumer ref shape.
-   * - Verdaccio backend: pass the bare `<scope>/<pkg>` (e.g.
-   *   `@anthropics/skills`) so the catalog ID matches the consumer ref
-   *   (e.g. author-agent's SKILL.md references `@anthropics/skills:skill-creator`)
+   * - Verdaccio backend: pass the bare `<scope>/<pkg>` so the catalog ID matches the consumer ref
    *   without leaking the internal `verdaccio:` row-id prefix.
    *
    * The `packageId` itself remains the row identifier in skill_packages so

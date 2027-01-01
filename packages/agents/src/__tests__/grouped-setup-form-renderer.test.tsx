@@ -366,7 +366,7 @@ describe("GroupedSetupFormRenderer — specialized renderer grouped-mode coverag
         senderEmail: {
           type: "string",
           title: "Sender email",
-          "x-renderer": "@cinatra-ai/email-outreach-agent:gmail-sender",
+          "x-renderer": "@example/outreach-agent:gmail-sender",
         },
       },
       required: ["senderEmail"],
@@ -417,7 +417,7 @@ describe("GroupedSetupFormRenderer — specialized renderer grouped-mode coverag
         callToAction: {
           type: "string",
           title: "Call to action",
-          "x-renderer": "@cinatra-ai/email-outreach-agent:cta",
+          "x-renderer": "@example/outreach-agent:cta",
         },
       },
       required: ["callToAction"],

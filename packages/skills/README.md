@@ -9,7 +9,7 @@ A skill is a Markdown methodology file with YAML frontmatter. This package owns 
 - `upsertSkill` — canonical create/update for a skill of any level (writes `SKILL.md`, records `sourcePath`, syncs the catalog).
 - `readSkillFileContent` — read a skill's content from a validated `sourcePath`.
 - `deletePersonalSkill` — remove a personal skill and its directory.
-- `installSkillPackageFromGitHub` — install a skill package from an `owner/repo` reference.
+- `installSkillPackageFromRepository` — install a skill package from an `owner/repo` reference.
 - `listInstalledSkills`, `listInstalledSkillPackages`, `getInstalledSkillById` — read installed skills and packages.
 - `parseFrontmatter` — parse `SKILL.md` YAML frontmatter.
 - `compileAndRegisterAgentSkillsForRepo` — compile agent-owned `SKILL.md` files from `agents/<slug>/skills/`.

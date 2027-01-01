@@ -124,6 +124,12 @@ export type PromptFieldProps = {
 
   /** When true, shows the stop-square icon and disables the editor. */
   pending?: boolean;
+  /**
+   * While `pending` is true, the editor stays open, so a person can write the next
+   * message (cinatra#7966). The button is Stop as long as there is no text, and Send as
+   * soon as there is some. Without `pending` it changes nothing. Default: false.
+   */
+  openWhilePending?: boolean;
   disabled?: boolean;
 
   /** Text rendered below the editor. */
@@ -368,7 +374,6 @@ function AttachmentMenu({ autosave, onUploadClick, uploadDisabled = false, remot
       <DropdownMenuContent
         side="top"
         align="start"
-        alignOffset={-8}
         sideOffset={12}
         collisionPadding={overlayCollisionPadding()}
         className="w-56"
@@ -394,14 +399,15 @@ function AttachmentMenu({ autosave, onUploadClick, uploadDisabled = false, remot
               onCheckedChange={(checked) => autosave.onToggle?.(checked === true)}
               onSelect={(e) => e.preventDefault()}
               disabled={!autosave.canToggle || !autosave.onToggle}
-              className="pr-1.5 [&_[data-slot='dropdown-menu-checkbox-item-indicator']]:hidden"
+              // pl-8: the words start in line with the words beside an icon in the rows above.
+              className="pr-1.5 pl-8 [&_[data-slot='dropdown-menu-checkbox-item-indicator']]:hidden"
             >
               {/* An immediate-effect setting draws a switch, not a checkbox
                   (cinatra#4297). The row itself is the control: the switch is
                   its visual only, so it is hidden from the tab order and from
                   assistive technology, which reads the row's aria-checked. */}
-              <Switch checked={autosave.enabled} tabIndex={-1} aria-hidden="true" />
               Skills autosave
+              <Switch checked={autosave.enabled} tabIndex={-1} aria-hidden="true" className="ml-auto" />
             </DropdownMenuCheckboxItem>
           )}
         </DropdownMenuGroup>
@@ -431,6 +437,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     onStop,
     stopAriaLabel = "Stop",
     pending = false,
+    openWhilePending = false,
     disabled = false,
     statusMessage,
     showStatusMessage = true,
@@ -663,11 +670,15 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   // ---------------------------------------------------------------------------
   // Event handlers
   // ---------------------------------------------------------------------------
-  const isDisabled = disabled || pending;
+  const locked = pending && !openWhilePending;
+  const isDisabled = disabled || locked;
   const canSubmit = canSubmitEmpty || !isEmpty;
+  // The button and its icon: Stop or Send. Spaces are no text. A field that takes no text keeps
+  // Stop also with a text in it: nobody can clear that text to get Stop back.
+  const stops = pending && (isDisabled || isEmpty);
 
   function handleSubmit() {
-    if (pending) {
+    if (stops) {
       onStop?.();
     } else if (canSubmit) {
       onSubmit(valueRef.current);
@@ -686,6 +697,10 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    // A word is still being composed, for example in Japanese: every key belongs to that, and
+    // Enter confirms the word. Safari ends the word before this Enter and marks it with 229.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+
     // @-mention flyout keyboard navigation — intercept before submit logic
     if (mentionOpen && filteredMentionables.length > 0) {
       if (event.key === "ArrowDown") {
@@ -710,9 +725,9 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
       }
     }
 
-    if (event.key === "Enter" && !event.shiftKey && !pending) {
+    if (event.key === "Enter" && !event.shiftKey && !locked) {
       event.preventDefault();
-      if (canSubmit) onSubmit(valueRef.current);
+      if (canSubmit && !stops && !disabled) onSubmit(valueRef.current);
     }
   }
 
@@ -811,7 +826,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
             autosave={autosave}
             remoteChat={remoteChat}
             onUploadClick={onAttachmentsSelected ? () => fileInputRef.current?.click() : undefined}
-            uploadDisabled={disabled || pending}
+            uploadDisabled={isDisabled}
           />
         </div>
       )}
@@ -924,16 +939,16 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         variant="default"
         size="icon"
         onClick={handleSubmit}
-        disabled={pending ? !onStop : !canSubmit || disabled}
-        aria-label={pending ? stopAriaLabel : submitAriaLabel}
+        disabled={stops ? !onStop : !canSubmit || disabled}
+        aria-label={stops ? stopAriaLabel : submitAriaLabel}
         className={cn(
           "absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full transition",
-          (pending ? !!onStop : canSubmit && !disabled)
+          (stops ? !!onStop : canSubmit && !disabled)
             ? "bg-primary text-primary-foreground hover:bg-primary/[0.8] cursor-pointer"
             : "cursor-not-allowed bg-surface-muted text-muted-foreground",
         )}
       >
-        {pending ? (
+        {stops ? (
           <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5">
             <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
           </svg>

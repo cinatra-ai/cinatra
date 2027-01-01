@@ -97,10 +97,9 @@ export function WorkspaceAddDashboardButton({
   const [nameOpen, setNameOpen] = useState(false);
 
   return (
-    <span className="contents">
+    <span data-slot="scope-add" className="contents">
       <Button
         type="button"
-        size="sm"
         className="flex-none"
         data-action="open-add-picker -> add-picker-open"
         onClick={() => setAddOpen(true)}

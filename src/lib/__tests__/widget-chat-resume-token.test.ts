@@ -50,6 +50,7 @@ import {
 } from "../widget-mcp-actor-token";
 import {
   issueChatMcpActorToken,
+  verifyChatMcpActorToken,
   type ChatMcpActor,
 } from "../chat-mcp-actor-token";
 
@@ -94,6 +95,7 @@ const WIDGET_MCP_INPUT: WidgetMcpActorTokenInput = {
   jti: "turn-nonce-abc123",
   parentJti: "parent-jti-1",
   turnRunId: RUN_ID,
+  assistant: "assistant-1",
 };
 
 const CHAT_ACTOR: ChatMcpActor = {
@@ -101,6 +103,7 @@ const CHAT_ACTOR: ChatMcpActor = {
   userId: "u-widget",
   orgId: "org-widget",
   platformRole: "member",
+  assistant: "assistant-1",
 };
 
 const BEFORE_AUTH_SECRET = process.env.BETTER_AUTH_SECRET;
@@ -435,6 +438,17 @@ describe("widget-chat-resume-token verify — cross-type forgery protection (bot
   it("rejects an mcp-obo widget token under the resume verifier", () => {
     const mcpToken = issueWidgetMcpActorToken(WIDGET_MCP_INPUT);
     expect(verify(mcpToken)).toBeNull();
+  });
+
+  it("both tokens refused above are accepted by their own verifiers, their assistant included", () => {
+    const at = (token: string) => ({
+      authHeader: `Bearer ${token}`,
+      request: new Request(PUBLIC_MCP_URL),
+      expectedAudience: PUBLIC_MCP_URL,
+      expectedIssuer: PUBLIC_AUTH_URL,
+    });
+    expect(verifyChatMcpActorToken(at(issueChatMcpActorToken(CHAT_ACTOR)))).toEqual(CHAT_ACTOR);
+    expect(verifyWidgetMcpActorToken(at(issueWidgetMcpActorToken(WIDGET_MCP_INPUT)))?.assistant).toBe("assistant-1");
   });
 
   it("rejects an OPAQUE chat broker (cit_/cwu_) token under the resume verifier", () => {

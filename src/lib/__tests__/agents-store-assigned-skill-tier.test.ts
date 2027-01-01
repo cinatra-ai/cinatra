@@ -28,10 +28,10 @@ vi.mock("@cinatra-ai/llm", () => ({
   parseStructuredJson: vi.fn(),
 }));
 
-const AGENT_PKG = "@cinatra-ai/web-scrape-agent";
-const AGENT_SLUG = "web-scrape-agent";
-const OWNER_PKG = "@cinatra-ai/list-curation-skill";
-const ASSIGNED = `${OWNER_PKG}:list-curation`;
+const AGENT_PKG = "@example/page-scrape-agent";
+const AGENT_SLUG = "page-scrape-agent";
+const OWNER_PKG = "@example/list-keeping-skill";
+const ASSIGNED = `${OWNER_PKG}:list-keeping`;
 const OTHER_PKG = "@cinatra-ai/asset-blog";
 const AUTO_ONLY = `${OTHER_PKG}:generate-blog-ideas`;
 const SELF_SKILL = "self-owned-agent-skill";
@@ -213,11 +213,11 @@ beforeEach(() => {
     },
   ];
   catalogSkills = [
-    skillRow(ASSIGNED, OWNER_PKG, "list-curation"),
+    skillRow(ASSIGNED, OWNER_PKG, "list-keeping"),
     skillRow(AUTO_ONLY, OTHER_PKG, "generate-blog-ideas"),
   ];
   scanned = [
-    descriptorRow(OWNER_PKG, "list-curation-skill", ["list-curation"]),
+    descriptorRow(OWNER_PKG, "list-keeping-skill", ["list-keeping"]),
     descriptorRow(OTHER_PKG, "asset-blog", ["generate-blog-ideas"]),
   ];
   installStatus = { [OWNER_PKG]: "active", [OTHER_PKG]: "active" };
@@ -319,7 +319,7 @@ describe("the tiers above and below the assigned one still apply", () => {
   it("REVALIDATION withholds an assignment whose skill lost global visibility", async () => {
     assignmentRows = [{ skillId: ASSIGNED }];
     catalogSkills = [
-      { ...skillRow(ASSIGNED, OWNER_PKG, "list-curation"), level: "team", scope: "team_7" },
+      { ...skillRow(ASSIGNED, OWNER_PKG, "list-keeping"), level: "team", scope: "team_7" },
       skillRow(AUTO_ONLY, OTHER_PKG, "generate-blog-ideas"),
     ];
     expect(await getAssignedSkillIdsForAgent(AGENT_PKG)).toEqual([]);

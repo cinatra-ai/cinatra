@@ -61,13 +61,13 @@ vi.mock("@/lib/artifacts/ensure-artifact-registry", () => ({
 
 const { POST } = await import("../route");
 
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 const SLOT = "draftContext";
 
 function makeSlot(over: Partial<AgentContextSlot> = {}): AgentContextSlot {
   return {
     slotId: SLOT,
-    acceptedArtifactExtensions: ["@cinatra-ai/blog-idea-artifact"],
+    acceptedArtifactExtensions: ["@example/topic-idea-artifact"],
     selectionMode: "interactive",
     resolutionMode: "accumulate",
     minItems: 1,
@@ -82,7 +82,7 @@ function makeCandidate(id: string): ContextCandidate {
     artifactId: id,
     representationRevisionId: `${id}-rev`,
     semanticAssertionId: `${id}-sem`,
-    extension: "@cinatra-ai/blog-idea-artifact",
+    extension: "@example/topic-idea-artifact",
     sourceScope: "user",
     ownerId: "user-1",
   };
