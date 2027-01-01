@@ -7,11 +7,11 @@ import "server-only";
 // The channel (enabler 0.3) shipped with its projection, its caps, its named
 // absences and its boundary assertion — and with no way to actually read a
 // pinned revision, so it had no callers. This is that read, and it is the whole
-// of what wave 3 needs from it: "The three browser fetchers — `json-artifact`,
-// `cms-snapshot-artifact`, `text-artifact` — moved onto the content channel."
+// of what wave 3 needs from it: the browser fetchers `json-artifact` and
+// `text-artifact` moved onto the content channel.
 //
-// WHY THIS CLOSES A REAL HOLE. Those three displays fetch their own bytes from
-// the browser today. Inside a third-party application that fetch carries no
+// WHY THIS CLOSES A REAL HOLE. Those displays fetched their own bytes from
+// the browser. Inside a third-party application that fetch carries no
 // cookie and dies, so the display paints nothing — the same blank the six media
 // kinds paint, arrived at down a different road. Reading the substance on the
 // SERVER and carrying it on the props snapshot removes the fetch rather than

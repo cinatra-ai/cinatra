@@ -6,9 +6,8 @@
  * EXTENSION representation renderer serves the review target instead of the
  * "review target unavailable" floor.
  *
- * The motivating case: a CMS-content-snapshot review target
- * (`@cinatra-ai/objects:cms-content-snapshot`, MIME
- * `application/vnd.cinatra.cms-fields+json`) has no semantic renderer, so before
+ * The motivating case: a review target whose type has no semantic renderer and
+ * whose file form is a record of its own (here a made-up type and form). Before
  * this slice it floored; with a representation renderer registered for its MIME
  * it now MOUNTS. Keyed purely on `(orgId, mime)` + the opaque generatedKey —
  * never on an extension package identity (coupling-ban G1).
@@ -27,12 +26,17 @@ import type { ArtifactSummary } from "@/lib/artifacts/artifact-service";
 import { runtimeAssetRegistry } from "@/lib/artifacts/runtime-renderer-registry";
 import { _resetFirstPartySeedForTests } from "../renderer-resolution";
 import { bindArtifactReviewPorts } from "../review-target-prepare";
+import {
+  activatableRendererPackages,
+  bindActivatedRepresentationProvidersForInstall,
+  _resetActivatedGenerationsForTests,
+} from "@/lib/artifacts/system-artifact-renderer-registrar";
 
 const ORG = "org_2044_s6_la";
-const CMS_MIME = "application/vnd.cinatra.cms-fields+json";
-const CMS_TYPE = "@cinatra-ai/objects:cms-content-snapshot";
-const REP_PKG = "@acme/cms-rep-artifact";
-const SEM_PKG = "@acme/cms-sem-artifact";
+const RECORD_MIME = "application/vnd.acme.record+json";
+const RECORD_TYPE = "@cinatra-ai/objects:made-up-record";
+const REP_PKG = "@acme/record-rep-artifact";
+const SEM_PKG = "@acme/record-sem-artifact";
 
 const actor = { actorType: "human", userId: "u" } as unknown as ActorContext;
 
@@ -77,22 +81,23 @@ afterEach(() => {
   representationProviderRegistry._clearForTests(true);
   runtimeAssetRegistry._clearForTests();
   _resetFirstPartySeedForTests();
+  _resetActivatedGenerationsForTests();
 });
 
 describe("cinatra#2044 S6 L-A — resolveMount representation fallback", () => {
-  it("no semantic renderer + a CMS-MIME representation provider → MOUNTS (not the floor)", async () => {
-    // A representation renderer registered for the CMS-snapshot MIME at `detail`,
+  it("no semantic renderer + a representation provider for the form → MOUNTS (not the floor)", async () => {
+    // A representation renderer registered for the record's MIME at `detail`,
     // bound in the runtime asset registry (zero host rebuild).
     representationProviderRegistry.registerProvider(ORG, {
       packageName: REP_PKG,
-      pattern: CMS_MIME,
+      pattern: RECORD_MIME,
       slot: "detail",
       generation: 1,
     });
     expect((await runtimeAssetRegistry.admitAndActivate({ tuple: tuple(), generation: 1, ...okActivate })).ok).toBe(true);
 
-    // The snapshot type has NO semantic winner (identity floors to no-primary).
-    const mount = await mountFor(CMS_TYPE, { kind: "no-primary" }, CMS_MIME);
+    // The record type has NO semantic winner (identity floors to no-primary).
+    const mount = await mountFor(RECORD_TYPE, { kind: "no-primary" }, RECORD_MIME);
     expect(mount.kind).toBe("runtime");
     if (mount.kind !== "runtime") return;
     expect(mount.packageName).toBe(REP_PKG);
@@ -100,11 +105,11 @@ describe("cinatra#2044 S6 L-A — resolveMount representation fallback", () => {
   });
 
   it("no semantic renderer AND no representation provider → floor UNCHANGED (no-semantic-renderer)", async () => {
-    const mount = await mountFor(CMS_TYPE, { kind: "no-primary" }, CMS_MIME);
+    const mount = await mountFor(RECORD_TYPE, { kind: "no-primary" }, RECORD_MIME);
     // THE FLOOR NOW NAMES ITS TYPE'S PACKAGE, and the heading above still holds:
     // this row reaches the FLOOR rather than a display. `specs/app-artifact-review.html`
     // §V words the diagnostic as "package · slot · reason", and the package is
-    // known at the terminal arm — the row's own type id is `@cinatra-ai/objects:cms-content-snapshot`,
+    // known at the terminal arm — the row's own type id is `@cinatra-ai/objects:made-up-record`,
     // which the host's one normalization reduces to the package below.
     expect(mount).toEqual({ kind: "floor", slot: "detail", packageName: "@cinatra-ai/objects", reason: "no-semantic-renderer" });
   });
@@ -113,12 +118,32 @@ describe("cinatra#2044 S6 L-A — resolveMount representation fallback", () => {
     // Provider registered but its runtime binding never activated → not loadable.
     representationProviderRegistry.registerProvider(ORG, {
       packageName: REP_PKG,
-      pattern: CMS_MIME,
+      pattern: RECORD_MIME,
       slot: "detail",
       generation: 1,
     });
-    const mount = await mountFor(CMS_TYPE, { kind: "no-primary" }, CMS_MIME);
+    const mount = await mountFor(RECORD_TYPE, { kind: "no-primary" }, RECORD_MIME);
     expect(mount).toEqual({ kind: "floor", slot: "detail", packageName: REP_PKG, reason: "requires-rebuild" });
+  });
+
+  // Every display an organisation can have bound from this build is bound first,
+  // so the floor is what the build offers for the form, not an empty registry.
+  it("with every installable display bound, the retired page fields form reaches only the floor (#9088)", async () => {
+    for (const packageName of activatableRendererPackages()) {
+      bindActivatedRepresentationProvidersForInstall({
+        packageName,
+        row: {
+          id: `install-${packageName}`,
+          kind: "artifact",
+          status: "active",
+          version: "0.1.0",
+          organizationId: ORG,
+          updatedAt: new Date("2027-01-01T00:00:00.000Z"),
+        },
+      });
+    }
+    const mount = await mountFor(RECORD_TYPE, { kind: "no-primary" }, "application/vnd.cinatra.cms-fields+json");
+    expect(mount).toEqual({ kind: "floor", slot: "detail", packageName: "@cinatra-ai/objects", reason: "no-semantic-renderer" });
   });
 
   it("SEMANTIC precedence holds — a winning semantic renderer is used, the representation provider is NOT consulted", async () => {
@@ -132,13 +157,13 @@ describe("cinatra#2044 S6 L-A — resolveMount representation fallback", () => {
     // A representation provider ALSO covers the MIME — it must lose to the semantic winner.
     representationProviderRegistry.registerProvider(ORG, {
       packageName: REP_PKG,
-      pattern: CMS_MIME,
+      pattern: RECORD_MIME,
       slot: "detail",
       generation: 1,
     });
     await runtimeAssetRegistry.admitAndActivate({ tuple: tuple(), generation: 1, ...okActivate });
 
-    const mount = await mountFor(TYPE, { kind: "extension", extension: SEM_PKG }, CMS_MIME);
+    const mount = await mountFor(TYPE, { kind: "extension", extension: SEM_PKG }, RECORD_MIME);
     expect(mount.kind).toBe("runtime");
     if (mount.kind !== "runtime") return;
     expect(mount.packageName).toBe(SEM_PKG);

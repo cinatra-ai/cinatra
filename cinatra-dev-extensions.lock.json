@@ -123,11 +123,6 @@
       "resolvedSha": "a489c7b58ec8c1bc02d82971a48f842e2b7beb6c"
     },
     {
-      "packageName": "@cinatra-ai/cms-snapshot-artifact",
-      "repo": "cinatra-ai/cms-snapshot-artifact",
-      "resolvedSha": "a51d6bceb95b6f7c181d91ff7a0551f93891afac"
-    },
-    {
       "packageName": "@cinatra-ai/company-discovery-agent",
       "repo": "cinatra-ai/company-discovery-agent",
       "resolvedSha": "0ec9b359566904235709e3982708320b02dab206"
