@@ -1070,6 +1070,37 @@ it("a callback taken over while its activation stays unanswered says busy", asyn
   expect((await connect()).outcome).toBe("busy");
 });
 
+describe("an old key that is still to be ended is told by every answer that names the connection", () => {
+  /** An active connection, and one of another account for which the browser is about to arrive. */
+  async function replacing() {
+    await connect();
+    market.account = "account-2";
+    return start();
+  }
+
+  it("the callback's word, and the read after it", async () => {
+    const reference = await replacing();
+    market.faults.end = ["lost-before"];
+    expect((await arrive(reference)).outcome).toBe("connected_old_not_ended");
+    expect(await read()).toMatchObject({ status: "connected", oldNotEnded: true });
+  });
+
+  it("a refresh that activates the new key and cannot end the old one, until one can", async () => {
+    const reference = await replacing();
+    market.faults.activate = ["lost-before", "lost-before"];
+    await arrive(reference);
+    market.faults.end = ["lost-before", "lost-before"];
+    const told = { status: "connected", oldNotEnded: true, connection: { accountName: "Name of account-2" } };
+    expect(await refresh()).toMatchObject(told);
+    expect(await read()).toMatchObject(told);
+    market.faults.show = ["lost-before"];
+    market.faults.end = ["lost-before"];
+    expect(await refresh()).toMatchObject({ status: "unreachable", oldNotEnded: true });
+    expect(await refresh()).not.toHaveProperty("oldNotEnded");
+    expect(await read()).not.toHaveProperty("oldNotEnded");
+  });
+});
+
 describe("refreshing a connection", () => {
   it.each<[string, Fault]>([
     ["cannot be reached", "lost-before"],

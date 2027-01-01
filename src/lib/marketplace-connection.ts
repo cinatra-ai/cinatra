@@ -360,13 +360,19 @@ async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> 
   };
   lease.write(CONNECTION_KEY, promoted);
   const left = await keysLeft(lease, promoted.replaced);
-  lease.write(CONNECTION_KEY, { ...promoted, replaced: left });
-  return left.length === 0 ? "connected" : "connected_old_not_ended";
+  const row = { ...promoted, replaced: left };
+  lease.write(CONNECTION_KEY, row);
+  return "oldNotEnded" in statusOf(row) ? "connected_old_not_ended" : "connected";
 }
 
 export type MarketplaceConnectionStatus =
   | { status: "not_connected" | "activation_pending" }
-  | { status: "connected" | "unreachable" | "staff_account"; connection: MarketplaceConnectionDetails };
+  | {
+      status: "connected" | "unreachable" | "staff_account";
+      connection: MarketplaceConnectionDetails;
+      /** A replaced or refused key is still to be ended. */
+      oldNotEnded?: true;
+    };
 
 const details = ({ accountName, vendorState, vendorNamespace, connectedAt }: MarketplaceConnectionDetails) => ({
   accountName,
@@ -375,9 +381,14 @@ const details = ({ accountName, vendorState, vendorNamespace, connectedAt }: Mar
   connectedAt,
 });
 
-function statusOf(record: Connection | null): MarketplaceConnectionStatus {
-  if (record?.active) return { status: "connected", connection: details(record.active) };
-  return { status: record?.pending ? "activation_pending" : "not_connected" };
+/** The one answer about a row: every road that names the connection says this. */
+function statusOf(
+  record: Connection | null,
+  status: "connected" | "unreachable" | "staff_account" = "connected",
+): MarketplaceConnectionStatus {
+  if (!record?.active) return { status: record?.pending ? "activation_pending" : "not_connected" };
+  const oldNotEnded = record.replaced.length > 0 ? ({ oldNotEnded: true } as const) : {};
+  return { status, connection: details(record.active), ...oldNotEnded };
 }
 
 /** The stored connection. Only reads: no lease, no write, no call to the marketplace. */
@@ -397,7 +408,7 @@ async function refreshAlone(lease: Lease): Promise<MarketplaceConnectionStatus> 
   const answer = await readConnection(openKey(record.active));
   if (!answer.ok && !isOver(answer)) {
     // Not reached, or refused while the account is staff: the key stays.
-    return { status: isStaff(answer) ? "staff_account" : "unreachable", connection: details(record.active) };
+    return statusOf(record, isStaff(answer) ? "staff_account" : "unreachable");
   }
   const next = { ...record, active: answer.ok ? { ...onlyKey(record.active), ...answer.data } : null };
   lease.write(CONNECTION_KEY, next);
