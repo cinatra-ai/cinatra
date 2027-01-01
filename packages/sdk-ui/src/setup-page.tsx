@@ -28,7 +28,7 @@
 // value attribute.
 
 import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { RefreshCwIcon, Unplug } from "lucide-react";
+import { RefreshCwIcon, SaveIcon, Unplug } from "lucide-react";
 
 import { ConnectionStatusCard } from "./connection-status-card";
 import { ConnectorSetupColumns } from "./connector-setup-columns";
@@ -183,18 +183,19 @@ type InputNode = SetupPageFieldNode | SetupPageSecretFieldNode;
 /**
  * The field nodes, the tab ids of each tabs group, the status card that the role
  * buttons of each `columns` read, the actions of each card (its check action and
- * the Connect and Disconnect buttons that read it), and the press of a button.
+ * the Connect and Disconnect buttons that read it), the cards that can be saved
+ * again, and the press of a button.
  */
 function readPage(page: SetupPageNode) {
   const inputs: InputNode[] = [];
   const groups: string[][] = [];
   const cards = new Map<SetupPageColumnsNode, SetupPageStatusCardNode>();
-  const roles: { actionId: string; columns?: SetupPageColumnsNode }[] = [];
+  const roles: { actionId: string; role: "connect" | "disconnect"; columns?: SetupPageColumnsNode }[] = [];
   const walk = (nodes: readonly SetupPageAnyNode[], columns?: SetupPageColumnsNode) => {
     for (const node of nodes) {
       if (node.component === "field" || node.component === "secret-field") inputs.push(node);
       else if (node.component === "action-button") {
-        if (node.props.role) roles.push({ actionId: node.props.actionId, columns });
+        if (node.props.role) roles.push({ actionId: node.props.actionId, role: node.props.role, columns });
       } else if (node.component === "tabs") {
         groups.push(node.children.map((tab) => tab.props.id));
         walk(node.children);
@@ -213,9 +214,14 @@ function readPage(page: SetupPageNode) {
     columns ? cards.get(columns) : cards.size === 1 ? [...cards.values()][0] : undefined;
   const actions = new Map<SetupPageStatusCardNode, string[]>();
   for (const card of cards.values()) actions.set(card, card.props.checkActionId ? [card.props.checkActionId] : []);
-  for (const { actionId, columns } of roles) {
+  const counts = new Map<SetupPageStatusCardNode, { connect: number; disconnect: number }>();
+  for (const { actionId, role, columns } of roles) {
     const card = cardFor(columns);
-    if (card) actions.get(card)?.push(actionId);
+    if (!card) continue;
+    actions.get(card)?.push(actionId);
+    const count = counts.get(card) ?? { connect: 0, disconnect: 0 };
+    count[role] += 1;
+    counts.set(card, count);
   }
   const actionsOf = (card: SetupPageStatusCardNode | undefined): readonly string[] =>
     (card && actions.get(card)) ?? [];
@@ -230,7 +236,12 @@ function readPage(page: SetupPageNode) {
       check: all.some((card) => card.props.checkActionId === actionId),
     };
   };
-  return { inputs, groups, cardFor, actionsOf, press };
+  /** True for a card with a Disconnect button and exactly one Connect button, wherever they stand. */
+  const savesAgain = (card: SetupPageStatusCardNode): boolean => {
+    const count = counts.get(card);
+    return count?.connect === 1 && count.disconnect > 0;
+  };
+  return { inputs, groups, cardFor, actionsOf, savesAgain, press };
 }
 
 /** A value the person typed or chose, and the kind of field it was given to. */
@@ -294,6 +305,7 @@ type Draw = {
   press: ReturnType<typeof readPage>["press"];
   cardFor: ReturnType<typeof readPage>["cardFor"];
   actionsOf: ReturnType<typeof readPage>["actionsOf"];
+  savesAgain: ReturnType<typeof readPage>["savesAgain"];
   shownTabOf: (node: SetupPageTabsNode) => string;
   showTab: (node: SetupPageTabsNode, id: string) => void;
   isConfirming: (node: SetupPageActionButtonNode) => boolean;
@@ -401,25 +413,30 @@ type RoleButtonProps = {
   card: SetupPageStatusCardNode | undefined;
 };
 
+/**
+ * On a connected card that a Disconnect button reads too, the one connect action
+ * saves the fields again: Save, with the disk. Where a card has several connect
+ * actions, each keeps its own label, so no two of them read the same.
+ */
 function ConnectButton({ node, draw, card }: RoleButtonProps) {
   const { actionId, label } = node.props;
+  const saves = card?.props.status === "connected" && draw.savesAgain(card);
   const press = draw.press(actionId, card);
   const held = useRuns(() => isHeld(draw.pageKey, press));
   return (
     <Button type="button" disabled={held} onClick={() => void draw.run(press)}>
-      <PlugConnected />
-      {label}
+      {saves ? <SaveIcon data-icon="inline-start" /> : <PlugConnected data-icon="inline-start" />}
+      {saves ? "Save" : label}
     </Button>
   );
 }
 
-/** Disabled unless its status card says connected; it always asks first. */
+/** Drawn only while its status card says connected; it always asks first. */
 function DisconnectButton({ node, draw, card }: RoleButtonProps) {
   const { actionId, label } = node.props;
   const press = draw.press(actionId, card);
   const pending = useRuns(() => isPending(draw.pageKey, actionId));
   const held = useRuns(() => isHeld(draw.pageKey, press));
-  const connected = card?.props.status === "connected";
   const open = draw.isConfirming(node);
   const setOpen = (next: boolean) => draw.setConfirming(node, next);
   const run = async () => {
@@ -428,8 +445,8 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
   return (
     <AlertDialog open={open} onOpenChange={(next) => !pending && setOpen(next)}>
       <AlertDialogTrigger asChild>
-        <Button type="button" variant="destructive" disabled={!connected || held}>
-          <Unplug />
+        <Button type="button" variant="destructive" disabled={held}>
+          <Unplug data-icon="inline-start" />
           {label}
         </Button>
       </AlertDialogTrigger>
@@ -445,7 +462,7 @@ function DisconnectButton({ node, draw, card }: RoleButtonProps) {
           <AlertDialogCancel disabled={pending}>Cancel</AlertDialogCancel>
           <AlertDialogAction
             variant="destructive"
-            disabled={!connected || held}
+            disabled={held}
             onClick={(event) => {
               event.preventDefault();
               void run();
@@ -586,8 +603,11 @@ function TabSet({ node, draw, check }: { node: SetupPageTabsNode; draw: Draw; ch
 }
 
 /**
- * One list of children. The Connect and Disconnect buttons of the list stand in
- * one row, Connect first, where the first of them stands.
+ * One list of children. The buttons of the list that carry a role stand in one
+ * row at the right end, below all else in the list whatever the order of the page,
+ * and only those that work now: Connect while nothing is connected, then Disconnect
+ * and Save. A card without a disconnect button keeps its Connect: there it adds a
+ * connection.
  */
 function NodeList({
   nodes,
@@ -604,6 +624,8 @@ function NodeList({
     (node): node is SetupPageActionButtonNode => node.component === "action-button" && node.props.role !== undefined,
   );
   const card = draw.cardFor(columns);
+  const disconnects = card?.props.status === "connected" ? roles.filter((button) => button.props.role === "disconnect") : [];
+  const connects = roles.filter((button) => button.props.role === "connect");
   // Keys count within a kind, so a moved field or button keeps its own state.
   const seen: Record<string, number> = {};
   const nth = (kind: string) => `${kind}:${(seen[kind] = (seen[kind] ?? 0) + 1)}`;
@@ -622,21 +644,9 @@ function NodeList({
             // Keyed by kind too: a control never passes from one kind of field to another.
             return <InputField key={`input:${kindOf(node)}:${node.props.name}`} node={node} draw={draw} />;
           case "action-button":
-            if (!node.props.role) {
-              return <ActionButton key={nth(`action:${node.props.actionId}`)} node={node} draw={draw} />;
-            }
-            return node === roles[0] ? (
-              <div key="connection-actions" className="flex flex-wrap gap-2.5 pt-2">
-                {(["connect", "disconnect"] as const).flatMap((role) => {
-                  const Role = role === "connect" ? ConnectButton : DisconnectButton;
-                  return roles
-                    .filter((button) => button.props.role === role)
-                    .map((button, i) => (
-                      <Role key={`${role}:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
-                    ));
-                })}
-              </div>
-            ) : null;
+            return node.props.role ? null : (
+              <ActionButton key={nth(`action:${node.props.actionId}`)} node={node} draw={draw} />
+            );
           case "columns":
             return <Columns key={nth("columns")} node={node} draw={draw} check={check} />;
           case "tabs":
@@ -645,6 +655,16 @@ function NodeList({
             return null;
         }
       })}
+      {disconnects.length + connects.length > 0 ? (
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          {disconnects.map((button, i) => (
+            <DisconnectButton key={`disconnect:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
+          ))}
+          {connects.map((button, i) => (
+            <ConnectButton key={`connect:${button.props.actionId}:${i}`} node={button} draw={draw} card={card} />
+          ))}
+        </div>
+      ) : null}
     </FieldGroup>
   );
 }
@@ -653,7 +673,7 @@ function NodeList({
 function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
   const idPrefix = useId();
   const layout = useMemo(() => readPage(page), [page]);
-  const { inputs, cardFor, actionsOf, press } = layout;
+  const { inputs, cardFor, actionsOf, savesAgain, press } = layout;
   const [kept, setKept] = useState(() => keptFor(page, layout));
   if (kept.page !== page) setKept(keptFor(page, layout, kept));
   // Holds every field of the page, also those of the tabs that are not shown.
@@ -694,6 +714,7 @@ function CheckedPage({ page, pageKey, onRunAction }: SetupPageProps) {
     press,
     cardFor,
     actionsOf,
+    savesAgain,
     shownTabOf: (node) =>
       node.children.find((tab) => kept.shownTabs.includes(tab.props.id))?.props.id ?? node.children[0].props.id,
     showTab: (node, id) =>

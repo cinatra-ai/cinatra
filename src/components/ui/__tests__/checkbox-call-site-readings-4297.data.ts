@@ -70,7 +70,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
           "onCheckedChange={(checked) => autosave.onToggle?.(checked === true)}",
           "onSelect={(e) => e.preventDefault()}",
         ],
-        fileIncludes: ['<Switch checked={autosave.enabled} tabIndex={-1} aria-hidden="true" />'],
+        fileIncludes: ['<Switch checked={autosave.enabled} tabIndex={-1} aria-hidden="true" className="ml-auto" />'],
         evidence: [
           { file: "packages/chat/src/brokered-composer-inputs.tsx", text: "void patchChatCaptureConfig(enabled, transport);" },
         ],
@@ -221,7 +221,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 3,
     sites: [
       {
-        anchor: "name={`${provider.id}LoggingEnabled`}",
+        anchor: "name={loggingFieldName(provider.id)}",
         tag: "Checkbox",
         drawn: "checkbox",
         effect: "confirmed",
@@ -817,7 +817,7 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
     tokens: 0,
     sites: [
       {
-        anchor: 'placeholder="e.g. Q3 outbound campaign"',
+        anchor: "<Input",
         tag: "Input",
         drawn: "no checkbox",
         effect: "none",
@@ -922,6 +922,11 @@ export const CHECKBOX_CALL_SITE_READINGS: FileReading[] = [
         fileIncludes: ['const mod = (await import("cron-parser")) as unknown as CronParserModule;', "const candidates = [mod.CronExpressionParser, mod.default?.CronExpressionParser, mod.default];"],
       },
     ],
+    loads: {
+      count: 1,
+      modules: "cron-parser",
+      reading: "the parser of repeated times, loaded where the list of schedules works out the next start and handed to resolveCronParser: it draws nothing",
+    },
   },
   {
     file: "packages/agents/src/verdaccio/client.ts",

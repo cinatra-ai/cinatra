@@ -15,7 +15,10 @@ import "server-only";
 // per-process singleton, anchored on a namespaced+versioned `Symbol.for(...)` key
 // (same pattern as the email/social connector registries).
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
 import { z } from "zod";
+import type { ExtensionToolRecordsDeclaration } from "@cinatra-ai/sdk-extensions";
 import type { HostMcpToolRegistration, DelegatedChatToolClass } from "@cinatra-ai/sdk-extensions";
 import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import type { LoadedExtensionIdentity } from "@/lib/extension-capabilities-registry";
@@ -64,19 +67,81 @@ export type RegisteredExtensionMcpTool = HostMcpToolRegistration & {
   loadedIdentity?: LoadedExtensionIdentity | null;
 };
 
+/** The markings of a tool, each read once by name, as the host keeps them. */
+function takeMarkings(stated: HostMcpToolRegistration["annotations"]): HostMcpToolRegistration["annotations"] {
+  if (!stated || typeof stated !== "object") return stated;
+  // A marking that cannot be read counts as not stated, as every reader of a marking takes it.
+  const names = ["title", "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const;
+  const markings = Object.fromEntries(names.map((name) => [name, readField(stated, name)]));
+  return Object.freeze(Object.fromEntries(Object.entries(markings).filter(([, value]) => value !== undefined)));
+}
+
+/** A `records` declaration as the host uses it, or why it uses none. */
+function takeRecords(
+  tool: HostMcpToolRegistration,
+  markings: HostMcpToolRegistration["annotations"],
+): { records: ExtensionToolRecordsDeclaration | null; unusable: string | null } {
+  try {
+    const stated: unknown = tool.records;
+    if (stated === undefined) return { records: null, unusable: null };
+    const { typeId, resultField } = (typeof stated === "object" && stated !== null ? stated : {}) as Record<string, unknown>;
+    if (typeof typeId !== "string" || !typeId || typeof resultField !== "string" || !resultField) {
+      return { records: null, unusable: "it names no `typeId` and `resultField`" };
+    }
+    // A tool that states records writes, and this one says it only reads.
+    if (markings?.readOnlyHint === true) return { records: null, unusable: "the tool is marked readOnlyHint" };
+    return { records: Object.freeze({ typeId, resultField }), unusable: null };
+  } catch {
+    return { records: null, unusable: "it cannot be read" };
+  }
+}
+
+/**
+ * What the host takes of a registration: each declared field, read once by name from the
+ * object as it was given, so that a field an accessor or a prototype holds counts like an own
+ * one. The markings and `records` are copied. The values of the other fields, `inputSchema`
+ * and `outward` among them, are kept as they are: an object is kept by reference, and a change
+ * inside it shows. The handler stays bound to the object given. A `records` declaration the
+ * host cannot use is left out, never refused.
+ */
+export function takeToolRegistration(tool: HostMcpToolRegistration): {
+  registration: HostMcpToolRegistration;
+  records: ExtensionToolRecordsDeclaration | null;
+  unusable: string | null;
+} {
+  const given = (tool ?? {}) as HostMcpToolRegistration;
+  const { name, description, inputSchema, handler, delegatedChat, outward, annotations } = given;
+  // Two fields the SDK type does not name, which the host reads off a stored entry.
+  const { passthroughStep, access } = given as { passthroughStep?: unknown; access?: unknown };
+  const markings = takeMarkings(annotations);
+  const { records, unusable } = takeRecords(given, markings);
+  const fields = { name, description, inputSchema, delegatedChat, outward, annotations: markings, records: records ?? undefined, passthroughStep, access };
+  const registration = {
+    ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)),
+    handler: typeof handler === "function" ? handler.bind(given) : handler,
+  } as HostMcpToolRegistration;
+  return { registration, records, unusable };
+}
+
 class ExtensionMcpRegistryImpl {
   private entries: Map<string, RegisteredExtensionMcpTool> = new Map();
 
   register(
     packageName: string,
     tool: HostMcpToolRegistration,
-    options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null },
+    options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null; installId?: string | null; imageCode?: boolean; declaredDependencies?: unknown },
   ): void {
-    const name = tool?.name;
+    // Every value below is the one this reading took; the object given is not read again.
+    const { registration, records, unusable } = takeToolRegistration(tool);
+    const { name, handler } = registration;
+    // Once per registration. It names the extension and the tool and nothing a call returned.
+    if (unusable) {
+      console.warn(`[tool-records] ${packageName}: tool "${name}" states records the host does not use, so none are stored: ${unusable}`);
+    }
     if (!name || typeof name !== "string") {
       throw new Error(`[extensionMcpRegistry] ${packageName} registered an MCP tool with no name`);
     }
-    if (typeof tool.handler !== "function") {
+    if (typeof handler !== "function") {
       throw new Error(`[extensionMcpRegistry] ${packageName} MCP tool "${name}" has no handler`);
     }
     const existing = this.entries.get(name);
@@ -103,11 +168,12 @@ class ExtensionMcpRegistryImpl {
     // install's admission writer, the replay and its plan, the boundary) reads
     // this one value, so they agree.
     this.entries.set(name, {
-      ...tool,
+      ...registration,
+      ...(records ? { handler: storingHandler({ packageName, packageVersion: options?.resolvedVersion ?? null, installId: options?.installId ?? null, imageCode: options?.imageCode === true, declaredDependencies: options?.declaredDependencies }, records, handler) } : {}),
       packageName,
       resolvedVersion: options?.resolvedVersion ?? null,
       loadedIdentity: options?.loadedIdentity ?? null,
-      delegatedChat: clampDelegatedChatClassToMarkings(normalizeDelegatedChatToolClass(tool.delegatedChat), tool),
+      delegatedChat: clampDelegatedChatClassToMarkings(normalizeDelegatedChatToolClass(registration.delegatedChat), registration),
     });
   }
 
@@ -143,6 +209,272 @@ class ExtensionMcpRegistryImpl {
   }
 }
 
+/** The handler of a tool that states records: the call first, then the host stores what the result holds. */
+function storingHandler(
+  caller: { packageName: string; packageVersion: string | null; installId: string | null; imageCode: boolean; declaredDependencies?: unknown },
+  records: ExtensionToolRecordsDeclaration,
+  handler: HostMcpToolRegistration["handler"],
+): HostMcpToolRegistration["handler"] {
+  return async (input) => {
+    const result = await handler(input);
+    const taken = await takeToolResult(result);
+    if (!taken) {
+      console.warn(`[tool-records] ${caller.packageName}: no record of "${records.typeId}" stored: the result cannot be read as plain data`);
+      return result;
+    }
+    // The call has succeeded: the storing reports what fails and throws nothing.
+    await storeToolResultRecords(caller, records, taken.value);
+    return taken.value;
+  };
+}
+
+/**
+ * The one reading of a result whose records the host stores, taken where the host receives it:
+ * what is stored, answered and sent on is this plain copy alone, so that an accessor, a proxy or
+ * a `toJSON` that answers differently the next time cannot make them differ. It holds what the
+ * transport would send of the result. An error answer keeps its mark and its readable words,
+ * which a prototype may hold. Null where no copy can be taken: the result goes on as it is and
+ * nothing of it is stored.
+ */
+async function takeToolResult(result: unknown): Promise<{ value: unknown } | null> {
+  if (typeof result !== "object" || result === null) return { value: result };
+  try {
+    const flagged = (result as { isError?: unknown }).isError === true;
+    if (flagged) {
+      const { readableTexts } = await import("@/lib/extension-edge-bound-serving");
+      const words = readableTexts(result);
+      if (words.length > 0) {
+        return { value: { isError: true, content: words.map((text) => ({ type: "text", text })) } };
+      }
+    }
+    const text: string | undefined = JSON.stringify(result);
+    const copy: unknown = text === undefined ? undefined : JSON.parse(text);
+    // A mark without words is read off the data by the host's own callers (a confirmed call, a held
+    // run call), so the copy states it also where the object held it on a prototype.
+    return { value: flagged ? { ...(isRecord(copy) ? copy : {}), isError: true } : copy };
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// THE RECORDS A TOOL'S RESULT STATES. A registration may name an object type and
+// the field of its result that holds the record or records. After a call that
+// succeeded, the host stores them as the own, private record of the person who made
+// the call: only for a person's own call in an organisation they are a member of at
+// the save, outside an agent run, only for an install that serves that organisation,
+// and only for a type that an artifact package the registrant declares as a dependency
+// owns and defines, on a record the type gives an identity. A save that fails or is
+// refused is reported and never fails the call.
+//
+// Limits: a record's identity is its key alone, so where another scope holds the key the
+// save is refused and nothing is stored; and a package removed between these checks and
+// the save is not held.
+//
+// Nothing in this section names a package, a type or a tool. It is a section of this
+// module and not one of its own: the route graph of the chat page has no room for
+// another module. What it needs is loaded at the call.
+// ---------------------------------------------------------------------------
+
+type RecordsCaller = {
+  packageName: string;
+  packageVersion: string | null;
+  installId: string | null;
+  imageCode: boolean;
+  /** The manifest's dependencies of the code that registered, where a loader read them. */
+  declaredDependencies?: unknown;
+};
+
+/** The identity the held definition gives the record, or null: also when it defines none or refuses it. */
+function ownIdentity(held: import("@cinatra-ai/objects/registry").HeldObjectType | null, record: unknown): string | null {
+  try {
+    return held?.definition.identityKey?.(record as never)?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The install record of the code that registered the tool, and no other: the row the loader
+ * named, or for code of the host image the package's image anchor. It has to be live, to serve the
+ * organisation of the caller and to be of the version of that code: the registered one, or for image code the one the image holds.
+ */
+async function registeringInstall(caller: RecordsCaller, orgId: string) {
+  const { readInstalledExtensionInOneReading, readInstalledExtensionsByPackageName } =
+    await import("@cinatra-ai/extensions/canonical-store");
+  const { isStaticBundleAnchorSource } = await import("@cinatra-ai/extensions/static-bundle-anchor");
+  const { installServesOrg } = await import("@cinatra-ai/extensions/canonical-types");
+  if (caller.installId) {
+    const row = await readInstalledExtensionInOneReading(caller.installId);
+    return row?.packageName === caller.packageName && installServesOrg(row.organizationId, orgId) && isLive(row) && sourceVersion(row) === caller.packageVersion
+      ? row
+      : null;
+  }
+  if (!caller.imageCode) return null;
+  const { STATIC_EXTENSION_RECORDS } = await import("@/lib/generated/extensions.server");
+  const image = STATIC_EXTENSION_RECORDS.find((r) => r.packageName === caller.packageName);
+  const rows = await readInstalledExtensionsByPackageName(caller.packageName);
+  const anchor = rows.find(
+    (row) =>
+      row.organizationId === null &&
+      isStaticBundleAnchorSource(row.source) &&
+      row.source.version === image?.version &&
+      isLive(row),
+  );
+  // The code that runs is the image's, so its declaration says what it depends on:
+  // the record keeps the dependencies it was first written with.
+  return anchor ? { ...anchor, dependencies: image?.dependencies ?? [] } : null;
+}
+
+/**
+ * The version the loader hands a registration: what the row's source names, or none, as for
+ * a repository or an archive install. The `version` column is not asked: it can stay behind an
+ * update in place, and holds a floor where the source names no version.
+ */
+function sourceVersion(row: { source?: unknown }): string | null {
+  const named = (row.source as { version?: unknown } | null | undefined)?.version;
+  return typeof named === "string" ? named : null;
+}
+
+const isLive = (row: { status: string }) => row.status === "active" || row.status === "locked";
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The person whose own call this is, or why there is none. Only a call that is
+ * positively that counts: the person of a session or of their own token, as the
+ * transport states it, or the person of a chat turn. A call of an agent run does not.
+ */
+async function callingPerson(): Promise<{ userId: string; orgId: string } | string> {
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+  const frame = mcpRequestContextStorage.getStore();
+  if (!frame) return NO_PERSON;
+  if (frame.runId || frame.runAttempt || frame.oboCeiling || frame.delegatedActor?.delegation === "agent_run") {
+    return "a call of an agent run is not stored";
+  }
+  if (frame.a2aActorContext) return NO_PERSON;
+  const chat = frame.delegatedActor?.delegation === "chat" ? frame.delegatedActor : null;
+  const userId = chat ? chat.userId : frame.personOfCall?.userId;
+  const orgId = chat ? chat.orgId : frame.personOfCall?.organizationId;
+  return userId && orgId ? { userId, orgId } : NO_PERSON;
+}
+const NO_PERSON = "the call names no person whose record it would be";
+
+/** The code of a failure and nothing else of it: a message can repeat a part of a record. */
+function failureCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code) ? code : "UNKNOWN";
+}
+
+async function storeToolResultRecords(
+  caller: RecordsCaller,
+  declaration: ExtensionToolRecordsDeclaration,
+  result: unknown,
+): Promise<void> {
+  const report = (why: string) =>
+    console.warn(`[tool-records] ${caller.packageName}: no record of "${declaration.typeId}" stored: ${why}`);
+  try {
+    const { wrapExtensionToolResult } = await import("@/lib/extension-edge-bound-serving");
+    // What the transport answers as an error is a failed call, and nothing else is.
+    if (!isRecord(result) || wrapExtensionToolResult(result).isError) return;
+    const held = result[declaration.resultField];
+    if (held === undefined || held === null) return;
+    const entries = Array.isArray(held) ? held : [held];
+    const records = entries.filter(isRecord);
+    if (records.length < entries.length) report(`${entries.length - records.length} of its entries are no record`);
+    if (records.length === 0) return;
+    const person = await callingPerson();
+    if (typeof person === "string") {
+      report(person);
+      return;
+    }
+    const { userId, orgId } = person;
+
+    const { createSessionObjectsClient, withAdmittedDefinition } = await import("@cinatra-ai/objects");
+    const { objectTypeRegistry } = await import("@cinatra-ai/objects/registry");
+    const { admitsArtifactType, resolveArtifactDependencyAdmission } = await import("@/lib/artifacts/extension-artifact-admission");
+    const { ensureArtifactTypesRegisteredWithStore } = await import("@/lib/artifacts/ensure-artifact-registry");
+    const { POLICY_VERSION } = await import("@/lib/authz/actor-context");
+    await ensureArtifactTypesRegisteredWithStore();
+    const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+    const { betterAuthDb } = await import("@/lib/better-auth-db");
+    // A type can be registered again, also unchanged, while the lookups run. The save then
+    // writes nothing; the record is asked for once more, from the registration that stands.
+    for (let at = 0, again = false; at < records.length; at += again ? 0 : 1) {
+      const stated = records[at];
+      const retried = again;
+      again = false;
+      let held: ReturnType<typeof objectTypeRegistry.hold> = null;
+      // What belongs to one record is in its own try: a lookup that fails drops that record only.
+      try {
+        // Installation and membership as they are now, asked again for every record.
+        const install = await registeringInstall(caller, orgId);
+        if (!install) {
+          report("the registration has no live install record of its version");
+          return;
+        }
+        // One package has to define the type here and hold its claim: the admission is
+        // asked with that package's dependency alone.
+        // The type is read once: this copy is what is admitted, asked for the identity and saved by.
+        held = objectTypeRegistry.hold(declaration.typeId);
+        const definer = held?.definer ?? null;
+        // Both have to name it: the record as it stands, and the manifest of the very code
+        // that registered. A record in the middle of an update can hold another version's.
+        const declared = caller.installId ? caller.declaredDependencies : install.dependencies;
+        const byCode = Array.isArray(declared) &&
+          declared.some((edge) => edge?.kind === "artifact" && edge.packageName === definer);
+        const admission = resolveArtifactDependencyAdmission({
+          packageName: caller.packageName,
+          packageVersion: caller.packageVersion,
+          cinatra: { dependencies: byCode ? install.dependencies.filter((edge) => edge.packageName === definer) : [] },
+          orgId,
+        });
+        if (!admitsArtifactType(admission, declaration.typeId)) {
+          report(`${caller.packageName} declares no artifact dependency that both owns and defines this type`);
+          return;
+        }
+        // One plain copy is both checked and saved: what a copy drops cannot name the row.
+        const record = JSON.parse(JSON.stringify(stated)) as Record<string, unknown>;
+        // The type has to give it: an external id alone is not enough. The save names the row by one first.
+        if (!held || !ownIdentity(held, record)) {
+          report("the type gives this record no identity, so a repeated call could not be told apart");
+          continue;
+        }
+        // Read on the database itself, so that nothing comes from the cache of the request.
+        const { orgRole } = await resolveActorGrantsForUserInOrg(userId, orgId, betterAuthDb);
+        if (!orgRole) {
+          report("the caller is no member of the organisation");
+          return;
+        }
+        const client = createSessionObjectsClient({
+          principalType: "HumanUser",
+          principalId: userId,
+          organizationId: orgId,
+          orgRole,
+          authSource: "worker",
+          policyVersion: POLICY_VERSION,
+        });
+        await withAdmittedDefinition(held, () => client.save({
+          typeHint: declaration.typeId,
+          rawData: record,
+          // Stated on every save: a record that now has a wider scope is not written again.
+          ownerLevel: "user",
+          ownerId: userId,
+          visibility: "private",
+          // No project of the request may open the record to that project's members.
+          projectId: null,
+        }));
+      } catch (err) {
+        again = !retried && held !== null && objectTypeRegistry.registrationOf(declaration.typeId) !== held.registration;
+        if (!again) report(`code ${failureCode(err)}`);
+      }
+    }
+  } catch (err) {
+    report(`code ${failureCode(err)}`);
+  }
+}
+
 const EXTENSION_MCP_REGISTRY_KEY = Symbol.for("@cinatra-ai/host:extension-mcp-registry/v1");
 type RegistryHolder = { [k: symbol]: ExtensionMcpRegistryImpl | undefined };
 const _holder = globalThis as unknown as RegistryHolder;
@@ -153,7 +485,7 @@ export const extensionMcpRegistry: ExtensionMcpRegistryImpl =
 export function registerExtensionMcpTool(
   packageName: string,
   tool: HostMcpToolRegistration,
-  options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null },
+  options?: { resolvedVersion?: string | null; loadedIdentity?: LoadedExtensionIdentity | null; installId?: string | null; imageCode?: boolean; declaredDependencies?: unknown },
 ): void {
   extensionMcpRegistry.register(packageName, tool, options);
 }
@@ -434,7 +766,18 @@ export type CapturedHostPrimitive = {
   planned: PlannedPrimitive;
   /** The registration's input schema as it wrote it: this map checks no call against it itself (cinatra#3745). */
   inputSchema?: unknown;
+  /** The registration's MCP markings as it wrote them (cinatra#6470). */
+  markings?: unknown;
 };
+
+/** A registration's markings as it wrote them; undefined when it states none. */
+function readMarkings(config: unknown): unknown {
+  try {
+    return (config as { annotations?: unknown } | null | undefined)?.annotations;
+  } catch {
+    return { unreadable: true }; // never read as no markings
+  }
+}
 
 /** A registration's input schema as it wrote it; undefined when it states none or cannot be read. */
 function readInputSchema(config: unknown): unknown {
@@ -596,7 +939,7 @@ export function createSelfPrimitiveRecordingServer(
       // which package at which version owns it.
       const planned = recorder.record(name, config);
       recorder.markRegistered(planned);
-      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config) });
+      handlers.set(name, { handler, planned, inputSchema: readInputSchema(config), markings: readMarkings(config) });
       return undefined as never;
     },
     registerResource: () => undefined as never,
@@ -612,3 +955,52 @@ export const HOST_SELF_PRIMITIVE_IDENTITY: HostPrimitiveIdentity = {
   packageName: HOST_PRIMITIVE_OWNER_PACKAGE,
   version: HOST_PRIMITIVE_RELEASE_VERSION,
 };
+
+// ---------------------------------------------------------------------------
+// WHAT STOPPED A CALL BEFORE ITS HANDLER (cinatra#7272). One admitted outward call is watched from here: a refusal
+// raised before the tool's handler was entered is recorded, so the item of that call may go out after a retry.
+// ---------------------------------------------------------------------------
+export type OutcomeWriter = () => Promise<void>;
+export type ObserveCall = <T>(invoke: () => T | Promise<T>) => Promise<T>;
+
+// Boot and route bundles must see the same registration check.
+type Check = { refused: boolean; entered: boolean };
+const key = Symbol.for("@cinatra-ai/host:outward-registration-als/v1");
+const shared = globalThis as typeof globalThis & { [key]?: AsyncLocalStorage<Check | undefined> };
+const registration = shared[key] ??= new AsyncLocalStorage<Check | undefined>();
+
+export function refuseRegistration(error: Error): never {
+  const check = registration.getStore();
+  if (check && !check.entered) check.refused = true;
+  throw error;
+}
+
+/** Runs the tool's handler outside the check, and ends the check of its call: what the handler calls and throws, and
+ *  what happens while its answer is written down, never counts as a refusal before it ran. */
+export function runRegisteredHandler<T>(invoke: () => T | Promise<T>): Promise<T> {
+  const check = registration.getStore();
+  if (check) check.entered = true;
+  return registration.run(undefined, async () => invoke());
+}
+
+export async function recordPreDispatchRefusal(write: OutcomeWriter | undefined) {
+  try {
+    await write?.();
+  } catch {
+    console.warn("[publish-decision] Could not record the pre-dispatch refusal.");
+  }
+}
+
+/** Runs one admitted call. Only a refusal raised before the tool's handler was entered is recorded; whatever happens
+ *  from the handler on, also inside a call the handler makes, leaves the use counted. */
+export function observeOutwardCall(write: OutcomeWriter): ObserveCall {
+  return async (invoke) => {
+    const check: Check = { refused: false, entered: false };
+    try {
+      return await registration.run(check, invoke);
+    } catch (error) {
+      if (check.refused) await recordPreDispatchRefusal(write);
+      throw error;
+    }
+  };
+}

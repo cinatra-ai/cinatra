@@ -1,6 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { A2UiMessage } from "../a2ui-messages";
 import { A2UI_FRAME_MAX_BYTES } from "../a2ui-messages";
+import { readA2UiFrame } from "../a2ui-messages";
+import { readA2UiSurface } from "../a2ui-surface-reader";
 import { A2UiAdapter, __disconnectSharedA2UiPublisher, publishA2UiEvent } from "../a2ui-adapter";
 import { translateChoiceStepToA2Ui, type ChoiceStepDeclaration } from "../a2ui-choice-translator";
 
@@ -26,8 +28,8 @@ beforeEach(() => { h.xadd.mockClear(); h.publish.mockClear(); });
 
 const RUN = "run-b";
 const SURFACE = `${RUN}:hitl:t1`;
-// The run log entry as the publisher writes it; every text here is ASCII, so its length is its bytes.
-const entryBytes = (m: A2UiMessage) => JSON.stringify({ ...(m as object), channel: "a2ui" }).length;
+// The run log entry as the publisher writes it, in UTF-8 bytes.
+const entryBytes = (m: A2UiMessage) => Buffer.byteLength(JSON.stringify({ ...(m as object), channel: "a2ui" }));
 
 function dataFrameOfEntryBytes(n: number): A2UiMessage {
   const make = (pad: string) =>
@@ -45,11 +47,21 @@ const declaration: ChoiceStepDeclaration = {
   errorText: "Plinths unreadable.",
 };
 
-/** Rows whose data model frame has a run log entry of exactly `n` bytes. */
-function rowsOfEntryBytes(n: number) {
-  const rowsWith = (title: string) => [{ id: "p-1", title }];
-  const base = entryBytes(translateChoiceStepToA2Ui(SURFACE, { declaration, rows: rowsWith("") })[2]);
-  return rowsWith("x".repeat(n - base));
+/**
+ * Rows within the surface reader's bounds whose data model frame has a run log entry of exactly `n` UTF-8 bytes: rows
+ * of 2000 three-byte characters, then ASCII rows up to the exact size.
+ */
+function shownRowsOfEntryBytes(n: number) {
+  const rows: Array<{ id: string; title: string }> = [];
+  const bytes = () => entryBytes(translateChoiceStepToA2Ui(SURFACE, { declaration, rows })[2]);
+  while (bytes() < n - 8000) rows.push({ id: `p-${rows.length}`, title: "\u20ac".repeat(2000) });
+  for (;;) {
+    const row = { id: `p-${rows.length}`, title: "" };
+    rows.push(row);
+    const left = n - bytes();
+    row.title = "x".repeat(left <= 2000 ? left : Math.min(2000, left - 500));
+    if (left <= 2000) return rows;
+  }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -79,7 +91,7 @@ describe("cinatra#5680 — the A2UI publisher bounds a frame's bytes", () => {
   });
 
   it("a choice step whose frames are within the bound publishes its picker surface", async () => {
-    const rows = rowsOfEntryBytes(A2UI_FRAME_MAX_BYTES);
+    const rows = shownRowsOfEntryBytes(A2UI_FRAME_MAX_BYTES);
     const { messages, adapter } = choiceAdapter();
     adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration, rows });
     await flush();
@@ -89,7 +101,7 @@ describe("cinatra#5680 — the A2UI publisher bounds a frame's bytes", () => {
   });
 
   it("a choice step whose surface has a frame one byte above the bound publishes its error surface", async () => {
-    const rows = rowsOfEntryBytes(A2UI_FRAME_MAX_BYTES + 1);
+    const rows = shownRowsOfEntryBytes(A2UI_FRAME_MAX_BYTES + 1);
     const { messages, adapter } = choiceAdapter();
     adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration, rows });
     await flush();
@@ -97,5 +109,39 @@ describe("cinatra#5680 — the A2UI publisher bounds a frame's bytes", () => {
     expect((messages[2] as { updateDataModel: { value: unknown } }).updateDataModel.value).toEqual({ selection: declaration.selection, read: "failed", rows: [] });
     const texts = (messages[1] as { updateComponents: { components: Array<{ text?: string }> } }).updateComponents.components.map((c) => c.text);
     expect(texts).toContain("This list could not be read.");
+  });
+});
+
+describe("cinatra#7457 — the publisher gives no picker for a list the surface reader refuses", () => {
+  type Row = { id: string; title: string; detail?: string };
+  const long = (n: number) => "x".repeat(n);
+  const rowsOf = (n: number): Row[] => Array.from({ length: n }, (_, i) => ({ id: `p-${i}`, title: `Plinth ${i}` }));
+
+  async function published(rows: Row[]) {
+    const { messages, adapter } = choiceAdapter();
+    adapter.onInterrupt({}, "x", { rowsIn: rows }, "t1", undefined, { declaration, rows });
+    await flush();
+    return {
+      read: (messages[2] as { updateDataModel: { value: { read: string } } }).updateDataModel.value.read,
+      shown: readA2UiSurface(messages.map((m) => readA2UiFrame(m, RUN))).ok,
+    };
+  }
+
+  it.each<{ what: string; rows: Row[] }>([
+    { what: "200 rows", rows: rowsOf(200) },
+    { what: "a row id of 128 characters", rows: [{ id: long(128), title: "Plinth" }] },
+    { what: "a title of 2000 characters", rows: [{ id: "p-1", title: long(2000) }] },
+    { what: "a detail of 2000 characters", rows: [{ id: "p-1", title: "Plinth", detail: long(2000) }] },
+  ])("$what: the picker is published and the reader shows it", async ({ rows }) => {
+    expect(await published(rows)).toEqual({ read: "ok", shown: true });
+  });
+
+  it.each<{ what: string; rows: Row[] }>([
+    { what: "201 rows", rows: rowsOf(201) },
+    { what: "a row id of 129 characters", rows: [{ id: long(129), title: "Plinth" }] },
+    { what: "a title of 2001 characters", rows: [{ id: "p-1", title: long(2001) }] },
+    { what: "a detail of 2001 characters", rows: [{ id: "p-1", title: "Plinth", detail: long(2001) }] },
+  ])("$what: the failed read is published and the reader shows it", async ({ rows }) => {
+    expect(await published(rows)).toEqual({ read: "failed", shown: true });
   });
 });

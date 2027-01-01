@@ -22,6 +22,7 @@ export type ChatMessage = {
   thinking?: string;
   // Optional — newly added fields; absent in legacy rows
   authorUserId?: string;
+  answerTo?: string; // the id of the user message that an answer from outside answers
   mentions?: Mention[];
   mentionState?: Record<string, "pending" | "handled">; // key = assistantUserId
 };
@@ -131,6 +132,8 @@ export type UiMessage = {
   // Mention tracking — set on user messages directed at external assistants
   mentions?: Array<{ handle: string; assistantUserId: string; offset: number; length: number }>;
   mentionState?: Record<string, "pending" | "handled">;
+  // Who brought each name. A name without it is never told by the server
+  askedBy?: Record<string, string>;
   // Set on assistant messages from external assistants (not Cinatra's own LLM)
   authorUserId?: string;
 };

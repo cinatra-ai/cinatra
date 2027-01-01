@@ -13,20 +13,20 @@
  *
  * Two surfaces share this one contract, differing only by the OPTIONAL knobs:
  *   - the authenticated HTTP read route (GET /api/chat/thread/[threadId]):
- *     owner / team / admin, and legacy ownerless rows are PUBLIC. It passes
+ *     owner / team, and legacy ownerless rows are PUBLIC. It passes
  *     neither optional param, so its behavior is unchanged.
- *   - the MCP handler surface (packages/chat/src/mcp/handlers.ts get / pause /
- *     resume / send-continuation): additionally honors the tagged-assistant
- *     axis (mirroring chat_thread_list / chat_thread_update visibility) and
- *     denies legacy ownerless rows to non-admins (`legacyOwnerlessPolicy:
+ *   - the assistant's thread tools (src/lib/assistant-mcp.ts, list / get /
+ *     send): additionally honor the assistant a thread is held with as its
+ *     participant, and deny legacy ownerless rows to non-admins (`legacyOwnerlessPolicy:
  *     "deny-non-admin"`), so an unowned legacy thread's full content is not
  *     readable by an arbitrary caller.
  *
  * Allow matrix:
- *   - platform admin                              → allow
  *   - actor in taggedAssistantUserIds             → allow (thread participant)
  *   - ownerUserId === actorUserId                 → allow (personal owner)
- *   - ownerUserId set and ≠ actorUserId           → deny  (cross-user)
+ *   - ownerUserId set and ≠ actorUserId           → deny  (a personal thread is
+ *       its owner's alone; no role replaces that)
+ *   - platform admin (no personal owner)          → allow
  *   - teamId set (and not personally owned)       → allow iff isActorTeamMember
  *   - legacy row (no owner, no team):
  *       legacyOwnerlessPolicy "public"            → allow (default; HTTP route)
@@ -54,7 +54,6 @@ export function evaluateChatThreadAccess(input: {
    */
   legacyOwnerlessPolicy?: "public" | "deny-non-admin";
 }): boolean {
-  if (input.isPlatformAdmin) return true;
   // Tagged-assistant participant axis (MCP surface only; HTTP route omits it).
   // Checked before owner so a tagged participant retains access on a thread
   // another user owns — the same rule chat_thread_list / chat_thread_update use.
@@ -66,6 +65,7 @@ export function evaluateChatThreadAccess(input: {
     return true;
   }
   if (input.ownerUserId) return input.ownerUserId === input.actorUserId;
+  if (input.isPlatformAdmin) return true;
   if (input.teamId) return input.isActorTeamMember;
   // Legacy ownerless + teamless row.
   return (input.legacyOwnerlessPolicy ?? "public") === "public";

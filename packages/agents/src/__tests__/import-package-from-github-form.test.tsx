@@ -40,7 +40,7 @@ const actions = vi.hoisted(() => ({
   previewSuppliedRepositoryAction: vi.fn(),
   installSuppliedRepositoryAction: vi.fn(),
 }));
-vi.mock("../supplied-install-actions", () => actions);
+vi.mock("../supplied-install-server-actions", () => actions);
 
 const toastState = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), warning: vi.fn() }));
 vi.mock("@/lib/cinatra-toast", () => ({ toast: toastState }));

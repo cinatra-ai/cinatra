@@ -138,6 +138,10 @@ export function LegacyCostList({ legacyCosts, connectedProviders }: LegacyCostLi
                         {connectedProviders.map((p) => (
                           <option key={p.value} value={p.value}>{p.label}</option>
                         ))}
+                        {/* Its connection can be gone; the entry keeps its provider. */}
+                        {!connectedProviders.some((p) => p.value === entry.provider) && (
+                          <option value={entry.provider}>{entry.provider}</option>
+                        )}
                       </NativeSelect>
                     </div>
                     <div>

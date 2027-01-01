@@ -241,7 +241,8 @@ describe("installExtensionVersionSideBySide — pipeline wiring", () => {
     expect(rowInput.isDefault).toBe(false);
     expect(rowInput.version).toBe("0.3.0");
     expect(rowInput.packageName).toBe(PKG);
-    expect(res.rowId).toBe(rowInput.id);
+    // red-first-expect: to strictly equal
+    expect(res).toStrictEqual({ rowId: rowInput.id });
     // Row-bound canonical deps: bound to the new row, `current` mirror OFF.
     const bindOpts = makeCanonicalRowInstallDeps.mock.calls[0]![0] as Record<string, unknown>;
     expect(bindOpts.boundRowId).toBe(rowInput.id);

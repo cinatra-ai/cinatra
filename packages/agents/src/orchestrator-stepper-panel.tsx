@@ -74,7 +74,7 @@ import { classifyMidRunHitl, hasMidRunOutputBinding } from "./orchestrator-mid-r
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { useRunWindowScreen } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
-import { useAgUiRunStream } from "./use-ag-ui-run-stream";
+import { followRunAfterItsEnd, useAgUiRunStream } from "./use-ag-ui-run-stream";
 import {
   cancelOrchestratorAction,
   resumeStoppedOrchestratorAction,
@@ -114,7 +114,7 @@ import {
   LIFECYCLE_VIEW_SCHEMA_VERSION,
 } from "./review-gate-card";
 import { ensureOrCheckRunNameAction } from "./run-name-actions";
-import { approveReviewTask } from "./hitl-actions";
+import { approveReviewTask, readListAgain } from "./hitl-actions";
 // cinatra#6267: the one mount of a paused step's A2UI choice surface.
 import { GateSurfaceMount, selectGateSurface, type GateSurfaceSend } from "./agent-hitl-screen-card";
 import { GateBoxContext, GateContinueHoldContext, readGateBox, SchemaOnlyFloorRenderer, useGateBoxSlot } from "./schema-field-renderer";
@@ -151,6 +151,7 @@ import {
   wrapPrimitiveSetupPayload,
   type GateValidityStore,
   readSchemaFieldGate,
+  nameTypedText,
 } from "./hitl-gate-submit";
 import { readPassthroughStepRefusal } from "./run-status";
 // `resolveFieldLabel` joins it for cinatra#3532 fix leg 3: the answered step
@@ -260,6 +261,7 @@ export type OrchestratorStepperPanelProps = {
   inputParams?: Record<string, unknown>;
   stepperSteps: StepperStep[];
   agentId: string;
+  /** The conversation a stopped run resumes, by its older name. Null: the stopped card offers no Resume. */
   lgThreadId: string | null;
   // Agent template ID forwarded into FieldRendererContext so HITL
   // renderers can publish supplemental context for the fill road (cinatra#2934).
@@ -706,6 +708,7 @@ function HitlApprovalCard({
   onApproved,
   onApproveRejected,
   onApprovalSubmitted,
+  onAutomaticRead,
   onSetupAnswerAccepted,
   embedMode = false,
   surfaces,
@@ -723,6 +726,7 @@ function HitlApprovalCard({
   templateName: string;
   onApproved?: () => void;
   onApproveRejected?: () => void;
+  onAutomaticRead?: () => void;
   /** Called after the approval API call succeeds. Receives the submitted payload,
    *  the schema, and the xRenderer so the stepper can immediately populate the
    *  replay map without waiting for a DB refetch. */
@@ -1102,14 +1106,8 @@ function HitlApprovalCard({
       approvedAt: new Date().toISOString(),
     };
     nextBuffered = withAnswer(nextBuffered) as Record<string, unknown>;
-    // Renderer-specific approvalNote lifts (setup-form /
-    // scrape-schema-review / final-list-review) — snapshot exactly what was
-    // approved at this gate for the downstream continuation. Shared with
-    // agentic-run-panel via ./hitl-gate-submit.
-    const approvalNoteLift = liftRendererApprovalNote(
-      interruptContext.xRenderer,
-      answered,
-    );
+    // Only a declared setup form adds an empty approval note.
+    const approvalNoteLift = liftRendererApprovalNote(interruptContext.xRenderer);
     nextBuffered = { ...nextBuffered, ...approvalNoteLift };
     // #817: context-selector gate — synthesize the selection envelope when the
     // renderer emitted none (zero-candidate slot; /api/context-finalize would
@@ -1186,6 +1184,11 @@ function HitlApprovalCard({
   // Continue, and its answer goes through the same approval as the Continue.
   const gateSurface = selectGateSurface({ runId, gate: interruptContext, surfaces });
   const sendGateSurfaceAnswer = async (send: GateSurfaceSend) => {
+    if (send.automatic) {
+      const outcome = await readListAgain(interruptContext.reviewTaskId).catch(() => null);
+      if (outcome?.ok) onAutomaticRead?.();
+      return;
+    }
     if (!(await checkRunName())) return;
     onApproved?.();
     setIsApproving(true);
@@ -1404,7 +1407,7 @@ function HitlApprovalCard({
       // that is not finite) is refused here, the card stays, nothing is sent.
       let gatePayload: Record<string, unknown>;
       try {
-        gatePayload = buildSchemaFieldGatePayload({ schema: interruptContext.schema, next });
+        gatePayload = nameTypedText(interruptContext, buildSchemaFieldGatePayload({ schema: interruptContext.schema, next }));
       } catch (err) {
         toast.error(gateSubmitFailureText(err));
         return;
@@ -1638,13 +1641,8 @@ function HitlApprovalCard({
                           approved: true,
                           approvedAt: new Date().toISOString(),
                         };
-                        // Renderer approvalNote lift — for the grouped-setup
-                        // path only the `:setup-form` suffix matches (the
-                        // other lifted renderers are never grouped-setup).
-                        const groupedLift = liftRendererApprovalNote(
-                          interruptContext.xRenderer,
-                          nextBuffered,
-                        );
+                        // Only a declared setup form adds an empty approval note.
+                        const groupedLift = liftRendererApprovalNote(interruptContext.xRenderer);
                         approvalPayload = withAnswer(approvalPayload) as Record<string, unknown>;
                         if (groupedLift) {
                           approvalPayload = { ...approvalPayload, ...groupedLift };
@@ -1902,9 +1900,9 @@ function CancelledCard({
   const handleResume = () =>
     startTransition(async () => {
       try {
-        const r = await resumeStoppedOrchestratorAction(runId);
+        const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
         if (!r.ok) {
-          if (r.error === "no-thread") {
+          if (r.error === "no-context") {
             toast.error(
               "This run can't be resumed. Start a fresh run instead.",
             );
@@ -2590,6 +2588,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   const streamedStatus = stream.status;
   const { rowStatus, rowProducedReviewPark, heardFromRun } = useRunRowWatch(runId, {
     enabled: runStreamMayBeMute(streamEnabled, streamedStatus),
+    starts: stream.starts,
   });
   const status = resolveRunSurfaceStatus({
     streamEnabled,
@@ -2844,7 +2843,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   // transitions (i.e. user just submitted a HITL gate; the new row landed in
   // agent_run_hitl_prompts). This keeps same-session UX fresh without an
   // in-memory ref overlay.
-  const prevInterruptRef = useRef<unknown>(null);
+  const prevInterruptRef = useRef<typeof effectiveInterruptContext>(null);
   useEffect(() => {
     const prev = prevInterruptRef.current;
     prevInterruptRef.current = effectiveInterruptContext;
@@ -3018,7 +3017,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   const handleResume = () => {
     startResume(async () => {
       try {
-        const r = await resumeStoppedOrchestratorAction(runId);
+        const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
         if (!r.ok) {
           if (r.error === "no-context") {
             toast.error("This run can't be resumed — no checkpoint found.");
@@ -3444,6 +3443,10 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
         isFirstStep={isFirstHitlStep}
         templateId={templateId}
         templateName={templateName}
+        onAutomaticRead={() => {
+          if (prevInterruptRef.current?.reviewTaskId === effectiveInterruptContext.reviewTaskId) setAwaitingNextStep(true);
+          if (!embedMode) router.refresh();
+        }}
         onApproved={() => setAwaitingNextStep(true)}
         onApproveRejected={() => setAwaitingNextStep(false)}
         onSetupAnswerAccepted={(gateKey, answer) => {

@@ -1,6 +1,6 @@
 // Unbound-thread store primitives (cinatra#2642) — the IMPLICIT-DEFAULT alias.
 //
-// The postgres sync leaves are mocked so the pure decision table and the exact
+// The postgres leaves are mocked so the pure decision table and the exact
 // SQL these primitives assemble are exercised without a database; the live
 // behaviour (a real row repaired by a real access, and the container-security
 // refusals) is proven against real Postgres by
@@ -10,10 +10,19 @@
 // byte-unchanged.
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
-const runPostgresQueriesSync = vi.fn();
+const runPostgresQueriesAsync = vi.fn();
 
+// The lookups and the repair are awaited: a call of the synchronous reader fails (cinatra#9008).
 vi.mock("@/lib/postgres-sync", () => ({
-  runPostgresQueriesSync: (...a: unknown[]) => runPostgresQueriesSync(...a),
+  runPostgresQueriesSync: () => {
+    throw new Error("the synchronous reader was called");
+  },
+}));
+vi.mock("@/lib/postgres-async", () => ({
+  getPostgresAsyncPool: () => {
+    throw new Error("no transaction is needed");
+  },
+  runPostgresQueriesAsync: async (...a: unknown[]) => runPostgresQueriesAsync(...a),
 }));
 vi.mock("@/lib/postgres-config", () => ({
   getPostgresConnectionString: () => "postgres://test",
@@ -26,14 +35,21 @@ vi.mock("@/lib/postgres-schema-init", () => ({
 import { DEFAULT_ASSISTANT_PACKAGE } from "@cinatra-ai/chat/chat-path-codec";
 import {
   IMPLICIT_DEFAULT_ASSISTANT_PACKAGE,
-  getOwnedUnboundAssistantThreadById,
-  getOwnedUnboundAssistantThreadBySlug,
   isImplicitDefaultThreadEligible,
   isUnboundAssistantThread,
-  repairImplicitDefaultThreadBinding,
   type AssistantThread,
   type UnboundThreadActor,
 } from "../assistant-thread-store";
+import * as reads from "../assistant-thread-snapshot";
+
+/** What a call gives, or the text of its failure, so that a failing call is compared too. */
+const outcome = async (call: () => unknown): Promise<unknown> => {
+  try {
+    return await call();
+  } catch (error) {
+    return String(error);
+  }
+};
 
 const ACTOR: UnboundThreadActor = { userId: "user-1", orgId: "org-1" };
 const THREAD_ID = "cc862657-cbad-4aa9-b815-36eb839510da";
@@ -80,7 +96,7 @@ function threadRow(t: AssistantThread): Record<string, unknown> {
 }
 
 beforeEach(() => {
-  runPostgresQueriesSync.mockReset();
+  runPostgresQueriesAsync.mockReset();
 });
 
 describe("IMPLICIT_DEFAULT_ASSISTANT_PACKAGE", () => {
@@ -160,42 +176,41 @@ describe("isImplicitDefaultThreadEligible — the decision table", () => {
 });
 
 describe("getOwnedUnboundAssistantThreadById", () => {
-  it("rejects a NON-UUID segment before touching the database", () => {
-    expect(getOwnedUnboundAssistantThreadById("my-thread-slug", ACTOR)).toBeNull();
-    expect(runPostgresQueriesSync).not.toHaveBeenCalled();
+  it("rejects a NON-UUID segment before touching the database", async () => {
+    expect(await outcome(() => reads.getOwnedUnboundAssistantThreadById("my-thread-slug", ACTOR))).toBeNull();
+    expect(runPostgresQueriesAsync).not.toHaveBeenCalled();
   });
 
-  it("returns the row for its owner", () => {
-    runPostgresQueriesSync.mockReturnValue([{ rows: [threadRow(unboundThread())], rowCount: 1 }]);
-    expect(getOwnedUnboundAssistantThreadById(THREAD_ID, ACTOR)?.id).toBe(THREAD_ID);
+  it("returns the row for its owner", async () => {
+    runPostgresQueriesAsync.mockReturnValue([{ rows: [threadRow(unboundThread())], rowCount: 1 }]);
+    expect(await outcome(() => reads.getOwnedUnboundAssistantThreadById(THREAD_ID, ACTOR))).toMatchObject({ id: THREAD_ID });
   });
 
-  it("returns null for another actor, even though the row exists", () => {
-    runPostgresQueriesSync.mockReturnValue([{ rows: [threadRow(unboundThread())], rowCount: 1 }]);
-    expect(getOwnedUnboundAssistantThreadById(THREAD_ID, { userId: "user-2", orgId: "org-1" })).toBeNull();
+  it("returns null for another actor, even though the row exists", async () => {
+    runPostgresQueriesAsync.mockReturnValue([{ rows: [threadRow(unboundThread())], rowCount: 1 }]);
+    expect(await outcome(() => reads.getOwnedUnboundAssistantThreadById(THREAD_ID, { userId: "user-2", orgId: "org-1" }))).toBeNull();
   });
 
-  it("returns null for a BOUND row", () => {
-    runPostgresQueriesSync.mockReturnValue([
+  it("returns null for a BOUND row", async () => {
+    runPostgresQueriesAsync.mockReturnValue([
       { rows: [threadRow(unboundThread({ assistantPackage: "@acme/helper-assistant" }))], rowCount: 1 },
     ]);
-    expect(getOwnedUnboundAssistantThreadById(THREAD_ID, ACTOR)).toBeNull();
+    expect(await outcome(() => reads.getOwnedUnboundAssistantThreadById(THREAD_ID, ACTOR))).toBeNull();
   });
 });
 
 describe("getOwnedUnboundAssistantThreadBySlug", () => {
-  it("refuses the EMPTY slug without a query (it addresses nothing)", () => {
-    expect(getOwnedUnboundAssistantThreadBySlug("", ACTOR)).toBeNull();
-    expect(runPostgresQueriesSync).not.toHaveBeenCalled();
+  it("refuses the EMPTY slug without a query (it addresses nothing)", async () => {
+    expect(await outcome(() => reads.getOwnedUnboundAssistantThreadBySlug("", ACTOR))).toBeNull();
+    expect(runPostgresQueriesAsync).not.toHaveBeenCalled();
   });
 
-  it("scopes the SQL to an unbound, team-less row owned by the ACTOR", () => {
-    runPostgresQueriesSync.mockReturnValue([
+  it("scopes the SQL to an unbound, team-less row owned by the ACTOR", async () => {
+    runPostgresQueriesAsync.mockReturnValue([
       { rows: [threadRow(unboundThread({ titleSlug: "my-chat" }))], rowCount: 1 },
     ]);
-    const t = getOwnedUnboundAssistantThreadBySlug("my-chat", ACTOR);
-    expect(t?.id).toBe(THREAD_ID);
-    const call = runPostgresQueriesSync.mock.calls[0][0] as {
+    expect(await outcome(() => reads.getOwnedUnboundAssistantThreadBySlug("my-chat", ACTOR))).toMatchObject({ id: THREAD_ID });
+    const call = runPostgresQueriesAsync.mock.calls[0][0] as {
       queries: Array<{ text: string; values: unknown[] }>;
     };
     const { text, values } = call.queries[0];
@@ -206,21 +221,21 @@ describe("getOwnedUnboundAssistantThreadBySlug", () => {
     expect(values).toEqual(["my-chat", "user-1"]);
   });
 
-  it("re-applies the pure decision on the mapped row (predicate-drift guard)", () => {
+  it("re-applies the pure decision on the mapped row (predicate-drift guard)", async () => {
     // A row the SQL somehow returned but the decision table refuses (another
     // org) must NOT resolve.
-    runPostgresQueriesSync.mockReturnValue([
+    runPostgresQueriesAsync.mockReturnValue([
       { rows: [threadRow(unboundThread({ titleSlug: "my-chat", orgId: "org-2" }))], rowCount: 1 },
     ]);
-    expect(getOwnedUnboundAssistantThreadBySlug("my-chat", ACTOR)).toBeNull();
+    expect(await outcome(() => reads.getOwnedUnboundAssistantThreadBySlug("my-chat", ACTOR))).toBeNull();
   });
 });
 
 describe("repairImplicitDefaultThreadBinding", () => {
-  it("re-asserts the FULL eligibility predicate in the UPDATE and writes the default package", () => {
-    runPostgresQueriesSync.mockReturnValue([{ rows: [], rowCount: 1 }]);
-    expect(repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR)).toBe(true);
-    const call = runPostgresQueriesSync.mock.calls[0][0] as {
+  it("re-asserts the FULL eligibility predicate in the UPDATE and writes the default package", async () => {
+    runPostgresQueriesAsync.mockReturnValue([{ rows: [], rowCount: 1 }]);
+    expect(await outcome(() => reads.repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR))).toBe(true);
+    const call = runPostgresQueriesAsync.mock.calls[0][0] as {
       queries: Array<{ text: string; values: unknown[] }>;
     };
     const { text, values } = call.queries[0];
@@ -238,47 +253,47 @@ describe("repairImplicitDefaultThreadBinding", () => {
     expect(text).not.toContain("updated_at");
   });
 
-  it("takes NO destination package — it can only ever write the default one", () => {
-    runPostgresQueriesSync.mockReturnValue([{ rows: [], rowCount: 1 }]);
-    repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR);
-    const call = runPostgresQueriesSync.mock.calls[0][0] as {
+  it("takes NO destination package — it can only ever write the default one", async () => {
+    runPostgresQueriesAsync.mockReturnValue([{ rows: [], rowCount: 1 }]);
+    expect(await outcome(() => reads.repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR))).toBe(true);
+    const call = runPostgresQueriesAsync.mock.calls[0][0] as {
       queries: Array<{ text: string; values: unknown[] }>;
     };
     expect(call.queries[0].values.filter((v) => v === "@acme/helper-assistant")).toHaveLength(0);
     // The signature itself carries no package parameter (compile-time proof
     // lives in the type; this pins the arity at runtime).
-    expect(repairImplicitDefaultThreadBinding.length).toBe(2);
+    expect(reads.repairImplicitDefaultThreadBinding.length).toBe(2);
   });
 
-  it("reports FALSE when the predicate no longer holds (0 rows updated)", () => {
-    runPostgresQueriesSync.mockReturnValue([{ rows: [], rowCount: 0 }]);
-    expect(repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR)).toBe(false);
+  it("reports FALSE when the predicate no longer holds (0 rows updated)", async () => {
+    runPostgresQueriesAsync.mockReturnValue([{ rows: [], rowCount: 0 }]);
+    expect(await outcome(() => reads.repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR))).toBe(false);
   });
 
-  it("rejects a non-UUID id and an empty actor without a query", () => {
-    expect(repairImplicitDefaultThreadBinding("not-a-uuid", ACTOR)).toBe(false);
-    expect(repairImplicitDefaultThreadBinding(THREAD_ID, { userId: "", orgId: null })).toBe(false);
-    expect(runPostgresQueriesSync).not.toHaveBeenCalled();
+  it("rejects a non-UUID id and an empty actor without a query", async () => {
+    expect(await outcome(() => reads.repairImplicitDefaultThreadBinding("not-a-uuid", ACTOR))).toBe(false);
+    expect(await outcome(() => reads.repairImplicitDefaultThreadBinding(THREAD_ID, { userId: "", orgId: null }))).toBe(false);
+    expect(runPostgresQueriesAsync).not.toHaveBeenCalled();
   });
 
-  it("a container-slug collision is a SILENT, non-fatal refusal (best-effort)", () => {
+  it("a container-slug collision is a SILENT, non-fatal refusal (best-effort)", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    runPostgresQueriesSync.mockImplementation(() => {
+    runPostgresQueriesAsync.mockImplementation(() => {
       throw new Error(
         'duplicate key value violates unique constraint "assistant_threads_container_slug_uniq"',
       );
     });
-    expect(repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR)).toBe(false);
+    expect(await outcome(() => reads.repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR))).toBe(false);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
-  it("an UNEXPECTED failure is logged, never thrown (resolution must not 500)", () => {
+  it("an UNEXPECTED failure is logged, never thrown (resolution must not 500)", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    runPostgresQueriesSync.mockImplementation(() => {
+    runPostgresQueriesAsync.mockImplementation(() => {
       throw new Error("connection terminated");
     });
-    expect(repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR)).toBe(false);
+    expect(await outcome(() => reads.repairImplicitDefaultThreadBinding(THREAD_ID, ACTOR))).toBe(false);
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
   });

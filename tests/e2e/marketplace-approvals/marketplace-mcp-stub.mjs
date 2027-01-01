@@ -46,25 +46,28 @@ export const VENDOR_APPLICATIONS = [
   application("stub-app-2", "northwind", "Northwind Labs", "applied"),
 ];
 
-const submission = (id, name, status, promotionState) => ({
+const submission = (id, name, status, promotionState, state, since, url = null) => ({
   submission_id: id,
-  namespace: "acme",
+  namespace: "@acme",
   extension_name: name,
   version: "1.0.0",
   status,
   target_final_identity: `@acme/${name}`,
   artifact_digest: "stub",
-  submitted_at: "2026-10-01T09:00:00Z",
-  decided_at: "2026-10-02T09:00:00Z",
+  submitted_at: "2026-10-01 09:00:00",
+  decided_at: "2026-10-02 09:00:00",
   decision_reason: null,
   promotion_state: promotionState,
   promotion_error: null,
   final_artifact_digest: null,
+  state,
+  since,
+  url,
 });
 export const SUBMISSIONS = [
-  submission("stub-sub-1", "support-desk", "approved", "in_flight"),
-  submission("stub-sub-2", "crm-sync", "approved", "failed"),
-  submission("stub-sub-3", "mail-digest", "promoted", "complete"),
+  submission("stub-sub-1", "support-desk", "approved", "in_flight", "pending_review", "2026-10-02 09:00:00"),
+  submission("stub-sub-2", "crm-sync", "approved", "failed", "pending_review", "2026-10-02 09:00:00"),
+  submission("stub-sub-3", "mail-digest", "promoted", "complete", "online", "2026-10-02 09:00:00", "https://marketplace.example/product/mail-digest/"),
 ];
 
 // The fields of each reply row, as the shipped marketplace client's types declare them:
@@ -77,6 +80,8 @@ export const VENDOR_SUBMISSION_FIELDS = [
   "submission_id", "namespace", "extension_name", "version", "status", "target_final_identity", "artifact_digest",
   "submitted_at", "decided_at", "decision_reason", "promotion_state", "promotion_error", "final_artifact_digest",
 ];
+// The vendor's own list carries three fields that the admin list does not.
+export const OWN_SUBMISSION_FIELDS = [...VENDOR_SUBMISSION_FIELDS, "state", "since", "url"];
 export const ADMIN_SUBMISSION_FIELDS = [
   ...VENDOR_SUBMISSION_FIELDS,
   "vendor_id", "staging_artifact_path", "artifact_size_bytes", "submitter_id", "decided_by_admin_id", "description",
@@ -104,7 +109,7 @@ export function toolsFor({ applications = VENDOR_APPLICATIONS, submissions = SUB
       const rows = status ? submissions.filter((row) => row.status === status) : submissions;
       return { submissions: rows.map((row) => only(ADMIN_SUBMISSION_FIELDS)({ ...ADMIN_DEFAULTS, ...row })) };
     },
-    "cinatra-extension-submission-list-self": () => ({ submissions: submissions.map(only(VENDOR_SUBMISSION_FIELDS)) }),
+    "cinatra-extension-submission-list-self": () => ({ submissions: submissions.map(only(OWN_SUBMISSION_FIELDS)), attempts: [] }),
     "cinatra-vendor-application-status": () => ({ state: "approved", scope: "acme", application_id: "stub-app-1", tier: "free", repair_stuck_at: "2026-10-02T09:00:00Z" }),
   };
 }

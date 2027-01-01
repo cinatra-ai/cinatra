@@ -5,6 +5,7 @@ import { z } from "zod";
 import { readAgentRunById } from "@cinatra-ai/agents/store";
 import {
   PUBLISH_DECISION_MAX_NOTE_LENGTH,
+  PUBLISH_ROWS_MAX,
   decidePublishDecisionCardForWidgetReader,
 } from "@cinatra-ai/agents/publish-decision-card-core";
 
@@ -24,8 +25,9 @@ import {
 // THREE GATES, IN ORDER: the credential at THIS route's audience with `lifecycle.decide` (the read audience one
 // directory up does not admit here); the run read through its access door and bound to this widget session; then the
 // SAME decision roads the app's card takes (run.execute then run.approveHitl, one guarded decision write naming this
-// person, then the run released to its publishing step or stopped). Every refusal answers `{ outcome: "failed" }` at
-// 200; a late answer is `{ outcome: "not_open" }`.
+// person, then the run released to its publishing step or stopped).
+// A late answer is "not_open". An Allow that could not show the items or resumed nothing, and an answer that met a
+// decision still parked, ask for a "reread". Other refusals are "failed".
 // ---------------------------------------------------------------------------
 
 const requestSchema = z
@@ -34,6 +36,8 @@ const requestSchema = z
     decisionId: z.string().min(1).max(256),
     answer: z.enum(["approve", "decline"]),
     note: z.string().max(PUBLISH_DECISION_MAX_NOTE_LENGTH).optional(),
+    // cinatra#7468: the refs of the items rows the card showed, on an Allow.
+    shown: z.array(z.string().min(1).max(512)).max(PUBLISH_ROWS_MAX).optional(),
   })
   .strict();
 
@@ -60,7 +64,8 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const outcome = await decidePublishDecisionCardForWidgetReader(
-    { runId: run.id, decisionId: body.decisionId, answer: body.answer, note: body.note ?? null },
+    { runId: run.id, decisionId: body.decisionId, answer: body.answer, note: body.note ?? null,
+      ...(body.shown ? { shown: body.shown } : {}) },
     who,
   );
   return Response.json({ outcome }, NO_STORE);

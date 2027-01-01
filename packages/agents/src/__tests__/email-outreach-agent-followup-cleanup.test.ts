@@ -81,7 +81,7 @@ describe("email-outreach-agent follow-up cleanup", () => {
         string,
         Record<string, unknown>
       >;
-      if ("drafts-start" in subRefs) draftsStart = subRefs["drafts-start"];
+      if ("email-drafting-agent__start" in subRefs) draftsStart = subRefs["email-drafting-agent__start"];
       for (const value of Object.values(obj)) walk(value);
     };
     walk(oas);
@@ -116,7 +116,7 @@ describe("email-outreach-agent follow-up cleanup", () => {
     );
   });
 
-  it("sender-start hidden inputs do not include approvedFollowupBundleRef", () => {
+  it("the delivery copy's start hidden inputs do not include approvedFollowupBundleRef", () => {
     const oas = JSON.parse(oasText) as Record<string, unknown>;
     const refs = (oas.$referenced_components ?? {}) as Record<
       string,
@@ -127,14 +127,14 @@ describe("email-outreach-agent follow-up cleanup", () => {
         string,
         Record<string, unknown>
       >;
-      return "sender-start" in subRefs;
+      return "email-delivery-agent__start" in subRefs;
     });
-    if (!senderRef) return; // structural search; if not found, skip silently
-    const subRefs = (senderRef.$referenced_components ?? {}) as Record<
+    expect(senderRef).toBeDefined();
+    const subRefs = (senderRef!.$referenced_components ?? {}) as Record<
       string,
       Record<string, unknown>
     >;
-    const senderStart = subRefs["sender-start"];
+    const senderStart = subRefs["email-delivery-agent__start"];
     const hidden =
       ((senderStart?.metadata as Record<string, Record<string, unknown>>)
         ?.cinatra?.hidden as string[]) ?? [];

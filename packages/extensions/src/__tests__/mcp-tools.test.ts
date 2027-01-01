@@ -1,3 +1,4 @@
+// red-first-expect: Cannot read properties of undefined
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createExtensionsPrimitiveHandlers } from "../mcp/handlers";
 import type { Actor } from "@cinatra-ai/extension-types";

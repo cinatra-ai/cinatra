@@ -129,7 +129,9 @@ export async function readLatestAgUiInterrupt(
 //   - subscribeToRunStreamWithId -> also yields the run's A2UI frames
 //     (`channel === "a2ui"`) as { id, a2ui }, in log order (cinatra#5650)
 //
-// Terminal detection: the generator returns on RUN_FINISHED or RUN_ERROR.
+// Terminal detection: the generator returns on the run's end (RUN_FINISHED or
+// RUN_ERROR). An end that a later RUN_STARTED follows is not the run's end: the
+// run was resumed or started again, and the reader passes over it (cinatra#7462).
 // ---------------------------------------------------------------------------
 
 const DEFAULT_INACTIVITY_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
@@ -245,6 +247,8 @@ async function* readRunStream(
     > & { channel?: string };
     void _discriminator;
     const event = rest as unknown as AgUiEvent;
+    const ends = event.type === "RUN_FINISHED" || event.type === "RUN_ERROR";
+    if (ends && (await startsAgainAfter(runId, id, options.signal))) continue;
 
     yield { id, event };
 
@@ -252,8 +256,16 @@ async function* readRunStream(
     // publishes its A2UI `deleteSurface` AFTER this terminal, as a separate
     // write with no end marker, so it is not waited for: a reader ends every
     // surface of the run at the terminal (use-ag-ui-run-stream.ts).
-    if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") {
-      return;
-    }
+    if (ends) return;
   }
+}
+
+/** Whether the run's log holds a start after this entry. */
+async function startsAgainAfter(runId: string, entryId: string, signal?: AbortSignal): Promise<boolean> {
+  const later = await readRecentRunEventsReverse(runId, Number.MAX_SAFE_INTEGER, {
+    afterId: entryId,
+    maxA2uiEntryBytes: A2UI_FRAME_MAX_BYTES,
+    signal,
+  });
+  return later.some(({ event }) => event.channel === "ag-ui" && event.type === "RUN_STARTED");
 }

@@ -47,6 +47,8 @@ const authSessionMock = vi.hoisted(() => ({
   // module. "member" keeps the allowed-actor paths this suite pins flowing
   // (the authority semantics themselves are covered by the org-write suites).
   resolveOrgRoleForUser: vi.fn(async () => "member"),
+  // The start check reads the memberships: a read that works and finds none.
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ teamIds: [], projectGrants: [] })),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
 
@@ -103,6 +105,7 @@ const storeMock = vi.hoisted(() => ({
     type: "leaf",
   })),
   readAgentRunById: vi.fn(),
+  readAgentRunLaunchScopeAnchor: vi.fn(async () => null),
   readAgentRuns: vi.fn(),
   readAgentRunsByTemplate: vi.fn(),
   readAgentRunMessages: vi.fn(),
@@ -214,6 +217,7 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
   readUserById: vi.fn(async () => null),
+  readUserIsPlatformAdminStrict: vi.fn(async () => false),
 }));
 
 // ---------------------------------------------------------------------------
@@ -497,7 +501,9 @@ describe("agent_run records its verified starter independently of an orchestrato
       expect(result).toMatchObject({ status: "queued" });
     }
     expect(storeMock.createAgentRun).toHaveBeenCalledTimes(3);
+    expect(storeMock.readAgentRunLaunchScopeAnchor).toHaveBeenCalledWith("curator-3749", "org-1");
     for (const [input] of storeMock.createAgentRun.mock.calls) {
+      expect(input).toHaveProperty("launchScopeAnchor", null);
       expect(input).toMatchObject({ startedByRunId: "curator-3749" });
       expect(input).not.toHaveProperty("parentRunId");
     }

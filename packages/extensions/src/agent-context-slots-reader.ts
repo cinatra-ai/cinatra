@@ -16,10 +16,8 @@
 // mount time and INJECTS the canonical context-resolution subflow for every
 // declared slot not already carried by an author-placed subflow — the slim
 // authoring format. The loader and this reader both refuse a declaration that is
-// wrong. The two take the same entries and fields, except: how an id is spelled (an
-// empty one included) is judged by the loader alone, an id used twice by the loader and
-// by the readers that look a slot up, and a count beyond the safe whole numbers is
-// refused here alone. The loader's
+// wrong. The two take the same lists, except that a count beyond the safe whole
+// numbers is refused here alone. The loader's
 // _validate_declared_slots, and contextSlotsProblem in
 // ../check/src/context-slots.mjs, are tested on one table,
 // docker/wayflow/tests/fixtures/context_slot_entries.json.
@@ -30,9 +28,7 @@
 // (extensions does NOT import agents).
 // ---------------------------------------------------------------------------
 
-import { z } from "zod";
-
-import { contextSlotsProblem } from "../check/src/context-slots.mjs";
+import { readContextSlots, readParentSlotLines } from "../check/src/context-slots.mjs";
 
 /** The selection-time UX channel: "interactive" surfaces a HITL picker;
  *  "autonomous" lets the context-agent pick without a gate. */
@@ -51,10 +47,15 @@ export type AgentContextSlotSelectionMode = "interactive" | "autonomous";
  *      context layers under narrower refinement. */
 export type AgentContextSlotResolutionMode = "override" | "accumulate";
 
+/** One alternative of what a slot accepts: every item of a package, or the items
+ *  whose stored file has one of these forms, of one package or of any. A form
+ *  is `application/pdf`, or a family such as `image/*`. */
+export type AgentContextSlotEntry = string | { artifact?: string; mimeTypes: string[] };
+
 /** A single context-slot declaration on an agent OAS. */
 export type AgentContextSlot = {
   slotId: string;
-  acceptedArtifactExtensions: string[];
+  acceptedArtifactExtensions: AgentContextSlotEntry[];
   selectionMode: AgentContextSlotSelectionMode;
   resolutionMode: AgentContextSlotResolutionMode;
   minItems?: number;
@@ -68,25 +69,9 @@ export type AgentContextSlot = {
  * A list that is wrong is refused: this throws, and the message names the slot.
  * An agent whose context slots cannot be read must never look like an agent
  * without context slots.
- *
- * Two slots with one id are not refused here: the readers that look a slot up
- * by its id refuse them.
  */
 export function readAgentContextSlotsFromOas(oas: unknown): AgentContextSlot[] {
-  const slots = (oas as { metadata?: { cinatra?: { contextSlots?: unknown } | null } | null } | null | undefined)
-    ?.metadata?.cinatra?.contextSlots;
-  if (slots === undefined || slots === null) return [];
-  const problem = contextSlotsProblem(slots);
-  if (problem) throw new Error(problem);
-  return (slots as AgentContextSlot[]).map((s) => ({
-    slotId: s.slotId,
-    acceptedArtifactExtensions: [...s.acceptedArtifactExtensions],
-    selectionMode: s.selectionMode,
-    resolutionMode: s.resolutionMode,
-    ...(typeof s.minItems === "number" ? { minItems: s.minItems } : {}),
-    ...(typeof s.maxItems === "number" ? { maxItems: s.maxItems } : {}),
-    ...(typeof s.readableOnly === "boolean" ? { readableOnly: s.readableOnly } : {}),
-  }));
+  return readContextSlots(oas);
 }
 
 // ---------------------------------------------------------------------------
@@ -128,16 +113,6 @@ export type ParentSatisfiedContextSlot = {
   childSlotId: string;
 };
 
-const parentSatisfiedSlotSchema: z.ZodType<ParentSatisfiedContextSlot> = z
-  .object({
-    parentSlotId: z.string().min(1),
-    childPackage: z.string().min(1),
-    childSlotId: z.string().min(1),
-  })
-  .strict() as z.ZodType<ParentSatisfiedContextSlot>;
-
-const parentSatisfiedSlotsArraySchema = z.array(parentSatisfiedSlotSchema);
-
 /**
  * Parse a composite agent's OAS and return its declared
  * `parentSatisfiedContextSlots` lines. Returns `[]` for legacy / absent /
@@ -151,25 +126,8 @@ const parentSatisfiedSlotsArraySchema = z.array(parentSatisfiedSlotSchema);
 export function readParentSatisfiedContextSlotsFromOas(
   oas: unknown,
 ): ParentSatisfiedContextSlot[] {
-  try {
-    if (!oas || typeof oas !== "object") return [];
-    const metadata = (oas as { metadata?: unknown }).metadata;
-    if (!metadata || typeof metadata !== "object") return [];
-    const cinatra = (metadata as { cinatra?: unknown }).cinatra;
-    if (!cinatra || typeof cinatra !== "object") return [];
-    const lines = (cinatra as { parentSatisfiedContextSlots?: unknown })
-      .parentSatisfiedContextSlots;
-    if (lines === undefined || lines === null) return [];
-    const parsed = parentSatisfiedSlotsArraySchema.safeParse(lines);
-    if (!parsed.success) return [];
-    return parsed.data.map((l) => ({
-      parentSlotId: l.parentSlotId,
-      childPackage: l.childPackage,
-      childSlotId: l.childSlotId,
-    }));
-  } catch {
-    return [];
-  }
+  const read = readParentSatisfiedContextSlotsStrictFromOas(oas);
+  return read.ok ? read.lines : [];
 }
 
 /**
@@ -186,47 +144,5 @@ export function readParentSatisfiedContextSlotsStrictFromOas(
 ):
   | { ok: true; lines: ParentSatisfiedContextSlot[] }
   | { ok: false; error: string } {
-  try {
-    if (!oas || typeof oas !== "object") return { ok: true, lines: [] };
-    const metadata = (oas as { metadata?: unknown }).metadata;
-    if (!metadata || typeof metadata !== "object") return { ok: true, lines: [] };
-    const cinatra = (metadata as { cinatra?: unknown }).cinatra;
-    if (!cinatra || typeof cinatra !== "object") return { ok: true, lines: [] };
-    const lines = (cinatra as { parentSatisfiedContextSlots?: unknown })
-      .parentSatisfiedContextSlots;
-    if (lines === undefined || lines === null) return { ok: true, lines: [] };
-    const parsed = parentSatisfiedSlotsArraySchema.safeParse(lines);
-    if (!parsed.success) {
-      return {
-        ok: false,
-        error: `parentSatisfiedContextSlots is malformed: ${parsed.error.message}`,
-      };
-    }
-    return {
-      ok: true,
-      lines: parsed.data.map((l) => ({
-        parentSlotId: l.parentSlotId,
-        childPackage: l.childPackage,
-        childSlotId: l.childSlotId,
-      })),
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      error: `parentSatisfiedContextSlots could not be read: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    };
-  }
+  return readParentSlotLines(oas);
 }
-
-/**
- * Test-only export of the inner schema for byte-mirror tests against any
- * future canonical schema location. When the resolver wires the schema as a
- * registry-side write-time check, a mirror test can load both schemas against
- * the same fixtures and assert identical parse outcomes.
- */
-export const __test = {
-  parentSatisfiedSlotSchema,
-  parentSatisfiedSlotsArraySchema,
-};

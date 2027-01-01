@@ -82,6 +82,20 @@ afterEach(() => {
 });
 
 describe("OpenAiShellSkillDelivery — exposure", () => {
+  it("exposes only the first skill at each mount path", async () => {
+    installedGetMock.mockImplementation(async (id: string) => ({
+      id,
+      name: id,
+      slug: "shared",
+      description: id,
+      sourcePath: `/skills/${id}/SKILL.md`,
+    }));
+    const result = await selectSkillDeliveryAdapter("openai").deliver({
+      skillIds: ["@a/core:shared", "@b/extra:shared"],
+    });
+    expect(result.exposure?.map((entry) => entry.skillId)).toEqual(["@a/core:shared"]);
+  });
+
   it("exposes each MOUNTED skill as hosted_shell + attributable", async () => {
     installedGetMock.mockResolvedValue({
       id: "@x/y:z",

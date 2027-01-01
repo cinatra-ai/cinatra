@@ -421,6 +421,7 @@ export function buildActorContextFromServiceAccountJwt(
     principalType: "ServiceAccount",
     // Stable principalId from row PK; the JWT's clientId rotates.
     principalId: account.id,
+    serviceAccountId: account.id,
     organizationId: account.orgId ?? undefined,
     authSource: "a2a",
     // ALWAYS emit a concrete array for ServiceAccount/a2a actors — never

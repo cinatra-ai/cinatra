@@ -120,3 +120,25 @@ describe("strip-comments (shared audit-gate lexer)", () => {
     expect(out).not.toContain("const b = 2;");
   });
 });
+
+describe("stripComments — a long text", () => {
+  // Each `/` in code asks for the end of the text before it.
+  // red-first-expect: to be less than
+  it("takes a time that grows with the length of the text", () => {
+    const text = "a/b/c;x=/a/g;".repeat(60_000);
+    const start = process.hrtime.bigint();
+    expect(stripComments(text)).toBe(text);
+    expect(Number(process.hrtime.bigint() - start) / 1e6).toBeLessThan(5_000);
+  }, 120_000);
+
+  // red-first-pin: reads the sign before a slash also where the text before it is long
+  it("reads the sign before a slash also where the text before it is long", () => {
+    for (const blanks of [4_000, 4_095, 4_096, 4_097, 9_000]) {
+      const before = `${"a;".repeat(5_000)}`;
+      const space = " ".repeat(blanks);
+      // After `return` a slash opens a regular expression, so the quote in it opens no text; after a longer name it divides.
+      expect(stripComments(`${before}return${space}/"/; // gone`)).toBe(`${before}return${space}/"/; `);
+      expect(stripComments(`${before}myreturn${space}/ 2; // gone\nb`)).toBe(`${before}myreturn${space}/ 2; \nb`);
+    }
+  });
+});

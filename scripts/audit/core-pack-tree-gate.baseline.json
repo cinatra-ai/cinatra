@@ -36,7 +36,7 @@
     "src/__tests__/passthrough-wordpress-review-gate-gets-its-targets.test.ts": 1,
     "src/app/api/llm-bridge/__tests__/skill-by-full-package-name.test.ts": 2,
     "src/app/artifacts/[id]/__tests__/review-markdown-draft-recorded-as-rendered-2926.test.ts": 11,
-    "src/app/artifacts/[id]/__tests__/w3-display-reachability.test.ts": 14,
+    "src/app/artifacts/[id]/__tests__/w3-display-reachability.test.ts": 13,
     "src/app/artifacts/[id]/__tests__/w3-kind-typed-row-display.integration.test.ts": 4,
     "src/app/artifacts/[id]/__tests__/w4-dispatch-matrix.test.ts": 11,
     "src/app/artifacts/[id]/__tests__/w4-shared-display-revision-legs.test.ts": 2,

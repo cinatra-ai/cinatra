@@ -159,7 +159,6 @@ const TITLES: Array<[mark: string, files: string[]]> = [
   ['data-slot="extension-card-name"', ["src/components/extension-card.tsx", "packages/sdk-ui/src/extension-card.tsx"]],
   ['data-slot="extension-settings-name"', ["packages/extensions/src/screens/extension-settings-view.tsx"]],
   ['data-slot="fixture-wordmark"', ["src/app/design-fixtures/sidebar-fixture.tsx"]],
-  ['data-slot="marketplace-detail-title"', ["src/components/marketplace-detail-header.tsx"]],
   ['data-slot="marketplace-modal-name"', ["packages/extensions/src/screens/marketplace-detail-modal.tsx"]],
   ['data-slot="marketplace-rating-average"', ["packages/extensions/src/screens/marketplace-detail-modal.tsx"]],
   ['data-slot="marketplace-review-initials"', ["packages/extensions/src/screens/marketplace-detail-modal.tsx"]],

@@ -153,7 +153,7 @@ describe("getRecipientForJob", () => {
 
   it("system jobs: success → no notification", () => {
     for (const jobName of [
-      "litellm-pricing-sync",
+      "model-price-list-sync",
       "graphiti-projection-repair",
       "artifact-provider-cache-evict",
       "audit-retention-enforce",
@@ -175,7 +175,7 @@ describe("getRecipientForJob", () => {
 
   it("system jobs: failure → admins fanout", () => {
     for (const jobName of [
-      "litellm-pricing-sync",
+      "model-price-list-sync",
       "graphiti-projection-repair",
       "artifact-provider-cache-evict",
       "audit-retention-enforce",
@@ -231,7 +231,7 @@ describe("getRecipientForJob", () => {
 
   it("started: system job → null (running notifications never go to admins)", () => {
     const out = getRecipientForJob({
-      jobName: "litellm-pricing-sync",
+      jobName: "model-price-list-sync",
       jobData: {},
       status: "started",
     });

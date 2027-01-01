@@ -172,7 +172,8 @@ this contract generalizes that shape to the assistant endpoint. Descriptor:
   "No events lost" is therefore scoped to the retention window, not claimed
   unconditionally.
 - **Terminal frames.** After a `RUN_FINISHED` or `RUN_ERROR` the server closes
-  the stream (`TERMINAL_EVENT_TYPES`).
+  the stream (`TERMINAL_EVENT_TYPES`). A terminal frame that a later
+  `RUN_STARTED` follows is not sent: the run went on, and the reader goes on with it.
 - **Transport errors are not run errors.** A dropped connection closes silently
   and is logged server-side; it does **not** synthesize a `RUN_ERROR` frame. The
   browser reconnects with its cached `Last-Event-ID`. `RUN_ERROR` means the run
@@ -329,8 +330,14 @@ read the way that road reads them, with the config
   `isPlatformAdmin(session)`; `sessionOrgId` from the session's
   `activeOrganizationId`; `sessionId` = `threadId`, after
   `authorizeThreadForTurn` (`src/lib/assistant-runtime/ag-ui-stream-route.ts`)
-  admits the thread. A thread with no row is assembled as a new thread (no
-  assignment scope); the route never claims or writes it.
+  admits the thread. A thread with no row is assembled as a new thread: its
+  assignment scopes are derived as the turn freezes them, by the same function
+  from the same verified actor. A row without frozen scopes gets the ones that
+  the turn would freeze from its columns; frozen scopes always count. The route
+  never claims or writes a row. A chat created inside a project does not get the
+  project's layer yet, neither here nor in its turns: the chat page names no
+  project when the chat is created. A project's layer counts, here and in a
+  turn, only while the person can read the project.
 - Window — `runWindowTurn` (`src/lib/lifecycle/run-window-turn.ts`): the actor
   that `requireRunWindowAccess(runId, "read")` resolves;
   `resolveUserContextForUserId(actor.userId, { activeOrganizationId:
@@ -346,8 +353,9 @@ changes with it in the same change.
 **One snapshot.** Within one request the route does each read once for each
 distinct input value, and both roads use that one result: the provider adapter
 (resolved as `runAssistantTurn` resolves it), the skill registration state, the
-external MCP tools (`resolveChatExternalMcpTools(provider, { surface: "chat" })`
-in `packages/llm/src/registry.ts`), the self-MCP catalog state (one read for
+external MCP tools (`resolveChatExternalMcpTools(provider, { surface: "chat" },
+call)` in `packages/llm/src/registry.ts`; one read for each distinct subject user
+and organization, who decide which registered servers are open), the self-MCP catalog state (one read for
 each distinct subject user, organization and platform role), the injected skill
 set (one read for each distinct `sessionId` value, absent included), and the
 skill delivery (one call for each distinct list of catalog skill ids). A state
@@ -401,9 +409,9 @@ today:
   migration of the delegated-chat admission snapshot;
 - the external MCP registry list: its once-per-process managed-endpoint sweep
   and the notification of that sweep;
-- an external MCP server reached directly (no catalog allowlist): the
-  connection-use audit and the credential resolution through the connection
-  service;
+- each registered external MCP server of the list: the connection-use audit;
+  for one reached directly (no catalog allowlist) also the credential
+  resolution through the connection service;
 - the skill delivery: the migration of a legacy skill row that has content but
   no source path;
 - the extension toolbox builders that `resolveChatExternalMcpTools` runs: what
@@ -435,6 +443,7 @@ reached a provider. Tools that the LLM layer adds or translates inside
     "conversationOnly": false,
     "tools": [
       { "ref": { "type": "mcp", "serverLabel": "..." }, "schemaHash": "hmac-sha256:<hex>" },
+      { "ref": { "type": "shell" }, "skillIds": ["..."], "schemaHash": "hmac-sha256:<hex>" },
       { "ref": { "type": "web_search" }, "schemaHash": "hmac-sha256:<hex>" }
     ],
     "manifestHash": "hmac-sha256:<hex>"
@@ -453,8 +462,13 @@ reached a provider. Tools that the LLM layer adds or translates inside
   `tools` is `[]`.
 - `tools` — one entry for each tool of the assembled array, in its order, after
   the allow-list filter. `ref` is an `LlmToolReference`
-  (`packages/sdk-extensions/src/llm-provider-adapter-contract.ts`). No other
-  field of a tool is returned.
+  (`packages/sdk-extensions/src/llm-provider-adapter-contract.ts`).
+  `skillIds` (cinatra#7008) names the skills that the tool delivers, by catalog
+  id and in the tool's order: from `stagedSkills` for `shell` and
+  `sandbox_execution`, from `catalogSkillId` for `container_skills`. It is left
+  out for a tool that delivers none. It carries ids only, never a skill's name,
+  description, path or text. No other field of a tool is returned. A provider
+  that takes no tools has an empty list and so names no skill here.
 - `schemaHash` — HMAC (keyed SHA-256) of the canonical JSON of the tool's projection
   (below), lowercase hex.
 - `manifestHash` — HMAC (keyed SHA-256) of the canonical JSON of

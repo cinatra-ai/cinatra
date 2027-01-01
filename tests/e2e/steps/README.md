@@ -849,9 +849,9 @@ a path with a fragment, and a query that names a parameter `params` does not
 name, without writing that parameter. The `has-link` reading then reads the
 path with its query. Its line writes each named parameter as `name="value"`, cut
 as a name is, or `name absent`, and counts the others, such as
-`openAddress: typed the address of /configuration/extensions with the query
+`openAddress: typed the address of /configuration/extensions/installations with the query
 tab="locked" into the page on /chat, where no visible link leads to it; it
-landed on /configuration/extensions with the query tab="locked" with status 200
+landed on /configuration/extensions/installations with the query tab="locked" with status 200
 after 412 ms`.
 
 | Bound | Default | Covers |
@@ -872,7 +872,7 @@ and are equal, and every reading between them agreed: `query` holds each named
 parameter's value (null when the address does not carry it), and `others`
 counts the parameters of any other name, whose values are never written. Its
 one line is written as `openAddress` writes a query, such as
-`readAddress: the page is on /configuration/extensions with the query
+`readAddress: the page is on /configuration/extensions/installations with the query
 tab="archived"`, or `... with the query tab="all", and 1 other parameter not
 written`. An address that never holds still within `bound` is refused
 (`unsteady`), naming the last two readings, the path and the named values only.
