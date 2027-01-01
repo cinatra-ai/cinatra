@@ -1027,10 +1027,12 @@ async function syncCanonicalManifestInstall(
             const { recordCategoryProblem } = await import("./connector-category");
             const problem = await recordCategoryProblem(row, row.organizationId);
             if (problem) {
-              // An installation of another version brings that version's package, which the
-              // pipeline judges; the archived record comes back if the pipeline refuses.
+              // A further version of the package stays archived: the pipeline replaces the default record only.
+              if (row.isDefault === false) continue;
+              // An installation or update to another version brings that version's package, which the
+              // pipeline judges; the record is archived again if the pipeline refuses it.
               const recorded = (row.source as { version?: string } | null)?.version;
-              if (op !== "install" || !ref.version || ref.version === recorded) {
+              if (!ref.version || ref.version === recorded) {
                 throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
               }
               takeBack = () => putArchivedRowBack(row, actor);

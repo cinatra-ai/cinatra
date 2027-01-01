@@ -38,11 +38,15 @@ vi.mock("../../../scripts/extensions/inventory.mjs", async (importOriginal) => {
 });
 
 // The live install records the road reads.
-const db = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[], moves: [] as unknown[] }));
+const db = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[], moves: [] as unknown[], firstRead: null as Record<string, unknown> | null }));
 vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   listInstalledExtensions: async (filter: { kind?: string } = {}) => db.rows.filter((r) => !filter.kind || r.kind === filter.kind),
-  readInstalledExtensionById: async (id: string) => db.rows.find((r) => r.id === id) ?? null,
+  readInstalledExtensionById: async (id: string) => {
+    const first = db.firstRead;
+    db.firstRead = null;
+    return first ?? db.rows.find((r) => r.id === id) ?? null;
+  },
   _internalReanchorInstallRowAtomic: async (move: { destination: unknown }) => {
     db.moves.push(move.destination);
     return { ok: true, row: {}, supersededRowIds: [] };
@@ -77,6 +81,7 @@ beforeEach(() => {
   inventory.extensions = [];
   db.rows = [];
   db.moves = [];
+  db.firstRead = null;
   for (const name of Object.keys(builtIn)) delete builtIn[name];
 });
 
@@ -353,6 +358,13 @@ describe("a category connector whose record moves", () => {
       expect(db.moves).toEqual([]);
     });
   }
+
+  it("a record that an update changed while the move waited is judged as it stands then", async () => {
+    // The first read, before the move has its turn, sees the record without the field.
+    db.firstRead = { ...record("mine", NAME, "org-1"), connectorConnectionDeclaration: null };
+    await expect(move(organizationRowAnchor("org-2"))).rejects.toMatchObject({ code: "category_taken" });
+    expect(db.moves).toEqual([]);
+  });
 
   it("a record moves where no other has its category", async () => {
     await move(organizationRowAnchor("org-3"));

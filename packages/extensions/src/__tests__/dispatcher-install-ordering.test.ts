@@ -1136,6 +1136,7 @@ describe("dispatcher REQUIRED-PIN GATE (versioned cinatra.extensions)", () => {
 // packages and the category are made up. The test that passes without the rule too:
 // red-first-pin: beside a connector of another category it is restored
 // red-first-pin: another version is installed over it, and that version is judged
+// red-first-pin: an update of the archived record to another version is judged by that version
 describe("an archived category connector comes back only while its category is free", () => {
   const ARCHIVED = "@v/parcel-connector";
   const TAKEN = '@v/other-connector is already the category connector for Parcel (cinatra.category.is: "parcel")';
@@ -1201,6 +1202,22 @@ describe("an archived category connector comes back only while its category is f
     expect(await refusalOf(extensionRegistry.install("connector", { ...makeRef(ARCHIVED), version: "2.0.0" }, orgActor))).toContain("did not finalize");
     expect(steps).toEqual(["activate", "archive"]);
     transitionExtensionLifecycle.mockImplementation(async () => null);
+  });
+
+  it("an update of the archived record to another version is judged by that version", async () => {
+    seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("parcel")));
+    await extensionRegistry.update("connector", { ...makeRef(ARCHIVED), version: "2.0.0" }, orgActor);
+    expect(fireExtensionActivate).toHaveBeenCalledWith(ARCHIVED, "org-1", "2.0.0");
+  });
+
+  it("an archived further version with a taken category stays archived", async () => {
+    const kept = record(ARCHIVED, "archived", declares("night-mail"));
+    const further = { ...record(ARCHIVED, "archived", declares("parcel")), id: "id-further", isDefault: false };
+    further.source = { ...further.source, version: "2.0.0" };
+    seed(kept, record("@v/other-connector", "active", declares("parcel")));
+    rows = [kept, further];
+    await extensionRegistry.install("connector", makeRef(ARCHIVED), orgActor);
+    expect(transitionExtensionLifecycle.mock.calls.map((call) => (call as unknown[])[0])).toEqual([kept.id]);
   });
 
   it("beside a connector of another category it is restored", async () => {
