@@ -120,7 +120,6 @@ import {
   RULES_BY_PART,
   ScannerError,
 } from "../../packages/extensions/check/src/index.mjs";
-import { unknownSignInMethodFindings as unknownIn } from "./extension-install-check-reading.mjs";
 import { HEAP_LIMIT_MB, OUT_OF_MEMORY, RUN_TIME_LIMIT_MS, superviseThread } from "../../packages/extensions/check/src/supervise.mjs";
 import { AGENT_DEFINITION_FILE, HOST_PASSTHROUGH_URL } from "@cinatra-ai/agents/artifact-binding";
 import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION, CONNECTOR_ACCESS_SCOPES, PROTECTED_CONNECTOR_SLUGS } from "@cinatra-ai/sdk-extensions/access-config";
@@ -197,8 +196,13 @@ export class PackageNotReadError extends Error {
   }
 }
 
-/** The application's own rule about sign-in methods, with its own list (extension-install-check-reading.mjs). */
-export const unknownSignInMethodFindings = (signInMethods: unknown): KindRoleFinding[] => unknownIn(signInMethods, SIGN_IN_METHODS);
+/** The application's own rule: only it has the list of sign-in methods. The reading gives the well-formed list of a connector. */
+export function unknownSignInMethodFindings(signInMethods: unknown): KindRoleFinding[] {
+  if (!Array.isArray(signInMethods)) return [];
+  return signInMethods
+    .filter((id: string) => !Object.hasOwn(socialProviders, id))
+    .map((id) => ({ rule: "manifest.connector-connection-fields", file: "package.json", detail: `${JSON.stringify(id)} is not a sign-in method this Cinatra knows.` }));
+}
 
 /**
  * The rules that refuse no install, each group with its reason. This is the one
@@ -251,9 +255,6 @@ const WARNS_ONLY: ReadonlySet<string> = new Set(RULES_THAT_ONLY_WARN_AT_INSTALL.
 const FILE_LIMITS: ReadonlySet<string> = new Set(FILE_LIST_RULES);
 const NOT_RUN_AT_INSTALL: ReadonlySet<string> = new Set([...WARNS_ONLY].filter((rule) => !FILE_LIMITS.has(rule)));
 
-/** The sign-in methods this application knows. */
-const SIGN_IN_METHODS: ReadonlySet<string> = new Set(Object.keys(socialProviders));
-
 /** Every value that a rule compares with: also those that only the rules read which refuse no install. */
 const allRuleValues = () => ({ ...builtInRules(), ...manifestRuleValues(), connectorAccessScopes: [...CONNECTOR_ACCESS_SCOPES], protectedConnectorSlugs: PROTECTED_CONNECTOR_SLUGS });
 
@@ -274,7 +275,7 @@ function startReading(workerData: object): Worker {
 
 type PackageToRead = { storeDir: string; packageName: string; packageVersion?: string; expectedKind?: string; wholeTree?: boolean; /** The hash of its content in the store. */ contentHash?: string };
 type Failure = Place & { kind: string; message: string; code?: string };
-type Part = { limit: string; name?: string; version?: string } | { failure: Failure } | { refusals: KindRoleFinding[]; files: string[] };
+type Part = { limit: string; name?: string; version?: string } | { loaded: true } | { failure: Failure } | { refusals: KindRoleFinding[]; files: string[]; signInMethods?: unknown };
 
 /** The failure of the thread as an error of this one, with the class that its callers ask for. */
 function asError({ kind, message, code, file }: Failure): Error {
@@ -283,7 +284,7 @@ function asError({ kind, message, code, file }: Failure): Error {
 }
 
 /** Why a thread gave no answer, in one of three fixed words: no text of the package and none of an error. */
-const causeOf = (reason: string, started: boolean) => (reason.startsWith(OUT_OF_MEMORY) ? "out of memory" : started ? "failed" : "did not load");
+const causeOf = (reason: string, loaded: boolean) => (reason.startsWith(OUT_OF_MEMORY) ? "out of memory" : loaded ? "failed" : "did not load");
 
 /**
  * Reads the package in one thread, which is ended after 20 seconds whatever it does: first the rules
@@ -300,6 +301,7 @@ const causeOf = (reason: string, started: boolean) => (reason.startsWith(OUT_OF_
 async function readPackage(input: PackageToRead, warnings: boolean): Promise<{ refusals: KindRoleFinding[]; warnings?: InstallCheckWarnings }> {
   const checked: CheckedPackage = { name: input.packageName, version: input.packageVersion, files: new Set() };
   let read: { refusals: KindRoleFinding[] } | { failure: Failure } | undefined;
+  let loaded = false;
   const workerData = {
     storeDir: input.storeDir,
     expectedKind: input.expectedKind,
@@ -309,7 +311,6 @@ async function readPackage(input: PackageToRead, warnings: boolean): Promise<{ r
     allRules: allRuleValues(),
     notRunAtInstall: NOT_RUN_AT_INSTALL,
     warnsOnly: WARNS_ONLY,
-    signInMethods: SIGN_IN_METHODS,
     definitionFile: AGENT_DEFINITION_FILE,
     passthroughUrl: HOST_PASSTHROUGH_URL,
   };
@@ -317,12 +318,15 @@ async function readPackage(input: PackageToRead, warnings: boolean): Promise<{ r
     timeoutMs: RUN_TIME_LIMIT_MS,
     onPart: (part: Part) => {
       if ("limit" in part) return logCheckWarning({ ...part, files: new Set() } as CheckedPackage, { rule: part.limit });
-      read = part;
-      if ("files" in part) checked.files = new Set(part.files);
+      loaded = true;
+      if ("failure" in part) read = part;
+      if (!("files" in part)) return;
+      checked.files = new Set(part.files);
+      read = { refusals: [...part.refusals, ...unknownSignInMethodFindings(part.signInMethods)] };
     },
   });
   const stopped = answer.state === "stopped-after-20-seconds";
-  const cause = answer.state === "could-not-run" ? causeOf(answer.reason, read !== undefined) : "failed";
+  const cause = answer.state === "could-not-run" ? causeOf(answer.reason, loaded) : "failed";
   if (read === undefined) {
     throw new PackageNotReadError(input.packageName, `the check of its files ${stopped ? "did not end within 20 seconds" : cause === "out of memory" ? "ran out of memory" : cause}.`);
   }

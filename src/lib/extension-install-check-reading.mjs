@@ -27,7 +27,7 @@ const MOST_BYTES_OPENED = 4 * 1024 * 1024;
 
 /**
  * Reads the package. `tell` gets each limit of the file list as `{ limit, name, version }`, and then,
- * before the second reading begins, `{ refusals, files }` or `{ failure }`. The answer is null where the
+ * before the second reading begins, `{ refusals, files, signInMethods }` or `{ failure }`. The answer is null where the
  * second reading does not run, else its findings, formatted, or `{ failedAt }` with the file and the
  * line of the failure where it says them.
  */
@@ -36,7 +36,7 @@ export function readInstalledPackage(data, tell) {
   try {
     store = readStorePackage(data.storeDir, data.expectedKind);
     const refusals = store === null ? [] : refusalsOf(store, data, tell);
-    tell({ refusals, files: store?.files ?? ["package.json"] });
+    tell({ refusals, files: store?.files ?? ["package.json"], signInMethods: signInMethodsOf(store) });
     if (refusals.length > 0 || !data.warnings) return null;
   } catch (thrown) {
     tell({ failure: failureOf(thrown) });
@@ -143,7 +143,7 @@ function inputsOf({ judged, files, code, judgedAsAgent }, tree, { wholeTree }) {
 
 /** The findings that refuse the package. */
 function refusalsOf(store, data, tell) {
-  const { judged, block, kind } = store;
+  const { judged } = store;
   const { definitionFile, passthroughUrl, warnsOnly } = data;
   const tree = treeOf(store);
   const found = packageFindings(tree, judged, {
@@ -169,24 +169,19 @@ function refusalsOf(store, data, tell) {
   // One fault, one finding: where the manifest rules already report a
   // definition that does not parse, the step rule does not report it again.
   const definitionReported = found.some((f) => f.rule === "manifest.agent-oas-invalid-json");
-  return [
-    ...found
-      .filter((f) => f.severity !== "advisory" && !warnsOnly.has(f.rule))
-      .filter((f) => !(definitionReported && f.rule === MORE_ROLE_RULES.extensionToolStep && f.file === definitionFile && f.item === "json"))
-      .map(({ rule, file, detail, item }) => ({ rule, file, detail, ...(item ? { item } : {}) })),
-    ...(kind === "connector" ? unknownSignInMethodFindings(block?.signInMethods, data.signInMethods) : []),
-  ];
+  return found
+    .filter((f) => f.severity !== "advisory" && !warnsOnly.has(f.rule))
+    .filter((f) => !(definitionReported && f.rule === MORE_ROLE_RULES.extensionToolStep && f.file === definitionFile && f.item === "json"))
+    .map(({ rule, file, detail, item }) => ({ rule, file, detail, ...(item ? { item } : {}) }));
 }
 
 /**
- * The application's own rule: only it has the list of sign-in methods, `known`. The shared manifest
- * rule already reports a malformed list, so such a list is not judged here.
+ * The sign-in methods that a connector declares. The application judges them, because only it has the
+ * list of those it knows. The shared manifest rule already reports a malformed list, so none is given then.
  */
-export function unknownSignInMethodFindings(signInMethods, known) {
-  if (!Array.isArray(signInMethods) || connectorConnectionProblems({ signInMethods }, undefined).length) return [];
-  return signInMethods
-    .filter((id) => !known.has(id))
-    .map((id) => ({ rule: "manifest.connector-connection-fields", file: "package.json", detail: `${JSON.stringify(id)} is not a sign-in method this Cinatra knows.` }));
+function signInMethodsOf(store) {
+  const signInMethods = store?.kind === "connector" ? store.block?.signInMethods : undefined;
+  return Array.isArray(signInMethods) && connectorConnectionProblems({ signInMethods }, undefined).length === 0 ? signInMethods : undefined;
 }
 
 /**

@@ -32,7 +32,7 @@ vi.mock("../../../packages/extensions/check/src/index.mjs", async (importOrigina
   return { ...real, packageFindings };
 });
 // A thread has modules of its own, so what a test puts in place of the rules runs here. Each other test starts the real thread.
-const thread = vi.hoisted(() => ({ limit: null as null | number, code: null as null | string, started: 0, given: {} as { timeoutMs?: number; resourceLimits?: unknown } }));
+const thread = vi.hoisted(() => ({ limit: null as null | number, code: null as null | string, started: 0, said: null as unknown, given: {} as { timeoutMs?: number; resourceLimits?: unknown } }));
 vi.mock("node:worker_threads", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:worker_threads")>();
   const inPlace = (await import("./helpers/reading-in-place")).withReadingInPlace(real);
@@ -40,7 +40,8 @@ vi.mock("node:worker_threads", async (importOriginal) => {
     thread.given.resourceLimits = (options as { resourceLimits?: unknown }).resourceLimits;
     thread.started += 1;
     if (second.run || broken.lstat || broken.readdir) return new inPlace.Worker(file, options);
-    return new real.Worker(thread.code === null ? file : new URL(`data:text/javascript,${encodeURIComponent(thread.code)}`), options);
+    const started = new real.Worker(thread.code === null ? file : new URL(`data:text/javascript,${encodeURIComponent(thread.code)}`), options);
+    return started.once("message", (message) => void (thread.said = message));
   }
   return { ...real, Worker, default: { ...real, Worker } };
 });
@@ -66,7 +67,7 @@ type Manifest = { name: string; version: string; license?: string; cinatra: Reco
 const root = mkdtempSync(join(tmpdir(), "check-warnings-"));
 beforeEach(() => {
   second.run = null;
-  Object.assign(thread, { limit: null, code: null, started: 0, given: {} });
+  Object.assign(thread, { limit: null, code: null, started: 0, said: null, given: {} });
   Object.assign(broken, { lstat: "", readdir: "" });
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -162,6 +163,8 @@ describe("a rule that refuses for some names only", () => {
 
 // A thread that has said that nothing refuses the package, and one that has not.
 const REFUSES_NOTHING = 'import { parentPort } from "node:worker_threads";\nparentPort.postMessage({ part: { refusals: [], files: [] } });\n';
+// One that loads and then fails before it has read the package.
+const FAILS_AFTER_THE_START = 'import { parentPort } from "node:worker_threads";\nparentPort.postMessage({ part: { loaded: true } });\nthrow new Error("made-up failure");\n';
 const USES_UP_ITS_MEMORY = "const kept = [];\nfor (;;) kept.push(new Array(1e6).fill(0.5));";
 const ROADS: Array<[string, boolean | "repository"]> = [["the registry", false], ["an uploaded archive", true], ["a repository", "repository"]];
 
@@ -190,6 +193,7 @@ describe("a package that was not read to the end", () => {
   it.each([
     ["ends without an answer", "", "did not load"],
     ["does not load", "import 'made-up:module';", "did not load"],
+    ["fails after it has loaded", FAILS_AFTER_THE_START, "failed"],
     ["uses up its memory", USES_UP_ITS_MEMORY, "ran out of memory"],
   ])("is not installed when its thread %s", async (_what, code, why) => {
     thread.code = code;
@@ -232,17 +236,17 @@ describe("an installed version, when a newer one was not read to the end", () =>
 });
 
 describe("the two readings of a package", () => {
-  // red-first-pin: start one thread
-  it("start one thread", async () => {
+  // red-first-pin: start one thread for a package that installs
+  it("start one thread for a package that installs", async () => {
     await install(testPackage("connector-good"));
     expect(thread.started).toBe(1);
   });
 
-  // red-first-expect: to be 1
-  it("start one thread also for a package that is refused", async () => {
+  // red-first-expect: to deeply equal
+  it("start one thread also for a package that is refused, and it says first that it has loaded", async () => {
     const { attempt } = await run(testPackage("agent-bad"));
     expect(await attempt.then(() => null, (thrown: unknown) => thrown)).toBeInstanceOf(KindRoleRuleError);
-    expect(thread.started).toBe(1);
+    expect({ started: thread.started, said: thread.said }).toEqual({ started: 1, said: { part: { loaded: true } } });
   });
 });
 
@@ -266,6 +270,15 @@ describe("a package that is refused", () => {
     expect([...new Set((error as KindRoleRuleError).findings.map((finding) => finding.rule))]).toEqual([rule]);
     expect(calls).toEqual({ begun: 0, finalized: 0, removed: 1 });
     expect(looked).not.toHaveBeenCalled();
+  });
+
+  // red-first-pin: is refused for a sign-in method that this application does not know
+  it("is refused for a sign-in method that this application does not know", async () => {
+    const { attempt, calls } = await run(testPackage("connector-good", {}, (manifest) => void (manifest.cinatra.signInMethods = ["google", "made-up"])));
+    expect(await attempt.then(() => "it installed", (thrown: unknown) => (thrown as Error).message)).toBe(
+      '[kind-role-rules] refusing to install @example-org/made-up-connector:\n  [manifest.connector-connection-fields] package.json: "made-up" is not a sign-in method this Cinatra knows.',
+    );
+    expect(calls).toEqual({ begun: 0, finalized: 0, removed: 1 });
   });
 });
 
