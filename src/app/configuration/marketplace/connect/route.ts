@@ -30,6 +30,12 @@ export const dynamic = "force-dynamic";
 const answer = (body: unknown, status = 200) =>
   NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
+/**
+ * GET answers only what this instance has stored after its last operation and
+ * never asks the marketplace; whether the connection still works there (ended,
+ * refused for a staff account, unreachable) only a refresh says, and of these
+ * answers it stores only that a connection has ended.
+ */
 export async function GET() {
   const session = await getAuthSession();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

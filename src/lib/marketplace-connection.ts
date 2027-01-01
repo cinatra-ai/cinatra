@@ -20,9 +20,10 @@ import "server-only";
 // account is staff.
 // An operation asks the marketplace once for each step; what fails stays and the
 // next operation tries it.
-// The stored connection is what the last operation saw; it may have ended on the
-// marketplace since, also when a newer attempt dropped a waiting key of the same
-// account. A refresh corrects it.
+// GET answers only what this instance has stored after its last operation and
+// never asks the marketplace; whether the connection still works there (ended,
+// refused for a staff account, unreachable) only a refresh says, and of these
+// answers it stores only that a connection has ended.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -363,6 +364,7 @@ async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> 
   return "connected";
 }
 
+/** The stored state; a refresh may add what the marketplace just said. */
 export type MarketplaceConnectionStatus = (
   | { status: "not_connected" | "activation_pending" }
   | { status: "connected" | "unreachable" | "staff_account"; connection: MarketplaceConnectionDetails }
@@ -380,7 +382,13 @@ const details = ({ accountName, vendorState, vendorNamespace, connectedAt }: Mar
   connectedAt,
 });
 
-/** The one answer about a row, with everything it still has open. */
+/**
+ * The one answer about a row, with everything it still has open.
+ * GET answers only what this instance has stored after its last operation and
+ * never asks the marketplace; whether the connection still works there (ended,
+ * refused for a staff account, unreachable) only a refresh says, and of these
+ * answers it stores only that a connection has ended.
+ */
 function statusOf(
   record: Connection | null,
   status: "connected" | "unreachable" | "staff_account" = "connected",
