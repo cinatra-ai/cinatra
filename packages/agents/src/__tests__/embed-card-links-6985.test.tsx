@@ -15,7 +15,7 @@
 // red-first-pin: /chat gives a "View" link to an app path no new-tab target
 // red-first-pin: /chat gives a table cell link to an app path no new-tab target
 import React, { type ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
@@ -75,7 +75,11 @@ function inEmbed(children: ReactNode) {
   return (
     <LifecycleCardSurfaceProvider
       host="site_widget"
-      auth={{ headers: () => ({ Authorization: "Bearer cit_site" }), credentials: "omit" }}
+      auth={{
+        // Both of the widget's tokens: without the reader's own, a card reads nothing.
+        headers: () => ({ Authorization: "Bearer cit_site", "X-Cinatra-Widget-User-Token": "cwu_user" }),
+        credentials: "omit",
+      }}
       frame={{ assistant: "wordpress", instanceId: "inst-1" }}
     >
       {children}
@@ -117,6 +121,15 @@ function failedRun(error: string) {
   );
 }
 
+const readSlot = vi.fn(async () => ({ ref: null, awaiting: false }));
+
+/** "Review approval" as it stands once the review slot has answered. */
+async function reviewApprovalLink() {
+  await waitFor(() => expect(readSlot).toHaveBeenCalled());
+  await act(async () => {});
+  return screen.findByRole("link", { name: "Review approval" });
+}
+
 function waitingRun() {
   return (
     <AgenticRunPanel
@@ -127,7 +140,7 @@ function waitingRun() {
       agUiEnabled={true}
       surface="chat"
       // The run has no review of an output to draw, and its reader says so.
-      readReviewSlot={async () => ({ ref: null, awaiting: false })}
+      readReviewSlot={readSlot}
     />
   );
 }
@@ -190,6 +203,7 @@ const newTabOn = (address: string) => [address, "_blank", "noopener,noreferrer"]
 beforeEach(() => {
   nav.push.mockClear();
   nav.replace.mockClear();
+  readSlot.mockClear();
   createRun.mockReset();
   createRun.mockImplementation(async () => ({ ok: true, runId: "run next" }));
 });
@@ -205,13 +219,13 @@ const LAUNCHER = `/teams/t-1/agents/${AGENT}/new`;
 describe("cards of the embedded conversation (cinatra#6985)", () => {
   it('gives "Review approval" a new-tab target in the embedded conversation', async () => {
     render(inEmbed(waitingRun()));
-    const link = await screen.findByRole("link", { name: "Review approval" });
+    const link = await reviewApprovalLink();
     expectNewTab(link, "/notifications?run=run-6985");
   });
 
   it('/chat gives "Review approval" no new-tab target', async () => {
     render(onChat(waitingRun()));
-    const link = await screen.findByRole("link", { name: "Review approval" });
+    const link = await reviewApprovalLink();
     expectInPlace(link, "/notifications?run=run-6985");
   });
 
@@ -271,6 +285,9 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const tab = newTabOn(`/agents/${AGENT}/new`);
     render(inEmbed(<StartNewRunButton agentId={AGENT} />));
+    // The first press is not at a round time on the clock, so the window is
+    // measured from that press and from nothing else.
+    await pass(4_700);
     expectDone(open, {});
     pressStartNewRun();
     expectDone(open, { opened: [tab] });
@@ -292,6 +309,7 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const tab = newTabOn(`/agents/${AGENT}/new`);
     render(inEmbed(<StartNewRunButton agentId={AGENT} />));
+    await pass(4_700);
     expectDone(open, {});
     pressStartNewRun();
     expectDone(open, { opened: [tab] });
