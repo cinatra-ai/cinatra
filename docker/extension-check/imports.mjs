@@ -24,18 +24,22 @@ const HEAP_LIMIT_MB = 512;
 // As the thread of the common check has: a file that it can walk, the step can walk too.
 const STACK_KB = 3800;
 
-// A service that ends while a step runs takes its folder along.
+// A service that ends while a step runs ends the step's process and takes its folder along.
+const children = new Set();
 const folders = new Set();
 const remove = (folder) => {
   rmSync(folder, { recursive: true, force: true });
   folders.delete(folder);
 };
-process.on("exit", () => folders.forEach(remove));
+process.on("exit", () => {
+  for (const child of children) child.kill("SIGKILL");
+  folders.forEach(remove);
+});
 
 const stopped = () => ({ state: "stopped-after-20-seconds", reason: `The check did not finish within ${RUN_TIME_LIMIT_MS / 1000} seconds.` });
 const couldNotRun = (reason) => ({ state: "could-not-run", reason });
 
-/** `{ state: "checked", findings }` of the import step over a package tarball, in the form of the rules, or a state without findings. */
+/** `{ state: "checked", findings, notRead?, notReadLeftOut? }` of the import step over a package tarball, in the form of the rules, or a state without findings. */
 export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.execPath, installed = false }) {
   return new Promise((resolve) => {
     let folder;
@@ -66,6 +70,7 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
         // What it says of a failure can quote the package.
         stdio: ["pipe", "pipe", "ignore"],
       });
+      children.add(child);
       const out = [];
       timer = setTimeout(() => {
         late = true;
@@ -76,6 +81,7 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
       child.stdin.on("error", () => {});
       child.stdout.on("data", (part) => out.push(part));
       child.on("close", (code) => {
+        children.delete(child);
         if (late) return answer(stopped());
         if (code !== 0) return failed();
         try {
@@ -101,15 +107,22 @@ const unread = (finding) => finding.rule === "check.package-unreadable" || findi
 export async function checkPackage({ bytes }, { run = runExtensionCheck, timeLimitMs = RUN_TIME_LIMIT_MS, temp, node, list } = {}) {
   const began = performance.now();
   const result = await run({ bytes });
-  if (result.state !== "checked" || result.findings.some(unread)) return result;
+  if (result.state !== "checked") return result;
+  if (result.findings.some(unread)) {
+    // The step does not run: a file that the common check cannot parse is listed as not read.
+    const notRead = result.findings.filter(({ rule, file }) => rule === "check.package-unreadable" && file).map(({ file, line = 1 }) => ({ file, line }));
+    return notRead.length ? { ...result, notRead } : result;
+  }
   const step = await importFindings(bytes, { timeMs: timeLimitMs - (performance.now() - began), temp, node, installed: list !== undefined });
   if (step.state !== "checked") return step;
   // Formatted once more, so that all stand in one order. One rule reads its file from `sourceFile`.
   const common = result.findings.map(({ message, ...finding }) => ({ ...finding, detail: message, sourceFile: finding.file }));
-  if (list === undefined) return { state: "checked", findings: formatFindings([...common, ...step.findings]) };
-  const known = await knownBadFindings(step.installed, list);
+  // What the step read of the installed libraries is for the list step, not for the answer.
+  const { installed, ...read } = step;
+  if (list === undefined) return { ...read, findings: formatFindings([...common, ...step.findings]) };
+  const known = await knownBadFindings(installed, list);
   return {
-    state: "checked",
+    ...read,
     lists: { state: "checked", day: list.day, notCompared: known.notCompared },
     findings: formatFindings([...common, ...step.findings, ...known.findings]),
   };

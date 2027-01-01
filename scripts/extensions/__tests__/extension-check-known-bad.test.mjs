@@ -457,6 +457,18 @@ describe("the answer of the service about its list", () => {
     expect(JSON.stringify(listFindings)).not.toContain("q7Rk2mVw9TzL4pXn");
   });
 
+  it("keeps the places that were not read beside the list and its finding", async () => {
+    const path = listFile({ "made-up-library": [critical()] });
+    const files = {
+      "package.json": json({ name: "@example-org/sample", version: "0.1.0", cinatra: { kind: "connector", serverEntry: "./register.mjs" } }),
+      "register.mjs": Buffer.from("export const register = () => import(globalThis.made);\n"),
+      "node_modules/made-up-library/package.json": json(LIBRARY["node_modules/made-up-library/package.json"]),
+    };
+    const answer = await answerOf(path, gzipSync(Buffer.concat([...Object.entries(files).map(([file, bytes]) => entry(file, bytes)), Buffer.alloc(1024)])));
+    expect([answer.lists, answer.notRead]).toEqual([{ state: "checked", day: "2027-01-01", notCompared: 0 }, [{ file: "register.mjs", line: 1 }]]);
+    expect(answer.findings.filter(([rule]) => rule === CRITICAL)).toEqual([found]);
+  });
+
   it("says in its answer how many libraries were not compared, so that a person sees it", async () => {
     const path = listFile({ demo: [harmful({ ranges: [{ introduced: "0" }] })] });
     const lock = { lockfileVersion: 3, packages: { "node_modules/demo": { resolved: "git+https://example.com/demo.git" }, "node_modules/made-up-library": { version: "^1.0.0" } } };

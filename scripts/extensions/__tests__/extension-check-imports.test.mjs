@@ -153,6 +153,19 @@ describe("imports of a finished package", () => {
     expect(readdirSync(temp), "nothing is written beside the folder of the run").toEqual([]);
   });
 
+  it("finds a plain file where the folder of a library belongs", async () => {
+    const files = {
+      "package.json": manifest({ dependencies: { planned: "1.0.0" } }, { dependencyMode: "closure" }),
+      "register.mjs": "",
+      "node_modules/@cinatra-ai/sdk-ui": "no folder",
+      "node_modules/planned": "no folder",
+    };
+    expect(await found(files)).toEqual([
+      [LIBRARY, "node_modules/@cinatra-ai/sdk-ui", undefined, libraryMessage("@cinatra-ai/sdk-ui")],
+      [LIBRARY, "node_modules/planned", undefined, libraryMessage("planned")],
+    ]);
+  });
+
   it("finds a declared library that is missing where no plan brings it", async () => {
     const files = { "package.json": manifest({ dependencies: { declared: "1.0.0" } }), "register.mjs": 'import "declared";' };
     expect(await found(files)).toEqual([missingLibrary("declared")]);
@@ -325,6 +338,40 @@ describe("a step that cannot finish never reads as a package without findings", 
     expect(left(temp)).toEqual([]);
   });
 
+  it("ends the process of a step when the service ends while it runs", async () => {
+    const temp = folder();
+    const pid = join(folder(), "pid");
+    const node = join(folder(), "node");
+    writeFileSync(node, `#!/bin/sh\necho $$ > ${JSON.stringify(pid)}.new\nmv ${JSON.stringify(pid)}.new ${JSON.stringify(pid)}\nexec sleep 30\n`);
+    chmodSync(node, 0o700);
+    const step = new URL("../../../docker/extension-check/imports.mjs", import.meta.url).href;
+    const code = `import { existsSync } from "node:fs";
+      import { importFindings } from ${JSON.stringify(step)};
+      importFindings(new Uint8Array(), { timeMs: 10000, temp: ${JSON.stringify(temp)}, node: ${JSON.stringify(node)} });
+      const wait = setInterval(() => existsSync(${JSON.stringify(pid)}) && process.exit(0), 20);`;
+    execFileSync(process.execPath, ["--input-type=module", "-e", code], { timeout: 20_000, stdio: "ignore" });
+    const child = Number(readFileSync(pid, "utf8"));
+    const lives = () => {
+      try {
+        // A process that has ended and waits to be collected runs no more.
+        return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${child}/stat`, "utf8"));
+      } catch {
+        if (existsSync("/proc/self/stat")) return false;
+        try {
+          return process.kill(child, 0);
+        } catch {
+          return false;
+        }
+      }
+    };
+    try {
+      await expect.poll(lives, { timeout: 5_000 }).toBe(false);
+    } finally {
+      if (lives()) process.kill(child, "SIGKILL");
+    }
+    expect(left(temp)).toEqual([]);
+  });
+
   it("is the answer of the common check where that one could not run", async () => {
     const run = async () => ({ state: "could-not-run", reason: "because" });
     expect(await checkPackage({ bytes: bytes() }, { run, temp: folder() })).toEqual({ state: "could-not-run", reason: "because" });
@@ -332,6 +379,12 @@ describe("a step that cannot finish never reads as a package without findings", 
 
   it("quotes nothing of a package that the common check cannot read", async () => {
     const unreadable = { rule: "check.package-unreadable", severity: "error", file: "a.mjs", message: "a.mjs does not parse.", fix: "Correct it." };
+    const run = async () => ({ state: "checked", findings: [unreadable] });
+    expect(await checkPackage({ bytes: bytes() }, { run, temp: folder() })).toEqual({ state: "checked", findings: [unreadable], notRead: [{ file: "a.mjs", line: 1 }] });
+  });
+
+  it("lists no place for an unreadable finding that names no file", async () => {
+    const unreadable = { rule: "check.package-unreadable", severity: "error", message: "The package cannot be read.", fix: "Correct it." };
     const run = async () => ({ state: "checked", findings: [unreadable] });
     expect(await checkPackage({ bytes: bytes() }, { run, temp: folder() })).toEqual({ state: "checked", findings: [unreadable] });
   });
@@ -377,6 +430,212 @@ describe("the check of the service", () => {
   });
 });
 
+// Every form in which the check reported a missing library before it read more forms of
+// require. The list was run on the code of that time; none of its forms may be lost.
+describe("the forms that stay reported", () => {
+  const made = (code) => `import { createRequire } from "node:module";\n${code}`;
+  const req = (callee, before = "") => `${before}const require = ${callee};\nrequire("left-pad");`;
+  const cjs = (code) => ({ "register.mjs": 'import "./a.cjs";', "a.cjs": code });
+  const esm = (code) => ({ "register.mjs": code });
+  it.each([
+    ["an import by a default name", esm('import a from "left-pad";')],
+    ["an import by names", esm('import { a } from "left-pad";')],
+    ["an import by a namespace", esm('import * as a from "left-pad";')],
+    ["an import without names", esm('import "left-pad";')],
+    ["an export of all", esm('export * from "left-pad";')],
+    ["an export by names", esm('export { a } from "left-pad";')],
+    ["a dynamic import", esm('await import("left-pad");')],
+    ["a dynamic import of a template without parts", esm("await import(`left-pad`);")],
+    ["a dynamic import with a catch", esm('await import("left-pad").catch(() => {});')],
+    ["a dynamic import in a try", esm('try { await import("left-pad"); } catch {}')],
+    ["a require", cjs('require("left-pad");')],
+    ["a require of a template without parts", cjs("require(`left-pad`);")],
+    ["a require of module", cjs('module.require("left-pad");')],
+    ["a require in a try without a catch", cjs('try { require("left-pad"); } finally {}')],
+    ["a require behind a typeof", cjs('typeof require === "function" && require("left-pad");')],
+    ["a require in a .js file", { "register.mjs": 'import "./a.js";', "a.js": 'require("left-pad");' }],
+    ["a require in a module", esm('require("left-pad");\nexport {};')],
+    ["a require in a .js file of a package of type module", { "package.json": manifest({ type: "module" }), "register.mjs": 'import "./a.js";', "a.js": 'require("left-pad");' }],
+    ["a require beside import.meta", esm('import.meta.url;\nrequire("left-pad");')],
+    ["a require beside a top-level await", { "register.mjs": 'import "./a.js";', "a.js": 'await 0;\nrequire("left-pad");' }],
+    ["a require beside a redeclared name", cjs('const exports = {};\nrequire("left-pad");')],
+    ["a require made for the file", esm(made(req("createRequire(import.meta.url)")))],
+    ["a require made for __filename", cjs('const { createRequire } = require("module");\n' + req("createRequire(__filename)").replace("const require", "var require"))],
+    ["a require made for __filename that a module takes from a named import", esm(made(req("createRequire(__filename)", 'import { fileURLToPath } from "node:url";\nconst __filename = fileURLToPath(import.meta.url);\n')))],
+    ["a __filename from the default export of url", esm(made(req("createRequire(__filename)", 'import url from "node:url";\nconst __filename = url.fileURLToPath(import.meta.url);\n')))],
+    ["a __filename from the namespace of url", esm(made(req("createRequire(__filename)", 'import * as url from "node:url";\nconst __filename = url.fileURLToPath(import.meta.url);\n')))],
+    ["a __filename from import.meta", esm(made(req("createRequire(__filename)", "const __filename = import.meta.filename;\n")))],
+    ["a __filename that no statement declares", esm(made(req("createRequire(__filename)")))],
+    ["a createRequire of the default of a loaded node:module", esm(req("mod.default.createRequire(import.meta.url)", 'const mod = await import("node:module");\n'))],
+    ["a createRequire of Module", esm(req("Module.createRequire(import.meta.url)", 'import { Module } from "node:module";\n'))],
+    ["a createRequire of the default under a name", esm(req("Module.createRequire(import.meta.url)", 'import { default as Module } from "node:module";\n'))],
+    ["a createRequire of a namespace", esm(req("m.createRequire(import.meta.url)", 'import * as m from "node:module";\n'))],
+    ["a createRequire taken from a loaded node:module", esm(req("createRequire(import.meta.url)", 'const { createRequire } = await import("node:module");\n'))],
+    ["a createRequire from another file of the package", { "register.mjs": req("createRequire(import.meta.url)", 'import { createRequire } from "./r.mjs";\n'), "r.mjs": 'export { createRequire } from "node:module";' }],
+    ["a createRequire under a name that holds the word", esm(req("nodeCreateRequire(import.meta.url)", 'import { createRequire as nodeCreateRequire } from "node:module";\n'))],
+    ["a function of the code whose name holds the word", esm(req("createRequire(import.meta.url)", 'import * as m from "node:module";\nfunction createRequire(url) { return m.createRequire(url); }\n'))],
+    ["a createRequire that the file gets as a parameter", esm(made('((createRequire) => {\n  const require = createRequire(import.meta.url);\n  require("left-pad");\n})(createRequire);'))],
+    ["a require in a .ts file", { "register.mjs": 'import "./a.ts";', "a.ts": made('const require: any = createRequire(import.meta.url);\nrequire("left-pad");') }],
+    ["a require in a file of another ending", { "register.mjs": 'import "./a.cjs";', "a.cjs": 'require("./b.es6");', "b.es6": 'require("left-pad");' }],
+  ])("%s", async (_name, files) => {
+    expect((await found(files)).map(([, , , message]) => message)).toContain(libraryMessage("left-pad"));
+  });
+});
+
+/** The places that the step lists as not read, as `file:line`, and its findings. */
+async function entrance(files) {
+  const answer = await importFindings(packed(files), { timeMs: TIME, temp: folder() });
+  expect(answer.state, answer.reason).toBe("checked");
+  return { notRead: (answer.notRead ?? []).map(({ file, line }) => `${file}:${line}`), messages: answer.findings.map(({ detail }) => detail) };
+}
+
+describe("the forms that the step reads", () => {
+  const made = 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\n';
+  it.each([
+    ["a static import", { "register.mjs": 'import "left-pad";' }],
+    ["an export from", { "register.mjs": 'export * from "left-pad";' }],
+    ["import() with a plain text", { "register.mjs": 'await import("left-pad");' }],
+    ["require() with a plain text", { "register.mjs": 'import "./a.cjs";', "a.cjs": 'require("left-pad");' }],
+    ["module.require() with a plain text", { "register.mjs": 'import "./a.cjs";', "a.cjs": 'module.require("left-pad");' }],
+    ["the require that a file makes for itself", { "register.mjs": `${made}require("left-pad");` }],
+  ])("reads %s and lists nothing", async (_name, files) => {
+    expect(await entrance(files)).toEqual({ notRead: [], messages: [libraryMessage("left-pad")] });
+  });
+
+  it("lists nothing of a type, of a key and of an optional library", async () => {
+    const files = {
+      "register.mjs": 'import "./a.ts";\nimport "./b.cjs";',
+      "a.ts": 'import type { createRequire } from "node:module";\ntype Load = typeof require | NodeRequire;\ninterface Host { require: Load }',
+      "b.cjs": 'const schema = { require: true, required: ["a"] };\ntry { require("optional"); } catch {}\nif (typeof module === "object") module.exports = schema;\n((module) => module.paths)(x);\nfunction f() { return () => arguments.length; }',
+    };
+    expect(await entrance(files)).toEqual({ notRead: [], messages: [] });
+  });
+});
+
+describe("every other form at a loader is listed, never passed as fine", () => {
+  const MAKE = 'import { createRequire } from "node:module";\n';
+  const esm = (code) => [{ "register.mjs": code }, "register.mjs"];
+  const cjs = (code) => [{ "register.mjs": 'import "./a.cjs";', "a.cjs": code }, "a.cjs"];
+  it.each([
+    ["require() of a name that is put together", cjs('require("./" + name);'), [1]],
+    ["require() of a template with parts", cjs("require(`./${name}`);"), [1]],
+    ["import() of a name that is put together", esm("await import(name);"), [1]],
+    ["require.resolve", cjs('require.resolve("left-pad");'), [1]],
+    ["require under another name", cjs('const load = require;\nload("left-pad");'), [1]],
+    ["require handed to a call", cjs("keep(require);"), [1]],
+    ["require in an object", cjs("keep({ require });"), [1]],
+    ["require in parentheses", cjs('(0, require)("left-pad");'), [1]],
+    ["require as a member of another object", cjs('loader.require("left-pad");'), [1]],
+    ["require by a bracket", cjs('module["require"]("left-pad");'), [1]],
+    ["a require of the code's own", cjs('((require) => require("left-pad"))(x);'), [1]],
+    ["createRequire called at once", esm(`${MAKE}createRequire(import.meta.url)("left-pad");`), [2]],
+    ["a made require under another name", esm(`${MAKE}const load = createRequire(import.meta.url);\nload("left-pad");`), [2]],
+    ["a require made for another place", esm(`${MAKE}const require = createRequire(new URL("./lib/", import.meta.url));\nrequire("./data.json");`), [2, 3]],
+    ["createRequire under another name", esm('import { createRequire as make } from "node:module";\nmake(import.meta.url)("left-pad");'), [2]],
+    ["a namespace of node:module", esm('import * as all from "node:module";\nall.createRequire(import.meta.url)("left-pad");'), [2]],
+    ["the default of node:module", esm('import Module from "node:module";\nModule._load("left-pad");'), [2]],
+    ["node:module loaded by require()", cjs('const m = require("node:module");'), [1]],
+    ["node:module loaded by import()", esm('const m = await import("module");'), [1]],
+    ["node:module loaded by getBuiltinModule", esm('const m = process.getBuiltinModule("module");'), [1]],
+    ["node:module handed on", esm('export { createRequire } from "node:module";'), [1]],
+    ["import = require()", [{ "register.mjs": 'import "./a.cts";', "a.cts": 'import pad = require("left-pad");' }, "a.cts"], [1]],
+    ["module handed on", cjs('const { "require": load } = module;\nload.call(module, "left-pad");'), [1, 2]],
+    ["the class of loaders over module", cjs('module.constructor._load("left-pad", module);'), [1]],
+    ["a require that a function inside a try defers", cjs('let load;\ntry {\n  load = () => require("left-pad");\n} catch {}\nload();'), [3]],
+    ["node:module under a name of the imports of the package", [{ "package.json": manifest({ imports: { "#mod": "module" } }), "register.mjs": 'import { createRequire as make } from "#mod";\nmake(import.meta.url)("left-pad");' }, "register.mjs"], [1]],
+    ["the class of loaders over module in a file that has exports", cjs('module.exports = 1;\nmodule.constructor._load("left-pad", module);'), [2]],
+    ["a loader by a bracket of another object", cjs('globalThis["require"]("left-pad");'), [1]],
+    ["all of node:module handed on", esm('export * from "node:module";'), [1]],
+    ["getBuiltinModule imported under another name", esm('import { getBuiltinModule as get } from "node:process";\nget("module");'), [1]],
+    ["getBuiltinModule taken apart under another name", cjs('const { "getBuiltinModule": get } = process;\nget("module");'), [1]],
+    ["getBuiltinModule assigned apart under another name", cjs('let get;\n({ getBuiltinModule: get } = process);\nget("module");'), [2]],
+    ["a require that a field of a class inside a try defers", cjs('let C;\ntry {\n  C = class { dependency = require("left-pad"); };\n} catch {}\nnew C();'), [3]],
+    ["module behind a bare var of the same name", cjs('var module;\nmodule.constructor._load("left-pad");'), [1, 2]],
+    ["the arguments of a CommonJS file", cjs('const load = arguments[1];\nload("left-pad");'), [1]],
+    ["a loader of node:module behind a name of the imports of the package", [{ "package.json": manifest({ imports: { "#mod": "module" } }), "register.mjs": 'import m from "#mod";\nm._load("left-pad");' }, "register.mjs"], [1]],
+    ["the main module of the process", cjs('process.mainModule.constructor._load("left-pad");'), [1]],
+    ["a var module that takes the module of Node", cjs('var module = module || {};\nmodule.constructor._load("left-pad");'), [1, 2]],
+    ["a data URL in upper case", esm('import "DATA:text/javascript,0";'), [1]],
+    ["another loading of import", esm('await import.source("./missing.wasm");'), [1]],
+    ["a require of a file of the package inside a try", [{ "register.mjs": 'import "./a.cjs";', "a.cjs": 'try {\n  require("./b.cjs");\n} catch {}', "b.cjs": 'require("left-pad");' }, "a.cjs"], [2]],
+    ["a require of a name of the imports of the package inside a try", [{ "package.json": manifest({ imports: { "#mod": "./b.cjs" } }), "register.mjs": 'import "./a.cjs";', "a.cjs": 'try {\n  require("#mod");\n} catch {}', "b.cjs": "" }, "a.cjs"], [2]],
+    ["a require of a library that the package ships, inside a try", [{ "register.mjs": 'import "./a.cjs";', "a.cjs": 'try {\n  require("lib");\n} catch {}', "node_modules/lib/package.json": '{"name":"lib","main":"index.js"}', "node_modules/lib/index.js": 'require("left-pad");' }, "a.cjs"], [2]],
+    ["the code of a data URL", esm('import "data:text/javascript,0";'), [1]],
+    ["the helper of a build", cjs('var __require = (x) => x;\n__require("left-pad");'), [1, 2]],
+  ])("lists %s", async (_name, [files, file], lines) => {
+    expect((await entrance(files)).notRead).toEqual(lines.map((line) => `${file}:${line}`));
+  });
+
+  it("lists a file that cannot be parsed", async () => {
+    expect((await entrance({ "register.mjs": 'import "./a.mjs";', "a.mjs": "\nconst = ;" })).notRead).toEqual(["a.mjs:2"]);
+  });
+
+  it("counts the places over the limit of the list", async () => {
+    const files = { "register.mjs": "await import(name);\n".repeat(205) };
+    const answer = await importFindings(packed(files), { timeMs: TIME, temp: folder() });
+    expect([answer.notRead.length, answer.notReadLeftOut]).toEqual([200, 5]);
+  });
+
+  it("lists a file that the common check cannot parse", async () => {
+    const result = await checkPackage({ bytes: packed({ "register.mjs": "\nconst = ;" }) });
+    expect(result.findings.map(({ rule }) => rule)).toContain("check.package-unreadable");
+    expect(result.notRead).toEqual([{ file: "register.mjs", line: 2 }]);
+  });
+
+  it("lists an empty package.json, which has no line", async () => {
+    const result = await checkPackage({ bytes: packed({ "package.json": "", "register.mjs": "" }) });
+    expect(result.findings.map(({ rule }) => rule)).toContain("check.package-unreadable");
+    expect(result.notRead).toEqual([{ file: "package.json", line: 1 }]);
+  });
+
+  it("stays, with the findings and the hints, below what the caller reads", async () => {
+    const many = (count, value) => Array.from({ length: count }, () => value);
+    const result = {
+      state: "checked",
+      findings: many(499, { rule: "a.rule", severity: "error", file: "a.mjs", message: "m".repeat(1_700), fix: "Correct it." }),
+      hints: many(100, { text: "h".repeat(980) }),
+      notRead: many(200, { file: `${"p".repeat(400)}.mjs`, line: 1 }),
+    };
+    const server = createCheckServer({ run: async () => result, log: () => {} });
+    await new Promise((done) => server.listen(0, "localhost", done));
+    try {
+      const response = await fetch(`http://localhost:${server.address().port}/check`, { method: "POST", body: "x" });
+      const text = await response.text();
+      expect(Buffer.byteLength(text)).toBeLessThan(1024 * 1024);
+      expect(JSON.parse(text).notRead).toHaveLength(200);
+    } finally {
+      await new Promise((done) => server.close(done));
+    }
+  });
+
+  it("stands in the answer of the service", async () => {
+    const result = await checkPackage({ bytes: packed({ "register.mjs": "await import(name);" }) });
+    expect(result.notRead).toEqual([{ file: "register.mjs", line: 1 }]);
+    const server = createCheckServer({ run: async () => result, log: () => {} });
+    await new Promise((done) => server.listen(0, "localhost", done));
+    try {
+      const response = await fetch(`http://localhost:${server.address().port}/check`, { method: "POST", body: "x" });
+      expect((await response.json()).notRead).toEqual([{ file: "register.mjs", line: 1 }]);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe("a bundle of a CommonJS library as esbuild writes it", () => {
+  it("lists the requires that go over the helper of the build", async () => {
+    const source = folder();
+    writeFileSync(join(source, "library.cjs"), 'module.exports = require("left-pad");\n');
+    writeFileSync(join(source, "start.mjs"), 'import library from "./library.cjs";\nexport default library;\n');
+    const { build } = await import("esbuild");
+    const built = await build({ entryPoints: [join(source, "start.mjs")], bundle: true, format: "esm", platform: "node", write: false, external: ["left-pad"], logLevel: "silent" });
+    const text = built.outputFiles[0].text;
+    const call = text.split("\n").findIndex((line) => line.includes('__require("left-pad")')) + 1;
+    expect(call).toBeGreaterThan(0);
+    expect((await entrance({ "register.mjs": text })).notRead).toContain(`register.mjs:${call}`);
+  });
+});
+
 describe("a package as the release workflow builds it", () => {
   function write(root, files) {
     for (const [path, text] of Object.entries(files)) {
@@ -410,6 +669,9 @@ describe("a package as the release workflow builds it", () => {
     await buildServerEntryPack({ packageDir: source, outDir: out });
     const bytes = tarball(shipped(out));
     expect(readFileSync(join(out, "register.mjs"), "utf8").length).toBeGreaterThan(100);
-    expect(await importFindings(bytes, { timeMs: TIME, temp: folder() })).toEqual({ state: "checked", findings: [] });
+    const answer = await importFindings(bytes, { timeMs: TIME, temp: folder() });
+    expect([answer.state, answer.findings]).toEqual(["checked", []]);
+    // A bundled CommonJS library loads over the helper of the build, which is listed as not read.
+    expect(Boolean(answer.notRead)).toBe(_name === "inline");
   });
 });
