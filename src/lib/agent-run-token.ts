@@ -406,9 +406,13 @@ export const CINATRA_ANSWER_MESSAGE_KEY = "__cinatra_answer__";
 export const CINATRA_TASK_REFUSAL_SENTINEL = "__cinatra_task_refusal__";
 export const CONVERSATION_UNKNOWN_REFUSAL = "conversation_unknown";
 export const FLOW_CHANGED_REFUSAL = "flow_changed";
+/** cinatra#6469: no refused answer, but told on the same road: an AI step left calls that wait for a person, and the
+ *  runtime ended the task there. MUST equal STEP_LEFT_WAITING_CALLS_REFUSAL in docker/wayflow/waiting_calls.py. */
+export const STEP_LEFT_WAITING_CALLS_REFUSAL = "step_left_waiting_calls";
 /** The run's failure reason for each refusal: what the run page's failed card shows. */
 export const CONVERSATION_UNKNOWN_REASON = "The agent was restarted while this run was waiting. Start the run again.";
 export const FLOW_CHANGED_REASON = "The agent was changed while this run was waiting. Start the run again.";
+export const STEP_LEFT_WAITING_CALLS_REASON = "A step of this run left an action that waits for approval. The run ended, and the action was not carried out.";
 
 type RefusalHistoryMessage = { role?: string; parts?: readonly unknown[] };
 
@@ -422,6 +426,7 @@ export function refusedAnswerReason(history: ReadonlyArray<RefusalHistoryMessage
       const code = (part.data as Record<string, unknown>)[CINATRA_TASK_REFUSAL_SENTINEL];
       if (code === CONVERSATION_UNKNOWN_REFUSAL) return CONVERSATION_UNKNOWN_REASON;
       if (code === FLOW_CHANGED_REFUSAL) return FLOW_CHANGED_REASON;
+      if (code === STEP_LEFT_WAITING_CALLS_REFUSAL) return STEP_LEFT_WAITING_CALLS_REASON;
     }
   }
   return null;

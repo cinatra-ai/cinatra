@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createHash, createHmac } from "node:crypto";
 
@@ -294,6 +295,21 @@ describe("cinatra#3745 - the first dispatch binds the executed source before it 
     }) as never);
     await run();
     expect(failedWith()).toBe("The agent was restarted while this run was waiting. Start the run again.");
+  });
+
+  it("cinatra#6469: a task that ended because a step left a waiting call fails the run with the plain reason", async () => {
+    const code = "step_left_waiting_calls";
+    sendTask.mockImplementationOnce(async () => ({
+      id: "task-1", contextId: "ctx-1", kind: "task", status: { state: "failed" },
+      history: [{ role: "agent", parts: [{ kind: "data", data: { __cinatra_task_refusal__: code } }] }],
+    }) as never);
+    await run();
+    expect(failedWith()).toBe(
+      "A step of this run left an action that waits for approval. The run ended, and the action was not carried out.",
+    );
+    // The code as the runtime sends it, so a rename on one side fails here.
+    expect(readFileSync(new URL("../../../../docker/wayflow/waiting_calls.py", import.meta.url), "utf8"))
+      .toContain(`STEP_LEFT_WAITING_CALLS_REFUSAL = "${code}"`);
   });
 
   // red-first-pin: cinatra#5989: any other failed task keeps its own reason, and a refusal in the sent message is not read
