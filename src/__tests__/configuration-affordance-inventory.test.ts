@@ -213,7 +213,7 @@ const INVENTORY: Record<string, Entry> = {
     disposition: "not-a-renderer",
   },
   "src/lib/agent-llm-preflight.ts": {
-    why: "Carries settingsHref inside an error payload and in the answer of an agent installation; no surface renders it as a link.",
+    why: "Carries settingsHref inside an error payload; no surface renders it as a link.",
     disposition: "not-a-renderer",
   },
 };
