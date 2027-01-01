@@ -5,11 +5,11 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
-const stored = vi.hoisted(() => [] as { attributes: Record<string, unknown> }[]);
+const stored = vi.hoisted(() => [] as { name: string; attributes: Record<string, unknown> }[]);
 
 vi.mock("@cinatra-ai/metric-cost-api", () => ({
   PostgresSpanExporter: class {
-    export(spans: { attributes: Record<string, unknown> }[], done: (result: { code: number }) => void) {
+    export(spans: { name: string; attributes: Record<string, unknown> }[], done: (result: { code: number }) => void) {
       stored.push(...spans);
       done({ code: 0 });
     }
@@ -41,14 +41,19 @@ describe("the stored spans", () => {
     }
     // The whole address and a span name with the method lose theirs.
     tracer.startSpan("GET", { attributes: { "http.url": `https://cinatra.example${CALLBACK}${QUERY}`, name: `GET ${CALLBACK}${QUERY}` } }).end();
+    // The span's own name is stored too.
+    tracer.startSpan(`GET ${CALLBACK}${QUERY}`).end();
     await flushOtelTracing();
     vi.unstubAllEnvs();
+    expect(stored.at(-1)!.name).toBe(`GET ${CALLBACK}`);
+    expect(stored[0].name).toBe("GET");
     expect(stored.map((span) => span.attributes)).toEqual([
       { "http.target": CALLBACK, "http.method": "GET" },
       { "http.target": "/configuration/environment?tab=one" },
       { "http.target": `${CALLBACK}s?tab=two`, "url.query": "tab=two" },
       ...neighbours.map((target) => ({ "http.target": target, "url.query": "tab=one" })),
       { "http.url": `https://cinatra.example${CALLBACK}`, name: `GET ${CALLBACK}` },
+      {},
     ]);
   });
 });

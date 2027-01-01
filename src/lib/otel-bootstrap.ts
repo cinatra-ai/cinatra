@@ -48,6 +48,9 @@ export async function initializeOtelTracing(): Promise<void> {
   class StoredSpanExporter extends PostgresSpanExporter {
     override export(...[spans, done]: Parameters<InstanceType<typeof PostgresSpanExporter>["export"]>) {
       for (const span of spans) {
+        // Of what is stored, the name, the attributes and the events hold free text.
+        const named: { name: string } = span;
+        named.name = withoutCallbackQuery(named.name);
         withoutCallbackQuery(span.attributes);
         withoutCallbackQuery(span.events);
       }
