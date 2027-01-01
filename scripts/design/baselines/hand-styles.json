@@ -1,13 +1,13 @@
 {
-  "_doc": "The hand-style inventory (cinatra#6724): for each .tsx file the places where a component writes a type size, capitals or letter spacing, a corner, a shadow, a whole card frame or a circle itself, or gives a stock component another look. Shrink-only: `node scripts/design/scan-hand-styles.mjs --check` fails when a count grows and when this file is stale; `--write` refreshes it after a cleanup. The counting method is in the script header.",
+  "_doc": "The hand-style inventory (cinatra#6724): for each script file the places where a component writes a type size, capitals or letter spacing, a corner, a shadow, a whole card frame or a circle itself, or gives a stock component another look. Shrink-only: `node scripts/design/scan-hand-styles.mjs --check` fails when a count grows and when this file is stale; `--write` refreshes it after a cleanup. The counting method is in the script header.",
   "totals": {
-    "size": 18,
-    "letters": 76,
+    "size": 24,
+    "letters": 77,
     "corner": 37,
     "shadow": 9,
-    "frame": 229,
+    "frame": 232,
     "round": 34,
-    "restyle": 547
+    "restyle": 584
   },
   "files": {
     "packages/agents/src/a2ui-surface-renderer.tsx": {
@@ -42,6 +42,10 @@
       "letters": 1,
       "restyle": 1
     },
+    "packages/agents/src/markdown-render-core.ts": {
+      "letters": 1,
+      "frame": 1
+    },
     "packages/agents/src/orchestrator-run-panel.tsx": {
       "restyle": 1
     },
@@ -60,6 +64,9 @@
       "letters": 1,
       "frame": 2,
       "restyle": 2
+    },
+    "packages/agents/src/recommendation-rail-step.tsx": {
+      "restyle": 1
     },
     "packages/agents/src/registry-version-history-list.tsx": {
       "frame": 2,
@@ -80,12 +87,16 @@
     "packages/agents/src/review-gate-card.tsx": {
       "letters": 4,
       "frame": 8,
-      "round": 3
+      "round": 3,
+      "restyle": 1
     },
     "packages/agents/src/review-gate-states.tsx": {
       "corner": 1,
       "frame": 4,
       "restyle": 1
+    },
+    "packages/agents/src/review-report-panel.tsx": {
+      "restyle": 2
     },
     "packages/agents/src/run-completion-affordances.tsx": {
       "restyle": 2
@@ -113,12 +124,16 @@
       "round": 1
     },
     "packages/agents/src/run-surface-rail.tsx": {
-      "frame": 1
+      "frame": 1,
+      "restyle": 1
     },
     "packages/agents/src/schedule-proposal-card.tsx": {
       "frame": 3,
       "round": 1,
-      "restyle": 2
+      "restyle": 7
+    },
+    "packages/agents/src/schedule-rail-step.tsx": {
+      "restyle": 1
     },
     "packages/agents/src/schema-field-renderer.tsx": {
       "restyle": 1
@@ -176,6 +191,12 @@
     },
     "packages/chat/src/inline-agent-run-card.tsx": {
       "restyle": 2
+    },
+    "packages/chat/src/markdown-render.ts": {
+      "frame": 1
+    },
+    "packages/chat/src/math-render.ts": {
+      "frame": 1
     },
     "packages/chat/src/mermaid-block.tsx": {
       "frame": 3
@@ -247,7 +268,7 @@
       "letters": 2,
       "corner": 6,
       "frame": 2,
-      "restyle": 3
+      "restyle": 6
     },
     "packages/extensions/src/screens/marketplace-listing-card.tsx": {
       "frame": 2
@@ -302,6 +323,7 @@
       "restyle": 1
     },
     "packages/metric-cost-api/src/components/cost-time-series-chart.tsx": {
+      "size": 3,
       "frame": 1,
       "restyle": 2
     },
@@ -323,12 +345,13 @@
     },
     "packages/metric-cost-api/src/screens.tsx": {
       "frame": 1,
-      "restyle": 3
+      "restyle": 5
     },
     "packages/metric-usage-api/src/components/token-by-provider-table.tsx": {
       "restyle": 10
     },
     "packages/metric-usage-api/src/components/token-time-series-chart.tsx": {
+      "size": 3,
       "restyle": 2
     },
     "packages/notifications/src/configuration-needs-row.tsx": {
@@ -357,7 +380,7 @@
     },
     "packages/sdk-ui/src/access-combobox.tsx": {
       "letters": 1,
-      "restyle": 10
+      "restyle": 19
     },
     "packages/sdk-ui/src/background-process-modal-actions.tsx": {
       "round": 2,
@@ -398,7 +421,8 @@
     },
     "packages/sdk-ui/src/managed-api-card.tsx": {
       "letters": 2,
-      "frame": 2
+      "frame": 2,
+      "restyle": 1
     },
     "packages/sdk-ui/src/page-header.tsx": {
       "letters": 1
@@ -521,7 +545,7 @@
       "restyle": 1
     },
     "src/app/configuration/extensions/submissions/submissions-kind-filter.tsx": {
-      "restyle": 1
+      "restyle": 3
     },
     "src/app/configuration/instance/rename-confirmation.tsx": {
       "frame": 1
@@ -551,7 +575,7 @@
     "src/app/configuration/permissions/page.tsx": {
       "letters": 1,
       "frame": 1,
-      "restyle": 7
+      "restyle": 8
     },
     "src/app/configuration/skills/_matches-cron-picker.tsx": {
       "frame": 1,
@@ -608,7 +632,7 @@
     },
     "src/app/notifications/notifications-feed.tsx": {
       "frame": 2,
-      "restyle": 6
+      "restyle": 13
     },
     "src/app/projects/[projectId]/permissions/permissions-tab-client.tsx": {
       "corner": 1,
@@ -850,6 +874,9 @@
       "round": 1
     },
     "src/components/sidebar-nav.tsx": {
+      "restyle": 1
+    },
+    "src/components/status-badge.tsx": {
       "restyle": 1
     },
     "src/components/tabs-list-row.tsx": {

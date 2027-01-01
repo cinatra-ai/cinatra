@@ -23,7 +23,11 @@ beforeAll(async () => {
   }
 });
 
-const kinds = (source) => scan.findHandStyles(source).map((f) => `${f.kind}: ${f.literal}`);
+const kinds = (source, files = {}) =>
+  scan
+    .findHandStyles(source, "sample.tsx", (specifier) => (files[specifier] ? { source: files[specifier], fileName: specifier } : null))
+    .map((f) => `${f.kind}: ${f.literal}`);
+const STOCK = 'import { Button } from "@/components/ui/button";\n';
 
 describe("the counting method", () => {
   it("loads without running its command line", () => {
@@ -43,6 +47,16 @@ describe("the counting method", () => {
       'import { Button } from "@/components/ui/button";\n<Button className={cn("w-full bg-surface", open ? "hover:rounded-lg" : "p-2")} />',
       ["restyle: <Button> bg-surface hover:rounded-lg"],
     ],
+    ["a style object of another name, and both sides of a condition", '<Legend wrapperStyle={{ fontSize: 11 }} tick={{ fontSize: open ? 12 : "13px" }} />', ["size: fontSize: 11", "size: font-size: 12", 'size: font-size: "13px"']],
+    ["a style object in a constant", 'const a = { borderRadius: "8px" };', ['corner: borderRadius: "8px"']],
+    ["an svg text", '<text fontSize={11} letterSpacing="1px" />', ["size: font-size: 11", 'letters: letter-spacing: "1px"']],
+    ["a size in another unit, and a property in brackets", '<p className="text-[90%] text-[clamp(1rem,2vw,2rem)] text-[length:11px] [font-size:11px] [text-transform:uppercase]" />', ["size: text-[90%]", "size: text-[clamp(1rem,2vw,2rem)]", "size: text-[length:11px]", "size: [font-size:11px]", "letters: [text-transform:uppercase]"]],
+    ["a class list inside another attribute", '<Row titleProps={{ className: "uppercase" }} icon={<b className="rounded-[3px]" />} row={cn("text-[11px]")} draw={() => "tracking-[1px]"} />', ["letters: uppercase", "corner: rounded-[3px]", "size: text-[11px]", "letters: tracking-[1px]"]],
+    ["each type size of the theme", `${STOCK}<Button className="text-micro md:text-hero-title text-sm/6 text-2xl text-[length:var(--x)]" />`, ["restyle: <Button> text-micro md:text-hero-title text-sm/6 text-2xl text-[length:var(--x)]"]],
+    ["a constant on a stock component", `${STOCK}const FIELD = "mt-1 border bg-surface";\n<Button className={FIELD} />`, ["restyle: <Button> border bg-surface"]],
+    ["one entry of a constant, and a constant in a constant", `${STOCK}const EDGE = "border";\nconst LOOKS = { on: cn(EDGE, "bg-card"), off: "shadow-sm" };\n<Button className={open ? LOOKS.on : "p-2"} />`, ["restyle: <Button> border bg-card"]],
+    ["all entries when the code selects one", `${STOCK}const LOOKS = { on: "bg-card", off: "shadow-sm" };\n<Button className={LOOKS[state]} />`, ["restyle: <Button> bg-card shadow-sm"]],
+    ["a function of the file", `${STOCK}const look = (on) => cn("p-2", on && "font-bold");\nfunction edge() { return "rounded-md"; }\n<Button className={cn(look(true), edge())} />`, ["restyle: <Button> font-bold rounded-md"]],
     ["the same component under another name", 'import { Badge as Pill } from "../ui/badge";\n<Pill className="text-xs" />', ["restyle: <Pill> text-xs"]],
   ])("counts %s", (_name, source, found) => {
     expect(kinds(source)).toEqual(found);
@@ -54,6 +68,11 @@ describe("the counting method", () => {
     ["a colour in brackets", '<p className="text-[color:var(--x)] text-[#112233]" />'],
     ["inherit, none, normal and 0", '<p className="rounded-[inherit]" style={{ boxShadow: "none", letterSpacing: "normal", borderRadius: 0 }} />'],
     ["a text that is no class list", '<Field label="uppercase text-[11px]" />'],
+    ["such a text in an expression", '<Field label={"uppercase text-[11px]"} hint={open ? `uppercase ${name}` : "rounded-[10px]"} names={["uppercase"]} />'],
+    ["a sentence", 'const a = "Use uppercase letters"; toast("Write it in uppercase.");'],
+    ["the type of a value", 'type Case = "uppercase" | "lowercase";'],
+    ["a name that is no type size", `${STOCK}<Button className="text-center text-foreground text-balance text-[length:inherit]" />`],
+    ["a constant with a place and room, and the question of a condition", `${STOCK}const FIELD = "mt-1 w-40";\nconst kind = "border";\n<Button className={cn(FIELD, kind === "shadow-sm" && "p-2")} />`],
     ["a comment", "// text-[11px] uppercase\nconst a = 1;"],
     ["an edge and a ground without a corner", '<div className="border bg-surface p-4" />'],
     ["a round sign", '<span className="size-6 rounded-full border bg-surface" />'],
@@ -66,9 +85,18 @@ describe("the counting method", () => {
     expect(kinds(source)).toEqual([]);
   });
 
-  it("does not read the stock components, the fixtures and other files than .tsx", () => {
-    expect(["src/components/ui/card.tsx", "packages/sdk-ui/src/ui/card.tsx", "src/app/design-fixtures/a.tsx", "src/lib/a.ts"].filter(scan.isScanned)).toEqual([]);
-    expect(scan.isScanned("src/components/page-header.tsx")).toBe(true);
+  it("reads a constant that the file imports, also through a second file", () => {
+    const files = {
+      "./a": 'export { FIELD as ROW } from "./b";',
+      "./b": 'const EDGE = "border";\nexport const FIELD = `${EDGE} bg-card mt-1`;',
+    };
+    expect(kinds(`${STOCK}import { ROW } from "./a";\n<Button className={ROW} />`, files)).toEqual(["restyle: <Button> bg-card border"]);
+    expect(kinds(`${STOCK}import { ROW } from "elsewhere";\n<Button className={ROW} />`, files)).toEqual([]);
+  });
+
+  it("does not read the stock components, the fixtures and stylesheets", () => {
+    expect(["src/components/ui/card.tsx", "packages/sdk-ui/src/ui/card.tsx", "src/app/design-fixtures/a.tsx", "src/app/globals.css"].filter(scan.isScanned)).toEqual([]);
+    expect(["src/components/page-header.tsx", "src/lib/a.ts"].filter(scan.isScanned)).toHaveLength(2);
   });
 });
 
