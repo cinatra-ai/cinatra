@@ -505,15 +505,13 @@ const SAMPLE_READS: Record<string, (words: string) => Values> = {
 /** The tools whose input the route gives back as it is written; another tool's may be shaped on the way. */
 const GIVEN_BACK_AS_WRITTEN = new Set(["artifacts_get", "objects_save"]);
 
-/** The fields every save answers, and all a save's answer may carry: some of them only for a save that asks for the
- * stored object where there is one, or where an older version of the type governs it. */
+/** The fields every save answers; a save with `ifAbsent: true` may answer the stored object's version and data too. */
 const SAVED = ["objectId", "type", "isNew", "wasMerged", "confidence", "changeSetId"];
-const SAVE_ANSWER = [...SAVED, "version", "data", "objectTypeServedVersion"];
 
 /** The fields the route answers for each of these tools. */
 const ANSWERED: Record<string, (input: Record<string, unknown>) => string[]> = {
   artifacts_get: () => ["artifact"],
-  objects_save: input => input.ifAbsent === undefined ? SAVED : [...SAVED, "version", "data"],
+  objects_save: input => input.ifAbsent === true ? [...SAVED, "version", "data"] : SAVED,
   artifact_materialize: input => readArtifactMaterializeForm(input).form === "list" ? ["artifacts", "reviewTargets"]
     : ["artifactId", "representationRevisionId", "deduped",
       ...(input.artifactId !== undefined && input.baseRepresentationRevisionId !== undefined ? ["revision"] : [])],
@@ -562,7 +560,7 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
       // answers only `artifact`, so any other field is given nothing.
       if (output === writtenOver(saved)) {
         if (call.tool === "artifacts_get" && output !== "artifact") return null;
-        if (call.tool === "objects_save" && output !== "objectId" && SAVE_ANSWER.includes(output)) {
+        if (call.tool === "objects_save" && output !== "objectId" && ANSWERED.objects_save!(call.input ?? {}).includes(output)) {
           throw unread("a field of the save that the route answers where the id goes");
         }
       } else {
@@ -996,6 +994,7 @@ it("gives an output the route does not answer its declared default, whatever the
   expect(["objectId", "type", "objectTypeServedVersion"].map(output => at("objects_save", {})(output)))
     .toEqual(["42", "42", "current"]);
   expect(at("objects_save", { ifAbsent: true })("version")).toBe("42");
+  expect(() => at("objects_save", { ifAbsent: false })("version")).toThrow("an output the call does not answer");
   // Another tool's answer is a sample for every output.
   expect(at("note_read", {})("title")).toBe("42");
   for (const [answered, output] of [[read, "title"], [filing, "revision"], [filing, "artifacts"],
@@ -1251,13 +1250,16 @@ function stepsInside(named: Call[], withoutList: string[], inside: (stepId: stri
   };
 }
 
-/** What is judged at one publishing step before a card is opened: every template and program above it runs, and what
- * the steps inside it name. Gives the problems, as the words after the pack and the step, and the calls that write. */
-function judgedStep(flow: Flow, nodeId: string, { listed, unjudged }: ReturnType<typeof stepsInside>,
-  known = { outward, stated, registered }) {
+/** What is judged at one publishing step before a card is opened: every template and program above it runs, the item
+ * of every items row is read, and what the steps inside it name. Gives the problems, as the words after the pack and
+ * the step, and the calls that write. */
+function judgedStep(flow: Flow, nodeId: string, rows: PublishRowsMap,
+  { listed, unjudged }: ReturnType<typeof stepsInside>, known = { outward, stated, registered }) {
   const problems: string[] = [];
   try {
     runAbove(flow, nodeId, "New words");
+    // The items rows are read here too, so a step no call is tried for still fails on a filing this test cannot read.
+    filed({ flow, rows, nodeId }, "New words");
   } catch (error) {
     problems.push(`— ${String(error)}`);
   }
@@ -1335,8 +1337,12 @@ it("reports at a publishing step what runs above it, what cannot be judged and w
     [["form", "output", "publish", "words"]]);
   const call = (tool: string): Call => ({ stepId: "publish", kind: "passthrough", tool });
   const unjudged = "contains open, a model step without a tool list";
+  // A step no call is tried for still has its items rows read.
+  const unfed = judgedStep(madeUpFlow({ publish: passing("note_send") }), "publish",
+    { publish: [{ kind: "artifacts", input: "items" }] } as unknown as PublishRowsMap, { listed: [], unjudged: [] }, known);
+  expect(unfed.problems).toEqual(["— Error: publish: nothing feeds the items row items", "names no outward tool"]);
   const listed = ["note_send", "note_read", "note_post"].map(call);
-  const read = judgedStep(flow, "publish", { listed, unjudged: [unjudged] }, known);
+  const read = judgedStep(flow, "publish", {}, { listed, unjudged: [unjudged] }, known);
   expect(read.problems).toEqual([expect.stringMatching(/^— Error: a template this test cannot fill/), unjudged,
     "lists note_read, which states nothing about acting outward"]);
   // Every listed tool that acts outward is tried, not only the first.
@@ -1481,7 +1487,7 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
         [randomUUID(), name, orgId, JSON.stringify(publishing.steps), JSON.stringify(compiled.rows)]);
       const templateId: string = template.rows[0].id;
       for (const nodeId of publishing.steps) {
-        const { problems, writes } = judgedStep(flow as unknown as Flow, nodeId,
+        const { problems, writes } = judgedStep(flow as unknown as Flow, nodeId, compiled.rows,
           stepsInside(named, withoutList, stepId => {
             const parent = product.findPublishingAncestor(flow, stepId);
             return parent.kind === "resolved" && parent.nodeId === nodeId;
