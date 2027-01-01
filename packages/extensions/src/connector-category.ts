@@ -65,15 +65,19 @@ export async function categoryTakenProblem(input: {
 }
 
 /**
+ * The sentence that refuses `row` where it is about to count for `organizationId`
+ * (`null` = the whole installation): when it is made live again, or moved there.
+ */
+export async function recordCategoryProblem(row: InstalledExtension, organizationId: string | null): Promise<string | null> {
+  if (row.kind !== "connector") return null;
+  return categoryTakenProblem({ packageName: row.packageName, organizationId, declaration: await declarationInForce(row) });
+}
+
+/**
  * Refuse to make the archived record `row` live again when its category has another
  * category connector by now.
  */
 export async function assertRestoredCategoryIsFree(row: InstalledExtension): Promise<void> {
-  if (row.kind !== "connector") return;
-  const problem = await categoryTakenProblem({
-    packageName: row.packageName,
-    organizationId: row.organizationId,
-    declaration: await declarationInForce(row),
-  });
+  const problem = await recordCategoryProblem(row, row.organizationId);
   if (problem) throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
 }

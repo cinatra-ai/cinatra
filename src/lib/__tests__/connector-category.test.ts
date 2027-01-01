@@ -16,6 +16,7 @@
 // red-first-pin: beside an earlier version of the same connector it is installed
 // red-first-pin: a provider is installed beside the category connector
 // red-first-pin: beside a built-in one whose image states no category any more it is installed
+// red-first-pin: a record moves where no other has its category
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -37,10 +38,15 @@ vi.mock("../../../scripts/extensions/inventory.mjs", async (importOriginal) => {
 });
 
 // The live install records the road reads.
-const db = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[] }));
+const db = vi.hoisted(() => ({ rows: [] as Record<string, unknown>[], moves: [] as unknown[] }));
 vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   listInstalledExtensions: async (filter: { kind?: string } = {}) => db.rows.filter((r) => !filter.kind || r.kind === filter.kind),
+  readInstalledExtensionById: async (id: string) => db.rows.find((r) => r.id === id) ?? null,
+  _internalReanchorInstallRowAtomic: async (move: { destination: unknown }) => {
+    db.moves.push(move.destination);
+    return { ok: true, row: {}, supersededRowIds: [] };
+  },
 }));
 
 // What the connectors built into the image declare.
@@ -50,6 +56,7 @@ vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
   GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: builtIn,
 }));
 
+import { organizationRowAnchor, WORKSPACE_ANCHOR_ROW_OWNERSHIP, type InstallRowOwnership } from "@cinatra-ai/extensions/canonical-types";
 import * as generator from "../../../scripts/extensions/generate-extension-manifest.mjs";
 import { installExtensionFromRegistry, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
@@ -69,6 +76,7 @@ afterAll(() => {
 beforeEach(() => {
   inventory.extensions = [];
   db.rows = [];
+  db.moves = [];
   for (const name of Object.keys(builtIn)) delete builtIn[name];
 });
 
@@ -308,5 +316,46 @@ describe("a category has one category connector", () => {
     await expect(generator.buildManifest()).rejects.toThrow(
       `[extension-manifest] ${NAME} and @made-up/second-connector both say that they are the category connector for "parcel" (cinatra.category.is), and a category has only one. Take the field out of one of them.`,
     );
+  });
+});
+
+// A change of who has access moves the record to another organization, or to the whole workspace.
+describe("a category connector whose record moves", () => {
+  const OTHER = "@other-maker/parcel-connector";
+  const category = { is: "parcel", label: "Parcel", needsProvider: false };
+  const record = (id: string, packageName: string, organizationId: string) => ({
+    id,
+    packageName,
+    kind: "connector",
+    status: "active",
+    organizationId,
+    ownerLevel: "organization",
+    ownerId: organizationId,
+    connectorConnectionDeclaration: { category },
+  });
+  beforeEach(() => {
+    db.rows = [record("mine", NAME, "org-1"), record("theirs", OTHER, "org-2")];
+  });
+  const move = async (destination: InstallRowOwnership) => {
+    const { reanchorInstallRow } = await import("@cinatra-ai/extensions/lifecycle-primitive");
+    return reanchorInstallRow({ rowId: "mine", resourceKind: "connector", destination, policy: {} });
+  };
+
+  for (const [what, destination] of [
+    ["to the whole workspace", WORKSPACE_ANCHOR_ROW_OWNERSHIP],
+    ["into the organization of the other one", organizationRowAnchor("org-2")],
+  ] as const) {
+    it(`a move ${what} is refused while another has the category there`, async () => {
+      await expect(move(destination)).rejects.toMatchObject({
+        code: "category_taken",
+        message: expect.stringContaining(`Cannot move ${NAME}: ${OTHER} is already the category connector for Parcel`),
+      });
+      expect(db.moves).toEqual([]);
+    });
+  }
+
+  it("a record moves where no other has its category", async () => {
+    await move(organizationRowAnchor("org-3"));
+    expect(db.moves).toEqual([organizationRowAnchor("org-3")]);
   });
 });

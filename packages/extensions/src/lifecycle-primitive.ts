@@ -567,7 +567,7 @@ export async function supersedeOrganizationRowsForWorkspaceInstall(
 /** Why a re-anchor was refused. Typed, transport-independent, no-write. */
 export class ReanchorRefusedError extends Error {
   constructor(
-    public readonly code: "not_found" | "anchor_conflict" | "closure_broken",
+    public readonly code: "not_found" | "anchor_conflict" | "closure_broken" | "category_taken",
     message: string,
     public readonly details?: Record<string, unknown>,
   ) {
@@ -629,6 +629,12 @@ export async function reanchorInstallRow(args: {
   // cycle (the same reason the dispatcher imports it this way).
   const { withInstallLock } = await import("@cinatra-ai/agents/materialize-agent-package");
   return withInstallLock(current.packageName, async () => {
+    // cinatra#7137: where the record moves to must not have another category connector.
+    if (anchorMoved && (current.status === "active" || current.status === "locked")) {
+      const { recordCategoryProblem } = await import("./connector-category");
+      const problem = await recordCategoryProblem(current, destination.organizationId);
+      if (problem) throw new ReanchorRefusedError("category_taken", `Cannot move ${current.packageName}: ${problem}`);
+    }
     const result = await _internalReanchorInstallRowAtomic({
       rowId,
       destination,

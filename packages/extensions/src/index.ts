@@ -1022,11 +1022,19 @@ async function syncCanonicalManifestInstall(
       let takeBack: (() => Promise<void>) | undefined;
       for (const row of existing) {
         if (row.status === "archived") {
-          // cinatra#7137: this brings back what the record says. A supplied install
-          // brings its own bytes; the pipeline judges those.
           if (!suppliedSource) {
-            const { assertRestoredCategoryIsFree } = await import("./connector-category");
-            await assertRestoredCategoryIsFree(row);
+            // cinatra#7137: the category of the record must be free for it to come back.
+            const { recordCategoryProblem } = await import("./connector-category");
+            const problem = await recordCategoryProblem(row, row.organizationId);
+            if (problem) {
+              // An installation of another version brings that version's package, which the
+              // pipeline judges; the archived record comes back if the pipeline refuses.
+              const recorded = (row.source as { version?: string } | null)?.version;
+              if (op !== "install" || !ref.version || ref.version === recorded) {
+                throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
+              }
+              takeBack = () => putArchivedRowBack(row, actor);
+            }
           } else {
             const { sourceSwitchExtension } = await import("./lifecycle-primitive");
             await sourceSwitchExtension(row.id, suppliedSource, {
