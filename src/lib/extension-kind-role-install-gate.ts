@@ -111,6 +111,8 @@ import "server-only";
 
 import { socialProviders } from "better-auth/social-providers";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { Worker } from "node:worker_threads";
 
 import {
@@ -122,6 +124,7 @@ import {
 } from "../../packages/extensions/check/src/index.mjs";
 import { HEAP_LIMIT_MB, OUT_OF_MEMORY, RUN_TIME_LIMIT_MS, superviseThread } from "../../packages/extensions/check/src/supervise.mjs";
 import { AGENT_DEFINITION_FILE, HOST_PASSTHROUGH_URL } from "@cinatra-ai/agents/artifact-binding";
+import { categoryTakenProblem } from "@cinatra-ai/extensions/dependency-closure";
 import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION, CONNECTOR_ACCESS_SCOPES, PROTECTED_CONNECTOR_SLUGS } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
@@ -277,7 +280,7 @@ function startReading(workerData: object): Worker {
   return new Worker(new URL("./extension-install-check-worker.mjs", import.meta.url), { workerData, resourceLimits: { maxOldGenerationSizeMb: HEAP_LIMIT_MB } });
 }
 
-type PackageToRead = { storeDir: string; packageName: string; packageVersion?: string; expectedKind?: string; wholeTree?: boolean; /** The hash of its content in the store. */ contentHash?: string };
+type PackageToRead = { storeDir: string; packageName: string; packageVersion?: string; expectedKind?: string; wholeTree?: boolean; /** The hash of its content in the store. */ contentHash?: string; /** The organization it is installed for; none means everybody. */ orgId?: string | null };
 type Failure = Place & { kind: string; message: string; code?: string };
 type Part = { limit: string; name?: string; version?: string } | { loaded: true } | { failure: Failure } | { refusals: KindRoleFinding[]; files: string[]; signInMethods?: unknown };
 
@@ -373,17 +376,50 @@ export async function withPackageRead<T>(input: PackageToRead & { contentHash: s
   return earlierReading.run({ contentHash: input.contentHash, expectedKind: input.expectedKind, warnings }, work);
 }
 
-/**
- * Refuses the package on a kind role finding, and where it could not be read. Deletes nothing.
- * Answers with what every rule of the check finds in a package that is not refused.
- */
-export async function checkPackageAtInstall(input: PackageToRead): Promise<InstallCheckWarnings> {
+const refusalOf = (packageName: string, findings: KindRoleFinding[]) =>
+  new KindRoleRuleError(`refusing to install ${packageName}:\n${findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n")}`, findings);
+
+/** The content of the package: what the rules of the check say about it. An earlier reading of it answers. */
+async function readContentAtInstall(input: PackageToRead): Promise<InstallCheckWarnings> {
   const earlier = earlierReading.getStore();
   if (earlier && !input.wholeTree && earlier.contentHash === input.contentHash && earlier.expectedKind === input.expectedKind) return earlier.warnings;
   const { refusals, warnings } = await readPackage(input, true);
   if (warnings) return warnings;
-  const detail = refusals.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
-  throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, refusals);
+  throw refusalOf(input.packageName, refusals);
+}
+
+/**
+ * What the connector package at `storeDir` says about its category (`cinatra.category`), `null` where it
+ * says nothing or is no connector (cinatra#7137). The kind is the one it is installed as, else its own.
+ */
+export async function categoryOfPackage(storeDir: string, expectedKind?: string): Promise<unknown> {
+  let text: string;
+  try {
+    text = await readFile(path.join(storeDir, "package.json"), "utf8");
+  } catch (err) {
+    // The store refuses a package without the file. Any other failure to read it is not "no category".
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return null;
+  }
+  const { cinatra } = JSON.parse(text) as { cinatra?: { kind?: unknown; category?: unknown } };
+  return (expectedKind ?? cinatra?.kind) === "connector" ? (cinatra?.category ?? null) : null;
+}
+
+/**
+ * Refuses the package on a kind role finding, where it could not be read, and where its category has
+ * another category connector (cinatra#7137). Deletes nothing. Answers with what every rule of the
+ * check finds in a package that is not refused.
+ */
+export async function checkPackageAtInstall(input: PackageToRead): Promise<InstallCheckWarnings> {
+  const warnings = await readContentAtInstall(input);
+  // It depends on what is installed now, so no earlier reading of the package answers it.
+  const detail = await categoryTakenProblem({
+    packageName: input.packageName,
+    organizationId: input.orgId ?? null,
+    category: await categoryOfPackage(input.storeDir, input.expectedKind),
+  });
+  if (detail) throw refusalOf(input.packageName, [{ rule: "category.one-connector", file: "package.json", detail }]);
+  return warnings;
 }
 
 /**
