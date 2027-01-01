@@ -68,6 +68,7 @@ const UNFIT = [
     }),
     ["declared twice", 'declares no context slot "other"', `embeds no agent "${OTHER}"`, 'declares no context slot "none"', "2 different embedded agents", 'declares no context slot "last"'],
   ],
+  ["two lines that each do not fit the slot they name", flow({ lines: [line(), line({ childSlotId: "tone" })], children: { writer: child([slot("source", { readableOnly: true }), slot("tone", { maxItems: 1 })]) } }), ["the child's slot is read-only", "the child admits 0..1"]],
   ["a wrong line of the agent and one of an embedded flow", flow({ lines: [line({ childSlotId: "none" })], children: middle([line({ parentSlotId: "other" })]) }), ['declares no context slot "none"', 'declares no context slot "other"']],
   ["lines that are no list", flow({ lines: {} }), ["is malformed: it must be a list"]],
   ["a line that is no object", flow({ lines: ["brief"] }), ["line number 1: must be an object"]],

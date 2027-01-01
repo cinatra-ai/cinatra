@@ -62,6 +62,7 @@ const FILE_SETS: Record<string, string>[] = [
   { "License.MD": TERMS }, { "manifest.json": TERMS }, { "agent.json": TERMS }, { ".env": TERMS }, { ".cinatra-marker": TERMS }, { LICENSE: `\ufeff${HEADER}` },
   { LICENSE: "SPDX-License-Identifier: MIT\r\n" }, { LICENSE: `${TERMS}${HEADER}` }, { LICENSE: `${"x".repeat(10200)}\n${HEADER}` }, { LICENSE: `${"\u00e4".repeat(6000)}\n${HEADER}` },
   { LICENSE: "SPDX-License-Identifier: LGPL-2.1-or-later\n" }, { "LICENSE.md": "SPDX-License-Identifier: Made-Up\n", COPYING: HEADER }, { COPYING: "SPDX-License-Identifier: Made-Up\n", ".spdx": HEADER },
+  { COPYING: " \n", LICENSE: TERMS }, { LICENSE: " \n", COPYING: TERMS },
 ];
 const OLD_FIELDS: unknown[] = ["MIT", ["MIT"], "SEE LICENSE IN terms.txt", "UNLICENSED", "", null, [], { type: "MIT" }];
 
