@@ -59,6 +59,7 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a line of an event stream joined from texts", 'res.write("data: " + JSON.stringify(x) + "\\n\\n");\nexport const a = "process.env";'],
     ["a text beside a label for data that is joined", 'export const label = "Input data: " + value + ", done";\nexport const a = "process.env";'],
     ["a text beside a label for data inside a template, behind a value", 'export const label = `${prefix} data: ${value}`;\nexport const a = "process.env";'],
+    ["a text beside a class that declares its constructor", 'class Client {\n  constructor(id) {\n    this.id = id;\n  }\n}\nexport const a = "process.env";'],
     ["a text beside a timer given a function expression", 'setTimeout(function () {}, 1);\nexport const a = "process.env";'],
     ["a text beside a timer given a name in brackets", 'window.setTimeout((done), 1);\nexport const a = "process.env";'],
   ])("%s", (_, code) => {

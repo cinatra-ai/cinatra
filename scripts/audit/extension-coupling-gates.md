@@ -2145,7 +2145,8 @@ In a file that can run a text every text is read, as before: which text reaches
 the run cannot be told from the syntax tree. A file can run a text when it
 
 - names, as a name (in a type too) or as a text of its own, `eval`, `Function` or one of its
-  async and generator forms, a `constructor`, `Worker`, `SharedWorker`, `Blob`,
+  async and generator forms, `constructor` (read or bound under that name; the
+  constructor that a class declares is not one, since it runs no text), `Worker`, `SharedWorker`, `Blob`,
   `Bun`, `Deno`, `runInContext`, `runInNewContext`, `runInThisContext`,
   `compileFunction`, `Script`, `SourceTextModule`, `_compile` or
   `getBuiltinModule`;
