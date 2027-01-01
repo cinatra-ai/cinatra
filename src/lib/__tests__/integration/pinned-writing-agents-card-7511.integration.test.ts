@@ -552,6 +552,12 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
       }
     }
   }
+  // An artifacts read answers only `artifact`: another output takes its declared default.
+  if (call?.tool === "artifacts_get" && output !== "artifact") {
+    const fallback = portOf(flow, part, output)?.default;
+    if (fallback !== undefined) return fallback;
+    if (output !== "error") throw unread("an output the read does not answer");
+  }
   const sample = SAMPLE_READS[call?.tool ?? ""]?.(words);
   if (sample && output in sample) return sample[output];
   const port = portOf(flow, part, output);
@@ -938,6 +944,16 @@ it("samples an answer by the type its output declares", () => {
   expect([read("own", "held"), read("own", "bare")]).toEqual([42, true]);
   // Only a start step hands its inputs on.
   for (const step of ["none", "taking"]) expect(() => read("own", step), step).toThrow("an output the step does not declare");
+});
+
+it("answers only the item for a read of an artifact, whatever else the step declares", () => {
+  const flow = madeUpFlow({ read: { ...passing("artifacts_get"), outputs: [
+    { title: "artifact", type: "object", json_schema: { properties: { objectType: {} } } },
+    { title: "reviewTargets", type: "string", default: "[]" }, { title: "error", type: "string" },
+    { title: "title", type: "string" }] } });
+  const read = (output: string) => made(flow, flow.$referenced_components.read!, output, "w");
+  expect(["artifact", "reviewTargets", "error"].map(read)).toEqual([{ objectType: "w" }, "[]", ""]);
+  expect(() => read("title")).toThrow("an output the read does not answer");
 });
 
 it("gives an output named error the empty value of its type", () => {
