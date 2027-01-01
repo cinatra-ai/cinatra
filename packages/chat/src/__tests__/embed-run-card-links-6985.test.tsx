@@ -17,6 +17,8 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+const createRun = vi.hoisted(() => vi.fn());
+
 // The run card mounts the panel from the agents package's client entry, whose
 // other exports this package's runner cannot resolve: the real panel alone.
 vi.mock("@cinatra-ai/agents/client-entry", async () => ({
@@ -25,7 +27,7 @@ vi.mock("@cinatra-ai/agents/client-entry", async () => ({
 // The server actions of the cards: only the run's evidence and its successor
 // are what this file reads.
 vi.mock("../../../agents/src/run-actions", () => ({
-  createAndTriggerRun: async () => ({ ok: true, runId: "run-next" }),
+  createAndTriggerRun: createRun,
   resetAgentRun: async () => ({ ok: true }),
   readRunOutputEvidence: async () => ({
     ok: true,
@@ -96,6 +98,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   nav.push.mockClear();
+  createRun.mockReset();
+  createRun.mockImplementation(async () => ({ ok: true, runId: "run-next" }));
   services = installWidgetServiceStub();
   const serviceFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
@@ -127,10 +131,13 @@ describe("the run card in the conversation column (cinatra#6985)", () => {
     expect(link.getAttribute("target")).toBe("_blank");
     await act(async () => {
       fireEvent.click(button);
+      // Let what the press left for later run before "nothing" is read.
+      await new Promise<void>((done) => setTimeout(done, 0));
     });
     expect(open.mock.calls).toEqual([
       ["/agents/example/draft-writer-agent/new", "_blank", "noopener,noreferrer"],
     ]);
+    expect(createRun).not.toHaveBeenCalled();
     expect(nav.push).not.toHaveBeenCalled();
   });
 
@@ -141,6 +148,7 @@ describe("the run card in the conversation column (cinatra#6985)", () => {
     await act(async () => {
       fireEvent.click(button);
     });
+    expect(createRun.mock.calls).toEqual([[{ templateSlug: "example/draft-writer-agent" }]]);
     expect(nav.push.mock.calls).toEqual([["/agents/example/draft-writer-agent/run-next"]]);
     expect(open).not.toHaveBeenCalled();
   });

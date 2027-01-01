@@ -276,11 +276,11 @@ describe("a refused /new run explains the refusal (cinatra#3961)", () => {
     const asked = open.mock.calls.map((call) => call[0]);
     open.mockRestore();
     expect(asked).toEqual([`/agents/${AGENT_ID}/new`]);
-    expect(mocks.createAndTriggerRunWithContext).not.toHaveBeenCalled();
     // The new tab loads that address, and its route gives this screen the agent
     // and the instance "new".
     mocks.createAndTriggerRunWithContext.mockResolvedValue({ ok: true, runId: "run-6985" });
     const result = await outcome({ agentId: AGENT_ID, instanceId: "new" });
+    expect(mocks.readAgentTemplateBySlug).toHaveBeenCalledExactlyOnceWith(AGENT_ID, { actorUserId: "user-1", includeNonPublished: true });
     expect(mocks.createAndTriggerRunWithContext).toHaveBeenCalledExactlyOnceWith("user-1", ORG_A, TEMPLATE, null);
     expect(result.navigation).toBe(`REDIRECT:${buildAgentInstancePath(AGENT_ID, "run-6985")}`);
   });
