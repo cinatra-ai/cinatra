@@ -1602,6 +1602,8 @@ function OrderedPartsSection({
             : [];
         })
         .filter((text) => text.trim() !== "")
+        // One blank line between the parts: text that resumes after a tool call already begins with one.
+        .map((text) => text.replace(/^\s*\n|\s+$/g, ""))
         .join("\n\n");
     });
     return () => reportShownProse(null);

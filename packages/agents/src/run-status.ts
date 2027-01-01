@@ -1570,7 +1570,7 @@ function beginsItsLine(text: string, drawnTo: number, offset: number): boolean {
   const line = earlier.pop()!;
   const opens = drawnTo > offset - line.length
     ? /^[ \t]*$/.test(text.slice(drawnTo, offset))
-    : /^ {0,3}(?:(?:[-*+]|\d+[.)])[ \t]{1,4})?$/.test(line);
+    : /^ {0,3}(?:(?:[-*+•]|\d+[.)])(?: {1,4}|\t))?$/.test(line);
   if (!opens) return false;
   let fence = "";
   let least = 0;

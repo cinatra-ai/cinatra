@@ -472,7 +472,8 @@ describe("a copy keeps the order the turn is drawn in (cinatra#7546)", () => {
     const messages = dispatchTurn(false).map((message) => {
       if (!message.parts) return message;
       const parts = [...message.parts];
-      parts.splice(parts.length - 1, 0, { kind: "text", content: "Fine." });
+      // Text that resumes after a tool call begins with its own blank line.
+      parts.splice(parts.length - 1, 0, { kind: "text", content: "\n\nFine." });
       return { ...message, parts } as UiMessage;
     });
     const { container } = await mountSurface("chat", { messages, slackMode: true });

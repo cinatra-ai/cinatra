@@ -517,6 +517,7 @@ describe("drawRunStartSentence", () => {
     ["an indented fence with a deeper fence inside it", "   ```\n    ```\n" + sentence + "\n   ```"],
     ["a fence on a list marker before an unindented fence line", "- ```\n```\n" + sentence],
     ["code after a list marker and five spaces", "-     " + sentence],
+    ["code after a list marker and two tabs", "-\t\t" + sentence],
   ])("keeps %s as written", (_case, quoted) => {
     expect(drawRunStartSentence(quoted)).toBe(quoted);
     expect(drawRunStartSentence(quoted, { plain: true })).toBe(quoted);
@@ -527,6 +528,7 @@ describe("drawRunStartSentence", () => {
     ["a line", `${sentence} I will watch it.`, `${line} I will watch it.`],
     ["a line after up to three spaces", `   ${sentence}`, `   ${line}`],
     ["list items", `- ${sentence}\n2. ${sentence}`, `- ${line}\n2. ${line}`],
+    ["a bullet the chat draws as a list item", "• " + sentence, "• " + line],
     ["a line after a closed fence", "```\ncode\n```\n" + sentence, "```\ncode\n```\n" + line],
     ["a line after a closed quote block", `> quoted\n\n${sentence}`, `> quoted\n\n${line}`],
     ["a line after a fence closed inside its list item", "- ```\n  code\n  ```\n" + sentence, "- ```\n  code\n  ```\n" + line],
@@ -543,7 +545,7 @@ describe("drawRunStartSentence", () => {
     const prose = "Dispatched `mail` yesterday";
     expect(live(prose)).toBe(prose);
     const whole = sentence.indexOf(").") + 2;
-    for (const marker of ["", "- ", "1. ", "  * "]) {
+    for (const marker of ["", "- ", "1. ", "  * ", "• "]) {
       for (let i = "Dispatched `".length; i < whole; i++) {
         expect(live(marker + sentence.slice(0, i))).toBe("");
         expect(live("Before\n" + marker + sentence.slice(0, i))).toBe("Before\n");
