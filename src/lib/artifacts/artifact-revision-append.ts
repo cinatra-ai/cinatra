@@ -81,6 +81,32 @@ export const REVISION_GATE_SATISFACTION_TABLE = "artifact_revision_review_satisf
  */
 const PLACE_CHANGED_SENTINEL = "cinatra_artifact_place_changed";
 
+/**
+ * cinatra#7659: a run revises what lies in the scope that is stored with it, and what
+ * lies exactly at the place where this run files its own results. That place can lie
+ * outside the stored scope: a run in a project can file for a team or a person without
+ * the project. A run whose scope is missing or cannot be read revises nothing.
+ */
+async function runMayRevise(run: { runId: string; orgId: string }, artifact: Row): Promise<boolean> {
+  const scope = parseOboCeilingChain((artifact.obo_ceiling ?? null) as string | null);
+  if (!scope) return false;
+  const resource = {
+    orgId: run.orgId,
+    owner: { tier: artifact.owner_level, id: artifact.owner_id },
+    projectId: artifact.project_id,
+  } as CeilingResource;
+  if (resourceWithinCeiling(resource, scope)) return true;
+  // Imported at the call, as the artifact tool does: that module is large, and most runs do not ask it.
+  const { findRunScopeOwnership } = await import("./run-artifact-materializer");
+  const own = await findRunScopeOwnership({ runId: run.runId, orgId: run.orgId });
+  return (
+    own !== null &&
+    own.ownerLevel === artifact.owner_level &&
+    own.ownerId === artifact.owner_id &&
+    own.projectId === (artifact.project_id ?? null)
+  );
+}
+
 /** The artifact's row locked, and its owner and project still the ones that were checked. */
 function sameOwnerAndProjectOps(schema: string, checked: {
   artifactId: string; orgId: string; ownerLevel: unknown; ownerId: unknown; projectId: unknown;
@@ -268,14 +294,7 @@ export async function appendArtifactRevision(input: {
        FROM "${schema}"."objects" WHERE id = $1 AND org_id = $2 LIMIT 1`,
     [input.artifactId, input.orgId, input.runId],
   );
-  // cinatra#7659: a run revises only what lies in the scope that is stored with it, as
-  // its new results do. A run whose scope is missing or cannot be read revises nothing.
-  const inScope = resourceWithinCeiling({
-    orgId: input.orgId,
-    owner: { tier: objectRow?.owner_level, id: objectRow?.owner_id },
-    projectId: objectRow?.project_id,
-  } as CeilingResource, parseOboCeilingChain((objectRow?.obo_ceiling ?? null) as string | null));
-  if (!objectRow || typeof objectRow.type !== "string" || !inScope) {
+  if (!objectRow || typeof objectRow.type !== "string" || !(await runMayRevise(input, objectRow))) {
     return {
       ok: false,
       reason: "artifact_not_found",
@@ -490,7 +509,10 @@ SELECT r.id AS resource_id, r.is_new AS is_new, r.metadata->>'storageKey' AS sto
   }
 
   /**
-   * A REFUSAL LEAVES NO BYTES AND NO ROWS (convergence round, cinatra#3030).
+   * These refusals take back the resource this call created (convergence round,
+   * cinatra#3030): a stale or unknown base, and a publishing call in flight. A refusal
+   * because the artifact moved does not (cinatra#7659, see below), and neither does an
+   * attempt that follows a move: it finds the resource of the first attempt.
    *
    * The content-addressed resource and its blob row commit BEFORE the append's
    * transaction, so a refusal after them would leave a resource no
@@ -667,8 +689,9 @@ ON CONFLICT (org_id, artifact_id, representation_revision_id) DO NOTHING`,
       // The transaction rolled back whole, so no row of the revision stays. The append
       // starts again and reads the artifact as it is now: it refuses, or this time writes.
       // The stored file and its resource are not taken back. They are shared by content,
-      // and another write may be about to use them; the next write of the same bytes
-      // finds them again.
+      // and another write may be about to use them. The next write of the same bytes
+      // finds them again; until then they stay, because the clean-up of old files takes
+      // only what a revision once used.
       await releaseClaim();
       return appendArtifactRevision(input);
     }

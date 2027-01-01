@@ -91,6 +91,9 @@ vi.mock("../local-disk-blob-store", () => ({
 }));
 // The claim a test sets: fresh by default, or the revision an earlier attempt finalized.
 const ledger: { claim: Record<string, unknown> } = { claim: { kind: "claimed", ledgerId: "ledger-1" } };
+// cinatra#7659: the place where the run files its own results; null for a run that has none.
+const ownPlace: { value: Record<string, unknown> | null } = { value: null };
+vi.mock("../run-artifact-materializer", () => ({ findRunScopeOwnership: async () => ownPlace.value }));
 vi.mock("../materialization-ledger", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../materialization-ledger")>()),
   claimMaterialization: async () => ledger.claim,
@@ -122,6 +125,7 @@ beforeEach(() => {
   db.claimsInFlight = [];
   ledger.claim = { kind: "claimed", ledgerId: "ledger-1" };
   artifactReads.splice(0, artifactReads.length, IN_SCOPE);
+  ownPlace.value = null;
 });
 
 describe("cinatra#7659: a run revises only an artifact inside the scope that is stored with it", () => {
@@ -145,6 +149,18 @@ describe("cinatra#7659: a run revises only an artifact inside the scope that is 
     artifactReads.splice(0, artifactReads.length, artifact);
     expect(await append()).toMatchObject({ ok: false, reason: "artifact_not_found" });
     expect(writes()).toEqual([]);
+  });
+
+  it("an artifact outside the stored scope is revised only exactly at the place where the run files its results", async () => {
+    ownPlace.value = { ownerLevel: "team", ownerId: "team-b", projectId: null };
+    artifactReads.splice(0, artifactReads.length, ofTeam("team-b"));
+    expect(await append()).toMatchObject({ ok: true, representationRevisionId: "rev-new" });
+    for (const other of [{ owner_id: "team-c" }, { owner_level: "user" }, { project_id: "project-1" }, { obo_ceiling: null }]) {
+      artifactReads.splice(0, artifactReads.length, { ...ofTeam("team-b"), ...other });
+      asyncCalls.length = 0;
+      expect([other, await append()]).toMatchObject([other, { ok: false, reason: "artifact_not_found" }]);
+      expect(writes()).toEqual([]);
+    }
   });
 
   it("a refusal because the artifact moved releases its claim and deletes no shared resource", async () => {
