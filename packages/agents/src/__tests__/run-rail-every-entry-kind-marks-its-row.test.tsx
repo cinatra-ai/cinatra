@@ -928,6 +928,100 @@ describe("approved artifact-review §I.3 real-provider settled rows retain marks
 });
 
 // ---------------------------------------------------------------------------
+// THE DRAWN MARK FOLLOWS THE OPEN ROW (cinatra#7474). The drawing of a step
+// opened on its own page marks exactly that row. This reads the LOOK, the ink
+// the title's classes give it, never only the state attributes.
+// ---------------------------------------------------------------------------
+function drawnMarked(row: HTMLElement): boolean {
+  const title = row.querySelector('[data-slot="stepper-title"]') ?? row.lastElementChild!;
+  const classes = tokens(title.getAttribute("class") ?? "");
+  return (
+    classes.includes("text-foreground") ||
+    (classes.includes("data-[state=active]:text-foreground") && title.getAttribute("data-state") === "active")
+  );
+}
+
+const DONE = { key: "step:1", ordinal: 1, label: "Choose the tone", replayKey: "step:1" as const };
+const CURRENT = { key: "step:2", ordinal: 2, label: "Describe the offer", status: "pending" as const };
+const REVIEWS = (
+  [
+    {
+      key: "gate:done", ordinal: 3, kind: "gate", label: "Review", status: "resolved", sources: [],
+      gate: { gateId: "g1", reviewTaskId: "task-done", disposition: "approved", resolved: true },
+    },
+    {
+      key: "verification:done", ordinal: 4, kind: "verification", label: "Audit", status: "completed", sources: [],
+      verification: { gateId: "g1", reviewTaskId: "task-done", outcome: "verified" },
+    },
+    {
+      key: "skipped:f1", ordinal: 5, kind: "optionalStepFailure", label: "Post it", status: "skipped", sources: [],
+      optionalStepFailure: { failureId: "f1", sentence: "It could not be sent.", errorCode: "E" },
+    },
+  ] as unknown as RunStepRailEntry[]
+);
+const HELD = {
+  key: "gate:open", ordinal: 3, kind: "gate", label: "Check the draft", status: "pending", sources: [],
+  gate: { gateId: "g2", reviewTaskId: "task-open", disposition: null, resolved: false, current: true },
+} as unknown as RunStepRailEntry;
+
+function OpenableRail({ entries, activeOrdinal }: { entries: RunStepRailEntry[]; activeOrdinal: number }) {
+  const [selected, select] = React.useState("detail");
+  return (
+    <RunStepSelectionProvider value={{ selected: selected as never, select }}>
+      <ScheduleRailStepRow host="run_card" displayStep={1} settled />
+      <RecommendationRailStepRow settled openable />
+      <RunStepRailPanel
+        entries={entries}
+        activeOrdinal={activeOrdinal}
+        reviewHrefBase="/agents/v/p/run/review"
+        runPaused
+      />
+      <RunSurfaceRailRow
+        selectionKey="made"
+        label="What this run made"
+        displayStep={6}
+        conformanceId="run-surface-rail-step"
+        action="open-made-step"
+        reached
+      />
+    </RunStepSelectionProvider>
+  );
+}
+
+describe("the drawn mark follows the open row, whatever its kind (cinatra#7474)", () => {
+  const waiting = [step(DONE), step(CURRENT), ...REVIEWS];
+  const held = [step(DONE), step({ ...CURRENT, status: "completed" }), HELD];
+
+  it.each([
+    ["a finished step", waiting, 2, "Choose the tone"],
+    ["the step where the run stands", waiting, 2, "Describe the offer"],
+    ["Skills", waiting, 2, "Skills"],
+    ["the schedule", waiting, 2, "Schedule"],
+    ["a settled review", waiting, 2, "Review"],
+    ["a verification", waiting, 2, "Audit"],
+    ["a skipped step", waiting, 2, "Post it"],
+    ["What this run made", waiting, 2, "What this run made"],
+    ["a review that holds the run", held, 3, "Check the draft"],
+    ["a finished step beside a review that holds the run", held, 3, "Choose the tone"],
+  ] as const)("%s, once open, is the one marked row", (_name, entries, activeOrdinal, label) => {
+    const { container } = render(<OpenableRail entries={[...entries]} activeOrdinal={activeOrdinal} />);
+    const rows = () => Array.from(container.querySelectorAll<HTMLElement>("[data-run-surface-rail-step]"));
+    const row = (name: string) => rows().find((node) => node.textContent?.includes(name))!;
+    const marked = () => rows().filter(drawnMarked);
+    const standing = activeOrdinal === 2 ? "Describe the offer" : "Check the draft";
+    const circle = () => row(standing).querySelector('[data-slot="stepper-indicator"]')!.getAttribute("data-state");
+    // On the run detail the row where the run stands is the marked one.
+    expect(marked()).toEqual([row(standing)]);
+    // Another row first, so the press under test also has to take the mark away.
+    fireEvent.click(row(label === "Skills" ? "Choose the tone" : "Skills"));
+    fireEvent.click(row(label));
+    expect(marked()).toEqual([row(label)]);
+    // The row where the run stands keeps its own state mark.
+    expect(circle()).toBe("active");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // AND THE ROW BOX SPANS THE RAIL COLUMN (cinatra#3449).
 //
 // The rail column states its own width (`run-step-rail-panel.tsx:105`,

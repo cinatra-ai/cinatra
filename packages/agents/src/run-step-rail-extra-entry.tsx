@@ -313,6 +313,16 @@ export function openedSelection(selection: { selected: string } | null, marked: 
   return selection && selection.selected !== "detail" ? { "aria-selected": marked } : {};
 }
 
+/**
+ * The ink of a row's title on the page's rail. While a row is open, that row is
+ * the marked one, whatever the run's own states say. On the run detail the
+ * row's own state says it (cinatra#7474).
+ */
+export function railTitleColour(selection: { selected: string } | null, marked: boolean) {
+  if (!selection || selection.selected === "detail") return RUN_PAGE_RAIL_TITLE_COLOUR_CLASS;
+  return marked ? "text-foreground" : "text-muted-foreground";
+}
+
 /** What stands beside the step panel leaves the page while a finished step is open (cinatra#7474). */
 export function HiddenWhileStepReplayOpen({ children }: { children: ReactNode }) {
   const chosen = useRunStepSelection()?.selected;
@@ -437,7 +447,10 @@ export function RailExtraEntry({
 
   const titleNode = (
     <StepperTitle
-      className={cn(RUN_PAGE_RAIL_TITLE_CLASS, RUN_PAGE_RAIL_TITLE_COLOUR_CLASS)}
+      className={cn(
+        RUN_PAGE_RAIL_TITLE_CLASS,
+        railTitleColour(selection, selection?.selected === (isGate ? settledGateKey : verificationKey)),
+      )}
     >
       {/* Review I.3 draws one text run, including its lowercase settlement. */}
       {isGate && isResolved ? settledGateTitle : entry.label}

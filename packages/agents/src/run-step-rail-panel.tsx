@@ -23,8 +23,8 @@ import {
   RUN_PAGE_RAIL_ROW_CLASS,
   RUN_PAGE_RAIL_SEP_CLASS,
   RUN_PAGE_RAIL_TITLE_CLASS,
-  RUN_PAGE_RAIL_TITLE_COLOUR_CLASS,
   openedSelection,
+  railTitleColour,
   useRunStepSelection,
 } from "./run-step-rail-extra-entry";
 
@@ -199,7 +199,7 @@ export function RunStepRailPanel({
                 className={cn(
                   // The step's own name fits the column (cinatra#3226).
                   RUN_PAGE_RAIL_TITLE_CLASS,
-                  RUN_PAGE_RAIL_TITLE_COLOUR_CLASS,
+                  railTitleColour(selection, railSelected === true),
                 )}
               >
                 {entry.label}
