@@ -39,7 +39,7 @@ import {
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
 import { checkParentSatisfiedContextSlots, contextSlotProblemsInFlow, readContextSlotComposition, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
-import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
+import { authoredCatchFindings, compileShapeRefusals, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { agentLabelOf, packageNameOf, unsatisfiableHiddenInputFindings, visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
 import { iterFlowComponents } from "./agent-flow-graph.mjs";
@@ -449,6 +449,7 @@ export const RULE_DAYS = Object.freeze({
     "connector.setup-page-only-in-image",
     "flow.address-outside",
     "flow.agent-called-over-a2a",
+    "flow.compile-refused",
     "flow.hidden-input-not-supplied",
     "flow.input-step-form",
     "flow.model-settings-form",
@@ -2158,6 +2159,8 @@ export const AGENT_FLOW_RULES = Object.freeze({
 });
 /** The input steps that the flow service does not load. The app shows them by the code of the review targets (OAS-RUNTIME-013). */
 export const INPUT_STEP_RULES = Object.freeze({ form: "flow.input-step-form" });
+/** What the compile of an installation refuses about the shape and the steps of a flow (cinatra#7704). */
+export const COMPILE_RULES = Object.freeze({ refused: "flow.compile-refused" });
 
 /** So many faults of one kind in a flow are listed, and so many characters of a place and of a text on its build. */
 const LISTED_FLOW_FAULTS = 100;
@@ -2210,7 +2213,16 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       if (err instanceof SyntaxError) return [];
       throw err;
     }
-    if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
+    // What the compile of an installation says of the shape and the steps of the flow, one finding each.
+    const refusals = compileShapeRefusals(document, textOrEmpty(pkg.name));
+    const compile = refusals.slice(0, LISTED_FLOW_FAULTS).map((message) => ({
+      ...finding(COMPILE_RULES.refused, rel, `An installation refuses this flow: ${cutText(message)}`),
+      severity: "advisory",
+    }));
+    if (refusals.length > LISTED_FLOW_FAULTS) {
+      compile.push({ ...finding(COMPILE_RULES.refused, rel, `${refusals.length - LISTED_FLOW_FAULTS} more of these faults are not listed`), severity: "advisory" });
+    }
+    if (document === null || typeof document !== "object" || Array.isArray(document)) return compile;
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
     const atInstall = firstOfEach([
@@ -2272,7 +2284,7 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     if (texts.length > LISTED_FLOW_FAULTS) {
       unread.push({ ...finding(LLM_NEED_RULES.dataAsText, rel, `${texts.length - LISTED_FLOW_FAULTS} more places with data written as such a text are not listed`), severity: "advisory" });
     }
-    return [...refused, ...unread, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
+    return [...compile, ...refused, ...unread, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
 }
 

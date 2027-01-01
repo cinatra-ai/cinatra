@@ -12,6 +12,7 @@ import { packageTree } from "./package-files.mjs";
 import { contextPortFindings, fsAndEnvFindings, importFindings } from "./source-rules.mjs";
 import {
   AGENT_FLOW_RULES,
+  COMPILE_RULES,
   INPUT_STEP_RULES,
   AGENT_MANIFEST_RULES,
   CONNECTOR_SOURCE_RULES,
@@ -70,7 +71,7 @@ export const RULES_BY_PART = Object.freeze({
   hostPeerImport: Object.freeze([MANIFEST_SHAPE_RULES.hostPeerValueImport]),
   sdkCopy: Object.freeze([MANIFEST_SHAPE_RULES.sdkCopy]),
   // More than one code of a flow finding can have the same rule.
-  agentFlow: Object.freeze([...new Set(Object.values(AGENT_FLOW_RULES)), ...Object.values(INPUT_STEP_RULES), ...Object.values(LLM_NEED_RULES)]),
+  agentFlow: Object.freeze([...new Set(Object.values(AGENT_FLOW_RULES)), ...Object.values(INPUT_STEP_RULES), ...Object.values(LLM_NEED_RULES), ...Object.values(COMPILE_RULES)]),
   finished: Object.freeze(Object.values(FINISHED_PACKAGE_RULES)),
   source: Object.freeze(Object.values(SOURCE_RULES)),
   connectorSource: Object.freeze(Object.values(CONNECTOR_SOURCE_RULES)),
@@ -191,7 +192,7 @@ export function packageFindings(tree, pkg, options = {}) {
     ...checkManifest(tree, manifest, rules, { unusedRules }),
     ...checkManifestShape(pkg, regular, rules),
     ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
-    ...ifUsed("license", () => [...licenseDeclarationFindings(pkg, tree.paths, readText), ...licenseTextFindings(pkg, tree.paths, readText)]),
+    ...ifUsed("license", () => [...licenseDeclarationFindings(pkg, tree.paths, (rel) => tree.readBytes(rel)), ...licenseTextFindings(pkg, tree.paths, readText)]),
     ...checkAgentKindRoles(pkg),
     ...ifUsed("readme", () => readmeFindings(pkg, readText)),
     ...uiImportFindings(pkg, files.uiImports ?? code, readText),

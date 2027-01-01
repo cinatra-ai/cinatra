@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { MIT_TEXT } from "../../../packages/extensions/check/src/license-standard-texts.mjs";
 import { FIXES } from "../../../packages/extensions/check/src/result.mjs";
+import { compilableFlow, ENDS } from "./compilable-flow.mjs";
 
 // Tries the literal examples in the advice texts, and nothing else of them. A
 // row builds one package twice, with a wrong value and with the value its
@@ -9,8 +10,7 @@ import { FIXES } from "../../../packages/extensions/check/src/result.mjs";
 
 const config = "cinatra/config.json", oas = "cinatra/oas.json";
 /** A flow without a fault in its build; a row adds its own part. */
-const ENDS = { start: { component_type: "StartNode", id: "start" }, end: { component_type: "EndNode", id: "end" } };
-const FLOW = { component_type: "Flow", start_node: { $component_ref: "start" }, nodes: [], $referenced_components: ENDS };
+const FLOW = compilableFlow();
 const access = { formatVersion: 1, access: { scope: { default: "user" } } };
 const assistant = {
   formatVersion: 1,
@@ -79,7 +79,7 @@ same("artifact-descriptor-invalid", accepts, "{}", /such as (\{.*?\}) or \{/);
 same("artifact-descriptor-invalid", accepts, "{}", / or (\{[^.]*\})\. Remove/);
 // The flow states the same need, so that the entry does not differ from it.
 same("agent-llm-requirements-malformed", (v) => make("agent", { llmRequirements: [{ preferredProvider: v }] },
-  { [oas]: { ...FLOW, metadata: { cinatra: { llm: { preferredProvider: v } } } } }),
+  { [oas]: { ...FLOW, metadata: { cinatra: { type: "leaf", llm: { preferredProvider: v } } } } }),
   "Example AI", /a lowercase id like ([^)]+)\)/);
 
 // An agent with no flow definition: only the file under test can make it one.
@@ -128,13 +128,14 @@ const step = { component_type: "ApiNode", id: "ask", url: "{{CINATRA_BASE_URL}}/
 const modelStep = (place) => {
   const held = { [place === "nested" ? "$referenced_components" : place]: { ask: step } };
   const inner = { component_type: "Flow", nodes: [{ $component_ref: "ask" }], ...(place === "nested" ? held : {}) };
-  const nodes = [{ component_type: "AgentNode", id: "node", agent: inner }];
-  return make("agent", {}, { [oas]: { ...FLOW, nodes, ...(place === "nested" ? {} : { [place]: { ...ENDS, ...held[place] } }) } });
+  const components = { ...ENDS, node: { component_type: "AgentNode", id: "node", name: "node", agent: inner } };
+  const nodes = [...FLOW.nodes, { $component_ref: "node" }];
+  return make("agent", {}, { [oas]: { ...FLOW, nodes, $referenced_components: components, ...(place === "nested" ? {} : { [place]: { ...components, ...held[place] } }) } });
 };
 rows.push(["flow.model-step-not-read", "flow.model-step-not-read", modelStep, "nested",
   /into the (\$referenced_components) at the top of the file and reference it with \$component_ref\.$/]);
 
-const inputs = [{ title: "topic" }];
+const inputs = [{ title: "topic", type: "string" }];
 const start = { component_type: "StartNode", id: "start", inputs, metadata: { cinatra: { required: ["topic"] } } };
 const startStep = (place) => make("agent", {}, { [oas]: { ...FLOW, inputs, ...(place === "inline"
   ? { start_node: start }

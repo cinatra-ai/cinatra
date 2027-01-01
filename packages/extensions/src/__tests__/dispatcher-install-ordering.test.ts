@@ -73,6 +73,7 @@ vi.mock("../canonical-store", () => ({
 vi.mock("../lifecycle-primitive", () => ({
   installExtensionManifest: (...a: unknown[]) => installExtensionManifest(...(a as [Row])),
   transitionExtensionLifecycle: (...a: unknown[]) => transitionExtensionLifecycle(...(a as [])),
+  prepareArchivedExtensionUndo: async () => async () => {},
   // Mirror the REAL primitive's self-guard rather than delegating straight to the
   // writer: refuse a healthy/finalized row loudly (so a dispatcher misuse that
   // deletes a healthy row fails the test instead of being masked). A non-finalized
@@ -816,7 +817,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // to RE-REGISTER in-process — NOT a status-only flip. No new row was created.
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(fireExtensionActivate).toHaveBeenCalledWith("@v/n-connector", "org-1", "1.0.0");
-    // ownsRollback:false for a restore — a successful activation never deletes.
+    // A successful activation never deletes.
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
   });
 

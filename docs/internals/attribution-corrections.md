@@ -1479,3 +1479,23 @@ Claude-Session: https://claude.ai/code/session_01Mn2sc5sFxEnCD39LKd5qTj
 ```
 
 ---
+
+## Correction for `48b0184c2b5707af5cc313a11f73dd93ec4a86ac`
+
+```
+correction: truthful-attribution record for 48b0184c2
+
+The record on 48b0184c2 ("fix(audit): find an outward write of a model step without a tool list (#9169)")
+is incomplete: the model line of the independent reviewer whose two findings changed the code is
+missing. The findings were about where a tool name in a prompt ends, one with a non-ASCII digit and
+one with a numeric sign beside the name; the commits 0d39e58e and c5ccb190 of that pull request cure
+them. The corrected record has two model lines: the one the target already carries, for the builder,
+and the one of that reviewer. docs/internals/attribution-corrections.md does not write them out; they
+stand in the trailer block of the correction commit, which is the mechanical record. The verification
+lines come from the merge of this correction. The change itself is untouched — this corrects the
+RECORD only.
+
+Correction-for: 48b0184c2b5707af5cc313a11f73dd93ec4a86ac
+```
+
+---

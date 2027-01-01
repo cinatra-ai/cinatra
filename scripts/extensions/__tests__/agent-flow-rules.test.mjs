@@ -78,7 +78,8 @@ function pack(oas, { kind = "agent", rel = "cinatra/oas.json" } = {}) {
 }
 // The faults in the build of a flow have their own test, agent-flow-structure-rules.test.mjs,
 // and so have four groups that the small flows here break: agent-flow-written-rules.test.mjs.
-const BUILD = ["flow.reference-without-target", "flow.start-step-not-one"];
+// What the compile refuses has its own test too, flow-compile-refusals.test.mjs.
+const BUILD = ["flow.reference-without-target", "flow.start-step-not-one", "flow.compile-refused"];
 const GROUPS = ["flow.address-outside", "flow.model-step-without-agent-id", "flow.input-step-form", "flow.hidden-input-not-supplied"];
 const ofFlow = (findings) => findings.filter((f) => f.rule.startsWith("flow.") && ![...BUILD, ...GROUPS].includes(f.rule));
 const fromList = (files) => ofFlow(checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings);

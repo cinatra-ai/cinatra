@@ -31,6 +31,7 @@ type Row = {
 let rows: Row[] = [];
 const replaceRow = (id: string, state: string | null, over: Partial<Row>) => {
   rows = rows.map((r) => (r.id === id ? { ...r, ...over, ...(state ? { ["status"]: state } : {}) } : r));
+  return rows.find((r) => r.id === id);
 };
 
 const installExtensionManifest = vi.fn(async (row: Row) => {
@@ -59,7 +60,11 @@ vi.mock("../canonical-store", () => ({
   readEffectiveStatusByPackageNames: vi.fn(async () => new Map()),
 }));
 
+/** How the undo of a take-over goes in a test. */
+const undo = vi.hoisted(() => ({ failsWith: null as Error | null }));
+
 vi.mock("../lifecycle-primitive", () => ({
+  LifecycleTransitionError: class extends Error {},
   installExtensionManifest: (...a: unknown[]) => installExtensionManifest(...(a as [Row])),
   supersedeOrganizationRowsForWorkspaceInstall: vi.fn(async () => [] as string[]),
   transitionExtensionLifecycle: vi.fn(async (id: string, to: string) =>
@@ -72,6 +77,10 @@ vi.mock("../lifecycle-primitive", () => ({
   recordExtensionDependencies: vi.fn(async (id: string, dependencies: unknown[]) =>
     replaceRow(id, null, { dependencies }),
   ),
+  prepareArchivedExtensionUndo: vi.fn(async (row: Row) => async () => {
+    if (undo.failsWith) throw undo.failsWith;
+    replaceRow(row.id, "archived", row);
+  }),
   // Every install below finalizes, so the rollback path is never taken; the
   // stub exists so a regression that DID roll back would be visible as a
   // dropped row rather than an unmocked-import crash. It deliberately does not
@@ -125,6 +134,7 @@ const localRef = (over: Record<string, unknown> = {}) =>
   });
 
 beforeEach(() => {
+  undo.failsWith = null;
   extensionRegistry._resetForTesting();
   rows = [];
   vi.clearAllMocks();
@@ -384,6 +394,204 @@ describe("an upload over an archived row of the same package", () => {
     await expect(extensionRegistry.install("agent", corrected("0.1.1"), actor)).rejects.toThrow("no owner");
 
     expect(rows).toEqual([archived()]);
+  });
+});
+
+// The registry road reactivates the archived row too, so it owes the same undo.
+describe("a registry install over an archived row of the same package", () => {
+  const PACKAGE = "@acme/thing";
+  const archived = (): Row => ({
+    id: "iext_archived",
+    packageName: PACKAGE,
+    status: "archived",
+    ownerLevel: "organization",
+    ownerId: "org-1",
+    organizationId: "org-1",
+    version: "1.0.0",
+    source: { type: "verdaccio", packageName: PACKAGE, version: "1.0.0", integrity: "sha512-old", activeDigest: "old" },
+    dependencies: [{ packageName: "@acme/old-dep" }],
+  });
+  const newer = ref({ packageName: PACKAGE, version: "2.0.0" });
+  /** The host's pipeline: records the new version on the row, then answers. */
+  const pipelineAnswers = (answer: Record<string, unknown>) =>
+    fireExtensionActivate.mockImplementation(async (_pkg: string, _org: string | null, version: string) => {
+      statusInThePipeline.push(rows[0]?.status);
+      if (answer.finalized === true) {
+        replaceRow("iext_archived", null, {
+          version,
+          source: { ...archived().source, version, integrity: "sha512-new", activeDigest: "new" },
+          dependencies: [],
+        });
+      }
+      return answer;
+    });
+
+  /** The row's status each time the pipeline ran. */
+  let statusInThePipeline: unknown[];
+
+  beforeEach(() => {
+    statusInThePipeline = [];
+    rows = [archived()];
+  });
+
+  const failures = [
+    ["agent", "the pipeline refuses it", { finalized: false, activated: false, reason: "bad file" },
+      /did not finalize the store install pipeline \(bad file\)/],
+    ["connector", "the pipeline refuses it", { finalized: false, activated: false, reason: "bad file" },
+      /did not finalize the real-integrity pipeline \(bad file\)/],
+    ["agent", "no pipeline is wired", { activated: false, reason: "not wired" },
+      /could not run the store install pipeline \(not wired\)/],
+    ["connector", "no pipeline is wired", { activated: false, reason: "not wired" },
+      /could not hot-activate in-process \(not wired\)/],
+    ["connector", "it does not start", { finalized: true, activated: false, reason: "no start" },
+      /committed but could not activate[^]*no start/],
+    ["connector", "the update is rolled back",
+      { finalized: true, activated: false, rolledBack: true, rollbackComplete: true, reason: "went back" },
+      /did NOT take[^]*went back/],
+  ] as const;
+
+  it.each(failures)("puts the row of an archived %s back as it was when %s", async (kind, _when, answer, says) => {
+    pipelineAnswers(answer);
+    extensionRegistry.register(makeHandler(kind));
+
+    const outcome = await extensionRegistry.install(kind, newer, actor).catch((err: Error) => err);
+
+    expect(statusInThePipeline).toEqual(["active"]);
+    expect(String(outcome)).toMatch(says);
+    expect(rows).toEqual([archived()]);
+    expect(String(outcome)).not.toContain("remains active");
+    expect(String(outcome)).not.toContain("placeholder");
+  });
+
+  it.each([
+    ["agent", "install"],
+    ["agent", "update"],
+    ["connector", "install"],
+    ["connector", "update"],
+  ] as const)("does not report the %s as done when its record cannot be made live on %s", async (kind, op) => {
+    pipelineAnswers({ finalized: true, activated: true });
+    const { transitionExtensionLifecycle } = await import("../lifecycle-primitive");
+    vi.mocked(transitionExtensionLifecycle).mockRejectedValueOnce(new Error("the database did not answer"));
+    const handler = makeHandler(kind);
+    extensionRegistry.register(handler);
+
+    const outcome = await extensionRegistry[op](kind, newer, actor).then(() => "done", (err: Error) => err.message);
+
+    expect(outcome).toContain("the database did not answer");
+    expect(statusInThePipeline).toEqual([]);
+    expect(handler[op]).not.toHaveBeenCalled();
+    expect(rows).toEqual([archived()]);
+  });
+
+  it("puts back the record it took over when the next one cannot be made live", async () => {
+    const second = { ...archived(), id: "iext_second", version: "0.9.0" };
+    rows = [archived(), second];
+    pipelineAnswers({ finalized: true, activated: true });
+    const { transitionExtensionLifecycle } = await import("../lifecycle-primitive");
+    vi.mocked(transitionExtensionLifecycle)
+      .mockImplementationOnce(async (id: string) => replaceRow(id, "active", {}) as never)
+      .mockRejectedValueOnce(new Error("the database did not answer"));
+    extensionRegistry.register(makeHandler("agent"));
+
+    const outcome = await extensionRegistry.install("agent", newer, actor).then(() => "done", (err: Error) => err.message);
+
+    expect(outcome).toContain("the database did not answer");
+    expect(rows).toEqual([archived(), second]);
+  });
+
+  it("puts back a copy that came back when the main record is refused", async () => {
+    const copy = { ...archived(), id: "iext_copy", version: "0.9.0", isDefault: false };
+    rows = [copy, archived()];
+    const { transitionExtensionLifecycle, LifecycleTransitionError } = await import("../lifecycle-primitive");
+    vi.mocked(transitionExtensionLifecycle)
+      .mockImplementationOnce(async (id: string) => replaceRow(id, "active", {}) as never)
+      .mockRejectedValueOnce(new LifecycleTransitionError("ILLEGAL_TRANSITION", "the transition is refused"));
+    const handler = makeHandler("agent");
+    extensionRegistry.register(handler);
+
+    const outcome = await extensionRegistry.install("agent", newer, actor).then(() => "done", (err: Error) => err.message);
+
+    expect(outcome).toContain("its main version is archived and could not be brought back");
+    expect(handler.install).not.toHaveBeenCalled();
+    expect(rows).toEqual([copy, archived()]);
+  });
+
+  it("goes on with the main record when a copy is refused", async () => {
+    const copy = { ...archived(), id: "iext_copy", version: "0.9.0", isDefault: false };
+    rows = [archived(), copy];
+    pipelineAnswers({ finalized: true, activated: true });
+    const { transitionExtensionLifecycle, LifecycleTransitionError } = await import("../lifecycle-primitive");
+    vi.mocked(transitionExtensionLifecycle)
+      .mockImplementationOnce(async (id: string) => replaceRow(id, "active", {}) as never)
+      .mockRejectedValueOnce(new LifecycleTransitionError("ILLEGAL_TRANSITION", "the transition is refused"));
+    extensionRegistry.register(makeHandler("agent"));
+
+    await extensionRegistry.install("agent", newer, actor);
+
+    expect(rows).toMatchObject([{ id: "iext_archived", status: "active" }, copy]);
+  });
+
+  it("puts back the record it took over when the next one cannot be read", async () => {
+    const second = { ...archived(), id: "iext_second", version: "0.9.0" };
+    rows = [archived(), second];
+    pipelineAnswers({ finalized: true, activated: true });
+    const { prepareArchivedExtensionUndo } = await import("../lifecycle-primitive");
+    vi.mocked(prepareArchivedExtensionUndo)
+      .mockImplementationOnce(async (row) => async () => void replaceRow(row.id, "archived", row as never))
+      .mockRejectedValueOnce(new Error("the database did not answer"));
+    extensionRegistry.register(makeHandler("agent"));
+
+    const outcome = await extensionRegistry.install("agent", newer, actor).then(() => "done", (err: Error) => err.message);
+
+    expect(outcome).toContain("the database did not answer");
+    expect(rows).toEqual([archived(), second]);
+  });
+
+  it("names both reasons when a record cannot be made live and the one before it cannot be archived again", async () => {
+    rows = [archived(), { ...archived(), id: "iext_second", version: "0.9.0" }];
+    undo.failsWith = new Error("store down");
+    const { transitionExtensionLifecycle } = await import("../lifecycle-primitive");
+    vi.mocked(transitionExtensionLifecycle)
+      .mockImplementationOnce(async (id: string) => replaceRow(id, "active", {}) as never)
+      .mockRejectedValueOnce(new Error("the database did not answer"));
+    extensionRegistry.register(makeHandler("agent"));
+
+    const outcome = await extensionRegistry.install("agent", newer, actor).then(() => "done", (err: Error) => err.message);
+
+    expect(outcome).toMatch(/the database did not answer.*'iext_archived'.*could not be archived again \(store down\)/);
+  });
+
+  it("does not call the earlier record a placeholder to remove when it cannot be archived again", async () => {
+    undo.failsWith = new Error("store down");
+    pipelineAnswers({ finalized: false, activated: false, reason: "bad file" });
+    extensionRegistry.register(makeHandler("agent"));
+
+    const outcome = String(await extensionRegistry.install("agent", newer, actor).catch((err: Error) => err));
+
+    expect(outcome).toMatch(/record 'iext_archived'.*could not be archived again \(store down\).*do not remove it/);
+    expect(outcome).not.toContain("placeholder");
+  });
+
+  it.each([
+    ["agent", "install"],
+    ["agent", "update"],
+    ["connector", "install"],
+    ["connector", "update"],
+  ] as const)("puts the row of an archived %s back as it was when its handler fails on %s", async (kind, op) => {
+    pipelineAnswers({ finalized: true, activated: true });
+    const handler = makeHandler(kind);
+    const statusInTheHandler: unknown[] = [];
+    vi.mocked(handler[op]).mockImplementationOnce(async () => {
+      statusInTheHandler.push(rows[0]?.status);
+      throw new Error("not registered");
+    });
+    extensionRegistry.register(handler);
+
+    const outcome = await extensionRegistry[op](kind, newer, actor).catch((err: Error) => err);
+
+    expect(statusInTheHandler).toEqual(["active"]);
+    expect(rows).toEqual([archived()]);
+    expect(String(outcome)).toContain("not registered");
   });
 });
 
