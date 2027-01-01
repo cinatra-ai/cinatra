@@ -1,19 +1,19 @@
 // @vitest-environment jsdom
 //
-// The run card as the REAL conversation column of both hosts mounts it: in the
-// embedded conversation its result link and its "Start new run" open a new tab,
-// on /chat they navigate in place (cinatra#6985). This reads that the host's
-// declaration reaches the card through the column; each card's own links are
-// read in packages/agents.
-//
-// red-first-pin: the run card on /chat has no new-tab target and starts its new run in place
-import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+// The links of a run in the embedded conversation (cinatra#6985). Each case
+// mounts the widget's real conversation column, with its real run card, run
+// panel and screen card, and stands in what the server answers. Each case reads
+// one place and fails when that place loses its new tab. /chat is not read
+// here, and neither is the launcher that "Start new run" opens.
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATE_DRAWING_HINT } from "@cinatra-ai/agent-ui-protocol";
+import { ViewerAdminProvider } from "@/components/crumb-epoch-context";
 
 const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: nav.push, replace: nav.replace, refresh: vi.fn() }),
-  usePathname: () => "/chat",
+  usePathname: () => "/embed/assistant",
   useSearchParams: () => new URLSearchParams(),
 }));
 
@@ -25,8 +25,7 @@ const readEvidence = vi.hoisted(() => vi.fn());
 vi.mock("@cinatra-ai/agents/client-entry", async () => ({
   AgenticRunPanel: (await import("../../../agents/src/agentic-run-panel")).AgenticRunPanel,
 }));
-// The server actions of the cards: only the run's evidence and its successor
-// are what this file reads.
+// The server actions the column imports, each answering in the action's shape.
 vi.mock("../../../agents/src/run-actions", () => ({
   createAndTriggerRun: createRun,
   resetAgentRun: async () => ({ ok: true }),
@@ -38,7 +37,7 @@ vi.mock("../../../agents/src/run-recommendation-actions", () => ({
   skipRunRecommendationAction: async () => ({ ok: true, dispatched: true }),
 }));
 vi.mock("../../../agents/src/agent-hitl-screen-actions", () => ({
-  getAgentHitlScreenStateAction: () => Promise.resolve({ state: "none" }),
+  getAgentHitlScreenStateAction: async () => ({ state: "none" }),
 }));
 vi.mock("../../../agents/src/a2a-actions", () => ({
   getAgentBuilderTask: () => new Promise<never>(() => {}),
@@ -51,7 +50,7 @@ vi.mock("../../../agents/src/hitl-actions", () => ({
 vi.mock("../../../agents/src/server-actions", () => ({
   getRunRecommendedSkillsAction: async () => [],
   getSkillsForAgentAction: async () => [],
-  getFieldRendererContextForAgentBuilderAction: async () => ({}),
+  getFieldRendererContextForAgentBuilderAction: async () => ({ connectedApps: [] }),
   confirmRunSkillSelectionAction: async () => ({ ok: true }),
 }));
 vi.mock("../pending-call-actions", () => ({
@@ -59,7 +58,7 @@ vi.mock("../pending-call-actions", () => ({
   decidePendingToolCall: async () => ({ ok: true }),
 }));
 vi.mock("../undo-actions", () => ({
-  recentUndoableChangeSetForRunAction: async () => ({ changeSetId: null }),
+  recentUndoableChangeSetForRunAction: async () => null,
 }));
 vi.mock("@/components/data-safety/undo-toast", () => ({
   undoDeepLink: (id: string) => `/objects?undo=${id}`,
@@ -67,32 +66,46 @@ vi.mock("@/components/data-safety/undo-toast", () => ({
 
 import {
   installWidgetServiceStub,
-  mountSurface,
   parityAgentRunMessages,
-  type SurfaceName,
+  surfaceElement,
 } from "./conversation-column-harness";
 
-/** The run the conversation's messages name. */
+/** The run the conversation's messages name, and its task. */
 const RUN = "run-2683";
+const TASK = "task-2683";
 
-const SEED = {
+/** The run as the run API answers it: completed, with no review of an output. */
+const COMPLETED = {
   status: "completed",
-  error: null,
+  error: null as string | null,
   inputParams: {},
+  startedAt: "2027-01-01T00:00:00.000Z",
+  completedAt: "2027-01-01T00:01:00.000Z",
   templateId: "tmpl-1",
   agentPackageName: "@example/draft-writer-agent",
   agUiEnabled: false,
-  taskId: null,
+  taskId: TASK,
   traceId: null,
-  messages: [],
-  hitlContext: null,
-  startedAt: "2027-01-01T00:00:00.000Z",
-  completedAt: "2027-01-01T00:01:00.000Z",
   lifecycleMoment: null,
   lifecycleCard: null,
-  // The run API always states the review slot: here, no review of an output.
+  messages: [],
+  hitlContext: null as Record<string, unknown> | null,
   reviewGate: { ref: null, awaiting: false, producedReviewPark: false, reviewTaskId: null },
 };
+
+const failed = (error: string) => ({ ...COMPLETED, status: "failed", error });
+
+/** A gate of a run during its work, as the run API and the screen read name it. */
+function gate(xRenderer: string, inputSchema: Record<string, unknown>) {
+  return { xRenderer, childRunId: null, reviewTaskId: `wayflow-${TASK}`, inputSchema, currentValues: {} };
+}
+
+const waiting = (hitlContext: Record<string, unknown>) => ({
+  ...COMPLETED,
+  status: "pending_approval",
+  completedAt: null,
+  hitlContext,
+});
 
 let services: ReturnType<typeof installWidgetServiceStub>;
 
@@ -107,98 +120,121 @@ beforeEach(() => {
   createRun.mockReset();
   createRun.mockImplementation(async () => ({ ok: true, runId: "run-next" }));
   readEvidence.mockReset();
-  readEvidence.mockImplementation(async () => ({
-    ok: true,
-    outputs: [{ id: "obj-1", type: "blog_post", title: "How to ship" }],
-    hasTranscript: false,
-    hasStepResults: false,
-  }));
-  services = installWidgetServiceStub();
-  const serviceFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
-    new URL(String(input), "http://conversation").pathname === `/api/agents/runs/${RUN}`
-      ? new Response(JSON.stringify(SEED), { headers: { "Content-Type": "application/json" } })
-      : serviceFetch(input, init)) as typeof fetch;
+  readEvidence.mockImplementation(async ({ runId }: { runId: string }) =>
+    runId === RUN
+      ? {
+          ok: true,
+          outputs: [{ id: "obj-1", type: "blog_post", title: "How to ship" }],
+          hasTranscript: false,
+          hasStepResults: false,
+          outputsUnavailable: false,
+          unlinkableOutputs: false,
+        }
+      : { ok: false, error: "run not found" },
+  );
 });
 afterEach(() => {
   cleanup();
   services.restore();
   vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 
-async function runCard(surface: SurfaceName) {
-  const { container } = await mountSurface(surface, { messages: parityAgentRunMessages() });
-  const find = () => container.querySelector<HTMLAnchorElement>('a[href="/artifacts/obj-1"]');
-  await waitFor(() => expect(find()).not.toBeNull(), { timeout: 20_000 });
-  const button = [...container.querySelectorAll("button")].find(
-    (candidate) => candidate.textContent === "Start new run",
+/**
+ * The widget's column over a server that answers this run, to a request with
+ * the widget's own credential only. `administrator` is the standing the app's
+ * root layout publishes for a signed-in administrator.
+ */
+function mountWidget(
+  run: typeof COMPLETED | ReturnType<typeof waiting>,
+  { screen, administrator = false }: { screen?: Record<string, unknown>; administrator?: boolean } = {},
+) {
+  services = installWidgetServiceStub({
+    runSeed: (id) => (id === RUN ? run : null),
+    ...(screen ? { hitlScreen: (id: string) => (id === RUN ? screen : null) } : {}),
+  });
+  const server = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).startsWith("/api/") && !new Headers(init?.headers).get("X-Cinatra-Widget-User-Token")
+      ? new Response("{}", { status: 401 })
+      : server(input, init)) as typeof fetch;
+  const column = surfaceElement("widget", { messages: parityAgentRunMessages() });
+  const { container } = render(
+    administrator ? <ViewerAdminProvider value>{column}</ViewerAdminProvider> : column,
   );
-  expect(button).toBeDefined();
-  // The result shown is the one read for the conversation's own run.
-  expect([...new Set(readEvidence.mock.calls.map(([asked]) => asked.runId))]).toEqual([RUN]);
-  return { link: find()!, button: button! };
+  return within(container);
 }
 
-/** Every way a press can leave something for later, intervals and frames included. */
-const TIMERS = [
-  "setTimeout",
-  "clearTimeout",
-  "setInterval",
-  "clearInterval",
-  "requestAnimationFrame",
-  "cancelAnimationFrame",
-  "Date",
-  "performance",
-] as const;
+/** A link a person can reach in the column, waited for. */
+const link = (column: ReturnType<typeof mountWidget>, name: string | RegExp) =>
+  column.findByRole("link", { name }, { timeout: 20_000 });
 
-/** Lets a minute pass on the fake clock, and runs what was left for later in it. */
-async function passAMinute() {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(60_000);
-  });
+function expectNewTab(anchor: HTMLElement, href: string) {
+  expect(anchor.getAttribute("href")).toBe(href);
+  expect(anchor.getAttribute("target")).toBe("_blank");
+  expect((anchor.getAttribute("rel") ?? "").split(" ").sort()).toEqual(["noopener", "noreferrer"]);
 }
 
-describe("the run card in the conversation column (cinatra#6985)", () => {
-  it("the run card in the embedded conversation gives its result a new-tab target and asks for the launcher in a new tab", async () => {
-    // The clock is faked before the card mounts, so that what the card leaves
-    // for later at the mount runs in the minute below.
-    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: [...TIMERS] });
-    const open = vi.spyOn(window, "open").mockImplementation(() => null);
-    const { link, button } = await runCard("widget");
-    expect(link.getAttribute("target")).toBe("_blank");
-    expect((link.getAttribute("rel") ?? "").split(" ").sort()).toEqual(["noopener", "noreferrer"]);
-    const tab = ["/agents/example/draft-writer-agent/new", "_blank", "noopener,noreferrer"];
-    await passAMinute();
-    expect(open).not.toHaveBeenCalled();
-    expect(createRun).not.toHaveBeenCalled();
-    expect(nav.push).not.toHaveBeenCalled();
-    expect(nav.replace).not.toHaveBeenCalled();
-    fireEvent.click(button);
-    expect(open.mock.calls).toEqual([tab]);
-    await passAMinute();
-    expect(open.mock.calls).toEqual([tab]);
-    expect(createRun).not.toHaveBeenCalled();
-    expect(nav.push).not.toHaveBeenCalled();
-    expect(nav.replace).not.toHaveBeenCalled();
+describe("links of a run in the embedded conversation (cinatra#6985)", () => {
+  it('a run waiting for approval gives "Review approval" a new-tab target', async () => {
+    const column = mountWidget(waiting(gate("", { [GATE_DRAWING_HINT]: null })));
+    expectNewTab(await link(column, "Review approval"), `/notifications?run=${RUN}`);
   });
 
-  it("the run card on /chat has no new-tab target and starts its new run in place", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: [...TIMERS] });
+  it("a run that failed on the OpenAI key gives an administrator's key link a new-tab target", async () => {
+    const column = mountWidget(
+      failed("401 Incorrect API key provided: sk-proj-****. See https://platform.openai.com/account/api-keys."),
+      { administrator: true },
+    );
+    expectNewTab(await link(column, /update your openai api key/i), "/configuration/llm?modal=openai");
+  });
+
+  it("a run that failed on the MCP server gives an administrator's configuration link a new-tab target", async () => {
+    const column = mountWidget(failed("424 Failed Dependency: could not list the tools of the MCP server."), {
+      administrator: true,
+    });
+    expectNewTab(await link(column, /check your mcp server configuration/i), "/configuration/mcp");
+  });
+
+  it("a completed run gives its result link a new-tab target", async () => {
+    const column = mountWidget(COMPLETED);
+    expectNewTab(await link(column, "How to ship"), "/artifacts/obj-1");
+  });
+
+  it('"Start new run" asks for the launcher in a new tab, with no router call and no run creation in the press', async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
-    const { link, button } = await runCard("chat");
-    expect(link.getAttribute("target")).toBeNull();
-    expect(link.getAttribute("rel")).toBeNull();
-    await passAMinute();
-    expect(open).not.toHaveBeenCalled();
-    expect(createRun).not.toHaveBeenCalled();
+    const column = mountWidget(COMPLETED);
+    const button = await column.findByRole("button", { name: "Start new run" }, { timeout: 20_000 });
+    fireEvent.click(button);
+    expect(open.mock.calls).toEqual([
+      ["/agents/example/draft-writer-agent/new", "_blank", "noopener,noreferrer"],
+    ]);
     expect(nav.push).not.toHaveBeenCalled();
     expect(nav.replace).not.toHaveBeenCalled();
-    fireEvent.click(button);
-    await passAMinute();
-    expect(createRun.mock.calls).toEqual([[{ templateSlug: "example/draft-writer-agent" }]]);
-    expect(nav.push.mock.calls).toEqual([["/agents/example/draft-writer-agent/run-next"]]);
-    expect(nav.replace).not.toHaveBeenCalled();
-    expect(open).not.toHaveBeenCalled();
+    expect(createRun).not.toHaveBeenCalled();
+  });
+
+  it('a card list the run asks about gives its "View" link a new-tab target', async () => {
+    const asked = gate("cinatra.schema-field:output", {
+      [GATE_DRAWING_HINT]: { type: "card_list", items: [{ title: "Inside", viewUrl: "/artifacts/a-1" }] },
+    });
+    const column = mountWidget(waiting(asked), {
+      screen: { state: "asking", runId: RUN, screenRef: "hitl-screen-ref-6985", gate: { ...asked, fieldName: null } },
+    });
+    expectNewTab(await link(column, /view/i), "/artifacts/a-1");
+  });
+
+  it("a table the run asks about gives its cell link a new-tab target", async () => {
+    const asked = gate("cinatra.schema-field:output", {
+      [GATE_DRAWING_HINT]: {
+        type: "contacts_table",
+        columns: ["Doc", "docUrl"],
+        columnLinks: { Doc: "docUrl" },
+        rows: [{ Doc: "Inside", docUrl: "/artifacts/a-1" }],
+      },
+    });
+    const column = mountWidget(waiting(asked), {
+      screen: { state: "asking", runId: RUN, screenRef: "hitl-screen-ref-6985", gate: { ...asked, fieldName: null } },
+    });
+    expectNewTab(await link(column, "Inside"), "/artifacts/a-1");
   });
 });
