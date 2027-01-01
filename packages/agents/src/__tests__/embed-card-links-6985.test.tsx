@@ -3,16 +3,17 @@
 // The cards of the embedded conversation open app pages in a new tab; on /chat
 // they navigate in place, as before (cinatra#6985). The cards are mounted under
 // the declaration each host makes: the widget's broker declaration, and the
-// cookie declaration of /chat.
+// cookie declaration of /chat. The link cases read each rendered link and press
+// none; the cases of "Start new run" press the button.
 //
-// red-first-pin: /chat keeps "Review approval" in place
-// red-first-pin: /chat keeps the OpenAI key link in place
-// red-first-pin: /chat keeps the server configuration link in place
-// red-first-pin: /chat keeps the result link in place
+// red-first-pin: /chat gives "Review approval" no new-tab target
+// red-first-pin: /chat gives the OpenAI key link no new-tab target
+// red-first-pin: /chat gives the server configuration link no new-tab target
+// red-first-pin: /chat gives the result link no new-tab target
 // red-first-pin: /chat opens the new run in place
 // red-first-pin: /chat opens the launcher of a scoped run in place
-// red-first-pin: /chat keeps a "View" link to an app path in place
-// red-first-pin: /chat keeps a table cell link to an app path in place
+// red-first-pin: /chat gives a "View" link to an app path no new-tab target
+// red-first-pin: /chat gives a table cell link to an app path no new-tab target
 import React, { type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -167,12 +168,12 @@ function pressStartNewRun() {
   fireEvent.click(screen.getByRole("button", { name: "Start new run" }));
 }
 
-/** Runs what a press left for later, so that "nothing happened" can be read. */
-async function settle() {
-  await act(() => new Promise<void>((done) => setTimeout(done, 0)));
+/** Lets time pass on the fake clock, and runs what was left for later in it. */
+async function pass(ms: number) {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
-/** All that a press of "Start new run" can do, each read exactly. */
+/** The tabs asked for, the runs created and the router calls, each read exactly. */
 function expectDone(
   open: { mock: { calls: unknown[][] } },
   { opened = [], created = [], pushed = [] }: { opened?: unknown[][]; created?: unknown[][]; pushed?: unknown[][] },
@@ -195,115 +196,130 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 const NEW_RUN = `/agents/${AGENT}/run%20next`;
 const LAUNCHER = `/teams/t-1/agents/${AGENT}/new`;
 
 describe("cards of the embedded conversation (cinatra#6985)", () => {
-  it('opens "Review approval" in a new tab in the embedded conversation', async () => {
+  it('gives "Review approval" a new-tab target in the embedded conversation', async () => {
     render(inEmbed(waitingRun()));
     const link = await screen.findByRole("link", { name: "Review approval" });
     expectNewTab(link, "/notifications?run=run-6985");
   });
 
-  it('/chat keeps "Review approval" in place', async () => {
+  it('/chat gives "Review approval" no new-tab target', async () => {
     render(onChat(waitingRun()));
     const link = await screen.findByRole("link", { name: "Review approval" });
     expectInPlace(link, "/notifications?run=run-6985");
   });
 
-  it("opens the OpenAI key link in a new tab in the embedded conversation", () => {
+  it("gives the OpenAI key link a new-tab target in the embedded conversation", () => {
     render(inEmbed(failedRun(KEY_ERROR)));
     const link = screen.getByRole("link", { name: /update your openai api key/i });
     expectNewTab(link, "/configuration/llm?modal=openai");
   });
 
-  it("/chat keeps the OpenAI key link in place", () => {
+  it("/chat gives the OpenAI key link no new-tab target", () => {
     render(onChat(failedRun(KEY_ERROR)));
     const link = screen.getByRole("link", { name: /update your openai api key/i });
     expectInPlace(link, "/configuration/llm?modal=openai");
   });
 
-  it("opens the server configuration link in a new tab in the embedded conversation", () => {
+  it("gives the server configuration link a new-tab target in the embedded conversation", () => {
     render(inEmbed(failedRun(MCP_ERROR)));
     const link = screen.getByRole("link", { name: /check your mcp server configuration/i });
     expectNewTab(link, "/configuration/mcp");
   });
 
-  it("/chat keeps the server configuration link in place", () => {
+  it("/chat gives the server configuration link no new-tab target", () => {
     render(onChat(failedRun(MCP_ERROR)));
     const link = screen.getByRole("link", { name: /check your mcp server configuration/i });
     expectInPlace(link, "/configuration/mcp");
   });
 
-  it("opens the result link in a new tab in the embedded conversation", () => {
+  it("gives the result link a new-tab target in the embedded conversation", () => {
     render(inEmbed(completedRun()));
     expectNewTab(screen.getByRole("link", { name: "How to ship" }), "/artifacts/obj-1");
   });
 
-  it("/chat keeps the result link in place", () => {
+  it("/chat gives the result link no new-tab target", () => {
     render(onChat(completedRun()));
     expectInPlace(screen.getByRole("link", { name: "How to ship" }), "/artifacts/obj-1");
   });
 
   it("asks for the launcher in a new tab in the press itself, and creates no run here", async () => {
+    vi.useFakeTimers();
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(inEmbed(<StartNewRunButton agentId={AGENT} />));
+    await pass(60_000);
+    expectDone(open, {});
     pressStartNewRun();
     // Asked for in the press itself, before anything is awaited, or the browser
     // blocks it; "noopener" so the new tab has no handle on the conversation.
     expect(open.mock.calls).toEqual([newTabOn(`/agents/${AGENT}/new`)]);
-    // Nothing is created or navigated here, so a blocked tab leaves no run
-    // behind. The run is the launcher's at that address, which this case does
-    // not drive.
-    await settle();
+    // No run is created here and the router is not asked to move, so a blocked
+    // tab leaves no run behind. The run is the launcher's at that address, which
+    // this case does not drive.
+    await pass(60_000);
     expectDone(open, { opened: [newTabOn(`/agents/${AGENT}/new`)] });
   });
 
   it("asks for no second tab 999 ms after the press that opened one, and for one at 1000 ms", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
-    const clock = vi.spyOn(performance, "now").mockReturnValue(5_000);
     const tab = newTabOn(`/agents/${AGENT}/new`);
     render(inEmbed(<StartNewRunButton agentId={AGENT} />));
+    expectDone(open, {});
     pressStartNewRun();
-    // Every tab that opens starts a run of its own.
-    clock.mockReturnValue(5_999);
-    pressStartNewRun();
-    await settle();
     expectDone(open, { opened: [tab] });
-    clock.mockReturnValue(6_000);
+    // Every tab that opens starts a run of its own.
+    await pass(999);
     pressStartNewRun();
-    await settle();
+    expectDone(open, { opened: [tab] });
+    await pass(1);
+    expectDone(open, { opened: [tab] });
+    pressStartNewRun();
+    await pass(60_000);
     expectDone(open, { opened: [tab, tab] });
   });
 
   it("/chat opens the new run in place", async () => {
+    vi.useFakeTimers();
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(onChat(<StartNewRunButton agentId={AGENT} />));
+    await pass(60_000);
+    expectDone(open, {});
     pressStartNewRun();
-    await settle();
+    await pass(60_000);
     expectDone(open, { created: [[{ templateSlug: AGENT }]], pushed: [[NEW_RUN]] });
   });
 
   it("asks for the launcher of a scoped run in a new tab in the embedded conversation", async () => {
+    vi.useFakeTimers();
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(inEmbed(<StartNewRunButton agentId={AGENT} launchBase="/teams/t-1" />));
+    await pass(60_000);
+    expectDone(open, {});
     pressStartNewRun();
     expect(open.mock.calls).toEqual([newTabOn(LAUNCHER)]);
-    await settle();
+    await pass(60_000);
     expectDone(open, { opened: [newTabOn(LAUNCHER)] });
   });
 
   it("/chat opens the launcher of a scoped run in place", async () => {
+    vi.useFakeTimers();
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(onChat(<StartNewRunButton agentId={AGENT} launchBase="/teams/t-1" />));
+    await pass(60_000);
+    expectDone(open, {});
     pressStartNewRun();
-    await settle();
+    await pass(60_000);
     expectDone(open, { pushed: [[LAUNCHER]] });
   });
 
-  it('opens a "View" link to an app path in a new tab in the embedded conversation', () => {
+  it('gives a "View" link to an app path a new-tab target in the embedded conversation', () => {
     render(inEmbed(<CardListRenderer hint={CARDS} />));
     const [inside, outside] = screen.getAllByRole("link", { name: /view/i });
     expectNewTab(inside!, "/artifacts/a-1");
@@ -313,14 +329,14 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
     expect(outside!.querySelector("svg")).not.toBeNull();
   });
 
-  it('/chat keeps a "View" link to an app path in place', () => {
+  it('/chat gives a "View" link to an app path no new-tab target', () => {
     render(onChat(<CardListRenderer hint={CARDS} />));
     const [inside, outside] = screen.getAllByRole("link", { name: /view/i });
     expectInPlace(inside!, "/artifacts/a-1");
     expectNewTab(outside!, "https://example.com/doc");
   });
 
-  it("opens a table cell link to an app path in a new tab in the embedded conversation", () => {
+  it("gives a table cell link to an app path a new-tab target in the embedded conversation", () => {
     render(inEmbed(<TableRenderer hint={TABLE} />));
     const inside = screen.getByRole("link", { name: "Inside" });
     expectNewTab(inside, "/artifacts/a-1");
@@ -328,7 +344,7 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
     expectNewTab(screen.getByRole("link", { name: "Outside" }), "https://example.com/doc");
   });
 
-  it("/chat keeps a table cell link to an app path in place", () => {
+  it("/chat gives a table cell link to an app path no new-tab target", () => {
     render(onChat(<TableRenderer hint={TABLE} />));
     expectInPlace(screen.getByRole("link", { name: "Inside" }), "/artifacts/a-1");
     expectNewTab(screen.getByRole("link", { name: "Outside" }), "https://example.com/doc");

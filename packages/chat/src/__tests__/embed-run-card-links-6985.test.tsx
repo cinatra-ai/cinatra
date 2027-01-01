@@ -6,7 +6,7 @@
 // declaration reaches the card through the column; each card's own links are
 // read in packages/agents.
 //
-// red-first-pin: the run card on /chat stays in place
+// red-first-pin: the run card on /chat has no new-tab target and starts its new run in place
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -118,6 +118,7 @@ afterEach(() => {
   cleanup();
   services.restore();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 async function runCard(surface: SurfaceName) {
@@ -133,34 +134,43 @@ async function runCard(surface: SurfaceName) {
   return { link: find()!, button: button! };
 }
 
+/** Lets a minute pass on the fake clock, and runs what was left for later in it. */
+async function passAMinute() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+  });
+}
+
 describe("the run card in the conversation column (cinatra#6985)", () => {
-  it("the run card in the embedded conversation opens its result in a new tab and asks for the launcher in one", async () => {
+  it("the run card in the embedded conversation gives its result a new-tab target and asks for the launcher in a new tab", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const { link, button } = await runCard("widget");
     expect(link.getAttribute("target")).toBe("_blank");
-    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
-    await act(async () => {
-      fireEvent.click(button);
-      // Let what the press left for later run before "nothing" is read.
-      await new Promise<void>((done) => setTimeout(done, 0));
-    });
-    expect(open.mock.calls).toEqual([
-      ["/agents/example/draft-writer-agent/new", "_blank", "noopener,noreferrer"],
-    ]);
+    expect((link.getAttribute("rel") ?? "").split(" ").sort()).toEqual(["noopener", "noreferrer"]);
+    const tab = ["/agents/example/draft-writer-agent/new", "_blank", "noopener,noreferrer"];
+    vi.useFakeTimers();
+    await passAMinute();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(open.mock.calls).toEqual([tab]);
+    await passAMinute();
+    expect(open.mock.calls).toEqual([tab]);
     expect(createRun).not.toHaveBeenCalled();
     expect(nav.push).not.toHaveBeenCalled();
     expect(nav.replace).not.toHaveBeenCalled();
   });
 
-  it("the run card on /chat stays in place", async () => {
+  it("the run card on /chat has no new-tab target and starts its new run in place", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const { link, button } = await runCard("chat");
     expect(link.getAttribute("target")).toBeNull();
     expect(link.getAttribute("rel")).toBeNull();
-    await act(async () => {
-      fireEvent.click(button);
-      await new Promise<void>((done) => setTimeout(done, 0));
-    });
+    vi.useFakeTimers();
+    await passAMinute();
+    expect(createRun).not.toHaveBeenCalled();
+    expect(nav.push).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await passAMinute();
     expect(createRun.mock.calls).toEqual([[{ templateSlug: "example/draft-writer-agent" }]]);
     expect(nav.push.mock.calls).toEqual([["/agents/example/draft-writer-agent/run-next"]]);
     expect(nav.replace).not.toHaveBeenCalled();
