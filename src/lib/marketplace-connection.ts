@@ -100,7 +100,11 @@ async function alone<T>(operation: (lease: Lease) => Promise<T>, busy: () => T):
     },
   };
   try {
-    return await operation(lease);
+    const answer = await operation(lease);
+    // Also an answer that wrote nothing at its end is given only while the lease
+    // is held.
+    lease.assertHeld();
+    return answer;
   } catch (error) {
     if (error instanceof LeaseLost) return busy();
     throw error;
@@ -389,16 +393,11 @@ async function refreshAlone(lease: Lease): Promise<MarketplaceConnectionStatus> 
   await activatePendingKey(lease);
   await endListedKeys(lease);
   const record = readStored();
-  // An answer that writes nothing is given only while the lease is held too.
-  const unwritten = (status: MarketplaceConnectionStatus) => {
-    lease.assertHeld();
-    return status;
-  };
-  if (!record?.active) return unwritten(statusOf(record));
+  if (!record?.active) return statusOf(record);
   const answer = await readConnection(openKey(record.active));
   if (!answer.ok && !isOver(answer)) {
     // Not reached, or refused while the account is staff: the key stays.
-    return unwritten({ status: isStaff(answer) ? "staff_account" : "unreachable", connection: details(record.active) });
+    return { status: isStaff(answer) ? "staff_account" : "unreachable", connection: details(record.active) };
   }
   const next = { ...record, active: answer.ok ? { ...onlyKey(record.active), ...answer.data } : null };
   lease.write(CONNECTION_KEY, next);

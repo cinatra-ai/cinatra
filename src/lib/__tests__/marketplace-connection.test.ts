@@ -1048,6 +1048,14 @@ it("a refresh that lost its lease while it waited says so also when it has nothi
   expect(await refreshAnswer()).toEqual([409, { reason: "busy" }]);
 });
 
+it("a callback taken over while its activation stays unanswered says busy", async () => {
+  market.faults.activate = ["lost-before", "lost-after"];
+  market.duringActivate = async () => {
+    db.rows.set(LEASE_KEY, JSON.stringify({ token: "another", until: Date.now() + 60_000 }));
+  };
+  expect((await connect()).outcome).toBe("busy");
+});
+
 describe("refreshing a connection", () => {
   it.each<[string, Fault]>([
     ["cannot be reached", "lost-before"],
