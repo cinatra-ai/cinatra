@@ -636,7 +636,7 @@ import {
   gateNodeClaimForm,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
-import { assertNoOpenPublishDecision, holdRunAtPublishGate, recordStopForHeldCalls, StopNotRecordedError } from "./publish-decision-actions";
+import { assertNoOpenPublishDecision, holdRunAtPublishGate, recordStopForHeldCalls, recordStopLater, StopNotRecordedError, type UnrecordedStop } from "./publish-decision-actions";
 // cinatra#2566 — the lifecycle card REF CODEC only (node:crypto + the app
 // secret). Deliberately NOT the refetch resolver: importing that here would pull
 // the review-gate + verification store graph into the run executor to mint one
@@ -1094,6 +1094,8 @@ export type ProducedReviewRecovery = {
   stepResults?: unknown[];
   /** cinatra#6469: the attempt whose end this is. The later try changes only a run that still runs under it. */
   attempt?: OwingAttempt;
+  /** cinatra#6469: the stop for held calls that is not recorded: the later try records it, or ends the run in its place. */
+  stop?: UnrecordedStop;
 };
 
 /** cinatra#6469: an execution attempt and, when an answer owed the end, the task the run took from that answer. */
@@ -1127,14 +1129,16 @@ export class ProducedReviewHoldUnpersistedError extends Error {
     chain?: string;
     nextPark?: number;
     delayMs?: number;
+    cause?: unknown;
   }) {
     const delayMs = args.delayMs ?? PRODUCED_REVIEW_HOLD_RETRY_DELAY_MS;
     super(
-      `run ${args.runId}: the produced-output review hold could not be recorded — ` +
+      `run ${args.runId}: ${args.recovery.stop ? "the stop for held calls" : "the produced-output review hold"} could not be recorded — ` +
         `the run keeps its non-terminal status and ` +
         (args.delivered
           ? `the terminal write it still owes is queued for delivery in ${delayMs}ms`
           : `the terminal write it still owes could NOT be queued — it needs an operator`),
+      { cause: args.cause },
     );
     this.name = "ProducedReviewHoldUnpersistedError";
     this.runId = args.runId;
@@ -1290,7 +1294,7 @@ function markCutError(kept: string, totalBytes: number): string {
  * and the step results go whole, because they are the unbounded parts and the
  * run's row already holds them.
  */
-function boundedProducedReviewFallback(withheld: WithheldTerminalWrite, of: Pick<ProducedReviewRecovery, "attempt">): {
+function boundedProducedReviewFallback(withheld: WithheldTerminalWrite, of: Pick<ProducedReviewRecovery, "attempt" | "stop">): {
   recovery: ProducedReviewRecovery;
   bytes: number;
 } {
@@ -1345,9 +1349,9 @@ function buildProducedReviewRecovery(
   runId: string,
   withheld: WithheldTerminalWrite,
   stepResults: readonly unknown[],
-  attempt: OwingAttempt | undefined,
+  owes: Pick<ProducedReviewRecovery, "attempt" | "stop">,
 ): ProducedReviewRecovery {
-  const of = attempt ? { attempt } : {};
+  const of = { ...(owes.attempt ? { attempt: owes.attempt } : {}), ...(owes.stop ? { stop: owes.stop } : {}) };
   const full: ProducedReviewRecovery = {
     withheld,
     ...of,
@@ -1486,11 +1490,13 @@ async function unpersistedHoldSentinel(
     withheld: WithheldTerminalWrite;
     stepResults: readonly unknown[];
     attempt?: OwingAttempt;
+    stop?: UnrecordedStop;
     holdPark?: number;
     holdChain?: string;
+    cause?: unknown;
   },
 ): Promise<ProducedReviewHoldUnpersistedError> {
-  const recovery = buildProducedReviewRecovery(runId, args.withheld, args.stepResults, args.attempt);
+  const recovery = buildProducedReviewRecovery(runId, args.withheld, args.stepResults, args);
   const park = args.holdPark ?? 0;
   const chain = args.holdChain ?? randomUUID();
   const outcome = await deliverProducedReviewRecovery({ runId, recovery, park, chain });
@@ -1501,7 +1507,21 @@ async function unpersistedHoldSentinel(
     capped: outcome.capped,
     chain,
     nextPark: park + 1,
+    cause: args.cause,
   });
+}
+
+/** cinatra#6469: the first report of a stop for held calls, or a later try of it. Tells the log the end the run got in its place. */
+async function recordStopOrTryLater(args: { runId: string; attemptId: string | null; attemptGeneration: number; holdPark?: number; holdChain?: string }, record: () => Promise<string | null>): Promise<void> {
+  const { runId, attemptId, attemptGeneration, holdPark, holdChain } = args;
+  let error: string | null;
+  try {
+    error = await record();
+  } catch (err) {
+    if (!(err instanceof StopNotRecordedError)) throw err;
+    throw await unpersistedHoldSentinel(runId, { withheld: { status: "failed" }, stepResults: [], attempt: { executionAttemptId: attemptId }, stop: err.stop, holdPark, holdChain, cause: err });
+  }
+  if (error) await announceFailedEnd({ runId, error, attemptGeneration });
 }
 
 /**
@@ -1535,6 +1555,12 @@ export async function recoverProducedReviewHold(args: {
   if (attempt && run.status !== "running" && !waits) {
     console.log(`[produced-review-hold] run=${runId} is ${run.status} now — the later try of its attempt has nothing to do`);
     return;
+  }
+  const { stop } = recovery;
+  if (stop) {
+    const attemptId = attempt?.executionAttemptId ?? null;
+    return recordStopOrTryLater({ runId, attemptId, attemptGeneration: stop.attemptGeneration, holdPark: args.park, holdChain: args.chain },
+      () => recordStopLater({ run: { id: runId, orgId: run.orgId }, stop, attemptId, authority: authority! }));
   }
   const fence = !attempt ? {}
     : waits ? { waitGeneration: run.pauseGeneration }
@@ -2475,9 +2501,8 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   const history = Array.isArray(told.history) ? told.history as ReadonlyArray<GateNodeHistoryMessage> : [];
   if (attemptGeneration !== undefined && [...history, told.status?.message as GateNodeHistoryMessage | undefined]
     .some((message) => gateNodeClaimForm(rawGateNodeClaim(message)) === "h1")) {
-    const error = await recordStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, attemptId: args.attemptId, leg: args.leg ?? run.executionLeg ?? 0, authority });
-    if (error) await announceFailedEnd({ runId, error, attemptGeneration });
-    return;
+    return recordStopOrTryLater({ runId, attemptId: args.attemptId ?? null, attemptGeneration },
+      () => recordStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, attemptId: args.attemptId, leg: args.leg ?? run.executionLeg ?? 0, authority }));
   }
   let receiptNotStored = false;
   let fromBeforeRetry = false;
@@ -5848,8 +5873,7 @@ async function runAgentBuilderExecutionJobInner(
       // no terminal status may be written for this run yet. Re-throwing keeps
       // the attempt a retryable failure instead of converting it into the
       // `failed` write the hold exists to prevent.
-      // cinatra#6469: the same for a stop for held calls of which neither the stop nor the end of the run could be written: the run still stands as its dispatch left it.
-      if (err instanceof ProducedReviewHoldUnpersistedError || err instanceof StopNotRecordedError) throw err;
+      if (err instanceof ProducedReviewHoldUnpersistedError) throw err;
       const runError = describeWayflowDispatchError(err, wayflowUrl, {
         // Read here (the single I/O point) and threaded in: the guidance
         // must match what THIS install recorded, not assume every install

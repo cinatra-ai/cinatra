@@ -17,19 +17,16 @@
 // migration error for THAT directory. A later directory is never consulted.
 // An old file is never read.
 //
-// It also holds the two values a definition must declare that the compiler and
-// the CI check (scripts/ci-validate-agents.mjs) both read. That check runs under
-// plain node with nothing installed and imports this file as it is, so keep it
-// to node: imports and to types that node can strip.
+// It also gives out the two values a definition must declare that the compiler
+// and the CI check (scripts/ci-validate-agents.mjs) both read; they stand in the
+// common extension check, in a module without imports of its own. That check
+// runs under plain node with nothing installed and imports this file as it is, so
+// keep it to node: imports, to types that node can strip, and to such modules.
 
 import { existsSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
-/** The one `agentspec_version` the compiler accepts. */
-export const OAS_AGENTSPEC_VERSION = "26.1.0";
-
-/** The values the compiler accepts for a Flow's `metadata.cinatra.type`. */
-export const OAS_CINATRA_TYPES = ["orchestrator", "leaf", "node", "flow"] as const;
+export { OAS_AGENTSPEC_VERSION, OAS_CINATRA_TYPES } from "../../extensions/check/src/agent-flow.mjs";
 
 export type AgentDefinitionLookup =
   | { kind: "oas"; path: string; rootDir: string }

@@ -1035,9 +1035,21 @@ export async function getAssignedSkillIdsForAgent(
   // by whatever the confirming actor happens to belong to today.
   let customScopeRows: AssignedSkillScopeRow[] = [];
   let systemGlobalIds: string[] = [];
+  let installed: PersistedAgent[] | undefined;
   if (actor) {
-    try {
-      const customRows = await readCustomSkillAssignmentsForAgent(agentId, {
+    installed = await readAgentsForSkillMatching({ throwOnError: true }).catch((err) => {
+      // Without the installed agents no second name is known.
+      console.warn("[agents-store] installed agents unreadable; assignments read under one name", { agent: agentId }, err);
+      return undefined;
+    });
+    const full = agentId.includes("/");
+    const short = full ? installed?.find((a) => a.packageId === agentId)?.id : agentId;
+    const matches = installed?.filter((a) => a.id === short);
+    const other = matches?.length === 1 ? (full ? short : matches[0].packageId) : undefined;
+    const unique = new Map<string, AssignedSkillScopeRow>();
+    for (const name of new Set([agentId, other])) {
+      if (name === undefined) continue;
+      const filter = {
         principalId: scopeChain.snapshot.originatingHumanUserId ?? "",
         teamIds: [...(scopeChain.snapshot.teamIds ?? [])],
         projectIds: scopeChain.snapshot.projectId ? [scopeChain.snapshot.projectId] : [],
@@ -1052,27 +1064,23 @@ export async function getAssignedSkillIdsForAgent(
         // evidence at all, so the layer is refused rather than granted for
         // having an actor object.
         includeWorkspace: (scopeChain.snapshot.orgId ?? "") !== "",
-      });
-      // The rows carry their scope as an OWNER tuple; the chain places rows by
-      // (scopeKind, scopeId). Same tuple, two names, translated here, once,
-      // rather than teaching the pure chain a second vocabulary. A workspace row
-      // carries a marker id that means nothing to the chain, so it is dropped:
-      // the workspace layer is matched by KIND.
-      customScopeRows = customRows.map((row) => ({
-        skillId: row.skillId,
-        scopeKind: row.ownerType,
-        scopeId: row.ownerType === "workspace" ? "" : row.ownerId,
-      }));
-    } catch (err) {
-      // Log instead of swallowing silently. Operators
-      // need this signal to diagnose partial outages where the assignment
-      // table is unreadable but the catalog still resolves.
-      console.warn(
-        `[agents-store] readCustomSkillAssignmentsForAgent failed (agent=${agentId}):`,
-        err,
-      );
-      customScopeRows = [];
+      };
+      try {
+        for (const row of await readCustomSkillAssignmentsForAgent(name, filter)) {
+          const key = JSON.stringify([row.skillId, row.ownerType, row.ownerId]);
+          unique.set(key, {
+            skillId: row.skillId,
+            scopeKind: row.ownerType,
+            scopeId: row.ownerType === "workspace" ? "" : row.ownerId,
+          });
+        }
+      } catch (err) {
+        console.warn("[agents-store] readCustomSkillAssignmentsForAgent failed", { agent: name }, err);
+      }
     }
+    customScopeRows = [...unique.values()].sort((a, b) =>
+      a.skillId < b.skillId ? -1 : a.skillId > b.skillId ? 1 : 0,
+    );
     try {
       systemGlobalIds = (await readSystemGlobalSkillIdsForAgent(agentId)) ?? [];
     } catch (err) {
@@ -1115,7 +1123,7 @@ export async function getAssignedSkillIdsForAgent(
     // and skill_matches lookups miss rows keyed by packageId.
     [catalog, agents] = await Promise.all([
       (options.snapshot ? readSkillsCatalogSnapshot() : readSkillsCatalog()) as Promise<typeof catalog>,
-      readAgentsForSkillMatching(),
+      installed ?? readAgentsForSkillMatching(),
     ]);
   } catch (err) {
     console.warn(
@@ -1128,12 +1136,8 @@ export async function getAssignedSkillIdsForAgent(
     //
     // The DIRECTLY ASSIGNED tier (cinatra#2347, epic #2345) is loaded here too.
     // Before, this return emitted only globals + custom assignments, so an
-    // admin's explicit assignment silently vanished for the whole duration of a
-    // catalog blip — the one tier a human configured by hand. The tier resolves
-    // the agent itself (no population survived the failed Promise.all above) and
-    // is fail-closed end to end: a read error, a revalidation throw or an
-    // unresolvable reference yields the EMPTY set and the run still proceeds.
-    const degradedTier = await resolveAssignedSkillTier(agentId, null, {
+    // admin's explicit assignment silently vanished during a catalog outage.
+    const degradedTier = await resolveAssignedSkillTier(agentId, installed ?? null, {
       runScope: deliveryScope,
       customScopeRows,
     });
@@ -1151,12 +1155,10 @@ export async function getAssignedSkillIdsForAgent(
 
   // Resolve the input `agentId` (slug OR packageId) to the canonical
   // packageId used by skill_matches.
-  const npmSuffix = agentId.includes("/")
-    ? agentId.split("/").pop() ?? agentId
-    : agentId;
-  const agentRecord = agents.find(
-    (a) => a.id === agentId || a.identifier === agentId || a.packageId === agentId,
-  );
+  // A short id that two vendors share names neither of them, so it stays as given.
+  const sameId = agents.filter((a) => a.id === agentId || a.identifier === agentId);
+  const agentRecord =
+    agents.find((a) => a.packageId === agentId) ?? (sameId.length === 1 ? sameId[0] : undefined);
   const canonicalPackageId = agentRecord?.packageId ?? agentId;
 
   // The directly ASSIGNED tier (cinatra#2347, epic #2345) — an admin's explicit
@@ -1245,17 +1247,14 @@ export async function getAssignedSkillIdsForAgent(
   // and thus the general-selectable Anthropic rank-and-truncate-to-8 keep/drop
   // set — is a pure function of DB state across EVERY tier (the recommender +
   // custom-assignment tiers are already SQL-ORDER-BY deterministic).
+  // A package's skills carry its full name, so another vendor's agent with the
+  // same short id never matches.
   const directAgentMatches = catalog.skills
-    .filter((skill) => {
-      if (skill.level !== "agent") return false;
-      if (!skill.agentId) return false;
-      if (skill.agentId === agentId) return true;
-      if (skill.agentId === canonicalPackageId) return true;
-      const skillNpmSuffix = skill.agentId.includes("/")
-        ? skill.agentId.split("/").pop() ?? skill.agentId
-        : skill.agentId;
-      return skillNpmSuffix === agentId || skillNpmSuffix === npmSuffix;
-    })
+    .filter(
+      (skill) =>
+        skill.level === "agent" &&
+        (skill.agentId === agentId || skill.agentId === canonicalPackageId),
+    )
     .map((s) => s.id)
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 

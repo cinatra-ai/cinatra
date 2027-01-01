@@ -175,6 +175,9 @@ const BUILT_IN_BRIDGE_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+/** The most rounds of tools that one model call gets. */
+const MAX_BRIDGE_STEPS = 20;
+
 const RequestSchema = z.object({
   user: z.string(),
   // Explicit opt-in for the WayFlow text-only `{text, attachments}` JSON
@@ -639,6 +642,7 @@ type BridgeOwnSkill = {
   skillIds: readonly string[];
   /** The declared skill edge it was found through, if any. */
   declaredEdgeSkillId: string | null;
+  agentPackageName: string | undefined;
 };
 
 async function resolveBridgeSkillContent(
@@ -655,11 +659,10 @@ async function resolveBridgeSkillContent(
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
-  // cinatra#5563: the verified run's full agent package name, when known.
-  const agentPackageName =
-    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
-      ? await readRunAgentPackageName(run, body.agent_id)
-      : undefined;
+  // An explicit path chooses the text. Assignments still use the run's package.
+  const agentPackageName = body.agent_id
+    ? await readRunAgentPackageName(run, body.agent_id)
+    : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
@@ -680,6 +683,7 @@ async function resolveBridgeSkillContent(
     if (edge) candidateSkillPath = edge.sourcePath;
   }
   const undelivered: BridgeOwnSkill = {
+    agentPackageName,
     content: "",
     skillIds: [],
     declaredEdgeSkillId: edge?.skillId ?? null,
@@ -969,6 +973,7 @@ export function buildAgentRunInjectionPorts(
  */
 async function resolveBridgeInjectedSkills(input: {
   agentId: string | undefined;
+  agentPackageName: string | undefined;
   run: Awaited<ReturnType<typeof readAgentRunById>>;
   declaredEdgeSkillId: string | null;
   alreadyDeliveredSkillIds: ReadonlySet<string>;
@@ -1016,9 +1021,7 @@ async function resolveBridgeInjectedSkills(input: {
         snapshot: run?.assignmentScopeSnapshot ?? undefined,
         durableOrgId: run?.orgId ?? null,
       };
-      return assignedSkillsActor
-        ? getAssignedSkillIdsForAgent(agentId, assignedSkillsActor, runScope)
-        : getAssignedSkillIdsForAgent(agentId, undefined, runScope);
+      return getAssignedSkillIdsForAgent(input.agentPackageName ?? agentId, assignedSkillsActor, runScope);
     },
     // A3 (cinatra#1363): a personal delta whose lifecycle_state is not
     // runtime-deliverable (archived/draft/unknown) is withheld, fail-closed.
@@ -1799,6 +1802,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // one per-request budget the agent's own skill has already drawn on.
     const injectedSkills = await forRunSkills(() => resolveBridgeInjectedSkills({
       agentId: body.agent_id,
+      agentPackageName: ownSkill.agentPackageName,
       run: runFromToken,
       declaredEdgeSkillId: ownSkill.declaredEdgeSkillId,
       alreadyDeliveredSkillIds: new Set(ownSkill.skillIds),
@@ -2059,7 +2063,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   const resolvedRuntimeProvider: LlmProvider | null =
     resolvedRuntime.provider === "scripted" ? null : resolvedRuntime.provider;
 
-  const maxSteps = Math.min(body.max_steps ?? 6, 20);
+  const maxSteps = Math.min(body.max_steps ?? 6, MAX_BRIDGE_STEPS);
 
   // ---------------------------------------------------------------------------
   // Extra tools: explicit skill_source_path takes precedence; falls back to
@@ -2091,12 +2095,10 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     (body.agent_id.includes("..") ||
       body.agent_id.includes("/") ||
       body.agent_id.includes("\\"));
-  // cinatra#5563: the verified run's full agent package name, when known — the
-  // step skill is then found by that identity, not by the bare slug alone.
-  const agentPackageName =
-    !body.skill_source_path && body.agent_id && !agentIdLooksLikePath
-      ? await readRunAgentPackageName(runFromToken, body.agent_id)
-      : undefined;
+  // An explicit path chooses the text. Assignments still use the run's package.
+  const agentPackageName = body.agent_id
+    ? await readRunAgentPackageName(runFromToken, body.agent_id)
+    : undefined;
   let candidateSkillPath = body.skill_source_path
     ? body.skill_source_path
     : body.agent_id && !agentIdLooksLikePath
@@ -2300,6 +2302,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     // claims any other run is refused outright.
     const injectedSkills = await forRunSkills(() => resolveBridgeInjectedSkills({
       agentId: body.agent_id,
+      agentPackageName,
       run: runForPorts,
       declaredEdgeSkillId: declaredSkillEdge?.skillId ?? null,
       alreadyDeliveredSkillIds: bridgeMountedSkillIds,
@@ -2705,6 +2708,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               read: (provider: LlmProvider) => readRunModel(runFromToken!.id, provider),
               keep: (provider: LlmProvider, currentDefault: string) => modelOfRun(provider, async () => currentDefault),
             };
+      // cinatra#5957: what was picked for the run's agent, for a step the run proved.
+      const contextItems =
+        runForPorts && verifiedExecutedSource
+          ? await (await import("@/lib/artifacts/context-item-tool")).contextItemsForModelStep(runForPorts.id)
+          : undefined;
       result = await forRunSkills(() => runResolvedSkillAwareDeterministicLlmTask({
         runtime: resolvedRuntime,
         model: body.model_id,
@@ -2715,6 +2723,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         // `skillIds` / `customSkillContent` channel any more.
         injectedSkills,
         readSkillRevisionFiles: readRevisionBundleFromDatabase,
+        ...(contextItems ? { coreTools: contextItems } : {}),
         // Structured drops back to this route so they reach the efficacy ledger
         // (no new payload field crosses the provider-adapter v1 ABI).
         onInjectionDrops: (drops) => {
@@ -2730,7 +2739,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         capabilityRequired: needs.adapterRequirement,
         system: body.system ?? "",
         user: envelope.text,
-        maxSteps,
+        // A long item is read in parts, one round each.
+        maxSteps: contextItems ? MAX_BRIDGE_STEPS : maxSteps,
         outputSchema: body.output_schema,
         extraTools: extraTools.length > 0 ? extraTools : undefined,
         skipExternalMcpRegistry: true,
