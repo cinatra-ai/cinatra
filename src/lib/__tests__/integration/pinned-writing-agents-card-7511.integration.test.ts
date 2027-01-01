@@ -93,6 +93,8 @@ const outward = new Set<string>();
 const stated = new Set<string>();
 /** Every name a registration was seen for. */
 const registered = new Set<string>();
+/** The tools some served registration states nothing about; another condition's statement does not make up for it. */
+const unstated = new Set<string>();
 const boot = vi.hoisted(() => ({ owners: [] as string[], owner: undefined as string | undefined }));
 
 vi.mock("@cinatra-ai/a2a", async (original) => ({
@@ -138,11 +140,12 @@ const toolReasons = (named: { stepId: string; tool: string }[], recorded: Set<st
 
 /** Takes one served registration into what the test knows about the tools. */
 function noteServed(name: string, config: unknown, owner: string | undefined, connectors: Set<string>,
-  recorded: Set<string>, known = { outward, stated, registered, writers, configs }) {
+  recorded: Set<string>, known = { outward, stated, unstated, registered, writers, configs }) {
   known.registered.add(name);
   if (readOutwardStatement(config).statement !== "unstated") known.stated.add(name);
   const { writes, served } = readServed(name, config, owner, connectors, recorded);
   if (!served) return;
+  if (readOutwardStatement(config).statement === "unstated") known.unstated.add(name);
   if (writes && owner && connectors.has(owner)) known.writers.add(owner);
   if (writes) known.outward.add(name);
   if (writes || !known.configs.has(name)) known.configs.set(name, config);
@@ -520,8 +523,10 @@ const GIVEN_BACK_AS_WRITTEN = new Set(["artifacts_get", "objects_save"]);
 const SAVED = ["objectId", "type", "isNew", "wasMerged", "confidence"];
 const WRITTEN = [...SAVED, "changeSetId"];
 
-/** Whether a save asks to leave a record that is there as it is; the route's schema takes true or false only. */
+/** Whether a save asks to leave a record that is there as it is. A save the route refuses fails here: one with a
+ * `_shape` field, and one whose `ifAbsent` is not true or false. */
 const onlyIfAbsent = (input: Record<string, unknown> | undefined) => {
+  if (input && Object.hasOwn(input, "_shape")) throw new Error("a save with `_shape`, which the route refuses");
   if (!["boolean", "undefined"].includes(typeof input?.ifAbsent)) {
     throw new Error("a save whose ifAbsent is not written as true or false, which this test cannot read");
   }
@@ -710,8 +715,12 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page
     let source = fed.source;
     let call = passedCall(source);
     // A step that only reads the filed item on: follow it back to the step that files it.
+    let asked: unknown;
     if (call?.tool === "artifacts_get") {
-      source = readFrom(source, fed.output);
+      const read = source;
+      source = readFrom(read, fed.output);
+      // The type the read names, filled as the flow fills it: the product refuses an item of another type.
+      if (call.input?.objectType !== undefined) asked = render(call.input.objectType, handed(flow, read, words));
       call = passedCall(source);
     }
     if (call?.tool !== "artifact_materialize") return undefined;
@@ -729,6 +738,9 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page
     const raw = render(input, handed(flow, source, words)) as Record<string, unknown>;
     shapeArtifactMaterializeListInput(raw);
     const shaped = shapeArtifactMaterializeInput(raw);
+    if (asked !== undefined && asked !== String(shaped.objectTypeId)) {
+      throw new Error(`${t.nodeId}: the item is read as another type than it is filed as`);
+    }
     return { content: shaped.content, objectType: String(shaped.objectTypeId), declaredMime: shaped.declaredMime };
   });
   return pages.length ? pages : [undefined];
@@ -1045,6 +1057,7 @@ it("gives an output the route does not answer its declared default, whatever the
     expect(() => at("objects_save", { ifAbsent: true })(output), output).toThrow("an output the call does not answer");
   }
   expect(() => at("objects_save", { ifAbsent: "{{ once }}" })("changeSetId")).toThrow("not written as true or false");
+  expect(() => at("objects_save", { _shape: "campaign" })("objectId")).toThrow("which the route refuses");
   expect(() => at("objects_save", { ifAbsent: false })("version")).toThrow("an output the call does not answer");
   // Another tool's answer is a sample for every output.
   expect(at("note_read", {})("title")).toBe("42");
@@ -1123,6 +1136,7 @@ it("takes a field the route gives back from the step's own input, not from a sam
     templated: echo("artifacts_get", { reviewedPage: [] }, { result_id_field: "{{ mode }}" }, text("reviewedPage")),
     once: echo("objects_save", { rawData: { id: "a" }, ifAbsent: "false" }, {}, text("id")),
     failed: echo("objects_save", { rawData: {} }, { result_id_field: "error" }, text("error")),
+    refused: echo("objects_save", { rawData: { id: "a" }, _shape: "campaign" }, {}, text("id")),
     plain: { ...passing("note_read", { mode: "{{ mode }}" }), inputs: [{ title: "mode" }], outputs: text("mode") },
   }, [["form", "output", "gather", "mode"], ["form", "output", "saved", "mode"]]);
   const read = (step: string, output: string) => made(flow, flow.$referenced_components[step]!, output, "w");
@@ -1135,6 +1149,7 @@ it("takes a field the route gives back from the step's own input, not from a sam
   expect(() => read("shaped", "data")).toThrow("an input the route may shape before it gives it back");
   expect(() => read("templated", "reviewedPage")).toThrow("the field the id is written over is a template");
   expect(() => read("once", "id")).toThrow("not written as true or false");
+  expect(() => read("refused", "id")).toThrow("which the route refuses");
   // The id stands where the step names it, under the name of an error too.
   expect(read("failed", "error")).toBe("42");
   for (const [step, output] of [["typed", "type"], ["versioned", "version"]] as const) {
@@ -1203,6 +1218,10 @@ it("follows a read back to the filing step only where the read gives that one it
     return () => filed({ flow, rows, nodeId: "publish" }, "w")[0]?.objectType;
   };
   expect(read({ artifactId: "{{ id }}", list: [item] })()).toBe(NOTE_TYPE);
+  // A read that names a type names the one the item is filed as.
+  expect(read({ artifactId: "{{ id }}", objectType: NOTE_TYPE, list: [item] })()).toBe(NOTE_TYPE);
+  expect(read({ artifactId: "{{ id }}", objectType: "@made-up/other:page", list: [item] }))
+    .toThrow("the item is read as another type than it is filed as");
   // The field named `id` is handed on where the step has the call's id written elsewhere.
   const elsewhere = { result_input_passthrough: true, result_id_field: "ok" };
   expect(read({ artifactId: "{{ id }}", id: [item] }, elsewhere, undefined, undefined, "id")()).toBe(NOTE_TYPE);
@@ -1317,8 +1336,9 @@ it("gives each row of a publishing step its own item and value", () => {
 
 /** What is wrong with the tools a publishing step lists: none of them acts outward, or one states nothing or is
  * registered by nothing. */
-function listedProblems(listed: string[], outward: Set<string>, stated: Set<string>, registered: Set<string>) {
-  const silent = [...new Set(listed)].filter(tool => !outward.has(tool) && !stated.has(tool))
+function listedProblems(listed: string[], outward: Set<string>, stated: Set<string>, registered: Set<string>,
+  unstated: Set<string>) {
+  const silent = [...new Set(listed)].filter(tool => unstated.has(tool) || (!outward.has(tool) && !stated.has(tool)))
     .map(tool => registered.has(tool) ? `lists ${tool}, which states nothing about acting outward`
       : `lists ${tool}, which nothing registers`);
   return listed.some(tool => outward.has(tool)) ? silent : ["names no outward tool", ...silent];
@@ -1339,7 +1359,7 @@ function stepsInside(named: Call[], withoutList: string[], inside: (stepId: stri
  * of every items row is read, and what the steps inside it name. Gives the problems, as the words after the pack and
  * the step, and the calls that write. */
 function judgedStep(flow: Flow, nodeId: string, rows: PublishRowsMap,
-  { listed, unjudged }: ReturnType<typeof stepsInside>, known = { outward, stated, registered }) {
+  { listed, unjudged }: ReturnType<typeof stepsInside>, known = { outward, stated, registered, unstated }) {
   const problems: string[] = [];
   try {
     runAbove(flow, nodeId, "New words");
@@ -1349,7 +1369,7 @@ function judgedStep(flow: Flow, nodeId: string, rows: PublishRowsMap,
     problems.push(`— ${String(error)}`);
   }
   problems.push(...unjudged,
-    ...listedProblems(listed.map(call => call.tool), known.outward, known.stated, known.registered));
+    ...listedProblems(listed.map(call => call.tool), known.outward, known.stated, known.registered, known.unstated));
   return { problems, writes: listed.filter(call => known.outward.has(call.tool)) };
 }
 
@@ -1366,27 +1386,32 @@ it("takes a tool without a statement for an error of its own, never for a write"
   const outward = new Set(["note_send"]), stated = new Set(["note_get"]);
   const registered = new Set(["note_send", "note_get", "note_read"]);
   const silent = "lists note_read, which states nothing about acting outward";
-  expect(listedProblems(["note_send", "note_get"], outward, stated, registered)).toEqual([]);
-  expect(listedProblems(["note_read"], outward, stated, registered)).toEqual(["names no outward tool", silent]);
-  expect(listedProblems(["note_send", "note_read", "note_read"], outward, stated, registered)).toEqual([silent]);
-  expect(listedProblems(["note_get"], outward, stated, registered)).toEqual(["names no outward tool"]);
-  expect(listedProblems(["note_send", "note_gone"], outward, stated, registered))
-    .toEqual(["lists note_gone, which nothing registers"]);
+  const listed = (...names: string[]) => listedProblems(names, outward, stated, registered, new Set());
+  expect(listed("note_send", "note_get")).toEqual([]);
+  expect(listed("note_read")).toEqual(["names no outward tool", silent]);
+  expect(listed("note_send", "note_read", "note_read")).toEqual([silent]);
+  expect(listed("note_get")).toEqual(["names no outward tool"]);
+  expect(listed("note_send", "note_gone")).toEqual(["lists note_gone, which nothing registers"]);
 });
 
 it("does not take a recorded tool for a write when its registration states nothing", () => {
-  const known = { outward: new Set<string>(), stated: new Set<string>(), registered: new Set<string>(),
-    writers: new Set<string>(), configs: new Map<string, unknown>() };
+  const known = { outward: new Set<string>(), stated: new Set<string>(), unstated: new Set<string>(),
+    registered: new Set<string>(), writers: new Set<string>(), configs: new Map<string, unknown>() };
   noteServed("made_up_send", {}, undefined, new Set(), new Set(["made_up_send"]), known);
   // It is served, so its step can be found and run, and it is named as unstated.
   expect([...known.configs.keys()]).toEqual(["made_up_send"]);
-  expect(listedProblems(["made_up_send"], known.outward, known.stated, known.registered))
+  expect(listedProblems(["made_up_send"], known.outward, known.stated, known.registered, known.unstated))
     .toEqual(["names no outward tool", "lists made_up_send, which states nothing about acting outward"]);
+  // A statement under one condition does not make up for a served registration that states nothing under another.
+  noteServed("made_up_post", { outward: {} }, undefined, new Set(), new Set(["made_up_post"]), known);
+  noteServed("made_up_post", {}, undefined, new Set(), new Set(["made_up_post"]), known);
+  expect(listedProblems(["made_up_post"], known.outward, known.stated, known.registered, known.unstated))
+    .toEqual(["lists made_up_post, which states nothing about acting outward"]);
 });
 
 it("lets a registration's statement win over a recorded name", () => {
-  const known = { outward: new Set<string>(), stated: new Set<string>(), registered: new Set<string>(),
-    writers: new Set<string>(), configs: new Map<string, unknown>() };
+  const known = { outward: new Set<string>(), stated: new Set<string>(), unstated: new Set<string>(),
+    registered: new Set<string>(), writers: new Set<string>(), configs: new Map<string, unknown>() };
   const recorded = new Set(["made_up_read", "made_up_send", "made_up_silent"]);
   noteServed("made_up_read", { outward: "none" }, undefined, new Set(), recorded, known);
   noteServed("made_up_send", { outward: {} }, undefined, new Set(), recorded, known);
@@ -1398,8 +1423,8 @@ it("lets a registration's statement win over a recorded name", () => {
 
 it("takes an agent for a writer by a declared step, by a named tool, or by its review and a required connector", () => {
   const connector = "@made-up/note-connector";
-  const known = { outward: new Set<string>(), stated: new Set<string>(), registered: new Set<string>(),
-    writers: new Set<string>(), configs: new Map<string, unknown>() };
+  const known = { outward: new Set<string>(), stated: new Set<string>(), unstated: new Set<string>(),
+    registered: new Set<string>(), writers: new Set<string>(), configs: new Map<string, unknown>() };
   noteServed("note_send", { outward: {} }, connector, new Set([connector]), new Set(), known);
   const why = (parts: Record<string, Part>, requirement = "required", named: Call[] = []) =>
     writerReasons(madeUpFlow(parts) as unknown as Agent["flow"],
@@ -1417,7 +1442,7 @@ it("takes an agent for a writer by a declared step, by a named tool, or by its r
 
 it("reports at a publishing step what runs above it, what cannot be judged and what its tools state", () => {
   const known = { outward: new Set(["note_send", "note_post"]), stated: new Set<string>(),
-    registered: new Set(["note_send", "note_post", "note_read"]) };
+    registered: new Set(["note_send", "note_post", "note_read"]), unstated: new Set<string>() };
   const flow = madeUpFlow({ form: template("{{ x | upper }}", "a"), publish: passing("note_send") },
     [["form", "output", "publish", "words"]]);
   const call = (tool: string): Call => ({ stepId: "publish", kind: "passthrough", tool });
