@@ -1066,6 +1066,7 @@ export async function readAutosaveTarget(id: string, owner: string, agentId: str
         stored.level !== "personal" || (skill.scope && skill.scope !== owner)) return null;
 
     let pkg: PersistedSkillPackage | null = null;
+    let packagePolicy: unknown;
     for (const row of packages.rows as StoredRow[]) {
       const raw = JSON.parse(row.payload);
       if (row.id !== skill.packageId && raw.id !== skill.packageId && raw.packageId !== skill.packageId) continue;
@@ -1073,8 +1074,13 @@ export async function readAutosaveTarget(id: string, owner: string, agentId: str
       pkg = store.normalizeStoredSkillPackage(raw);
       // The write's check reads the policy of the package row with this id.
       if (!pkg || pkg.id !== row.id || row.id !== skill.packageId) return null;
+      packagePolicy = raw.accessPolicy;
     }
-    const policy = resolveEffectiveSkillAccessPolicy(skill, pkg ? [pkg] : []);
+    // The skill's own stored policy, else its package's, as the write's check
+    // reads it. One that does not parse is not the same as none.
+    const named = stored.accessPolicy ?? packagePolicy;
+    const policy = normalizeStoredAccessPolicy(named);
+    if (named != null && !policy) return null;
     if (policy && ![policy.runListVisibility].flat().every((grant) => grant === "owner")) return null;
 
     // The check of a chat save: what the skill says and who reads it. A change of

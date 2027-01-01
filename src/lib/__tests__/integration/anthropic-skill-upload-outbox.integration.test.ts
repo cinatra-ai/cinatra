@@ -1076,13 +1076,16 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
       }, 120_000,
     );
 
-    it.each(["invalid override", "missing description"])("saves separately for a skill with %s", async (problem) => {
-      const missing = problem === "missing description";
-      const user = missing ? "missing-description" : "invalid-override";
-      const id = seed(user, missing ? privateAccess.accessPolicy : {}, missing);
+    it.each([
+      ["an unreadable policy of its own", "invalid-override", {}, undefined],
+      ["an unreadable policy of its package", "invalid-package-policy", undefined, {}],
+      ["a missing description", "missing-description", privateAccess.accessPolicy, shared("workspace")],
+    ] as const)("saves separately for a skill with %s", async (problem, user, own, ofPackage) => {
+      const missing = problem === "a missing description";
+      const id = seed(user, own, missing);
       const catalog = readCatalog();
       const pkg = catalog.skillPackages.find((p) => p.id === packageId)!;
-      pkg.accessPolicy = shared("workspace");
+      pkg.accessPolicy = ofPackage;
       db.replaceSkillCatalogInDatabase(catalog);
       try {
         const next = await save(user, id);
