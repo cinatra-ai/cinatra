@@ -113,7 +113,7 @@ for (const decision of DECISIONS) {
     const marker = randomUUID().slice(0, 8);
     const before = { title: `Card run ${marker}`, body: "A made-up entry about spring gardening.", published: site.startsPublished };
     const after = `Card run ${marker} changed`;
-    const entryId = site.create(before.title, before.body);
+    const entryId = site.create(before.title, before.body, before.published);
     const instanceId = site.instanceId();
     expect(instanceId, "the test site is not connected to the instance").not.toBe("");
 
@@ -168,16 +168,23 @@ for (const decision of DECISIONS) {
     }
     // What a visitor of the site gets, without any sign-in: a published entry under its heading, and no draft.
     const visitor = await browser.newPage();
+    // The path stands below the site's address, which may have a path of its own.
+    const visit = (id: string) => visitor.goto(new URL(site.publicPath(id), `${SITE_URL.replace(/\/+$/, "")}/`).toString());
     try {
-      // The path stands below the site's address, which may have a path of its own.
-      const shown = await visitor.goto(new URL(site.publicPath(entryId), `${SITE_URL.replace(/\/+$/, "")}/`).toString());
       if (before.published) {
-        expect(shown?.status()).toBe(200);
-        // The visible heading of a WordPress post in a block theme and in a classic theme: a hidden element has no role.
+        expect((await visit(entryId))?.status()).toBe(200);
+        // The heading of a WordPress post in a block theme and in a classic theme: a hidden element has no role, and
+        // the inner text leaves out what a hidden part of it says.
         const heading = visitor.locator(".wp-block-post-title, .entry-title").and(visitor.getByRole("heading")).first();
-        await expect(heading).toHaveText(decision.saved ? after : before.title);
+        await expect(heading).toBeVisible();
+        await expect(heading).toHaveText(decision.saved ? after : before.title, { useInnerText: true });
       } else {
-        expect([403, 404]).toContain(shown?.status());
+        // A published node made for this check shows that the address reaches this site: a wrong address would
+        // refuse or not find the draft too.
+        const control = `Control ${marker}`;
+        expect((await visit(site.create(control, before.body, true)))?.status()).toBe(200);
+        await expect(visitor.getByRole("heading", { name: control })).toBeVisible();
+        expect((await visit(entryId))?.status()).toBe(403);
       }
     } finally {
       await visitor.close();

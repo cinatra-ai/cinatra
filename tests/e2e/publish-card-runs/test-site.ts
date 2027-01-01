@@ -17,8 +17,8 @@ export type TestSite = {
   instanceId(): string;
   /** Whether the entry a run changes is published (see the spec's header). */
   startsPublished: boolean;
-  /** An entry made up for one run, published or a draft as `startsPublished` says; returns its id. */
-  create(title: string, body: string): string;
+  /** An entry made up for one run, published or a draft; returns its id. */
+  create(title: string, body: string, published: boolean): string;
   /** The newest saved state of the entry: for Drupal its latest revision. */
   read(id: string): SiteEntry;
   /** The public path of the entry on the site. */
@@ -36,8 +36,16 @@ function wordpress(container: string): TestSite {
     entryField: "postId",
     instanceId: () => wp(["option", "get", "cinatra_instance_id"]),
     startsPublished: true,
-    create: (title, body) =>
-      wp(["post", "create", "--post_type=post", `--post_title=${title}`, `--post_content=${body}`, "--post_status=publish", "--porcelain"]),
+    create: (title, body, published) =>
+      wp([
+        "post",
+        "create",
+        "--post_type=post",
+        `--post_title=${title}`,
+        `--post_content=${body}`,
+        `--post_status=${published ? "publish" : "draft"}`,
+        "--porcelain",
+      ]),
     read: (id) => {
       const row = JSON.parse(wp(["post", "get", id, "--fields=post_title,post_content,post_status", "--format=json"])) as {
         post_title: string;
@@ -59,11 +67,11 @@ function drupal(container: string): TestSite {
     instanceId: () => drush(["config:get", "cinatra.settings", "instance_id", "--format=string"]),
     // The title and the body are made up by the spec and hold no quote mark.
     startsPublished: false,
-    create: (title, body) =>
+    create: (title, body, published) =>
       drush([
         "ev",
         `$n = ${storage}->create(['type' => 'article', 'title' => '${title}', ` +
-          `'body' => ['value' => '${body}', 'format' => 'basic_html'], 'status' => 0]); $n->save(); print $n->id();`,
+          `'body' => ['value' => '${body}', 'format' => 'basic_html'], 'status' => ${published ? 1 : 0}]); $n->save(); print $n->id();`,
       ]),
     read: (id) => {
       const out = drush([
