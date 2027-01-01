@@ -69,6 +69,7 @@ import {
 import { getPublicMarketplaceDetailAction } from "@/lib/marketplace-detail-actions";
 import { isRedirectError } from "./is-redirect-error";
 import { licenseLinkParts } from "../../check/src/license-entry.mjs";
+import { VendorTextLink } from "./vendor-text-link";
 import { MarketplaceModalByline } from "./marketplace-modal-byline";
 import { safeManifestLogoSrc, type MarketplaceCardData } from "./marketplace-card-model";
 import { ExtensionNameLetter } from "@cinatra-ai/sdk-ui/icons";
@@ -579,6 +580,20 @@ function DetailsTab({ detail }: { detail: MarketplaceDetailView }) {
           divider
         />
         {detail.license && <SpecRow label="License" value={<LicenseValue license={detail.license} />} divider />}
+        {detail.termsUrl && (
+          <SpecRow
+            label="Terms of service"
+            value={<VendorTextLink href={detail.termsUrl} label="View terms of service">View</VendorTextLink>}
+            divider
+          />
+        )}
+        {detail.privacyUrl && (
+          <SpecRow
+            label="Privacy policy"
+            value={<VendorTextLink href={detail.privacyUrl} label="View privacy policy">View</VendorTextLink>}
+            divider
+          />
+        )}
         <SpecRow label="Installations" value={installs ?? "—"} />
         {detail.dependencies.length > 0 && (
           <DependenciesSection dependencies={detail.dependencies} />
@@ -735,15 +750,9 @@ function SpecRow({ label, value, divider }: { label: string; value: ReactNode; d
 function LicenseValue({ license }: { license: string }) {
   return licenseLinkParts(license).map(({ text, href }, index) =>
     href ? (
-      <Link
-        key={index}
-        href={href}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-primary underline-offset-4 hover:underline"
-      >
+      <VendorTextLink key={index} href={href}>
         {text}
-      </Link>
+      </VendorTextLink>
     ) : (
       text
     ),
