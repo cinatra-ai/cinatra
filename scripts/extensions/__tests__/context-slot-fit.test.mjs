@@ -71,18 +71,26 @@ describe("the lines of a composite agent", () => {
     for (const f of found) expect(f.detail).toMatch(/^An installation refuses this agent\. /);
   });
 
+  it("are reported each for itself", () => {
+    const found = said(flow({ lines: [line({ parentSlotId: "other" }), line({ childSlotId: "none" })] }));
+    expect(found.map((f) => f.detail)).toEqual([expect.stringContaining('declares no context slot "other"'), expect.stringContaining('declares no context slot "none"')]);
+  });
+
   it.each(FIT)("pass for %s", (_case, oas) => {
     expect(said(oas)).toEqual([]);
   });
 
-  it("are not judged against a slot list that is wrong, which has its own finding", () => {
-    expect(said(flow({ parent: [{ slotId: "brief" }] })).map((f) => f.rule)).toEqual(["manifest.context-slots-invalid"]);
+  it.each([
+    ["the agent's own", flow({ parent: [{ slotId: "brief" }] })],
+    ["an embedded agent's", flow({ children: { writer: child([{ slotId: "source" }]) } })],
+  ])("are not judged against a slot list that is wrong, which has its own finding: %s", (_case, oas) => {
+    expect(said(oas).map((f) => f.rule)).toEqual(["manifest.context-slots-invalid"]);
   });
 
   it("refuse a submission, with a way to correct them and a day", async () => {
     const found = slotFindings(await findingsOf({ files: filesOf(UNFIT[0][1]) }));
     expect(found.map((f) => [f.rule, f.severity])).toEqual([[RULE, undefined]]);
     expect(FIXES[RULE]).toContain("parentSatisfiedContextSlots");
-    expect(Object.values(RULE_DAYS).flat()).toContain(RULE);
+    expect(RULE_DAYS["2027-01-01"]).toContain(RULE);
   });
 });

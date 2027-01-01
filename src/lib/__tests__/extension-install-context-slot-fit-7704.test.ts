@@ -16,7 +16,7 @@ const slot = (slotId: string) => ({ slotId, acceptedArtifactExtensions: ["@examp
 const OAS = {
   component_type: "Flow",
   agentspec_version: "26.1.0",
-  metadata: { cinatra: { packageName: NAME, contextSlots: [slot("brief")], parentSatisfiedContextSlots: [{ parentSlotId: "brief", childPackage: "@example-org/made-up-writer-agent", childSlotId: "source" }] } },
+  metadata: { cinatra: { packageName: NAME, contextSlots: [slot("brief")], parentSatisfiedContextSlots: ["source", "tone"].map((childSlotId) => ({ parentSlotId: "brief", childPackage: "@example-org/made-up-writer-agent", childSlotId })) } },
 };
 const FILES: Record<string, string> = {
   "package.json": JSON.stringify({ name: NAME, version: "0.1.0", license: "MIT", cinatra: { kind: "agent" } }),
@@ -29,7 +29,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 describe("a line that does not fit", () => {
   it("is what the installation refuses and what the check reports, word for word", () => {
     const verdict = checkParentSatisfiedContextSlots(readContextSlotComposition(OAS));
-    expect(verdict.compatible).toBe(false);
+    expect(verdict.compatible === false ? verdict.conflicts.length : 0).toBe(2);
     const found = checkExtensionFiles(Object.entries(FILES).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings;
     expect(found.filter((f: { rule: string }) => f.rule === "manifest.context-slot-fit").map((f: { detail: string }) => f.detail)).toEqual(
       verdict.compatible === false ? verdict.conflicts.map((conflict) => `An installation refuses this agent. ${conflict}`) : [],
@@ -46,6 +46,6 @@ describe("a line that does not fit", () => {
     const answer = await enforceKindRoleRulesInertly({ gcStoreDir: async () => void (removed += 1) }, { storeDir: folder, packageName: NAME, isLiveDigest: () => false, expectedKind: "agent" });
     expect(removed).toBe(0);
     const warnings = answer.state === "checked" ? answer.warnings : [];
-    expect(warnings.filter((warning) => warning.rule === "manifest.context-slot-fit").map((warning) => warning.severity)).toEqual(["warning"]);
+    expect(warnings.filter((warning) => warning.rule === "manifest.context-slot-fit").map((warning) => warning.severity)).toEqual(["warning", "warning"]);
   });
 });

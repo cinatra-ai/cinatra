@@ -33,13 +33,23 @@ const filesOf = (entries) => Object.entries(entries).map(([path, value]) => ({ p
 const connector = (uiSurface) => filesOf({ "package.json": manifest({ kind: "connector", ...(uiSurface === undefined ? {} : { uiSurface }) }) });
 const ofRule = (findings) => findings.filter((f) => f.rule === RULE);
 
+// A connector as it is published: a start file, a described configuration, another scope.
+const PUBLISHED = [
+  ...filesOf({ "package.json": { ...manifest({ kind: "connector", uiSurface: "bundled-react", serverEntry: "./register.mjs", displayName: "Made Up", configSchema: { type: "object", properties: {} } }), name: "@another-org/made-up-connector" } }),
+  { path: "register.mjs", bytes: Buffer.from("export function register() {}\n") },
+];
+const ONLY_IN_IMAGE = [
+  ["a manifest with the surface alone", connector("bundled-react")],
+  ["a connector with a start file and a configuration", PUBLISHED],
+];
+
 describe("a connector with a setup page of its own", () => {
-  it("is a warning in a submission, and not an error", async () => {
-    expect(ofRule(await findingsOf({ files: connector("bundled-react") }))).toEqual([WARNING]);
-    expect(ofRule((await checkSubmissionFiles(connector("bundled-react"), { road: "install" })).findings)).toEqual([WARNING]);
+  it.each(ONLY_IN_IMAGE)("is a warning in a submission, and not an error, for %s", async (_case, files) => {
+    expect(ofRule(await findingsOf({ files }))).toEqual([WARNING]);
+    expect(ofRule((await checkSubmissionFiles(files, { road: "install" })).findings)).toEqual([WARNING]);
     expect(formatFindings([WARNING]).map((f) => f.severity)).toEqual(["warning"]);
     expect(FIXES[RULE]).toContain("schema-config");
-    expect(Object.values(RULE_DAYS).flat()).toContain(RULE);
+    expect(RULE_DAYS["2027-01-01"]).toContain(RULE);
   });
 
   it.each([
@@ -53,8 +63,8 @@ describe("a connector with a setup page of its own", () => {
     expect(ofRule(await findingsOf({ files }))).toEqual([]);
   });
 
-  it("is not part of the check of a repository", () => {
-    expect(ofRule(checkExtensionFiles(connector("bundled-react")).findings)).toEqual([]);
+  it.each(ONLY_IN_IMAGE)("is not part of the check of a repository, for %s", (_case, files) => {
+    expect(ofRule(checkExtensionFiles(files).findings)).toEqual([]);
   });
 
   it("reads the surface as the installation reads it", async () => {
