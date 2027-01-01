@@ -432,9 +432,10 @@ export function defaultModelIdFor(provider: string): string | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// Reusable Zod schema for the optional `metadata.cinatra.llm` block. The same
-// schema is shared by validate-agent-json.ts and the canonical Flow
-// `metadataSchema` so the two layers cannot drift.
+// Zod schema for the optional `metadata.cinatra.llm` block, used by the canonical
+// Flow `metadataSchema`. The validator (validate-agent-json.ts) reads the same form
+// with `modelSettingsFindings` of the extension check package, and
+// scripts/extensions/__tests__/agent-flow-parts-in-the-app.test.mjs compares the two.
 //
 // The schema itself only enforces shape (unknown provider / unknown
 // capability / `.strict()` unknown-key rejection). Cross-field rules
