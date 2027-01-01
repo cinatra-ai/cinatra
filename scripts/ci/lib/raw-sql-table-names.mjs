@@ -16,10 +16,11 @@ const STATEMENT_RE = new RegExp(`${CREATE}(?=${DEFINITION})|${RENAME}`, "dgi");
 /** Each declared table of a file once, as `{ name, known, line }`. A substitution in a name counts with the
  *  text that `valueOf` gives for its expression, if it gives one; else it stays `${…}`. A schema goes, also
  *  one in such a text. `known` lists the pieces of the name between the unknown substitutions, each without
- *  the word that touches one, because its value can continue the word. */
-export function rawSqlTables(source, valueOf) {
+ *  the word that touches one, because its value can continue the word. `unread` holds the nodes to leave out. */
+export function rawSqlTables(source, valueOf, unread) {
   const tables = new Map();
   function visit(node) {
+    if (unread.has(node)) return;
     const text = writtenText(node);
     for (const match of text?.matchAll(STATEMENT_RE) ?? []) {
       let place = text.slice(0, (match.indices[1] ?? match.indices[3])[0]).split("${…}").length - 1;

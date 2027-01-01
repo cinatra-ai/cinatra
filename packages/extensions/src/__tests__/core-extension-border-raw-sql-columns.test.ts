@@ -23,7 +23,7 @@ beforeEach(() => {
   expect(gate.KNOWN_RULES.has(RULE), `the gate has the rule ${RULE}`).toBe(true);
 });
 
-function scan(text: string, { file = FILE, entries = [] as Entry[] } = {}) {
+function scan(text: string, { file = FILE, entries = [] as Entry[], vendor = "quill" } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "border-column-"));
   function put(name: string, content: string) {
     mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
@@ -46,7 +46,7 @@ function scan(text: string, { file = FILE, entries = [] as Entry[] } = {}) {
       coreToolRegistrations: [],
       declaredTypeIds: new Map(),
       singleFamilyKinds: new Map(),
-      vendorShortNames: new Map([["quill", { packages, host: "fixture" }]]),
+      vendorShortNames: new Map([[vendor, { packages, host: "fixture" }]]),
       providerShortNames: new Map([["ink", { packages, host: "fixture" }]]),
       connectionKeyShortNames: new Map([["nib", { packages, host: "fixture" }]]),
     });
@@ -202,6 +202,54 @@ describe("columns and indexes that raw SQL in core names", () => {
     ["packages/notes/scripts/schema.ts", 0], ["src/lib/schema.test.ts", 0],
   ])("%s gives %i", (file, count) => {
     for (const statement of ["ALTER TABLE notes ADD quill_id int", "CREATE INDEX quill_idx ON notes (id)"]) expect(scan(sql(statement), { file }).findings).toHaveLength(count);
+  });
+
+  const MIGRATION = "migrations/core/core__0001_notes.mjs";
+  const AWAY = "export function up(pgm) { pgm.sql(`ALTER TABLE notes RENAME COLUMN quill_id TO outside_id; DROP INDEX quill_notes_idx;`); }";
+  const BACK = "`ALTER TABLE notes RENAME COLUMN outside_id TO quill_id; CREATE INDEX quill_notes_idx ON notes (quill_id);`";
+  const BOTH = [column(), index()];
+
+  // Each row: the rest of a migration whose `up` takes the names away, and what the rule finds in it.
+  it.each<[string, string, string[]]>([
+    ["a function", `export function down(pgm) { pgm.sql(${BACK}); }`, []],
+    ["an async function", `export async function down(pgm) { await pgm.db.query(${BACK}); }`, []],
+    ["a constant with a function", `export const down = (pgm) => { pgm.sql(${BACK}); };`, []],
+    ["a function that is exported below", `function undo(pgm) { pgm.sql(${BACK}); }\nexport { undo as down };`, []],
+    ["a constant that only it uses", `const OLD_SHAPE = ${BACK};\nexport function down(pgm) { pgm.sql(OLD_SHAPE); }`, []],
+    ["an exported helper of a helper", `const OLD_SHAPE = ${BACK};\nexport function buildDownSql() { return [OLD_SHAPE]; }\nexport function down(pgm) { buildDownSql().forEach((s) => pgm.sql(s)); }`, []],
+    ["a helper that calls itself", `function build(n) { return n ? build(n - 1) : ${BACK}; }\nexport function down(pgm) { pgm.sql(build(1)); }`, []],
+    ["a helper that another part uses too", `function build() { return ${BACK}; }\nexport function check() { return build(); }\nexport function down(pgm) { pgm.sql(build()); }`, BOTH],
+    ["a helper that another part uses in an object", `const build = () => ${BACK};\nexport const parts = { build };\nexport function down(pgm) { pgm.sql(build()); }`, BOTH],
+    ["a helper that nothing uses", `export function build() { return ${BACK}; }\nexport function down() {}`, BOTH],
+    ["a function of this name that is not exported", `function down(pgm) { pgm.sql(${BACK}); }`, BOTH],
+    ["an object with texts for both ways", `const SQL = { up: [], down: ${BACK} };\nexport function down(pgm) { pgm.sql(SQL.down); }\nexport const ready = SQL.up.length;`, BOTH],
+  ])("reads what a migration brings in and not what its `down` gives back: %s", (_name, rest, expected) => {
+    expect(scan(`${AWAY}\n${rest}`, { file: MIGRATION }).findings.map((f) => f.detail)).toEqual(expected);
+  });
+
+  it("refuses a name that `up` brings in, also when `down` takes it away or gives it back", () => {
+    for (const back of ["`ALTER TABLE notes RENAME COLUMN quill_id TO id`", BACK]) {
+      const text = `export function up(pgm) { pgm.sql(${BACK}); }\nexport function down(pgm) { pgm.sql(${back}); }`;
+      expect(scan(text, { file: MIGRATION }).violations).toEqual(BOTH);
+    }
+    const shared = `const build = () => ${BACK};\nexport function up(pgm) { pgm.sql(build()); }\nexport function down(pgm) { pgm.sql(build()); }`;
+    expect(scan(shared, { file: MIGRATION }).violations).toEqual(BOTH);
+  });
+
+  it("reads a `down` outside the migrations like other code", () => {
+    expect(scan(`export function down(pgm) { pgm.sql(${BACK}); }`).findings.map((f) => f.detail)).toEqual(BOTH);
+  });
+
+  // Migrations of the repository as they are, with a word of what they drop in the place of a vendor.
+  it.each([
+    ["core__0087_drop-dashboards-visibility.mjs", "visibility", "column visibility of dashboards carries visibility"],
+    ["core__0155_drop-email-correlation-data-indexes.mjs", "campaign", "index objects_data_campaign_idx carries campaign"],
+  ])("does not refuse what %s gives back", (name, vendor, detail) => {
+    const file = `migrations/core/${name}`;
+    const text = readFileSync(path.join(ROOT, file), "utf8");
+    expect(scan(text, { file, vendor }).findings).toEqual([]);
+    const other = text.replace("export function down(", "export function other(");
+    expect(scan(other, { file, vendor }).findings.map((f) => f.detail)).toEqual([detail]);
   });
 
   it("uses the names a provider and a connection key declare", () => {

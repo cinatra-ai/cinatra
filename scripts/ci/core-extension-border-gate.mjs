@@ -6619,8 +6619,39 @@ function constantLinkFindings(file, sf, combined, baselineKeys, own) {
   return out;
 }
 
+/** The declarations of a migration that only give back what its `up` takes away: the exported `down`, and each
+ *  function and variable at the top of the file that is used, and used by nothing but these. */
+function restoringDeclarations(sf) {
+  const checker = nameCheckerOf(sf);
+  const exported = checker.getSymbolAtLocation(sf)?.exports?.get("down");
+  const down = exported && exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+  const restoring = new Set(down?.declarations);
+  if (!restoring.size) return restoring;
+  const uses = new Map(sf.statements.flatMap((statement) => {
+    if (ts.isFunctionDeclaration(statement)) return [[statement, []]];
+    return ts.isVariableStatement(statement) ? statement.declarationList.declarations.map((decl) => [decl, []]) : [];
+  }));
+  const visit = (node) => {
+    if (ts.isIdentifier(node)) {
+      const symbol = ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
+      for (const decl of symbol?.declarations ?? []) if (decl.name !== node) uses.get(decl)?.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  for (let size = 0; size !== restoring.size;) {
+    size = restoring.size;
+    for (const [decl, places] of uses) {
+      const outside = places.filter((place) => !ts.findAncestor(place, (node) => node === decl));
+      if (outside.length && outside.every((place) => ts.findAncestor(place, (node) => restoring.has(node)))) restoring.add(decl);
+    }
+  }
+  return restoring;
+}
+
 /** One finding for each table, column and index that raw SQL in the file names after an outside vendor. The
- *  place of a table is the table; the message says which vendors its name carries. */
+ *  place of a table is the table; the message says which vendors its name carries. In a migration, what only
+ *  restores is not read. */
 function rawSqlFindings(file, text, combined, baselineKeys) {
   const sf = /\b(?:table|index)\b/i.test(text) ? parseLiteralRuleFile(file, text) : null;
   if (!sf) return [];
@@ -6635,13 +6666,14 @@ function rawSqlFindings(file, text, combined, baselineKeys) {
     const e = ts.isCallExpression(outer) && outer.arguments.length === 1 ? unwrap(outer.arguments[0]) : outer;
     return ts.isIdentifier(e) ? constantValue(e) : plainStringValue(e);
   };
-  const columns = rawSqlColumnsAndIndexes(sf, valueOf).flatMap(({ label, known, line }) => {
+  const unread = file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`) ? restoringDeclarations(sf) : new Set();
+  const columns = rawSqlColumnsAndIndexes(sf, valueOf, unread).flatMap(({ label, known, line }) => {
     const names = positionMatches(known, combined);
     return names.length ? [positionFinding({
       rule: VENDOR_RAW_SQL_COLUMN_RULE, file, line, label, message: "core names a column or an index after an outside vendor",
     }, names, combined, baselineKeys)] : [];
   });
-  const tables = rawSqlTables(sf, valueOf).flatMap(({ name, known, line }) => {
+  const tables = rawSqlTables(sf, valueOf, unread).flatMap(({ name, known, line }) => {
     const names = positionMatches(known, combined).sort();
     if (!names.length) return [];
     const message = `core declares a table after an outside vendor (${names.join(", ")})`;

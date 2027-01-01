@@ -2488,6 +2488,13 @@ same name. A schema in such a text is left out as well; a dot inside quotes belo
 Two known parts with an unknown one between them are compared apart from each other, and a word
 that touches an unknown part does not count.
 
+In a migration, this rule and the next one read what `up` brings in. The exported `down` is not read, because it
+gives back what `up` took away, as `migrations/README.md` asks. A function or a variable at the top of the file
+that only `down` uses, also through another such one, is not read either. One that anything else in the file
+uses, or that nothing uses, is read. So an object that holds the texts for both ways is read as a whole: write
+the texts of `down` into `down` or into a declaration of their own. An `up` that makes a table, a column or an
+index again under a vendor's name is refused: it takes a neutral name then.
+
 A place is `<file>::table <name>`, with the complete table name. A name counts once for each file, also
 when it carries several vendors; the message names them all, but an outside system only when no other
 vendor stands in the name.

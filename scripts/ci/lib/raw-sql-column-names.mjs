@@ -113,8 +113,8 @@ function listParts(code, start) {
 }
 
 /** Each column and index a file names in raw SQL once, at its first line, as `{ label, known, line }`. `known`
- *  is as in rawSqlTables. */
-export function rawSqlColumnsAndIndexes(source, valueOf) {
+ *  and `unread` are as in rawSqlTables. */
+export function rawSqlColumnsAndIndexes(source, valueOf, unread) {
   const found = new Map();
   const add = (written, line, labelOf) => {
     const name = bare(written);
@@ -123,6 +123,7 @@ export function rawSqlColumnsAndIndexes(source, valueOf) {
     found.set(label, { label, known: name.split(/[\p{L}\p{N}]*\$\{…\}[\p{L}\p{N}]*/u), line });
   };
   const visit = (node) => {
+    if (unread.has(node)) return;
     const { text, lineAt } = sqlText(node, source, valueOf);
     for (const { code, at } of /\b(?:table|index)\b/i.test(text) ? sqlTexts(text) : []) {
       for (const [statement, column] of [[NEW_TABLE_RE, NEW_COLUMN_RE], [TABLE_CHANGE_RE, CHANGED_COLUMN_RE]]) {
