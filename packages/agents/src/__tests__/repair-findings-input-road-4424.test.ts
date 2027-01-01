@@ -68,7 +68,7 @@ const DECLARED = { repairCapable: true, repairFindingsInput: { input: "instructi
 // cinatra#7458 moved the WordPress pin to the commit whose write step shows its publish card; its lifecycle block is unchanged.
 const CMS_AGENTS = [
   { packageName: "@cinatra-ai/drupal-agent", dir: "drupal-agent", sha: "dcc3074b37d4e9f4bd3d3fd93034ef12dbfd8172" },
-  { packageName: "@cinatra-ai/wordpress-agent", dir: "wordpress-agent", sha: "e0553a5c02328435d89eaa025281b66c5b815dba" },
+  { packageName: "@cinatra-ai/wordpress-agent", dir: "wordpress-agent", sha: "9adddf1d4c6a0f0622ca09dea29f94405a3f16c7" },
 ] as const;
 
 function devLock(): LockEntry[] {
