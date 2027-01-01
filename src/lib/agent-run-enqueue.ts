@@ -184,6 +184,25 @@ async function auditInstalledUnlistedConnector(packageId: string, actor: ActorCo
   });
 }
 
+/** The required connectors every install of which is archived. The card names
+ *  them, so the start refuses them (cinatra#7168). An unreadable status refuses
+ *  nothing, as on the card. */
+async function archivedRequiredConnectors(
+  connectorDependencies: ConnectorDependencyMap,
+): Promise<ReadonlySet<string>> {
+  const required = Object.entries(connectorDependencies)
+    .filter(([, value]) => typeof value === "string" || value.requirement === "required")
+    .map(([packageId]) => packageId);
+  if (required.length === 0) return new Set();
+  try {
+    const { readEffectiveStatusByPackageNames } = await import("@cinatra-ai/extensions/canonical-store");
+    const statuses = await readEffectiveStatusByPackageNames(required);
+    return new Set(required.filter((packageId) => statuses.get(packageId) === "archived"));
+  } catch {
+    return new Set();
+  }
+}
+
 export async function runConnectorPreflight(
   connectorDependencies: ConnectorDependencyMap | undefined,
   actor: ActorContext | undefined,
@@ -191,6 +210,7 @@ export async function runConnectorPreflight(
 ): Promise<ConnectorPreflightResult> {
   const skippedOptional: SkippedOptionalConnector[] = [];
   if (!connectorDependencies) return { skippedOptional };
+  const archived = await archivedRequiredConnectors(connectorDependencies);
   for (const [packageId, rawValue] of Object.entries(connectorDependencies)) {
     // cinatra#1056 threaded the projected edge's requirement through instead of
     // hardcoding "required"; a bare-string (legacy) value normalizes to
@@ -251,6 +271,8 @@ export async function runConnectorPreflight(
         }
       }
     }
+    // Last, so a refusal the checks above give keeps its own reason.
+    if (archived.has(packageId)) throw refusal("archived");
   }
   return { skippedOptional };
 }

@@ -204,6 +204,8 @@ describe("card and start give the same answer for each pinned agent", () => {
       store.archived.add(gone);
       expect(await cardNames(dependencies, person, name)).toEqual([gone]);
       expect(await startNames(dependencies, name)).toEqual([gone]);
+      // An agent the manifest does not list: no install gate, the start check alone.
+      expect(await startNames(dependencies)).toEqual([gone]);
     },
   );
 });
