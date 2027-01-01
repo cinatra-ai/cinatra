@@ -79,9 +79,13 @@ function readStorePackage(storeDir, expectedKind) {
     files,
     sizes,
     judgedAsAgent: isAgentPack(kind, files.map((rel) => ({ rel }))),
-    // Bundled code is no code of the package.
-    code: files.filter((rel) => !rel.split("/").includes("node_modules")),
+    code: files.filter(isOwn),
   };
+}
+
+/** Bundled code is no code of the package. */
+function isOwn(rel) {
+  return !rel.split("/").includes("node_modules");
 }
 
 /** The files as the rules read them. A file is opened only when a rule reads it. */
@@ -105,9 +109,11 @@ function refusalsOf(store, data) {
   // The shared rules use the application's own copy of the parser.
   loadTypeScriptParser(() => ts);
   const found = packageFindings(tree, judged, {
-    code,
-    // It reads and parses files, so it is a function: it is asked only when the rule runs.
-    shipped: () => (data.wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, (rel) => tree.readText(rel)) : files),
+    files: {
+      code,
+      // It reads and parses files, so it is a function: it is asked only when the rule runs.
+      shipped: () => (data.wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, (rel) => tree.readText(rel)) : files),
+    },
     rules: data.rules,
     // The step rule reads the one flow the compiler reads, and its calls only, and only for an agent:
     // nothing compiles a definition of another kind. A call is an API step, among the components the
@@ -121,9 +127,6 @@ function refusalsOf(store, data) {
         }),
     },
     unusedRules: data.notRunAtInstall,
-    // No installation has refused a package for the capitals of a name in an import so far
-    // (cinatra#7013). The rule itself refuses for the other names it reads.
-    importedNames: false,
   });
   // One fault, one finding: where the manifest rules already report a
   // definition that does not parse, the step rule does not report it again.

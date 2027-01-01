@@ -152,6 +152,10 @@ describe("a package with findings that refuse no installation", () => {
     ["an import that differs from a file in capitals", testPackage("connector-good", capitals, (manifest) => void (manifest.cinatra.serverEntry = "./register.mjs"))],
     ["a path that is too long to publish", testPackage("connector-good", { [`src/${"a".repeat(120)}.txt`]: "" })],
     ["a file that does not parse and is not published", testPackage("connector-good", { "tools/a.mjs": 'fetch("/api/chat"' }, publishes)],
+    ["an import of the application", testPackage("connector-good", { "src/a.mjs": 'import a from "@/lib/made-up";\n' })],
+    ["a read of the environment", testPackage("connector-good", { "src/a.mjs": "export const key = process.env.MADE_UP;\n" })],
+    ["a log file", testPackage("connector-good", { "src/made-up.log": "a line\n" })],
+    ["no list of the published files", testPackage("connector-good", {}, (manifest) => void Object.assign(manifest, { files: undefined }))],
     ["a README of more than 4 MiB", testPackage("connector-good", { "README.md": LARGE })],
   ])("installs, and nothing is said of it: %s", async (_what, files) => installsInSilence(files));
 

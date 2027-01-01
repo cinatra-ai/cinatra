@@ -16,9 +16,13 @@ const { packageFindings = () => ["the entry is missing"], RULES_BY_PART = {} } =
   RULES_BY_PART: Record<string, readonly string[]>;
 };
 const settings = (gate as { RULES_THAT_REFUSE_NO_INSTALL?: typeof gate.RULES_THAT_REFUSE_NO_INSTALL }).RULES_THAT_REFUSE_NO_INSTALL ?? [];
-const known = [...Object.values(check.RULE_DAYS).flat(), ...(RULES_BY_PART.license ?? []), "files.too-many-entries", "files.file-too-large", "files.total-too-large", "files.unsafe-path"];
+const known = [...Object.values(check.RULE_DAYS).flat(), ...(RULES_BY_PART.importedNames ?? []), ...(RULES_BY_PART.license ?? []), "files.too-many-entries", "files.file-too-large", "files.total-too-large", "files.unsafe-path"];
 
 const connector = { name: "@made-up/probe-connector", version: "1.0.0", cinatra: { kind: "connector", uiSurface: "bundled-react" } };
+/** What a submission leaves out. */
+const leftOut = (check as unknown as { RULES_LEFT_OUT_AT_A_SUBMISSION?: Array<{ rules: readonly string[]; reason: string }> }).RULES_LEFT_OUT_AT_A_SUBMISSION ?? [];
+const atASubmission = new Set(leftOut.flatMap(({ rules }) => rules));
+const stripComments = (text: string) => text;
 const treeOf = (files: Record<string, string>) => check.packageTree(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) })));
 
 describe("the rules that refuse no install", () => {
@@ -105,7 +109,7 @@ describe("the one entry", () => {
     const files = { "package.json": JSON.stringify(pkg), "src/register.ts": 'import "./Helper";\nexport function register() {}\n', "src/helper.ts": "export {};\n", "cinatra/Config.json": "{}" };
     // The rule reports the misnamed cinatra/config.json on both roads, so it runs on both.
     const ofCapitals = (findings: unknown) => (findings as Array<{ rule?: string; file?: string }>).filter((f) => f.rule === undefined || f.rule === "manifest.file-name-case").map((f) => f.file).sort();
-    expect(ofCapitals(packageFindings(treeOf(files), pkg))).toEqual(["cinatra/Config.json", "src/helper.ts"]);
+    expect(ofCapitals(packageFindings(treeOf(files), pkg, { stripComments }))).toEqual(["cinatra/Config.json", "src/helper.ts"]);
     const dir = mkdtempSync(join(tmpdir(), "one-entry-"));
     try {
       for (const folder of ["src", "cinatra"]) mkdirSync(join(dir, folder));
@@ -121,11 +125,11 @@ describe("the one entry", () => {
     const listed = Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }));
     const all = check.checkExtensionFiles(listed).findings;
     expect(all.map((f: { rule: string }) => f.rule)).toContain("connector.calls-chat-route");
-    expect(packageFindings(treeOf(files), connector)).toEqual(all);
+    expect(packageFindings(treeOf(files), connector, { unusedRules: atASubmission })).toEqual(all);
   });
 
   it.each([
-    ["packageFindings", (files: Record<string, string>) => packageFindings(treeOf(files), connector)],
+    ["packageFindings", (files: Record<string, string>) => packageFindings(treeOf(files), connector, { stripComments })],
     ["checkExtensionFiles", (files: Record<string, string>) => check.checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings],
   ])("reports a path that starts with ./ and does not throw, through %s", (_entrance, findingsOf) => {
     const files = { "package.json": JSON.stringify(connector), "./notes.txt": "A note.\n" };
@@ -137,18 +141,44 @@ describe("the one entry", () => {
     // Outside what `files` publishes, so that the connector model rule, of another part, does not read it.
     const manifest = { ...connector, files: ["src"] };
     const tree = treeOf({ "package.json": JSON.stringify(manifest), "tools/a.ts": 'fetch("/api/chat"' });
-    expect(() => packageFindings(tree, manifest)).toThrow("tools/a.ts does not parse");
-    const without = packageFindings(tree, manifest, { unusedRules: new Set(RULES_BY_PART.connectorWork) });
+    expect(() => packageFindings(tree, manifest, { stripComments })).toThrow("tools/a.ts does not parse");
+    const without = packageFindings(tree, manifest, { stripComments, unusedRules: new Set(RULES_BY_PART.connectorWork) });
     expect(without.map((f) => f.rule)).toContain("manifest.connector-missing-access-config");
     // Published code is read by the model rule too, so there the broken file still stops the run.
     const published = treeOf({ "package.json": JSON.stringify(manifest), "src/a.ts": 'fetch("/api/chat"' });
-    expect(() => packageFindings(published, manifest, { unusedRules: new Set(RULES_BY_PART.connectorWork) })).toThrow("src/a.ts does not parse");
+    expect(() => packageFindings(published, manifest, { stripComments, unusedRules: new Set(RULES_BY_PART.connectorWork) })).toThrow("src/a.ts does not parse");
   });
 
   it("drops the findings of a single rule that is left out, and keeps the others of its part", () => {
     const pkg = { ...connector, version: undefined, cinatra: { ...connector.cinatra, visibility: "admin" } };
-    const values = (unusedRules: Set<string>) => packageFindings(treeOf({ "package.json": JSON.stringify(pkg) }), pkg, { unusedRules }).map((f) => f.rule).filter((rule) => RULES_BY_PART.manifestValues?.includes(rule));
+    const values = (unusedRules: Set<string>) => packageFindings(treeOf({ "package.json": JSON.stringify(pkg) }), pkg, { stripComments, unusedRules }).map((f) => f.rule).filter((rule) => RULES_BY_PART.manifestValues?.includes(rule));
     expect(values(new Set())).toEqual(["manifest.package-identity", "manifest.connector-visibility"]);
     expect(values(new Set(["manifest.package-identity"]))).toEqual(["manifest.connector-visibility"]);
+  });
+
+  // red-first-expect: expected [] to deeply equal ArrayContaining
+  it("says what a submission leaves out in one list, each with a reason, and reports the rest", () => {
+    const parts = ["source", "connectorSource", "publishedFiles", "publishedText", "flowSteps"] as const;
+    expect(leftOut.flatMap(({ rules }) => rules)).toEqual(expect.arrayContaining(parts.flatMap((part) => RULES_BY_PART[part])));
+    for (const { rules, reason } of leftOut) expect(reason.trim(), rules.join()).not.toBe("");
+    const files = { "package.json": JSON.stringify(connector), "src/a.ts": 'fetch("/api/chat", process.env.MADE_UP);\n', "a.log": "" };
+    const rulesOf = (found: unknown) => (found as Array<{ rule: string }>).map((f) => f.rule);
+    const submitted = rulesOf(check.checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings);
+    const every = rulesOf(packageFindings(treeOf(files), connector, { stripComments }));
+    expect(every.filter((rule) => !submitted.includes(rule)).sort()).toEqual(["env-ban.direct-process-env-access", "packlist.forbidden-file", "packlist.no-files-allowlist"]);
+    expect(every.filter((rule) => submitted.includes(rule))).toEqual(submitted);
+  });
+
+  // red-first-expect: to deeply equal
+  it("asks of a finished package no list in `files`, and judges no library that a package brings as its own file", () => {
+    const tree = treeOf({ "package.json": JSON.stringify(connector), "a.log": "", "node_modules/made-up/b.log": "" });
+    const found = (finished: boolean) => (packageFindings(tree, connector, { stripComments, finished }) as Array<{ rule: string; file: string }>).filter(({ rule }) => rule.startsWith("packlist.")).map(({ rule, file }) => [rule, file]);
+    expect(found(true)).toEqual([["packlist.forbidden-file", "a.log"]]);
+    expect(found(false).map(([rule]) => rule).sort()).toEqual(["packlist.forbidden-file", "packlist.no-files-allowlist"]);
+  });
+
+  // red-first-expect: expected [Function] to throw
+  it("does not read a source text without the function that takes the comments out", () => {
+    expect(() => packageFindings(treeOf({ "package.json": JSON.stringify(connector) }), connector)).toThrow("need `stripComments`");
   });
 });

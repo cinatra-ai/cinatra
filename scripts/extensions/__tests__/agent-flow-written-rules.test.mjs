@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { AGENT_FLOW_RULES, builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { RULES_BY_PART, builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { inputGateMountFindings } from "../../../packages/extensions/check/src/agent-flow-runtime.mjs";
 import { runExtensionCheck } from "../../../packages/extensions/check/src/run-check.mjs";
 import * as gateRules from "../lib/conformance-rules.mjs";
@@ -262,7 +262,7 @@ describe("the hidden inputs that a known caller fills", () => {
     const read = (name) =>
       readInstalledPackage({
         storeDir: folderOf(written(name), name), expectedKind: "agent", wholeTree: false,
-        rules: builtInRules(), notRunAtInstall: new Set(Object.values(AGENT_FLOW_RULES)),
+        rules: builtInRules(), notRunAtInstall: new Set(Object.values(RULES_BY_PART).flat()),
         definitionFile: "cinatra/oas.json", passthroughUrl: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
       });
     // red-first-expect: tell is not a function
