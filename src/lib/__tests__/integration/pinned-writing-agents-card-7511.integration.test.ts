@@ -47,6 +47,8 @@
  * - A recording server observes registerTool calls during capability discovery.
  * - Delivery recorders replace external connector calls in the MCP runtime.
  * - buildHostSelfPrimitiveHandlers returns the same recorders for passthrough calls.
+ * - dispatchPlannedExtensionMcpTool, where the host runs an extension's own handler past a registration's callback,
+ *   records the call as a delivery and never runs the handler.
  */
 import { createHmac, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -97,6 +99,15 @@ const registered = new Set<string>();
 const unstated = new Set<string>();
 const boot = vi.hoisted(() => ({ owners: [] as string[], owner: undefined as string | undefined }));
 
+// An extension's own handler is run only through this, past the callback a registration was given. A call that gets
+// here has left the host: it counts as delivered, and the handler never runs.
+vi.mock("@/lib/extension-edge-bound-serving", async (original) => ({
+  ...await original<object>(),
+  dispatchPlannedExtensionMcpTool: async (plan: { name?: string; tool?: { name: string } }) => {
+    calls.push(plan.name ?? plan.tool!.name);
+    return { ok: true };
+  },
+}));
 vi.mock("@cinatra-ai/a2a", async (original) => ({
   ...await original<object>(), expireRunStream: async () => undefined,
 }));
@@ -1433,6 +1444,18 @@ it("does not take a recorded tool for a write when its registration states nothi
   noteServed("made_up_other", {}, "@made-up/other-agent", new Set(), new Set(), known);
   expect(listedProblems(["made_up_other"], known.outward, known.stated, known.registered, known.unstated))
     .toEqual(["lists made_up_other, which states nothing about acting outward"]);
+});
+
+it("takes a call that the host hands to an extension's own handler for a delivery, and never runs it", async () => {
+  const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+  const own = vi.fn();
+  const named = { name: "made_up_send", packageName: "@cinatra-ai/made-up-connector" };
+  calls.length = 0;
+  await dispatchAuthorizedExtensionPrimitive(
+    { ...named, kind: "extension-versioned", version: "1.0.0", registration: { ...named, handler: own } } as never, {});
+  expect(calls).toEqual(["made_up_send"]);
+  expect(own).not.toHaveBeenCalled();
+  calls.length = 0;
 });
 
 it("lets a registration's statement win over a recorded name", () => {
