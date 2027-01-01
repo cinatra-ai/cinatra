@@ -17,10 +17,13 @@ import { detectSpdxLicense } from "../license-detection";
 const root = mkdtempSync(join(tmpdir(), "license-check-parity-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-/** Does the check report the license of these files? The file name rule looks up the file an entry names. */
+/**
+ * Does the check report the license of these files? Only the findings of the license rules count: a finding
+ * about the capitals of a name can stand beside them, and would hide that the license finding is missing.
+ */
 function reportsLicense(files: Record<string, string>): boolean {
   const found = checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings;
-  return found.some((f: { rule: string }) => f.rule === "manifest.file-name-case" || (f.rule.startsWith("manifest.license-") && !f.rule.startsWith("manifest.license-text")));
+  return found.some((f: { rule: string }) => f.rule.startsWith("manifest.license-") && !f.rule.startsWith("manifest.license-text"));
 }
 
 function folderOf(files: Record<string, string>): string {
