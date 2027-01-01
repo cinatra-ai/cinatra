@@ -4341,7 +4341,7 @@ jobs:
       # everything W7 claims is a claim about what the DATABASE does — a
       # declared table under the extension's prefix, a migration touching
       # another table refused by the server itself, a role that reaches its own
-      # rows and nothing else, and a keyset cursor that neither drops nor
+      # rows and nothing else, and keyset paging that neither drops nor
       # repeats a row. A tier of this shape joins CI only when somebody adds a
       # step, so here it is, next to its siblings, watched by direction 4 of
       # scripts/audit/ci-pinned-tests-exist.mjs.
