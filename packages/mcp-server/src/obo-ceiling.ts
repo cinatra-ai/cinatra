@@ -40,6 +40,8 @@ export type OboCeiling = {
    * The wider owners this one was narrowed from, when one run started another
    * (`composeOboCeilingChain` writes them). They give no reach of their own: what
    * a run may touch is decided by the element itself (`resourceWithinCeiling`).
+   * The reading rule (`resourceReadableInCeiling`, src/lib/derived-store-ownership.ts)
+   * asks them before it opens anything beyond the element.
    */
   within?: OboCeiling[];
 };

@@ -964,7 +964,8 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           dependentInstallId: run.dependentInstallId ?? null,
           verifiedStepId: verifiedStepId ?? null,
         },
-        actor: alsActorContext,
+        // cinatra#7659: these reads keep to the place of the run, as its object calls do.
+        actor: { ...alsActorContext, ...(run.oboCeiling ? { oboCeiling: run.oboCeiling } : {}) },
         // cinatra#5668, cinatra#5694: objects_save_many and a tool module's
         // objects.save write under the actor objects_save gets; cinatra#6285:
         // objects_read by identity reads under it through objects_get.

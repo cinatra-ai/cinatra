@@ -87,7 +87,7 @@ const RUN = {
   runBy: "user-1",
   templateId: "tpl-1",
   packageVersion: null,
-  oboCeiling: null,
+  oboCeiling: [{ tier: "team", id: "team-a" }, { tier: "organization", id: "org-1" }],
 };
 const SOURCE = {
   sourceSha256: "b".repeat(64),
@@ -155,6 +155,13 @@ describe("cinatra#5278 — list_bind on the passthrough", () => {
     expect(call.tool).toBe("list_bind");
     expect(call.input).toEqual(INPUT);
     expect(call.run).toMatchObject({ id: RUN.id, orgId: RUN.orgId, runBy: RUN.runBy, verifiedStepId: NODE });
+  });
+
+  it("hands on the place of the run with its person", async () => {
+    await POST(makeReq(sourceHeaders()));
+    expect(h.scoped.mock.calls.map(([call]) => (call as { actor: unknown }).actor)).toEqual([
+      expect.objectContaining({ principalId: "user-1", oboCeiling: RUN.oboCeiling }),
+    ]);
   });
 
   it("is refused for a caller without the bridge token, before any dispatch", async () => {
