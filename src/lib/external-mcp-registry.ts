@@ -1834,10 +1834,9 @@ export function getDevInstallConnectionOwner(): { userId: string; organizationId
  * through the SAME sanctioned path the setup-page connect flow uses
  * (`saveTwentyConnection`), then VERIFY the gated bearer resolver actually mints
  * it. This closes the demo-boot credential gap: the twenty-connector's dev-mint
- * used to import the raw Nango credential directly, which leaves
- * `resolveExternalMcpServerBearer` failing CLOSED because
- * `gateExternalMcpConnectionUse` requires an `externalMcp` connection-identity
- * row + workspace grant that ONLY the sanctioned save seeds (a raw
+ * used to import the raw Nango credential directly, and the key read of the
+ * connector (`readKeyForConnector`) then refuses it: it requires the saved
+ * connection + sharing that ONLY the sanctioned save writes (a raw
  * `getNangoCredentials` readback passes — a false positive — while the gated
  * resolver returns null → the agent 401s). `saveTwentyConnection` runs the live
  * key probe, the Nango import + readback, the save of the server and of the
@@ -1973,7 +1972,14 @@ export async function devReownRefusedFixtureConnection(input: {
     const { packageName } = input;
     const fixture: ConnectionHolder = { packageName, userId: fixtureUserId, organizationId: actor.organizationId };
     const row = await readServerOfHolder(fixture);
-    if (!row) return (await getServerForCall(packageName, actor)) ? "not-fixture-owned" : "no-connection";
+    if (!row) {
+      const isConnected = await getServerForCall(packageName, actor).then(Boolean, async (error: unknown) => {
+        const { AmbiguousSharedConnectionError } = await import("@/lib/connection-use-gate");
+        if (error instanceof AmbiguousSharedConnectionError) return true; // several other people share theirs
+        throw error;
+      });
+      return isConnected ? "not-fixture-owned" : "no-connection";
+    }
     if (!isNangoConfigured()) return "deferred";
 
     // Read through the GATED resolver (the connection's own use-gate), never

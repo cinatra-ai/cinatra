@@ -23,6 +23,7 @@ import {
   type NormalizedResourceScope,
 } from "@/lib/scope-filter";
 import { buildConnectionScopeEntries } from "@/lib/connection-scope-entries";
+import { servesOrganization } from "@/lib/connection-use-gate";
 import { listNangoConnectionsForScopeFilter } from "@cinatra-ai/extensions/connection-identity-store";
 import { readExtensionAccessPolicies } from "@cinatra-ai/extensions/permissions-store";
 // Readiness comes from the registry's per-connector probes; importing the
@@ -108,7 +109,7 @@ export async function ConnectorsPage({ searchParams }: ConnectorsPageProps) {
   // from the connector's shipped cinatra/config.json (cinatra#955 — the
   // legacy hand-catalog tier is deleted).
   const connectionRows = actorUserId
-    ? await listNangoConnectionsForScopeFilter(activeOrgId, actorUserId)
+    ? (await listNangoConnectionsForScopeFilter(activeOrgId, actorUserId)).filter((row) => servesOrganization(row, activeOrgId))
     : [];
   const connectionPolicies = await readExtensionAccessPolicies(
     "connection",

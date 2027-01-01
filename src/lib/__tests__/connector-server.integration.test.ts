@@ -7,7 +7,7 @@
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import { randomUUID } from "node:crypto";
 import { Client } from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withActorContext } from "@cinatra-ai/llm";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import { listNangoConnectionsByOwner, readNangoConnectionByNaturalKey } from "@cinatra-ai/extensions/connection-identity-store";
@@ -481,6 +481,22 @@ describe.skipIf(!DB_URL)("the saved connections of a connector", () => {
     expect(await narrow(ADMIN)).toBe(id);
     expect(await inUse(ADMIN, FIRST)).toEqual([`${ADDRESS}/mcp`, key]);
     expect(await inUse(COLLEAGUE, FIRST)).toBeNull();
+  });
+
+  it("a hand-over of a person who has no connection changes nothing, also when several others share theirs", async () => {
+    setDevActorForExternalMcp({ userId: ADMIN, organizationId: FIRST });
+    onTestFinished(() => setDevActorForExternalMcp(null));
+    const handOver = () => devReownRefusedFixtureConnection({
+      packageName: CONNECTOR, refusedFixtureUserId: FORMER, checkKey: async () => "ok",
+    });
+    expect(await handOver()).toBe("no-connection");
+    await connect(COLLEAGUE, FIRST, randomUUID());
+    expect(await handOver()).toBe("not-fixture-owned");
+    await setRole(MEMBER, FIRST, "admin");
+    await connect(MEMBER, FIRST, randomUUID());
+    const before = await stored();
+    expect(await handOver()).toBe("not-fixture-owned");
+    expect(await stored()).toEqual(before);
   });
 
   it("a hand-over to an administrator who has their own connection ends the former one, and theirs stays", async () => {
