@@ -64,10 +64,10 @@ describe("a name counts for its own message", () => {
     expect(turns.map((r) => chatRouting.turnSelector?.(r))).toEqual([selector, undefined]);
   });
 
-  it("nothing changes in the request when Cinatra is named in its own chat", async () => {
+  it("Cinatra is named in the request also where the chat has no assistant of its own yet: another request can give it one", async () => {
     // red-first-expect: to deeply equal
     const named = await route("@cinatra hi", null);
-    expect([typeof chatRouting.turnSelector, chatRouting.turnSelector?.(named)]).toEqual(["function", undefined]);
+    expect([named.shouldCallLlm, chatRouting.turnSelector?.(named)]).toEqual([true, "cinatra"]);
   });
 });
 

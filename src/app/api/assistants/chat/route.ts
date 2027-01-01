@@ -857,14 +857,18 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
   let producerAssistantUserId: string | null = null;
   const named = parsed.data.assistant?.trim().toLowerCase();
   const caller = sessionSelectorCaller(userId, sessionOrgId, platformRole);
-  const ownPackageOf = (stored: typeof thread) =>
-    ownAssistantPackageOfChat({ thread: stored, place: container.assistantPackage, actor: { userId, orgId: sessionOrgId } });
-  const ownPackage = named === undefined ? ownPackageOf(thread) : null;
+  const ownPackage =
+    named === undefined
+      ? ownAssistantPackageOfChat({
+          thread,
+          place: container.assistantPackage,
+          actor: { userId, orgId: sessionOrgId },
+        })
+      : null;
   const own = ownPackage ? await findVisibleAssistantByPackage(ownPackage, caller) : null;
   const answersHere = own?.delivery === "host-runtime" ? own : null;
-  // Gone for this person, or paused in this chat: nobody answers in its place.
-  const away = answersHere ? listPausedParticipants(threadId).includes(answersHere.assistantUserId ?? "") : !own;
-  if (ownPackage && away) {
+  // Gone for this person, as below when it is paused: nobody answers in its place.
+  if (ownPackage && !own) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
   if (named === CINATRA_SELECTOR || (named === undefined && !answersHere)) {
@@ -932,9 +936,8 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
       });
   }
 
-  // Another request gave the chat its home meanwhile, and that one has another assistant.
-  // Nothing is awaited between this and the first write of the turn.
-  if (named === undefined && !thread?.assistantPackage && ownPackageOf(getAssistantThread(threadId)) !== ownPackage) {
+  // Paused until now: no wait follows before the turn is written.
+  if (answersHere && listPausedParticipants(threadId).includes(answersHere.assistantUserId ?? "")) {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
 
@@ -953,5 +956,6 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     // The thread's HOME (cinatra#2650) — server-resolved above, never the
     // producer selected just below it.
     container,
+    namesNobody: named === undefined,
   });
 }

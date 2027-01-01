@@ -191,8 +191,8 @@ export function decideMessageRouting(input: RouteDecisionInput): MessageRoutingR
         activeHandle: pushMentions[pushMentions.length - 1]?.handle ?? CINATRA_HANDLE,
         ...(pushMentions.length > 0 ? { externalMentions: pushMentions } : {}),
         ...(cinatra.assistantUserId ? { hostAssistantUserId: cinatra.assistantUserId } : {}),
-        // Without a name the turn would go to the assistant of the chat.
-        ...(ownAssistant ? { hostSelector: CINATRA_HANDLE } : {}),
+        // Without a name the turn would go to the assistant of the chat, as it is stored by then.
+        hostSelector: CINATRA_HANDLE,
       };
     }
 

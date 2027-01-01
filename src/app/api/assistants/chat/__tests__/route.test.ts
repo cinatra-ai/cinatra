@@ -36,7 +36,7 @@ const isSelectedAssistantVisible = vi.fn();
 // cinatra#2815 S3: the set-once scope freeze the stream harness runs for a row
 // this request did not create.
 const freezeAssistantThreadAssignmentScopeIfAbsent = vi.fn();
-const bindThreadContainerIfUnbound = vi.fn();
+const bindThreadContainerIfUnbound = vi.fn((..._a: unknown[]) => ({ kind: "already-in-container" }));
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),

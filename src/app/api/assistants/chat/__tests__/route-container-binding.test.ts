@@ -333,7 +333,7 @@ describe("the MIRROR-WON ordering (the field's normal one)", () => {
       kind: "bound-elsewhere",
       container: { assistantPackage: REMOTE, instanceId: null },
     });
-    const res = await run({ ...turn, chatContainer: { assistantPackage: LOCAL } });
+    const res = await run({ ...turn, assistant: "cinatra", chatContainer: { assistantPackage: LOCAL } });
     expect(res.status).toBe(200);
     // exactly one bind attempt, and no compensating write
     expect(bindThreadContainerIfUnbound).toHaveBeenCalledTimes(1);
@@ -432,17 +432,25 @@ describe("the assistant that answers a turn", () => {
       expect(appendAssistantTurn).not.toHaveBeenCalled();
     });
 
-  it.each([["another assistant", OTHER, 404, []], ["the same assistant", LOCAL, 200, ["au-own"]]])(
-    "when another request gives the chat its home until the turn starts: %s", async (_whose, home, status, expected) => {
+  it.each([["nobody", {}, 404, []], ["Cinatra", { assistant: "cinatra" }, 200, ["cinatra"]]])(
+    "when another request gives the chat another home first, and the turn names %s", async (_whom, name, status, expected) => {
       // red-first-expect: to deeply equal
       stored({});
-      resolveAssistantRuntimeConfigByPrincipal.mockImplementation(async (who: { assistantUserId: string }) => {
-        stored({ assistantPackage: home });
-        return { ok: true, runtimeConfig: { answersAs: who.assistantUserId } };
-      });
-      const res = await run({ ...turn, chatContainer: { assistantPackage: LOCAL } });
+      bindThreadContainerIfUnbound.mockReturnValue({ kind: "bound-elsewhere", container: { assistantPackage: OTHER, instanceId: null } });
+      const res = await run({ ...turn, ...name, chatContainer: { assistantPackage: LOCAL } });
       expect([res.status, answered(), appendAssistantTurn.mock.calls.length]).toEqual([status, expected, expected.length]);
     });
+
+  it("is nobody when the assistant of the chat is paused while the turn is prepared", async () => {
+    // red-first-expect: to deeply equal
+    stored({ assistantPackage: LOCAL });
+    resolveAssistantRuntimeConfigByPrincipal.mockImplementation(async () => {
+      paused = ["au-own"];
+      return { ok: true, runtimeConfig: { answersAs: "au-own" } };
+    });
+    const res = await run(turn);
+    expect([res.status, answered(), appendAssistantTurn.mock.calls.length]).toEqual([404, [], 0]);
+  });
 
   it("is Cinatra in the chat of an assistant that answers through an outside service, also while that one is paused", async () => {
     // red-first-pin: is Cinatra in the chat of an assistant that answers through an outside service
