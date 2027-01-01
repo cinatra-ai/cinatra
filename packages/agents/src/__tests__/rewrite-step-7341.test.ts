@@ -170,7 +170,8 @@ describe("rewriteStep with references written as bare ids", () => {
     expect(checkRewriteSteps(flow([holding(child)]), { each })).toEqual(invalid("unknown rewriteStep"));
   });
   it("takes no string in the data of a step for a reference", () => {
-    const written = { ...file, data: { ...file.data, agent: "the writer", tools: ["web_search"] } };
+    const content = { component_type: "Agent", name: "made up", agent: "the writer", tools: ["web_search"] };
+    const written = { ...file, data: { ...file.data, agent: "the writer", tools: ["web_search"], input: { content } } };
     expect(checkRewriteSteps(flow([draft, written]))).toEqual({ ok: true });
   });
 });

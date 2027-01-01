@@ -959,23 +959,30 @@ function scopesOf(component: Record<string, unknown>, around: readonly Record<st
 }
 
 /**
+ * Where an object of the walk stands: a component, the map of a component's
+ * `$referenced_components`, or anything below another key (a step's payload).
+ */
+type Place = "component" | "definitions" | "payload";
+
+/**
  * Every object under `value`, each once, with the scopes its references resolve
  * in, as the compile resolves them: the nearest enclosing
  * `$referenced_components` first, then `outer`. A reference is followed in
  * either form: a reference object, or a bare id that a component writes under
- * one of the keys that hold components.
+ * one of the keys that hold components. A string in a step's payload stays a
+ * string. `value` is a component.
  * The publishing-route check and the rewrite-step check read a flow through
  * this one walk.
  */
 export function* walkComponents(value: unknown, outer: readonly Record<string, unknown>[], owner: string): Generator<WalkedComponent> {
   const seen = new Set<object>();
-  const stack: Array<[unknown, readonly Record<string, unknown>[], string]> = [[value, outer, owner]];
+  const stack: Array<[unknown, readonly Record<string, unknown>[], string, Place]> = [[value, outer, owner, "component"]];
   while (stack.length > 0) {
-    const [next, around, held] = stack.pop()!;
+    const [next, around, held, place] = stack.pop()!;
     if (!next || typeof next !== "object" || seen.has(next)) continue;
     seen.add(next);
     if (Array.isArray(next)) {
-      for (const item of next) stack.push([item, around, held]);
+      for (const item of next) stack.push([item, around, held, place]);
       continue;
     }
     const component = next as Record<string, unknown>;
@@ -989,11 +996,12 @@ export function* walkComponents(value: unknown, outer: readonly Record<string, u
       target = scope ? scope[ref as string] : undefined;
     }
     yield { component, scopes, owner: who, unresolved: refers && (!target || typeof target !== "object") };
-    if (target && typeof target === "object") stack.push([target, scopes, who]);
-    // Only a component holds by these keys; a step's payload keeps its strings.
-    const holds = typeof component.component_type === "string";
+    if (target && typeof target === "object") stack.push([target, scopes, who, "component"]);
     for (const [key, child] of Object.entries(component)) {
-      stack.push([holds && HOLDING_KEYS.has(key) ? asReferences(child) : child, scopes, who]);
+      if (place === "definitions") stack.push([child, scopes, who, "component"]);
+      else if (place === "component" && HOLDING_KEYS.has(key)) stack.push([asReferences(child), scopes, who, "component"]);
+      else if (place === "component" && key === "$referenced_components") stack.push([child, scopes, who, "definitions"]);
+      else stack.push([child, scopes, who, "payload"]);
     }
   }
 }

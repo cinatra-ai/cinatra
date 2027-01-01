@@ -556,6 +556,12 @@ describe("cinatra#4762 — a publishing step calls only the host routes that che
     expect(checkPublishingCallRoutes(byId("shared_child"), ["publish"], { shared_child: child })).toEqual({ ok: true });
   });
 
+  it("a string in the data of a publishing step is no reference, whatever the object around it says", () => {
+    const content = { component_type: "Agent", name: "made up", tools: ["web_search"] };
+    const step = apiNode("publish", { publishes: true }, { data: { input: { content } } });
+    expect(checkPublishingCallRoutes(buildFlow({ middle: [step] }), ["publish"], {})).toEqual({ ok: true });
+  });
+
   it("a publishing AgentNode whose child agent is a local or global Agent still compiles", async () => {
     const child = { component_type: "Agent", id: "child", name: "child", system_prompt: "write", tools: [] };
     writeFileSync(path.join(tempDir, "components.json"), JSON.stringify({ components: { shared_child: { ...child, id: "shared_child", name: "shared_child" } } }));
