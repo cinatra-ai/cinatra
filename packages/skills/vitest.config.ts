@@ -107,6 +107,9 @@ export default defineConfig({
     // it times out spuriously. 20s absorbs the import contention without hiding
     // a genuine hang.
     testTimeout: 20_000,
+    // A hook that loads the same graph (a first import in `beforeAll`) pays the
+    // same cost, and vitest's default for hooks is only 10s.
+    hookTimeout: 30_000,
     include: [
       "src/**/*.test.ts",
       "src/**/*.test.tsx",
