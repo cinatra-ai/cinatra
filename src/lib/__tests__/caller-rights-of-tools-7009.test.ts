@@ -1,3 +1,4 @@
+// red-first-expect: Cannot destructure property
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 import { registerExtensionsPrimitives } from "../../../packages/extensions/src/mcp/registry";

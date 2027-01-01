@@ -159,7 +159,7 @@ describe("install road: no process (cinatra#7010)", () => {
     expect(processes).toEqual([]);
   });
 
-  // red-first-expect: not to match
+  // red-first-expect: the check of its files did not load
   it("refuses nothing for a file list beyond the limits, and says nothing of it", async () => {
     const dir = storeDir({ "package.json": JSON.stringify(agent()), "cinatra/oas.json": "{}", "notes\n[install] success.md": "" });
     const output = captureOutput();

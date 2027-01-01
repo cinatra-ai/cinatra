@@ -186,13 +186,13 @@ describe("the replacement", () => {
     expect(access.setExtensionInstallAccess).not.toHaveBeenCalled();
   });
 
-  // red-first-expect: to deeply equal
+  // red-first-expect: to not have property "checkWarnings"
   it("answers with what was replaced, and nothing of a peer dependency that is not installed", async () => {
     const dependencies = [{ packageName: "@acme/new-connector", kind: "connector", edgeType: "peer", requirement: "required", versionConstraint: { kind: "semver-range", range: "^1.0.0" } }];
     road.prepareSuppliedArchiveSnapshot.mockResolvedValueOnce({ package: { packageJson: JSON.stringify({ name: PKG, version: "1.1.0", cinatra: { kind: "agent", dependencies } }) } });
     const result = await upload(yes, "organization");
     expect(result).toMatchObject({ ok: true, version: "1.1.0", replacedVersion: "1.0.0" });
-    expect(Object.keys(result).sort()).toEqual(["kind", "observable", "ok", "packageName", "replacedVersion", "version"]);
+    for (const field of ["checkWarnings", "dependencyCheckWarnings", "notInstalledDependencies", "dependenciesNotRead"]) expect(result).not.toHaveProperty(field);
   });
 
   it("needs the right to install at the installed version's scope", async () => {

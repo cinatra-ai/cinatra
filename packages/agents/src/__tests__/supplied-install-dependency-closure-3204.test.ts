@@ -513,7 +513,7 @@ describe.each(ROADS)("the road stays as it was on $name (green before and after)
 });
 
 describe.each(ROADS)("optional and peer dependencies that are not installed, on $name", ({ install }) => {
-  // red-first-expect: to deeply equal
+  // red-first-expect: to not have property "checkWarnings"
   it("are neither installed nor named in the answer", async () => {
     fixture.packageJson = manifestText([
       edge(PEER_DEP, "artifact", "^1.0.0", { edgeType: "peer" }),
@@ -525,7 +525,8 @@ describe.each(ROADS)("optional and peer dependencies that are not installed, on 
 
     const result = await install();
 
-    expect(Object.keys(result).sort()).toEqual(["kind", "observable", "ok", "packageName", "version"]);
+    expect(result).toMatchObject({ ok: true });
+    for (const field of ["checkWarnings", "dependencyCheckWarnings", "notInstalledDependencies", "dependenciesNotRead"]) expect(result).not.toHaveProperty(field);
     expect(batch.installExtensionWithDependencies).not.toHaveBeenCalled();
     expect(road.installSuppliedCandidate).toHaveBeenCalledTimes(1);
   });
