@@ -1,0 +1,23 @@
+/**
+ * POST reads the connection as the marketplace has it now and finishes what
+ * waits (marketplace#519). Platform administrators only; the caller is a
+ * fetch() call, so a refusal is JSON.
+ */
+import { NextResponse } from "next/server";
+
+import { rejectCrossOrigin } from "@/lib/admin-origin-guard";
+import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
+import { refreshMarketplaceConnection } from "@/lib/marketplace-connection";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function POST(request: Request) {
+  const refused = rejectCrossOrigin(request);
+  if (refused) return refused;
+  const session = await getAuthSession();
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!isPlatformAdmin(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  const result = await refreshMarketplaceConnection();
+  return NextResponse.json(result, { status: "reason" in result ? 409 : 200, headers: { "Cache-Control": "no-store" } });
+}

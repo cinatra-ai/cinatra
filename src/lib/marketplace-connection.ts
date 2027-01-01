@@ -3,7 +3,8 @@ import "server-only";
 // The connection of this instance to an account on the marketplace
 // (marketplace#519): authorization code with PKCE, a request sent
 // ahead, the issuer in the answer. Nothing here logs, and no result carries a
-// code, a verifier or a key.
+// code, a verifier or a key. Whoever writes holds the lease, and answers success
+// only from its last token-bound write.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -37,7 +38,7 @@ const KEY_AAD = "marketplace.connection.key";
 const REQUEST_KEY = "marketplace_connection_request";
 const REQUEST_AAD = "marketplace.connection.request";
 const REQUEST_MS = 10 * 60_000;
-/** Held by the one operation that changes the connection, in any server process. */
+/** Held by the one operation that writes, in any server process. */
 const LEASE_KEY = "marketplace_connection_lease";
 /** Longer than an operation takes; a process that died frees it after this. */
 const LEASE_MS = 2 * 60_000;
@@ -70,21 +71,22 @@ const holderOf = (raw: string | null) =>
   raw === null ? null : (JSON.parse(raw) as { token?: string | null; until?: number } | null);
 
 /**
- * Runs one changing operation at a time. `busy` answers at once when another
- * one runs, and when this one's lease ran out and was taken over.
+ * Runs one writing operation at a time. `busy` answers at once when another one
+ * runs, and when this one's lease ran out and was taken over before a write.
  */
 async function alone<T>(operation: (lease: Lease) => Promise<T>, busy: () => T): Promise<T> {
   const mine = { token: randomUUID(), until: Date.now() + LEASE_MS };
   if (!takeLease(mine)) return busy();
+  const lease: Lease = {
+    write: (key, value) => {
+      if (!writeMetadataValueIfGuardTokenHeldToDatabase(key, value, LEASE_KEY, mine.token)) throw new LeaseLost();
+    },
+    assertHeld: () => {
+      if (holderOf(readRawMetadataStringFromDatabase(LEASE_KEY))?.token !== mine.token) throw new LeaseLost();
+    },
+  };
   try {
-    return await operation({
-      write: (key, value) => {
-        if (!writeMetadataValueIfGuardTokenHeldToDatabase(key, value, LEASE_KEY, mine.token)) throw new LeaseLost();
-      },
-      assertHeld: () => {
-        if (holderOf(readRawMetadataStringFromDatabase(LEASE_KEY))?.token !== mine.token) throw new LeaseLost();
-      },
-    });
+    return await operation(lease);
   } catch (error) {
     if (error instanceof LeaseLost) return busy();
     throw error;
@@ -285,16 +287,13 @@ async function tryEnd(stored: ConnectionKey): Promise<boolean> {
   }
 }
 
-/** Ends the keys that were replaced; true when none is left to end. */
-async function endReplacedKeys(lease: Lease): Promise<boolean> {
-  const record = readStored();
-  if (!record?.replaced.length) return true;
+/** Ends these keys and gives back those that could not be ended. */
+async function keysLeft(keys: ConnectionKey[]): Promise<ConnectionKey[]> {
   const left: ConnectionKey[] = [];
-  for (const stored of record.replaced) {
+  for (const stored of keys) {
     if (!(await tryEnd(stored))) left.push(stored);
   }
-  if (left.length < record.replaced.length) lease.write(CONNECTION_KEY, { ...record, replaced: left });
-  return left.length === 0;
+  return left;
 }
 
 /** Activates the stored key, if one waits. The new one then replaces the old. */
@@ -317,12 +316,10 @@ async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> 
     lease.write(CONNECTION_KEY, { ...record, pending: null });
     return answer.code === "cinatra.account_ended" ? "account_ended" : "not_activated";
   }
-  lease.write(CONNECTION_KEY, {
-    active: { ...pending, ...answer.data },
-    pending: null,
-    replaced: [...record.replaced, ...(record.active ? [onlyKey(record.active)] : [])],
-  } satisfies Connection);
-  return (await endReplacedKeys(lease)) ? "connected" : "connected_old_not_ended";
+  // The old keys are ended before the one write that answers for all of it.
+  const replaced = await keysLeft([...record.replaced, ...(record.active ? [onlyKey(record.active)] : [])]);
+  lease.write(CONNECTION_KEY, { active: { ...pending, ...answer.data }, pending: null, replaced } satisfies Connection);
+  return replaced.length === 0 ? "connected" : "connected_old_not_ended";
 }
 
 export type MarketplaceConnectionStatus =
@@ -336,49 +333,37 @@ const details = ({ accountName, vendorState, vendorNamespace, connectedAt }: Mar
   connectedAt,
 });
 
-/** What one read of the row holds, without asking the marketplace. */
 function statusOf(record: Connection | null): MarketplaceConnectionStatus {
   if (record?.active) return { status: "connected", connection: details(record.active) };
   return { status: record?.pending ? "activation_pending" : "not_connected" };
 }
 
+/** The stored connection. Only reads: no lease, no write, no call to the marketplace. */
+export const readMarketplaceConnection = (): MarketplaceConnectionStatus => statusOf(readStored());
+
 /**
- * Reads the connection as the marketplace has it now, and first finishes what
- * waits. Asking needs no lease; while another operation runs nothing is written.
+ * Finishes what waits and reads the connection as the marketplace has it now.
  */
-export async function refreshMarketplaceConnection(): Promise<MarketplaceConnectionStatus> {
+export const refreshMarketplaceConnection = (): Promise<MarketplaceConnectionStatus | { reason: "busy" }> =>
+  alone<MarketplaceConnectionStatus | { reason: "busy" }>(refreshAlone, () => ({ reason: "busy" }));
+
+async function refreshAlone(lease: Lease): Promise<MarketplaceConnectionStatus> {
+  await activatePendingKey(lease);
   const before = readStored();
-  if (before?.pending || before?.replaced.length) {
-    await alone(
-      async (lease) => {
-        await activatePendingKey(lease);
-        await endReplacedKeys(lease);
-      },
-      () => undefined,
-    );
+  if (before?.replaced.length) {
+    const replaced = await keysLeft(before.replaced);
+    if (replaced.length < before.replaced.length) lease.write(CONNECTION_KEY, { ...before, replaced });
   }
   const record = readStored();
   if (!record?.active) return statusOf(record);
-  const asked = record.active;
-  const answer = await readConnection(openKey(asked));
-  const over = !answer.ok && isOver(answer);
-  if (answer.ok || over) {
-    await alone(
-      async (lease) => {
-        const now = readStored();
-        if (now?.active?.connectionId !== asked.connectionId) return;
-        const active = answer.ok ? { ...onlyKey(now.active), ...answer.data } : null;
-        lease.write(CONNECTION_KEY, { ...now, active });
-      },
-      () => undefined,
-    );
+  const answer = await readConnection(openKey(record.active));
+  if (!answer.ok && !isOver(answer)) {
+    // Not reached, or refused while the account is staff: the key stays.
+    return { status: isStaff(answer) ? "staff_account" : "unreachable", connection: details(record.active) };
   }
-  const after = readStored();
-  // Another connection meanwhile, or one that is over: the row says what is so.
-  if (over || after?.active?.connectionId !== asked.connectionId) return statusOf(after);
-  if (answer.ok) return { status: "connected", connection: details(answer.data) };
-  // Not reached, or refused while the account is staff: the key stays.
-  return { status: isStaff(answer) ? "staff_account" : "unreachable", connection: details(after.active) };
+  const next = { ...record, active: answer.ok ? { ...onlyKey(record.active), ...answer.data } : null };
+  lease.write(CONNECTION_KEY, next);
+  return statusOf(next);
 }
 
 type EndAnswer = { ended: boolean; endedOnMarketplace: boolean; reason?: "busy" };

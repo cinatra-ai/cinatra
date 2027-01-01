@@ -4,7 +4,8 @@
  * fetch() calls, so a refusal is JSON and not a redirect.
  *
  *   POST    starts a connection; answers the address on the marketplace to go to
- *   GET     reads the connection; never a key or anything derived from one
+ *   GET     reads the stored connection and does nothing else; never a key or
+ *           anything derived from one
  *   DELETE  ends the connection
  */
 import { NextResponse } from "next/server";
@@ -13,7 +14,7 @@ import { rejectCrossOrigin } from "@/lib/admin-origin-guard";
 import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
 import {
   endMarketplaceConnection,
-  refreshMarketplaceConnection,
+  readMarketplaceConnection,
   startMarketplaceConnection,
 } from "@/lib/marketplace-connection";
 
@@ -27,7 +28,7 @@ export async function GET() {
   const session = await getAuthSession();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   if (!isPlatformAdmin(session)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  return answer(await refreshMarketplaceConnection());
+  return answer(readMarketplaceConnection());
 }
 
 export async function POST(request: Request) {

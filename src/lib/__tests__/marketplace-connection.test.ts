@@ -12,6 +12,8 @@ const db = vi.hoisted(() => ({
   rows: new Map<string, string>(),
   refuseWriteOf: null as string | null,
   failRelease: false,
+  /** Runs before each token-bound write. */
+  beforeWrite: null as ((key: string, value: unknown) => void) | null,
 }));
 
 vi.mock("@/lib/database", () => ({
@@ -28,6 +30,7 @@ vi.mock("@/lib/database", () => ({
   },
   writeMetadataValueIfGuardTokenHeldToDatabase: (key: string, value: unknown, guard: string, token: string) => {
     if (db.refuseWriteOf === key) throw new Error("the database refuses the write");
+    db.beforeWrite?.(key, value);
     if (JSON.parse(db.rows.get(guard) ?? "null")?.token !== token) return false;
     db.rows.set(key, JSON.stringify(value));
     return true;
@@ -82,6 +85,7 @@ const market = {
   faults: {} as Partial<Record<Route, Fault[]>>,
   calls: [] as { route: Route; url: string; authorization?: string; redirect?: string }[],
   account: "account-1",
+  vendorState: "approved",
   staff: false,
   accountEnded: false,
   /** Runs once while the next start is on its way. */
@@ -90,13 +94,10 @@ const market = {
   duringActivate: null as (() => Promise<unknown>) | null,
   /** Runs once while the next exchange is on its way. */
   duringToken: null as (() => Promise<unknown>) | null,
-  /** Runs once before the next read of a connection is looked at. */
-  beforeShow: null as (() => Promise<unknown>) | null,
   /** Runs once while the next end of a connection is on its way. */
   duringEnd: null as (() => Promise<unknown>) | null,
 
   reset() {
-    this.beforeShow = null;
     this.duringEnd = null;
     this.duringActivate = null;
     this.duringToken = null;
@@ -106,6 +107,7 @@ const market = {
     this.faults = {};
     this.calls = [];
     this.account = "account-1";
+    this.vendorState = "approved";
     this.staff = false;
     this.accountEnded = false;
   },
@@ -140,11 +142,6 @@ const market = {
         : error(fault.status, fault.code);
     }
     const body = init.body ? (JSON.parse(init.body as string) as Record<string, string>) : {};
-    const before = route === "show" ? this.beforeShow : null;
-    if (before) {
-      this.beforeShow = null;
-      await before();
-    }
     const response = this.answer(route, body, authorization);
     const during = route === "activate" ? this.duringActivate : route === "token" ? this.duringToken : null;
     if (during) {
@@ -212,7 +209,7 @@ const market = {
     return json({
       connection_id: id,
       account_name: `Name of ${connection.account}`,
-      vendor_state: "approved",
+      vendor_state: this.vendorState,
       vendor_namespace: "@acme",
       connected_at: "2027-01-01T10:00:00Z",
     });
@@ -258,10 +255,23 @@ async function startAnswer() {
   return [response.status, await response.json()];
 }
 
+type Status = { status: string; connection?: Record<string, unknown> };
+
 async function read() {
   const { connect } = await routes();
-  return (await (await connect.GET()).json()) as { status: string; connection?: Record<string, unknown> };
+  return (await (await connect.GET()).json()) as Status;
 }
+
+const refreshRoute = (): Promise<typeof import("@/app/configuration/marketplace/connect/refresh/route")> =>
+  import(/* @vite-ignore */ ["@/app/configuration/marketplace/connect", "refresh/route"].join("/"));
+
+async function refreshAnswer(): Promise<[number, unknown]> {
+  const { POST } = await refreshRoute();
+  const response = await POST(request("POST", { origin: OWN }));
+  return [response.status, await response.json()];
+}
+
+const refresh = async () => (await refreshAnswer())[1] as Status;
 
 async function disconnect() {
   const { connect } = await routes();
@@ -316,6 +326,7 @@ beforeEach(() => {
   auth.current = structuredClone(ADMIN);
   db.refuseWriteOf = null;
   db.failRelease = false;
+  db.beforeWrite = null;
   db.rows.clear();
   db.rows.set(
     IDENTITY_KEY,
@@ -381,7 +392,8 @@ describe("a connection from start to end", () => {
 
   it("reads the connection without the key or anything taken from it", async () => {
     await connect();
-    const answer = await read();
+    const answer = await refresh();
+    expect(await read()).toEqual(answer);
     expect(answer).toEqual({
       status: "connected",
       connection: {
@@ -400,7 +412,7 @@ describe("a connection from start to end", () => {
     expect(await disconnect()).toEqual({ ended: true, endedOnMarketplace: true });
     expect(statuses()).toEqual(["ended"]);
     expect(db.rows.get(CONNECTION_KEY)).toBe("null");
-    expect(await read()).toEqual({ status: "not_connected" });
+    expect(await refresh()).toEqual({ status: "not_connected" });
   });
 
   it("writing the instance record never touches the connection", async () => {
@@ -415,7 +427,7 @@ describe("a connection from start to end", () => {
   it("connecting, reading and ending never write the instance record", async () => {
     const row = db.rows.get(IDENTITY_KEY);
     await connect();
-    await read();
+    await refresh();
     await disconnect();
     expect(db.rows.get(IDENTITY_KEY)).toBe(row);
   });
@@ -447,7 +459,7 @@ describe("a connection from start to end", () => {
   it("keeps the key when a temporary failure carries the code of an ended connection", async () => {
     await connect();
     market.faults.show = [{ status: 503, code: "cinatra.connection_invalid" }];
-    expect((await read()).status).toBe("unreachable");
+    expect((await refresh()).status).toBe("unreachable");
     expect(stored()?.active).not.toBeNull();
   });
 
@@ -457,7 +469,7 @@ describe("a connection from start to end", () => {
     expect((await connect()).outcome).toBe("staff_account");
     expect(stored()?.pending).toBeNull();
     market.staff = false;
-    expect(await read()).toEqual({ status: "not_connected" });
+    expect(await refresh()).toEqual({ status: "not_connected" });
     expect(market.count("activate")).toBe(1);
     expect(statuses()).toEqual(["ended"]);
   });
@@ -466,7 +478,7 @@ describe("a connection from start to end", () => {
     await connect();
     const reference = await start();
     [...market.connections.values()][0].status = "ended";
-    expect((await read()).status).toBe("not_connected");
+    expect((await refresh()).status).toBe("not_connected");
     expect((await arrive(reference)).outcome).toBe("connected");
     expect(stored()?.active).not.toBeNull();
   });
@@ -477,10 +489,10 @@ describe("a connection from start to end", () => {
     expect((await connect()).outcome).toBe("activation_pending");
     expect(stored()?.pending).not.toBeNull();
     market.faults.activate = [staff];
-    expect((await read()).status).toBe("activation_pending");
-    expect((await read()).status).toBe("connected");
+    expect((await refresh()).status).toBe("activation_pending");
+    expect((await refresh()).status).toBe("connected");
     market.faults.show = [staff];
-    expect((await read()).status).toBe("unreachable");
+    expect((await refresh()).status).toBe("unreachable");
   });
 
   it("answers with a fixed word, not an error, when reading the session fails", async () => {
@@ -589,7 +601,7 @@ describe("a step that fails after the callback was accepted", () => {
     expect((await arrive(reference)).outcome).toBe(outcome);
     expect(market.count("activate")).toBe(1);
     expect(statuses()[0]).toBe("active");
-    expect((await read()).connection?.accountName).toBe("Name of account-1");
+    expect((await refresh()).connection?.accountName).toBe("Name of account-1");
   });
 
   it("a key that cannot be stored is not activated, is ended, and the old connection stays", async () => {
@@ -608,8 +620,8 @@ describe("a step that fails after the callback was accepted", () => {
     expect((await arrive(reference)).outcome).toBe("activation_pending");
     expect(statuses()).toEqual(["ended", "active"]);
     market.faults.activate = [{ status: 503, code: "cinatra.temporarily_unavailable" }];
-    expect(await read()).toEqual({ status: "activation_pending" });
-    expect((await read()).status).toBe("connected");
+    expect(await refresh()).toEqual({ status: "activation_pending" });
+    expect((await refresh()).status).toBe("connected");
   });
 
   it("one lost answer to activate is asked for again at once", async () => {
@@ -629,7 +641,7 @@ describe("a step that fails after the callback was accepted", () => {
     expect((await arrive(reference)).outcome).toBe("activation_pending");
     expect(stored()?.pending).not.toBeNull();
     expect(stored()?.active?.accountName).toBe("Name of account-1");
-    expect((await read()).connection?.accountName).toBe("Name of account-2");
+    expect((await refresh()).connection?.accountName).toBe("Name of account-2");
     expect(statuses()).toEqual(["ended", "active"]);
     expect(stored()?.pending).toBeNull();
     expect(stored()?.replaced).toEqual([]);
@@ -656,7 +668,7 @@ describe("a step that fails after the callback was accepted", () => {
     expect((await arrive(reference)).outcome).toBe("connected_old_not_ended");
     expect(stored()?.replaced).toHaveLength(1);
     expect(statuses()).toEqual(["active", "active"]);
-    await read();
+    await refresh();
     expect(statuses()).toEqual(["ended", "active"]);
     expect(stored()?.replaced).toEqual([]);
   });
@@ -684,39 +696,89 @@ describe("a step that fails after the callback was accepted", () => {
   });
 });
 
-describe("one operation at a time", () => {
-  const held = (until: number) => db.rows.set(LEASE_KEY, JSON.stringify({ token: "another", until }));
+describe("whoever writes holds the lease, and answers success only from its last write", () => {
+  const takenOver = () => db.rows.set(LEASE_KEY, JSON.stringify({ token: "another", until: Date.now() + 60_000 }));
   const runOut = () => {
     const lease = JSON.parse(db.rows.get(LEASE_KEY)!);
     db.rows.set(LEASE_KEY, JSON.stringify({ ...lease, until: 0 }));
   };
   const BUSY_END = { ended: false, endedOnMarketplace: false, reason: "busy" };
 
-  it("an end on its way: a new start is told so, and nothing of a newer one can be erased", async () => {
-    await connect();
-    market.duringEnd = async () => expect(await startAnswer()).toEqual([409, { reason: "busy" }]);
-    expect(await disconnect()).toEqual({ ended: true, endedOnMarketplace: true });
-    expect(market.count("request")).toBe(1);
-    expect((await connect()).outcome).toBe("connected");
-  });
-
-  it.each([
-    ["an end", async () => expect(await disconnect()).toEqual(BUSY_END)],
-    ["a new start", async () => expect(await startAnswer()).toEqual([409, { reason: "busy" }])],
-  ] as const)("%s during the exchange or the activation changes nothing", async (_name, meanwhile) => {
-    market.duringToken = meanwhile;
-    market.duringActivate = meanwhile;
+  it("while one writes, every other writer is told so and changes nothing", async () => {
+    market.duringToken = async () => {
+      const rows = new Map(db.rows);
+      expect(await startAnswer()).toEqual([409, { reason: "busy" }]);
+      expect(await refreshAnswer()).toEqual([409, { reason: "busy" }]);
+      expect(await disconnect()).toEqual(BUSY_END);
+      expect(db.rows).toEqual(rows);
+    };
     expect((await connect()).outcome).toBe("connected");
     expect(statuses()).toEqual(["active"]);
-    expect(market.count("request")).toBe(1);
   });
 
-  it.each<[string, Fault[]]>([
-    ["with its answer", []],
-    ["with the answer lost", ["lost-after"]],
-  ])("a callback whose lease ran out during the activation %s writes nothing more", async (_name, faults) => {
+  type Lost = {
+    /** Brings the instance to the point before the operation. */
+    prepare: () => Promise<() => Promise<unknown>>;
+    lastWrite: (key: string, value: { active?: unknown } | null) => boolean;
+    answer: unknown;
+  };
+  it.each<[string, Lost]>([
+    ["start", {
+      prepare: async () => startAnswer,
+      lastWrite: (key) => key === REQUEST_KEY,
+      answer: [409, { reason: "busy" }],
+    }],
+    ["callback", {
+      prepare: async () => {
+        await connect();
+        market.account = "account-2";
+        const reference = await start();
+        return async () => (await arrive(reference)).outcome;
+      },
+      lastWrite: (key, value) => key === CONNECTION_KEY && Boolean(value?.active) && market.count("activate") === 2,
+      answer: "busy",
+    }],
+    ["end", {
+      prepare: async () => {
+        await connect();
+        return disconnect;
+      },
+      lastWrite: (key, value) => key === CONNECTION_KEY && value === null,
+      answer: BUSY_END,
+    }],
+    ["refresh", {
+      prepare: async () => {
+        await connect();
+        market.vendorState = "suspended";
+        return refreshAnswer;
+      },
+      lastWrite: (key) => key === CONNECTION_KEY,
+      answer: [409, { reason: "busy" }],
+    }],
+  ])("%s, taken over right before its last write: the row stays and no success is said", async (_name, lost) => {
+    const operation = await lost.prepare();
+    let target = "";
+    let row: string | undefined;
+    const later: string[] = [];
+    db.beforeWrite = (key, value) => {
+      if (!lost.lastWrite(key, value as { active?: unknown } | null)) return;
+      target = key;
+      row = db.rows.get(key);
+      takenOver();
+      db.beforeWrite = (written) => void later.push(written);
+    };
+    expect(await operation()).toEqual(lost.answer);
+    expect(target).not.toBe("");
+    expect(db.rows.get(target)).toBe(row);
+    expect(later).toEqual([]);
+    expect(db.rows.get(LEASE_KEY)).toContain("another");
+    // The second caller, while the new holder has it.
+    expect(await startAnswer()).toEqual([409, { reason: "busy" }]);
+  });
+
+  it("a callback whose lease ran out in the middle writes nothing after another took over", async () => {
     let theirs: string | undefined;
-    market.faults.activate = [...faults];
+    market.faults.activate = ["lost-after"];
     market.duringActivate = async () => {
       runOut();
       market.account = "account-2";
@@ -725,69 +787,22 @@ describe("one operation at a time", () => {
     };
     expect((await connect()).outcome).toBe("busy");
     expect(db.rows.get(CONNECTION_KEY)).toBe(theirs);
-    expect(stored()?.active?.accountName).toBe("Name of account-2");
     expect(market.count("activate")).toBe(2);
   });
 
-  it("a callback whose lease ran out during the exchange stores nothing and ends its key", async () => {
-    market.duringToken = async () => {
-      runOut();
-      await disconnect();
-    };
-    expect((await connect()).outcome).toBe("not_stored");
-    expect(holdsNoKey()).toBe(true);
-    expect(statuses()).toEqual(["ended"]);
-    expect(market.count("activate")).toBe(0);
-  });
-
-  it("a start whose lease ran out says so and writes no request", async () => {
-    market.duringRequest = async () => {
-      runOut();
-      await disconnect();
-    };
-    expect(await startAnswer()).toEqual([409, { reason: "busy" }]);
-    expect(db.rows.get(REQUEST_KEY)).toBe("null");
-  });
-
-  it("keeps the request while another operation runs, and uses it afterwards", async () => {
-    const reference = await start();
-    held(Date.now() + 60_000);
-    expect((await arrive(reference)).outcome).toBe("busy");
-    expect(market.count("token")).toBe(0);
-    db.rows.set(LEASE_KEY, JSON.stringify({ token: null }));
-    expect((await arrive(reference)).outcome).toBe("connected");
-  });
-
-  it("reads while another operation runs: it asks the marketplace and writes nothing", async () => {
-    await connect();
-    held(Date.now() + 60_000);
-    const row = db.rows.get(CONNECTION_KEY);
-    expect((await read()).status).toBe("connected");
-    [...market.connections.values()][0].status = "ended";
-    expect((await read()).status).toBe("connected");
-    expect(db.rows.get(CONNECTION_KEY)).toBe(row);
-    expect(await disconnect()).toEqual(BUSY_END);
-  });
-
-  it("leaves a waiting activation to the operation that runs", async () => {
+  it("GET only reads: the stored row, also while another writes and a key waits", async () => {
     market.faults.activate = ["lost-before", "lost-before"];
     await connect();
-    held(Date.now() + 60_000);
+    takenOver();
+    const rows = new Map(db.rows);
+    const calls = market.calls.length;
     expect(await read()).toEqual({ status: "activation_pending" });
-    expect(market.count("activate")).toBe(2);
-  });
-
-  it("answers with the connection that replaced the one it asked about", async () => {
-    await connect();
-    market.beforeShow = async () => {
-      market.account = "account-2";
-      await connect();
-    };
-    expect(await read()).toMatchObject({ status: "connected", connection: { accountName: "Name of account-2" } });
+    expect(db.rows).toEqual(rows);
+    expect(market.calls.length).toBe(calls);
   });
 
   it("takes over from a process that died, and frees the lease afterwards", async () => {
-    held(Date.now() - 1);
+    db.rows.set(LEASE_KEY, JSON.stringify({ token: "another", until: Date.now() - 1 }));
     expect((await connect()).outcome).toBe("connected");
     expect(db.rows.get(LEASE_KEY)).toBe(JSON.stringify({ token: null }));
   });
@@ -796,7 +811,7 @@ describe("one operation at a time", () => {
     market.faults.activate = ["lost-before", "lost-before"];
     await connect();
     vi.stubEnv("CINATRA_ENCRYPTION_KEY", Buffer.alloc(32, 8).toString("base64"));
-    await expect(read()).rejects.toThrow();
+    await expect(refreshAnswer()).rejects.toThrow();
     expect(db.rows.get(LEASE_KEY)).toBe(JSON.stringify({ token: null }));
   });
 
@@ -811,7 +826,7 @@ describe("one operation at a time", () => {
   });
 });
 
-describe("reading a connection", () => {
+describe("refreshing a connection", () => {
   it.each<[string, Fault]>([
     ["cannot be reached", "lost-before"],
     ["answers 429", { status: 429, code: "cinatra.rate_limited" }],
@@ -820,14 +835,14 @@ describe("reading a connection", () => {
   ])("keeps the key when the marketplace %s", async (_name, fault) => {
     await connect();
     market.faults.show = [fault];
-    expect((await read()).status).toBe("unreachable");
+    expect((await refresh()).status).toBe("unreachable");
     expect(stored()?.active).not.toBeNull();
   });
 
   it("keeps the key of an account that became staff", async () => {
     await connect();
     market.staff = true;
-    expect((await read()).status).toBe("staff_account");
+    expect((await refresh()).status).toBe("staff_account");
     expect(stored()?.active).not.toBeNull();
   });
 
@@ -838,7 +853,7 @@ describe("reading a connection", () => {
   ])("removes the key of a connection that %s", async (_name, arrange) => {
     await connect();
     arrange();
-    expect(await read()).toEqual({ status: "not_connected" });
+    expect(await refresh()).toEqual({ status: "not_connected" });
     expect(holdsNoKey()).toBe(true);
   });
 });
@@ -854,6 +869,9 @@ describe("who may call the routes", () => {
     expect([refused.status, await refused.json()]).toEqual([403, { error: "Forbidden" }]);
     auth.current = null;
     expect((await route[method](request(method, { origin: OWN }))).status).toBe(401);
+    expect((await refreshAnswer())[0]).toBe(401);
+    auth.current = { user: { id: "user-1", role: "user" }, session: { id: "session-1" } };
+    expect((await refreshAnswer())[0]).toBe(403);
     expect(market.calls.length).toBe(calls);
     expect(db.rows).toEqual(rows);
   });
@@ -866,6 +884,8 @@ describe("who may call the routes", () => {
     const { connect: route } = await routes();
     const response = await route[method](request(method, { origin: "https://other.example" }));
     expect(response.status).toBe(403);
+    const { POST } = await refreshRoute();
+    expect((await POST(request("POST", { origin: "https://other.example" }))).status).toBe(403);
     expect(market.calls.length).toBe(calls);
     expect(db.rows).toEqual(rows);
   });
