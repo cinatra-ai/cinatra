@@ -2,13 +2,17 @@ import "server-only";
 
 import { upsertChatThreadInDatabase } from "@/lib/database";
 import {
+  bindThreadContainerIfUnbound,
+  classifyThreadContainerBind,
   reconstructThreadPayload,
   getAssistantThread,
+  type ThreadContainer,
 } from "@/lib/assistant-thread-store";
 import {
   listAssistantThreadSummariesForAdmin,
   listAssistantThreadSummariesForOwnerInOrg,
 } from "@/lib/assistant-thread-snapshot";
+import { resolveChatContainerForCurrentActor } from "@/lib/chat-route-resolver";
 import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
@@ -107,6 +111,9 @@ type ThreadSummary = {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** The assistant the chat belongs to: its address names it. */
+  assistantPackage: string | null;
+  instanceId: string | null;
 };
 
 type Caller = Parameters<typeof readNamedAssistantsForActor>[0];
@@ -192,6 +199,33 @@ async function namedAssistants(
   return { said, stands };
 }
 
+/**
+ * The home of a chat that has none yet: the assistant whose chat the save says it is in,
+ * looked up for this person as the turn does it (cinatra#7877). A turn gives a chat its
+ * home too, but a first message can be answered from outside, and then no turn comes.
+ * Null when the save says nothing, the chat has a home or gets none, or the person may not use that
+ * assistant: the chat is saved without one then. A lookup that fails says none of this, so
+ * the save fails with it, before anything is stored, and the page can send it again.
+ */
+async function homeForNewChat(
+  body: { id: string } & Record<string, unknown>,
+  actor: { userId: string; orgId: string | null },
+): Promise<ThreadContainer | null> {
+  const place = body.chatContainer as { assistantPackage?: unknown; instanceId?: unknown } | null | undefined;
+  if (typeof place?.assistantPackage !== "string") return null;
+  const asserted = {
+    assistantPackage: place.assistantPackage,
+    instanceId: typeof place.instanceId === "string" ? place.instanceId : null,
+  };
+  // A chat that has its home, or never gets one, as the chat of a team: nothing to look up.
+  const thread = getAssistantThread(body.id);
+  if (thread && classifyThreadContainerBind(thread, asserted, actor) !== "bindable") return null;
+  const home = await resolveChatContainerForCurrentActor(asserted);
+  // The check of a site says "no" also when it could not read the access.
+  if (!home.ok && home.code === "unauthorized-instance") throw new Error("The access to the site of the chat could not be confirmed.");
+  return home.ok ? home.container : null;
+}
+
 /** POST /api/assistants/threads — upsert (save) a chat thread.
  *
  * Ownership axes are derived from the EXISTING persisted row (never from the
@@ -232,6 +266,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     isAdmin,
   });
   const { said, stands } = await namedAssistants(body, { userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin });
+  const home = await homeForNewChat(body, { userId: callerId, orgId });
 
   // Authorization derives from the existing row, never the body. All that is awaited
   // is awaited above (`namedAssistants`).
@@ -285,6 +320,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   const thread: { id: string } & Record<string, unknown> = { ...body, id: body.id };
   delete thread.ownerUserId;
   delete thread.teamId;
+  delete thread.chatContainer;
   if (ownerUserId) thread.ownerUserId = ownerUserId;
   if (teamId) thread.teamId = teamId;
 
@@ -305,6 +341,7 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     creatorTeamIds: teamIds,
     ...(stands ? { stands } : {}),
   });
+  if (home) bindThreadContainerIfUnbound(body.id, home, { userId: callerId, orgId });
   return Response.json({ ok: true });
 }
 
@@ -578,6 +615,8 @@ export async function handleListAssistantThreads(): Promise<Response> {
     title: t.title ?? "",
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
+    assistantPackage: t.assistantPackage,
+    instanceId: t.instanceId,
   }));
 
   // Sidebar ordering PINNED createdAt DESC (cinatra#1037 PR2 hardening) — the
