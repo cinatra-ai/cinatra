@@ -1454,7 +1454,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
 
     return (
       <Main className="min-h-screen">
-        <PageContent className="flex flex-col gap-6 pb-8">
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
           <Card className="border-line bg-surface backdrop-blur-none">
             <CardContent className="p-6">
             <div className="mb-6">
@@ -1467,7 +1467,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
             <AccountView path={path} />
             </CardContent>
           </Card>
-        </PageContent>
+        </div>
       </Main>
     );
   }
@@ -1480,20 +1480,17 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
       : [];
     const llmAccessStatus = await getLlmMcpAccessStatus();
 
+    // The tab of a page that has its own Main: no Main here.
     return (
-      <Main className="min-h-screen">
-        <PageContent className="flex flex-col gap-6 pb-8">
-          <McpClientsDashboard
-            authBasePath={authBasePath}
-            clients={clients}
-            detailBasePath={`${adminBasePath}/clients`}
-            defaultScope={defaultScope}
-            connectedProviders={connectedProviders}
-            llmAccessStatus={llmAccessStatus.providers}
-            llmAccessPath={`${adminBasePath}/llm-access`}
-          />
-        </PageContent>
-      </Main>
+      <McpClientsDashboard
+        authBasePath={authBasePath}
+        clients={clients}
+        detailBasePath={`${adminBasePath}/clients`}
+        defaultScope={defaultScope}
+        connectedProviders={connectedProviders}
+        llmAccessStatus={llmAccessStatus.providers}
+        llmAccessPath={`${adminBasePath}/llm-access`}
+      />
     );
   }
 
@@ -1532,14 +1529,14 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
 
     return (
       <Main className="min-h-screen">
-        <PageContent className="flex flex-col gap-6 pb-8">
+        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
           <McpConsentScreen
             authBasePath={authBasePath}
             client={client}
             fallbackHref={adminBasePath}
             queryString={queryString}
           />
-        </PageContent>
+        </div>
       </Main>
     );
   }

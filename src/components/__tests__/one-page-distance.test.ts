@@ -73,12 +73,83 @@ const isSide = (name: string) => /^(?:[^\s[\]]+:)*!?-?(?:p|px|pl|pr|ps|pe|mx|ml|
 const isSideOnPhone = (name: string) => isSide(name) && !/(?:^|:)(?:sm|md|lg|xl|2xl|@[^:]+):/.test(name);
 const isCentredColumn = ({ classes }: ClassList) => classes.includes("mx-auto") && classes.some((name) => /^max-w-/.test(name));
 
+type Definition = { file: string; node: ts.Node };
+
+/** Each component of the sources: by its name in its file, and the ones that another file can take, by name. */
+function components() {
+  const inFile = new Map<string, Map<string, ts.Node>>();
+  const shared = new Map<string, Definition[]>();
+  for (const file of sources) {
+    const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true);
+    const own = new Map<string, ts.Node>();
+    const members: Array<[name: string, value: string]> = [];
+    const exported = new Set<string>();
+    const visit = (node: ts.Node): void => {
+      if (ts.isFunctionDeclaration(node) && node.name && node.body) own.set(node.name.text, node.body);
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) own.set(node.name.text, node.initializer);
+      // `ClientsPage: clientsPage` hands a component on in an object.
+      if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && ts.isIdentifier(node.initializer)) members.push([node.name.text, node.initializer.text]);
+      if (ts.isExportSpecifier(node)) exported.add((node.propertyName ?? node.name).text);
+      const statement = ts.isVariableDeclaration(node) ? node.parent.parent : node;
+      if ((ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node)) && node.name && ts.canHaveModifiers(statement)) {
+        if (ts.getModifiers(statement)?.some(({ kind }) => kind === ts.SyntaxKind.ExportKeyword)) exported.add(node.name.getText(source));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    inFile.set(file, own);
+    for (const [name, value] of [...[...exported].map((one) => [one, one]), ...members]) {
+      const node = own.get(value!);
+      if (node && /^[A-Z]/.test(name!)) shared.set(name!, [...(shared.get(name!) ?? []), { file, node }]);
+    }
+  }
+
+  /** The tags that a part of a file draws, also through a constant or a function of the file. */
+  const tagsOf = ({ file, node }: Definition): string[] => {
+    const own = inFile.get(file)!;
+    const tags: string[] = [];
+    const seen = new Set<string>();
+    const visit = (part: ts.Node): void => {
+      const tag = ts.isJsxOpeningLikeElement(part) ? part.tagName.getText() : null;
+      if (tag) tags.push(tag);
+      const isUse = ts.isIdentifier(part) && !ts.isJsxOpeningLikeElement(part.parent) && !ts.isJsxClosingElement(part.parent) && !ts.isJsxAttribute(part.parent);
+      if (isUse && own.has(part.text) && !seen.has(part.text)) {
+        seen.add(part.text);
+        visit(own.get(part.text)!);
+      }
+      ts.forEachChild(part, visit);
+    };
+    visit(node);
+    return tags;
+  };
+
+  const known = new Map<ts.Node, boolean>();
+  const drawsMain = (definition: Definition): boolean => {
+    if (!known.has(definition.node)) {
+      known.set(definition.node, false);
+      known.set(definition.node, tagsOf(definition).some((tag) => isMain(definition.file, tag)));
+    }
+    return known.get(definition.node)!;
+  };
+  const isMain = (file: string, tag: string): boolean => {
+    if (/^[Mm]ain$/.test(tag)) return true;
+    const node = inFile.get(file)!.get(tag);
+    return (node ? [{ file, node }] : (shared.get(tag) ?? [])).some(drawsMain);
+  };
+  return { tagsOf, isMain };
+}
+
 /** The uses of `PAGE_GUTTER` in a class list: `Main`, and the parts that stand beside it. */
 const GUTTER_USES: Record<string, { uses: number; why: string }> = {
   "packages/sdk-ui/src/main.tsx": { uses: 1, why: "the part itself, for extensions" },
   "src/components/app-shell.tsx": { uses: 2, why: "the top bar, and the title of a page without a header of its own: both stand outside Main" },
   "src/components/extensions/connection-sharing-section.tsx": { uses: 1, why: "the section under the setup page of a connector, outside its Main" },
   "src/components/layout/main.tsx": { uses: 1, why: "the part itself" },
+};
+
+/** Centred columns inside `Main`: pages without a sidebar, so without a line to start at. */
+const LONE_PAGES: Record<string, { columns: number; why: string }> = {
+  "packages/mcp-server/src/index.tsx": { columns: 2, why: "the account and the consent page of a sign-in from another program: no sidebar, no top bar" },
 };
 
 /** Centred columns with room of their own on a phone, each outside `Main`. */
@@ -149,10 +220,30 @@ describe("one distance between a page and the sidebar", () => {
     expect(changed).toEqual([]);
   });
 
-  it("is the line where the content starts: no page centres a narrower column inside Main", () => {
-    const centred = sources.filter((file) => read(file).includes("mx-auto") && classLists(file).some((list) => list.inMain && isCentredColumn(list)));
-    expect(centred).toEqual([]);
+  it("is the line where the content starts: no page beside a sidebar centres a narrower column inside Main", () => {
+    const centred = sources.filter((file) => read(file).includes("mx-auto")).flatMap((file) => {
+      const count = classLists(file).filter((list) => list.inMain && isCentredColumn(list)).length;
+      return count > 0 ? [[file, count]] : [];
+    });
+    expect(Object.fromEntries(centred)).toEqual(Object.fromEntries(Object.entries(LONE_PAGES).map(([file, { columns }]) => [file, columns])));
   });
+
+  it("is there once: nothing inside Main draws a Main of its own, in its file or through another component", () => {
+    const { tagsOf, isMain } = components();
+    const nested = sources.flatMap((file) => {
+      const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true);
+      const found: string[] = [];
+      const visit = (node: ts.Node): void => {
+        if (ts.isJsxElement(node) && /^[Mm]ain$/.test(node.openingElement.tagName.getText())) {
+          for (const tag of new Set(node.children.flatMap((child) => tagsOf({ file, node: child })))) if (isMain(file, tag)) found.push(`${file}: <${tag}>`);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+      return found;
+    });
+    expect(nested).toEqual([]);
+  }, 60_000);
 
   it("is the only one on a phone: no other centred column adds room of its own", () => {
     const own = sources.filter((file) => read(file).includes("mx-auto") && classLists(file).some((list) => isCentredColumn(list) && list.classes.some(isSideOnPhone)));
