@@ -73,6 +73,7 @@ const NO_DELIVERY: AssistantDeliveryLookup = () => undefined;
 
 describe("decideMessageRouting — @cinatra host default (byte-parity)", () => {
   it("@cinatra (canonical cinatra-2 + host principal) → host reply, no external/endpoint/chip", () => {
+    // red-first-expect: to deeply equal
     // The classification carries the CANONICAL handle `cinatra-2` and the host
     // principal (== cinatraHostId) — exactly what the audience resolver produces
     // for a `@cinatra` alias mention. The host is split out by PRINCIPAL, never by
@@ -85,6 +86,7 @@ describe("decideMessageRouting — @cinatra host default (byte-parity)", () => {
     expect(r).toEqual({
       shouldCallLlm: true,
       activeHandle: "cinatra",
+      hostSelector: "cinatra",
       hostAssistantUserId: CINATRA_HOST_ID,
     });
     expect(r.chatEndpoint).toBeUndefined();
@@ -97,7 +99,7 @@ describe("decideMessageRouting — @cinatra host default (byte-parity)", () => {
     // handle-string ("cinatra") host check missed the canonical `cinatra-2`
     // mention, so it fell through to the planner and came back as a host-runtime
     // DISPATCH (chatEndpoint + hostRuntimeMention). Identifying the host by
-    // principal keeps it the selector-less host default even when its delivery
+    // principal keeps it the host default even when its delivery
     // projects host-runtime.
     const r = decideMessageRouting({
       classified: [assistant(CINATRA_CANONICAL, CINATRA_HOST_ID, "@example/helper-assistant")],
@@ -136,7 +138,8 @@ describe("decideMessageRouting — @cinatra via ALIAS through the REAL classifie
         : null,
   };
 
-  it("@cinatra (bare alias) → canonical cinatra-2 classification → selector-less host default", async () => {
+  it("@cinatra (bare alias) → canonical cinatra-2 classification → host default, named in the turn", async () => {
+    // red-first-expect: to deeply equal
     const classified = await classifyMentions("@cinatra hi", mintedResolver);
     // The classifier resolved the alias to the canonical handle + host principal.
     expect(classified).toHaveLength(1);
@@ -154,6 +157,7 @@ describe("decideMessageRouting — @cinatra via ALIAS through the REAL classifie
     expect(r).toEqual({
       shouldCallLlm: true,
       activeHandle: "cinatra",
+      hostSelector: "cinatra",
       hostAssistantUserId: CINATRA_HOST_ID,
     });
     expect(r.chatEndpoint).toBeUndefined();
