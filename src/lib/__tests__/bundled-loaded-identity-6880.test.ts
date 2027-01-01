@@ -46,7 +46,7 @@ vi.mock(import("@/lib/generated/extensions.server"), async (importOriginal) => {
     ...actual,
     STATIC_EXTENSION_RECORDS: [{
       packageName: "@acme/bundled-outreach", version: "1.4.0", kind: "connector", serverEntry: "./register",
-      requestedHostPorts: ["mcp"], sdkAbiRange: null, envOverrides: null, resolution: "guardedOptional",
+      requestedHostPorts: ["mcp", "capabilities"], sdkAbiRange: null, envOverrides: null, resolution: "guardedOptional",
     }] as never,
     GENERATED_EXTENSION_SERVER_ENTRIES: {
       "@acme/bundled-outreach": { load: async () => {
@@ -137,6 +137,7 @@ import * as identities from "@/lib/extension-capabilities-registry";
 import { enforceMcpBoundary } from "@/lib/authz/mcp-boundary";
 import { dispatchAuthorizedExtensionPrimitive } from "@/lib/extension-authorized-dispatch";
 import { teardownExtensionCapabilities } from "@/lib/extension-capability-teardown";
+import { readConnectorReadiness } from "@/lib/connector-readiness-read.server";
 import { assertOutwardActionLoadedIdentity } from "@/lib/extension-host-context";
 import { clearVersionKeyedServingForPackage } from "@/lib/extension-version-keyed-serving";
 import { dispatchPlannedExtensionMcpTool, wrapExtensionToolResult } from "@/lib/extension-edge-bound-serving";
@@ -151,7 +152,10 @@ import { createMcpRuntimeServer } from "../../../packages/mcp-server/src/runtime
 import { mcpRequestContextStorage, type McpRequestContext } from "../../../packages/mcp-server/src/request-context";
 
 type ToolResult = { content?: Array<{ text?: string }>; isError?: boolean };
-type RegisterCtx = { mcp: { registerTool: (tool: Record<string, unknown>) => void } };
+type RegisterCtx = {
+  mcp: { registerTool: (tool: Record<string, unknown>) => void };
+  capabilities: { registerProvider: (capability: string, provider: { packageName: string; impl: unknown }) => void };
+};
 
 const frame = {
   orgId: "org-1", userId: "user-1", runId: "run-1", verifiedStepId: "step-1",
@@ -223,7 +227,7 @@ async function installThrough(version: string, mod: InstallModule,
   opts: { isDefault?: boolean; beforeRegister?: () => void | Promise<void>; packageName?: string } = {}) {
   const packageName = opts.packageName ?? PACKAGE;
   const digest = "e".repeat(64);
-  h.storeRecords = [{ packageName, version, serverEntry: "./register", requestedHostPorts: ["mcp"],
+  h.storeRecords = [{ packageName, version, serverEntry: "./register", requestedHostPorts: ["mcp", "capabilities"],
     sdkAbiRange: "^2", storeDir: `/store/connector/outreach/${digest}`, declaredDigest: digest, kind: "connector" }];
   h.drive = async (deps) => runStaticBundleActivation(deps.records as never, {
     importServerEntry: (async () => { await opts.beforeRegister?.(); return mod; }) as never,
@@ -231,7 +235,7 @@ async function installThrough(version: string, mod: InstallModule,
   });
   return loadRuntimePackageExtensions("/store", { resolveInstallAnchors: async () => [{
     installId: "install-1", integrity: "sha512-a", contentHash: "ch-a", registryUrl: "https://registry.cinatra.ai",
-    trustDecision: true, approvedPorts: ["mcp"], version, isDefault: opts.isDefault ?? true, signature: null, digest,
+    trustDecision: true, approvedPorts: ["mcp", "capabilities"], version, isDefault: opts.isDefault ?? true, signature: null, digest,
     kind: "connector" }] as never });
 }
 
@@ -332,6 +336,66 @@ describe("an outward tool of a connector that is part of the image", () => {
     await loadStaticBundleExtensions();
     expect((await callOutward()).content?.[0]?.text).toContain(`${REASON}:action_loaded_identity_stale`);
     expect(ran).toEqual([]);
+  });
+});
+
+describe("the readiness answer of the bundled copy, after a real start (cinatra#4518)", () => {
+  const actor = { principalId: "user-1", organizationId: "org-1", teamIds: [] } as never;
+  const BUILT_IN = { connected: false };
+  const shown = () => readConnectorReadiness(PACKAGE, { userId: "user-1", actor }, () => BUILT_IN);
+  const states = (connectedLabel: string) => (ctx: RegisterCtx) =>
+    ctx.capabilities.registerProvider("connector-readiness", { packageName: PACKAGE,
+      impl: { read: async () => ({ connected: true, connectedLabel }) } });
+  const fails = () => { throw new Error("failed"); };
+  const outcome = (results: Awaited<ReturnType<typeof installThrough>>) => results.map((r) => r.status);
+  beforeEach(() => {
+    imageRecords();
+    h.rows = [bundledRow({ organizationId: null, ownerId: null })];
+    h.register = states("1") as never;
+  });
+
+  it("is asked after a clean start, and no more once an install is tried or anything is taken down", async () => {
+    for (const event of [
+      async () => expect(outcome(await installThrough("2.0.0", { register: states("2") }))).toEqual(["registered", "skipped"]),
+      async () => expect(outcome(await installThrough("2.0.0", { register: fails }))).toEqual(["failed"]),
+      async () => expect(outcome(await installThrough("2.0.0", { register: states("2"), bootstrap: fails })))
+        .toEqual(["registered", "failed"]),
+      () => teardownExtensionCapabilities(PACKAGE),
+    ]) {
+      identities.__resetCapabilityRegistry();
+      await loadStaticBundleExtensions();
+      expect(await shown()).toEqual({ connected: true, connectedLabel: "1" });
+      await event();
+      expect(await shown()).toEqual(BUILT_IN);
+    }
+  });
+
+  it("is asked in a development start too, where the image recorded no digest", async () => {
+    rmSync(join(dir, "digests.json"));
+    await loadStaticBundleExtensions();
+    expect(await shown()).toEqual({ connected: true, connectedLabel: "1" });
+    await teardownExtensionCapabilities(PACKAGE);
+    expect(await shown()).toEqual(BUILT_IN);
+  });
+
+  it("is not asked when an install was tried while the copy was still starting", async () => {
+    h.onImport = async () => { await installThrough("2.0.0", { register: fails }); };
+    await loadStaticBundleExtensions();
+    expect(await shown()).toEqual(BUILT_IN);
+  });
+
+  // red-first-pin: is not asked when an install was tried while the copy was still starting
+  // red-first-pin: is not asked when its start failed after it had registered
+  // red-first-pin: is not asked when its registration failed after it had stated its answer
+  it.each([
+    ["its start failed after it had registered", () => { h.bootstrap = fails; }],
+    ["its registration failed after it had stated its answer", () => {
+      h.register = ((ctx: RegisterCtx) => { states("1")(ctx); fails(); }) as never;
+    }],
+  ])("is not asked when %s", async (_label, arrange) => {
+    arrange();
+    await loadStaticBundleExtensions();
+    expect(await shown()).toEqual(BUILT_IN);
   });
 });
 

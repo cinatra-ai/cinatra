@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@secretlint/core": "14.1.0",
+    "marked": "18.0.5",
     "tar": "8.2.3",
     "typescript": "6.0.3"
   }

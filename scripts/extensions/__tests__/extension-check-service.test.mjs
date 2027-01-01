@@ -165,7 +165,9 @@ const small = () => packed(folderFiles(join(CHECK, "test-packages/skill-good")))
 const NOT_RUN = { state: "not-run" };
 const clean = { state: "checked", version, lists: NOT_RUN, findings: [] };
 // The run of the service itself also has the hints (extension-check-hints.test.mjs).
-const served = { ...clean, hints: [] };
+// The test packages name no support address.
+const noSupport = [{ code: "no_support_address" }];
+const served = { ...clean, hints: noSupport };
 
 describe("POST /check", () => {
   const BAD = { agent: "roles.program-file-in-agent", artifact: "manifest.artifact-extraneous-keys", connector: "manifest.connector-missing-access-config", skill: "roles.hitl-declaration-outside-agent" };
@@ -176,7 +178,7 @@ describe("POST /check", () => {
       const files = folderFiles(join(CHECK, "test-packages", name));
       const answer = await ask(port, { body: packed(files) });
       expect(answer).toEqual(reply(200, answer.body));
-      expect(answer.body).toEqual({ state: "checked", version, lists: NOT_RUN, findings: withFile((await runExtensionCheck({ files })).findings), hints: [] });
+      expect(answer.body).toEqual({ state: "checked", version, lists: NOT_RUN, findings: withFile((await runExtensionCheck({ files })).findings), hints: noSupport });
       expect(answer.body.findings.map((finding) => finding.rule)).toEqual(rules);
     }
   });
