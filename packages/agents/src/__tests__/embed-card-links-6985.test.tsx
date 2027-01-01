@@ -240,13 +240,14 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
     expect(nav.push).not.toHaveBeenCalled();
   });
 
-  it("asks for one tab for two quick presses, and for another after a moment", () => {
+  it("asks for no second tab 999 ms after the press that opened one, and for one at 1000 ms", () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const clock = vi.spyOn(performance, "now").mockReturnValue(5_000);
     render(inEmbed(<StartNewRunButton agentId={AGENT} />));
     pressStartNewRun();
-    pressStartNewRun();
     // Every tab that opens starts a run of its own.
+    clock.mockReturnValue(5_999);
+    pressStartNewRun();
     expect(open).toHaveBeenCalledTimes(1);
     clock.mockReturnValue(6_000);
     pressStartNewRun();
