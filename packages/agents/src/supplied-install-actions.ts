@@ -982,7 +982,6 @@ async function installAtScope(
     }
 
     const { installChecks, readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
-    const readManifest = () => JSON.parse(candidate.packageJson ?? "null") as unknown;
     return {
       ok: true,
       kind: candidate.kind,
@@ -993,12 +992,15 @@ async function installAtScope(
       ...(uploadConsent ? { uploadConsent } : {}),
       ...installChecks(candidate.packageName, [...dependencyChecks, { packageName: candidate.packageName, check }]),
       ...(warnings.length > 0 ? { warnings } : {}),
-      ...(await readNotInstalledDependencies(candidate.packageName, readManifest, scope.rowOwnership)),
-      ...(candidate.kind === "agent" ? await (await import("@/lib/agent-llm-preflight")).readLlmProviderNotices(candidate.packageName, readManifest) : {}),
+      ...(await readNotInstalledDependencies(
+        candidate.packageName,
+        () => JSON.parse(candidate.packageJson ?? "null") as unknown,
+        scope.rowOwnership,
+      )),
     };
   };
 
-  return withInstallLock(candidate.packageName, async (): Promise<SuppliedInstallResult> => {
+  const answer = await withInstallLock(candidate.packageName, async (): Promise<SuppliedInstallResult> => {
     const result = await installUnderLock();
     // THE RUNTIME RELOAD THIS ROAD NEVER ASKED FOR (cinatra#5461). The
     // dispatcher writes the agent's files into the flow runtime's mount, but the
@@ -1026,6 +1028,10 @@ async function installAtScope(
     }
     return result;
   });
+  if (!answer.ok || candidate.kind !== "agent") return answer;
+  // After the lock: a slow look at a provider connection keeps no other install waiting.
+  const { readLlmProviderNotices } = await import("@/lib/agent-llm-preflight");
+  return { ...answer, ...(await readLlmProviderNotices(candidate.packageName, () => JSON.parse(candidate.packageJson ?? "null") as unknown)) };
 }
 
 /**

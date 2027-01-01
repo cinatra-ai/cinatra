@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const AGENT = "@acme/thing-agent";
 const DIGEST = "b".repeat(64);
 const SHA = "e".repeat(40);
-const state = vi.hoisted(() => ({ packageJson: "", configured: new Set<string>() }));
+const state = vi.hoisted(() => ({ packageJson: "", configured: new Set<string>(), locked: false, looks: [] as string[] }));
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: vi.fn(async () => ({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } })),
@@ -40,12 +40,20 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
 vi.mock("@cinatra-ai/extensions/install-access-contract", () => ({ setExtensionInstallAccess: async () => undefined }));
 vi.mock("@cinatra-ai/extensions", () => ({ extensionRegistry: { uninstall: vi.fn() } }));
 vi.mock("@cinatra-ai/extensions/handler-bootstrap", () => ({}));
-vi.mock("../materialize-agent-package", () => ({ withInstallLock: (_name: string, run: () => Promise<unknown>) => run() }));
+vi.mock("../materialize-agent-package", () => ({
+  withInstallLock: async (_name: string, run: () => Promise<unknown>) => {
+    state.locked = true;
+    return run().finally(() => void (state.locked = false));
+  },
+}));
 vi.mock("../store", () => ({ readAgentTemplateByPackageName: async () => ({ id: "template-1" }), readInstalledAgentTemplates: async () => [] }));
 vi.mock("../wayflow-reload-client", () => ({ triggerWayflowReload: async () => ({ ok: true, report: { added: ["acme/thing-agent"], changed: [], removed: [], failed: [], agents: 1, last_reload_at: null } }) }));
 vi.mock("@cinatra-ai/agents", () => vi.importActual("../llm-provider-policy"));
 vi.mock("@cinatra-ai/llm", () => {
-  const adapterOf = async (provider: string) => (state.configured.has(provider) ? { defaultModel: "made-up" } : null);
+  const adapterOf = async (provider: string) => {
+    state.looks.push(state.locked ? "under the lock" : "after the lock");
+    return state.configured.has(provider) ? { defaultModel: "made-up" } : null;
+  };
   return { resolveProviderAdapter: adapterOf, resolveConfiguredLlmRuntime: () => adapterOf("openai") };
 });
 
@@ -67,6 +75,7 @@ beforeAll(() => {
 afterAll(() => forget());
 beforeEach(() => {
   state.configured = new Set(["openai"]);
+  state.looks = [];
 });
 
 const MISSING = {
@@ -87,6 +96,13 @@ describe("the answer about the LLM providers of an agent", () => {
     const result = await installRepository();
     expect(result).toMatchObject(MISSING);
     expect(JSON.stringify((result as { warnings?: string[] }).warnings ?? [])).not.toContain("LLM provider");
+  });
+
+  it("is read after the lock of the install is released", async () => {
+    needs({ preferredProvider: "gemini" });
+    await installUpload();
+    await installRepository();
+    expect(new Set(state.looks)).toEqual(new Set(["after the lock"]));
   });
 
   // red-first-pin: is absent from both when the provider is configured

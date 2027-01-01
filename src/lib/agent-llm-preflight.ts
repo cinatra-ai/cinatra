@@ -142,7 +142,7 @@ export async function readLlmProviderNotices(
   looks: LlmProviderLooks = configuredProviders,
 ): Promise<LlmProviderNotices> {
   const notices = new Map<string, LlmProviderNotice>();
-  const say = (notice: LlmProviderNotice) => notices.set(notice.sentence, notice);
+  const say = (notice: LlmProviderNotice) => notices.set(JSON.stringify(notice), notice);
   const unanswered: unknown[] = [];
   try {
     const manifest = await readManifest();

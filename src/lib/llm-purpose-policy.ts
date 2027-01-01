@@ -208,6 +208,16 @@ export const LLM_PURPOSE_INVENTORY: readonly LlmPurposeEntry[] = Object.freeze([
       "Setup-flow S6: every evaluation runs on the frozen per-run context minted (in run-context.ts) from the stored default — evaluate-pair.ts itself never resolves a provider — so the sampler canaries exactly the provider/model the pipeline it calibrates runs on: same context object, same run.",
   },
 
+  {
+    purpose: "install-llm-provider-notices",
+    file: "src/lib/agent-llm-preflight.ts",
+    what:
+      "The notices in the answer of an agent installation: whether the default provider can be used when the preferred one of an agent cannot.",
+    policy: "exact-default",
+    rationale:
+      "It asks about the provider that the passthrough road of the model route (purpose llm-bridge-passthrough) would use for the step, so it has to ask for the stored default exactly. It reads only whether that provider can be used and starts no model call; an unavailable default is said in the notice, never replaced by another provider.",
+  },
+
   // ---- explicit-pin ------------------------------------------------------
   {
     purpose: "agent-preferred-provider",

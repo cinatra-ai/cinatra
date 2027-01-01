@@ -165,6 +165,16 @@ describe("the answer of an installation about the LLM providers of an agent", ()
     });
   });
 
+  it("keeps the capability and the provider of each need, also when two needs have the same sentence", async () => {
+    needs([{ preferredProvider: "gemini" }, { preferredProvider: "gemini", capabilityRequired: "native_mcp" }]);
+    configured("openai");
+    const { llmProviderNotices: said } = (await install()) as { llmProviderNotices: { notices: Array<{ sentence: string }> } };
+    expect(said.notices.map(({ sentence: _sentence, ...fields }) => fields)).toEqual([
+      { state: "other-provider", preferredProvider: "gemini" },
+      { state: "other-provider", preferredProvider: "gemini", capability: "native_mcp" },
+    ]);
+  });
+
   it("says that no configured provider can be used beside a refused need, and never that a run can start or is stopped", async () => {
     needs([{ capabilityRequired: "media_input" }, { preferredProvider: "openai" }]);
     const result = await install();
