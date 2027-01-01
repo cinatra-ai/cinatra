@@ -6,8 +6,6 @@ import { promises as fs } from "node:fs";
 import { basename, join } from "node:path";
 import { holdsText, isReservedName, judgeLicenseEntry, TEXT_FILES } from "../check/src/license-entry.mjs";
 
-export { isReservedName };
-
 /** A file that decides the license is there, but cannot be read. It never counts as missing. */
 export class LicenseFileUnreadableError extends Error {
   constructor(file: string) {
