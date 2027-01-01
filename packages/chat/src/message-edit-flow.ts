@@ -338,6 +338,7 @@ export async function editAndResend(
   // Cinatra regeneration; stays false if routing threw (legacy always-stream).
   let editDeclined = false;
   let editPending: Mention[] | undefined;
+  let editAskedBy: string | undefined;
 
   try {
     const routing = await resolveMessageRouting(
@@ -366,6 +367,7 @@ export async function editAndResend(
     // No host reply and no in-band host-runtime target ⇒ nothing streams here.
     editDeclined = !routing.shouldCallLlm && !routing.hostRuntimeMention;
     editPending = routing.externalMentions;
+    editAskedBy = routing.askedBy;
   } catch {
     // Routing failed — proceed with current assistant context (legacy stream).
     // The switch can have landed during a routing await that REJECTED too, and
@@ -377,7 +379,7 @@ export async function editAndResend(
     // Attach any pending push mentions for the connector poll (send-path parity).
     if (editPending && editPending.length > 0) {
       const pending = editPending;
-      setMessages((prev) => applyExternalMentionsToMessages(prev, editedMessage.id, pending));
+      setMessages((prev) => applyExternalMentionsToMessages(prev, editedMessage.id, pending, editAskedBy));
     }
     return;
   }

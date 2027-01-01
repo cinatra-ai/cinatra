@@ -12,7 +12,7 @@ import "server-only";
 // — so standalone principals with no installed_extension row still appear and stay
 // manageable — and LEFT-enriches each with its registry facets: the canonical
 // resolving handle (AC#5: rows show the tag, never the raw username), origin,
-// owning package, install status, declared launch/delivery, delivery-readiness,
+// owning package, install status, declared launch/delivery,
 // the manifest preferredTag + its claim state, the platform-global aliases, the
 // audience grants, and the installation-wide pause flag.
 
@@ -31,7 +31,6 @@ import {
   type AssistantDeliveryKind,
 } from "@/lib/assistant-registry-reader";
 import { listAssistantUsers } from "@/lib/assistant-users";
-import { readAssistantProfile } from "@/lib/assistant-profiles";
 import { BUILTIN_ASSISTANT_ALIAS } from "@/lib/assistant-registry-schema";
 import { BUILT_IN_CINATRA_ASSISTANT_USERNAME } from "@/lib/assistant-users";
 
@@ -90,9 +89,6 @@ export type AssistantAdminRow = {
   /** Best-effort project-instance count for a remote assistant (else null). */
   instanceCount: number | null;
   delivery: AssistantDeliveryKind;
-  /** False iff delivery is 'webhook' and no webhook URL is configured. */
-  deliveryReady: boolean;
-  webhookConfigured: boolean;
   preferredTag: string | null;
   preferredTagState: AssistantPreferredTagState;
   aliases: Array<{ alias: string; source: string }>;
@@ -325,10 +321,6 @@ export async function readAssistantAdminRegistry(): Promise<AssistantAdminRow[]>
       preferredTag ? handleOwnerByToken.get(preferredTag) : undefined,
     );
 
-    const profile = readAssistantProfile(p.id);
-    const webhookConfigured = !!profile?.webhookUrl;
-    const deliveryReady = delivery === "webhook" ? webhookConfigured : true;
-
     return {
       assistantUserId: p.id,
       username: p.username,
@@ -345,8 +337,6 @@ export async function readAssistantAdminRegistry(): Promise<AssistantAdminRow[]>
       instanceCount:
         launchKind === "remote" && packageName ? instanceCountByPkg.get(packageName) ?? 0 : null,
       delivery,
-      deliveryReady,
-      webhookConfigured,
       preferredTag,
       preferredTagState,
       aliases: (aliasesByPkg.get(packageName ?? "") ?? []).sort((a, b) => a.alias.localeCompare(b.alias)),

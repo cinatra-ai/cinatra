@@ -78,12 +78,6 @@ vi.mock("@cinatra-ai/skills", () => ({
     },
   }),
 }));
-// Same defensive mock for the Anthropic connector: the chain-import failure
-// (`src/app/campaigns/actions.ts` → ...) is slow enough to distort dispatch
-// timing assertions in vitest's loader.
-vi.mock("@cinatra-ai/anthropic-connector", () => ({
-  getConfiguredAnthropicConnection: () => Promise.resolve(null),
-}));
 
 // NOT mocking `@/lib/database` — the real `isAgentCreationPinActive()` already
 // returns hardcoded `false` in the inert state. Pin-inactive ⇒ preflight
@@ -268,7 +262,7 @@ describe("agent_creation_review — deterministic lint short-circuit", () => {
           component_type: "A2AAgent",
           id: "bad_a2a",
           name: "Internal A2A (forbidden)",
-          agent_url: "{{CINATRA_BASE_URL}}/api/a2a/extensions/cinatra-ai/planner-agent",
+          agent_url: "{{CINATRA_BASE_URL}}/api/a2a/extensions/example/flow-planner-agent",
         },
       },
     };

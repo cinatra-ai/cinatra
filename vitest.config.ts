@@ -402,7 +402,10 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    setupFiles: [path.join(__dirname, "vitest/setup-focus-scope-timer.ts")],
+    setupFiles: [
+      path.join(__dirname, "vitest/setup-focus-scope-timer.ts"),
+      path.join(__dirname, "tests/mock-extension-database-lock.ts"),
+    ],
     // The wholesale `pnpm test:root` runs the entire root include (~4200 tests /
     // ~400 files) in one process. Several guards are repo-wide source scanners
     // (e.g. toast-import-guard) whose filesystem walk gets starved under that
@@ -538,6 +541,7 @@ export default defineConfig({
       "src/lib/__tests__/connector-behaviour*.integration.test.ts",
       // So has the use of a server for a call: pnpm test:connection-use-for-call.
       "src/lib/__tests__/external-mcp-server-use.integration.test.ts",
+      "src/lib/__tests__/connection-use-of-connector.integration.test.ts",
       // Here "@/lib/database" is a stand-in, and this test needs the real one.
       // Run it with pnpm test:settings-save-keeps-others.
       "src/lib/__tests__/settings-save-keeps-others.integration.test.ts",
@@ -585,7 +589,7 @@ export default defineConfig({
       // perpetual-loops-invariants job.
       "scripts/audit/__tests__/extension-produces-deps-gate.test.mjs",
       // artifact-review-floor-gate (cinatra#2931 W4) — same convention: a
-      // dependency-free `node --test` companion to the floor gate, run by its
+      // `node --test` companion to the floor gate, run by its
       // own "Artifact-review floor gate tests" step in build-image.yml's
       // perpetual-core job (and locally by `pnpm gate:artifact-review-floor:test`).
       "scripts/audit/__tests__/artifact-review-floor-gate.test.mjs",

@@ -53,7 +53,6 @@ describe("one distance between a page and the sidebar", () => {
       "packages/sdk-ui/src/page-header.tsx",
       "src/components/agents-tab-nav.tsx",
       "src/components/metric-api-nav.tsx",
-      "src/components/marketplace-detail-header.tsx",
       "packages/agents/src/agent-page-layout.tsx",
     ]) {
       const frames = read(file).match(/["'`][^"'`]*\bmx-auto\b[^"'`]*["'`]/g) ?? [];

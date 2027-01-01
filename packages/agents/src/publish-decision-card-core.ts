@@ -20,19 +20,25 @@ import "server-only";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
 import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
-import { encodePublishDecisionIslandRef } from "@/lib/lifecycle/lifecycle-card-ref";
+import { decodePublishDecisionIslandRef, encodePublishDecisionIslandRef, publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 
 import type { ActorRoleHints } from "./auth-policy";
 import {
   PUBLISH_DECISION_CARD_NONE,
   publishDecisionCardRows,
+  PUBLISH_ROWS_MAX,
+  publishRowKind,
+  publishTargetsAt,
   type PublishDecisionCardAnswer,
   type PublishDecisionCardArtifactsRow,
   type PublishDecisionCardRow,
   type PublishDecisionCardState,
   type PublishDecisionDecideOutcome,
+  type PublishItemVersions,
 } from "./publish-decision-card";
 import {
+  PUBLISH_DECISION_ITEMS_NOT_SHOWN,
+  PUBLISH_REVIEW_NOT_APPROVED,
   approvePublishDecision,
   approvePublishDecisionAsWidgetReader,
   declinePublishDecision,
@@ -43,10 +49,11 @@ import {
   type PublishApproveAnswer,
   type PublishDecisionAnswer,
 } from "./publish-decision-actions";
-import { readLatestDecisionForRun } from "./publish-decision-store";
+import { readAllowedRunEnd, readLatestDecisionForRun } from "./publish-decision-store";
+import { readShownItemVersionsFor } from "./publish-item-versions";
 import { readAgentRunById, readAgentTemplateById, type AgentRunRecord } from "./store";
 
-export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH } from "./publish-decision-card";
+export { PUBLISH_DECISION_CARD_NONE, PUBLISH_DECISION_MAX_NOTE_LENGTH, PUBLISH_ROWS_MAX } from "./publish-decision-card";
 export type {
   PublishDecisionCardAnswer,
   PublishDecisionCardRow,
@@ -91,16 +98,16 @@ export async function publishDecisionCardStateForWidgetRun(
 /**
  * The headers of one items row's items, as this reader may read them; null when nothing may be named. An item that was
  * deleted is not named, as its preview shows none of its content, so the names do not depend on whether the card is
- * answered.
+ * answered. The headers name exactly the revisions the row's ref stands for (`versions`), or nothing.
  */
-async function reviewedItemHeaders(input: string, runId: string, decisionId: string, who: PublishDecisionCardActor) {
+async function reviewedItemHeaders(input: string, versions: string, runId: string, decisionId: string, who: PublishDecisionCardActor) {
   const orgId = who.orgId ?? who.roleHints.actorOrganizationId;
   if (!orgId) return null;
   try {
     // Keep artifact reads off the static graph of the decision routes.
     const { readProvenPublishDecisionSubject } = await import("./publish-decision-island-subject");
     const actorCtx = { ...who, orgId };
-    const subject = await readProvenPublishDecisionSubject({ runId, decisionId, input, actorCtx });
+    const subject = await readProvenPublishDecisionSubject({ runId, decisionId, input, versions, actorCtx });
     if (!subject) return null;
     const { readPinnedTargetHeaders } = await import("@/lib/lifecycle/lifecycle-target-headers");
     const { headers } = await readPinnedTargetHeaders(subject.targets, actorCtx, false);
@@ -124,18 +131,23 @@ async function cardStateForRun(
   // island reads the targets from the decision and proves each one was made by the run. A surfaced value that is not a
   // target list draws the row's "could not be shown" line rather than dropping it, so no one decides on a row that
   // vanished; so does a ref that cannot be minted. The address for a credential host is minted by its broker read.
-  const inputOf = new Map<PublishDecisionCardRow, string>();
+  // cinatra#7468: the ref names the revisions the row stands for, read once here for this reader, after the access check
+  // of each item: the headers and the frame draw exactly those, and the answer names them back. A read that fails moves
+  // nothing.
+  const versions: PublishItemVersions = declared.some((row) => publishRowKind(row) === "artifacts")
+    ? await readShownItemVersionsFor(run.orgId, decision, who).catch(() => ({})) : {};
+  const drawn = new Map<PublishDecisionCardRow, { input: string; versions: string }>();
   const rows = publishDecisionCardRows(declared, decision.surfacedValues, ({ input, label }, surfaced) => {
-    const ref = normalizeReviewTargets(surfaced).ok
-      ? encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input })
-      : null;
+    const targets = normalizeReviewTargets(surfaced);
+    const key = targets.ok ? publishItemVersionsKey(publishTargetsAt(targets.targets, versions)) : null;
+    const ref = key === null ? null : encodePublishDecisionIslandRef({ runId: run.id, decisionId: decision.id, input, versions: key });
     const row: PublishDecisionCardArtifactsRow = { kind: "artifacts", label, ref, islandSrc: null, headers: null };
-    inputOf.set(row, input);
+    if (key !== null) drawn.set(row, { input, versions: key });
     return row;
   });
   // Each items row names its items above their previews, as the review card does, before and after the answer.
-  for (const [row, input] of inputOf) {
-    if (row.kind === "artifacts" && row.ref !== null) row.headers = await reviewedItemHeaders(input, run.id, decision.id, who);
+  for (const [row, { input, versions: key }] of drawn) {
+    if (row.kind === "artifacts" && row.ref !== null) row.headers = await reviewedItemHeaders(input, key, run.id, decision.id, who);
   }
   const common = {
     runId: run.id,
@@ -167,6 +179,12 @@ async function cardStateForRun(
       return { state: "pending", ...common, decisionId: decision.id, mayDecide };
     }
     case "released": {
+      // How the run stands comes from one reading of its status, the attempt of this decision and its publishing calls,
+      // never from the run read before: that run may have failed, or a retry may have begun, since. A decision whose
+      // attempt is over, or a reading that faults, draws no card.
+      const end = await readAllowedRunEnd(run.id, decision.id).catch(() => null);
+      if (end === null) return PUBLISH_DECISION_CARD_NONE;
+      if (end === "ended_unchanged") return settled((deciderName) => ({ state: "approved", ...common, deciderName, runEnded: true }));
       // Allowed, but the run did not go on: the resume failed (or stopped) between the release and its fence, and the
       // run still waits at this decision's pause (the run is still pending_approval at the pause generation the release
       // recorded; for a decision released by older code, the run row and the latest-task key both name its gate). That
@@ -202,34 +220,91 @@ export async function resolvePublishDecisionCardStateForActor(input: {
   return publishDecisionCardStateForRun(run, input.who);
 }
 
+/** A run waits at its publish card: for the first answer, or, once allowed, for Allow again (`allowAgain`). */
+export type PublishStepWait = { allowAgain: boolean; mayDecide: boolean };
+
+/**
+ * Does this run wait at its publish card, and may this reader decide there? For the assistant of a prompt window
+ * (cinatra#7458), on a run the caller already read through the access door. The conditions are the card's own
+ * (`cardStateForRun`), with one difference: null says that the run does not wait there, and a reading that cannot tell
+ * THROWS. The card draws nothing in both cases, but an assistant must not take a failed read for "does not wait".
+ * `mayDecide` is the card's own: a check that fails is a no.
+ */
+export async function readPublishStepWait(run: AgentRunRecord, who: PublishDecisionCardActor): Promise<PublishStepWait | null> {
+  const decision = await readLatestDecisionForRun(run.id);
+  if (decision?.status === "parked") {
+    if (run.status !== "pending_approval" && run.status !== "running") return null;
+  } else if (decision?.status === "released") {
+    const end = await readAllowedRunEnd(run.id, decision.id);
+    if (end === "ended_unchanged") return null;
+    const awaits = end === null ? null : await releasedPublishAwaitsResume(run, decision);
+    if (awaits === null) throw new Error("Whether the run waits at its publish card cannot be told.");
+    if (!awaits) return null;
+  } else {
+    return null;
+  }
+  const mayDecide = await enforcePublishDecisionAccess({ runId: run.id, actorContext: who.actor, roleHints: who.roleHints }).then(
+    () => true,
+    () => false,
+  );
+  return { allowAgain: decision.status === "released", mayDecide };
+}
+
 // ---------------------------------------------------------------------------
 // THE CARD'S ANSWER (cinatra#4758): Allow and Do not allow, for one verified actor. No second approval core: Allow is
 // approvePublishDecision and Do not allow is declinePublishDecision, the roads that check run.execute then
 // run.approveHitl, write the one decision (who and when, and a decline's note) through the decision store's guarded
 // write, and release the run to its publishing step or stop it. The site widget's answer takes the same two roads for
-// the widget's reader. A late answer is "not_open"; every refusal and fault is "failed", with nothing else told.
+// the widget's reader. A late answer is "not_open". If the items could not be shown, Allow resumed nothing or the
+// decision is still parked, the card reads again. Other refusals and faults are "failed".
 // ---------------------------------------------------------------------------
 
-/** A card's answer as sent: the run, the decision the card shows, the answer and the note (a decline's only). */
-export type PublishDecisionCardDecideInput = { runId: string; decisionId: string; answer: PublishDecisionCardAnswer; note?: string | null };
+/** A card's answer as sent: the run, the decision the card shows, the answer, the note (a decline's only) and, on an
+ *  Allow, the refs of the artifacts rows the card showed (cinatra#7468). */
+export type PublishDecisionCardDecideInput = {
+  runId: string;
+  decisionId: string;
+  answer: PublishDecisionCardAnswer;
+  note?: string | null;
+  shown?: string[];
+};
 
 const isAnswer = (value: unknown): value is PublishDecisionCardAnswer => value === "approve" || value === "decline";
 
+/** The revisions each shown frame stood for, by declared input. A ref of another run or decision names nothing. */
+function shownVersionsOf(shown: readonly string[], runId: string, decisionId: string): Record<string, string> {
+  const versions: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const ref of shown) {
+    const named = decodePublishDecisionIslandRef(ref);
+    if (named && named.runId === runId && named.decisionId === decisionId) {
+      versions[named.input] = named.versions;
+    }
+  }
+  return versions;
+}
+
 /** The input as the roads take it, or null for a shape the card never sends. */
-function decideInputOf(input: PublishDecisionCardDecideInput): { runId: string; decisionId: string; answer: PublishDecisionCardAnswer; note: string | null } | null {
-  const { runId, decisionId, answer, note } = (input ?? {}) as Partial<PublishDecisionCardDecideInput>;
+function decideInputOf(input: PublishDecisionCardDecideInput): { runId: string; decisionId: string; answer: PublishDecisionCardAnswer; note: string | null; shown: string[] } | null {
+  const { runId, decisionId, answer, note, shown } = (input ?? {}) as Partial<PublishDecisionCardDecideInput>;
   const isId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 256;
   if (!isId(runId) || !isId(decisionId) || !isAnswer(answer)) return null;
   if (note !== undefined && note !== null && typeof note !== "string") return null;
+  if (shown !== undefined && !(Array.isArray(shown) && shown.length <= PUBLISH_ROWS_MAX &&
+      shown.every((ref) => typeof ref === "string" && ref.length <= 512))) return null;
   // Only a decline records a note; an empty or blank note is none. A note over the store's cap is refused by its write.
-  return { runId, decisionId, answer, note: answer === "decline" && typeof note === "string" && note.trim().length > 0 ? note : null };
+  return { runId, decisionId, answer, note: answer === "decline" && typeof note === "string" && note.trim().length > 0 ? note : null,
+    shown: shown ?? [] };
 }
 
 function outcomeOf(answer: PublishDecisionAnswer | PublishApproveAnswer): PublishDecisionDecideOutcome {
-  if (!answer.ok) return "not_open";
-  // An Allow that resumed nothing met a run that is not waiting at this decision's gate (another answer released it,
-  // or the run moved on): for this reader the request is no longer open.
-  return "resumed" in answer && !answer.resumed ? "not_open" : "decided";
+  if (!answer.ok) {
+    if (answer.code === PUBLISH_DECISION_ITEMS_NOT_SHOWN) return "reread";
+    if (answer.code === PUBLISH_REVIEW_NOT_APPROVED) return "failed";
+    // A decision that is still parked is not closed: another Allow holds the run's pause, or a sender that died and
+    // whose hold has not run out, or the card's decision is not the newest any more. The card reads again.
+    return answer.currentStatus === "parked" ? "reread" : "not_open";
+  }
+  return "resumed" in answer && !answer.resumed ? "reread" : "decided";
 }
 
 async function decideWith(
@@ -241,8 +316,11 @@ async function decideWith(
   if (!parsed) return "failed";
   // The answer lands only on the decision the card showed (the roads' guarded write): never on a newer gate.
   const base = { runId: parsed.runId, decisionId: parsed.decisionId, actorContext: who.actor, roleHints: who.roleHints };
+  const shownVersions = shownVersionsOf(parsed.shown, parsed.runId, parsed.decisionId);
   try {
-    return outcomeOf(parsed.answer === "approve" ? await roads.approve(base) : await roads.decline({ ...base, note: parsed.note }));
+    return outcomeOf(parsed.answer === "approve"
+      ? await roads.approve(Object.keys(shownVersions).length > 0 ? { ...base, shownVersions } : base)
+      : await roads.decline({ ...base, note: parsed.note }));
   } catch {
     return "failed";
   }

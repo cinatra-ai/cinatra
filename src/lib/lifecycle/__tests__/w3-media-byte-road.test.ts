@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 // The sealing key the capability codec derives from. Set BEFORE the module
 // under test is imported, exactly as enabler 0.6's own suite does.
@@ -17,15 +17,15 @@ process.env.BETTER_AUTH_SECRET ??= "x3091-placeholder-not-a-credential";
 // and to anything assembled from what crosses to a display, is a REFERENCE —
 // two identifiers sealed into one address — and never a byte of the work.
 
+import { GENERATED_ARTIFACT_RENDERERS } from "@/lib/generated/artifact-renderers";
 import {
   REVIEW_ISLAND_BYTE_CAPABILITY_QUERY_PARAM,
   REVIEW_ISLAND_BYTE_ROUTE,
   verifyReviewIslandByteCapability,
 } from "@/lib/lifecycle/review-island-byte-capability";
 import {
-  MEDIA_BYTE_ROAD_KINDS,
   buildIslandArtifactByteMinter,
-  mediaByteRoadKindFor,
+  isByteRoadForm,
   type IslandBytePrincipal,
 } from "@/lib/lifecycle/review-island-byte-road";
 
@@ -41,9 +41,9 @@ const PRINCIPAL: IslandBytePrincipal = {
 
 const GATE = { runId: "run_w3", reviewTaskId: "wayflow-w3" };
 
-/** The nine kinds the plan enumerates for wave 3, by the form each display
- *  declares today, and which road the plan puts each on. */
-const NINE_KINDS: ReadonlyArray<{
+/** The kinds the plan enumerates for wave 3 that the build still carries, by the
+ *  form each display declares today, and which road the plan puts each on. */
+const WAVE_KINDS: ReadonlyArray<{
   extension: string;
   mime: string;
   road: "byte" | "content";
@@ -59,36 +59,96 @@ const NINE_KINDS: ReadonlyArray<{
   },
   { extension: "zip-artifact", mime: "application/zip", road: "byte" },
   { extension: "json-artifact", mime: "application/json", road: "content" },
-  {
-    extension: "cms-snapshot-artifact",
-    mime: "application/vnd.cinatra.cms-fields+json",
-    road: "content",
-  },
   { extension: "text-artifact", mime: "text/csv", road: "content" },
 ];
 
-describe("wave 3 — the six media kinds take the byte road, the three fetchers do not", () => {
-  it("names a media kind for each of the six and nothing for the three fetchers", () => {
-    for (const kind of NINE_KINDS) {
-      const resolved = mediaByteRoadKindFor(kind.mime);
-      if (kind.road === "byte") {
-        expect(resolved, `${kind.extension} must take the byte road`).not.toBeNull();
-      } else {
-        expect(resolved, `${kind.extension} draws from the content channel`).toBeNull();
-      }
-    }
+describe("wave 3 — the six media kinds take the byte road, the content fetchers do not", () => {
+  it("no renderer in the image declares the retired page fields form (#9088)", () => {
+    const declared = Object.values(GENERATED_ARTIFACT_RENDERERS).flatMap((entry) => entry.representations ?? []);
+    expect(declared).not.toContain("application/vnd.cinatra.cms-fields+json");
   });
 
-  it("covers the two new displays' forms too — the screenshot's picture and the deck's pdf", () => {
-    expect(mediaByteRoadKindFor("image/png")).toBe("image");
-    expect(mediaByteRoadKindFor("image/webp")).toBe("image");
-    expect(mediaByteRoadKindFor("application/pdf")).toBe("pdf");
+  it.each(WAVE_KINDS)("$extension, $mime: the $road road", ({ mime, road }) => {
+    expect(isByteRoadForm(mime)).toBe(road === "byte");
   });
 
-  it("declares the six kinds and no more", () => {
-    expect(Object.keys(MEDIA_BYTE_ROAD_KINDS).sort()).toEqual(
-      ["archive", "audio", "document", "image", "pdf", "video"],
-    );
+  it("reads the form without its parameters, its case and the space around it", () => {
+    expect(isByteRoadForm(" Application/PDF ; version=1.7")).toBe(true);
+  });
+});
+
+// red-first-expect: isByteRoadForm) is not a function
+describe("which forms the byte road takes (cinatra#4847)", () => {
+  const MADE_UP = "@one/made-up-artifact::detail";
+  const maps = GENERATED_ARTIFACT_RENDERERS as Record<string, unknown>;
+  /** A renderer in the image that declares these forms. */
+  const declare = (...representations: string[]) => {
+    maps[MADE_UP] = { resolution: "required", packageName: "@one/made-up-artifact", slot: "detail", representations, propsApiVersion: 2 };
+  };
+  afterEach(() => {
+    delete maps[MADE_UP];
+  });
+
+  it("takes a form only when a renderer in the image declares it", () => {
+    expect(isByteRoadForm("application/x-made-up")).toBe(false);
+    declare("application/x-made-up");
+    expect(isByteRoadForm("application/x-made-up")).toBe(true);
+    expect(isByteRoadForm("application/x-made-up-too")).toBe(false);
+  });
+
+  it("takes a form that is declared with a parameter for itself alone", () => {
+    const form = "application/x-made-up; profile=image/*";
+    declare(form);
+    expect(isByteRoadForm(form)).toBe(true);
+    expect(isByteRoadForm("application/x-made-up; profile=image/png")).toBe(false);
+    expect(isByteRoadForm("application/x-made-up")).toBe(false);
+  });
+
+  it("takes a form with a parameter when a renderer declares the form without one", () => {
+    declare("application/x-made-up");
+    expect(isByteRoadForm("application/x-made-up; version=1.7")).toBe(true);
+  });
+
+  it("takes every form of a declared family, and no other family", () => {
+    declare("model/*");
+    expect(isByteRoadForm("model/x-made-up")).toBe(true);
+    expect(isByteRoadForm("model/x-made-up-too; version=1.7")).toBe(true);
+    expect(isByteRoadForm("models/x-made-up")).toBe(false);
+    expect(isByteRoadForm("font/x-made-up")).toBe(false);
+  });
+
+  /** The form as it is, with a parameter, and written in capital letters with space around it. */
+  const waysToWrite = (form: string) => [form, `${form}; profile=made-up`, ` ${form.toUpperCase()} ; charset=utf-8`];
+
+  it.each(["text/plain", "text/csv", "text/markdown", "application/json", "application/vnd.made-up+json"])(
+    "leaves %s to the content channel, however it is written, also when a renderer declares it",
+    (form) => {
+      declare(...waysToWrite(form));
+      expect(waysToWrite(form).map((written) => isByteRoadForm(written))).toEqual([false, false, false]);
+    },
+  );
+
+  it.each(["text/html", "application/xhtml+xml"])("refuses %s, which can run script, however it is written, also when a renderer declares it", (form) => {
+    declare(...waysToWrite(form));
+    expect(waysToWrite(form).map((written) => isByteRoadForm(written))).toEqual([false, false, false]);
+  });
+
+  it("reads no form out of the catch-all of every form", () => {
+    declare("*/*");
+    expect(isByteRoadForm("application/x-made-up")).toBe(false);
+    expect(isByteRoadForm("*/*")).toBe(false);
+  });
+
+  it("refuses the form that says nothing about its content, however it is written, also when a renderer declares it", () => {
+    const unknown = waysToWrite("application/octet-stream");
+    declare(...unknown, "application/*");
+    expect(unknown.map((written) => isByteRoadForm(written))).toEqual([false, false, false]);
+    expect(isByteRoadForm("application/x-made-up")).toBe(true);
+  });
+
+  it.each([null, undefined, ""])("refuses a file without a form (%s)", (form) => {
+    declare("application/*");
+    expect(isByteRoadForm(form)).toBe(false);
   });
 });
 
@@ -96,7 +156,7 @@ describe("wave 3 — the minter is enabler 0.6's first caller and emits only its
   const mint = buildIslandArtifactByteMinter({ principal: PRINCIPAL, ...GATE });
 
   it("addresses every media kind through the island byte route, never a session route", () => {
-    for (const kind of NINE_KINDS.filter((k) => k.road === "byte")) {
+    for (const kind of WAVE_KINDS.filter((k) => k.road === "byte")) {
       const urls = mint({
         artifactId: `art_${kind.extension}`,
         representationRevisionId: `rev_${kind.extension}`,
@@ -208,7 +268,7 @@ describe("wave 3 — the minter ENFORCES the partition it describes", () => {
   const mint = buildIslandArtifactByteMinter({ principal: PRINCIPAL, ...GATE });
 
   it("mints for the six media kinds and refuses every form off the road", () => {
-    for (const kind of NINE_KINDS) {
+    for (const kind of WAVE_KINDS) {
       const minted = mint({
         artifactId: `art_${kind.extension}`,
         representationRevisionId: `rev_${kind.extension}`,
@@ -220,7 +280,7 @@ describe("wave 3 — the minter ENFORCES the partition it describes", () => {
         // THE GRANT IS THE PLAN'S, NOT "every file". A fetcher's revision
         // travels the content channel under its cap; handing it a sealed
         // capability to the full raw bytes beside that projection would widen
-        // the island reader's reach past the six kinds this wave authorizes.
+        // the island reader's reach past the forms this road takes.
         expect(minted, `${kind.extension} must not gain a byte capability`).toBeNull();
       }
     }

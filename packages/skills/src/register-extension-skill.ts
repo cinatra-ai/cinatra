@@ -362,7 +362,7 @@ async function registerExtensionSkillUnserialized(input: {
  *
  * Why a separate function: `resolveForAgent`'s **direct self-match** in
  * `agents-store.ts:1075` matches `level:"agent"` + `agentId === <agentId>`
- * (or NPM-suffix match) deterministically — no `skill_matches` row required,
+ * (the full package name) deterministically — no `skill_matches` row required,
  * no LLM batch matcher run required, no `requireResourceAccess` workspace
  * filtering. This is the only registration shape that reliably delivers a
  * methodology skill to its owning agent on a dev-fresh DB.

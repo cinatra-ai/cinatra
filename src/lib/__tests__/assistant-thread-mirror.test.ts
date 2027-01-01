@@ -262,9 +262,11 @@ describe("buildAssistantThreadMirrorUpsertQuery", () => {
     expect(q.text).toContain("origin        = COALESCE(assistant_threads.origin, EXCLUDED.origin)");
   });
 
-  it("project_id + scalars mirror the payload wholesale on conflict (mutable projection, matches chat_threads)", () => {
-    expect(q.text).toContain("project_id    = EXCLUDED.project_id");
-    expect(q.text).toContain("scalars       = EXCLUDED.scalars");
+  it("a named project moves the thread and none keeps its own; scalars mirror the payload, and who takes part only grows", () => {
+    expect(q.text).toContain("project_id    = COALESCE(EXCLUDED.project_id, assistant_threads.project_id)");
+    // red-first-expect: to contain
+    expect(q.text).toContain("scalars       = CASE WHEN jsonb_typeof(assistant_threads.scalars->'taggedAssistantUserIds') = 'array' THEN");
+    expect(q.text).toContain("ELSE EXCLUDED.scalars END,");
   });
 
   it("created_at is immutable post-INSERT; updated_at mirrors the payload", () => {
@@ -294,7 +296,9 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
     expect(del.text).toContain(`DELETE FROM "${SCHEMA}"."assistant_turns"`);
     expect(del.text).toContain(`id LIKE '${LEGACY_MIRROR_TURN_ID_PREFIX}%'`);
     expect(del.text).toContain("NOT (id = ANY($2::text[]))");
-    expect(del.values).toEqual(["t1", ["legacy:2:t1:m1", "legacy:2:t1:m2"]]);
+    // Then what the save names as removed, nothing here, and its messages of a user.
+    // red-first-expect: to deeply equal
+    expect(del.values).toEqual(["t1", ["legacy:2:t1:m1", "legacy:2:t1:m2"], [], ["legacy:2:t1:m1"], [turns[0].content]]);
 
     // Constant parameter count regardless of history length: parallel arrays,
     // the durable content array as $6 and the faithful-order ordinal as $7.
@@ -317,7 +321,8 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
       threadId: "t1",
       turns,
     });
-    expect(ins.text).toContain("SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb, t.ordinal::int");
+    expect(ins.text).toContain("SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb");
+    expect(ins.text).toContain(", t.ordinal::int");
   });
 
   it("writes durable content + ordinal (PR1/PR2) and refreshes them on conflict", () => {
@@ -329,7 +334,9 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
     // content + ordinal columns present, cast, and refreshed on a re-write
     // (edit/regenerate reusing the same message id).
     expect(ins.text).toContain("content");
-    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, ordinal = EXCLUDED.ordinal, updated_at = now()");
+    // red-first-expect: to contain
+    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = CASE");
+    expect(ins.text).toContain("ELSE EXCLUDED.content END, ordinal = EXCLUDED.ordinal, updated_at = now()");
     // Still never copies the raw legacy `payload` column name.
     for (const { text } of [ins]) {
       expect(text.toLowerCase()).not.toContain("payload");
@@ -343,7 +350,7 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
       turns: [],
     });
     expect(queries).toHaveLength(1);
-    expect(queries[0].values).toEqual(["t1", []]);
+    expect(queries[0].values).toEqual(["t1", [], [], [], []]);
   });
 
   // ── the supersede half (cinatra#2823 S9j), scoped onto an EXPLICIT
@@ -645,11 +652,14 @@ describe("structured-authoritative mirror deletes", () => {
     // structured-only thread has NO chat_threads row, so the guard would make
     // the structured delete a silent no-op. The delete is now
     // structured-authoritative; assistant_turns FK-cascade cleans the turns.
-    const q = buildAssistantThreadMirrorDeleteQuery(SCHEMA, "t1");
-    expect(q.text).toContain(`DELETE FROM "${SCHEMA}"."assistant_threads"`);
-    expect(q.text).toContain("WHERE id = $1");
-    expect(q.text).not.toContain("chat_threads");
-    expect(q.values).toEqual(["t1"]);
+    // It names the owner and the team that the caller checked (cinatra#7807).
+    const q = buildAssistantThreadMirrorDeleteQuery(SCHEMA, "t1", { ownerUserId: "user-1", teamId: null });
+    // red-first-expect: to be
+    expect(q.text.replace(/\s+/g, " ").trim()).toBe(
+      `DELETE FROM "${SCHEMA}"."assistant_threads" WHERE id = $1 ` +
+        "AND owner_user_id IS NOT DISTINCT FROM $2::text AND team_id IS NOT DISTINCT FROM $3::text",
+    );
+    expect(q.values).toEqual(["t1", "user-1", null]);
   });
 
   // The GLOBAL set-form mirror-delete-all builder was RETIRED in the PR2 CUTOVER

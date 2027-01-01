@@ -3,7 +3,7 @@
   "routes": {
     "/sign-in": 167,
     "/api/mcp": 1346,
-    "/chat": 1459,
+    "/chat": 1475,
     "/api/a2a": 1354,
     "/api/llm-bridge": 1364
   },
@@ -27,10 +27,10 @@
       "pr": 5921
     },
     "/chat": {
-      "from": 1457,
-      "to": 1459,
-      "reason": "Issue 4893 (a connector's tool reads the bytes of a stored file by reference). src/lib/extension-host-context.ts, which is on this route, hands the call to the one judged read of an artifact, src/lib/artifacts/extension-artifact-reads.ts. The read needs src/lib/artifacts/extension-artifact-admission.ts (which types the run's agent declares) and src/lib/extension-run-package.ts (which agent the run belongs to). The other reads in the same file bring src/lib/extension-tool-attribution.ts (the audit fields of the tool road, a small module without an import). These four modules join the route and none leaves it. Each is imported by its own path, not through an index file. The import of the read is already lazy, and the route walk follows dynamic imports, so no import form keeps them off; only a split of the file would keep the small one off. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 107e5656: 1459, +2 over the main ceiling of 1457. Main alone reaches 1455 there; its newest module on the route is packages/a2a/src/model-step-answer.ts.",
-      "pr": 7382
+      "from": 1472,
+      "to": 1475,
+      "reason": "One raise for two changes that land one after the other. This change (issue 7947) brings 2: src/lib/artifacts/artifact-item-rows.ts, the row keys of a listed item, and src/lib/lifecycle/review-reader-mark.ts, the mark of what a reader was shown. The one that follows, pull request 8341 (issue 7272), brings 1: src/lib/outward-call-outcome.ts, which records a call refused before its tool ran. The earlier raise to 1472 counted the two modules of this change, but main reached 1472 before this change landed. No module leaves the route. The route walk follows dynamic imports, so a lazy import does not keep a module off. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned: 1472 on main, 1474 with this change, 1473 with 8341 alone.",
+      "pr": 8366
     },
     "/sign-in": {
       "from": 165,

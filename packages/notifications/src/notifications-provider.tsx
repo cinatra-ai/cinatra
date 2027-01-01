@@ -26,7 +26,7 @@ import {
   type NotificationContextValue,
 } from "@/context/notification-context";
 
-import { Badge } from "@/components/ui/badge";
+import { CountBadge } from "@/components/count-badge";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/lib/cinatra-toast";
 
@@ -192,7 +192,11 @@ export function NotificationsBellTrigger(): React.ReactElement {
           // and a 2px page-background ring (`box-shadow: 0 0 0 2px
           // var(--paper)` → ring-background).
           //
-          // Deliberately a CALL-SITE treatment, not a Badge variant: badge.tsx
+          // The size of the pill and of the digits comes from CountBadge, which
+          // holds the number in the middle of the pill (cinatra#7940). This
+          // place gives the position, the colours and the ring.
+          //
+          // The colours are deliberately a CALL-SITE treatment, not a Badge variant: badge.tsx
           // is a design-registry primitive that companion extension repos
           // once vendored byte-for-byte (the host now serves it to them at run
           // time), so a variant there is a shared-primitive change — out of
@@ -204,9 +208,9 @@ export function NotificationsBellTrigger(): React.ReactElement {
           // The former error-tinted branch is retired: §IV defines no
           // per-kind bell variant, and error semantics live on the
           // /notifications rows themselves.
-          <Badge className="absolute -right-1 -top-1 h-4 min-w-4 bg-destructive px-1 font-mono text-badge-xs font-bold text-attention-foreground ring-2 ring-background [a]:hover:bg-destructive/80">
+          <CountBadge className="absolute -right-1 -top-1 bg-destructive text-attention-foreground ring-2 ring-background [a]:hover:bg-destructive/80">
             {totalForBadge > 99 ? "99+" : totalForBadge}
-          </Badge>
+          </CountBadge>
         ) : null}
       </Link>
     </Button>

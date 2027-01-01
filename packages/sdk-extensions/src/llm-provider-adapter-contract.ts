@@ -511,6 +511,25 @@ export type LlmStreamCallbacks = {
 // Generation inputs
 // ---------------------------------------------------------------------------
 
+/**
+ * Finishes the answer of a tool for the model that asked (cinatra#7758). The adapter runs
+ * `execute` as always, then hands over the tool it ran and the result (for the shell and
+ * the sandbox the text it makes of the result). It sends the parts it gets: `answer` in
+ * the answer of the tool, `message` in the message after it. The text is already cut at
+ * the common limit. A native shell that wants the fields of the result gets those from
+ * the adapter as before.
+ */
+export type LlmFinishToolAnswer = (tool: LlmTool, result: unknown) => PreparedLlmToolAnswer;
+
+/**
+ * What the host gives an adapter beside the input of one call. It comes as the second
+ * argument of `generate` and `stream`, only for an adapter that states `toolAnswerInput`.
+ * Without it an adapter answers in its own way.
+ */
+export type LlmCallHost = {
+  readonly finishToolAnswer: LlmFinishToolAnswer;
+};
+
 export type GenerateInput = {
   /** Optional report of tools removed for a reduced attempt; see LlmToolReduction. */
   onToolsReduced?: (reduction: LlmToolReduction) => void;
@@ -726,7 +745,7 @@ export type LlmBatchOutputLine = {
 // SKEW, both directions, is a consequence of that placement rather than a
 // runtime negotiation:
 //   - NEW core / OLD connector — `adapter.batchV2` is simply absent, so core
-//     falls back to the v1 path (or raises `BatchNotSupportedError`);
+//     raises `BatchNotSupportedError` and the caller fans out synchronously;
 //   - OLD core / NEW connector — an old core never reads `batchV2`, and the
 //     connector's v1 methods are untouched, so its behavior is unchanged.
 // The OUTER `LLM_PROVIDER_ADAPTER_ABI_VERSION` deliberately stays at 1: this
@@ -743,8 +762,8 @@ export type LlmBatchOutputLine = {
 
 /**
  * The v2 batch-surface version discriminator. A host probes for the EXACT
- * value; an unrecognised version is treated as "no v2 surface" (fail-closed to
- * the v1 path), never as a newer surface it may guess at.
+ * value; an unrecognised version is treated as "no v2 surface"
+ * (fail-closed), never as a newer surface it may guess at.
  *
  * A connector should write `version: 2 as const` rather than value-importing
  * this constant: under old-host/new-connector skew the host-resolved
@@ -841,8 +860,7 @@ export type LlmBatchV2State = {
   batchId: string;
   status: LlmBatchV2Status;
   /**
-   * `null` when the underlying surface does not report counts at all — today
-   * only the LEGACY v1 bridge, whose `LlmBatchResult` carries none. Never
+   * `null` when the underlying surface does not report counts at all. Never
    * synthesized as zeros: a batch always has at least one request, so
    * `total: 0` would be a factual lie about a live batch.
    */
@@ -921,8 +939,8 @@ export type LlmBatchV2Outcome =
   | { customId: string; status: "expired" };
 
 /**
- * The additive, versioned batch surface. Present ⇒ core prefers it over every
- * v1 method; absent ⇒ core falls back to the v1 path.
+ * The additive, versioned batch surface. Present ⇒ core runs batches on it;
+ * absent ⇒ the provider has no batch surface for core (cinatra#5112).
  */
 export type LlmBatchV2Surface = {
   /** EXACT discriminator. Anything else is treated as "no v2 surface". */
@@ -1146,9 +1164,9 @@ export interface LlmProviderAdapter {
   readonly provider: LlmProvider;
   readonly defaultModel: string;
 
-  generate(input: GenerateInput): Promise<LlmResponse>;
+  generate(input: GenerateInput, host?: LlmCallHost): Promise<LlmResponse>;
 
-  stream(input: StreamInput): Promise<void>;
+  stream(input: StreamInput, host?: LlmCallHost): Promise<void>;
 
   generateWithFileInput?(input: FileInputGenerateInput): Promise<LlmResponse>;
 
@@ -1222,9 +1240,9 @@ export interface LlmProviderAdapter {
   cancelBatch?(batchId: string): Promise<{ batchId: string; status: LlmBatchStatus }>;
 
   /**
-   * The ADDITIVE provider-neutral batch surface (cinatra#2396). Absent ⇒ core
-   * uses the v1 methods above. Never a replacement for them: the two coexist
-   * on a migrated adapter so the shipped v1 ABI keeps working untouched.
+   * The ADDITIVE provider-neutral batch surface (cinatra#2396). Absent ⇒ the
+   * provider has no batch surface for core: the v1 methods above never stand in
+   * for it (cinatra#5112). The two may coexist on one adapter.
    */
   readonly batchV2?: LlmBatchV2Surface;
 }

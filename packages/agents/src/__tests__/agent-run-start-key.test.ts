@@ -44,6 +44,8 @@ const authSessionMock = vi.hoisted(() => ({
   // module. "member" keeps the allowed-actor paths this suite pins flowing
   // (the authority semantics themselves are covered by the org-write suites).
   resolveOrgRoleForUser: vi.fn(async () => "member"),
+  // The start check reads the memberships: a read that works and finds none.
+  resolveActorGrantsForUserInOrg: vi.fn(async () => ({ teamIds: [], projectGrants: [] })),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
 
@@ -100,6 +102,7 @@ const storeMock = vi.hoisted(() => ({
     type: "leaf",
   })),
   readAgentRunById: vi.fn(),
+  readAgentRunLaunchScopeAnchor: vi.fn(async (): Promise<unknown> => null),
   readAgentRuns: vi.fn(),
   readAgentRunsByTemplate: vi.fn(),
   readAgentRunMessages: vi.fn(),
@@ -221,10 +224,16 @@ vi.mock("@/lib/mcp-pagination", () => ({
   decodeCursor: vi.fn(() => 0),
   buildListPage: vi.fn(() => ({ items: [], nextCursor: null })),
 }));
+// The start check reads the installer and the co-owners: this agent has none.
+vi.mock("@cinatra-ai/extensions/permissions-store", () => ({
+  readExtensionInstalledBy: vi.fn(async () => null),
+  readExtensionCoOwners: vi.fn(async () => []),
+}));
 vi.mock("@/lib/better-auth-db", () => ({
   readTeamsForUser: vi.fn(async () => []),
   readProjectsForUser: vi.fn(async () => []),
   readUserById: vi.fn(async () => null),
+  readUserIsPlatformAdminStrict: vi.fn(async () => false),
 }));
 
 // ---------------------------------------------------------------------------
@@ -577,6 +586,14 @@ describe("a run started by another run is never wider than that run", () => {
     }) as never);
     // The starting run: a team-anchored agent run, live in the same organization.
     rows.push({ id: STARTER, templateId: "tpl-parent", orgId: "org-1", runBy: "owner-1", status: "running", idempotencyKey: null, oboCeiling: JSON.stringify(TEAM_A) } as never);
+  });
+
+  it("copies the starting run's stored launch scope to the child", async () => {
+    const anchor = { v: 1, kind: "team", id: "team-a" };
+    storeMock.readAgentRunLaunchScopeAnchor.mockResolvedValueOnce(anchor);
+    await run({ idempotencyKey: "child-scope" }, { frame: signedFrame() });
+    expect(storeMock.readAgentRunLaunchScopeAnchor).toHaveBeenCalledWith(STARTER, "org-1");
+    expect(storeMock.createAgentRun.mock.calls[0]?.[0]).toMatchObject({ launchScopeAnchor: anchor });
   });
 
   it("the child is narrowed by the starting run's persisted ceiling, not by the frame's", async () => {

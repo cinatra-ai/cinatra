@@ -1,0 +1,24 @@
+{
+  "note": "The pinned connectors that scripts/audit/connector-behaviour.recorded.json does not record yet, each with the reason. No name may be added; src/lib/__tests__/connector-coverage.test.ts compares the list with the base branch.",
+  "not recorded yet": {
+    "@cinatra-ai/a2a-server-connector": "Its page saves with a function that it does not export, and the run calls exported functions only.",
+    "@cinatra-ai/anthropic-connector": "It saves with an action of its setup form, as the recorded connectors with one key do. Its run is not recorded yet.",
+    "@cinatra-ai/drupal-assistant-connector": "Its page makes new credentials with a function that it does not export, and the run calls exported functions only.",
+    "@cinatra-ai/drupal-mcp-connector": "Its page saves with a function that it does not export, and the run calls exported functions only.",
+    "@cinatra-ai/github-connector": "A function of its page saves the login client, and a login elsewhere follows. The run knows one save, not two.",
+    "@cinatra-ai/gmail-connector": "It is saved over the route for a login elsewhere, as Google Calendar is. The made-up services have no answers for it yet.",
+    "@cinatra-ai/google-appointment-schedules-connector": "Its form adds a schedule after reading the booking page and the calendars of the person. The made-up services have no answers for them yet.",
+    "@cinatra-ai/linkedin-oauth-connector": "It saves the login client with a function of its page that returns nothing, and the run takes only an object with texts or a move to another page.",
+    "@cinatra-ai/mcp-client-connector": "Its page has a disconnect and no save, and the run starts with a save.",
+    "@cinatra-ai/mcp-server-connector": "Its form adds single servers and deletes one by its id, which the run cannot name yet.",
+    "@cinatra-ai/plane-connector": "It saves with a function of its page that returns nothing, and the run takes only an object with texts or a move to another page.",
+    "@cinatra-ai/tailscale-connector": "It saves with functions that take an object, and the run sends a form.",
+    "@cinatra-ai/twenty-connector": "Its page hands the save on to a function of core. The made-up services have no answers for it yet.",
+    "@cinatra-ai/wordpress-assistant-connector": "Its page makes new credentials with a function that it does not export, and the run calls exported functions only.",
+    "@cinatra-ai/wordpress-mcp-connector": "It saves many sites, each over the route with its address. The made-up services have no answers for a site yet."
+  },
+  "needs a core page step": {
+    "@cinatra-ai/email-connector": "A page of core saves which mail provider is used for what, and the run has no step for a page of core.",
+    "@cinatra-ai/nango-connector": "A page of core saves the address and the key of the connection service, and the run has no step for a page of core."
+  }
+}

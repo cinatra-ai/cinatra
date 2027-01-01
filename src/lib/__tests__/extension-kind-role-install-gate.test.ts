@@ -5,7 +5,7 @@
 // and the same extension without the fault installs. cinatra#3828 adds the agent
 // role rules, judged by the effective kind.
 
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, afterAll, vi } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -356,6 +356,8 @@ const PASSTHROUGH = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
 const flowWithRequest = (url: string, data: unknown) => JSON.stringify({ component_type: "Flow", nodes: [{ component_type: "ApiNode", id: "run", url, data }] });
 const STEP_CALLS_A_MODULE = flowWithRequest(PASSTHROUGH, { tool: "extension_tool", input: { name: "made_up" } });
 
+const ASKS_A_MODEL = 'export const ask = (ctx) => ctx.capabilities.resolveProviders("llm-provider-adapter")[0];\n';
+
 // cinatra#5421: the sharing panels rule and the other role rules at install, one made-up package per kind.
 const REST_CASES: { kind: string; what: string; rule: string; file: string; faulty: () => string; clean: () => string }[] = [
   {
@@ -408,6 +410,15 @@ const REST_CASES: { kind: string; what: string; rule: string; file: string; faul
     file: "skills/writer/SKILL.md",
     faulty: () => madeUpPackage(base(NAME, "connector"), { "skills/writer/SKILL.md": "# Writer\n" }),
     clean: () => madeUpPackage(base(NAME, "connector", { capabilities: { "widget-chat.writer": "writer" } }), { "skills/writer/SKILL.md": "# Writer\n" }),
+  },
+  {
+    kind: "connector",
+    what: "asks a model through the host",
+    rule: MORE_ROLE_RULES.connectorModel,
+    file: "src/ask.mjs",
+    faulty: () => madeUpPackage(base(NAME, "connector"), { "src/ask.mjs": ASKS_A_MODEL }),
+    // The same code in a test is not read.
+    clean: () => madeUpPackage(base(NAME, "connector"), { "src/ask.test.mjs": ASKS_A_MODEL }),
   },
 ];
 
@@ -671,6 +682,60 @@ describe("install road × the manifest rules of the conformance check (cinatra#5
     const ui = { abiVersion: installGate.manifestRuleValues().artifactUiAbiVersion, sdkAbiRange: "^2", renderers: { detail: { entry: "./bundle.js", propsApiVersion: 1 } } };
     const dir = madeUpPackage(base(NAME, "artifact", { artifact: { accepts: { dashboard: true }, ui } }), { "bundle.js": "export default 1;\n" });
     const r = await install(dir, NAME);
+    expect(r.error).toBeNull();
+    expect(r.begun).toBe(1);
+  });
+});
+
+// The installation reads a list of made-up names here, so that a new pin changes no result. The thread of the
+// reading has modules of its own, so the reading runs in this process.
+vi.mock("node:worker_threads", async (importOriginal) => (await import("./helpers/reading-in-place")).withReadingInPlace(await importOriginal<typeof import("node:worker_threads")>()));
+vi.mock("../../../packages/extensions/check/src/model-provider-facts.mjs", () => ({
+  PINNED_MODEL_FACTS: { libraries: ["@spark/sdk"], hosts: ["api.spark.example"] },
+}));
+
+/** A declaration of a model provider as the manifest rules ask for it. */
+const LLM_PROVIDER = {
+  abiVersion: 2,
+  provider: "made-up",
+  capabilities: { function_tools: true, media_input: false, native_mcp: { status: "unsupported" } },
+  models: { default: "made-up-1", allowed: ["made-up-1"] },
+  defaultCapable: false,
+  wizardEligible: false,
+};
+
+describe("install road × the connector model rule (cinatra#7999)", () => {
+  const ask = (library: string) => ({ "src/ask.ts": `// made up\nimport Client from ${JSON.stringify(library)};\nexport default Client;\n` });
+
+  it("refuses a library of the list, with the file", async () => {
+    // red-first-expect: to contain
+    const r = await install(madeUpPackage(base(NAME, "connector"), ask("@spark/sdk")), NAME);
+    expect(String((r.error as Error | null)?.message)).toContain(`[${MORE_ROLE_RULES.connectorModel}] src/ask.ts: this connector uses the library `);
+    expect(r.begun).toBe(0);
+  });
+
+  const installBroken = async (more: Record<string, unknown>) => {
+    const r = await install(madeUpPackage(base(NAME, "connector", more), { "src/broken.ts": "export const x = ;\n" }), NAME);
+    return { message: String((r.error as Error | null)?.message), begun: r.begun };
+  };
+  it("refuses a connector with a published file that does not parse, also one that nothing imports", async () => {
+    // red-first-expect: to deeply equal
+    expect(await installBroken({})).toEqual({ message: expect.stringContaining("src/broken.ts does not parse"), begun: 0 });
+  });
+  // The assistant rule parses the files of a declared provider too, so it was refused before.
+  // red-first-pin: refuses a declared provider with a published file that does not parse, also one that nothing imports
+  it("refuses a declared provider with a published file that does not parse, also one that nothing imports", async () => {
+    expect(await installBroken({ llmProvider: LLM_PROVIDER })).toEqual({ message: expect.stringContaining("src/broken.ts does not parse"), begun: 0 });
+  });
+
+  // Each installation stands alone here, so this says nothing about one installed package reaching another: it shows
+  // that both are judged by the list, which does not hold the common library.
+  // The names come from the list alone, never from the providers that are installed.
+  // red-first-pin: a provider that lists a common library installs, and so does a connector that uses it
+  it("a provider that lists a common library installs, and so does a connector that uses it: the list judges each", async () => {
+    const provider = madeUpPackage({ name: "@example-org/spark-connector", version: "1.0.0", dependencies: { zod: "^4.0.0" }, cinatra: { ...base(NAME, "connector").cinatra as object, serverExternalPackages: ["zod"], llmProvider: LLM_PROVIDER } });
+    expect((await install(provider, "@example-org/spark-connector")).error).toBeNull();
+    const r = await install(madeUpPackage(base(NAME, "connector"), ask("zod")), NAME);
     expect(r.error).toBeNull();
     expect(r.begun).toBe(1);
   });

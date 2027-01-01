@@ -48,7 +48,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   readRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   // cinatra#3745: the one read that proves the source current and returns the
   // step's bound policy; it answers as the currency check above does.
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async (...args: unknown[]) => {
     if (!(await h.isRunExecutedSourceCurrent(...(args as [])))) throw new Error("step_tool_run_source_inactive");
     return { source: "bound-source-under-test" };
@@ -218,6 +218,7 @@ describe("a refused run tool call is answered 403 with a fixed body", () => {
     for (const error of [
       new OutwardActionRefusal("outward_effect_requires_recorded_decision"),
       new ArtifactActionCheckRefusal("action_not_covered_by_pins"),
+      new h.RunStepToolPolicyRefusal("optional_step_only_reads"),
     ]) {
       h.toolError = error;
       const res = await POST(makeReq(FRAMELESS_TOOL, sourceHeaders()));

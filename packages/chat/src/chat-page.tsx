@@ -60,6 +60,7 @@ import type { ChatPageProps } from "./chat-page-props";
 import { editAndResend as runEditAndResend, isEditedAway } from "./message-edit-flow";
 import { createTurnStreamRegistry, type TurnStreamToken } from "./turn-stream-registry";
 import {
+  openNewChatInProject,
   saveChatThreadInOrder,
   fetchThreadList,
   fetchThreadById,
@@ -72,8 +73,10 @@ import {
   countMentions,
   shouldEnterSlackModeOnSend,
   attachRoutingMentionsToMessage,
+  buildAssistantHandleMap,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
+  turnSelector,
 } from "./chat-routing";
 import { useConversationOnPage } from "./conversation-on-page";
 import { useChatUrlSync, useHeldChatTranscript } from "./chat-client-url"; // cinatra#1878 W3 /chat URL sync (push/restore/adopt/seed)
@@ -135,11 +138,12 @@ import { ConversationColumn, CHAT_THREAD_HOST } from "./conversation-column";
 // above.
 // ---------------------------------------------------------------------------
 
-/** The conversation that the reader has open. Kept outside the page, because a page
- *  that another one replaced still ends what it began (cinatra#8188). */
-let openThreadId: string | null = null;
+/** The conversation that the reader has open, and how often it changed. Kept outside the page,
+ *  because a page that another one replaced still ends what it began (cinatra#8188). */
+let openThreadId: string | null = null, openings = 0;
+const noteOpenThread = (id: string | null) => { if (id !== openThreadId) openings += 1; return (openThreadId = id); };
 
-export function ChatPage({ initialThreadId, initialThreadName, initialAssistantPackage, initialInstanceId, remoteChat, userId, initialMention, initialMode, initialPrompt, widgets = EMPTY_WIDGETS, widgetManifests = EMPTY_WIDGET_MANIFESTS, chatViews = EMPTY_CHAT_VIEWS }: ChatPageProps = {}) {
+export function ChatPage({ initialProjectId, initialThreadId, initialThreadName, initialAssistantPackage, initialInstanceId, remoteChat, userId, initialMention, initialMode, initialPrompt, widgets = EMPTY_WIDGETS, widgetManifests = EMPTY_WIDGET_MANIFESTS, chatViews = EMPTY_CHAT_VIEWS }: ChatPageProps = {}) {
   // The code highlight follows the MODE, never the palette's name (cinatra#4727).
   const mode = useMode();
   const theme: ThemeName = mode === "dark" ? "github-dark" : "github-light";
@@ -157,7 +161,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // Emit the active thread's name so AppShell can show it in the breadcrumb
   // (cinatra#4453; the order of its sources is in ./thread-crumb-name).
   const startThreadNameRead = useThreadCrumbName({ activeThreadId, threads, setThreads, initialThreadId, initialThreadName });
-  const { pushChatUrl, pushNewChatUrl, restoreActiveThread, adoptThreadBinding, newThreadSummary, chatTurnContainer } =
+  const { pushChatUrl, pushNewChatUrl, restoreActiveThread, adoptThreadBinding, newThreadSummary, chatTurnContainer, isUnderProject } =
     useChatUrlSync(threads, initialAssistantPackage, initialInstanceId);
   // Streaming registry: one AbortController per in-flight streamResponse call.
   // Replaces the single boolean flag so N concurrent streams can coexist.
@@ -188,19 +192,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   const [pausedParticipants, setPausedParticipants] = useState<string[]>([]);
   const [requestEditMessageId, setRequestEditMessageId] = useState<string | null>(null);
 
-  // Maps assistantUserId → @handle by scanning mentions in user messages.
-  // Used in Slack mode to show the correct sender name/icon per assistant message.
-  const assistantHandleMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const msg of messages) {
-      if (msg.role === "user" && msg.mentions) {
-        for (const m of msg.mentions) {
-          if (m.assistantUserId && m.handle) map.set(m.assistantUserId, m.handle);
-        }
-      }
-    }
-    return map;
-  }, [messages]);
+  // assistantUserId → @handle: the name and the icon at each answer are its author's.
+  const assistantHandleMap = useMemo(() => buildAssistantHandleMap(messages, mentionables), [messages, mentionables]);
 
   // Keep isSlackModeRef in sync so streamResponse always reads the current value
   // even when called from a stale closure (e.g. the 20-second takeover timer).
@@ -283,7 +276,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // can detect thread switches after an await and no-op their patches.
   const activeThreadIdRef = useRef<string | null>(null);
   const setActiveThreadId = useCallback((id: string | null) => {
-    activeThreadIdRef.current = openThreadId = id; // at once, not only when it is drawn
+    activeThreadIdRef.current = noteOpenThread(id); // at once, not only when it is drawn
     openConversation(id);
   }, [openConversation]);
   // Paperclip upload + cinatra#1890 visible-refusal surface (see use-chat-attachments).
@@ -390,7 +383,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   // (The auto-scroll lock release that used to sit here moved into
   // ConversationColumn with the lock itself — cinatra#2683.)
   useEffect(() => {
-    activeThreadIdRef.current = openThreadId = activeThreadId;
+    activeThreadIdRef.current = noteOpenThread(activeThreadId);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Notify ChatThreadPanel of the active thread so it can highlight without router navigation.
@@ -596,7 +589,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     // A SAVE THAT LANDED releases the ledger's RUN half and adopts the baseline;
     // ISSUING one releases nothing (convergence round 4, finding 1) — a failed one wrote
     // no mirror row. Fenced on its OWN thread, like every resumed await here.
-    saveChatThreadInOrder(thread).then(() => { if (activeThreadIdRef.current !== thread.id) return; streams.noteSavedTranscript(messages); loadedFingerprintRef.current = fingerprintMessages(messages); }, () => {});
+    saveChatThreadInOrder({ ...thread, chatContainer: chatTurnContainer(thread.id) } as Thread).then(() => { if (activeThreadIdRef.current !== thread.id) return; streams.noteSavedTranscript(messages); loadedFingerprintRef.current = fingerprintMessages(messages); }, () => {});
     // Real activity: advance this thread's updatedAt in-place. The sidebar's
     // default "Activity" mode sorts by updatedAt desc, so this re-positions the
     // thread to the top without an explicit array reorder here.
@@ -630,7 +623,8 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
   async function streamAgUiResponse(contextMessages: Message[], threadId: string, handle?: string, authorUserId?: string, endpoint?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }) {
     const assistantId = generateId();
     const abortController = new AbortController();
-    const token = beginStream(assistantId, abortController, anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null); // the PROMPT, never the id; the tail is it only when the caller did not name one (cinatra#2823)
+    const promptId = anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null, openedBefore = openings;
+    const token = beginStream(assistantId, abortController, promptId); // the PROMPT, never the id; the tail is it only when the caller did not name one (cinatra#2823)
     try {
       await driveAssistantChatTurn({
         threadId,
@@ -640,6 +634,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), chatContainer: chatTurnContainer(threadId),
         slack: isSlackModeRef.current,
         signal: abortController.signal,
+        isPromptGone: () => openings !== openedBefore || isGone(threadId, promptId ?? ""), // another chat was opened: also when the reader came back
         messages: contextMessages.map((m) => ({
           role: m.role,
           content: m.content,
@@ -734,7 +729,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       const confirmMsg: Message = { id: generateId(), role: "assistant", content: label };
       const updatedMessages = [...messages, confirmMsg];
       setMessages(threadId, updatedMessages);
-      await streamResponse(updatedMessages);
+      await continueAfterForm(updatedMessages, threadId);
     }
   }
 
@@ -758,8 +753,19 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
     const confirmMsg: Message = { id: generateId(), role: "assistant", content: successMessage };
     const updatedMessages = [...messages, confirmMsg];
     setMessages(threadId, updatedMessages);
-    await streamResponse(updatedMessages);
+    await continueAfterForm(updatedMessages, threadId);
   }
+
+  // The turn after a saved form names nobody, so the assistant of the chat answers it (cinatra#7877).
+  async function continueAfterForm(contextMessages: Message[], threadId: string | null) {
+    const routing = await resolveMessageRouting("", threadId, undefined, { taggedAssistantUserIds: [], pausedParticipants, handleMap: {} }, chatTurnContainer(threadId)).catch(() => null);
+    if (isGone(threadId, contextMessages.at(-1)!.id) || routing?.shouldCallLlm === false) return;
+    await streamResponse(contextMessages, undefined, undefined, routing?.hostRuntimeMention?.assistantUserId ?? routing?.hostAssistantUserId, routing ? turnSelector(routing) : undefined);
+  }
+
+  // The answer is for one message in one conversation only (cinatra#8188): the reader may have opened
+  // another one, in this page or in one built after it, or edited the message, meanwhile.
+  const isGone = (threadId: string | null, messageId: string) => activeThreadIdRef.current !== threadId || openThreadId !== threadId || isEditedAway(messageId);
 
   // EDIT AND RESEND — the flow lives in ./message-edit-flow (the truncation
   // intent, the intent save it waits for, the origin-thread guards, the routed
@@ -782,7 +788,10 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         threads,
         activeAssistantHandle,
         setActiveAssistantHandle,
-        taggedAssistantUserIds, pausedParticipants, assistantHandleMap, userId, streamResponse,
+        taggedAssistantUserIds, pausedParticipants, userId,
+        // Who answers an edited message is decided as before (the next stage of cinatra#7877): by the names in the messages, and Cinatra where the flow names nobody.
+        assistantHandleMap: buildAssistantHandleMap(messages, []),
+        streamResponse: (context, handle, endpoint, author, assistant, anchor) => streamResponse(context, handle, endpoint, author, assistant ?? "cinatra", anchor),
       },
       messageId,
       newContent,
@@ -822,6 +831,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       setActiveThreadId(threadId);
       // Seed the new thread with this mount's binding; slug arrives next refetch.
       setThreads((prev) => [newThreadSummary(threadId!, title, now), ...prev]);
+      if (initialProjectId && isUnderProject(initialProjectId)) openNewChatInProject(threadId, initialProjectId);
       pushChatUrl(threadId);
     }
 
@@ -876,7 +886,7 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
       // createdAt is immutable: prefer the summary, then the loaded thread's
       // createdAt, then now for a genuinely new thread (#283).
       const createdAt = threads.find((t) => t.id === threadId)?.createdAt ?? loadedThreadCreatedAtRef.current ?? now;
-      saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId } as Record<string, unknown> & { id: string }).catch((err) => console.error("[chat] saveChatThread failed:", err));
+      saveChatThreadInOrder({ id: threadId, title, messages: currentMessages, createdAt, updatedAt: now, activeAssistantHandle, taggedAssistantUserIds, slackMode: isSlackMode, ownerUserId: userId, chatContainer: chatTurnContainer(threadId) } as Record<string, unknown> & { id: string }).catch((err) => console.error("[chat] saveChatThread failed:", err));
     }
 
     // -----------------------------------------------------------------------
@@ -961,12 +971,10 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         pausedParticipants,
         handleMap: Object.fromEntries(assistantHandleMap),
       },
+      chatTurnContainer(threadId),
     );
-    // The answer is for this message in this conversation only (cinatra#8188): the
-    // reader may have opened another one, in this page or in one built after it, or
-    // edited the message, meanwhile. The turns below name the conversation themselves.
-    const isGone = () => activeThreadIdRef.current !== threadId || openThreadId !== threadId || isEditedAway(userMessage.id);
-    if (isGone()) return;
+    // The turns below name the conversation themselves.
+    if (isGone(threadId, userMessage.id)) return;
     // Optimistically append newly-tagged assistantUserIds BEFORE saveChatThread —
     // triggers the Slack-mode transition the moment the user sends.
     const newlyTaggedIds = collectNewlyTaggedIds(routing.externalMentions);
@@ -1000,8 +1008,10 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
         externalReplyTimerRef.current = null;
         // Cinatra takeover — launch the stream FIRST so beginStream() registers the
         // abort controller in the same render batch that clears pendingExternalHandle
-        // (removes the visible gap before the cinatra thinking indicator).
-        if (!isGone()) void streamResponse(currentMessages, "cinatra", undefined, undefined, undefined, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
+        // (removes the visible gap before the cinatra thinking indicator). It names
+        // Cinatra: without a name it would go to the assistant of the chat.
+        const cinatraId = [...assistantHandleMap].find(([, name]) => name === "cinatra")?.[0];
+        if (!isGone(threadId, userMessage.id)) void streamResponse(currentMessages, "cinatra", undefined, cinatraId, "cinatra", undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
         setPendingExternalHandle(null);
       }, EXTERNAL_TAKEOVER_MS);
       return;
@@ -1009,13 +1019,13 @@ export function ChatPage({ initialThreadId, initialThreadName, initialAssistantP
 
     // plan.kind === "stream". The producer selector: a declared host-runtime
     // assistant runs AS its own principal (canonical handle drives the endpoint);
-    // @cinatra/default carry NO selector (undefined ⇒ byte-identical runChatTurn).
-    const streamSelector = routing.hostRuntimeMention?.handle;
+    // without a selector the server has the assistant of the chat answer.
+    const streamSelector = turnSelector(routing);
     if (isSlackMode) {
       // Slack mode: fire-and-forget so sendMessage returns immediately. streamResponse
       // is non-throwing (internal try/catch writes errors into the assistant message),
       // so void dispatch cannot leak an unhandled rejection.
-      const displayHandle = nextActiveHandle ?? activeAssistantHandle ?? "Assistant";
+      const displayHandle = routing.hostRuntimeMention?.handle ?? nextActiveHandle ?? activeAssistantHandle ?? "Assistant";
       void streamResponse(currentMessages, displayHandle, plan.endpoint, plan.authorUserId, streamSelector, undefined, boundCardClaim ?? undefined, threadId).finally(settleTheClaimedCards);
     } else {
       // ChatGPT mode: preserve the existing synchronous, blocking behavior.

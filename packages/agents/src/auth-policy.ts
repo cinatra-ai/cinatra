@@ -998,6 +998,21 @@ function matchRunVisibilityToken(
   return true;
 }
 
+type MembershipReader = typeof resolveOrgRoleForUser;
+
+/** One reader per list and caller, including the second pass over the page. */
+export function runListMembershipReader(): MembershipReader {
+  const reads = new Map<string, ReturnType<MembershipReader>>();
+  return (orgId, userId) => {
+    let read = reads.get(orgId);
+    if (!read) {
+      read = resolveOrgRoleForUser(orgId, userId);
+      reads.set(orgId, read);
+    }
+    return read;
+  };
+}
+
 /**
  * Enforce run-level access. Resolves silently on allow, throws AuthzError on deny.
  *
@@ -1015,6 +1030,7 @@ export async function enforceRunAccess(
   actor: PrimitiveActorContext | null | undefined,
   op: RunAccessOperation,
   roles?: ActorRoleHints,
+  readMembership: MembershipReader = (orgId, userId) => resolveOrgRoleForUser(orgId, userId),
 ): Promise<void> {
   if (!run) {
     throw new AuthzError({
@@ -1215,19 +1231,38 @@ export async function enforceRunAccess(
   // acting in: it can never grant a multi-org user cross-active-org access, and
   // a session-backed caller that forgets `actorOrganizationId` degrades to the
   // pre-P4 deny (never a widening) rather than defaulting the org to run.orgId.
-  // Also excludes owner/co-owner (already returned above) and platform_admin
-  // (bypasses every gate). MUST run BEFORE the kernel probe so an org admin
-  // actually passes `can()` for run.read/list. resolveOrgRoleForUser is
-  // per-request cached, so the list path's per-row calls collapse to one query.
+  // Also excludes owner/co-owner (already returned above), a platform_admin
+  // named by the role hints (bypasses every gate) and a verified account acting
+  // under its own id (it has no membership). MUST run BEFORE the kernel probe so
+  // an org admin actually passes `can()` for run.read/list. A list shares one
+  // lookup per organization.
+  //
+  // A platform administrator is recognised where the kernel recognises one: by
+  // the role hints, else by what the actor carries.
+  const platformAdmin =
+    (roles?.platformRole ??
+      (buildActorContextFromPrimitive(actor, run.orgId ?? null).roles?.includes("platform_admin")
+        ? "platform_admin"
+        : actor.platformRole)) === "platform_admin";
+  const ownAccount = !!actor.serviceAccountId && actor.serviceAccountId === actor.userId;
+  // An account reads the runs of its own organization, which its row names. One
+  // without an organization reads no organization's run. The bridge below would
+  // take the run's organization for a missing one, so this is asked here.
+  if (ownAccount && !platformAdmin && run.orgId && actor.orgId !== run.orgId) {
+    throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
+  }
   let effectiveRoles = roles;
+  let membership: ReturnType<MembershipReader> | undefined;
   if (
     roles?.orgRole === undefined &&
     roles?.platformRole !== "platform_admin" &&
+    !ownAccount &&
     actor.userId &&
     run.orgId &&
     roles?.actorOrganizationId === run.orgId
   ) {
-    const derivedOrgRole = await resolveOrgRoleForUser(run.orgId, actor.userId);
+    membership = readMembership(run.orgId, actor.userId);
+    const derivedOrgRole = await membership;
     if (derivedOrgRole) effectiveRoles = { ...roles, orgRole: derivedOrgRole };
   }
 
@@ -1294,6 +1329,20 @@ export async function enforceRunAccess(
       reason: "forbidden",
       message: `Run access denied: token scope insufficient (required ${permission}).`,
     });
+  }
+
+  // Another person's run requires current membership, even with role hints (#7448).
+  // A caller without an identity has none. Only the product's own workers, which
+  // act for no caller, are not asked.
+  // A start is no view of another person's run: the install-scope gate
+  // (assertAgentRunScopeAuthorized) asks the membership before a run exists.
+  if (run.orgId && actor.actorType !== "system" && !platformAdmin && !ownAccount && !templateProbe) {
+    const currentRole = actor.userId
+      ? await (membership ?? readMembership(run.orgId, actor.userId))
+      : undefined;
+    if (!currentRole) {
+      throw new AuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." });
+    }
   }
 
   // Tighten the kernel allow decision against the configured
@@ -1549,6 +1598,15 @@ export function agentStartRefusalSentence(err: unknown): string | null {
 }
 
 /**
+ * The person-facing sentence when who may start the agent could not be read (`AgentStartAccessUnreadableError`,
+ * ./agent-start-access). It is no refusal: the same start may be tried again. Null for any other error.
+ */
+export function agentStartUnreadableSentence(err: unknown): string | null {
+  const { code, message } = (err as { code?: unknown; message?: unknown } | null | undefined) ?? {};
+  return code === "AGENT_START_ACCESS_UNREADABLE" ? String(message) : null;
+}
+
+/**
  * What a start that threw answers with — the caller-facing half of the refusal
  * above (cinatra#2935, lifecycle-b W5d).
  *
@@ -1575,6 +1633,8 @@ export function startFailureAnswer(
   identifierForError: string,
 ): { error: string; code?: string } {
   const message = err instanceof Error ? err.message : String(err);
+  const unreadable = agentStartUnreadableSentence(err);
+  if (unreadable) return { error: unreadable, code: "AGENT_START_ACCESS_UNREADABLE" };
   const refusal = agentStartRefusalSentence(err);
   if (!refusal) return { error: `Run failed: ${message}` };
   console.warn(

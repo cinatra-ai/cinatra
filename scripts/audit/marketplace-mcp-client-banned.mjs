@@ -159,6 +159,10 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // move to the contract import alongside the rest of the swap.
   "src/lib/marketplace-browse.ts",
   "src/lib/__tests__/marketplace-browse.test.ts",
+  // The client of the connection routes (marketplace#519). It takes
+  // only the address of the marketplace from the vendored package, so that the
+  // production lock on that address stays in one place.
+  "src/lib/marketplace-connection-client.ts",
   // Gatekept-install consume path. Same vendored-client need as the
   // browse path above — the swap to the published @cinatra-ai/marketplace-mcp-contract
   // is still operator-gated, so these new
@@ -217,6 +221,11 @@ export const CURRENT_ALLOWLIST = Object.freeze([
   // proof) in a shrink-only list; no import. The entry leaves with the vendored
   // package.
   "scripts/ci/required-only-packages-suite.list.json",
+  // The two records of the unused-code check (#7808) name each unused export by the
+  // path of its file, and the vendored package holds some. Paths in a data file, no
+  // import; the entries leave with the vendored package.
+  "scripts/audit/unused-code-ratchet.baseline.json",
+  "scripts/audit/unused-code-ratchet.test-only.baseline.json",
   // The check of the names this package holds, with its tests (cinatra#7998).
   "scripts/audit/marketplace-service-names-gate.mjs",
   "scripts/audit/__tests__/marketplace-service-names-gate.test.mjs",

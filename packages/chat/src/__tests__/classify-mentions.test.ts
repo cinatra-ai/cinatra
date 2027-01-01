@@ -44,12 +44,12 @@ describe("classifyMentions — registry lookup wins for scoped refs", () => {
 
   it("falls a scoped ref through to agent_run dispatch ONLY when the registry misses", async () => {
     const out = await classifyMentions(
-      "run @cinatra-ai/contact-discovery-agent on acme.com",
+      "run @example/contact-finder-agent on acme.com",
       resolver({ byRef: {} }), // not an assistant
     );
     expect(out).toHaveLength(1);
     expect(out[0].kind).toBe("agent-dispatch");
-    expect(agentDispatchRefs(out)).toEqual(["@cinatra-ai/contact-discovery-agent"]);
+    expect(agentDispatchRefs(out)).toEqual(["@example/contact-finder-agent"]);
     expect(assistantMentions(out)).toEqual([]);
   });
 });

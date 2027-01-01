@@ -23,6 +23,7 @@
  * body, the real review row, the real accent palette and the real initials.
  * The markup is read through jsdom's style declaration, as the card tests do.
  */
+import { readFileSync } from "node:fs";
 import type { ReactNode } from "react";
 import { JSDOM } from "jsdom";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -34,6 +35,7 @@ import type { MarketplaceDetailView } from "@/lib/marketplace-detail-view";
 import { contrastAgainst } from "../../../../../src/lib/color-contrast";
 import type { MarketplaceCardData } from "../marketplace-card-model";
 import { MarketplaceDetailModal } from "../marketplace-detail-modal";
+import { MarketplaceListingCard } from "../marketplace-listing-card";
 
 vi.mock("@/components/ui/dialog", () => {
   const Passthrough = ({ children }: { children?: ReactNode }) => <>{children}</>;
@@ -157,5 +159,80 @@ describe("extension-detail modal review-author disc on the rose ground (cinatra#
       const drawn = seenAccent("retro", mode, "clay");
       expect(contrastAgainst(drawn.fg, drawn.bg), `retro ${mode}`).toBeGreaterThanOrEqual(4.5);
     }
+  });
+});
+
+describe("the logo tile of the extension-detail modal (cinatra#4517)", () => {
+  const DECLARED = "data:image/svg+xml;base64,PHN2Zy8+";
+  const LISTING = "https://assets.example/listing.svg";
+  const PUBLISHER = "https://assets.example/publisher.png";
+
+  function tile(card: Partial<MarketplaceCardData>, iconUrl: string | null = null): HTMLElement {
+    const html = renderToStaticMarkup(
+      <MarketplaceDetailModal
+        card={{ ...CARD, ...card }}
+        defaultOpen
+        initialLoad={{ status: "loaded", detail: { ...DETAIL, iconUrl } }}
+      />,
+    );
+    return new JSDOM(html).window.document.querySelector<HTMLElement>('[data-slot="marketplace-modal-tile"]')!;
+  }
+
+  it.each([
+    ["the declared logo before every other", { manifestLogoUrl: DECLARED, iconUrl: LISTING, vendorLogoUrl: PUBLISHER }, LISTING, DECLARED],
+    ["the listing icon before the publisher's logo", { vendorLogoUrl: PUBLISHER }, LISTING, LISTING],
+    ["the publisher's logo when nothing else is there", { vendorLogoUrl: PUBLISHER }, null, PUBLISHER],
+    ["the card's icon when the detail's address is no web address", { iconUrl: LISTING, vendorLogoUrl: PUBLISHER }, "javascript:alert(1)", LISTING],
+    ["the publisher's logo when no other address is a web address", { iconUrl: "listing.svg", vendorLogoUrl: PUBLISHER }, "javascript:alert(1)", PUBLISHER],
+  ])("draws %s, whole at 34px", (_name, card, iconUrl, src) => {
+    const pictures = tile(card, iconUrl).querySelectorAll("img, svg");
+    expect(pictures).toHaveLength(1);
+    expect(pictures[0]!.getAttribute("src")).toBe(src);
+    expect(pictures[0]!.getAttribute("class")).toBe("size-8.5 object-contain");
+  });
+
+  it("shows the first letter of the name without a logo, in the accent, and no kind mark", () => {
+    const empty = tile({});
+    expect(empty.textContent).toBe("R");
+    expect(empty.querySelector("img, svg")).toBeNull();
+    expect(empty.style.color).toBe(ACCENT_PALETTE[deriveExtensionAccent(CARD.packageName)].mark);
+  });
+
+  it("keeps the kind mark for a name without a letter, never an empty tile", () => {
+    expect(tile({ displayName: "42" }).querySelector("svg")).not.toBeNull();
+  });
+});
+
+describe("the number and the stars of a rating have one colour", () => {
+  const card = () => (
+    <MarketplaceListingCard card={{ ...CARD, rating: { average: 5, count: 1 } }} accentColor="clay" ctaControl={null} detailsControl={null} />
+  );
+  const details = () => (
+    <MarketplaceDetailModal card={CARD} defaultOpen initialLoad={{ status: "loaded", detail: DETAIL }} />
+  );
+  const styles = (file: string) => readFileSync(new URL(`../../../../design/src/${file}`, import.meta.url), "utf8");
+
+  it.each([
+    ["marketplace-rating-value", card],
+    ["marketplace-rating-average", details],
+  ])("draws %s in the grey of its stars", (slot, draw) => {
+    const number = new JSDOM(renderToStaticMarkup(draw())).window.document.querySelector(`[data-slot="${slot}"]`);
+    expect(number?.textContent).toBe("5.0");
+    const colours = (el: Element) => [...el.classList].filter((name) => /^text-(?:.*-)?(?:foreground|star|muted)$/.test(name));
+    expect(colours(number!)).toEqual(["text-muted-foreground"]);
+    const stars = [...number!.parentElement!.querySelectorAll("svg.text-rating-star")];
+    expect(stars).toHaveLength(5);
+  });
+
+  it("gives the stars the token of that grey in the default theme, and keeps the ink of the number in retro", () => {
+    expect(styles("tokens.css").match(/--rating-star: [^;]+;/g)).toEqual([
+      "--rating-star: #f5a623;",
+      "--rating-star: #f5a623;",
+      "--rating-star: var(--muted-foreground);",
+      "--rating-star: var(--muted-foreground);",
+    ]);
+    expect(styles("retro.css")).toContain(
+      '[data-theme="retro"] :is([data-slot="marketplace-rating-average"], [data-slot="marketplace-rating-value"]) {\n  color: var(--foreground);\n}',
+    );
   });
 });

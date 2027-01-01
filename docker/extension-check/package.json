@@ -1,0 +1,19 @@
+{
+  "name": "cinatra-extension-check-service",
+  "description": "The shared extension check of Cinatra as an HTTP service.",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@secretlint/core": "14.1.0",
+    "marked": "18.0.5",
+    "semver": "7.8.0",
+    "tar": "8.2.3",
+    "typescript": "6.0.3",
+    "validate-npm-package-name": "6.0.2"
+  }
+}

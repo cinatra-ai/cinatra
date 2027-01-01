@@ -9,6 +9,7 @@
 // packages/sdk-ui/src/prompt-field.tsx and
 // packages/chat/src/chat-messages-view.tsx.
 export {
+  AVATAR_LOGO_CLASS,
   avatarAccentProps,
   userAvatarAccent,
   userInitials,

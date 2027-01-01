@@ -37,7 +37,7 @@ const connector = {
     version: "0.1.0",
     license: "MIT",
     files: ["src", "cinatra", "logo.svg"],
-    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", logo: "./logo.svg" },
+    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", serverEntry: "./src/index.ts", logo: "./logo.svg" },
   }),
   "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
   "src/index.ts": "export const made = 1;\n",
@@ -71,8 +71,15 @@ function forbiddenLoads(rel, code) {
   expect(sf.parseDiagnostics, rel).toEqual([]);
   // `node:module` stays: the parser is loaded through it, on demand.
   const allowed = new Set(["node:module", "node:path"]);
+  // `node:crypto` only for the digest of the rules.
+  if (rel === join("src", "version.mjs")) allowed.add("node:crypto").add("node:util/types");
   if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
-  if (rel === join("src", "submission-rules.mjs")) allowed.add("node:util/types");
+  if (rel === join("src", "submission-hints.mjs")) allowed.add("marked");
+  if (rel === join("src", "submission-rules.mjs")) for (const name of ["node:util/types", "@secretlint/core", "@secretlint/core/builtin"]) allowed.add(name);
+  // A run is a worker thread of its own, so that the time limit ends whatever it does.
+  if (rel === join("src", "run-supervisor.mjs")) allowed.add("node:worker_threads");
+  if (rel === join("src", "run-worker.mjs")) allowed.add("node:worker_threads");
+  if (rel === join("src", "run-supervisor.mjs")) allowed.add("node:util/types");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];
@@ -85,7 +92,8 @@ function forbiddenLoads(rel, code) {
     }
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const from = node.moduleSpecifier;
-      if (from && resolve(PACKAGE_DIR, dirname(rel), from.text) === join(PACKAGE_DIR, "src", "read-tarball.mjs")) refuse(node);
+      // The reader stays apart from the rules; only a run reads a tarball and then checks it.
+      if (from && rel !== join("src", "run-findings.mjs") && resolve(PACKAGE_DIR, dirname(rel), from.text) === join(PACKAGE_DIR, "src", "read-tarball.mjs")) refuse(node);
       if (from && !inside(from.text) && !allowed.has(from.text)) refuse(node);
       // Of `node:module` only `createRequire`, under its own name.
       if (from?.text === "node:module" && !/^import \{ createRequire \} from "node:module";$/.test(node.getText(sf))) refuse(node);
@@ -119,14 +127,25 @@ function forbiddenLoads(rel, code) {
   return found;
 }
 
+/** The code without the lines that only give a finding its text: such a text can mention what the package may not use. */
+const withoutFindingTexts = (code) => code.replace(/^[ \t]*detail: "(?:[^"\\\n]|\\.)*",$/gm, "");
+
 describe("the extension check package stands alone", () => {
+  it("only the text of a finding mentions process.env in the code of the rules over the source files, comments aside", () => {
+    expect(readdirSync(join(PACKAGE_DIR, "src"))).toContain("source-rules.mjs");
+    const code = readFileSync(join(PACKAGE_DIR, "src", "source-rules.mjs"), "utf8");
+    expect(code).toContain('detail: "reads process.env directly');
+    expect(withoutFindingTexts(code)).not.toMatch(/^[^/*]*\bprocess\./m);
+    expect(withoutFindingTexts('  detail: "a",\n  detail: process.env.A,\n')).toContain("process.env.A");
+  });
+
   it("imports no Node module for files, processes or network and keeps the tarball reader separate", () => {
     const modules = readdirSync(PACKAGE_DIR, { recursive: true })
       .map(String)
       .filter((rel) => /\.[cm]?[jt]s$/.test(rel) && !rel.split("/").includes("node_modules"));
     expect(modules.length).toBeGreaterThanOrEqual(5);
     for (const rel of modules) {
-      const code = readFileSync(join(PACKAGE_DIR, rel), "utf8");
+      const code = withoutFindingTexts(readFileSync(join(PACKAGE_DIR, rel), "utf8"));
       expect(forbiddenLoads(rel, code), rel).toEqual([]);
       expect(code.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "").match(/\bprocess\.|\bfetch\(/g), rel).toBeNull();
     }
@@ -177,9 +196,9 @@ describe("the extension check package stands alone", () => {
     expect(forbiddenLoads("src/x.mjs", code)).toEqual([]);
   });
 
-  it("pins both parsers to the exact versions core installs", () => {
+  it("pins the parsers and the detector to the exact versions core installs", () => {
     const names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies });
-    expect(names.sort()).toEqual(["tar", "typescript"]);
+    expect(names.sort()).toEqual(["@secretlint/core", "marked", "tar", "typescript"]);
     for (const name of names) {
       const installed = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", name, "package.json"), "utf8")).version;
       expect(manifest.dependencies[name]).toBe(installed);
@@ -193,6 +212,8 @@ describe("the extension check package stands alone", () => {
     for (const [name, value] of Object.entries(written)) expect(value, name).toEqual(live[name]);
     const rules = readFileSync(join(PACKAGE_DIR, "src", "conformance-rules.mjs"), "utf8");
     for (const [, name] of rules.matchAll(/\brules\??\.([A-Za-z]+)/g)) {
+      // A record of the application, which the caller gives; without it the rule takes none.
+      if (name === "hiddenInputsFilledByCallers") continue;
       expect(Object.keys(written), name).toContain(name);
     }
   });
@@ -274,14 +295,40 @@ describe("license declarations", () => {
   it("reads only candidate files", () => {
     const paths = [".env", "package.json", "dir/LICENSE", "terms", "LICENSE"];
     const reads = [];
-    const readText = (path) => {
+    const readBytes = (path) => {
       reads.push(path);
-      return "terms";
+      return Buffer.from("terms");
     };
-    for (const license of ["MIT", "SEE LICENSE IN .env", "SEE LICENSE IN package.json", "SEE LICENSE IN terms", "UNLICENSED"]) {
-      licenseDeclarationFindings({ license }, paths, readText);
-    }
+    const found = ["MIT", "SEE LICENSE IN .env", "SEE LICENSE IN package.json", "SEE LICENSE IN terms", "UNLICENSED"].map((license) =>
+      licenseDeclarationFindings({ license }, paths, readBytes).map((finding) => finding.rule));
     expect(reads).toEqual(["terms", "LICENSE"]);
+    expect(found).toEqual([[], ["manifest.license-file-missing"], ["manifest.license-file-missing"], [], []]);
+  });
+
+  it.each([
+    ["Buffer", (text) => Buffer.from(text)],
+    ["Uint8Array", (text) => new TextEncoder().encode(text)],
+    ["ArrayBuffer", (text) => new TextEncoder().encode(text).buffer],
+  ])("reads the license file of an agent through the one reader, as %s", (_, encode) => {
+    // The fields, the file they lead to, a content that answers them, and the finding for a blank one.
+    for (const [fields, file, content, rule] of [
+      [{ license: "UNLICENSED" }, "LICENSE", "terms", "manifest.license-file-missing"],
+      [{ license: "SEE LICENSE IN terms.txt" }, "terms.txt", "terms", "manifest.license-file-missing"],
+      [{ licenses: "MIT" }, "LICENSE", "SPDX-License-Identifier: MIT\n", "manifest.license-missing"],
+    ]) {
+      for (const [text, expected] of [[content, []], [" \n", [rule]]]) {
+        const asked = new Set();
+        const readBytes = (path) => {
+          asked.add(path);
+          return encode(text);
+        };
+        let found;
+        const call = () => (found = licenseDeclarationFindings({ ...fields, cinatra: { kind: "agent" } }, ["package.json", file], readBytes));
+        expect(call).not.toThrow();
+        expect([...asked]).toEqual([file]);
+        expect(found.map((finding) => finding.rule)).toEqual(expected);
+      }
+    }
   });
 });
 
@@ -324,19 +371,20 @@ describe("the entry checks a package that has no folder", () => {
     expect(check).toThrow("package.json is not a JSON object");
   });
 
+  // red-first-pin: checks cinatra when it is missing with and without an accepted kind
   const missing = ["manifest.missing"];
   const unknown = ["manifest.kind-missing-or-unknown"];
-  const noConfig = ["manifest.connector-missing-access-config"];
+  const bare = ["manifest.connector-missing-access-config", "manifest.connector-start-file-missing"];
   it.each([
     ["missing", undefined, missing, missing],
     ["null", null, missing, missing],
     ["a list", [], [...unknown, ...missing], missing],
     ["text", "connector", missing, missing],
     ["a number", 7, missing, missing],
-    ["an object without a kind", { sdkAbiRange: "^2" }, unknown, noConfig],
-    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], noConfig],
+    ["an object without a kind", { sdkAbiRange: "^2" }, unknown, bare],
+    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, ["manifest.skill-not-in-package"], bare],
   ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
-    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", license: "MIT", cinatra }), "README.md": readme });
+    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", version: "0.1.0", license: "MIT", cinatra }), "README.md": readme });
     expect(rulesOf(checkExtensionFiles(files))).toEqual(original);
     expect(rulesOf(checkExtensionFiles(files, { expectedKind: "connector" }))).toEqual(accepted);
   });
@@ -405,10 +453,15 @@ describe("a display module ships when the file list holds it", () => {
     expect(found("src/index.ts")).toEqual(["manifest.server-entry-unresolved"]);
   });
 
-  it("keeps the \"files\" answer for a package folder", () => {
-    const files = { "package.json": artifact("./ui/detail.tsx"), "ui/detail.tsx": display };
+  // cinatra#8725: npm publishes every file of a package without `files`, and none of `ui/` with `files: ["src"]`.
+  it("asks npm's list for a package folder", () => {
     const rules = builtInRules();
-    expect(checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule).sort()).toEqual(OUT);
+    const found = (fields) => {
+      const files = { "package.json": artifact("./ui/detail.tsx", fields), "ui/detail.tsx": display };
+      return checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule).sort();
+    };
+    expect(found({})).toEqual([]);
+    expect(found({ files: ["src"] })).toEqual(OUT);
   });
 });
 
@@ -593,7 +646,10 @@ describe("the limits of a file list", () => {
 
   it.each(["../out.ts", "/etc/out.ts", "src\\out.ts", "C:/out.ts"])("is the whole result of the entry for %j, and no other rule runs", (path) => {
     expect(rulesOf(checkExtensionFiles(fileList(missingLogo)))).toEqual(["manifest.logo-unresolved"]);
-    expect(rulesOf(checkExtensionFiles(fileList({ ...missingLogo, [path]: "" })))).toEqual(["files.unsafe-path"]);
+    const answer = checkExtensionFiles(fileList({ ...missingLogo, [path]: "" }));
+    expect(rulesOf(answer)).toEqual(["files.unsafe-path"]);
+    expect(answer.endedEarly).toBe(true);
+    expect(checkExtensionFiles(fileList(missingLogo))).not.toHaveProperty("endedEarly");
   });
 });
 

@@ -97,6 +97,7 @@ export default defineConfig({
     ],
   },
   test: {
+    setupFiles: [path.resolve(__dirname, "../../tests/mock-extension-database-lock.ts")],
     environment: "node",
     // This suite pulls a deep app-boot graph through the aliases above (auth /
     // objects / artifacts / blog materializers), so the first test in a file
@@ -105,6 +106,9 @@ export default defineConfig({
     // it times out spuriously. 20s absorbs the import contention without hiding
     // a genuine hang.
     testTimeout: 20_000,
+    // A hook that loads the same graph (a first import in `beforeAll`) pays the
+    // same cost, and vitest's default for hooks is only 10s.
+    hookTimeout: 30_000,
     include: [
       "src/**/*.test.ts",
       "src/**/*.test.tsx",

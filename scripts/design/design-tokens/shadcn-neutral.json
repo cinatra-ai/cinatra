@@ -5,7 +5,7 @@
     "pack": "shadcn-neutral",
     "contract": "tier-1/1.0.0-draft",
     "version": "0.4.0",
-    "sourceCommit": "c256eb2c"
+    "sourceCommit": "d9f75d19"
   },
   "light": {
     "background": "oklch(1 0 0)",
@@ -85,7 +85,7 @@
     "brand-navy": "oklch(0.145 0 0)",
     "indigo-ink": "#44657f",
     "indigo-ink-foreground": "oklch(0.985 0 0)",
-    "rating-star": "oklch(0.145 0 0)",
+    "rating-star": "oklch(0.556 0 0)",
     "rating-star-muted": "oklch(0.87 0 0)",
     "attention-foreground": "oklch(1 0 0)",
     "logo-tile": "oklch(1 0 0)",
@@ -182,7 +182,7 @@
     "brand-navy": "oklch(0.145 0 0)",
     "indigo-ink": "#8fb0cc",
     "indigo-ink-foreground": "#0b1620",
-    "rating-star": "oklch(0.985 0 0)",
+    "rating-star": "oklch(0.708 0 0)",
     "rating-star-muted": "oklch(0.371 0 0)",
     "attention-foreground": "oklch(0.205 0 0)",
     "logo-tile": "oklch(1 0 0)",

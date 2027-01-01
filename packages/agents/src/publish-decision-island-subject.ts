@@ -21,11 +21,13 @@ import "server-only";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 
 import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
+import { publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 
 import type { ActorRoleHints } from "./auth-policy";
 import { CARD_NOT_ANSWERED, cardItemsAdmittedByEarlierReviews } from "./declared-review-pause";
 import { publishRowKind } from "./publish-decision-card";
 import { publishRowItemsShown, readLatestDecisionForRun, readRevisionsMadeByRun } from "./publish-decision-store";
+import { readShownItemVersions } from "./publish-item-versions";
 import { readAgentRunById, readAgentTemplateById } from "./store";
 
 /** The proven row: the run's organization, whether the decision is settled, and the frozen targets (1 to 50). */
@@ -34,6 +36,9 @@ export type PublishDecisionIslandSubject = {
   orgId: string;
   decided: boolean;
   targets: ArtifactReviewTarget[];
+  /** cinatra#7468: present only when an item is shown at another revision than the recorded one (a person corrected it):
+   *  the recorded ones, which are what the run made or a review admitted. */
+  recorded?: ArtifactReviewTarget[];
   /** The row relies on review approval because the run did not make every item. */
   itemsFrom?: "earlier-reviews";
 };
@@ -86,11 +91,14 @@ export async function readPublishDecisionIslandSubject(input: {
     const { run, decision, declared } = card;
     // 4.-5. Ask the same question as Allow. The review core checks the reader's access here.
     // Allow and the call check the releaser's access.
-    const shown = await publishRowItemsShown({ run, decision, declared, input: input.input,
+    // cinatra#7468: an item a person corrected is shown at the revision the card stands at.
+    const versions = await readShownItemVersions(run.orgId, decision);
+    const shown = await publishRowItemsShown({ run, decision, declared, input: input.input, versions,
       elsewhere: () => cardItemsAdmittedByEarlierReviews({ runId: run.id, orgId: run.orgId, generation: decision.runGeneration,
         items: { releaser: CARD_NOT_ANSWERED, card: async () => ({ declared, surfacedValues: decision.surfacedValues }) } }) });
     if (!shown.shown) return null;
     return { runId: run.id, orgId: run.orgId, decided: decision.status !== "parked", targets: shown.targets,
+      ...(shown.recorded ? { recorded: shown.recorded } : {}),
       ...(shown.from === "earlier-reviews" ? { itemsFrom: "earlier-reviews" as const } : {}) };
   } catch {
     return null;
@@ -102,10 +110,12 @@ export async function readPublishDecisionIslandSubject(input: {
  * refusal:
  *   1. the row, through the card's own access door;
  *   2. the reader's organization is the run's;
- *   3. the run made every target, or the subject read just admitted them by review.
+ *   3. the targets are exactly the revisions `versions` names (cinatra#7468): another revision proves nothing;
+ *   4. the run made every target, or the subject read just admitted them by review. For an item a person corrected
+ *      that is asked of its recorded revision; the subject read proved the correction.
  */
 export async function readProvenPublishDecisionSubject(
-  args: { runId: string; decisionId: string; input: string; actorCtx: Who & { orgId: string } },
+  args: { runId: string; decisionId: string; input: string; versions: string; actorCtx: Who & { orgId: string } },
   ports: {
     readSubject: typeof readPublishDecisionIslandSubject;
     revisionsMadeByRun: (input: { orgId: string; runId: string; targets: readonly ArtifactReviewTarget[] }) => Promise<boolean>;
@@ -120,8 +130,9 @@ export async function readProvenPublishDecisionSubject(
     });
     if (!subject || subject.runId !== args.runId || subject.targets.length === 0) return null;
     if (subject.orgId !== args.actorCtx.orgId) return null;
+    if (publishItemVersionsKey(subject.targets) !== args.versions) return null;
     if (subject.itemsFrom === "earlier-reviews") return subject;
-    const { orgId, runId, targets } = subject;
+    const { orgId, runId, recorded: targets = subject.targets } = subject;
     return (await ports.revisionsMadeByRun({ orgId, runId, targets })) === true ? subject : null;
   } catch {
     return null;

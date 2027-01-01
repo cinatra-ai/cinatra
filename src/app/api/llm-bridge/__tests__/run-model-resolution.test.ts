@@ -46,7 +46,10 @@ vi.mock("@cinatra-ai/skills", () => ({
   resolveDeclaredSkillEdgeForExtensionDir: async () => null,
   getCustomSkillForCurrentUserAndAgent: async () => null,
 }));
-vi.mock("@cinatra-ai/agents/llm-provider-policy", () => ({ canProviderSatisfyCapability: (provider: string, _capability: string) => provider !== "one" }));
+vi.mock("@cinatra-ai/agents/llm-provider-policy", () => ({
+  allowedModelIdsFor: () => ["another", "fixed"],
+  canProviderSatisfyCapability: (provider: string, _capability: string) => provider !== "one",
+}));
 vi.mock("@cinatra-ai/agents", async () => {
   const { z } = await import("zod");
   return {
@@ -211,9 +214,9 @@ describe("the model of a run, with the real orchestration (cinatra#6978)", () =>
   });
 
   it("is neither read nor kept for a call that names its model", async () => {
-    await call({ toolbox_ids: [], model_id: "gpt-4o" });
+    await call({ toolbox_ids: [], model_id: "fixed" });
     await call({ toolbox_ids: [], cinatra_llm: { preferredProvider: "two", preferredModel: "fixed" } });
-    expect(generate.mock.calls.map(([sent]) => sent.model)).toEqual(["gpt-4o", "fixed"]);
+    expect(generate.mock.calls.map(([sent]) => sent.model)).toEqual(["fixed", "fixed"]);
     expect(store.readRunModel).not.toHaveBeenCalled();
     expect(store.keepRunModel).not.toHaveBeenCalled();
   });

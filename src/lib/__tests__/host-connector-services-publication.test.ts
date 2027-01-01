@@ -22,6 +22,11 @@ import { POLICY_VERSION } from "@/lib/authz/actor-context";
 // resolves to NOTHING.
 
 vi.mock("server-only", () => ({}));
+const deniedAudit = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/authz/audit", async (original) => ({
+  ...(await original<object>()),
+  logDeniedAuditEventStrictWithCooldown: deniedAudit,
+}));
 
 // Heavy host deps the binder pulls at module load — stubbed so the boot-time
 // auto-run (registerTransportConnectors()) completes in a unit context.
@@ -41,6 +46,13 @@ vi.mock("@/lib/database", () => ({
   },
   readOpenAIConnectionFromDatabase: () => ({}),
   readAnthropicConnectionFromDatabase: () => ({}),
+}));
+// A settings change goes to the rows of the stand-in above.
+vi.mock("@/lib/connector-config-update", () => ({
+  updateConnectorConfigInDatabase: (id: string, change: (stored: Record<string, unknown>) => Record<string, unknown>) => {
+    // Stored as text, as in the real one.
+    dbRows[id] = JSON.parse(JSON.stringify(change({ ...(dbRows[id] as Record<string, unknown> | undefined) })));
+  },
 }));
 vi.mock("@/lib/mcp-pagination", () => ({ decodeCursor: () => null, buildListPage: () => ({}) }));
 const EXT_MCP_ROW = {
@@ -163,6 +175,8 @@ const WP_ROW = {
   createdAt: "2026-01-01T00:00:00Z",
   updatedAt: "2026-01-02T00:00:00Z",
 };
+/** Every other field that a stored site can have: a save answers the whole site. */
+const WP_ROW_REST = { orgId: "org-1", runBy: "user-1", blogConnectorId: "blog-1", lastValidatedAt: "2026-01-02T00:00:00Z" };
 const WP_SUB = {
   id: "sub-1",
   event_type: "post_published",
@@ -205,11 +219,11 @@ const wordpressConnectorClient = {
   validateWordPressInstanceConnection: async () => ({}),
   saveWordPressInstance: async (...args: unknown[]) => {
     wordpressApiCalls.save.push(args);
-    return { id: WP_ROW.id, connectionId: "nango-wp-1" };
+    return { ...WP_ROW, ...WP_ROW_REST, connectionId: "nango-wp-1", providerConfigKey: "provider-of-the-save" };
   },
   persistLocalDevWordPressInstanceUnvalidated: async (...args: unknown[]) => {
     wordpressApiCalls.devPersist.push(args);
-    return { id: WP_ROW.id, connectionId: "nango-wp-1" };
+    return { ...WP_ROW, ...WP_ROW_REST, connectionId: "nango-wp-2", providerConfigKey: "provider-of-the-persist" };
   },
   setWordPressInstanceBlogConnector: () => {},
   saveWordPressLoggingSettings: async () => {},
@@ -361,18 +375,25 @@ import {
 } from "@cinatra-ai/sdk-extensions/internal";
 import {
   registerCapabilityProvider,
+  providersForCaller,
+  setConnectionOwnershipReaders,
   invalidateProvidersForPackage,
   resolveCapabilityProviders,
   snapshotCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
+import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
-// The owning connector package names — in TEST code only (the coupling gates
-// exempt tests); production core derives them from the connectors-catalog
-// (see @/lib/connector-client-providers).
-const WORDPRESS_CONNECTOR_PKG = "@cinatra-ai/wordpress-mcp-connector";
-const DRUPAL_CONNECTOR_PKG = "@cinatra-ai/drupal-mcp-connector";
-const LINKEDIN_CONNECTOR_PKG = "@cinatra-ai/linkedin-connector";
-const YOUTUBE_CONNECTOR_PKG = "@cinatra-ai/youtube-connector";
+// The owning connector package names, read from the connectors-catalog by slug as
+// production core reads them (see @/lib/connector-client-providers).
+function ownerOf(slug: string): string {
+  const owner = getConnectorDescriptorBySlug(slug)?.packageId;
+  if (!owner) throw new Error(`the connectors-catalog holds no connector "${slug}"`);
+  return owner;
+}
+const WORDPRESS_CONNECTOR_PKG = ownerOf("wordpress-mcp-connector");
+const DRUPAL_CONNECTOR_PKG = ownerOf("drupal-mcp-connector");
+const LINKEDIN_CONNECTOR_PKG = ownerOf("linkedin-connector");
+const YOUTUBE_CONNECTOR_PKG = ownerOf("youtube-connector");
 
 /** Register the fake CONNECTOR-owned relocated clients the host publication
  * delegates to (cinatra#975 Wave 3) under their owning package names. */
@@ -410,6 +431,117 @@ beforeAll(async () => {
   // registration order host-vs-connector is immaterial.
   registerConnectorClients();
   await import("@/lib/register-host-connector-services");
+});
+
+describe("host connector-config service (update member)", () => {
+  type Settings = Record<string, unknown>;
+  const update = (id: unknown, change: (stored: Settings) => unknown) =>
+    (
+      resolveCapabilityProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.connectorConfig)[0]!.impl as {
+        update: (id: unknown, change: (stored: Settings) => unknown) => void;
+      }
+    ).update(id, change);
+
+  afterEach(() => {
+    delete dbRows["example"];
+    delete dbRows["mcp_server"];
+  });
+
+  it("applies a change to the stored settings and keeps the others", () => {
+    dbRows["example"] = { model: "a", accounts: ["one", "two"] };
+    update("example", (stored) => ({ ...stored, model: "b" }));
+    expect(dbRows["example"]).toEqual({ model: "b", accounts: ["one", "two"] });
+  });
+
+  it("answers and keeps the settings of the MCP server without the instance's own client", () => {
+    const selfClient = { clientId: "id", clientSecret: "made-up" };
+    dbRows["mcp_server"] = { publicBaseUrl: "https://old.example", selfClient };
+    const seen: Settings[] = [];
+    update("mcp_server", (stored) => {
+      seen.push(stored);
+      return { publicBaseUrl: "https://new.example", selfClient: { clientId: "other" } };
+    });
+    expect(seen).toEqual([{ publicBaseUrl: "https://old.example" }]);
+    expect(dbRows["mcp_server"]).toEqual({ publicBaseUrl: "https://new.example", selfClient });
+    delete dbRows["mcp_server"];
+    update("mcp_server", () => ({ selfClient: { clientId: "other" } }));
+    expect(dbRows["mcp_server"]).toEqual({});
+  });
+
+  it("leaves the stored settings when the change answers no settings", () => {
+    dbRows["example"] = { model: "a" };
+    for (const answer of [undefined, null, "text", true, 1, ["a"], () => ({}), new Date(0), { toJSON: () => undefined }]) {
+      expect(() => update("example", () => answer)).toThrow("Nothing was saved");
+    }
+    expect(dbRows["example"]).toEqual({ model: "a" });
+  });
+
+  const loop: Settings = {};
+  loop.again = { loop };
+  it.each<[string, unknown]>([
+    ["a loop", loop],
+    ["a BigInt", BigInt(1)],
+    ["a getter that throws", { get model() { throw new Error("made-up"); } }],
+  ])("refuses what JSON cannot write: %s, as the answer and inside it", (_what, value) => {
+    dbRows["example"] = { model: "a", accounts: ["one"] };
+    for (const answer of [value, { model: "b", accounts: [value] }]) {
+      expect(() => update("example", () => answer)).toThrow("Nothing was saved");
+    }
+    expect(dbRows["example"]).toEqual({ model: "a", accounts: ["one"] });
+  });
+
+  it("stores what JSON gives, and reads the answer once", () => {
+    let reads = 0;
+    const answer = {
+      get account() {
+        reads += 1;
+        return { reads };
+      },
+      since: new Date(0),
+      count: -0,
+      names: new Map([["a", "b"]]),
+      list: [undefined, "a"],
+    };
+    update("example", () => answer);
+    expect(reads).toBe(1);
+    answer.list.push("later");
+    expect(dbRows["example"]).toStrictEqual({
+      account: { reads: 1 },
+      since: "1970-01-01T00:00:00.000Z",
+      count: 0,
+      names: {},
+      list: [null, "a"],
+    });
+  });
+
+  it("leaves out a field that is undefined", () => {
+    update("example", () => ({ model: "b", gone: undefined, inside: { gone: undefined } }));
+    expect(dbRows["example"]).toStrictEqual({ model: "b", inside: {} });
+  });
+
+  it("refuses a promise as the answer, and handles it when it fails later", async () => {
+    dbRows["example"] = { model: "a" };
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      let fail: (reason: Error) => void = () => undefined;
+      const pending = new Promise((_resolve, reject) => {
+        fail = reject;
+      });
+      expect(() => update("example", () => pending)).toThrow("Nothing was saved");
+      fail(new Error("too late"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    } finally {
+      process.off("unhandledRejection", note);
+    }
+    expect(unhandled).toEqual([]);
+    expect(dbRows["example"]).toEqual({ model: "a" });
+  });
+
+  it("takes a string as the connector id", () => {
+    expect(() => update(["mcp_server"], (stored) => stored)).toThrow("string as the connector id");
+  });
 });
 
 describe("host connector-config service (Stage-0 delete member)", () => {
@@ -709,7 +841,7 @@ describe("per-user/per-instance write authority service (cinatra#409)", () => {
     // exercise the RUNTIME guard against an off-union string.
     const selectAny = authority.selectForConnector as (kind: string) => unknown;
     expect(() => selectAny("@attacker/evil")).toThrow();
-    expect(() => selectAny("@cinatra-ai/wordpress-mcp-connector")).toThrow();
+    expect(() => selectAny(WORDPRESS_CONNECTOR_PKG)).toThrow(/unsupported_connector_kind/);
   });
 });
 
@@ -968,6 +1100,42 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
         source: "media-feeds-scraper",
       }),
     ).resolves.toBe(false);
+  });
+
+  // red-first-expect: withConnectionForCurrentCall is not a function
+  it("instance-connection-gate publishes the ask for the current call, and it refuses where nobody is named", async () => {
+    // A connector that alone declares the key, so that only the missing person can refuse.
+    const connector = "@example/mail-connector";
+    const holder = globalThis as Record<symbol, unknown>;
+    const slot = Symbol.for("cinatra.connection-ownership-readers");
+    const before = holder[slot];
+    setConnectionOwnershipReaders({
+      listConnectorRecords: async () => [
+        { packageName: connector, kind: "connector", status: "active", connectorConnectionDeclaration: { connectionKeys: ["example-key"] } },
+      ],
+      readConnectionIdentity: async () => null,
+    });
+    deniedAudit.mockClear();
+    try {
+      // The published service as the capability port hands it to this connector.
+      const [provider] = providersForCaller(
+        HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate,
+        resolveCapabilityProviders(HOST_CONNECTOR_SERVICE_CAPABILITIES.instanceConnectionGate).filter(
+          (p) => p.packageName === "@cinatra-ai/host",
+        ),
+        connector,
+      );
+      const gate = provider!.impl as HostInstanceConnectionGateService;
+      const read = vi.fn(async () => "made-up-value");
+      const error = await gate
+        .withConnectionForCurrentCall({ connectorKey: "example-key", connectionId: "a-connection", source: "test" }, read)
+        .catch((failure: unknown) => failure);
+      expect(gate.isConnectionUseDenied(error)).toBe(true);
+      expect(deniedAudit.mock.calls.map(([event]) => event.metadata.reason)).toEqual(["no_person_or_organization"]);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      holder[slot] = before;
+    }
   });
 
   it("instance-connection-gate FAIL-LOUD: a use-gate DENY propagates out of the enforce members and the published classifier identifies it", async () => {
@@ -1637,16 +1805,19 @@ describe("wordpress-mcp dev writers bind the dev owner host-side (cinatra#4720)"
     vi.restoreAllMocks();
   });
 
-  it("dev boot with an owner: devSaveInstance and the unvalidated persist hand the connector the owner's orgId and runBy", async () => {
+  // red-first-expect: to deeply equal
+  it("dev boot with an owner: devSaveInstance and the unvalidated persist hand the connector the owner's orgId and runBy, and answer the id, the connection and the provider of the site", async () => {
     devBoot(DEV_OWNER);
     await expect(wordpress().devSaveInstance!({ ...HOOK_INPUT })).resolves.toEqual({
       id: "wp-1",
       connectionId: "nango-wp-1",
+      providerConfigKey: "provider-of-the-save",
     });
     expect(wordpressApiCalls.save.at(-1)).toEqual([BOUND]);
     await expect(wordpress().devPersistLocalInstanceUnvalidated!({ ...HOOK_INPUT })).resolves.toEqual({
       id: "wp-1",
-      connectionId: "nango-wp-1",
+      connectionId: "nango-wp-2",
+      providerConfigKey: "provider-of-the-persist",
     });
     expect(wordpressApiCalls.devPersist.at(-1)).toEqual([BOUND]);
   });
@@ -1887,10 +2058,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.26.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.32.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.26.0");
+    expect(seen.abiVersion).toBe("2.32.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });

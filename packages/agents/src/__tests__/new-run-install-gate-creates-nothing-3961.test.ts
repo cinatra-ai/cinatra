@@ -60,7 +60,7 @@ vi.mock("@/lib/org-write/authority", () => ({
 vi.mock("@/lib/org-write/run-creation-authority", () => ({
   resolveRunCreationAuthority: vi.fn(async () => ({ kind: "system" })),
 }));
-vi.mock("../auth-policy", () => ({ resolveTemplateVisibilityActor: vi.fn(async () => null), agentStartRefusalSentence: () => null }));
+vi.mock("../auth-policy", () => ({ resolveTemplateVisibilityActor: vi.fn(async () => null), agentStartRefusalSentence: () => null, agentStartUnreadableSentence: () => null }));
 const registry = vi.hoisted(() => ({ readStatus: vi.fn<ReadEffectiveInstallStatus>(), catalog: {} as AgentCatalogView }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({ readEffectiveStatusByPackageNames: registry.readStatus }));
 vi.mock("@/lib/generated/extensions.server", () => ({ get STATIC_EXTENSION_MANIFEST() { return registry.catalog; } }));
@@ -218,10 +218,10 @@ describe("real install refusal creates no run (cinatra#3961)", () => {
 describe("required connector start refusal (cinatra#4041)", () => {
   // The reader's setup reading belongs to the page, never to this core: the
   // refusal names the declared connector and nothing about the reader.
-  const packageId = "@cinatra-ai/apollo-connector";
-  const settingsHref = "/connectors/cinatra-ai/apollo-connector/setup";
+  const packageId = "@example/contact-source-connector";
+  const settingsHref = "/connectors/example/contact-source-connector/setup";
   function arrange(requirement: "required" | "optional" = "required") {
-    registry.catalog = { ...registry.catalog, [packageId]: { packageName: packageId, kind: "connector", version: "1.0.0", resolution: "guardedOptional", displayName: "Apollo", dependencies: [] } } as AgentCatalogView;
+    registry.catalog = { ...registry.catalog, [packageId]: { packageName: packageId, kind: "connector", version: "1.0.0", resolution: "guardedOptional", displayName: "ContactSource", dependencies: [] } } as AgentCatalogView;
     enqueueAgentRun.mockRejectedValueOnce(Object.assign(new Error("PRIVATE_BACKEND_DIAGNOSTIC"), { code: "CONNECTOR_NOT_CONFIGURED", packageId, settingsHref }));
     return { ...template, connectorDependencies: { [packageId]: { range: "^1.0.0", requirement } } };
   }
@@ -230,9 +230,9 @@ describe("required connector start refusal (cinatra#4041)", () => {
     const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const result = await createAndTriggerRunWithContext(USER, ORG, current);
-      expect(result).toMatchObject({ ok: false, code: "CONNECTOR_NOT_CONFIGURED", connectorConfigurationRefusal: { packageId, displayName: "Apollo" } });
-      expect(result).toHaveProperty("connectorConfigurationRefusal", { packageId, displayName: "Apollo" });
-      expect(log).toHaveBeenCalledWith("[agents] run start refused: required connector is not configured", expect.objectContaining({ connectorPackage: packageId, connectorName: "Apollo", agentPackage: PKG }));
+      expect(result).toMatchObject({ ok: false, code: "CONNECTOR_NOT_CONFIGURED", connectorConfigurationRefusal: { packageId, displayName: "ContactSource" } });
+      expect(result).toHaveProperty("connectorConfigurationRefusal", { packageId, displayName: "ContactSource" });
+      expect(log).toHaveBeenCalledWith("[agents] run start refused: required connector is not configured", expect.objectContaining({ connectorPackage: packageId, connectorName: "ContactSource", agentPackage: PKG }));
       expect(log).toHaveBeenCalledTimes(1);
       expect(JSON.stringify(log.mock.calls)).not.toContain("PRIVATE_BACKEND_DIAGNOSTIC");
       expect(createAgentRunPendingInput).toHaveBeenCalledTimes(1);
@@ -251,7 +251,7 @@ describe("required connector start refusal (cinatra#4041)", () => {
   });
   it("preserves the preflight's legacy string declaration as a required edge", async () => {
     const current = arrange();
-    expect(await createAndTriggerRunWithContext(USER, ORG, { ...current, connectorDependencies: { [packageId]: "^1.0.0" } })).toHaveProperty("connectorConfigurationRefusal", { packageId, displayName: "Apollo" });
+    expect(await createAndTriggerRunWithContext(USER, ORG, { ...current, connectorDependencies: { [packageId]: "^1.0.0" } })).toHaveProperty("connectorConfigurationRefusal", { packageId, displayName: "ContactSource" });
   });
   it("never turns an LLM failure into a named connector or connector log", async () => {
     enqueueAgentRun.mockRejectedValueOnce(Object.assign(new Error("Configure LLM"), { code: "LLM_PROVIDER_NOT_CONFIGURED", packageId, settingsHref: "/configuration/llm" }));
@@ -271,20 +271,35 @@ describe("required connector start refusal (cinatra#4041)", () => {
 });
 
 describe("required connection checked before run creation", () => {
- it("draws/logs the named connector and creates no run when authority allowed but usable connection missing", async () => { const connector="@cinatra-ai/apollo-connector"; const e=Object.assign(new Error("connection missing"),{code:"CONNECTOR_NOT_CONFIGURED",packageId:connector,settingsHref:"/connectors/cinatra-ai/apollo-connector/setup"}); runConnectorPreflight.mockRejectedValue(e); const configuredCatalog: Record<string, AgentCatalogRecord> = {
+ it("draws/logs the named connector and creates no run when authority allowed but usable connection missing", async () => { const connector="@example/contact-source-connector"; const e=Object.assign(new Error("connection missing"),{code:"CONNECTOR_NOT_CONFIGURED",packageId:connector,settingsHref:"/connectors/example/contact-source-connector/setup"}); runConnectorPreflight.mockRejectedValue(e); const configuredCatalog: Record<string, AgentCatalogRecord> = {
     ...(registry.catalog ?? {}),
-    [connector]: { ...record(connector, [], "Apollo"), kind: "connector" },
+    [connector]: { ...record(connector, [], "ContactSource"), kind: "connector" },
   };
-  registry.catalog = configuredCatalog; const warn=vi.spyOn(console,"warn").mockImplementation(()=>{}); try { const result=await createAndTriggerRunWithContext(USER,ORG,{...template,connectorDependencies:{[connector]:"*"}}); expect(result).toMatchObject({ok:false,connectorConfigurationRefusal:{packageId:connector,displayName:"Apollo"}}); expect(createAgentRunPendingInput).not.toHaveBeenCalled(); expect(createAgentRun).not.toHaveBeenCalled(); expect(enqueueAgentRun).not.toHaveBeenCalled(); expect(warn).toHaveBeenCalledWith("[agents] run start refused: required connector is not configured",expect.objectContaining({connectorName:"Apollo",connectorPackage:connector})); } finally {warn.mockRestore();} });
- it("passes the real launching human before writes and preserves valid start", async () => { const t={...template,connectorDependencies:{"@cinatra-ai/apollo-connector":"*"}}; expect(await createAndTriggerRunWithContext(USER,ORG,t)).toMatchObject({ok:true}); expect(runConnectorPreflight).toHaveBeenCalledWith(t.connectorDependencies,expect.objectContaining({principalType:"HumanUser",principalId:USER,organizationId:ORG}),"use"); expect(runConnectorPreflight).toHaveBeenCalledBefore(createAgentRunPendingInput); });
+  registry.catalog = configuredCatalog; const warn=vi.spyOn(console,"warn").mockImplementation(()=>{}); try { const result=await createAndTriggerRunWithContext(USER,ORG,{...template,connectorDependencies:{[connector]:"*"}}); expect(result).toMatchObject({ok:false,connectorConfigurationRefusal:{packageId:connector,displayName:"ContactSource"}}); expect(createAgentRunPendingInput).not.toHaveBeenCalled(); expect(createAgentRun).not.toHaveBeenCalled(); expect(enqueueAgentRun).not.toHaveBeenCalled(); expect(warn).toHaveBeenCalledWith("[agents] run start refused: required connector is not configured",expect.objectContaining({connectorName:"ContactSource",connectorPackage:connector})); } finally {warn.mockRestore();} });
+ it("passes the real launching human before writes and preserves valid start", async () => { const t={...template,connectorDependencies:{"@example/contact-source-connector":"*"}}; expect(await createAndTriggerRunWithContext(USER,ORG,t)).toMatchObject({ok:true}); expect(runConnectorPreflight).toHaveBeenCalledWith(t.connectorDependencies,expect.objectContaining({principalType:"HumanUser",principalId:USER,organizationId:ORG}),"use"); expect(runConnectorPreflight).toHaveBeenCalledBefore(createAgentRunPendingInput); });
 });
 
-it("optional-only start remains valid without inventing a new availability actor",async()=>{getActorContext.mockResolvedValue(null);const deps={"@cinatra-ai/apollo-connector":{range:"*",requirement:"optional" as const}};expect(await createAndTriggerRunWithContext(USER,ORG,{...template,connectorDependencies:deps})).toMatchObject({ok:true});expect(runConnectorPreflight).not.toHaveBeenCalled();});
+it("optional-only start remains valid without inventing a new availability actor",async()=>{getActorContext.mockResolvedValue(null);const deps={"@example/contact-source-connector":{range:"*",requirement:"optional" as const}};expect(await createAndTriggerRunWithContext(USER,ORG,{...template,connectorDependencies:deps})).toMatchObject({ok:true});expect(runConnectorPreflight).not.toHaveBeenCalled();});
 
+
+describe("a refused connector without a vendor in its name", () => {
+  it("keeps its name in the answer of the start, with the link to all connectors", async () => {
+    const connector = "letters-connector";
+    runConnectorPreflight.mockRejectedValue(Object.assign(new Error("not installed"), { code: "CONNECTOR_NOT_CONFIGURED", packageId: connector, settingsHref: "/connectors" }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await createAndTriggerRunWithContext(USER, ORG, { ...template, connectorDependencies: { [connector]: "*" } }))
+        .toMatchObject({ ok: false, settingsHref: "/connectors", connectorConfigurationRefusal: { packageId: connector, displayName: connector } });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(createAgentRun).not.toHaveBeenCalled();
+  });
+});
 
 describe("verified scoped launch connector actor (cinatra#3693)", () => {
   const launchOrg = "launch-org-B";
-  const requiredTemplate = {...template,connectorDependencies:{"@cinatra-ai/apollo-connector":"*"}};
+  const requiredTemplate = {...template,connectorDependencies:{"@example/contact-source-connector":"*"}};
   function absentRunEffects() {
     expect(createAgentRunPendingInput).not.toHaveBeenCalled();
     expect(createAgentRun).not.toHaveBeenCalled();
@@ -323,10 +338,10 @@ describe("verified scoped launch connector actor (cinatra#3693)", () => {
     expect(runConnectorPreflight).not.toHaveBeenCalled();absentRunEffects();
   });
   it("keeps target connection USE refusal before every run side effect", async () => {
-    runConnectorPreflight.mockRejectedValue(Object.assign(new Error("connection unavailable for reader"),{code:"CONNECTOR_NOT_CONFIGURED",packageId:"@cinatra-ai/apollo-connector",settingsHref:"/connectors/cinatra-ai/apollo-connector/setup"}));
+    runConnectorPreflight.mockRejectedValue(Object.assign(new Error("connection unavailable for reader"),{code:"CONNECTOR_NOT_CONFIGURED",packageId:"@example/contact-source-connector",settingsHref:"/connectors/example/contact-source-connector/setup"}));
     const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
     try {
-      expect(await createAndTriggerRunWithContext(USER,launchOrg,requiredTemplate)).toMatchObject({ok:false,connectorConfigurationRefusal:{packageId:"@cinatra-ai/apollo-connector"}});
+      expect(await createAndTriggerRunWithContext(USER,launchOrg,requiredTemplate)).toMatchObject({ok:false,connectorConfigurationRefusal:{packageId:"@example/contact-source-connector"}});
       expect(runConnectorPreflight).toHaveBeenCalledWith(requiredTemplate.connectorDependencies,expect.objectContaining({organizationId:launchOrg,orgRole:"member"}),"use");absentRunEffects();
     } finally {warn.mockRestore();}
   });
