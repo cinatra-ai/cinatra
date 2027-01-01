@@ -405,8 +405,10 @@ omit `providers`. Only two keys belong in `providers`, both required.
 
 - `capability` is the opaque ID under which providers register. Write a non-empty
   string without whitespace.
-- `functions` lists the functions the category connector needs. Write at least
-  one plain JavaScript function name and list each name once.
+- `functions` lists the functions of a provider without which the category
+  connector cannot work. Leave out a function it calls only when the provider
+  has it. Write at least one name and list each name once. A name is what
+  JavaScript accepts as a method name, so a letter of any alphabet counts.
 
 A provider declares `"category": { "provides": ["example"] }`. It can name
 several categories. Only a connector declaring `is` can set `label`,

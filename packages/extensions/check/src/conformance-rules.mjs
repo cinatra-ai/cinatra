@@ -542,7 +542,10 @@ export function connectorConnectionProblems(declaration, ownName) {
 const CATEGORY_NAME_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 const CATEGORY_KEYS = Object.freeze(["is", "label", "needsProvider", "providers", "provides"]);
 const PROVIDER_KEYS = Object.freeze(["capability", "functions"]);
-const PROVIDER_FUNCTION_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+// A provider's function is a method of the object the connector registers, so its
+// name is what JavaScript accepts as a method name: a letter of any alphabet, and
+// also a reserved word such as `delete`.
+const PROVIDER_FUNCTION_RE = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
 const CATEGORY_NAME_FORM = "a lower-case letter first, then lower-case letters and digits, with single hyphens between them";
 
 /**

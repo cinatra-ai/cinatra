@@ -121,6 +121,22 @@ describe("the declared category reaches core", () => {
     });
   }
 
+  // A provider's function is a method, and JavaScript accepts far more than ASCII in a method name.
+  for (const [what, name] of [
+    ["a Latin name with accents", "rechercherÉlément"],
+    ["a Cyrillic name", "найтиЗапись"],
+    ["a Chinese name", "查找"],
+    ["a reserved word", "delete"],
+    ["a joiner inside the name", "find\u200cItem"],
+    ["an accent written apart from its letter", "e\u0301tat"],
+  ] as const) {
+    it(`a function name with ${what} is accepted as written`, async () => {
+      const category = { ...PARCEL, providers: { ...REQUIREMENTS, functions: [name] } };
+      expect(await install(category)).toEqual({ refusal: null, recorded: [{ category }] });
+      expect(await generate(category)).toEqual({ category });
+    });
+  }
+
   it("the package store carries it for a connector installed while the app runs", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "connector-category-store-"));
     roots.push(root);
@@ -171,6 +187,12 @@ describe("a category of the wrong form", () => {
     ["a non-string function name", withFunctions([null]), `${FUNCTIONS_FORM} [null].`],
     ["a function name starting with a digit", withFunctions(["2find"]), `${FUNCTIONS_FORM} ["2find"].`],
     ["a qualified function name", withFunctions(["saveItem", "parcel.find"]), `${FUNCTIONS_FORM} ["saveItem","parcel.find"].`],
+    ["a function name with a hyphen", withFunctions(["find-item"]), `${FUNCTIONS_FORM} ["find-item"].`],
+    ["a function name with a space", withFunctions(["find item"]), `${FUNCTIONS_FORM} ["find item"].`],
+    ["an empty function name", withFunctions([""]), `${FUNCTIONS_FORM} [""].`],
+    ["a private function name", withFunctions(["#findItem"]), `${FUNCTIONS_FORM} ["#findItem"].`],
+    ["a function name that starts with an accent", withFunctions(["\u0301tat"]), `${FUNCTIONS_FORM} ${JSON.stringify(["\u0301tat"])}.`],
+    ["a symbol in a function name", withFunctions(["find🔍"]), `${FUNCTIONS_FORM} ["find🔍"].`],
     ["the same function twice", withFunctions(["findItem", "findItem"]), 'cinatra.category.providers.functions must name each function once; it is ["findItem","findItem"].'],
     ["a provider that names its category outside a list", { provides: "parcel" }, `${PROVIDES_FORM} "parcel".`],
     ["an empty list", { provides: [] }, `${PROVIDES_FORM} [].`],
