@@ -107,6 +107,7 @@ describe("a Pause or a Resume whose answer comes after the run has started again
     for (const text of ["Stopping the agent…", "Resuming the agent…", "Agent paused at current step.", "Run stopped"]) expect(screen.queryByText(text)).toBeNull();
   };
 
+  const steps = [...panel.stepperSteps, { index: 2, stepNumber: 1, label: "Draft", xRenderer: "question" }];
   const expectPaused = () => waitFor(() => expect(screen.queryByText("Agent paused at current step.")).not.toBeNull());
 
   it("draws the run as working when the Pause is answered last", async () => {
@@ -138,6 +139,55 @@ describe("a Pause or a Resume whose answer comes after the run has started again
     expectWorking();
     await resumeAnswers();
     expectWorking();
+  });
+
+  it.each(["before", "after"])("does not stay paused when the start and the next question are read together, %s the Resume is answered", async (when) => {
+    const resumeAnswers = answerLater(resumeStoppedOrchestratorAction);
+    open();
+    await press("Pause");
+    Source.all[0].says("2-0", stopped);
+    await expectPaused();
+    await press("Resume");
+    await waitFor(() => expect(Source.all).toHaveLength(2));
+    if (when === "after") await resumeAnswers();
+    const next = Source.all.at(-1)!;
+    act(() => {
+      next.says("3-0", { type: "RUN_STARTED" });
+      next.says("4-0", { type: "INTERRUPT", reviewTaskId: "wayflow-task-2", xRenderer: "question", schema: { type: "object" }, values: {} });
+    });
+    await resumeAnswers();
+    next.says("5-0", { type: "RESUME" });
+    await waitFor(() => expect(screen.queryByText("Processing response…")).not.toBeNull());
+    expectWorking();
+  });
+
+  it.each(["before", "after"])("keeps the Pause of a queued run whose first start is read %s the Pause is answered", async (when) => {
+    const pauseAnswers = answerLater(cancelOrchestratorAction);
+    render(<OrchestratorStepperPanel {...panel} stepperSteps={steps} initialStatus="queued" lgThreadId={null} />);
+    await press("Pause");
+    if (when === "after") await pauseAnswers();
+    Source.all[0].says("1-0", { type: "RUN_STARTED" });
+    if (when === "before") {
+      expect(screen.queryByRole("button", { name: "Pausing…" })?.hasAttribute("disabled")).toBe(true);
+      await pauseAnswers();
+    }
+    await expectPaused();
+    Source.all[0].says("2-0", stopped);
+    await expectPaused();
+    expect(screen.queryByText("Run stopped")).toBeNull();
+    expect(document.querySelector('[data-rail-step-number="1"]')?.getAttribute("data-rail-status")).toBe("pending");
+  });
+
+  it("keeps a second Pause when the Resume of the first is answered last and no stop was read", async () => {
+    const resumeAnswers = answerLater(resumeStoppedOrchestratorAction);
+    open();
+    await press("Pause");
+    await expectPaused();
+    await press("Resume");
+    await press("Pause");
+    await resumeAnswers();
+    await expectPaused();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
   });
 
   it("draws the run as paused after a second Pause when the Resume is answered last", async () => {
