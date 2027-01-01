@@ -15,7 +15,8 @@
 // red-first-pin: /chat gives a "View" link to an app path no new-tab target
 // red-first-pin: /chat gives a table cell link to an app path no new-tab target
 import React, { type ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { GATE_DRAWING_HINT } from "@cinatra-ai/agent-ui-protocol";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const nav = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
@@ -45,15 +46,15 @@ vi.mock("../hitl-actions", () => ({
   approveReviewTask: vi.fn(async () => undefined),
   rejectReviewTask: vi.fn(async () => undefined),
 }));
-// A run that waits at a gate with no screen of its own: the banner that carries
-// "Review approval".
+// A run that waits at a gate, and a stream that holds no interrupt of it: the
+// gate is the one the run API answers with (waitingRun below).
 vi.mock("../use-ag-ui-run-stream", () => ({
   useAgUiRunStream: vi.fn(() => ({
     status: "pending_approval",
     error: null,
     presentationHint: null,
     isLive: true,
-    interruptContext: { schema: {}, xRenderer: "", values: {}, reviewTaskId: "rt-6985" },
+    interruptContext: null,
     streamedText: "",
   })),
 }));
@@ -125,14 +126,28 @@ function failedRun(error: string) {
   );
 }
 
-const readSlot = vi.fn(async () => NO_REVIEW);
+const readSlot = async () => NO_REVIEW;
 
-/** "Review approval" as it stands once the review slot has answered. */
+/** "Review approval", once every pending answer has been applied. */
 async function reviewApprovalLink() {
-  await waitFor(() => expect(readSlot).toHaveBeenCalled());
-  await act(async () => {});
-  return screen.findByRole("link", { name: "Review approval" });
+  await act(() => new Promise<void>((done) => setTimeout(done, 0)));
+  // The decision row is drawn from the gate's own id, so the gate was read.
+  expect(screen.getByRole("button", { name: "Approve" })).toBeDefined();
+  return screen.getByRole("link", { name: "Review approval" });
 }
+
+/**
+ * A run waiting at a gate with no screen of its own: the banner that carries
+ * "Review approval". The gate is what the run API derives for a WayFlow run
+ * whose interrupt and stored gate can no longer be read (hitl-context.ts).
+ */
+const GATE = {
+  xRenderer: "",
+  childRunId: null,
+  reviewTaskId: "wayflow-task-6985",
+  inputSchema: { [GATE_DRAWING_HINT]: null },
+  currentValues: {},
+};
 
 function waitingRun() {
   return (
@@ -143,7 +158,9 @@ function waitingRun() {
       initialMessages={[]}
       agUiEnabled={true}
       surface="chat"
+      initialHitlContext={GATE}
       // The run has no review of an output to draw, and its reader says so.
+      initialReviewGate={NO_REVIEW}
       readReviewSlot={readSlot}
     />
   );
@@ -219,7 +236,6 @@ const newTabOn = (address: string) => [address, "_blank", "noopener,noreferrer"]
 beforeEach(() => {
   nav.push.mockClear();
   nav.replace.mockClear();
-  readSlot.mockClear();
   createRun.mockReset();
   createRun.mockImplementation(async () => ({ ok: true, runId: "run next" }));
 });
