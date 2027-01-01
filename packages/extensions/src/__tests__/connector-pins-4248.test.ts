@@ -51,10 +51,11 @@ describe("connector pins for the Community Management change (cinatra#4248)", ()
 
 describe("Nango server image pin", () => {
   it("keeps exactly one matching image line in docker-compose.yml", () => {
-    // cinatra#7324: The connector's recorded auth kind names were read from
-    // this image (version 0.71.4). This test does not compare the names themselves.
+    // cinatra#7324: The connector's recorded auth kind names were read from the
+    // image of version 0.71.4 and compared with this one (version 0.72.10).
+    // This test does not compare the names themselves.
     const recordedLine =
-      "image: nangohq/nango-server:hosted@sha256:d37c3d60d5114658865ade5e1dc243e0bf994c27e9938935386dc9174d7c43f7";
+      "image: nangohq/nango-server:hosted@sha256:333cd06e3618e147f53662bdf530321eadaaca1122dbcc81709f9d059ec77de4";
     const imageLines = readFileSync(resolve(REPO_ROOT, "docker-compose.yml"), "utf8")
       .split("\n")
       .map((line) => line.trim())

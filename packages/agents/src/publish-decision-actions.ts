@@ -5,9 +5,12 @@ import "server-only";
 // its own (cinatra#6437: a decision waits for a person without end). Every resume road refuses a
 // run whose newest decision is not released.
 
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
-import { verifyGateNodeClaim } from "@/lib/agent-run-token";
+import { verifyGateNodeClaim, verifyHeldCallsStopClaim } from "@/lib/agent-run-token";
 import { AuthzError } from "@/lib/authz/errors";
 import { sessionAuthorityFromResolvedRole } from "@/lib/org-write/authority";
 import type { ActorRoleHints } from "./auth-policy";
@@ -25,22 +28,31 @@ import {
   readDispatchedPublishRows,
   readLatestDecisionForRun,
   readOpenDecisionForRun,
+  readPublishItemVersions,
   readRunBoundGraph,
+  reportComesAfterStop,
   withRunRowLock,
   type PublishDecisionRow,
   type PublishDecisionStatus,
   type PublishReleaseBasis,
 } from "./publish-decision-store";
+import { publishRowKind, publishTargetsAt, type PublishItemVersions } from "./publish-decision-card";
+import { readShownItemVersions } from "./publish-item-versions";
+import { normalizeReviewTargets } from "@/lib/artifacts/artifact-review-target";
+import { publishItemVersionsKey } from "@/lib/lifecycle/lifecycle-card-ref";
 import {
   readAgentRunById,
   readAgentTemplateById,
   readRunCoOwners,
   transitionRunStatus,
+  updateAgentRunA2AContextId,
   type AgentRunRecord,
   type AgentRunStatus,
 } from "./store";
+import { waitingCallIdsInTx } from "./waiting-calls-of-step";
 import { resolveWayflowUrl } from "./wayflow-url";
-import type { SendFence } from "./run-status";
+import { RunTransitionError, type SendFence } from "./run-status";
+import type { HoldRunInput } from "./run-produced-review-hold";
 import { isSendFenceLost } from "./run-send-fence";
 import { claimPause, keepSenderAlive, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import {
@@ -77,6 +89,7 @@ export const PUBLISH_DECISION_TOO_LARGE = "publish_decision_too_large";
 /** The decision record's own cap (publish-decision-store.ts PUBLISH_DECISION_MAX_SURFACED_BYTES; a test pins the two
  *  equal). Read here as a literal so that no module that stubs the store reaches a missing export. */
 export const PUBLISH_SURFACED_VALUES_MAX_BYTES = 64 * 1024;
+const PAUSE_UNVERIFIED_TEXT = `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`;
 const PUBLISH_DECISION_UNRECORDED_TEXT = "publish_decision_unrecorded: the publish decision could not be recorded";
 const PUBLISH_RESUME_FAILED = "publish_resume_failed";
 const SWEEP_PAGE = 50;
@@ -317,7 +330,7 @@ export async function holdRunAtPublishGate(args: {
     // Not found or unreadable: only a pause that claims a publish gate fails; any other keeps today's road, as on main.
     publishes ??= typeof claim?.node === "string" && claim.node.startsWith(PUBLISH_GATE_NODE_PREFIX);
     if (!publishes) return false;
-    await moveRun(run.id, fromStatus, "failed", { error: `${PUBLISH_GATE_UNVERIFIED}: the pause carries no verified step claim`, completedAt: new Date(), ...attempt }, authority);
+    await moveRun(run.id, fromStatus, "failed", { error: PAUSE_UNVERIFIED_TEXT, completedAt: new Date(), ...attempt }, authority);
     return true;
   }
   if (!verified.startsWith(PUBLISH_GATE_NODE_PREFIX)) return false;
@@ -435,7 +448,36 @@ export type PublishDecisionAnswer =
 /** `decisionId` (the publish card, cinatra#4758): the decision row the answer was given on. Given, the decision write
  *  lands only on that row, and only while it is the run's newest decision, of its current attempt, still parked: one
  *  guarded write (the store's `decide`), so an answer to an earlier gate never lands on a newer one. */
-type DecideInput = { runId: string; actorContext: PrimitiveActorContext; roleHints?: ActorRoleHints; decisionId?: string };
+type DecideInput = {
+  runId: string;
+  actorContext: PrimitiveActorContext;
+  roleHints?: ActorRoleHints;
+  decisionId?: string;
+  /** cinatra#7468: on an Allow, the revisions each shown items row stood for (publishItemVersionsKey), by declared input. */
+  shownVersions?: Readonly<Record<string, string>>;
+};
+/**
+ * cinatra#7468: does each artifacts row of the card stand at the revisions the person was shown? A row the answer names
+ * must stand at exactly those; a row it does not name must stand at its recorded revisions. A value that is no target
+ * list is refused by the items check itself.
+ */
+function answeredAsShown(
+  declared: NonNullable<PublishDecisionRow["declaredRows"]>,
+  surfacedValues: PublishDecisionRow["surfacedValues"],
+  standing: PublishItemVersions,
+  shown: Readonly<Record<string, string>>,
+): boolean {
+  const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+  return declared.every((row) => {
+    if (publishRowKind(row) !== "artifacts" || !own(surfacedValues, row.input)) return true;
+    const targets = normalizeReviewTargets(surfacedValues[row.input]);
+    if (!targets.ok) return true;
+    const at = publishTargetsAt(targets.targets, standing);
+    return own(shown, row.input)
+      ? shown[row.input] === publishItemVersionsKey(at)
+      : at.every((t, i) => t.representationRevisionId === targets.targets[i]!.representationRevisionId);
+  });
+}
 /** The decision an answer writes, and the store's guard for an answer that names its row. */
 const answerTarget = (runId: string, open: PublishDecisionRow, decisionId: string | undefined) =>
   decisionId === undefined ? { id: open.id, guard: {} } : { id: decisionId, guard: { ofRun: runId, newestOnly: true } };
@@ -669,6 +711,9 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
     if (!target || (!open && target.status !== "released")) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: target?.status ?? null };
     // An answer that names its row is never applied to another gate: a newer open decision, or another released one.
     if (input.decisionId !== undefined && target.id !== input.decisionId) return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: null };
+    // cinatra#6469: the card of a stop for held calls cannot show them yet, so nothing is let through. Answered before the
+    // pause is claimed: this road would end a run whose graph cannot be read, and the run has to go on waiting.
+    if (target.heldCallsLeg !== undefined) return { ok: false, code: PUBLISH_DECISION_ITEMS_NOT_SHOWN, message: PUBLISH_DECISION_ITEMS_NOT_SHOWN_TEXT };
     releasedDecisionId = target.id;
     // claimPause refuses a generation that cannot be read.
     // The claim is bound to the decision's own gate task as well as to a generation: it lands only while the run waits
@@ -719,6 +764,10 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         const latest = await readLatestDecisionForRun(run.id);
         return { ok: false, code: PUBLISH_DECISION_NOT_OPEN, currentStatus: latest?.status ?? null };
       }
+      const shown = input.shownVersions ?? {};
+      const asRecorded = !Array.isArray(target.declaredRows) || answeredAsShown(target.declaredRows, target.surfacedValues, {}, shown);
+      // cinatra#7468: an open decision moves to corrected revisions only where the step's call would go through with them.
+      const sendable = asRecorded || !open ? {} : await readShownItemVersions(run.orgId, target);
       // cinatra#4762: the review fence is read again under the claim, and the release is written in the SAME transaction
       // as that read, under the run row's lock (withRunRowLock): no output of the run is in flight while it runs, so an
       // output of the attempt begun after the park is either committed and seen here (and refuses the Publish) or begins
@@ -741,8 +790,15 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
           items: reviews,
         });
         if (basis === null) return null;
+        // cinatra#7468: an item a person corrected stands at the corrected revision. The Allow lands on the revisions the
+        // card showed and on no other. They are read, under the revision writers' locks, only when the card named others
+        // than the recorded ones; a recorded one that was replaced since is refused by the items check below.
+        // An open decision stands there only when they are the ones just found sendable.
+        const latest = asRecorded ? {} : await readPublishItemVersions(run.orgId, target, tx);
+        const standing = !open || isDeepStrictEqual(latest, sendable) ? latest : {};
+        if (!answeredAsShown(declared, target.surfacedValues, standing, shown)) return ITEMS_NOT_SHOWN;
         if (!answerOn) {
-          const current = await decisionRevisionsCurrent(run.orgId, target, tx);
+          const current = await decisionRevisionsCurrent(run.orgId, target, tx, standing);
           if (!current) return ITEMS_NOT_SHOWN;
           return { outcome: "won" as const };
         }
@@ -753,6 +809,7 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
           decision: target,
           declared,
           executor: tx,
+          versions: standing,
           elsewhere: () => admitted ??= cardItemsAdmittedByEarlierReviews({
             runId: run.id, orgId: run.orgId, generation, executor: tx, requiredReview: basis, items: reviews,
           }),
@@ -762,7 +819,8 @@ async function approveWith(enforce: DecisionAccess, input: DecideInput): Promise
         // items approved in an earlier run records that basis in the same write too (a release that names none is one
         // on the run's own review, the fence's other rule).
         return decide(answerOn.id, { from: "parked", to: "released", actor: deciderId, pauseGeneration: claim.generation,
-          ...(basis === "earlier_reviews" ? { releaseBasis: basis } : {}), ...answerOn.guard }, tx);
+          ...(basis === "earlier_reviews" ? { releaseBasis: basis } : {}),
+          ...(Object.keys(standing).length > 0 ? { releasedItems: standing } : {}), ...answerOn.guard }, tx);
       });
       if (answer === null) {
         await giveBack();
@@ -1118,6 +1176,19 @@ export async function releasedPublishAwaitsResume(
 }
 
 /**
+ * cinatra#6469: does the run wait at the publish decision its current attempt met last? It does while that decision is
+ * not released, and also after its release until the run went on from that pause; a release of which this cannot be told
+ * counts as waiting. `executor`: the transaction to read in. A read error propagates.
+ */
+export async function runWaitsAtPublishDecision(
+  run: Pick<AgentRunRecord, "id" | "status" | "a2aTaskId" | "pauseGeneration">,
+  executor?: Parameters<typeof readLatestDecisionForRun>[2],
+): Promise<boolean> {
+  const latest = await readLatestDecisionForRun(run.id, undefined, executor);
+  return latest !== null && (latest.status !== "released" || (await releasedPublishAwaitsResume(run, latest)) !== false);
+}
+
+/**
  * The call-site check of the model bridge and the passthrough road (A6): may this call of `run` go on? `verifiedStepId`
  * is the step the runtime signed for the call, or undefined when the call carries no verified step.
  *   - cinatra#5983: a call under a decision is served only while the run is `running`, read under the run row's lock in
@@ -1257,4 +1328,173 @@ export async function sweepPublishDecisions(opts: {
     if (await stopHeldRun(run.id, held, opts.authorityFor(run.orgId))) summary.stopped += 1;
   });
   return summary;
+}
+
+// The stop of a run for the calls an AI step left waiting for a person (cinatra#6468, cinatra#6469), reported by the answer to
+// the run's first dispatch. The flow runtime does not stop there yet, so no run comes here today.
+
+/** Why a stop is not recorded. Thrown inside the move of the run, it rolls the move back. Trying again does not help. */
+class StopRefused extends Error {
+  constructor(readonly code: "late" | "no_waiting_call" | "too_many_calls" | "unverified_claim") {
+    super(code);
+    this.name = "StopRefused";
+  }
+}
+const REFUSED_STOP: Record<StopRefused["code"], string> = {
+  late: "the run has gone on",
+  no_waiting_call: "no call of its step waits",
+  too_many_calls: "more calls wait than its decision can name",
+  unverified_claim: "its claim could not be verified",
+};
+
+/** The stop the runtime reported is not recorded, and the run could not be ended either: it stands as it was, and its job fails. */
+export class StopNotRecordedError extends Error {
+  constructor(runId: string, cause: unknown) {
+    const why = cause instanceof StopRefused ? REFUSED_STOP[cause.code] : "it could not be written";
+    super(`the stop of run ${runId} for held calls is not recorded: ${why}`, { cause });
+    this.name = "StopNotRecordedError";
+  }
+}
+
+/**
+ * The step id a stop's decision is found under, whatever its length: the decision store takes an id of 256 characters, the
+ * run's source proof signs a step of 512. The one place that builds it. The step itself stands in the decision's values.
+ */
+const heldCallsDecisionNode = (stepId: string) => `held_calls:${createHash("sha256").update(stepId, "utf8").digest("hex")}`;
+
+/** The answer to the first dispatch, raw: every field of it can be missing or malformed. */
+type StopReport = { id: unknown; contextId?: unknown; status?: { state?: unknown } };
+
+/** What core sent with the dispatch the report is the answer to. A retry keeps the conversation of the run and starts another attempt. */
+type SentWithDispatch = { contextId: string | null | undefined; attemptId: string | null | undefined };
+
+/** Whom the report names, once its claim is verified; null for every other report. It has to name the conversation that was
+ *  sent and be signed for it and for the attempt that was sent. The task and the step are taken as they are signed: core
+ *  knows no task before this answer, and it looks for the waiting calls of the step itself. */
+function readStopReport({ id, contextId, status }: StopReport, claim: unknown, sent: SentWithDispatch): { taskId: string; contextId: string; stepId: string } | null {
+  // The runtime waits at its stop: no other state of the task is one, whatever is signed.
+  if (status?.state !== "input-required" || !sent.contextId || contextId !== sent.contextId) return null;
+  const stepId = verifyHeldCallsStopClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, ...sent, taskId: id, claim });
+  return stepId === null ? null : { taskId: id as string, contextId: sent.contextId, stepId }; // a verified task is a text
+}
+
+/**
+ * cinatra#6469: the runtime says, by an `h1` claim (src/lib/agent-run-token.ts), that the run stands at its stop after the
+ * AI step `claim.node`. ONE transaction moves the run to pending_approval, reads the calls of that step that wait,
+ * records the decision that names exactly those calls, and names the task and the conversation of the stop on the run's
+ * row. The move locks the run row, and a call is only left under a share lock on a `running` run: a call of the step that
+ * still waits is in the decision, and one that comes later is refused. What each call would write stands in its own
+ * record only, so the decision has no card rows.
+ *
+ * The two Redis keys that name the gate the run waits at are written inside that transaction, before the commit. The run
+ * leaves this stop only after the commit, so what a later stop writes there comes after it. A key that cannot be written
+ * rolls the stop back. Then, or when the commit itself fails, a key can name a task the run does not wait at: the next
+ * pause overwrites the one for the latest task, and the other is only read for its own.
+ *
+ * A stop that could not be written is tried again. A stop that is refused, or still cannot be written, ends the run as failed
+ * (`endForUnrecordedStop`), and the calls that wait are closed with it. Returned is the error the run ended with now, which its
+ * log has to be told, or null. Only when that end cannot be written either, a StopNotRecordedError fails the job.
+ * A report that comes late is no error and changes nothing: the run is not where the dispatch left it any more (another
+ * report or a person was first, a retry set it back, it is in another leg), or a stop of its leg or of a later one is recorded.
+ */
+export async function recordStopForHeldCalls(args: {
+  /** The run, with the conversation this dispatch was sent in. */
+  run: AgentRunRecord;
+  fromStatus: Parameters<typeof transitionRunStatus>[1];
+  task: StopReport;
+  /** What the pause claims, raw: any part of it can be missing or wrong. */
+  claim: unknown;
+  attemptGeneration: number;
+  /** The execution attempt this dispatch named to the runtime. */
+  attemptId: string | null | undefined;
+  /** The leg this dispatch started. */
+  leg: number;
+  authority: OrgWriteAuthority;
+}): Promise<string | null> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await writeStopForHeldCalls(args);
+      return null;
+    } catch (err) {
+      if (isStale(err) || (err instanceof StopRefused && err.code === "late")) return null;
+      const wait = err instanceof StopRefused ? undefined : STOP_WRITE_BACKOFF_MS[attempt];
+      if (wait === undefined) return endForUnrecordedStop(args, err);
+      console.warn(`[held-calls] the stop of run ${args.run.id} could not be written, attempt ${attempt + 1}: ${nameOf(err)}`);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
+const STOP_WRITE_BACKOFF_MS = [100, 300];
+/** How long the move of a run to its stop waits for one Redis key: it holds the lock of the run's row meanwhile. */
+export const STOP_KEY_WRITE_LIMIT_MS = 2_000;
+
+async function keyWritten(write: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("a key of the stop was not written in time")), STOP_KEY_WRITE_LIMIT_MS);
+  });
+  try {
+    await Promise.race([write, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function writeStopForHeldCalls(args: Parameters<typeof recordStopForHeldCalls>[0]): Promise<void> {
+  const { run, fromStatus, task, claim, attemptGeneration, leg, authority } = args;
+  const { rememberLatestWayflowGateTask, rememberWayflowGateNodeClaim } = await import("@cinatra-ai/a2a");
+  const report = readStopReport(task, claim, { contextId: run.a2aContextId, attemptId: args.attemptId });
+  if (!report) throw new StopRefused("unverified_claim");
+  const { taskId, contextId, stepId } = report;
+  await transitionRunStatus(run.id, fromStatus, "pending_approval", {
+    attemptGeneration,
+    pauseTaskId: taskId,
+    inTransaction: async (tx) => {
+      if (await reportComesAfterStop(run.id, leg, tx)) throw new StopRefused("late");
+      const heldCallIds = await waitingCallIdsInTx(tx, { runId: run.id, orgId: run.orgId, stepId });
+      if (heldCallIds.length === 0) throw new StopRefused("no_waiting_call");
+      const surfacedValues = { stepId, heldCallIds };
+      if (Buffer.byteLength(JSON.stringify(surfacedValues), "utf8") > PUBLISH_SURFACED_VALUES_MAX_BYTES) throw new StopRefused("too_many_calls");
+      const { inserted } = await insertParkedDecision({
+        orgId: run.orgId, runId: run.id, nodeId: heldCallsDecisionNode(stepId), gateTaskId: taskId,
+        // The conversation stands on the run's row, written below: its column has no limit, the decision's takes 256 characters.
+        a2aContextId: null, surfacedValues, heldCallsLeg: leg, attemptGeneration,
+      }, tx);
+      if (!inserted) throw new Error("a decision of another leg stands at this step and task");
+      // Always written: another answer may have named another conversation since this run was read. The resume reads it here.
+      await updateAgentRunA2AContextId(run.id, contextId, tx);
+      await keyWritten(rememberLatestWayflowGateTask(run.id, taskId));
+      await keyWritten(rememberWayflowGateNodeClaim(run.id, taskId, claim as { node: string; attestation: string })); // verified above
+    },
+  }, authority);
+}
+
+/**
+ * Ends the run as failed in place of a stop that is not recorded. While something the run produced still needs a review, or
+ * when the end could not be written at once, the run is parked with that end instead, and the release of produced reviews
+ * (`releaseHeldRun`) ends it when no review is open. Each move lands only while the run stands as the report found it, at the
+ * same attempt and leg, with no stop of this leg or of a later one. The error of an end that landed here, or null.
+ */
+async function endForUnrecordedStop(args: Parameters<typeof recordStopForHeldCalls>[0], cause: unknown): Promise<string | null> {
+  const { run, fromStatus, attemptGeneration, leg, authority } = args;
+  const error = cause instanceof StopRefused && cause.code === "unverified_claim" ? PAUSE_UNVERIFIED_TEXT : PUBLISH_DECISION_UNRECORDED_TEXT;
+  console.error(`[held-calls] the stop of run ${run.id} is not recorded: ${cause instanceof StopRefused ? cause.code : nameOf(cause)}`);
+  const { hasUnresolvedProducedReview, isUnpersistedHold, parkRunForItsEnd } = await import("./run-produced-review-hold");
+  const refuseIfLate: NonNullable<HoldRunInput["inTransaction"]> = async (tx) => {
+    if (await reportComesAfterStop(run.id, leg, tx)) throw new RunTransitionError({ code: "stale_from_status", runId: run.id, from: fromStatus, to: "failed" });
+  };
+  try {
+    await transitionRunStatus(run.id, fromStatus, "failed", { error, completedAt: new Date(), attemptGeneration, endParkedDecisions: true,
+      inTransaction: async (tx) => {
+        await refuseIfLate(tx);
+        if (await hasUnresolvedProducedReview(run.orgId, run.id, tx)) throw new Error("a review of what the run produced is open");
+      } }, authority);
+    return error;
+  } catch (err) {
+    if (isStale(err)) return null;
+  }
+  const parked = await parkRunForItsEnd({ runId: run.id, orgId: run.orgId, fromStatus, withheld: { status: "failed", error }, attemptGeneration, inTransaction: refuseIfLate }, authority);
+  if (isUnpersistedHold(parked)) throw new StopNotRecordedError(run.id, cause);
+  return null;
 }

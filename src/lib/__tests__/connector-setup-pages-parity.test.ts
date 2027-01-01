@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CONNECTOR_DESCRIPTORS,
+  listConnectorDescriptors,
   packageIdForSlug,
 } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 import {
@@ -13,6 +14,7 @@ import {
   hasConnectorSetupPage,
   listConnectorSetupPageSlugs,
 } from "@/lib/connector-setup-pages";
+import { GENERATED_CONNECTOR_SETUP_PAGES } from "@/lib/generated/connector-setup-pages";
 import { slugRequiresSetupPageLoader } from "@/lib/connectors-registry.server";
 
 describe("connector setup-page loader map parity", () => {
@@ -25,18 +27,44 @@ describe("connector setup-page loader map parity", () => {
   });
 
   it("every catalog descriptor that needs a React page has a loader entry", () => {
-    for (const d of CONNECTOR_DESCRIPTORS) {
-      if (!slugRequiresSetupPageLoader(d.slug)) continue; // schema-config: no loader
-      expect(hasConnectorSetupPage(d.slug), `loader for ${d.slug}`).toBe(true);
+    const withoutLoader = () =>
+      listConnectorDescriptors()
+        .filter((d) => slugRequiresSetupPageLoader(d.slug) && !hasConnectorSetupPage(d.slug)) // schema-config: no loader
+        .map((d) => d.slug);
+    expect(withoutLoader()).toEqual([]);
+    // One that the build adds is read too: missed without its loader, fine with it.
+    const key = Symbol.for("cinatra.built-in-connector-descriptors");
+    const host = globalThis as Record<symbol, unknown>;
+    const published = host[key] as unknown[] | undefined;
+    host[key] = [...(published ?? []), { packageId: "@example/example-connector", slug: "example-connector", mcpPrimitivePrefixes: [] }];
+    try {
+      expect(withoutLoader()).toEqual(["example-connector"]);
+      GENERATED_CONNECTOR_SETUP_PAGES["example-connector"] = Object.values(GENERATED_CONNECTOR_SETUP_PAGES)[0];
+      expect(withoutLoader()).toEqual([]);
+    } finally {
+      delete GENERATED_CONNECTOR_SETUP_PAGES["example-connector"];
+      if (published === undefined) delete host[key];
+      else host[key] = published;
     }
   });
 
-  it("the loader map has no entries that are not in the catalog", () => {
-    const catalogSlugs = new Set(CONNECTOR_DESCRIPTORS.map((d) => d.slug));
-    for (const loaderSlug of listConnectorSetupPageSlugs()) {
-      expect(catalogSlugs.has(loaderSlug), `orphan loader ${loaderSlug}`).toBe(
-        true,
-      );
+  it("the loader map has no entries that are not in the catalog, a connector without a hand entry included", () => {
+    // red-first-expect: orphan loader example-connector
+    const key = Symbol.for("cinatra.built-in-connector-descriptors");
+    const host = globalThis as Record<symbol, unknown>;
+    const published = host[key] as unknown[] | undefined;
+    host[key] = [...(published ?? []), { packageId: "@example/example-connector", slug: "example-connector", mcpPrimitivePrefixes: [] }];
+    GENERATED_CONNECTOR_SETUP_PAGES["example-connector"] = Object.values(GENERATED_CONNECTOR_SETUP_PAGES)[0];
+    try {
+      const catalogSlugs = new Set(listConnectorDescriptors().map((d) => d.slug));
+      expect(listConnectorSetupPageSlugs()).toContain("example-connector");
+      for (const loaderSlug of listConnectorSetupPageSlugs()) {
+        expect(catalogSlugs.has(loaderSlug), `orphan loader ${loaderSlug}`).toBe(true);
+      }
+    } finally {
+      delete GENERATED_CONNECTOR_SETUP_PAGES["example-connector"];
+      if (published === undefined) delete host[key];
+      else host[key] = published;
     }
   });
 

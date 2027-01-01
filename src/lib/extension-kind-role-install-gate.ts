@@ -7,9 +7,10 @@ import "server-only";
 // repository (`checkKindRoles` in packages/extensions/check/,
 // called by scripts/extensions/conformance-gate.mjs), over the package it is
 // about to install, and refuses on a finding with the rule's own message. There
-// is no second copy of a rule here: this file only reads the two inputs the
-// rules take (the parsed package.json and the store's regular files) off
-// the materialized store dir.
+// is no second copy of a rule here: the reading
+// (extension-install-check-reading.mjs) takes the two inputs of the rules (the parsed
+// package.json and the store's regular files) off the materialized store dir, in a thread
+// with a time limit. A package that is not read to its end there is refused.
 //
 // What is read: the store dir of a registry install is the unpacked package
 // tarball, so each regular file in it is a published file. An install from a
@@ -50,9 +51,7 @@ import "server-only";
 // or a workflow that keeps copies of the product's design primitives, and a
 // skill or a workflow that keeps a screen file (`.tsx` or `.jsx`, cinatra#3828)
 // are refused, and so is a step of the agent's definition file that calls
-// `extension_tool`: that file is the one flow the compiler reads. NOT YET AT
-// INSTALL of these: a dependency on a UI package (cinatra#5107 removes the last
-// ones).
+// `extension_tool`: that file is the one flow the compiler reads.
 //
 // The fields a connector declares about its tools and its connection
 // (cinatra#5317) are judged here too, by the function the manifest generator
@@ -74,16 +73,17 @@ import "server-only";
 // holds a whole repository, the manifest rules judge every file in it. That
 // includes the agent definition and assistant declaration even when the
 // `files` field or an ignore file would exclude them from a published package.
-// Exceeding a file list limit triggers a warning and does not block installation.
+// A file list beyond the limits of the check does not block an installation.
 // The rules use the SDK constants the check reads (`manifestRuleValues`).
-// Advisory findings and the ten rules below do not block installation.
-// MANIFEST_RULES_NOT_AT_INSTALL explains each exception (shipping, the
-// build road's exports, an access declaration without a scope, the LLM
-// provider list). NOT AT INSTALL (other parts of the check, a next stage): the
-// import rules (`imports.*`), the host ports a server entry uses (`ctx.*`), the
-// published file list (`packlist.*`), the text rules (`hygiene.*`,
-// `fs-ban.*`, `env-ban.*`), the connector border's source rule and the host
-// peer import rule.
+//
+// ONE ENTRY (cinatra#7013): every rule above runs through `packageFindings` of the
+// check package. This file calls no rule by itself but the one about sign-in
+// methods, whose list is the application's own. What a finding does here is a
+// setting: RULES_THAT_REFUSE_NO_INSTALL below names each rule that refuses
+// nothing, with its reason, and an advisory finding never refuses. An installation
+// says nothing about what those rules would find: the check in the repository of the
+// extension and the one at a submission to the marketplace report it. A part of the
+// check is not run here when every rule of it is in that list.
 //
 // THE EFFECTIVE KIND (cinatra#3828): the rules judge the package by the kind
 // the product will treat it as, not only by the manifest. The store places a
@@ -103,35 +103,21 @@ import "server-only";
 // dir unless it is the live install's dir.
 // ---------------------------------------------------------------------------
 
-import { readFileSync } from "node:fs";
 import { socialProviders } from "better-auth/social-providers";
-import ts from "typescript";
-import { readFile, lstat, readdir } from "node:fs/promises";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 
 import {
-  agentFilesShippedFromTree,
-  checkAgentKindRoles,
-  checkKindRoles,
-  checkManifest,
-  checkManifestShape,
-  connectorConnectionProblems,
-  extensionKindFindings,
-  checkMoreRoleRules,
-  fileListFindings,
-  fileNameCaseFindings,
-  isAgentManifest,
-  isAgentPack,
-  loadTypeScriptParser,
+  FILE_LIST_RULES,
   MORE_ROLE_RULES,
-  packageTree,
-  programFileInAgentFindings,
-  SETUP_PAGE_FILES,
-  SHARING_PANELS_SPECIFIERS,
-  sharingPanelsImportFindings,
-  uiImportFindings,
+  RULES_BY_PART,
+  ScannerError,
 } from "../../packages/extensions/check/src/index.mjs";
-import { AGENT_DEFINITION_FILE, forEachNestedObject, isHostPassthroughUrl } from "@cinatra-ai/agents/artifact-binding";
+import { HEAP_LIMIT_MB, OUT_OF_MEMORY, RUN_TIME_LIMIT_MS, superviseThread } from "../../packages/extensions/check/src/supervise.mjs";
+import { AGENT_DEFINITION_FILE, HOST_PASSTHROUGH_URL } from "@cinatra-ai/agents/artifact-binding";
+import { categoryTakenProblem } from "@cinatra-ai/extensions/dependency-closure";
 import { CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION } from "@cinatra-ai/sdk-extensions/access-config";
 import { HOST_DASHBOARD_COMPOSITION_MODULE, HOST_DESIGN_PRIMITIVES_MODULE } from "@cinatra-ai/sdk-extensions/artifact-client-bundle";
 import {
@@ -196,61 +182,138 @@ export class KindRoleRuleError extends Error {
   }
 }
 
-/**
- * The regular files at and below `rel`, added to `out`. With `optional`, `rel`
- * is a path the caller looks for and nothing may stand there; an entry a folder
- * listed must be there. Every other failure ends the check, so the install is
- * refused. One list is filled file by file: a list spread into a call's
- * arguments overflows the stack on a very large folder.
- */
-async function regularFilesUnder(storeDir: string, rel: string, sizes?: Map<string, number>, optional = false, out: string[] = []): Promise<string[]> {
-  let st;
-  try {
-    st = await lstat(path.join(storeDir, rel));
-  } catch (err) {
-    // ENOTDIR: a file stands where a folder of `rel` would, so nothing is there.
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (optional && (code === "ENOENT" || code === "ENOTDIR")) return out;
-    throw err;
+/** Refusal raised when the package could not be read to the end. `reason` is a sentence of its own. */
+export class PackageNotReadError extends Error {
+  readonly reason: string;
+  constructor(packageName: string, reason: string) {
+    super(`refusing to install ${packageName}: ${reason}`);
+    this.name = "PackageNotReadError";
+    this.reason = reason;
   }
-  if (st.isFile()) {
-    sizes?.set(rel, st.size);
-    out.push(rel);
-    return out;
-  }
-  if (!st.isDirectory()) return out;
-  for (const e of await readdir(path.join(storeDir, rel), { withFileTypes: true })) {
-    await regularFilesUnder(storeDir, rel ? `${rel}/${e.name}` : e.name, sizes, false, out);
-  }
-  return out;
 }
 
-/** The shared manifest rule already reports malformed lists. */
+/** The application's own rule: only it has the list of sign-in methods. The reading gives the well-formed list of a connector. */
 export function unknownSignInMethodFindings(signInMethods: unknown): KindRoleFinding[] {
-  if (!Array.isArray(signInMethods) || connectorConnectionProblems({ signInMethods }, undefined).length) return [];
-  const findings: KindRoleFinding[] = [];
-  for (const id of signInMethods) {
-    if (!Object.hasOwn(socialProviders, id)) {
-      findings.push({
-        rule: "manifest.connector-connection-fields",
-        file: "package.json",
-        detail: `${JSON.stringify(id)} is not a sign-in method this Cinatra knows.`,
-      });
-    }
-  }
-  return findings;
+  if (!Array.isArray(signInMethods)) return [];
+  return signInMethods
+    .filter((id: string) => !Object.hasOwn(socialProviders, id))
+    .map((id) => ({ rule: "manifest.connector-connection-fields", file: "package.json", detail: `${JSON.stringify(id)} is not a sign-in method this Cinatra knows.` }));
 }
 
 /**
- * The calls of a flow that the step rule reads at install: the API steps among
- * the components the compiler walks whose URL passes the compiler's own
- * passthrough check. A request to another address and a payload are no call.
- * The compiler refuses every other written form of that URL.
+ * The rules that refuse no install, each group with its reason. This is the one
+ * list of them: a rule that is not here refuses, unless its finding is a warning
+ * by itself. An installation drops their findings.
+ *
+ * The manifest rules among them ask a question that an installed package answers
+ * otherwise. The store folder holds the unpacked tarball, or every file a
+ * repository or an archive gave, and a named file that is not there has a rule of
+ * its own (`*-unresolved`, `manifest.agent-missing-oas`). One rule about shipping
+ * refuses all the same, `manifest.agent-oas-unpublished`: every regular file of the
+ * folder counts as shipped there, so it says that `cinatra/oas.json` is no regular
+ * file and no assistant is declared.
  */
-function passthroughCalls(flow: unknown, visit: (step: Record<string, unknown>) => void): void {
-  forEachNestedObject(flow, (step) => {
-    if (step.component_type === "ApiNode" && isHostPassthroughUrl(step.url)) visit(step);
+export const RULES_THAT_REFUSE_NO_INSTALL: ReadonlyArray<{ rules: readonly string[]; reason: string }> = [
+  {
+    rules: [
+      "manifest.logo-out-of-scope",
+      "manifest.artifact-ui-entry-out-of-scope",
+      "manifest.artifact-ui-registry-item-entry-out-of-scope",
+      "manifest.chat-views-entry-out-of-scope",
+      "manifest.agent-assistant-config-unpublished",
+    ],
+    reason: "They ask whether npm would publish a file. At install the file is there or it is not, and other rules judge that.",
+  },
+  {
+    rules: ["manifest.artifact-ui-exports-invalid", "manifest.artifact-ui-exports-missing", "manifest.artifact-ui-entry-not-exported"],
+    // Proof: src/lib/__tests__/made-up-extension-border-proof.test.ts, `artifact.renderer-resolution`.
+    reason: "Only the build of the application imports a display by the name in `exports` (cinatra#3025). An artifact installed later is reached through its client bundle.",
+  },
+  {
+    rules: ["manifest.connector-access-config-scope-xor"],
+    reason: 'The product reads a declaration without a scope as `default: "admin"` (packages/sdk-extensions/src/access-config.ts), and its own access gate refuses one with both.',
+  },
+  { rules: [MORE_ROLE_RULES.uiDependency], reason: "Packages still depend on a UI package; cinatra#5107 removes the last ones." },
+  {
+    rules: ["manifest.context-slot-fit"],
+    reason: "The install pipeline refuses this itself, with the same functions and its own message (src/lib/extension-install-pipeline.ts).",
+  },
+  { rules: RULES_BY_PART.license, reason: "The license is a matter of publishing. An installed package runs without it." },
+  { rules: RULES_BY_PART.readme, reason: "The README is a matter of publishing. An installed package runs without it." },
+  { rules: RULES_BY_PART.manifestValues, reason: "Other functions of the installation judge the same, each named at its rule in the check package, with sentences of their own." },
+  { rules: RULES_BY_PART.sdkCopy, reason: "The package store refuses a declared one itself (`validateBundledDependencies`). No installation has refused a copy that is only in the files." },
+  { rules: RULES_BY_PART.finished, reason: "The package store judges the libraries and the start file itself, and the length of a path is judged where the installation packs the files." },
+  { rules: RULES_BY_PART.connectorWork, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
+  { rules: ["border.connector-requests-artifact-writing-port"], reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
+  { rules: RULES_BY_PART.hostPeerImport, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013)." },
+  { rules: RULES_BY_PART.agentFlow, reason: "The check gives them as warnings only. The installation compiles the flow itself and refuses there what it cannot run." },
+  { rules: RULES_BY_PART.source, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). A built start file also holds the code of its libraries." },
+  { rules: RULES_BY_PART.connectorSource, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). The recorded uses of the known connectors are not at hand." },
+  { rules: RULES_BY_PART.publishedFiles, reason: "What npm publishes is a matter of publishing. An installed package runs with a file too many." },
+  { rules: RULES_BY_PART.publishedText, reason: "What a public repository must not name is a matter of publishing. An installed package runs with it." },
+  { rules: RULES_BY_PART.flowSteps, reason: "No installation has refused this so far, and this list adds no refusal (cinatra#7013). The recorded exceptions of the known agents are not at hand." },
+  { rules: RULES_BY_PART.importedNames, reason: "No installation has refused a package for the capitals of a name in an import so far (cinatra#7013). The rule itself refuses for the other names that it reads." },
+  { rules: FILE_LIST_RULES, reason: "An installation has no limit of its own for the list of files." },
+];
+
+const NOT_RUN_AT_INSTALL: ReadonlySet<string> = new Set(RULES_THAT_REFUSE_NO_INSTALL.flatMap(({ rules }) => rules));
+
+/**
+ * Starts the thread that reads a package. It stands by itself, with the address written out: only so does
+ * the build of the application put the thread and what it imports in the server. Called from inside a long
+ * function, the build copied the one file alone, and no reading ran (seen in the output of `next build`).
+ */
+function startReading(workerData: object): Worker {
+  return new Worker(new URL("./extension-install-check-worker.mjs", import.meta.url), { workerData, resourceLimits: { maxOldGenerationSizeMb: HEAP_LIMIT_MB } });
+}
+
+type PackageToRead = { storeDir: string; packageName: string; expectedKind?: string; wholeTree?: boolean; /** The hash of its content in the store. */ contentHash?: string; /** The organization it is installed for; none means everybody. */ orgId?: string | null };
+type Failure = { kind: string; message: string; code?: string };
+/** What the thread answers: the findings that refuse the package, or why it could not be read. */
+type Reading = { refusals: KindRoleFinding[]; signInMethods?: unknown } | { failure: Failure };
+
+/** The failure of the thread as an error of this one, with the class that its callers ask for. */
+function asError({ kind, message, code }: Failure): Error {
+  const error = kind === "scanner" ? new ScannerError(message) : kind === "range" ? new RangeError(message) : new Error(message);
+  return Object.assign(error, code === undefined ? {} : { code });
+}
+
+/**
+ * The findings that refuse the package. It is read in one thread, which is ended after 20 seconds
+ * whatever it does.
+ *
+ * It throws what the reading threw, and `PackageNotReadError` where the reading did not end: a
+ * package that was not read is not installed.
+ */
+async function readPackage(input: PackageToRead): Promise<KindRoleFinding[]> {
+  let loaded = false;
+  const workerData = {
+    storeDir: input.storeDir,
+    expectedKind: input.expectedKind,
+    wholeTree: input.wholeTree === true,
+    rules: manifestRuleValues(),
+    notRunAtInstall: NOT_RUN_AT_INSTALL,
+    definitionFile: AGENT_DEFINITION_FILE,
+    passthroughUrl: HOST_PASSTHROUGH_URL,
+  };
+  const answer = await superviseThread(() => () => startReading(workerData), {
+    timeoutMs: RUN_TIME_LIMIT_MS,
+    onPart: () => void (loaded = true),
   });
+  if (answer.state !== "checked") {
+    const why =
+      answer.state === "stopped-after-20-seconds"
+        ? "did not end within 20 seconds"
+        : answer.reason.startsWith(OUT_OF_MEMORY)
+          ? "ran out of memory"
+          : loaded
+            ? "failed"
+            : "did not load";
+    throw new PackageNotReadError(input.packageName, `the check of its files ${why}.`);
+  }
+  const reading = answer.findings as Reading;
+  if ("failure" in reading) throw asError(reading.failure);
+  return [...reading.refusals, ...unknownSignInMethodFindings(reading.signInMethods)];
 }
 
 /**
@@ -259,151 +322,83 @@ function passthroughCalls(flow: unknown, visit: (step: Record<string, unknown>) 
  * skill-packaging verdict, which runs just before, refuses such a package.
  */
 export async function readKindRoleFindingsFromStore(storeDir: string, expectedKind?: string, wholeTree = false): Promise<KindRoleFinding[]> {
-  let raw: string;
+  return readPackage({ storeDir, packageName: "the package", expectedKind, wholeTree });
+}
+
+type EarlierReading = { contentHash: string; expectedKind?: string };
+// On globalThis: the server can hold this file more than once, and the installation runs in another copy than the action.
+const GLOBAL = globalThis as { __cinatraEarlierPackageReading?: AsyncLocalStorage<EarlierReading> };
+const earlierReading = (GLOBAL.__cinatraEarlierPackageReading ??= new AsyncLocalStorage());
+
+/**
+ * Checks the package and, when it is not refused, runs `work`. An installation of the same content in
+ * `work` does not read it again: a second reading could be stopped where the first was not.
+ */
+export async function withPackageRead<T>(input: PackageToRead & { contentHash: string }, work: () => Promise<T>): Promise<T> {
+  await checkPackageAtInstall(input);
+  return earlierReading.run({ contentHash: input.contentHash, expectedKind: input.expectedKind }, work);
+}
+
+const refusalOf = (packageName: string, findings: KindRoleFinding[]) =>
+  new KindRoleRuleError(`refusing to install ${packageName}:\n${findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n")}`, findings);
+
+/** Refuses the package for its content. Content that an earlier reading did not refuse is not read again. */
+async function readContentAtInstall(input: PackageToRead): Promise<void> {
+  const earlier = earlierReading.getStore();
+  if (earlier && !input.wholeTree && earlier.contentHash === input.contentHash && earlier.expectedKind === input.expectedKind) return;
+  const refusals = await readPackage(input);
+  if (refusals.length > 0) throw refusalOf(input.packageName, refusals);
+}
+
+/**
+ * What the connector package at `storeDir` says about its category (`cinatra.category`), `null` where it
+ * says nothing or is no connector (cinatra#7137). The kind is the one it is installed as, else its own.
+ */
+export async function categoryOfPackage(storeDir: string, expectedKind?: string): Promise<unknown> {
+  let text: string;
   try {
-    raw = await readFile(path.join(storeDir, "package.json"), "utf8");
+    text = await readFile(path.join(storeDir, "package.json"), "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-    throw err;
+    // The store refuses a package without the file. Any other failure to read it is not "no category".
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    return null;
   }
-  const pkg = JSON.parse(raw);
-  const block = pkg !== null && typeof pkg === "object" && !Array.isArray(pkg) && pkg.cinatra !== null && typeof pkg.cinatra === "object" && !Array.isArray(pkg.cinatra) ? pkg.cinatra : null;
-  const declaredKind = typeof block?.kind === "string" ? block.kind : undefined;
-  // The rules read the manifest as the product treats it: with the kind the store accepted.
-  const kind = expectedKind ?? declaredKind;
-  const judged = kind === undefined ? pkg : { ...pkg, cinatra: { ...(block ?? {}), kind } };
-  const published: string[] = [];
-  for (const rel of SETUP_PAGE_FILES) await regularFilesUnder(storeDir, rel, undefined, true, published);
-  // cinatra#3828: the UI imports rule and the program file rule read every file
-  // of the package (the program file rule only the shipped ones of a whole tree).
-  // The UI imports rule reads code only for an agent, a skill or a workflow; a file that does not parse is an error, so the
-  // install is refused, never passed.
-  // As in CI, every rule here but the program file rule leaves out a
-  // `node_modules` folder; that rule reads it (bundled code in an agent is
-  // program code).
-  const sizes = new Map<string, number>();
-  const files = (await regularFilesUnder(storeDir, "", sizes)).sort();
-  const sized = files.map((rel) => ({ path: rel, size: sizes.get(rel) ?? 0 }));
-  for (const f of fileListFindings(sized)) console.warn(`[kind-role-rules] ${storeDir}: [${f.rule}] ${f.detail}`);
-  // The shared rules use the application's own copy of the parser.
-  loadTypeScriptParser(() => ts);
-  const outsideModules = files.filter((rel) => !rel.split("/").includes("node_modules"));
-  const readText = (rel: string) => readFileSync(path.join(storeDir, rel), "utf8");
-  const judgedAsAgent = isAgentPack(kind, files.map((rel) => ({ rel })));
-  const shipped: string[] = wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, readText) : files;
-  // cinatra#5421: the manifest rules of the conformance check, the same code
-  // (`checkManifest`, `checkManifestShape`, `extensionKindFindings`), over the
-  // store dir. An advisory finding of the check does not refuse.
-  const manifest = manifestFindings(storeDir, judged, sized);
-  // One fault, one finding: where the manifest rules already report a
-  // definition that does not parse, the step rule does not report it again.
-  const definitionReported = manifest.some((f) => f.rule === "manifest.agent-oas-invalid-json");
-  return [
-    // cinatra#7010: a name that differs from an expected one only in capitals.
-    ...fileNameCaseFindings(judged, files),
-    ...checkKindRoles(judged, published),
-    ...manifest,
-    ...(kind === "connector" ? unknownSignInMethodFindings(block?.signInMethods) : []),
-    ...checkAgentKindRoles(judged),
-    ...uiImportFindings(judged, outsideModules, readText),
-    ...sharingPanelsImportFindings(judged, outsideModules, readText, SHARING_PANELS_SPECIFIERS),
-    // The step rule reads the one flow the compiler reads, and its calls only,
-    // and only for an agent: nothing compiles a definition of another kind.
-    ...checkMoreRoleRules(judged, outsideModules, readText, { isFlowFile: (rel: string) => isAgentManifest(judged) && rel === AGENT_DEFINITION_FILE, walkFlow: passthroughCalls }).filter(
-      (f) => !RULES_NOT_YET_AT_INSTALL.has(f.rule) && !(definitionReported && f.file === AGENT_DEFINITION_FILE && f.item === "json"),
-    ),
-    ...programFileInAgentFindings(judged, shipped.map((rel) => ({ rel, link: false }))),
-  ];
+  const { cinatra } = JSON.parse(text) as { cinatra?: { kind?: unknown; category?: unknown } };
+  return (expectedKind ?? cinatra?.kind) === "connector" ? (cinatra?.category ?? null) : null;
 }
 
 /**
- * The blocking findings of the conformance check's manifest rules for the
- * package at `storeDir`, read as the product treats it (`judged`). `files` are
- * its regular files with their sizes (a symlink never reaches the store); as in CI, the shape
- * rules leave out a `node_modules` folder.
+ * Refuses the package on a kind role finding, where it could not be read, and where its category has
+ * another category connector (cinatra#7137). Deletes nothing.
  */
-function manifestFindings(storeDir: string, judged: Record<string, unknown>, files: Array<{ path: string; size: number }>): KindRoleFinding[] {
-  const rules = manifestRuleValues();
-  // A file is read only when a rule reads it.
-  const tree = packageTree(
-    files.map(({ path: rel, size }) => ({
-      path: rel,
-      size,
-      get bytes() {
-        return readFileSync(path.join(storeDir, rel));
-      },
-    })),
-  );
-  const regular = files.map((file) => file.path).filter((rel) => !rel.split("/").includes("node_modules") && !rel.split("/").includes(".git"));
-  const found: Array<KindRoleFinding & { severity?: string }> = [
-    // The rules not judged at install are named, so a step that serves only
-    // them does not run here (cinatra#6387).
-    ...checkManifest(tree, judged, rules, { unusedRules: MANIFEST_RULES_NOT_AT_INSTALL }),
-    ...checkManifestShape(judged, regular, rules),
-    ...(judged.cinatra && typeof judged.cinatra === "object" ? extensionKindFindings(judged) : []),
-  ];
-  return found
-    .filter((f) => f.severity !== "advisory" && !MANIFEST_RULES_NOT_AT_INSTALL.has(f.rule))
-    .map(({ rule, file, detail, item }) => ({ rule, file, detail, ...(item ? { item } : {}) }));
+export async function checkPackageAtInstall(input: PackageToRead): Promise<void> {
+  await readContentAtInstall(input);
+  // It depends on what is installed now, so no earlier reading of the package answers it.
+  const detail = await categoryTakenProblem({
+    packageName: input.packageName,
+    organizationId: input.orgId ?? null,
+    category: await categoryOfPackage(input.storeDir, input.expectedKind),
+  });
+  if (detail) throw refusalOf(input.packageName, [{ rule: "category.one-connector", file: "package.json", detail }]);
 }
 
 /**
- * The manifest rules of the check that do not refuse an install (cinatra#5421).
- * Each asks a question an installed package answers otherwise:
- * - whether a file the manifest names ships in the package tarball. The
- *   store dir is the unpacked tarball, or every file a repository or an
- *   archive gave. A named file that is not there stands as its own finding
- *   (`*-unresolved`, `manifest.agent-missing-oas`). One rule of this question
- *   refuses all the same, `manifest.agent-oas-unpublished`: every regular file
- *   of the store folder counts as shipped there, so it says that
- *   `cinatra/oas.json` is no regular file and no assistant is declared.
- * - whether an artifact publishes its display through its own `exports` (the
- *   packaging rule of cinatra#3025): the build road imports a pinned artifact's
- *   display by that name. An artifact installed while the app runs reaches its
- *   display through the client bundle it declares, without that import (core's
- *   own proof, src/lib/__tests__/made-up-extension-border-proof.test.ts,
- *   `artifact.renderer-resolution`).
- * - whether a connector's access declaration names exactly one of `default`
- *   and `only`. The product reads a declaration without a scope as
- *   `default: "admin"` (packages/sdk-extensions/src/access-config.ts), and its
- *   own access gate at install refuses a declaration with both.
+ * The same for the store dir of an installation: a refusal GCs it unless it is the live one.
  */
-const MANIFEST_RULES_NOT_AT_INSTALL: ReadonlySet<string> = new Set([
-  "manifest.logo-out-of-scope",
-  "manifest.artifact-ui-entry-out-of-scope",
-  "manifest.artifact-ui-registry-item-entry-out-of-scope",
-  "manifest.chat-views-entry-out-of-scope",
-  "manifest.agent-assistant-config-unpublished",
-  "manifest.artifact-ui-exports-invalid",
-  "manifest.artifact-ui-exports-missing",
-  "manifest.artifact-ui-entry-not-exported",
-  "manifest.connector-access-config-scope-xor",
-]);
-
-/** The shared rules not refused at install yet (see NOT YET AT INSTALL of these above). */
-const RULES_NOT_YET_AT_INSTALL: ReadonlySet<string> = new Set([MORE_ROLE_RULES.uiDependency]);
-
-/** Refuses the install on a kind role finding; GCs the store dir unless it is the live one. */
 export async function enforceKindRoleRulesInertly(
   deps: { gcStoreDir?: (storeDir: string) => Promise<void> },
-  input: { storeDir: string; packageName: string; isLiveDigest: () => boolean; expectedKind?: string; wholeTree?: boolean },
+  input: PackageToRead & { isLiveDigest: () => boolean },
 ): Promise<void> {
-  let findings: KindRoleFinding[] = [];
-  let failure: unknown = null;
   try {
-    findings = await readKindRoleFindingsFromStore(input.storeDir, input.expectedKind, input.wholeTree);
-  } catch (err) {
-    failure = err;
-  }
-  if (failure === null && findings.length === 0) return;
-  if (deps.gcStoreDir && !input.isLiveDigest()) {
-    try {
-      await deps.gcStoreDir(input.storeDir);
-    } catch {
-      /* best-effort GC — a leftover dir is recovered by a later retry's gate. */
+    await checkPackageAtInstall(input);
+  } catch (refusal) {
+    if (deps.gcStoreDir && !input.isLiveDigest()) {
+      try {
+        await deps.gcStoreDir(input.storeDir);
+      } catch {
+        /* best-effort GC — a leftover dir is recovered by a later retry's gate. */
+      }
     }
+    throw refusal;
   }
-  if (failure !== null) throw failure;
-  const detail = findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
-  throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, findings);
 }

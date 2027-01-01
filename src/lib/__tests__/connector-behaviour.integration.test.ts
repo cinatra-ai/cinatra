@@ -1,12 +1,14 @@
 // Each process sends one action. Record the route answer, ordered HTTP requests
-// (excluding the headers of the runtime and the version headers of client libraries), and committed row changes until the process exits.
+// (excluding what the runtime and the client libraries put into the headers by themselves), and committed row changes until the process exits.
 // This misses work behind timers that don't keep the process alive and programs
 // the connector starts itself.
 // Each child process has a fixed clock. The recorded file lists what is not compared,
 // and random IDs, which are numbered in the order in which they first appear.
 // It doesn't record the headers of the answer, database reads, other roles or people, or two requests in one
-// process. The registration of the built-in assistants is left out.
-// scripts/audit/connector-behaviour.connectors.json lists the connectors this test runs.
+// process. It keeps no order between a request and a row change, or between two headers of one request, and not that
+// a page was refreshed or a cookie set. The registration of the built-in assistants is left out.
+// scripts/audit/connector-behaviour.connectors.json lists the connectors this test runs. The merge queue also runs it with
+// only the required extensions present: then it runs the listed connectors that the required lock names, and no others.
 // To rewrite the recording outside CI, set SUPABASE_DB_URL to a scratch PostgreSQL server
 // and run UPDATE_CONNECTOR_BEHAVIOUR=1 pnpm test:connector-behaviour.
 import type { Metafile } from "esbuild"
@@ -16,16 +18,20 @@ import { request as secureRequest } from "node:https"
 import { createConnection } from "node:net"
 import { connect as connectTls } from "node:tls"
 import { afterAll, beforeAll, expect, it } from "vitest"
+import { requiredOnlyTree } from "../../../scripts/ci/required-only-root-suite.mjs"
 import { ROOT_SUITE_PLACEHOLDER_DB_URL } from "../../../vitest.placeholder-db-url"
 import { checkInputs } from "./support/connector-behaviour/bundle"
 import { absent, compare, explain, type Rows } from "./support/connector-behaviour/comparison"
 import { credentials, keys, privateValues } from "./support/connector-behaviour/made-up-keys"
 import { adminUrl, changes, connect, freshDatabase } from "./support/connector-behaviour/database"
+import { observedOf, unexplained } from "./support/connector-behaviour/present"
+import { pageAnswer } from "./support/connector-behaviour/page-answer"
 import { checkRaw, leaveOut, numberIds, unusedOf } from "./support/connector-behaviour/recording"
 import { answers } from "./support/connector-behaviour/outside-answers"
 import { answers as inkAnswers } from "./support/connector-behaviour/ink"
-import { harness, type Connector } from "./support/connector-behaviour/run"
-import { readJson, serve } from "./support/connector-behaviour/service"
+import { harness } from "./support/connector-behaviour/run"
+import type { Connector } from "./support/connector-behaviour/steps"
+import { addConnection, emptyState, readJson, serve } from "./support/connector-behaviour/service"
 
 const file = "scripts/audit/connector-behaviour.recorded.json"
 const recorded: {
@@ -38,7 +44,12 @@ const { "connection service": service, connectors }: {
   "connection service": string; connectors: Record<string, Connector>
 } = JSON.parse(readFileSync("scripts/audit/connector-behaviour.connectors.json", "utf8"))
 const name = "@sample/ink-connector"
-const names = Object.keys(connectors)
+const pinnedIn = (lock: string): string[] =>
+  JSON.parse(readFileSync(lock, "utf8")).packages.map((row: { packageName: string }) => row.packageName)
+const requiredLock = "cinatra-required-extensions.lock.json"
+const listed = Object.keys(connectors)
+const requiredOnly = requiredOnlyTree()
+const names = observedOf(listed, pinnedIn(requiredLock), requiredOnly)
 let run: ReturnType<typeof harness>
 // The sample runs in a harness of its own, so it neither changes nor uses an entry of the connectors.
 let ink: ReturnType<typeof harness>
@@ -52,21 +63,21 @@ let observed: PromiseSettledResult<Awaited<ReturnType<typeof run.observe>>>[]
 
 function checkConnectors(list: string[], connectionService: string) {
   if (!list.length) throw new Error("Empty connector list")
-  const pinned = ["cinatra-required-extensions.lock.json", "cinatra-dev-extensions.lock.json"].flatMap(path =>
-    JSON.parse(readFileSync(path, "utf8")).packages.map((row: { packageName: string }) => row.packageName))
+  const pinned = [requiredLock, "cinatra-dev-extensions.lock.json"].flatMap(pinnedIn)
   for (const key of [...list, connectionService]) {
     if (!pinned.includes(key)) throw new Error("Unpinned connector: " + key)
   }
 }
 
 beforeAll(async () => {
-  checkConnectors(names, service)
+  checkConnectors(listed, service)
   run = harness(service, recorded["not compared"], recorded["random ids"], answers)
   ink = harness(service, recorded["not compared"], recorded["random ids"], { ...inkAnswers, [idleAnswer]: {} })
-  metafile = await run.setup(names)
-  await ink.setup(names)
+  const present = Object.fromEntries(names.map(key => [key, connectors[key]]))
+  metafile = await run.setup(present)
+  await ink.setup(present)
   const modes = ["normal", "same", "changed", "elsewhere", "unknown", "key in a row", "session", "tunnel", "key as ciphertext",
-    "silent connection", "key in the answer", "account", "account, newer library", "account, other page"]
+    "silent connection", "key in the answer", "account", "account, newer library", "account, other page", "account, other headers", "another route"]
   const real = Promise.allSettled(names.map(key => run.observe(key, connectors[key])))
   samples = await Promise.allSettled(modes.map(ink.sample))
   kept = await Promise.allSettled(saves.map(ink.sampleSaves))
@@ -83,10 +94,13 @@ it("rejects an empty list and an unpinned connector in either role", () => {
 it("runs the code that this run bundled from this tree", () => {
   checkInputs(metafile, names, service)
   expect(() => checkInputs({ ...metafile, inputs: {} }, names, service)).toThrow("Missing bundle input")
-  expect(run.ids).toHaveLength(1 + 6 * names.length)
+  expect(run.ids).toHaveLength(1 + 5 * names.length + names.filter(key => connectors[key].disconnect).length)
   run.ids.forEach(run.checkId)
   expect(ink.ids).toHaveLength(1 + samples.length + 3 * kept.length)
-  ink.ids.forEach(ink.checkId)
+  // Only the sample with another route ends without an answer, so it names no bundle.
+  const named = ink.ids.filter(id => id !== undefined)
+  expect(named).toHaveLength(ink.ids.length - 1)
+  named.forEach(ink.checkId)
   expect(() => run.checkId("wrong")).toThrow("ran another bundle")
   expect(() => run.checkId()).toThrow("ran another bundle")
 })
@@ -103,13 +117,35 @@ function checkNames(expected: string[], rows: Rows) {
 
 it("matches every listed connector and writes a new record only on request outside CI", () => {
   const update = process.env.UPDATE_CONNECTOR_BEHAVIOUR === "1" && process.env.CI === undefined
+  if (update && requiredOnly) throw new Error("A new record needs every listed connector")
   const actual = Object.fromEntries(names.map((key, index) => [key, value(observed[index])]))
   checkNames(names, actual)
-  expect(run.unused()).toEqual([])
+  expect(unexplained(run.unused(), recorded.connectors, listed, names)).toEqual([])
   if (update) return writeFileSync(file, JSON.stringify({ ...recorded, connectors: actual }, null, 2) + "\n")
-  checkNames(names, recorded.connectors)
-  const differences = compare(recorded.connectors, actual)
+  checkNames(listed, recorded.connectors)
+  const differences = compare(Object.fromEntries(names.map(key => [key, recorded.connectors[key]])), actual)
   if (differences.length) throw new Error(explain(differences))
+})
+
+it("runs all listed connectors, or with only the required extensions those of the required lock, and never none", () => {
+  expect(observedOf(["pen", "ink"], ["ink", "paper"], false)).toEqual(["pen", "ink"])
+  expect(observedOf(["pen", "ink"], ["ink", "paper"], true)).toEqual(["ink"])
+  expect(() => observedOf(["pen"], ["ink"], true)).toThrow("No listed connector is present in this run")
+  expect(() => observedOf([], ["ink"], false)).toThrow("No listed connector is present in this run")
+})
+
+it("explains an unused entry only by the record of a listed connector that is left out", () => {
+  const explained = ["GET https://api.pen.invalid/v1/me", "metadata.value: iv", "metadata.value of pen: lists: []", "pen.id"]
+  const others = ["POST https://api.pen.invalid/v1/me", "GET https://api.pen.invalid/v1", "metadata.key: iv", "pen.empty", "ink.id"]
+  const pen = { person: { save: {
+    requests: [{ method: "GET", address: "https://api.pen.invalid/v1/me?page=1" }],
+    database: [{ table: "metadata", row: { value: "{}" } }, { table: "pen", row: { id: 1, empty: null } }],
+  } } }
+  const all = [...explained, ...others]
+  expect(unexplained(all, { pen, ink: {} }, ["pen", "ink"], ["ink"])).toEqual(others)
+  expect(unexplained(all, { pen, ink: {} }, ["pen", "ink"], ["pen", "ink"])).toEqual(all)
+  // Taken off the list, and still in the record: a new record is written only when nothing is unused.
+  expect(unexplained(all, { pen, ink: {} }, ["ink"], ["ink"])).toEqual(all)
 })
 
 it("rejects empty records and connectors missing from either side", () => {
@@ -227,6 +263,15 @@ it("answers a listed outside address, and records the request with its query and
 
 it("records the same with another version of a client library or of the system it runs on", () => {
   expect(compare({ [name]: value(samples[11]) }, { [name]: value(samples[12]) })).toEqual([])
+})
+
+it("records a header that the runtime sets too when the connector gives it another value", () => {
+  expect(compare({ [name]: value(samples[11]) }, { [name]: value(samples[14]) })).toEqual(["accept-language", "user-agent"].map(header =>
+    ({ connector: name, line: `requests: 4: headers: ${header}`, before: absent, after: [header === "user-agent" ? "ink/1" : "fr"] })))
+})
+
+it("runs no other route than the one it knows", () => {
+  expect(() => value(samples[15])).toThrow("No such route in this test: /api/nango/connections/other")
 })
 
 it("names an address of a listed outside service that has no answer", () => {
@@ -350,8 +395,18 @@ it("records accept application/json", async () => {
   expect((await record({ accept: "application/json" })).headers).toEqual({ accept: ["application/json"] })
 })
 
-it.each(["*/*", "application/json, text/plain, */*"])("omits the client default accept %s", async accept => {
-  expect((await record({ accept })).headers).toEqual({})
+const LIBRARY = "nango-node-client/0.71.4 (linux/6.12.107+deb13-amd64; node.js/24.20.0)"
+it.each<[string, string[], (string | string[])[]]>([
+  ["accept", ["*/*", "application/json, text/plain, */*"], ["text/plain", "*/*, text/plain", ["*/*", "text/plain"]]],
+  ["accept-encoding", ["gzip, deflate", "br, gzip, deflate", "gzip, compress, deflate, br"], ["identity", "gzip"]],
+  ["accept-language", ["*"], ["fr", "*, fr"]],
+  ["connection", ["keep-alive", "close"], ["close, x-ink"]],
+  ["sec-fetch-mode", ["cors"], ["navigate", "no-cors"]],
+  ["user-agent", ["node", LIBRARY], ["ink/1", "node/24", "a node", LIBRARY + " ink", "ink " + LIBRARY, "nango-node-client/0.71.4"]],
+])("omits %s only with the value that the runtime or a client library gives it", async (header, given, others) => {
+  for (const value of given) expect([value, (await record({ [header]: value })).headers]).toEqual([value, {}])
+  const longer = given.flatMap(value => ["ink, " + value, value + ", ink"])
+  for (const value of [...others, ...longer]) expect([value, (await record({ [header]: value })).headers]).toEqual([value, { [header]: [value].flat() }])
 })
 
 it.each(["1.0", "1e0", "9007199254740993"])("keeps the number %s as written", source => {
@@ -362,6 +417,113 @@ it.each([
   ['{"number":"1.0"}', "1.0"], ['{"number":"1.0"}', '{"object":1.0}'],
 ])("never takes the object %s for something else", (first, second) => {
   expect(readJson(first)).not.toEqual(readJson(second))
+})
+
+/** The answer of a page function as a run keeps it: written in the child, read and compared here. */
+const pageRun = async (run: () => unknown) => {
+  const { status, body } = await pageAnswer(run)
+  return { [name]: { status, body: readJson(body) } }
+}
+it("keeps every field of an object with texts, and each text as it is", async () => {
+  const texts = { status: "connected", ...{ ["__proto__"]: "a" }, "": "", " a": "null", quote: '"\\\n\u2028\ud800', number: "1" }
+  expect(await pageAnswer(() => texts)).toEqual({ status: 200, body: JSON.stringify({ result: texts }) })
+  expect(await pageRun(() => texts)).toEqual({ [name]: { status: 200, body: { result: texts } } })
+  expect(compare(await pageRun(() => ({ status: "connected" })), await pageRun(() => ({ status: "incomplete" })))).toEqual(
+    [{ connector: name, line: "body: result: status", before: "connected", after: "incomplete" }])
+})
+
+it("ends the run for a text that stands alone", async () => {
+  await expect(pageRun(() => "connected")).rejects.toThrow("something else than an object with texts")
+})
+
+class Ink { color = "blue" }
+it.each<[string, unknown]>([
+  ["undefined", undefined],
+  ["null", null],
+  ["a boolean", true],
+  ["a number", 1],
+  ["NaN", NaN],
+  ["a large integer", BigInt(1)],
+  ["a symbol", Symbol("ink")],
+  ["a registered symbol", Symbol.for("ink")],
+  ["a function", () => "ink"],
+  ["a list", ["ink"]],
+  ["an empty list", []],
+  ["a date", new Date(0)],
+  ["a map", new Map([["a", "b"]])],
+  ["a set", new Set(["a"])],
+  ["bytes", new Uint8Array(1)],
+  ["an address", new URL("http://ink.invalid")],
+  ["an error", new Error("ink")],
+  ["an error of another class", new TypeError("ink")],
+  ["an error under another name", Object.assign(new Error("ink"), { name: "AbortError" })],
+  ["a text as an object", Object("ink")],
+  ["an object of a class", new Ink()],
+  ["an object that stands on another one", Object.assign(Object.create({ get color() { return "blue" } }), { a: "b" })],
+  ["a proxy that computes its texts", new Proxy({ status: "connected" }, { get: () => "incomplete" })],
+  ["a proxy that changes nothing", new Proxy({ status: "connected" }, {})],
+  ["an object without a prototype", Object.assign(Object.create(null), { a: "b" })],
+])("ends the run for %s, returned or in a field", async (_, value) => {
+  await expect(pageRun(() => value)).rejects.toThrow("something else than an object with texts")
+  await expect(pageRun(() => ({ status: "connected", ink: value }))).rejects.toThrow("a field that is no text: ink")
+})
+
+it.each<[string, unknown, string]>([
+  ["an object in a field", { ink: { a: "b" } }, "ink"],
+  ["a hidden field", Object.defineProperty({}, "ink", { value: "a" }), "ink"],
+  ["a computed field", { get ink() { return "a" } }, "ink"],
+  ["a field named by a symbol", { [Symbol("ink")]: "a" }, "Symbol(ink)"],
+  ["a form of its own for JSON", { ink: "a", toJSON: () => ({ ink: "b" }) }, "toJSON"],
+  ["a form of its own as a text", { ink: "a", [Symbol.toPrimitive]: () => "b" }, "Symbol(Symbol.toPrimitive)"],
+])("ends the run for %s", async (_, value, field) => {
+  await expect(pageRun(() => value)).rejects.toThrow("a field that is no text: " + field)
+})
+
+it("records what a page function returns, and how it leads on in the product, from the process that runs it", async () => {
+  const names = ["a text", "what it gets", "a move", "a move that replaces", "a lasting move"]
+  const leads = (history: string, status: number) => ({ status: 303, body: { redirect: { to: "/ink", history, status } } })
+  expect(await Promise.all(names.map(ink.samplePage))).toEqual([
+    { status: 200, body: { result: { status: "connected" } } }, { status: 200, body: { result: { got: "[object FormData]" } } }, leads("push", 307), leads("replace", 307), leads("replace", 308),
+  ])
+  await expect(ink.samplePage("an undefined field")).rejects.toThrow(/^Child exit 1 without an answer\n[^]*a field that is no text: error/)
+  await expect(ink.samplePage("an object of a class")).rejects.toThrow(/^Child exit 1 without an answer\n[^]*something else than an object with texts/)
+})
+
+const leads = (digest: unknown) => () => { throw Object.assign(new Error("ink"), { digest }) }
+it("keeps where, how and with which status a page function leads on", async () => {
+  const first = await pageRun(leads("NEXT_REDIRECT;push;/ink?a=1;2;307;"))
+  expect(first).toEqual({ [name]: { status: 303, body: { redirect: { to: "/ink?a=1;2", history: "push", status: 307 } } } })
+  for (const [digest, lines] of [
+    ["NEXT_REDIRECT;push;/ink?a=1;2;307;", []],
+    ["NEXT_REDIRECT;push;/ink?a=1;307;", ["body: redirect: to"]],
+    ["NEXT_REDIRECT;replace;/ink?a=1;2;307;", ["body: redirect: history"]],
+    ["NEXT_REDIRECT;push;/ink?a=1;2;308;", ["body: redirect: status"]],
+    ["NEXT_REDIRECT;push;/ink?a=1;2;303;", ["body: redirect: status"]],
+  ] as const) expect(compare(first, await pageRun(leads(digest))).map(({ line }) => line)).toEqual(lines)
+})
+
+it.each<[string, unknown]>([
+  ["without a digest", undefined],
+  ["with a digest that is no text", ["NEXT_REDIRECT;push;/ink;307;"]],
+  ["with another digest", "NEXT_HTTP_ERROR_FALLBACK;404"],
+  ["with a longer code", "NEXT_REDIRECTED;push;/ink;307;"],
+  ["with text before the code", "a NEXT_REDIRECT;push;/ink;307;"],
+  ["with the code alone", "NEXT_REDIRECT"],
+  ["without a kind", "NEXT_REDIRECT;/ink;307;"],
+  ["with another kind", "NEXT_REDIRECT;reload;/ink;307;"],
+  ["without an address", "NEXT_REDIRECT;push;307;"],
+  ["with an empty address", "NEXT_REDIRECT;push;;307;"],
+  ["without a status", "NEXT_REDIRECT;push;/ink;"],
+  ["with an empty status", "NEXT_REDIRECT;push;/ink;;"],
+  ["with another status", "NEXT_REDIRECT;push;/ink;200;"],
+  ["without the end", "NEXT_REDIRECT;push;/ink;307"],
+  ["with text after the end", "NEXT_REDIRECT;push;/ink;307;a"],
+])("ends the run on an error %s", async (_, digest) => {
+  await expect(pageRun(leads(digest))).rejects.toThrow("ink")
+})
+
+it("ends the run when a page function throws no error", async () => {
+  for (const thrown of [null, "NEXT_REDIRECT;push;/ink;307;"]) await expect(pageRun(() => { throw thrown })).rejects.toBe(thrown)
 })
 
 it("numbers list positions from one and explains removals and changed values", () => {
@@ -434,6 +596,24 @@ it("leaves out only listed text and keeps other bytes, non-text values and nulls
   ])
 })
 
+it("leaves out the empty lists of the connections, and keeps every list with an entry, of any connector", () => {
+  const entry = "metadata.value of connector_config:nango_connections: connections: []"
+  const left = (value: string, table = "metadata", key = "connector_config:nango_connections") => {
+    const database = [{ table, row: { key, value } as Record<string, unknown> }]
+    // An entry is for the row that it names.
+    const used = leaveOut(database, { [entry]: "says nothing", "metadata.value of connector_config:pen: connections: []": "another row" })
+    return [database[0].row.value, [...used]]
+  }
+  const full = '{"models":[],"connections":{"ink":[{"id":1,"tags":[]}],"paper":[null],"pen":{}},"secret":null}'
+  expect(left(full.replace('"ink"', '"chat":[],"ink"').replace('"pen"', '"mail":[],"pen"'))).toEqual([full, [entry]])
+  expect(left('{"connections":{"ink":[]}}')).toEqual(['{"connections":{}}', [entry]])
+  for (const value of [full, '{ "connections": {"ink":[]} }', '{"connections":[]}', '{"connections":[[]]}', '{"connections":null}',
+    '{"other":{"connections":{"ink":[]}}}', 'null', 'connections', '{"connections":{"ink":[]}'
+  ]) expect(left(value)).toEqual([value, []])
+  expect(left('{"connections":{"ink":[]}}', "other")).toEqual(['{"connections":{"ink":[]}}', []])
+  expect(left('{"connections":{"ink":[]}}', "metadata", "connector_config:ink")).toEqual(['{"connections":{"ink":[]}}', []])
+})
+
 it("shows whether two rows carry the same random ID, also in a later attempt", () => {
   const list = { "connection.id": "random", "policy.resource_id": "random" }
   const [a, b, c] = ["a", "b", "c"].map(letter => letter.repeat(8) + "-0000-4000-8000-000000000000")
@@ -470,14 +650,8 @@ const linesOf = (at: string, side: "before" | "after", row: Record<string, unkno
   .map(([column, written]) => ({ connector: name, line: at + column, before: absent, after: absent, [side]: written }))
 const connection = (connectionId: string, connectedAt: string, owner: Record<string, string>) =>
   ({ connectedAt, ...owner, providerConfigKey: "ink", connectionId, connectorKey: "ink" })
-// The setting that lists the saved connections: no connection under the keys of the recorded file, then those of Ink.
-function savedList(...connections: Record<string, string>[]) {
-  const rows = (Object.values(recorded.connectors) as { administrator: { "first save": Sample } }[])
-    .flatMap(({ administrator }) => administrator["first save"].database)
-  const listed = JSON.parse(String(rows.find(({ row }) => row?.key === "connector_config:nango_connections")?.row?.value))
-  const empty = Object.fromEntries(Object.keys(listed.connections).map(key => [key, []]))
-  return JSON.stringify({ connections: { ...empty, ink: connections } })
-}
+// The setting that lists the saved connections; the empty lists of the other connectors are left out.
+const savedList = (...connections: Record<string, string>[]) => JSON.stringify({ connections: { ink: connections } })
 const notification = {
   body: null, href: null, kind: null, title: null, topic: null, payload: null, read_at: null, user_id: null,
   metadata: null, created_at: null, dedupe_key: null, recipient_id: null, source_job_id: null, recipient_kind: null, source_job_name: null,
@@ -581,6 +755,29 @@ it("reports a member's save that is no longer refused: the answer, each request 
 
 it("names a listed answer that was never sent, and only that one", () => {
   expect(ink.unused().filter(entry => entry.includes("://"))).toEqual([idleAnswer])
+})
+
+it("answers for the integration and the connection that a request names, and for no other", async () => {
+  const state = emptyState()
+  state.integrations.push({ unique_key: "ink" }, { unique_key: "pen" })
+  addConnection(state, { provider_config_key: "pen", connection_id: "first" })
+  const server = await serve(run.tls(), state)
+  const ask = (path: string, headers: Record<string, string> = {}) => new Promise<unknown[]>((resolve, reject) => {
+    request({ port: server.plain, path, headers: { host: "connection-service.invalid", authorization: "Bearer " + credentials["service key"], ...headers } }, res => {
+      let text = ""
+      res.setEncoding("utf8").on("data", part => { text += part }).on("end", () => resolve([res.statusCode, JSON.parse(text)]))
+    }).on("error", reject).end()
+  })
+  const account = (key: string, id: string) => ask("/proxy/oauth2/v3/userinfo", { "provider-config-key": key, "connection-id": id })
+  try {
+    expect(await ask("/integrations/pen")).toEqual([200, { data: { unique_key: "pen" } }])
+    expect((await ask("/integrations/paper"))[0]).toBe(404)
+    expect(await account("pen", "first")).toEqual([200, { sub: "made-up-account", email: "account@example.invalid", email_verified: true }])
+    expect((await account("pen", "second"))[0]).toBe(404)
+    expect((await account("ink", "first"))[0]).toBe(404)
+  } finally {
+    server.close()
+  }
 })
 
 it("counts a listed answer as used only when the request was answered", async () => {

@@ -15,7 +15,9 @@ import { readInstalledExtensionsByPackageNames } from "@cinatra-ai/extensions/ca
 import { makeScopedManifestLookup } from "@cinatra-ai/extensions/dependency-closure";
 import { parseManifestDependencyEdges, versionConstraintToRange } from "@cinatra-ai/extensions/manifest-dependencies";
 import { isSdkAbiRangeSatisfied, SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
-import { checkExtensionFiles, loadTypeScriptParser } from "../../extensions/check/src/index.mjs";
+import { builtInRules, checkExtensionFiles, loadTypeScriptParser } from "../../extensions/check/src/index.mjs";
+import { OAS_RUNTIME_014_EXEMPTIONS } from "../../../scripts/extensions/platform-supplied-flow-inputs.mjs";
+import { LLM_PROVIDERS } from "./llm-provider-policy";
 import { readZipBytes } from "./zip-helpers";
 
 export type ImportCheck = {
@@ -73,7 +75,10 @@ function checkFiles(files: Map<string, Buffer>, kind: unknown): ImportCheck {
     const list = [...files].filter(([path]) => !path.endsWith("/")).map(([path, bytes]) => ({ path, bytes }));
     const answer: { findings: Finding[]; endedEarly?: boolean } = checkExtensionFiles(
       list,
-      (kind == null ? { expectedKind: "agent" } : {}) as object,
+      {
+        ...(kind == null ? { expectedKind: "agent" } : {}),
+        rules: { ...builtInRules(), hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS, llmProviders: [...LLM_PROVIDERS] },
+      } as object,
     );
     return {
       ...(answer.endedEarly ? { state: "incomplete" } : { state: "checked", checkedAs: typeof kind === "string" ? kind : kind == null ? "agent" : JSON.stringify(kind) }),

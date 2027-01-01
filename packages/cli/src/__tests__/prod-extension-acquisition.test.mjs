@@ -74,13 +74,10 @@ function writeLock(dir, doc) {
 
 // --- synthesized archives -----------------------------------------------
 
-/** Build a gzip'd tar buffer from explicit entries via tar.Pack (lets us
+/** Build a gzip'd tar buffer from explicit entries via tar.Header (lets us
  * synthesize entry types codeload would never legitimately produce). */
-function packArchive(entries) {
-  const pack = new tar.Pack({ gzip: false });
+async function packArchive(entries) {
   const chunks = [];
-  pack.on("data", (c) => chunks.push(c));
-  const done = new Promise((resolve) => pack.on("end", resolve));
   for (const e of entries) {
     const body = e.body ?? "";
     const header = new tar.Header({
@@ -93,14 +90,12 @@ function packArchive(entries) {
       uid: 0,
       gid: 0,
     });
-    header.encode();
-    const entry = new tar.ReadEntry(header);
-    pack.add(entry);
-    if (header.size > 0) entry.write(Buffer.from(body));
-    entry.end();
+    // A path too long for the header block gets an extended header before it.
+    if (header.encode()) chunks.push(new tar.Pax({ path: e.path }).encode());
+    chunks.push(header.block);
+    if (header.size > 0) chunks.push(Buffer.from(body), Buffer.alloc((512 - (header.size % 512)) % 512));
   }
-  pack.end();
-  return done.then(() => gzipSync(Buffer.concat(chunks)));
+  return gzipSync(Buffer.concat([...chunks, Buffer.alloc(1024)]));
 }
 
 /** A well-formed single-root archive like codeload produces. */

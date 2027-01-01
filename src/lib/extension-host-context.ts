@@ -61,6 +61,7 @@ import { chosenCapabilityProviderId } from "@/lib/pm-work-store-selection";
 import {
   registerCapabilityProvider,
   registerExtensionJobWorker,
+  copyArguments,
   savedConnectionId,
   providersForCaller,
   resolveCapabilityProviders,
@@ -273,8 +274,8 @@ function makeRuntime(): HostRuntimePort {
 
 // The reserved provider-identity namespace for HOST-published services. Only
 // host-trusted DIRECT callers of `registerCapabilityProvider`
-// (`register-host-connector-services` / `register-email-providers` /
-// `register-blog-providers`) may claim it — never an extension via the
+// (`register-host-connector-services` / `register-email-providers`) may claim
+// it — never an extension via the
 // `ctx.capabilities` port. The exact `@cinatra-ai/host` package and any
 // `@cinatra-ai/host:<service>` id are both reserved.
 const HOST_RESERVED_PROVIDER_NAMESPACE = "@cinatra-ai/host";
@@ -462,6 +463,12 @@ export type ExtensionRecordIdentityInput = {
    * `GENERATED_EXTENSION_LLM_PROVIDER_DECLARATIONS`.
    */
   llmProviderDeclaration?: unknown;
+  /**
+   * cinatra#4859: the RAW `cinatra.dependencies` of the manifest of the code that
+   * gets this context, handed over by a loader that read it (the runtime package
+   * store). A tool's records are stored only where it names the type's package.
+   */
+  declaredDependencies?: unknown;
   /**
    * cinatra#6790: `true` = the code that gets this context is compiled into the
    * host image. Only the caller that runs that code states it, and it is what
@@ -684,11 +691,9 @@ function withConnectorSaveIdentityRegistration<P extends CapabilityProviderLike>
     const save = target[SAVE_CONNECTION_RECORD];
     if (typeof save !== "function") return provider;
 
-    const wrappedSave = async (
-      connectorKey: unknown,
-      record: unknown,
-      options?: unknown,
-    ): Promise<unknown> => {
+    const wrappedSave = async (...given: unknown[]): Promise<unknown> => {
+      // One copy for the save and for the registration: the caller's object may change meanwhile.
+      const [connectorKey, record, options] = copyArguments(SAVE_CONNECTION_RECORD, given);
       const leftRegistrationId = await leftRegistrationBeforeSave(connectorKey, record);
       const result = await (save as (...a: unknown[]) => unknown).call(
         target,
@@ -986,6 +991,10 @@ function makeMcp(
     registerTool: (tool) =>
       registerExtensionMcpTool(packageName, tool, {
         resolvedVersion: identity?.version ?? null,
+        // cinatra#4859: what the right to store records is bound to: the record that registered.
+        installId: identity?.installId ?? null,
+        imageCode: identity?.imageCode === true,
+        declaredDependencies: identity?.declaredDependencies,
         // cinatra#3745: the loaded identity of this load attempt, beside the handler.
         loadedIdentity: identity?.loadedIdentity ?? null,
       }),
@@ -1254,6 +1263,139 @@ function readObjectTypeServePort(): PublishedObjectTypeServePort | undefined {
   ];
 }
 
+// ---------------------------------------------------------------------------
+// Whose record an objects-port write is (cinatra#4859). A write made for a
+// person, outside an agent run, is that person's own and private record. A call
+// that names no person writes nothing. The port reads as the same person, so
+// that the record can be read back. Inside an agent run the port keeps the run's
+// rule. (A section of this module and not one of its own: the route graph of the
+// chat page has no room for another module.)
+// ---------------------------------------------------------------------------
+
+/**
+ * The person a write is made for, as the actor to save with, or `null` inside an
+ * agent run. Throws where the call names no person who is a member now.
+ */
+async function resolveOwnWriter(packageName: string): Promise<ActorContext | null> {
+  const frame = mcpRequestContextStorage.getStore();
+  if (isRunCall(frame)) return null;
+  const refuse = (why: string): never => {
+    throw new Error(`[ExtensionHostContext] ${packageName}: ctx.objects.write stores nothing: ${why}.`);
+  };
+  const person = await personOfWrite(frame);
+  if (!person) return refuse("the call names no person whose record it would be");
+  return (await memberActor(person)) ?? refuse("the person is no member of the organisation");
+}
+
+/**
+ * The person a read inside a request is made for: the one a write there would be
+ * made for. `null` where the call names no such member, inside an agent run and
+ * outside a request; the port then reads with the context's ordinary actor.
+ */
+async function resolveOwnReader(): Promise<ActorContext | null> {
+  const frame = mcpRequestContextStorage.getStore();
+  if (!frame || isRunCall(frame)) return null;
+  const person = await personOfWrite(frame);
+  if (!person) return null;
+  const actor = await memberActor(person);
+  if (!actor) return null;
+  // The platform role the transport states for the request stays with its reads.
+  const platformRole = frame.delegatedActor?.delegation === "chat" ? frame.delegatedActor.platformRole : frame.platformRole;
+  return platformRole ? { ...actor, platformRole } : actor;
+}
+
+function isRunCall(frame: ReturnType<typeof mcpRequestContextStorage.getStore>): boolean {
+  return Boolean(
+    frame && (frame.runId || frame.runAttempt || frame.oboCeiling || frame.delegatedActor?.delegation === "agent_run"),
+  );
+}
+
+async function memberActor({ userId, orgId, authSource }: Person): Promise<ActorContext | null> {
+  const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
+  const { betterAuthDb } = await import("@/lib/better-auth-db");
+  // Read on the database itself, so that nothing comes from the cache of the request.
+  const { orgRole } = await resolveActorGrantsForUserInOrg(userId, orgId, betterAuthDb);
+  if (!orgRole) return null;
+  return {
+    principalType: "HumanUser",
+    principalId: userId,
+    organizationId: orgId,
+    orgRole,
+    authSource,
+    policyVersion: POLICY_VERSION,
+  };
+}
+
+/** A person a call names, and the trusted source of that call. */
+type Person = { userId: string; orgId: string; authSource: ActorContext["authSource"] };
+
+/**
+ * Inside a request of the transport, the person it states for this call: of a
+ * chat turn, or of their own session or token. A service account and a call
+ * between agents name none. Outside a request, a signed-in person's own context.
+ */
+async function personOfWrite(
+  frame: ReturnType<typeof mcpRequestContextStorage.getStore>,
+): Promise<Person | null> {
+  if (!frame) {
+    const actor = await resolveExtensionActorContext();
+    return actor?.principalType === "HumanUser" && actor.organizationId
+      ? { userId: actor.principalId, orgId: actor.organizationId, authSource: actor.authSource }
+      : null;
+  }
+  if (frame.a2aActorContext) return null;
+  const chat = frame.delegatedActor?.delegation === "chat" ? frame.delegatedActor : null;
+  const userId = chat ? chat.userId : frame.personOfCall?.userId;
+  const orgId = chat ? chat.orgId : frame.personOfCall?.organizationId;
+  return userId && orgId ? { userId, orgId, authSource: "mcp" } : null;
+}
+
+// ---------------------------------------------------------------------------
+// The objects port inside an agent run (cinatra#4859). The actor built from the
+// request frame carries no scope ceiling of the run, and as a model call it is no
+// person who could read back a team, project or private record of the run. A save
+// states the ceiling and nothing else: the rights are those of the calling actor.
+// (A section of this module for the same reason as the one above.)
+// ---------------------------------------------------------------------------
+
+/** The scope ceiling of the agent run this call is made in, when it is made in one. */
+function runCeiling(): ActorContext["oboCeiling"] {
+  return mcpRequestContextStorage.getStore()?.oboCeiling;
+}
+
+/**
+ * The person of the run, as a reader of what the run's own scope names: of the teams and
+ * project grants only those in the ceiling. Null outside a run, for a person who is no
+ * member of the organisation, and for a run of an organisation or the workspace, whose
+ * records the plain read finds.
+ */
+async function readerOfRun(): Promise<ActorContext | null> {
+  const frame = mcpRequestContextStorage.getStore();
+  const { oboCeiling, userId, orgId } = frame ?? {};
+  if (!oboCeiling || !userId || !orgId) return null;
+  const named = (tier: string) => oboCeiling.filter((entry) => entry.tier === tier).map((entry) => entry.id);
+  const projects = named("project");
+  const teams = named("team");
+  if (projects.length === 0 && teams.length === 0 && named("user").length === 0) return null;
+  const [{ resolveActorGrantsForUserInOrg }, { betterAuthDb }] = await Promise.all([
+    import("@/lib/auth-session"),
+    import("@/lib/better-auth-db"),
+  ]);
+  const grants = await resolveActorGrantsForUserInOrg(userId, orgId, betterAuthDb);
+  if (!grants.orgRole) return null;
+  return {
+    principalType: "HumanUser",
+    principalId: userId,
+    organizationId: orgId,
+    orgRole: grants.orgRole,
+    teamIds: grants.teamIds.filter((id) => teams.includes(id)),
+    projectGrants: grants.projectGrants.filter((entry) => projects.includes(entry.projectId)),
+    oboCeiling,
+    authSource: "worker",
+    policyVersion: POLICY_VERSION,
+  };
+}
+
 function makeObjects(
   packageName: string,
   identity?: ExtensionRecordIdentityInput,
@@ -1263,7 +1405,7 @@ function makeObjects(
   // extension's dependency edges (highest-precedence identity source), never the
   // outer run's. Used by `resolveType` below.
   const ctxIdentity = { packageName, ...effectiveIdentity(identity) };
-  const requireClient = async () => {
+  const requireClient = async (oboCeiling?: import("@/lib/authz/actor-context").ActorContext["oboCeiling"]) => {
     const actor = await resolveExtensionActorContext();
     if (!actor) {
       throw new Error(
@@ -1272,7 +1414,7 @@ function makeObjects(
       );
     }
     const { createSessionObjectsClient } = await import("@cinatra-ai/objects");
-    return createSessionObjectsClient(actor);
+    return createSessionObjectsClient(oboCeiling ? { ...actor, oboCeiling } : actor);
   };
   return {
     registerType: (descriptor) => {
@@ -1327,20 +1469,52 @@ function makeObjects(
       return { typeId, ...(def as unknown as Record<string, unknown>) };
     },
     read: async <T = unknown>(typeId: string, id: string) => {
-      const client = await requireClient();
+      const reader = await resolveOwnReader();
+      const client = reader
+        ? (await import("@cinatra-ai/objects")).createSessionObjectsClient(reader)
+        : await requireClient();
       // `objects_get` returns a `{ object: StoredObject | null }` envelope —
       // unwrap it (returning the envelope would be wrong) and REFUSE a type
       // mismatch so a caller can't request one typeId and receive a different
       // object by id (no type confusion across the shared id space).
-      const raw = (await client.get(id)) as { object?: { type?: string } | null } | null;
-      const obj = raw?.object ?? null;
+      type Read = { object?: { type?: string } | null } | null;
+      let obj = ((await client.get(id)) as Read)?.object ?? null;
+      if (!obj) {
+        // A record of the run's own scope: read as the run's person, inside its ceiling.
+        const reader = await readerOfRun();
+        if (reader) {
+          const { createSessionObjectsClient } = await import("@cinatra-ai/objects");
+          obj = ((await createSessionObjectsClient(reader).get(id)) as Read)?.object ?? null;
+        }
+      }
       if (!obj) return null;
       if (typeId && obj.type != null && obj.type !== typeId) return null;
       return obj as T;
     },
     write: async <T = unknown>(typeId: string, value: T) => {
-      const client = await requireClient();
-      const saved = await client.save({ rawData: value as Record<string, unknown>, typeHint: typeId });
+      // Made for a person, the record is that person's own, and no project of the request opens it.
+      const writer = await resolveOwnWriter(packageName);
+      const objects = writer ? await import("@cinatra-ai/objects") : null;
+      // Inside an agent run the save keeps the scope of the run. A project of that scope is named,
+      // so that a type which carries no project is refused; the right to write it is the actor's.
+      const ceiling = writer ? undefined : runCeiling();
+      const projectId = ceiling?.find((entry) => entry.tier === "project")?.id;
+      const client = writer && objects ? objects.createSessionObjectsClient(writer) : await requireClient(ceiling);
+      const saved = await client.save({
+        rawData: value as Record<string, unknown>,
+        typeHint: typeId,
+        ...(projectId ? { projectId } : {}),
+        // Stated, so that a record of the same key with another scope is refused, not written onto.
+        ...(writer && objects
+          ? {
+              ownerLevel: "user" as const,
+              // Some types take their owner from the caller and refuse one that is named.
+              ...(objects.takesOwnerFromActor(typeId) ? {} : { ownerId: writer.principalId }),
+              visibility: "private" as const,
+              projectId: null,
+            }
+          : {}),
+      });
       return { id: saved.objectId };
     },
     history: async (_typeId: string, id: string) => {
@@ -2148,7 +2322,8 @@ export function createNonDefaultVersionHostContext(
 import type { ActionJson } from "@cinatra-ai/sdk-extensions";
 import { parseVerifiedExecutedRunSource, type VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
-import { assertPassthroughStepTool, consumeRunActionDecision, readBoundRunActionValues,
+import { POLICY_VERSION, type ActorContext } from "@/lib/authz/actor-context";
+import { assertPassthroughStepTool, boundRunActionRowValues, consumeRunActionDecision, readBoundRunActionValues,
   readCurrentRunStepToolPolicy, readDecisionOfRun, readReviewedStepArguments, readTrustedOptionalModelStep,
   RunStepToolPolicyRefusal, type RunActionDecisionConsumption, type RunActionSubject, type RunActionToolIdentity }
   from "@cinatra-ai/agents/store";
@@ -2366,18 +2541,36 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   if (!orgId || !runId) throw new OutwardActionRefusal("action_executed_source_missing_or_stale");
   const belongsTo = Object.hasOwn(bound.bind, OUTWARD_BELONGS_TO_ARGUMENT) ? bound.bind.belongsTo : undefined;
   let values: unknown;
+  // cinatra#7468: the revision the text is read from, when a person corrected the item before the Allow.
+  let textRevision = bound.subject.representationRevisionId;
   try {
     const read: Parameters<typeof readBoundRunActionValues>[0] = { orgId, runId, authority: authority as OrgWriteAuthority,
       proof, toolName, publishDecisionId, subject: bound.subject, fromRow: bound.bind.fromRow,
       ...(belongsTo && { belongsTo }) };
     // Without pinned text, an external item needs both a release on the run's own review and current approval.
     values = bound.bind.revisionText !== null
-      ? await readBoundRunActionValues(read, { contentFromRevision: true })
+      ? await readBoundRunActionValues(read, { contentFromRevision: true,
+        onContentRevision: (representationRevisionId) => { textRevision = representationRevisionId; } })
       : await readBoundRunActionValues(read);
   } catch (err) {
     if (runActionRefusalClassCode(err)) throw err;
     throw new RunStepToolPolicyRefusal("action_person_decision_unavailable");
   }
+  const prepared = await boundCallArguments(orgId, bound, values, textRevision);
+  // The boundary's consumption of this call uses up the pair (decision, item), not the decision: the frozen arguments
+  // are recorded as filled, with the decision and item they were filled from (`checkOutwardRunAction`).
+  if (prepared && typeof prepared === "object") {
+    FILLED_BOUND_CALLS.set(prepared, Object.freeze({ publishDecisionId, subject: bound.subject,
+      contentFromRevision: bound.bind.revisionText !== null }));
+  }
+  return prepared;
+}
+
+/** Steps 3 and 4 above: the arguments of a bound call from the values the released decision gives it, with the text of
+ * `textRevision`. One function for the call itself and for the question the publish card asks before its Allow
+ * (`boundRunCallCanBeFilled`), so the two never differ. */
+async function boundCallArguments(orgId: string, bound: BoundRunCall, values: unknown, textRevision: string): Promise<ActionJson> {
+  const belongsTo = Object.hasOwn(bound.bind, OUTWARD_BELONGS_TO_ARGUMENT) ? bound.bind.belongsTo : undefined;
   const names = Object.keys(bound.bind.fromRow);
   if (belongsTo && values && typeof values === "object" && Object.hasOwn(values, OUTWARD_BELONGS_TO_ARGUMENT)) {
     names.push(OUTWARD_BELONGS_TO_ARGUMENT);
@@ -2391,16 +2584,33 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
   filled[bound.fields.representationRevisionId] = bound.subject.representationRevisionId;
   for (const name of names) filled[name] = Object.getOwnPropertyDescriptor(values, name)!.value;
   if (bound.bind.revisionText !== null) {
-    filled[bound.bind.revisionText] = await readBoundRevisionText(orgId, bound.subject);
+    filled[bound.bind.revisionText] = await readBoundRevisionText(orgId,
+      { artifactId: bound.subject.artifactId, representationRevisionId: textRevision });
   }
-  const prepared = immutableActionJson(filled);
-  // The boundary's consumption of this call uses up the pair (decision, item), not the decision: the frozen arguments
-  // are recorded as filled, with the decision and item they were filled from (`checkOutwardRunAction`).
-  if (prepared && typeof prepared === "object") {
-    FILLED_BOUND_CALLS.set(prepared, Object.freeze({ publishDecisionId, subject: bound.subject,
-      contentFromRevision: bound.bind.revisionText !== null }));
+  return immutableActionJson(filled);
+}
+
+/**
+ * cinatra#7468: would the host fill this bound call of one item, were the decision released with the item's text at
+ * `textRevision`? Asked before a person's Allow, over the decision's own entries, with the very checks of the call: its
+ * item and revision (`readBoundCall`), its place and its values in the decision's rows (`boundRunActionRowValues`), its
+ * text and its size (`boundCallArguments`). False for every refusal, for a failed read, and for a blank text, which a tool
+ * may refuse only after the item was used up. Consumes nothing.
+ */
+export async function boundRunCallCanBeFilled(input: { orgId: string; outward: PlannedOutwardDeclaration;
+  decision: Parameters<typeof boundRunActionRowValues>[0]; subject: RunActionSubject; textRevision: string }): Promise<boolean> {
+  const { orgId, outward, decision, subject, textRevision } = input;
+  try {
+    const fields = outward.subject as OutwardActionSubjectFields;
+    const bound = readBoundCall(outward, immutableActionJson({ [fields.artifactId]: subject.artifactId,
+      [fields.representationRevisionId]: subject.representationRevisionId }));
+    const values = boundRunActionRowValues(decision, bound.subject, bound.bind.fromRow, bound.bind.belongsTo);
+    const filled = (await boundCallArguments(orgId, bound, values, textRevision)) as Record<string, unknown>;
+    const text = bound.bind.revisionText === null ? null : filled[bound.bind.revisionText];
+    return typeof text !== "string" || text.trim().length > 0;
+  } catch {
+    return false;
   }
-  return prepared;
 }
 
 /** cinatra#4860: the frozen arguments of each call the host filled from a released decision, with that decision and
@@ -2409,7 +2619,7 @@ async function fillBoundRunToolArguments(input: { frame: object; proof: Verified
 const FILLED_BOUND_CALLS = new WeakMap<object, Readonly<{ publishDecisionId: string; subject: RunActionSubject;
   contentFromRevision: boolean }>>();
 
-/** The text of the item's pinned revision, read through the one reader of a representation's text (capped, text forms
+/** The text of the item's released revision, read through the one reader of a representation's text (capped, text forms
  * only, live revisions only, bound to the run's organization). A cut-off, non-text or failed read is refused. */
 async function readBoundRevisionText(orgId: string, subject: RunActionSubject): Promise<string> {
   let read: { artifactId?: unknown; representationRevisionId?: unknown; text?: unknown; truncated?: unknown };
@@ -2637,7 +2847,8 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
 /**
  * cinatra#6459: an outward call made by a package job that was queued from an agent run is admitted only on the
  * person's decision the job carries: the decision of the run's visit when the job was queued, still of the run's
- * current attempt, of the job's organisation, and released by a person. Throws `job_decision_missing` when the job
+ * current attempt, of the job's organisation, and released by a person; the decision of a stop for held calls
+ * (cinatra#6469) is no such decision. Throws `job_decision_missing` when the job
  * carries none, `job_decision_not_released` when the decision is not such a decision, and
  * `action_person_decision_unavailable` when it cannot be read.
  */
@@ -2651,7 +2862,7 @@ export async function assertJobCarriedDecision(agentRun: {
   } catch {
     throw new OutwardActionRefusal("action_person_decision_unavailable");
   }
-  if (!row || row.status !== "released" || row.orgId !== agentRun.orgId || !row.decidedBy) {
+  if (!row || row.status !== "released" || row.orgId !== agentRun.orgId || !row.decidedBy || row.heldCallsLeg !== undefined) {
     throw new OutwardActionRefusal("job_decision_not_released");
   }
 }

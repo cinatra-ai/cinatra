@@ -40,7 +40,7 @@
  * it fails, a listed item that is gone fails until its entry is removed, and
  * against the base branch (scripts/audit/lib/floor-base-guard.mjs,
  * AGENT_CONFIRMATION_SWITCH_BASE, else the pull request's base branch) a new
- * entry fails. A hold read is recorded with the agent key it stands for, so a
+ * entry fails, except the one ADMITTED_AFTER_LANDING names. A hold read is recorded with the agent key it stands for, so a
  * changed meaning is a removal plus a new entry.
  *
  * STATED LIMITS (review standard: a check catches what an ordinary change does).
@@ -80,6 +80,20 @@ const TAG = `[${GATE}]`;
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const FLOW_RE = /^cinatra\/[^/]+\.json$/;
 const ISSUE_RE = /^cinatra#\d+$/;
+
+/**
+ * THE ONE ADMISSION. The single agent entry that may be new against the base
+ * although the check has landed. The corrected WordPress agent declares its
+ * publishing step since cinatra#7458, after the landing, so that the publish card
+ * stands in front of its write; cinatra#6472 removes it with the other declared
+ * steps. Every other new entry fails against the base.
+ */
+const ADMITTED_AFTER_LANDING = Object.freeze({
+  pack: "@cinatra-ai/wordpress-agent",
+  file: "cinatra/oas.json",
+  key: "publishes",
+  issue: "cinatra#6472",
+});
 
 /** The files of the hold: the hold of an outward call, the publish hold and the publish card. */
 export const HOLD_FILES = Object.freeze([
@@ -349,13 +363,15 @@ export function dataProblems(recorded) {
   return out;
 }
 
-/** The growth of the recorded list against the base's copy: an entry the base does not hold. */
+const isAdmitted = (e) => agentKey(e) === agentKey(ADMITTED_AFTER_LANDING) && e.issue === ADMITTED_AFTER_LANDING.issue;
+
+/** The growth of the recorded list against the base's copy: an entry the base does not hold, except the one admission. */
 export function recordedGrowth(base, head) {
   const out = [];
   for (const [s, keyOf] of [["holdReads", holdEntryKey], ["agents", agentKey]]) {
     if (isPlainObject(base) && !Array.isArray(base[s])) continue;
     const have = new Set((isPlainObject(base) && Array.isArray(base[s]) ? base[s] : []).map(keyOf));
-    for (const e of Array.isArray(head?.[s]) ? head[s] : []) if (!have.has(keyOf(e))) out.push(`${s} ${keyOf(e)} (new)`);
+    for (const e of Array.isArray(head?.[s]) ? head[s] : []) if (!have.has(keyOf(e)) && !(s === "agents" && isAdmitted(e))) out.push(`${s} ${keyOf(e)} (new)`);
   }
   return out.sort();
 }

@@ -196,14 +196,14 @@ const post = (body: Record<string, unknown>) =>
 const PROVIDER_BUNDLE = skillMd(
   MOUNT,
   "cinatra-ai",
-  "web-research-skill",
+  "desk-research-skill",
   "skills",
-  "web-research",
+  "desk-research",
 );
 const PROVIDER_EDGE = {
-  packageName: "@cinatra-ai/web-research-skill",
-  slug: "web-research",
-  skillId: "@cinatra-ai/web-research-skill:web-research",
+  packageName: "@cinatra-ai/desk-research-skill",
+  slug: "desk-research",
+  skillId: "@cinatra-ai/desk-research-skill:desk-research",
   sourcePath: PROVIDER_BUNDLE,
 };
 
@@ -216,9 +216,9 @@ describe("declared-edge skill mount (cinatra#2090 S3)", () => {
     existOnly([PROVIDER_BUNDLE]);
     resolveDeclaredSkillEdgeMock.mockResolvedValue(PROVIDER_EDGE);
 
-    const res = await post({ agent_id: "web-research-agent" });
+    const res = await post({ agent_id: "desk-research-agent" });
     expect(res.status).toBe(200);
-    expect(resolveDeclaredSkillEdgeMock).toHaveBeenCalledWith("web-research-agent");
+    expect(resolveDeclaredSkillEdgeMock).toHaveBeenCalledWith("desk-research-agent");
     expect(createLocalSkillShellToolMock).toHaveBeenCalledTimes(1);
     expect(createLocalSkillShellToolMock.mock.calls[0]?.[0]?.mountedSkills?.[0]?.sourcePath).toBe(
       PROVIDER_BUNDLE,
@@ -230,7 +230,7 @@ describe("declared-edge skill mount (cinatra#2090 S3)", () => {
     existOnly([PROVIDER_BUNDLE]);
     resolveDeclaredSkillEdgeMock.mockResolvedValue(PROVIDER_EDGE);
 
-    await post({ agent_id: "web-research-agent" });
+    await post({ agent_id: "desk-research-agent" });
     // The mounted skill's id is what its exposure and its reads are recorded under.
     const mounted = createLocalSkillShellToolMock.mock.calls[0]?.[0]?.mountedSkills?.[0];
     expect(mounted?.slug).toBe(PROVIDER_EDGE.slug);
@@ -242,12 +242,12 @@ describe("declared-edge skill mount (cinatra#2090 S3)", () => {
     existOnly([PROVIDER_BUNDLE]);
     resolveDeclaredSkillEdgeMock.mockResolvedValue(PROVIDER_EDGE);
 
-    await post({ agent_id: "web-research-agent" });
-    // The path-shape derivation would have produced @cinatra-ai/web-research
+    await post({ agent_id: "desk-research-agent" });
+    // The path-shape derivation would have produced @cinatra-ai/desk-research
     // (vendor + BUNDLE dir) and a divergent second catalog row for the same
     // bytes. The declared edge carries the real package identity instead.
-    expect(registeredCall()?.packageName).toBe("@cinatra-ai/web-research-skill");
-    expect(registeredCall()?.skillId).toBe("@cinatra-ai/web-research-skill:web-research");
+    expect(registeredCall()?.packageName).toBe("@cinatra-ai/desk-research-skill");
+    expect(registeredCall()?.skillId).toBe("@cinatra-ai/desk-research-skill:desk-research");
   });
 
   it("is NOT consulted when the agent still ships a co-located bundle", async () => {
@@ -273,7 +273,7 @@ describe("declared-edge skill mount (cinatra#2090 S3)", () => {
   it("degrades to NO skill tool when nothing is declared (null projection)", async () => {
     mountVendors(["cinatra-ai"]);
     // Neither a co-located bundle nor a declared edge.
-    const res = await post({ agent_id: "web-research-agent" });
+    const res = await post({ agent_id: "desk-research-agent" });
     expect(res.status).toBe(200);
     expect(resolveDeclaredSkillEdgeMock).toHaveBeenCalledTimes(1);
     expect(createLocalSkillShellToolMock).not.toHaveBeenCalled();
@@ -285,7 +285,7 @@ describe("declared-edge skill mount (cinatra#2090 S3)", () => {
     existOnly([outside]);
     resolveDeclaredSkillEdgeMock.mockResolvedValue({ ...PROVIDER_EDGE, sourcePath: outside });
 
-    const res = await post({ agent_id: "web-research-agent" });
+    const res = await post({ agent_id: "desk-research-agent" });
     expect(res.status).toBe(200);
     expect(createLocalSkillShellToolMock).not.toHaveBeenCalled();
   });

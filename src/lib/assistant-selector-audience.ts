@@ -36,6 +36,7 @@ import {
   type AudienceClosureDeps,
   DEFAULT_AUDIENCE_CLOSURE_DEPS,
 } from "@/lib/assistant-audience-closure";
+import type { AssistantRegistryEntry } from "@/lib/assistant-registry-reader";
 import type { WidgetPrincipal } from "@/lib/assistant-runtime/widget-principal";
 
 /**
@@ -88,4 +89,20 @@ export async function isSelectedAssistantVisible(
   deps: AudienceClosureDeps = DEFAULT_AUDIENCE_CLOSURE_DEPS,
 ): Promise<boolean> {
   return isAssistantInCallerAudience(assistantUserId, caller, deps);
+}
+
+/**
+ * The assistant of a package, when it is in the caller's audience: the decision of
+ * {@link isSelectedAssistantVisible}, for a turn that names nobody and belongs to the
+ * assistant of its chat (cinatra#7877). Null: that assistant was paused for everyone,
+ * removed, or is not this person's, and the caller refuses the turn.
+ */
+export async function findVisibleAssistantByPackage(
+  packageName: string,
+  caller: AudienceCaller,
+  deps: AudienceClosureDeps = DEFAULT_AUDIENCE_CLOSURE_DEPS,
+): Promise<AssistantRegistryEntry | null> {
+  const visible = await deps.readVisibleRegistry(await deps.resolveContext(caller));
+  const wanted = packageName.toLowerCase();
+  return visible.find((entry) => entry.assistantUserId && entry.packageName.toLowerCase() === wanted) ?? null;
 }

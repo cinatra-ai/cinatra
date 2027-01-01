@@ -16,7 +16,7 @@
  */
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 
 import {
   clearCrumbContributions,
@@ -43,6 +43,7 @@ const row = vi.hoisted(() => ({
   ensureFails: false,
   ownTemplate: null as { name: string } | null,
   templateReadFails: false,
+  conversation: null as string | null,
 }));
 const store = vi.hoisted(() => ({
   // The store's rule (store.ts, ensureRunTitle): a title stays; an untitled run
@@ -123,7 +124,7 @@ function makeRun() {
     sourceId: null,
     packageVersion: "1.0.0",
     a2aTaskId: null,
-    a2aContextId: null,
+    a2aContextId: row.conversation,
     parentRunId: null,
     agUiEnabled: true,
     lgThreadId: null,
@@ -342,6 +343,7 @@ function elementsOf(
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AgentPageLayout } from "../agent-page-layout";
 import { SetupScreen } from "../instance-screens";
+import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 
 beforeEach(() => {
   clearCrumbContributions();
@@ -354,6 +356,7 @@ beforeEach(() => {
   row.ensureFails = false;
   row.ownTemplate = null;
   row.templateReadFails = false;
+  row.conversation = null;
   nav.pathname = BARE_RUN;
 });
 
@@ -492,5 +495,18 @@ describe("the run's crumb the layout publishes", () => {
   it("draws the run's own name, trimmed", () => {
     renderLayout({ initialRunName: "  Launch notes ", runFallbackName: "Blog Idea Generator" });
     expect(runCrumbOn(BARE_RUN)).toBe("Launch notes");
+  });
+});
+
+// cinatra#7462: the page loaded again after the stop. The resume needs the run's conversation in the runtime.
+describe("the page of a stopped run", () => {
+  it.each([["offers Resume for a run with a conversation", "ctx-1", 1], ["offers none for a run without one", null, 0]])("%s", async (_what, conversation, buttons) => {
+    row.status = "stopped";
+    row.conversation = conversation;
+    const panels = elementsOf(await SetupScreen({ agentId: AGENT_ID, instanceId: RUN_ID })).filter((el) => el.type === OrchestratorStepperPanel);
+    expect(panels).toHaveLength(1);
+    render(<TooltipProvider>{panels[0]}</TooltipProvider>);
+    expect(await screen.findByText("Run stopped")).toBeTruthy();
+    expect(screen.queryAllByRole("button", { name: "Resume" })).toHaveLength(buttons);
   });
 });

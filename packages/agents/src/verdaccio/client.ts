@@ -25,8 +25,16 @@ import path from "node:path";
 import * as pacoteImpl from "pacote";
 import { c as tarCreate } from "tar";
 import { requireVerdaccioToken, type VerdaccioConfig } from "./config";
-import { licenseEntryText } from "@cinatra-ai/extensions/license-detection";
+import {
+  detectSpdxLicense,
+  judgeLicenseEntry,
+  LicenseAcknowledgementRequiredError,
+  LicenseDetectionRejectedError,
+  licenseEntryText,
+} from "@cinatra-ai/extensions/license-detection";
 import { llmRequirementsFromFlow, UnreadableNeed } from "../../../extensions/check/src/llm-requirements.mjs";
+import { templateLicense } from "./template-license";
+import { isReservedName } from "@cinatra-ai/extensions/license-files";
 import { placeInFolder } from "../../../extensions/check/src/package-files.mjs";
 import { createRedactingPacote, ensureConfig, registryScopedAuthOptions } from "@cinatra-ai/registries";
 
@@ -55,7 +63,12 @@ import {
 // off every locked route's static graph); only the erased type rides here.
 import type { ConsumedPrimitive } from "@cinatra-ai/sdk-extensions/consumes";
 
-export type PublishAgentPackageInput = BuildAgentPackageInput;
+export type PublishAgentPackageInput = BuildAgentPackageInput & {
+  /** The license the publisher states; the entry of the package's source folder counts (cinatra#6986). */
+  license?: string;
+  /** The publisher acknowledged a copyleft license of the package (cinatra#6986). */
+  licenseAcknowledged?: boolean;
+};
 
 /**
  * Carry a source package.json's `cinatra.consumes` declarations into the
@@ -340,6 +353,23 @@ type RegistryPackument = {
   "dist-tags"?: Record<string, string>;
 };
 
+/**
+ * The gzipped tarball of a package directory, in the npm layout: every path is
+ * prefixed with "package/". pacote.tarball() on a local dir requires Arborist
+ * in v21+, so `tar` is used directly.
+ */
+async function packPackageDir(dir: string): Promise<Buffer> {
+  // The archiver reads a name that begins with "@" as an archive of its own.
+  const entries = (await readdir(dir)).map((entry) => (entry.startsWith("@") ? `./${entry}` : entry));
+  const chunks: Uint8Array[] = [];
+  // `strict`: a file that is gone or cannot be packed is an error, never a
+  // package without that file.
+  for await (const chunk of tarCreate({ gzip: true, strict: true, cwd: dir, prefix: "package" }, entries)) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 function ensureTrailingSlash(url: string): string {
   return url.endsWith("/") ? url : `${url}/`;
 }
@@ -440,6 +470,55 @@ export async function isVersionPublished(
   }
 }
 
+/** cinatra#8339: the refusal of a package with a literal key in one of its files. */
+class PackageKeyRefusal extends Error {
+  override name = "PackageKeyRefusal";
+}
+
+/** File names that differ only in letter case are one file on some systems. */
+function hasFileName(files: Record<string, unknown>, name: string): boolean {
+  return Object.keys(files).some((file) => file.toLowerCase() === name.toLowerCase());
+}
+
+/** The kinds of the literal keys in one packed file, one for each finding of the search that all tools share: over the flow, and over the lines of every other file. Null for a flow that cannot be read. */
+async function keyKindsInFile(name: string, text: string): Promise<string[] | null> {
+  const { detectCredentialPattern, scanOasForLiteralSecrets } = await import("../validate-agent-json");
+  if (name !== "cinatra/oas.json") return text.split("\n").flatMap((line) => detectCredentialPattern(line) ?? []);
+  try {
+    // A finding ends with the name of its kind, behind the last "=".
+    return scanOasForLiteralSecrets(JSON.parse(text) as Record<string, unknown>).map((f) => f.message.slice(f.message.lastIndexOf("=") + 1));
+  } catch {
+    return null;
+  }
+}
+
+/** Throws a `PackageKeyRefusal` when that search finds a literal key in a packed file or the flow cannot be read. It names the file, the number of findings and their kinds, and holds no text of the package: a name in it can be a key too. */
+async function refuseKeysInPackedFiles(files: Record<string, string>, licenseFiles: Record<string, Buffer> = {}): Promise<void> {
+  const problems: string[] = [];
+  const searched = [
+    ...Object.entries(files).filter(([name]) => !hasFileName(licenseFiles, name)).map(([name, text]) => [name, name, text]),
+    // Its name comes from package.json, so a refusal does not repeat it. Without
+    // the zero bytes and with a space for every byte that is no UTF-8, such as a
+    // byte order mark of UTF-16, the plain letters of a UTF-16 text are searched too.
+    ...Object.entries(licenseFiles).map(([name, bytes]) => [name, "a license file", bytes.toString("utf8").replaceAll("\0", "").replaceAll("\uFFFD", " ")]),
+  ];
+  for (const [file, name, text] of searched) {
+    const kinds = await keyKindsInFile(file, text);
+    if (kinds === null) problems.push(`${name} could not be searched`);
+    else if (kinds.length > 0) problems.push(`${name} has ${kinds.length} finding${kinds.length === 1 ? "" : "s"} (${[...new Set(kinds)].join(", ")})`);
+  }
+  if (problems.length === 0) return;
+  throw new PackageKeyRefusal(
+    `the package was searched for literal credentials and nothing was sent to the registry: ${problems.join("; ")}. Move credentials to /settings/connections (Nango).`,
+  );
+}
+
+/**
+ * Throws, before the registry is written: a `PackageKeyRefusal` when the search
+ * finds a literal key in a file of the package (cinatra#8339), a license refusal
+ * when neither the source folder nor the input states a license, and the license
+ * refusals of the other publish roads (cinatra#6986).
+ */
 export async function publishAgentPackage(
   input: PublishAgentPackageInput,
   config?: VerdaccioConfig,
@@ -449,7 +528,8 @@ export async function publishAgentPackage(
   } = {},
 ): Promise<PublishAgentPackageResult> {
   const resolvedConfig = ensureConfig(config, "publishAgentPackage");
-  const packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  let packageFiles = buildAgentPackageFiles(input, resolvedConfig);
+  await refuseKeysInPackedFiles(packageFiles.files);
 
   if (await isVersionPublished(resolvedConfig, packageFiles.packageName, packageFiles.packageVersion)) {
     return {
@@ -461,23 +541,60 @@ export async function publishAgentPackage(
     };
   }
 
+  const declared = await templateLicense(input.template.packageName, input.license);
+  packageFiles = buildAgentPackageFiles(input, resolvedConfig, declared.license);
+  // cinatra#8339: these are the files that are packed, so they are searched too.
+  await refuseKeysInPackedFiles(packageFiles.files, declared.files);
+  // A license file of the source folder stands in place of a generated file of the
+  // same name. A generated file never counts as the license text the entry names.
+  const judged = judgeLicenseEntry(declared.license);
+  const named = judged.ok ? judged.text?.file : undefined;
+  // A name that no license text can have, such as package.json, stays generated.
+  const namedFile = named && !isReservedName(named) ? named : undefined;
+  // One rule for the names: a plain name reaches the installed package as it is.
+  if (Object.keys(declared.files).some((name) => !/^[A-Za-z0-9._@-]+$/.test(name))) {
+    throw new LicenseDetectionRejectedError(
+      "unclear",
+      'The license text must be in a file with a plain name: letters A to Z, digits, ".", "_", "-" and "@". Give the file another name.',
+    );
+  }
+  // The package holds folders of its own, and no file can have the name of one.
+  const taken = Object.keys(declared.files).find((name) =>
+    Object.keys(packageFiles.files).some((file) => file.toLowerCase().startsWith(`${name.toLowerCase()}/`)),
+  );
+  if (taken) {
+    throw new LicenseDetectionRejectedError("unclear", `The license text cannot be in a file named "${taken}": the package holds a folder of that name. Give the file another name.`);
+  }
+  const packedFiles: Record<string, string | Buffer> = {
+    ...Object.fromEntries(
+      Object.entries(packageFiles.files).filter(
+        // The manifest stays also beside a name that only lowercases to its name.
+        ([name]) => isReservedName(name) || (name.toLowerCase() !== namedFile?.toLowerCase() && !hasFileName(declared.files, name)),
+      ),
+    ),
+    ...declared.files,
+  };
+
   const tempDir = await mkdtemp(path.join(tmpdir(), "cinatra-agent-publish-"));
 
   try {
     await Promise.all(
-      Object.entries(packageFiles.files).map(async ([fileName, contents]) => {
+      Object.entries(packedFiles).map(async ([fileName, contents]) => {
         const dest = path.join(tempDir, fileName);
         // File keys may be nested (e.g. "cinatra/oas.json"); ensure the parent
         // directory exists before writing. Top-level keys mkdir tempDir (a
-        // no-op). readdir(tempDir) below returns "cinatra" as a top-level entry
-        // and tar recurses into it, so the nested file is included.
+        // no-op). packPackageDir gives tar "cinatra" as a top-level entry and tar
+        // recurses into it, so the nested file is included.
         await mkdir(path.dirname(dest), { recursive: true });
-        await writeFile(dest, contents, "utf8");
+        await writeFile(dest, contents);
       }),
     );
 
-    // pacote.tarball() on a local dir requires Arborist in v21+ — use `tar` directly.
-    // npm tarballs require all paths prefixed with "package/".
+    // cinatra#6986: the rule of the other publish roads, over the folder that is packed.
+    const verdict = await detectSpdxLicense(tempDir);
+    if (verdict.tier === "reject") throw new LicenseDetectionRejectedError(verdict.reason, verdict.message);
+    if (verdict.tier === "copyleft" && !input.licenseAcknowledged) throw new LicenseAcknowledgementRequiredError(verdict.spdxId);
+
     let checkRefusal: { code: string; error: string } | null | undefined;
     if (options.checkPackageDir) {
       try {
@@ -487,14 +604,7 @@ export async function publishAgentPackage(
       }
     }
 
-    const entries = await readdir(tempDir);
-    const tarballData: Buffer = await new Promise<Buffer>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      tarCreate({ gzip: true, cwd: tempDir, prefix: "package" }, entries)
-        .on("data", (chunk: Buffer) => chunks.push(chunk))
-        .on("end", () => resolve(Buffer.concat(chunks)))
-        .on("error", (err: unknown) => reject(err));
-    });
+    const tarballData = await packPackageDir(tempDir);
     // Publish directly via the npm registry HTTP protocol with an explicit
     // Bearer header (registryJson) instead of adding a libnpmpublish
     // dependency. NOTE: npm-registry-fetch DOES send credentials when given
@@ -544,6 +654,7 @@ export async function publishAgentPackage(
       ...(checkRefusal !== undefined ? { checkRefusal } : {}),
     };
   } catch (error) {
+    if (error instanceof LicenseDetectionRejectedError || error instanceof LicenseAcknowledgementRequiredError) throw error;
     const message = error instanceof Error ? redactToken(error.message, resolvedConfig.token) : "Verdaccio publish failed.";
     throw new Error(message);
   } finally {
@@ -1017,14 +1128,7 @@ export async function publishAgentPackageFromGitDir(
       }
     }
 
-    const tarEntries = await readdir(tempDir);
-    const tarballData: Buffer = await new Promise<Buffer>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      tarCreate({ gzip: true, cwd: tempDir, prefix: "package" }, tarEntries)
-        .on("data", (chunk: Buffer) => chunks.push(chunk))
-        .on("end", () => resolve(Buffer.concat(chunks)))
-        .on("error", (err: unknown) => reject(err));
-    });
+    const tarballData = await packPackageDir(tempDir);
 
     if (input.maxTarballBytes !== undefined && tarballData.byteLength > input.maxTarballBytes) {
       throw new Error(
@@ -1204,14 +1308,7 @@ export async function publishExtensionPackageFromDir(
     }
     await writeFile(path.join(tempDir, "package.json"), JSON.stringify(distManifest, null, 2) + "\n", "utf8");
 
-    const entries = await readdir(tempDir);
-    const tarballData: Buffer = await new Promise<Buffer>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      tarCreate({ gzip: true, cwd: tempDir, prefix: "package" }, entries)
-        .on("data", (chunk: Buffer) => chunks.push(chunk))
-        .on("end", () => resolve(Buffer.concat(chunks)))
-        .on("error", (err: unknown) => reject(err));
-    });
+    const tarballData = await packPackageDir(tempDir);
 
     const tarballBase64 = tarballData.toString("base64");
     const tarballName = `${packageName}-${packageVersion}.tgz`;

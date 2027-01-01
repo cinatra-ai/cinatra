@@ -1,52 +1,26 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import {
   Code2,
   Palette,
   Tag,
-  TriangleAlert,
 } from "lucide-react";
 
-import { domainIcons, type DomainIcon } from "@/components/domain-icons";
+import { ConfigurationSectionCard, type ConfigurationSection } from "@/components/configuration-section-card";
+import { domainIcons } from "@/components/domain-icons";
 import { Main } from "@/components/layout/main";
 import { PageContent } from "@/components/page-content";
 import { PageHeader } from "@/components/page-header";
-import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { APP_VERSION } from "@/lib/app-version";
 import { requireAdminSession } from "@/lib/auth-session";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
+import { submissionsHref } from "@/lib/submission-kinds";
 
 export const metadata: Metadata = { title: "Configuration" };
 
 /** Public releases index for this app — the Version card's CTA target. */
 const RELEASES_URL = "https://github.com/cinatra-ai/cinatra/releases";
 
-type AdministrationSection = {
-  title: string;
-  description: string;
-  href: string;
-  icon: DomainIcon;
-  links: { label: string; href: string }[];
-  /**
-   * Optional value shown beside the title, for a card whose whole point is a
-   * fact the reader should see WITHOUT navigating (the Version card's release
-   * identifier). Rendered in the app's established version treatment — mono,
-   * muted, small (same as the installed-extension card's version line).
-   */
-  value?: string;
-  /** CTA label; every card defaults to "Manage" — override only where that verb is wrong. */
-  ctaLabel?: string;
-};
-
-const administrationSections: AdministrationSection[] = [
+const administrationSections: ConfigurationSection[] = [
   {
     title: "Environment",
     description: "Runtime mode, instance identity, and registry connections.",
@@ -93,6 +67,7 @@ const administrationSections: AdministrationSection[] = [
       { label: "Stored objects", href: "/configuration/artifacts?tab=objects" },
       { label: "Restore objects", href: "/configuration/artifacts?tab=restore" },
       { label: "Review policy", href: "/configuration/artifacts?tab=review-policy" },
+      { label: "Submissions", href: submissionsHref("artifact") },
     ],
   },
   {
@@ -101,9 +76,10 @@ const administrationSections: AdministrationSection[] = [
     href: "/configuration/extensions",
     icon: domainIcons.extensions,
     links: [
-      { label: "Installed", href: "/configuration/extensions" },
-      { label: "Archived", href: "/configuration/extensions?tab=archived" },
+      { label: "Installations", href: "/configuration/extensions/installations" },
+      { label: "Archived", href: "/configuration/extensions/installations?tab=archived" },
       { label: "Upload", href: "/configuration/extensions/upload" },
+      { label: "Submissions", href: submissionsHref() },
     ],
   },
   {
@@ -153,6 +129,7 @@ const administrationSections: AdministrationSection[] = [
     links: [
       { label: "Packages", href: "/configuration/skills" },
       { label: "Matches", href: "/configuration/skills?tab=matches" },
+      { label: "Submissions", href: submissionsHref("skill") },
     ],
   },
   {
@@ -197,7 +174,7 @@ const administrationSections: AdministrationSection[] = [
     href: "/agents",
     icon: domainIcons.agents,
     links: [
-      { label: "Approvals", href: "/notifications" },
+      { label: "Submissions", href: submissionsHref("agent") },
       { label: "A2A servers", href: "/connectors/a2a-server" },
     ],
   },
@@ -303,53 +280,13 @@ export default async function AdministrationPage() {
         description="Workspace controls for platform configuration, access, extensions, and operations."
       />
       <PageContent className="pb-8">
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3" data-conformance-id="configuration-submissions-links">
           {administrationSections.map((section) => (
-            <Card key={section.title} className="border-line bg-surface backdrop-blur-none">
-              <CardHeader>
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center gap-3">
-                    <div className="flex size-10 shrink-0 items-center justify-center rounded-control border border-line bg-surface-strong text-foreground">
-                      <section.icon className="size-5" />
-                    </div>
-                    <CardTitle>{section.title}</CardTitle>
-                    {section.value ? (
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {section.value}
-                      </span>
-                    ) : null}
-                  </div>
-                  <CardDescription className="leading-6">{section.description}</CardDescription>
-                </div>
-                <CardAction>
-                  <Button asChild variant="outline" size="sm">
-                    <Link href={section.href}>{section.ctaLabel ?? "Manage"}</Link>
-                  </Button>
-                </CardAction>
-              </CardHeader>
-              <CardContent>
-                <div className="flex flex-col gap-2">
-                  {section.links.map((link) => {
-                    const needsAttention =
-                      publicRegistryNeedsAttention &&
-                      link.href === "/configuration/environment?tab=registries";
-
-                    return (
-                      <Link
-                        key={`${section.title}-${link.label}`}
-                        href={link.href}
-                        className="flex items-center gap-2 rounded-control px-2 py-1.5 text-sm font-medium text-primary transition hover:bg-surface-muted hover:text-primary"
-                      >
-                        {needsAttention ? (
-                          <TriangleAlert className="text-warning" aria-label="Needs attention" />
-                        ) : null}
-                        <span>{link.label}</span>
-                      </Link>
-                    );
-                  })}
-                </div>
-              </CardContent>
-            </Card>
+            <ConfigurationSectionCard
+              key={section.title}
+              section={section}
+              attentionHref={publicRegistryNeedsAttention ? "/configuration/environment?tab=registries" : undefined}
+            />
           ))}
         </div>
       </PageContent>

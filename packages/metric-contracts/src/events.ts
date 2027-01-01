@@ -93,17 +93,6 @@ export type LlmUsageEvent = {
   effectiveProvider?: string | null;
 };
 
-export type ApolloUsageEvent = {
-  source: "apollo";
-  operation: string;
-  agentLabel: string | null;
-  requestCount: number;
-  resultCount: number;
-  creditsConsumed: number;
-  idempotencyKey: string;
-  occurredAt: string;
-};
-
 /**
  * One episode handed to the Graphiti knowledge-graph indexer (cinatra#2582).
  *
@@ -173,6 +162,5 @@ export type ServiceUsageEvent = {
 
 export type UsageEvent =
   | LlmUsageEvent
-  | ApolloUsageEvent
   | GraphitiUsageEvent
   | ServiceUsageEvent;

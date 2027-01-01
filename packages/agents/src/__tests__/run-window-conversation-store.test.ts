@@ -293,6 +293,24 @@ describe("the fill and the attached files are kept with the run too", () => {
     expect(rowsBack[1]?.attachments).toBeNull();
   });
 
+  it("keeps with a person's row which files the writer could read (cinatra#7570)", async () => {
+    await store.appendRunWindowMessage({
+      runId: "run-1", role: "user", surface: "run-page", text: "with files",
+      attachments: [{ artifactId: "a1" }, { artifactId: "a2" }], writerReadableFiles: ["a1"],
+    });
+    await store.appendRunWindowMessage({
+      runId: "run-1", role: "user", surface: "run-page", text: "none readable",
+      attachments: [{ artifactId: "b1" }], writerReadableFiles: [],
+    });
+    // A value that is no list is read as none, never as a list of its letters.
+    rows.push({
+      id: "bad", runId: "run-1", sequence: 3, role: "user", messageType: "window", content: "bad",
+      contentJson: JSON.stringify({ role: "user", surface: "run-page", text: "bad", writerReadableFiles: "a1" }),
+    });
+    const back = await store.readRunWindowMessages("run-1");
+    expect(back.map((row) => row.writerReadableFiles)).toEqual([["a1"], null, null]);
+  });
+
   it("reads a malformed body as no fill and no files, rather than half-reading it", async () => {
     await store.appendRunWindowMessage({
       runId: "run-1", role: "assistant", surface: "run-page", text: "plain",

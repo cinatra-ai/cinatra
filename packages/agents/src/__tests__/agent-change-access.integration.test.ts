@@ -129,7 +129,8 @@ async function stored(templateId: string) {
   return { agent, versions };
 }
 
-function call(tool: "agent_update" | "agent_export", person: Person, input: object, extra = {}): Promise<unknown> {
+type Tool = "agent_update" | "agent_export" | "agent_version_list" | "agent_version_get" | "agent_version_diff" | "agent_version_rollback";
+function call(tool: Tool, person: Person, input: object, extra = {}): Promise<unknown> {
   return handlers[tool]({
     primitiveName: tool, input, actor: { ...actorFor(person), ...extra }, mode: "deterministic",
   }) as Promise<unknown>;
@@ -137,6 +138,24 @@ function call(tool: "agent_update" | "agent_export", person: Person, input: obje
 const update = (person: Person, templateId: string, extra = {}) =>
   call("agent_update", person, { templateId, name: "second" }, extra);
 const exportOf = (person: Person, templateId: string, extra = {}) => call("agent_export", person, { templateId }, extra);
+
+/** The agent with its second version in use, and the first one to go back to. */
+async function seedTwoVersions(setting: Setting) {
+  const templateId = await seedAgent(setting);
+  await store.createAgentTemplateVersionIfChanged((await store.updateAgentTemplate(templateId, { name: "second" }))!);
+  const { versions: [first, second] } = await stored(templateId);
+  return { templateId, targetVersionId: first.id as string, inUse: second.id as string };
+}
+type TwoVersions = Awaited<ReturnType<typeof seedTwoVersions>>;
+const rollback = (person: Person, { templateId, targetVersionId }: Omit<TwoVersions, "inUse">, extra = {}) =>
+  call("agent_version_rollback", person, { templateId, targetVersionId }, extra);
+
+async function expectRolledBack({ templateId, targetVersionId }: TwoVersions, result: unknown) {
+  expect(result).toEqual({ templateId, currentVersionId: targetVersionId });
+  const { agent, versions } = await stored(templateId);
+  expect(agent).toMatchObject({ name: "first", current_version_id: targetVersionId });
+  expect(versions).toHaveLength(2);
+}
 
 const notFound = (templateId: string) => ({ error: `Template not found: ${templateId}` });
 const UNREADABLE = { error: "The access setting of this agent cannot be read." };
@@ -176,7 +195,7 @@ function expectExported(templateId: string, result: unknown) {
   expect(JSON.parse(String(files["cinatra/oas.json"]))).toMatchObject({ name: templateId });
 }
 
-// Who may change and who may export, for each setting of the agent.
+// Who may change (a rollback is a change) and who may export, for each setting of the agent.
 const people: Array<{ person: Person } & Record<Setting, "" | "export" | "change" | "both">> = [
   { person: "teammate",      team: "export", organization: "export", unset: "export" },
   { person: "member",        team: "",       organization: "export", unset: "export" },
@@ -287,6 +306,13 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("changing and exporting an agen
         if (changes) return expectChanged(templateId, await update(person, templateId));
         await expectRefused(templateId, () => update(person, templateId));
         recorded(person, templateId, "update");
+      });
+
+      it(`agent_version_rollback ${changes ? "changes" : "refuses"} an agent ${title} for ${person}`, async () => {
+        const ids = await seedTwoVersions(setting);
+        if (changes) return expectRolledBack(ids, await rollback(person, ids));
+        await expectRefused(ids.templateId, () => rollback(person, ids));
+        recorded(person, ids.templateId, "rollback");
       });
 
       it(`agent_export ${exports ? "exports" : "refuses"} an agent ${title} for ${person}`, async () => {
@@ -453,5 +479,82 @@ describe.skipIf(!url || isPlaceholderDbUrl(url))("changing and exporting an agen
     await expectRefused(templateId, () => named("teammate"));
     await expectRefused(templateId, () => named("coOwner"),
       { error: expect.stringContaining(`packageName is immutable once assigned. Current value: '@${org}/${templateId}'`) });
+  });
+
+  it("each version tool goes by the rights of its caller, not by those of the administrator signed in beside", async () => {
+    const ids = await seedTwoVersions("team");
+    const { templateId, targetVersionId, inUse } = ids;
+    const page = { total: 2, items: [{ id: inUse }, { id: targetVersionId }] };
+    const list = (person: Person) => call("agent_version_list", person, { templateId });
+    const get = (person: Person) => call("agent_version_get", person, { versionId: targetVersionId });
+    const diff = (person: Person) =>
+      call("agent_version_diff", person, { templateId, fromVersionId: targetVersionId, toVersionId: inUse });
+
+    for (const person of ["teammate", "platformAdmin"] as const) {
+      expect(await list(person)).toMatchObject(page);
+      expect(await get(person)).toMatchObject({ id: targetVersionId, templateId });
+      expect(await diff(person)).toMatchObject({ from: { id: targetVersionId }, to: { id: inUse } });
+    }
+    for (const refused of [list, diff]) await expectRefused(templateId, () => refused("member"));
+    await expect(get("member")).rejects.toThrow(new Error(`agent_version_get: version ${targetVersionId} not found`));
+    for (const person of ["teammate", "member"] as const) await expectRefused(templateId, () => rollback(person, ids));
+    await expectRolledBack(ids, await rollback("platformAdmin", ids));
+  });
+
+  it("a refused rollback reads the same as for an agent that does not exist, whatever version is named", async () => {
+    const hidden = await seedTwoVersions("team");
+    const other = await seedTwoVersions("team");
+    for (const templateId of [hidden.templateId, randomUUID()]) {
+      for (const targetVersionId of [hidden.targetVersionId, other.targetVersionId, randomUUID()]) {
+        expect(await rollback("member", { templateId, targetVersionId })).toEqual(notFound(templateId));
+      }
+    }
+    expect((await stored(hidden.templateId)).agent).toMatchObject({ name: "second", current_version_id: hidden.inUse });
+  });
+
+  it("a rollback to a version the agent does not have changes nothing, and does not tell whose it is", async () => {
+    const { templateId } = await seedTwoVersions("team");
+    const other = await seedTwoVersions("team");
+    const before = await stored(templateId);
+    for (const targetVersionId of [other.targetVersionId, randomUUID()]) {
+      await expect(rollback("creator", { templateId, targetVersionId })).rejects.toThrow(
+        new Error(`rollbackAgentTemplateToVersion: version ${targetVersionId} not found for template ${templateId}`));
+    }
+    expect(await stored(templateId)).toEqual(before);
+  });
+
+  it("a rollback asks for a person, an organization and the place of the run, as a change does", async () => {
+    const ids = await seedTwoVersions("team");
+    const { templateId } = ids;
+    for (const person of ["creator", "platformAdmin"] as const) {
+      const go = (extra = {}) => rollback(person, ids, extra);
+      await expectRefused(templateId, () => go({ oboCeiling: [{ tier: "team", id: randomUUID() }] }));
+      await expectRefused(templateId, () => go({ userId: undefined }));
+      await expectRefused(templateId, () => go({ orgId: undefined }), { error: "Active organization required." });
+      const frame = { userId: users[person], orgId: org, userIsCaller: false };
+      await mcpRequestContextStorage.run(frame, () => expectRefused(templateId, () => go()));
+    }
+  });
+
+  it("a rollback clears a description and a task that the earlier version did not have", async () => {
+    const ids = await seedTwoVersions("team");
+    await store.updateAgentTemplate(ids.templateId, { description: "later", taskSpec: "later" });
+    await expectRolledBack(ids, await rollback("creator", ids));
+    expect((await stored(ids.templateId)).agent).toMatchObject({ description: null, task_spec: null });
+  });
+
+  it("a rollback that cannot be stored whole leaves the agent as it was", async () => {
+    const ids = await seedTwoVersions("team");
+    await admin.query(
+      `ALTER TABLE "${schema}".agent_templates
+       ADD CONSTRAINT not_the_first CHECK (current_version_id IS DISTINCT FROM '${ids.targetVersionId}') NOT VALID`);
+    const before = await stored(ids.templateId);
+    try {
+      await expect(rollback("creator", ids)).rejects.toThrow();
+      expect(await stored(ids.templateId)).toEqual(before);
+    } finally {
+      await admin.query(`ALTER TABLE "${schema}".agent_templates DROP CONSTRAINT not_the_first`);
+    }
+    await expectRolledBack(ids, await rollback("creator", ids));
   });
 });

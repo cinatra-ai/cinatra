@@ -6,10 +6,6 @@ import { z } from "zod";
 // crm-connector extension (host boot path: createCrmModule() +
 // src/lib/register-all-object-types.ts). This foundational package does not
 // import the extension — doing so would invert the package→extension layer.
-// Blog object types are registered host-side via
-// `src/lib/register-all-object-types.ts`. That host path imports from
-// `@/lib/blog-project-store`, so keeping blog registration out of this package
-// avoids a `packages/objects` -> host `src/lib` layer inversion.
 import { objectTypeRegistry } from "../registry";
 import { GENERIC_OBJECT_TYPE_ID } from "../namespace";
 import {
@@ -68,7 +64,7 @@ function registerGenericObjectType(): void {
  * identityKey for retry dedup.
  *
  * NOTE: Each package's module factory (createAccountModule, createContactModule,
- * createBlogContentModule, createCampaignModule) still calls register*ObjectTypes()
+ * createCampaignModule) still calls register*ObjectTypes()
  * locally. Those calls are left intact as a safety net because
  * objectTypeRegistry.register() is idempotent on re-registration of the same
  * type. They can be removed once no callers rely on package-local registration.

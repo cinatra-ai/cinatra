@@ -63,9 +63,11 @@ import {
   type PendingCallStatus,
   type PendingCallStoreDeps,
   runWithOutwardHoldRelease,
+  wasOutwardHoldReleaseStarted,
   type PendingToolCallOwner,
 } from "@/lib/connector-instance-pending-call-store";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
+import type { PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
 import type { callHeldRunPrimitive, callHostPrimitive, readCallerBoundToolPlan, RunToolRegistration } from "@/lib/extension-self-mcp";
 import {
   verifyPendingCallDecisionToken,
@@ -168,7 +170,7 @@ export type PendingCallExecutorDeps = {
     surface: string;
     session: PendingCallDecisionSession;
     actor: ActorContext;
-  }) => Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown } | null>;
+  }) => Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown; target?: PrimitiveDispatchTarget } | null>;
   invokeTool?: (input: {
     toolName: string;
     args: Record<string, unknown>;
@@ -426,6 +428,9 @@ async function recordAndAuditOutcome(
   return recorded.record;
 }
 
+/** cinatra#6324: how a confirmed call is told once it may have run: what it did is unknown. */
+const OUTCOME_UNKNOWN = "outcome_unknown";
+
 async function executeConfirmedCall(
   ctx: {
     row: ConnectorInstancePendingCallRecord;
@@ -476,6 +481,22 @@ async function executeConfirmedCall(
     connectorInstancePin: { connectorKey: row.connectorKey, instanceId: row.instanceId },
   };
   const primitiveName = row.primitiveName ?? `${row.connectorKey}_site_tool_call`;
+
+  // cinatra#6324: a confirmed call may have run from the one line on that calls the site tool itself, when its
+  // server and its catalog row are resolved and every check before it passed. The catalog reads before that line are
+  // not the call. From there on, a call that does not end with a stored success is told as outcome unknown, also when
+  // the site answered with an error or the connection for the call failed: that nothing ran is not claimed.
+  let mayHaveRun = false;
+  let timedOut = false;
+  const callDeps: typeof invokerDeps = {
+    ...invokerDeps,
+    callWireTool: (call) => {
+      mayHaveRun = true;
+      return invokerDeps.callWireTool(call);
+    },
+  };
+  const failureCodeOf = (err: unknown) =>
+    mayHaveRun ? OUTCOME_UNKNOWN : err instanceof InvokerError ? err.code : "error";
 
   try {
     // §4.2 step 5a — execution-TARGET consent binding: pre-resolve through the
@@ -556,7 +577,7 @@ async function executeConfirmedCall(
         intent: `confirmed:${row.id}`,
         ...(row.causation ? { causation: row.causation } : {}),
       },
-      invokerDeps,
+      callDeps,
     );
     const settled = invokePromise.then(
       (result) => ({ ok: true as const, result }),
@@ -576,6 +597,7 @@ async function executeConfirmedCall(
       // INDETERMINATE: the wire may still be running. Terminalize honestly and
       // let the settled promise late-upgrade to the truth (audited by the
       // store as pending_call_outcome_late; we add the executor-side row).
+      timedOut = true;
       const interrupted = await failTerminal("execution_interrupted", false);
       void settled.then(async (outcome) => {
         try {
@@ -586,12 +608,11 @@ async function executeConfirmedCall(
               durationMs: Date.now() - startedAt,
             });
           } else {
-            const code =
-              outcome.err instanceof InvokerError ? outcome.err.code : "error";
+            const code = failureCodeOf(outcome.err);
             await recordAndAuditOutcome(d, row, session, {
               status: "failed",
               failureCode: code,
-              toctou: outcome.err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code),
+              toctou: TOCTOU_DENIAL_CODES.has(code),
               durationMs: Date.now() - startedAt,
             });
           }
@@ -618,15 +639,16 @@ async function executeConfirmedCall(
           })());
     }
 
-    const err = raced.err;
-    const code = err instanceof InvokerError ? err.code : "error";
-    return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
+    const code = failureCodeOf(raced.err);
+    return failTerminal(code, TOCTOU_DENIAL_CODES.has(code));
   } catch (err) {
     // Any unexpected infrastructure failure (fingerprint list read, store
     // write, resolver crash) terminalizes fail-closed — the wire was never
-    // reached past the CAS except through the guarded race above.
-    const code = err instanceof InvokerError ? err.code : "error";
-    return failTerminal(code, err instanceof InvokerError && TOCTOU_DENIAL_CODES.has(code));
+    // reached past the CAS except through the guarded race above. A write can
+    // fail here after the call ran (cinatra#6324), or while a call past its
+    // time limit goes on and may still be sent.
+    const code = timedOut ? OUTCOME_UNKNOWN : failureCodeOf(err);
+    return failTerminal(code, TOCTOU_DENIAL_CODES.has(code));
   }
 }
 
@@ -672,6 +694,11 @@ async function executeConfirmedToolCall(
   const invokeTool = d.invokeTool;
   if (!readToolIdentity || !invokeTool) return failTerminal("tool_executor_unavailable", true);
   const frame = { toolName: row.toolName, surface: row.surface, session, actor: ctx.actor };
+  // cinatra#6324: the call may have run once the line that starts its tool's handler was reached; before it, nothing
+  // ran. From there on, a call that does not end with a stored success is told as outcome unknown.
+  const release: Parameters<typeof runWithOutwardHoldRelease>[0] = { pendingCallId: row.id, toolName: row.toolName, args };
+  let timedOut = false;
+  const failureCode = () => (wasOutwardHoldReleaseStarted(release) ? OUTCOME_UNKNOWN : "error");
 
   try {
     const current = await readToolIdentity(frame);
@@ -688,9 +715,9 @@ async function executeConfirmedToolCall(
       return failTerminal("tool_changed", true);
     }
 
-    const settled = runWithOutwardHoldRelease({ pendingCallId: row.id, toolName: row.toolName, args }, () =>
-      invokeTool({ ...frame, args }),
-    ).then(
+    // What was checked above is what may run; the dispatch refuses anything else (cinatra#6324).
+    release.checked = current.target;
+    const settled = runWithOutwardHoldRelease(release, () => invokeTool({ ...frame, args })).then(
       (result) => ({ ok: true as const, result }),
       (err: unknown) => ({ ok: false as const, err }),
     );
@@ -705,25 +732,27 @@ async function executeConfirmedToolCall(
     if (timer) clearTimeout(timer);
 
     if (raced === TIMED_OUT) {
+      timedOut = true;
       const interrupted = await failTerminal("execution_interrupted", false);
       void settled.then(async (outcome) => {
         try {
           await (outcome.ok
             ? record("executed", { resultSummary: buildResultSummary(outcome.result) })
-            : record("failed", { failureCode: "error" }));
+            : record("failed", { failureCode: failureCode() }));
         } catch (lateErr) {
           console.error("[pending-call-executor] late tool outcome record failed", lateErr);
         }
       });
       return interrupted;
     }
-    if (!raced.ok) return failTerminal("error", false);
+    if (!raced.ok) return failTerminal(failureCode(), false);
     const recorded = await record("executed", { resultSummary: buildResultSummary(raced.result) });
     if (recorded) return decidedFromRow(recorded, false);
     const now = await d.readRow(row.id, d.storeDeps);
     return now ? decidedFromRow(now, true) : { outcome: "refused" };
   } catch {
-    return failTerminal("error", false);
+    // A write that fails past the time limit can leave a call that still goes on and may still start.
+    return failTerminal(timedOut ? OUTCOME_UNKNOWN : failureCode(), false);
   }
 }
 
@@ -780,12 +809,12 @@ async function inFrame<T>(input: HeldToolCallFrameInput, fn: () => Promise<T>): 
 async function readPlannedToolIdentity(
   host: HostPrimitives,
   input: HeldToolCallFrameInput & { toolName: string },
-): Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown } | null> {
+): Promise<{ owner: PendingToolCallOwner; declaredOutward: unknown; target: PrimitiveDispatchTarget } | null> {
   return inFrame(input, async () => {
     const plan = await host.readCallerBoundToolPlan(input.toolName);
     if (!plan) return null;
     const { kind, packageName, version, name } = plan.dispatchTarget;
-    return { owner: { kind, packageName, version, name }, declaredOutward: plan.declaredOutward };
+    return { owner: { kind, packageName, version, name }, declaredOutward: plan.declaredOutward, target: plan.dispatchTarget };
   });
 }
 

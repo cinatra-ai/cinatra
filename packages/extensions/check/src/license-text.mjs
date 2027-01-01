@@ -80,6 +80,8 @@ function standardName(file) {
   return Object.keys(STANDARD).find((name) => STANDARD[name].test(text));
 }
 
+export const LICENSE_TEXT_RULES = Object.freeze(["manifest.license-text-not-confirmed", "manifest.license-text-of-another-license"]);
+
 export function licenseTextFindings(pkg, paths, readText) {
   const name = pkg.license;
   if (typeof name !== "string" || !Object.hasOwn(STANDARD, name)) return [];

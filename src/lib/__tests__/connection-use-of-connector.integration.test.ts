@@ -14,7 +14,8 @@ import { installExtensionManifest, recordExtensionConnectorConnectionDeclaration
 import { writeExtensionAccessPolicy } from "@cinatra-ai/extensions/permissions-store";
 import type { ActorContext } from "@/lib/authz/actor-context";
 import { buildCreateStoreSchemaQueries } from "@/lib/drizzle-store";
-import { enforceConnectionUseForCurrentCall, isConnectionUseDeniedError } from "@/lib/instance-connection-actor";
+import { enforceConnectionUseForCurrentCall, isConnectionUseDeniedError, withConnectionForCurrentCall } from "@/lib/instance-connection-actor";
+import { runWithOutwardHoldRelease } from "@/lib/connector-instance-pending-call-store";
 import { replayStoreSchema } from "@/lib/test-support/store-schema-replay";
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -102,7 +103,7 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
       },
       change,
     );
-    await recordExtensionConnectorConnectionDeclaration(connector.id, { connectionKeys: [KEY] }, change);
+    await recordExtensionConnectorConnectionDeclaration(connector.id, { connectionKeys: [KEY, "externalMcp"] }, change);
   });
 
   afterAll(async () => {
@@ -137,6 +138,77 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     if (refused) expect(got).toEqual(REFUSED);
     // Nothing about the person, the owner or the sharing comes back.
     else expect(got).toEqual({ answer: undefined });
+  });
+
+  /** The published ask, as the host runs it for the named connector. */
+  async function use(
+    connectionId: string,
+    asking: string,
+    during: () => Promise<unknown> = async () => {},
+    callFrame: McpRequestContext = frame(MEMBER),
+  ) {
+    let reads = 0;
+    let message: string | undefined;
+    const question = () =>
+      withConnectionForCurrentCall(
+        { connectorKey: KEY, connectionId, source: "asking-connector" },
+        async () => {
+          reads += 1;
+          await during();
+          return "made-up-value";
+        },
+        asking,
+      );
+    const got = await mcpRequestContextStorage.run(callFrame, question).catch((error: unknown) => {
+      expect(isConnectionUseDeniedError(error)).toBe(true);
+      message = (error as Error).message;
+      return "refused";
+    });
+    return { got, reads, message };
+  }
+
+  it("hands the connector what it reads only for its own key", async () => {
+    const connection = await connect("workspace");
+    expect(await use(connection.connectionId, PACKAGE)).toEqual({ got: "made-up-value", reads: 1 });
+    expect(await use(connection.connectionId, "@example/other-connector")).toEqual({ got: "refused", reads: 0, message: REFUSED.message });
+    expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "connector_does_not_own_key" });
+  });
+
+  it.each([
+    ["of the application", "@cinatra-ai/host:external-mcp", "externalMcp"],
+    ["saved for another connector", "@example/earlier-connector", KEY],
+  ])("does not read with a connection %s that the person may use", async (_name, connectorPackageId, connectorKey) => {
+    const connection = await insertNangoConnection({
+      organizationId: OWN, connectorPackageId, connectorKey, connectionId: randomUUID(), ownerUserId: OWNER,
+    });
+    let reads = 0;
+    const question = () =>
+      withConnectionForCurrentCall(
+        { connectorKey, connectionId: connection.connectionId, source: "asking-connector" },
+        async () => (reads += 1),
+        PACKAGE,
+      );
+    await expect(mcpRequestContextStorage.run(frame(OWNER), question)).rejects.toMatchObject({ connectionUseDenied: true });
+    expect(reads).toBe(0);
+    expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "connection_of_another_package" });
+  });
+
+  it("throws away what was read when the connection ends during the read", async () => {
+    const connection = await connect("workspace");
+    const during = () => softDeleteNangoConnection(connection.id);
+    expect(await use(connection.connectionId, PACKAGE, during)).toEqual({ got: "refused", reads: 1, message: REFUSED.message });
+    expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "no_recorded_owner" });
+  });
+
+  it("throws away what was read when the sharing ends during the read", async () => {
+    const connection = await connect("workspace");
+    const during = () =>
+      writeExtensionAccessPolicy("connection", connection.id, {
+        ...defaultAccessPolicyForKind("connection"),
+        runListVisibility: ["owner"], runDataVisibility: ["owner"], runExecuteVisibility: ["owner"],
+      });
+    expect(await use(connection.connectionId, PACKAGE, during)).toEqual({ got: "refused", reads: 1, message: REFUSED.message });
+    expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "not_visible" });
   });
 
   it("refuses an id that no connection has, and one whose connection has ended", async () => {
@@ -235,5 +307,17 @@ describe.skipIf(!DB_URL)("a connector asks whether the current call may use a sa
     const claimed = { userId: OWNER, organizationId: OTHER, runId: "made-up" };
     expect(await ask(connection.connectionId, frame(MEMBER), claimed)).toEqual(REFUSED);
     expect(await records(connection)).toMatchObject([{ decision: "denied", reason: "not_visible", person: MEMBER, run: null }]);
+  });
+
+  const NOT_READ = { got: "refused", reads: 0, message: REFUSED.message };
+
+  it("refuses the confirmed held call of a chat", async () => {
+    const connection = await connect("owner");
+    const released = () =>
+      runWithOutwardHoldRelease({ pendingCallId: randomUUID(), toolName: "made_up_tool", args: {}, runId: undefined }, () =>
+        use(connection.connectionId, PACKAGE, undefined, frame(OWNER)),
+      );
+    expect(await released()).toEqual(NOT_READ);
+    expect((await records(connection)).at(-1)).toMatchObject({ decision: "denied", reason: "call_not_answered" });
   });
 });

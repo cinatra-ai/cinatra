@@ -527,13 +527,8 @@ describe.skipIf(!HAS_DB)("cinatra#2802 — dependency edges", () => {
     });
     const before = (await snapshotEdges()).find((e) => e.dependent_install_id === dependentId);
     expect(before!.resolved_install_id).toBe(movedId);
-    const changedBefore = (await canonicalStore.readInstalledExtensionById(dependentId))!.updatedAt;
 
     await reanchor(movedId, WORKSPACE_ANCHOR, ["workspace"]);
-
-    // Its dependencies were written, so its change stamp moves on.
-    const changedAfter = (await canonicalStore.readInstalledExtensionById(dependentId))!.updatedAt;
-    expect(changedAfter.getTime()).toBeGreaterThan(changedBefore.getTime());
 
     // Still resolved — through the org-NULL (platform) arm, to the SAME row.
     const after = (await snapshotEdges()).find((e) => e.dependent_install_id === dependentId);

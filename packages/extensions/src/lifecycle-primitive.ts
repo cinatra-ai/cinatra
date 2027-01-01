@@ -16,19 +16,19 @@ import "server-only";
 
 import {
   _internalDeleteInstalledExtension as deleteRow,
+  _internalFollowSourceVersion as followRowVersion,
   _internalInsertInstalledExtension as insertRow,
+  _internalPutInstalledExtensionBack as putRowBack,
   _internalReanchorInstallRowAtomic as reanchorRow,
   _internalUpdateInstalledExtensionMetadata as updateRowMetadata,
   _internalUpdateInstalledExtensionSource as updateRowSource,
   _internalUpdateInstalledExtensionStatus as updateRowStatus,
-  _internalUpdateInstalledExtensionStatusAndContent as updateRowStatusAndContent,
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
   readStoredContent,
 } from "./canonical-store";
 import { deleteExtensionPermissions } from "./permissions-store";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
-import { isInstalledAnew, lastOwnRowWrite, noteOwnRowWrite, noteRowTakenOver, type OwnRowWrite } from "./own-row-writes";
 import { isStaticBundleAnchorSource } from "./static-bundle-anchor";
 import {
   isWorkspaceAnchoredRow,
@@ -51,6 +51,10 @@ import {
   type ResolvedConnectorAccessDeclaration,
 } from "./canonical-types";
 import { validateExtensionDependencyShape } from "./manifest-dependencies";
+import {
+  safeParseAssistantDeclaration,
+  type ResolvedAssistantDeclaration,
+} from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import { connectorConnectionProblems } from "../../../scripts/extensions/lib/connector-connection-fields.mjs";
 
 // THE INSTALL-RECORD CHANGE SIGNAL (cinatra#5317, step 1). Every store write of
@@ -110,25 +114,13 @@ async function signalAfter<R>(write: Promise<R>, packageNameOf: (result: R) => s
 
 // The store bindings are read at call time, never at load (a test may mock the store partially).
 const rowPackage = (row: { packageName: string }) => row.packageName;
-const ownRowPackage = (wrote: Partial<OwnRowWrite>) => (row: InstalledExtension) => {
-  noteOwnRowWrite(row, wrote);
-  return row.packageName;
-};
 const _internalInsertInstalledExtension: typeof insertRow = (...a) => signalAfter(insertRow(...a), rowPackage);
-const _internalUpdateInstalledExtensionStatus: typeof updateRowStatus = (...a) => signalAfter(updateRowStatus(...a), ownRowPackage({ status: a[1] }));
-const _internalUpdateInstalledExtensionSource: typeof updateRowSource = (...a) =>
-  // The version the row holds after this write is this write's, or still the attempt's own.
-  signalAfter(updateRowSource(...a), (row) => ownRowPackage({ source: a[1], version: row.version })(row));
-const _internalUpdateInstalledExtensionMetadata = async (
-  ext: InstalledExtension,
-  patch: Parameters<typeof updateRowMetadata>[1],
-): Promise<InstalledExtension> => {
-  assertNotInstalledAnew(ext);
-  const unchangedSince = lastOwnRowWrite(ext.id)?.updatedAt;
-  return signalAfter(updateRowMetadata(ext.id, unchangedSince ? { ...patch, unchangedSince } : patch), ownRowPackage({}));
-};
-const _internalUpdateInstalledExtensionStatusAndContent: typeof updateRowStatusAndContent = (...a) =>
-  signalAfter(updateRowStatusAndContent(...a), (row) => row && ownRowPackage(a[0])(row));
+const _internalUpdateInstalledExtensionStatus: typeof updateRowStatus = (...a) => signalAfter(updateRowStatus(...a), rowPackage);
+const _internalFollowSourceVersion: typeof followRowVersion = (...a) =>
+  signalAfter(followRowVersion(...a), (row) => row?.packageName ?? null);
+const _internalUpdateInstalledExtensionSource: typeof updateRowSource = (...a) => signalAfter(updateRowSource(...a), rowPackage);
+const _internalUpdateInstalledExtensionMetadata: typeof updateRowMetadata = (...a) => signalAfter(updateRowMetadata(...a), rowPackage);
+const _internalPutInstalledExtensionBack: typeof putRowBack = (...a) => signalAfter(putRowBack(...a), rowPackage);
 const _internalReanchorInstallRowAtomic: typeof reanchorRow = (...a) => signalAfter(reanchorRow(...a));
 const _internalDeleteInstalledExtension: typeof deleteRow = (...a) => signalAfter(deleteRow(...a));
 
@@ -144,7 +136,6 @@ export class LifecycleTransitionError extends Error {
       | "ILLEGAL_TRANSITION"
       | "DEP_CLOSURE_BREAK"
       | "EXT_NOT_FOUND"
-      | "ROW_CHANGED"
       | "INVALID_INPUT",
     message: string,
     public readonly details?: Record<string, unknown>,
@@ -165,48 +156,7 @@ export type TransitionOpts = {
    * general transition call sites.
    */
   allowUnlock?: boolean;
-  /**
-   * The change stamp of the archived row as an install that takes it over read it. The
-   * write happens only while the row still carries it; otherwise it is refused with
-   * `ROW_CHANGED`. From this write on the install attempt keeps its own last write on
-   * the row (`own-row-writes.ts`).
-   */
-  unchangedSince?: Date;
 };
-
-/** Refuse a row that another operation changed since. For a row this install attempt
- *  took over, that is any change after the attempt's own last write. The store checks
- *  the same again in the transaction that writes. */
-function assertUnchanged(ext: InstalledExtension, since = lastOwnRowWrite(ext.id)?.updatedAt): void {
-  if (since && ext.updatedAt.getTime() !== since.getTime()) {
-    throw new LifecycleTransitionError(
-      "ROW_CHANGED",
-      `another operation changed install record '${ext.id}' of ${ext.packageName} in the meantime; try again`,
-    );
-  }
-}
-
-/**
- * Refuse a row that was not there when this install attempt took an archived row of the
- * package over. The installer looks the live row up for each write. When another
- * operation removed or moved the row of the attempt and installed the package anew, it
- * finds that new row.
- */
-function assertNotInstalledAnew(ext: InstalledExtension): void {
-  if (!isInstalledAnew(ext)) return;
-  throw new LifecycleTransitionError(
-    "ROW_CHANGED",
-    `another operation installed ${ext.packageName} anew in the meantime (install record '${ext.id}'); try again`,
-  );
-}
-
-/** Take an archived row over with this write, which happens only while the row is as it was read. */
-async function takingOver(id: string, write: () => Promise<InstalledExtension>): Promise<InstalledExtension> {
-  const before = lastOwnRowWrite(id)?.before ?? (await readStoredContent(id));
-  const taken = await write();
-  if (before) noteRowTakenOver(taken, before);
-  return taken;
-}
 
 /**
  * The canonical transition matrix. Returns the new status, or throws.
@@ -423,7 +373,6 @@ export async function transitionExtensionLifecycle(
     }
   }
 
-  if (opts.unchangedSince) assertUnchanged(ext, opts.unchangedSince);
   const newStatus = transitionMatrix(ext.status, op);
 
   // Hard-delete paths: remove the row from the manifest. Verdaccio is NOT
@@ -474,8 +423,21 @@ export async function transitionExtensionLifecycle(
   }
 
   if (newStatus === ext.status && op !== "update") return ext;
-  if (!opts.unchangedSince) return _internalUpdateInstalledExtensionStatus(id, newStatus);
-  return takingOver(id, () => _internalUpdateInstalledExtensionStatus(id, newStatus, opts.unchangedSince));
+  // cinatra#7137: a record made live again is asked for the category of the version it serves,
+  // with the write, in the one turn for extension changes.
+  if (ext.status === "archived" && newStatus !== "archived" && ext.kind === "connector") {
+    const { withInstallLock } = await import("@cinatra-ai/agents/materialize-agent-package");
+    return withInstallLock(ext.packageName, async () => {
+      const { recordCategoryProblem, CategoryRefusedError } = await import("./dependency-closure");
+      const now = await readInstalledExtensionById(id);
+      // A record that changed while the change waited is judged again from the start: a lock stays.
+      if (now?.status !== ext.status) return transitionExtensionLifecycle(id, op, opts);
+      const problem = await recordCategoryProblem(now, now.organizationId);
+      if (problem) throw new CategoryRefusedError(`Cannot restore ${ext.packageName}: ${problem}`);
+      return _internalUpdateInstalledExtensionStatus(id, newStatus);
+    });
+  }
+  return _internalUpdateInstalledExtensionStatus(id, newStatus);
 }
 
 // ---------------------------------------------------------------------------
@@ -622,7 +584,7 @@ export async function supersedeOrganizationRowsForWorkspaceInstall(
 /** Why a re-anchor was refused. Typed, transport-independent, no-write. */
 export class ReanchorRefusedError extends Error {
   constructor(
-    public readonly code: "not_found" | "anchor_conflict" | "closure_broken",
+    public readonly code: "not_found" | "anchor_conflict" | "closure_broken" | "category_taken",
     message: string,
     public readonly details?: Record<string, unknown>,
   ) {
@@ -679,11 +641,19 @@ export async function reanchorInstallRow(args: {
   //
   // Imported from the lock's OWN module rather than the agents barrel: the
   // barrel would drag the whole agents graph onto every route that can reach a
-  // §V save, and the lock module itself imports only node builtins. Dynamic
+  // §V save, and the lock module itself imports only node builtins and the Postgres client. Dynamic
   // import because @cinatra-ai/agents → @cinatra-ai/extensions is a static
   // cycle (the same reason the dispatcher imports it this way).
   const { withInstallLock } = await import("@cinatra-ai/agents/materialize-agent-package");
   return withInstallLock(current.packageName, async () => {
+    // cinatra#7137: a move serves the version somewhere else, so the category is asked there, from
+    // where the record stands in the turn: an earlier move may have taken it elsewhere.
+    const now = (await readInstalledExtensionById(rowId)) ?? current;
+    if (!sameRowAnchor(now, destination) && now.status !== "archived") {
+      const { recordCategoryProblem } = await import("./dependency-closure");
+      const problem = await recordCategoryProblem(now, destination.organizationId);
+      if (problem) throw new ReanchorRefusedError("category_taken", `Cannot move ${now.packageName}: ${problem}`);
+    }
     const result = await _internalReanchorInstallRowAtomic({
       rowId,
       destination,
@@ -946,6 +916,14 @@ export async function deleteNonFinalizedCanonicalRow(rowId: string): Promise<voi
  */
 const DEV_RECORD_ACTOR_SOURCES: ReadonlySet<string> = new Set(["dev-compile", "dev-watcher"]);
 
+/** The version column follows the record's source, or stays: see the store's writer. */
+export async function followSourceVersion(
+  id: string,
+  version: string,
+): Promise<InstalledExtension | null> {
+  return _internalFollowSourceVersion(id, version);
+}
+
 /**
  * Source-switch — explicit reinstall-with-provenance.
  * Identity (package name + scope) preserved; lifecycle status preserved;
@@ -964,8 +942,6 @@ export async function sourceSwitchExtension(
       `installed_extension '${id}' not found`,
     );
   }
-  assertUnchanged(ext, opts.unchangedSince);
-  assertNotInstalledAnew(ext);
   // Re-verify provenance on the NEW source before switching.
   const sourceErrors = validateExtensionSource(newSource);
   if (sourceErrors.length > 0) {
@@ -1077,21 +1053,21 @@ export async function sourceSwitchExtension(
     }
   }
   // status preserved (locked stays locked, archived stays archived).
-  const since = opts.unchangedSince ?? lastOwnRowWrite(id)?.updatedAt;
-  const write = () => _internalUpdateInstalledExtensionSource(id, newSource, opts.version, ...(since ? [since] : []));
-  return opts.unchangedSince ? takingOver(id, write) : write();
+  const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version);
+  return updated;
 }
 
 /**
- * Undo this attempt's take-over of an archived row: archived again, with the source,
- * version, declarations and dependencies it held. Only while the row still carries this attempt's own
- * last write (`own-row-writes.ts`): false, and nothing is written, when another
- * operation changed the row since.
+ * The undo of an install that is about to take an archived record over: archived again,
+ * with the source, version, declarations and dependencies the record has now. The caller
+ * holds the install lock from this reading to the undo, so nobody else writes in between.
  */
-export async function putArchivedExtensionBack(row: InstalledExtension): Promise<boolean> {
-  const own = lastOwnRowWrite(row.id);
-  if (own === undefined) return false;
-  return (await _internalUpdateInstalledExtensionStatusAndContent({ ...row, status: "archived" }, own)) !== null;
+export async function prepareArchivedExtensionUndo(row: InstalledExtension): Promise<() => Promise<void>> {
+  const stored = await readStoredContent(row.id);
+  if (!stored) throw new LifecycleTransitionError("EXT_NOT_FOUND", `installed_extension '${row.id}' not found`);
+  return async () => {
+    await _internalPutInstalledExtensionBack({ ...row, status: "archived" }, stored);
+  };
 }
 
 /**
@@ -1128,7 +1104,7 @@ export async function recordExtensionDependencies(
       );
     }
   }
-  return _internalUpdateInstalledExtensionMetadata(ext, { dependencies });
+  return _internalUpdateInstalledExtensionMetadata(id, { dependencies });
 }
 
 /**
@@ -1162,7 +1138,7 @@ export async function recordExtensionAccessDeclaration(
       { declaration },
     );
   }
-  return _internalUpdateInstalledExtensionMetadata(ext, { accessDeclaration: declaration });
+  return _internalUpdateInstalledExtensionMetadata(id, { accessDeclaration: declaration });
 }
 
 /**
@@ -1205,9 +1181,45 @@ export async function recordExtensionConnectorConnectionDeclaration(
       { declaration },
     );
   }
-  return _internalUpdateInstalledExtensionMetadata(ext, {
+  return _internalUpdateInstalledExtensionMetadata(id, {
     connectorConnectionDeclaration: declaration === null ? null : { ...declaration },
   });
+}
+
+/**
+ * Record what an agent package declares about the assistant it is, or that it declares
+ * none (cinatra#1927). The dispatcher calls it as the last step of an install or update,
+ * for the files just installed (`activeDigest`). It creates no user, handle or audience.
+ */
+export async function recordExtensionAssistantDeclaration(
+  id: string,
+  installed: { activeDigest: string; declaration: ResolvedAssistantDeclaration | null },
+  opts: TransitionOpts,
+): Promise<void> {
+  const ext = await readInstalledExtensionById(id);
+  if (!ext) throw new LifecycleTransitionError("EXT_NOT_FOUND", `installed_extension '${id}' not found`);
+  const { activeDigest, declaration } = installed;
+  let judged: ResolvedAssistantDeclaration | null = null;
+  if (declaration !== null) {
+    // Judged again here, so nothing but the shared parser's own result reaches the row.
+    const parsed = safeParseAssistantDeclaration(
+      { formatVersion: declaration.formatVersion, assistant: declaration.block },
+      { packageName: ext.packageName },
+    );
+    if (ext.kind !== "agent" || !parsed.ok || !parsed.declaration) {
+      const why = ext.kind !== "agent" ? `a package of kind ${ext.kind} declares no assistant`
+        : parsed.ok ? "it has no assistant block" : parsed.error;
+      throw new LifecycleTransitionError(
+        "INVALID_INPUT",
+        `recordExtensionAssistantDeclaration refused for ${ext.packageName} — ${why} ` +
+          `(actor: ${opts.actor.source}, reason: ${opts.reason})`,
+      );
+    }
+    judged = parsed.declaration;
+  }
+  await _internalUpdateInstalledExtensionMetadata(
+    id, { assistantDeclaration: judged }, { installedFiles: activeDigest },
+  );
 }
 
 /**
@@ -1251,5 +1263,5 @@ export async function recordExtensionWidgetAuthTokenKeys(
   // regardless of manifest ordering — the resolver's `includes` check is
   // order-insensitive, but a stable value avoids spurious write churn.
   const normalized = Array.from(new Set(tokenKeys.map((k) => k.trim()))).sort();
-  return _internalUpdateInstalledExtensionMetadata(ext, { widgetAuthTokenKeys: normalized });
+  return _internalUpdateInstalledExtensionMetadata(id, { widgetAuthTokenKeys: normalized });
 }

@@ -61,7 +61,7 @@ vi.mock("../canonical-store", () => ({
 }));
 
 /** How the undo of a take-over goes in a test. */
-const undo = vi.hoisted(() => ({ changedMeanwhile: false, failsWith: null as Error | null }));
+const undo = vi.hoisted(() => ({ failsWith: null as Error | null }));
 
 vi.mock("../lifecycle-primitive", () => ({
   installExtensionManifest: (...a: unknown[]) => installExtensionManifest(...(a as [Row])),
@@ -76,13 +76,9 @@ vi.mock("../lifecycle-primitive", () => ({
   recordExtensionDependencies: vi.fn(async (id: string, dependencies: unknown[]) =>
     replaceRow(id, null, { dependencies }),
   ),
-  // The undo of a take-over: answers false, and writes nothing, when another
-  // operation changed the row in the meantime.
-  putArchivedExtensionBack: vi.fn(async (row: Row) => {
+  prepareArchivedExtensionUndo: vi.fn(async (row: Row) => async () => {
     if (undo.failsWith) throw undo.failsWith;
-    if (undo.changedMeanwhile) return false;
     replaceRow(row.id, "archived", row);
-    return true;
   }),
   // Every install below finalizes, so the rollback path is never taken; the
   // stub exists so a regression that DID roll back would be visible as a
@@ -137,7 +133,6 @@ const localRef = (over: Record<string, unknown> = {}) =>
   });
 
 beforeEach(() => {
-  undo.changedMeanwhile = false;
   undo.failsWith = null;
   extensionRegistry._resetForTesting();
   rows = [];
@@ -467,19 +462,6 @@ describe("a registry install over an archived row of the same package", () => {
     expect(String(outcome)).not.toContain("placeholder");
   });
 
-  it.each(failures)("says so when another operation changed the row of the %s by the time %s", async (kind, _when, answer, says) => {
-    undo.changedMeanwhile = true;
-    pipelineAnswers(answer);
-    extensionRegistry.register(makeHandler(kind));
-
-    const outcome = String(await extensionRegistry.install(kind, newer, actor).catch((err: Error) => err));
-
-    expect(statusInThePipeline).toEqual(["active"]);
-    expect(outcome).toMatch(says);
-    expect(outcome).toMatch(/record 'iext_archived' was changed by another operation in the meantime, so it was left/);
-    expect(outcome).not.toContain("archived again");
-  });
-
   it.each([
     ["agent", "install"],
     ["agent", "update"],
@@ -512,11 +494,11 @@ describe("a registry install over an archived row of the same package", () => {
 
     const outcome = await extensionRegistry.install("agent", newer, actor).then(() => "done", (err: Error) => err.message);
 
-    expect(outcome).toMatch(/the database did not answer.*archived again, as it was before/);
+    expect(outcome).toContain("the database did not answer");
     expect(rows).toEqual([archived(), second]);
   });
 
-  it("names both reasons when a record cannot be made live and the other cannot be archived again", async () => {
+  it("names both reasons when a record cannot be made live and the one before it cannot be archived again", async () => {
     rows = [archived(), { ...archived(), id: "iext_second", version: "0.9.0" }];
     undo.failsWith = new Error("store down");
     const { transitionExtensionLifecycle } = await import("../lifecycle-primitive");
@@ -528,17 +510,6 @@ describe("a registry install over an archived row of the same package", () => {
     const outcome = await extensionRegistry.install("agent", newer, actor).then(() => "done", (err: Error) => err.message);
 
     expect(outcome).toMatch(/the database did not answer.*'iext_archived'.*could not be archived again \(store down\)/);
-  });
-
-  it("keeps an error of the handler whose message cannot be extended", async () => {
-    undo.changedMeanwhile = true;
-    pipelineAnswers({ finalized: true, activated: true });
-    const handler = makeHandler("agent");
-    const timeout = new DOMException("the request took too long", "TimeoutError");
-    vi.mocked(handler.install).mockRejectedValueOnce(timeout);
-    extensionRegistry.register(handler);
-
-    expect(await extensionRegistry.install("agent", newer, actor).catch((err: unknown) => err)).toBe(timeout);
   });
 
   it("does not call the earlier record a placeholder to remove when it cannot be archived again", async () => {

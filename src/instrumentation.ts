@@ -3,7 +3,7 @@
  *
  * Next.js loads this file (compiled to .next/dev/server/instrumentation.js)
  * for BOTH the Node.js and Edge runtimes. All Node.js-specific startup logic
- * (crash handlers, DB warmup, usage event subscriber, LiteLLM weekly sync,
+ * (crash handlers, DB warmup, usage event subscriber, weekly price list sync,
  * encryption-key bootstrap, etc.) lives in `src/instrumentation.node.ts`. We delegate to it
  * via a DYNAMIC import gated on `process.env.NEXT_RUNTIME === "nodejs"`.
  *

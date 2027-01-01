@@ -13,12 +13,8 @@ const sources = readdirSync(src, { recursive: true, withFileTypes: true })
 
 // These functions serve other callers. Assert below that no code here calls them, their own bodies included.
 const outside = new Set([
-  "scanOasForUntrustedUrls", "scanOasForLlmBridgeWiring",
-  "checkPacklist", "checkHygiene", "applyConnectorKnownFindingsFloor",
+  "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
-  "scanApiNodePlaceholderInputsParity", "scanForJsTernaryPlaceholders", "scanForFloatPropertyIntegerDefault",
-  "scanAgentRunIdPropagation", "scanEndNodeOutputSources",
-  "scanForCinatraLlmInSource", "scanForToolboxIdsInSource", "scanForStepToolDeclarations",
 ]);
 
 function check(condition, node) {
@@ -46,6 +42,22 @@ function collectIds(program) {
       ? checker.getShorthandAssignmentValueSymbol(node.parent)
       : checker.getSymbolAtLocation(node);
     return symbol?.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  }
+
+  /** The fields of a frozen object of texts, from a use of one of them. */
+  function frozenFields(node) {
+    const init = binding(node.expression)?.valueDeclaration?.initializer;
+    check(init && ts.isCallExpression(init) && init.expression.getText() === "Object.freeze" &&
+      ts.isObjectLiteralExpression(init.arguments[0]), node);
+    const fields = init.arguments[0].properties;
+    check(fields.every((p) => ts.isPropertyAssignment(p) && ts.isStringLiteralLike(p.initializer)), init);
+    check(new Set(fields.map((p) => p.name.text)).size === fields.length, init);
+    return fields;
+  }
+  function frozenText(node) {
+    const field = frozenFields(node).find((p) => p.name.text === node.name.text);
+    check(field, node);
+    return field.initializer;
   }
 
   const refs = new Map();
@@ -104,8 +116,10 @@ function collectIds(program) {
         if (["severity", "message", "location", "source"].every((key) => keys.includes(key))) {
           const code = node.properties.find((p) => p.name?.text === "code");
           if (code) {
-            check(ts.isPropertyAssignment(code) && ts.isStringLiteralLike(code.initializer), code);
-            flowCodes.add(code.initializer.text);
+            check(ts.isPropertyAssignment(code), code);
+            const written = ts.isPropertyAccessExpression(code.initializer) ? frozenText(code.initializer) : code.initializer;
+            check(ts.isStringLiteralLike(written), code);
+            flowCodes.add(written.text);
           }
         }
       });
@@ -163,10 +177,11 @@ function collectIds(program) {
     } else if (ts.isTemplateExpression(node)) {
       // The runner turns the tarball reader's error code into a rule id.
       const [span] = node.templateSpans;
-      const guard = ts.findAncestor(node, ts.isIfStatement);
+      const guard = ts.findAncestor(node, ts.isCatchClause)?.block.statements[0];
       check(node.head.text === "archive." && node.templateSpans.length === 1 && !span.literal.text &&
-        span.expression.getText() === 'read(error, "code")' &&
-        guard?.expression.getText() === 'read(error, "name") === "TarballError"' && archiveErrors.length, node);
+        span.expression.getText() === "error.code" && guard && ts.isIfStatement(guard) &&
+        guard.expression.getText() === "!(error instanceof TarballError)" &&
+        guard.thenStatement.getText() === "throw error;" && archiveErrors.length, node);
       for (const creation of archiveErrors) {
         const code = creation.arguments?.[0];
         check(code && ts.isStringLiteralLike(code) && code.text.trim(), creation);
@@ -176,20 +191,13 @@ function collectIds(program) {
       resolve(node.whenTrue);
       resolve(node.whenFalse);
     } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const init = binding(node.expression)?.valueDeclaration?.initializer;
-      check(init && ts.isCallExpression(init) && init.expression.getText() === "Object.freeze" &&
-        ts.isObjectLiteralExpression(init.arguments[0]), node);
-      const fields = init.arguments[0].properties;
-      check(fields.every((p) => ts.isPropertyAssignment(p) && ts.isStringLiteralLike(p.initializer)), init);
-      check(new Set(fields.map((p) => p.name.text)).size === fields.length, init);
       if (ts.isElementAccessExpression(node)) {
+        const fields = frozenFields(node);
         check(node.getText() === "AGENT_FLOW_RULES[f.code]", node);
         expect(fields.map((p) => p.name.text).sort()).toEqual([...flowCodes].sort());
         for (const p of fields) resolve(p.initializer);
       } else {
-        const field = fields.find((p) => p.name.text === node.name.text);
-        check(field, node);
-        resolve(field.initializer);
+        resolve(frozenText(node));
       }
     } else if (ts.isIdentifier(node)) {
       const decl = binding(node)?.valueDeclaration;
@@ -287,16 +295,16 @@ it("lists as serving other callers only functions that stand in the package", ()
 });
 
 it.each([
-  ["another listed one", "scanForToolboxIdsInSource(document);", "", true],
-  ["code that is not listed", "", "export const read = (document) => scanForToolboxIdsInSource(document);", true],
-  ["none but itself", "scanForCinatraLlmInSource(document);", "", false],
+  ["another listed one", "partitionAgainstBaseline(document);", "", true],
+  ["code that is not listed", "", "export const read = (document) => partitionAgainstBaseline(document);", true],
+  ["none but itself", "staleKnownFinding(document);", "", false],
 ])("sees a call of a listed function from %s", (_name, inListed, elsewhere, refused) => {
   const collect = () => collectExample({ "example.mjs": `
-    export function scanForCinatraLlmInSource(document) { ${inListed} return []; }
-    export function scanForToolboxIdsInSource(document) { return []; }
+    export function staleKnownFinding(document) { ${inListed} return []; }
+    export function partitionAgainstBaseline(document) { return []; }
     ${elsewhere}
   ` });
-  if (refused) expect(collect).toThrow("scanForToolboxIdsInSource");
+  if (refused) expect(collect).toThrow("partitionAgainstBaseline");
   else expect(collect()).toEqual(new Set());
 });
 
@@ -332,7 +340,7 @@ it("requires a separate id for every tarball refusal and rejects unknown codes",
     `,
     "run-check.mjs": [
       'const oneError = (rule, message) => ({ rule, severity: "error", message });',
-      'if (read(error, "name") === "TarballError") oneError(`archive.${read(error, "code")}`, message);',
+      'try { read(); } catch (error) { if (!(error instanceof TarballError)) throw error; oneError(`archive.${error.code}`, message); }',
       'oneError("check.failed", message);',
     ].join("\n"),
   });

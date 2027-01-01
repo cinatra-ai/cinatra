@@ -211,7 +211,7 @@ function embeddedIPv4(b) {
  * multicast, reserved/discard, documentation), plus the v4-in-v6 wrapper forms,
  * which are unwrapped and re-checked against the IPv4 list rather than trusted.
  * `packages/webhooks/src/egress-guard.ts` classifies a comparable set for the
- * webhook sender and is the closest in-repo reference; this file cannot import
+ * page capture and is the closest in-repo reference; this file cannot import
  * it (the gateway is dependency-free CommonJS by design — see the module
  * header), so the parity is asserted by the unit suite instead of shared at
  * runtime. The two are not identical: the rules below are narrower where that

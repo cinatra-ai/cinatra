@@ -3,6 +3,8 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { inputGateMountFindings } from "../../../extensions/check/src/agent-flow-runtime.mjs";
+import { unsatisfiableHiddenInputFindings } from "../../../extensions/check/src/agent-flow-inputs.mjs";
 import { scanOasForRuntimeInvariantFindings } from "../validate-oas-runtime-invariants";
 
 type Json = Record<string, unknown>;
@@ -53,9 +55,9 @@ const topicEdge = edge("start", "topic", "call", "topic");
 
 // The complete sentences, as an author reads them.
 const notDeclared = (name: string) =>
-  `ApiNode "call" references {{ ${name} }} via url/data/query_params/headers but does not declare ["${name}"] in inputs[]. pyagentspec will reject this at mount: "received a property titled '<name>' but expected only properties with the titles: [...]". Either add the missing input(s) to the ApiNode inputs[], or remove the unmatched {{ ... }} placeholder(s) from the template body. (Filtered placeholders like {{ x | tojson }} are invisible to pyagentspec's regex — use a {# pyagentspec-input-hint: {{ name }} #} comment sentinel to expose the names while preserving the filter; see docs/developing-agents.md.)`;
+  `ApiNode "call" references {{ ${name} }} via url/http_method/api_spec_uri/data/query_params/headers but does not declare ["${name}"] in inputs[]. pyagentspec will reject this at mount: "received a property titled '<name>' but expected only properties with the titles: [...]". Either add the missing input(s) to the ApiNode inputs[], or remove the unmatched {{ ... }} placeholder(s) from the template body. (Filtered placeholders like {{ x | tojson }} are invisible to pyagentspec's regex — use a {# pyagentspec-input-hint: {{ name }} #} comment sentinel to expose the names while preserving the filter; see docs/developing-agents.md.)`;
 const noWay = (flowInputs: string, startInputs: string) =>
-  `ApiNode "call" agent_run_id DataFlowEdge does not resolve to a StartNode output backed by a matching Flow input. The DFE must source from the StartNode (component_ref="start") with source_output "cinatra_run_id" (canonical email-outreach pattern) or "agent_run_id" (legacy variant), and that name must appear in BOTH the Flow root inputs[] AND the StartNode inputs[]. Flow inputs: [${flowInputs}]. StartNode inputs: [${startInputs}].`;
+  `ApiNode "call" agent_run_id DataFlowEdge does not resolve to a StartNode output backed by a matching Flow input. The DFE must source from the StartNode (component_ref="start") with source_output "cinatra_run_id" (canonical email-outreach pattern) or "agent_run_id" (legacy variant), and that name must appear in BOTH the Flow root inputs[] AND the StartNode inputs[] (and its outputs[], where it declares them), with the StartNode in the nodes[] of the flow. Flow inputs: [${flowInputs}]. StartNode outputs: [${startInputs}].`;
 const noSource = (name: string) =>
   `EndNode declares output "${name}" but no DataFlowEdge sources it and no same-named Flow input is available via the StartNode. pyagentspec's Flow loader will reject this at mount with: "the flow requires the input descriptor ... because some step requires it but that is not available in the StartStep". Three fixes by preference: (a) wire an explicit DataFlowEdge from the upstream node that actually produces "${name}"; (b) declare "${name}" in Flow inputs + StartNode inputs and add a DataFlowEdge start.${name} → end.${name} for trivial pass-through; (c) if nothing produces the value, drop "${name}" from the EndNode outputs[] AND Flow outputs[]. See docs/developing-agents.md.`;
 const NOT_IN_THE_TEMPLATE =
@@ -63,7 +65,7 @@ const NOT_IN_THE_TEMPLATE =
 const JAVASCRIPT_CONDITION =
   "Found JS-style ternary inside Jinja placeholder at $.description: \"{{ topic ? 'a' : 'b' }}\". This is broken twice — (a) Jinja conditional syntax uses {{ a if cond else b }}, not the JS `? :` form, so rendering raises a TemplateSyntaxError at runtime; (b) the names inside the ternary are invisible to pyagentspec's placeholder regex, so inputs declared in inputs[] will look \"extra\" and pyagentspec will reject the ApiNode at mount. Rewrite as {{ ' Title: ' + title if title else '' }} and (if the variable is still declared in inputs[]) add a {# pyagentspec-input-hint: {{ name }} #} comment sentinel. See docs/developing-agents.md.";
 const WHOLE_NUMBER =
-  "Property \"score\" at $.outputs[0] declares \"type\":\"number\" with an integer literal default (3). pyagentspec maps \"type\":\"number\" to FloatProperty, and constructing FloatProperty(default_value=3) with an integer literal raises \"Error when initializing: FloatProperty(...)\" at mount. Change \"type\":\"integer\" (preferred when the field semantically holds a count), or supply a float default (e.g. 3.0). Applies to inputs[], outputs[], EndNode passthroughs, and ApiNode inputs/outputs equally — a single missed location is enough to fail the mount. See docs/developing-agents.md.";
+  "Property \"score\" at $.outputs[0] declares \"type\":\"number\" with an integer literal default (3). pyagentspec maps \"type\":\"number\" to FloatProperty, and constructing FloatProperty(default_value=3) with an integer literal raises \"Error when initializing: FloatProperty(...)\" at mount. Change \"type\":\"integer\" (preferred when the field semantically holds a count), or supply a default with a fraction (e.g. 0.5). Applies to inputs[], outputs[], EndNode passthroughs, and ApiNode inputs/outputs equally — a single missed location is enough to fail the mount. See docs/developing-agents.md.";
 const RUN_NOT_DECLARED =
   "ApiNode \"call\" references {{ agent_run_id }} in its template body but does not declare \"agent_run_id\" in inputs[]. pyagentspec will reject this at mount with the same \"expected only properties with the titles: [...]\" error as a normal parity break (OAS-RUNTIME-001). Add { \"title\": \"agent_run_id\", \"type\": \"string\" } to the ApiNode inputs[], and ensure a DataFlowEdge sources it from the StartNode (canonical pattern uses start.cinatra_run_id → call.agent_run_id; any bundled flow agent's cinatra/oas.json shows the shape).";
 const RUN_WITHOUT_EDGE =
@@ -113,7 +115,7 @@ const CASES: Array<[string, Json, unknown[]]> = [
     flow({ end: [text("topic"), text("answer")] }),
     [says("OAS-RUNTIME-005", '$referenced_components.end (Flow "made-up-flow")', noSource("answer"))],
   ],
-  ["nothing when an edge gives the output", flow({ end: [text("answer")], edges: [topicEdge, edge("start", "cinatra_run_id", "call", "agent_run_id"), edge("call", "body", "end", "answer")] }), []],
+  ["nothing when an edge gives the output", flow({ call: { outputs: [text("body")] }, end: [text("answer")], edges: [topicEdge, edge("start", "cinatra_run_id", "call", "agent_run_id"), edge("call", "body", "end", "answer")] }), []],
   [
     "an output that the flow takes and the start node does not",
     flow({ inputs: [text("topic"), text("cinatra_run_id"), text("tone")], start: [text("topic"), text("cinatra_run_id")], end: [text("tone")] }),
@@ -168,5 +170,51 @@ describe("the runtime rules OAS-RUNTIME-001 to 005", () => {
       ];
       expect(findings, name).toStrictEqual(expected);
     }
+  });
+});
+
+describe("the hidden inputs of a flow (OAS-RUNTIME-014), read in the check package", () => {
+  const read = (more: Json, inputs: Json[]) => ({ flowId: "made-up-flow", flowInputTitles: inputs.map((i) => i.title as string), flowInputDefaults: new Set<string>(), startHidden: inputs.map((i) => i.title as string), ...more });
+  const titles = (more: Json, exempt: (title: string) => boolean = () => false) =>
+    unsatisfiableHiddenInputFindings(read(more, [text("secret"), text("cinatra_run_id"), text("agent_run_id")]), "made-up-agent", exempt).map((f) => [f.code, f.location]);
+  const SECRET = [["OAS-RUNTIME-014", 'inputs[] "secret" (Flow "made-up-flow")']];
+
+  // red-first-expect: is not a function
+  it("finds a hidden input that nothing can supply", () => {
+    expect(titles({})).toEqual(SECRET);
+  });
+
+  // red-first-expect: is not a function
+  it("is fine with a default, with an input the platform fills and with one the caller exempts", () => {
+    expect(titles({ flowInputDefaults: new Set(["secret"]) })).toEqual([]);
+    expect(titles({}, (title) => title === "secret")).toEqual([]);
+    expect(titles({ startHidden: ["cinatra_run_id", "agent_run_id"] })).toEqual([]);
+  });
+});
+
+describe("an input gate of a flow (OAS-RUNTIME-013), read in the check package", () => {
+  const gate = (more: Json) => inputGateMountFindings({ component_type: "InputMessageNode", id: "ask", ...more });
+
+  // red-first-expect: is not a function
+  it("finds nothing in a gate with one text output and plain input names", () => {
+    expect(gate({ inputs: [text("topic")], outputs: [text("answer")] })).toEqual([]);
+  });
+
+  // red-first-expect: is not a function
+  it("finds a gate with two outputs and one that is authored as the plugin form", () => {
+    expect(gate({ outputs: [text("a"), text("b")] }).map((f) => [f.code, f.location])).toEqual([["OAS-RUNTIME-013", "$"]]);
+    expect(inputGateMountFindings({ component_type: "PluginInputMessageNode", name: "ask" }).map((f) => f.code)).toEqual(["OAS-RUNTIME-013"]);
+  });
+});
+
+describe("the declaration of an optional step, read in the check package", () => {
+  // red-first-expect: agent-flow-optional.mjs
+  it("reads a whole declaration and says what is wrong with another", async () => {
+    const { readOptionalStepShape } = await import("../../../extensions/check/src/agent-flow-optional.mjs");
+    expect(readOptionalStepShape({ tolerates: ["reported_failure", "could_not_run"], defaults: {} })).toEqual({
+      ok: true,
+      value: { tolerates: ["could_not_run", "reported_failure"], defaults: {} },
+    });
+    expect(readOptionalStepShape({ tolerates: ["reported_failure"], defaults: {} })).toEqual({ ok: false, reason: "does not list could_not_run in tolerates" });
   });
 });

@@ -326,7 +326,6 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       // cinatra#2928 — the coordinator releases a parked run through its
       // advance entry, and states the moment before the run moves.
       "packages/agents/src/lifecycle-coordinator.ts",
-      "packages/agents/src/actions.ts",
       "packages/agents/src/execution.ts",
       "packages/agents/src/index.ts",
       "packages/agents/src/run-resume-under-claim.ts",
@@ -1368,7 +1367,7 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     // Same family/axis as its siblings above: same table, same nullable org
     // axis, same 1939 exemption. It writes exactly ONE column pair on a row
     // whose ownership + org are re-asserted in the statement's WHERE clause.
-    module: "src/lib/assistant-thread-store.ts",
+    module: "src/lib/assistant-thread-snapshot.ts",
     exportName: "repairImplicitDefaultThreadBinding",
     capability: "content.write",
     orgIdExtractor: "thread row's org_id (binding repair, re-asserted in the UPDATE predicate)",
@@ -1392,6 +1391,24 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     // outrun it.
     module: "src/lib/assistant-thread-store.ts",
     exportName: "bindThreadContainerIfUnbound",
+    capability: "content.write",
+    orgIdExtractor: "thread row's org_id (container bind, re-asserted in the UPDATE predicate)",
+    storageReferences: ["assistant_threads"],
+    cascadeOwnership: "inert-history",
+    importBanned: false,
+    importBanExemption: {
+      issue: 1939,
+      reason:
+        "org axis is nullable by design (ambient threads) — converts with the chat-thread family ruling",
+    },
+  },
+  {
+    // cinatra#7877: the same conditional bind as a STATEMENT, which the save of a chat
+    // (`upsertChatThreadInDatabase`) runs in its own transaction. The conditions of its
+    // sibling above stand in the same WHERE clause: an unbound chat of this person, without
+    // a team, and without an organization or in the one the person acts in.
+    module: "src/lib/assistant-thread-store.ts",
+    exportName: "buildThreadHomeQuery",
     capability: "content.write",
     orgIdExtractor: "thread row's org_id (container bind, re-asserted in the UPDATE predicate)",
     storageReferences: ["assistant_threads"],
@@ -1459,6 +1476,20 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
     capability: "content.write",
     orgIdExtractor: "thread row's org_id (turn INSERT keyed by thread id)",
     storageReferences: ["assistant_turns"],
+    cascadeOwnership: "inert-history",
+    importBanned: false,
+    importBanExemption: {
+      issue: 1939,
+      reason:
+        "org axis is nullable by design (ambient threads) — converts with the chat-thread family ruling",
+    },
+  },
+  {
+    module: "src/lib/assistant-thread-store.ts",
+    exportName: "answerWaitingMention",
+    capability: "content.write",
+    orgIdExtractor: "thread row's org_id (the answer is keyed by thread id and the waiting mark of its message)",
+    storageReferences: ["assistant_threads", "assistant_turns"],
     cascadeOwnership: "inert-history",
     importBanned: false,
     importBanExemption: {

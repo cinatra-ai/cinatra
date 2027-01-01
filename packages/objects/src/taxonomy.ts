@@ -169,29 +169,13 @@ export function assertDomainNamespacedTypeId(id: string): void {
 // entry here fails the consistency check. Dynamic `@cinatra-ai/dynamic:*` types
 // are NOT listed (they live in the surface inventory with a disposition until
 // promoted or retired).
-// NOTE: asset namespace renames `asset-blog`→`assets`; campaign types promote
-// to `@cinatra-ai/campaigns:*`. This map reflects the current static surface
-// and locks the vocabulary, not future renames.
+// NOTE: campaign types promote to `@cinatra-ai/campaigns:*`. This map reflects
+// the current static surface and locks the vocabulary, not future renames.
 // ---------------------------------------------------------------------------
 
 export const OBJECT_TYPE_FAMILY = {
   "@cinatra-ai/entity-contacts:contact": "entity",
   "@cinatra-ai/entity-accounts:account": "entity",
-  // The blog domain is modeled as canonical first-class objects at the
-  // `@cinatra-ai/assets:*` namespace: project → idea → post via `parent_id`.
-  // These supersede the legacy `@cinatra-ai/asset-blog:*` shadow types below.
-  // The legacy entries stay registered through transition and are removed once
-  // the source-of-truth flip + live parity verify complete.
-  "@cinatra-ai/assets:blog-project": "asset",
-  "@cinatra-ai/assets:blog-idea": "asset",
-  "@cinatra-ai/assets:blog-post": "asset",
-  // The legacy @cinatra-ai/asset-blog:{blog-post-idea,blog-post,saved-media}
-  // types were removed. Live shadow rows were re-typed to
-  // @cinatra-ai/assets:* in place; no @cinatra-ai/asset-blog:* rows remain in
-  // cinatra.objects. The legacy LEGACY_ASSET_BLOG_TYPES const in
-  // src/lib/blog/integration/asset-blog-backfill.ts is preserved (decoupled
-  // from this taxonomy) so the one-shot backfill stays runnable for any
-  // disaster-recovery / re-migration scenario.
   "@cinatra-ai/lists:list": "list",
   "@cinatra-ai/agent-builder:agent-template": "agent",
   "@cinatra-ai/artifact:object": "artifact",
