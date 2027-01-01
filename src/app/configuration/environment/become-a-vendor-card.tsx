@@ -36,7 +36,7 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { TraderQuestionField, type TraderAnswer } from "@/components/trader-question";
 
-import type { InstanceIdentity } from "@/lib/instance-identity-store";
+import type { VendorCardIdentity } from "./card-identity";
 import { applyVendorApplicationAction } from "./vendor-application-actions";
 
 /**
@@ -64,7 +64,7 @@ export function BecomeAVendorCard({
   termsUrl,
   priorRejectionReason,
 }: {
-  identity: InstanceIdentity;
+  identity: VendorCardIdentity;
   termsVersion: string;
   termsDigest: string;
   termsUrl: string;

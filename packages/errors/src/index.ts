@@ -60,6 +60,193 @@ function resolveDsn(): string | undefined {
   return process.env.SENTRY_DSN || process.env.NEXT_PUBLIC_SENTRY_DSN;
 }
 
+/**
+ * The one path of this instance that takes the answer of the marketplace
+ * (marketplace#519). Its query holds a one-time code.
+ */
+export const MARKETPLACE_CALLBACK_PATH = "/configuration/marketplace/connect/callback";
+
+/**
+ * `code` and `state` together are the answer of a sign-in: the code works once
+ * and is nobody's to read. Where a text holds a query with both, or an object or
+ * a list of pairs has both keys, their values are not kept.
+ * A `code` or a `state` that stands alone is not masked; without the stored
+ * request neither can be used. The code is exchanged only together with the
+ * verifier stored on the server; a state counts only for the session that
+ * started the request, which a callback that passes the checks uses up.
+ * A parameter name written in percent form is not recognised. A pair in a JSON
+ * text is recognised only where an error report parses that text anyway: in its
+ * request data, extra and breadcrumb data. A JSON text elsewhere or inside
+ * another text, and a pair in another encoding, are not recognised.
+ */
+const WORD = /[^\s"'<>#]+/g;
+// A value ends at the first character that cannot stand unescaped in a query
+// value, because each can close the JSON, HTML or text around it: `&`, a
+// backslash, a backtick and a brace here, and `#`, a quote, an angle bracket and
+// white space where the words end.
+const VALUE_OF_PAIR = /((?:^|[?&])(?:code|state)=)[^&\\`{}]*/g;
+const hasParameter = (word: string, name: "code" | "state") => new RegExp(`(?:^|[?&])${name}=`).test(word);
+const isBoth = (names: unknown[]) => names.includes("code") && names.includes("state");
+const isPair = (entry: unknown): entry is [string, unknown] =>
+  Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string";
+
+/** An array or a plain object (of any realm), not an instance of a class. */
+function isData(value: object): boolean {
+  const prototype = Object.getPrototypeOf(value) as object | null;
+  return Array.isArray(value) || prototype === null || Object.getPrototypeOf(prototype) === null;
+}
+
+/**
+ * The places of a report the one walk treats apart. In `body` (request data,
+ * extra, breadcrumb data) a secret key's value is redacted and a JSON text is
+ * read; `report`, `request`, `crumbs`, `crumb` and `fields` only lead there or
+ * hold what the filter reads afterwards; `other` is all the rest.
+ */
+type Place = "report" | "request" | "crumbs" | "crumb" | "fields" | "body" | "other";
+
+function placeOf(parent: Place, key: string): Place {
+  if (parent === "body") return "body";
+  if (parent === "crumbs") return "crumb";
+  if (parent === "crumb") return key === "data" ? "body" : "other";
+  if (parent === "request") return key === "data" ? "body" : key === "headers" ? "fields" : "other";
+  if (parent !== "report") return "other";
+  if (key === "request") return "request";
+  if (key === "extra") return "body";
+  if (key === "breadcrumbs") return "crumbs";
+  return key === "user" ? "fields" : "other";
+}
+
+const define = (target: object, key: string, value: unknown) =>
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+
+/**
+ * The filter returns a masked copy and never writes to what it was given.
+ * Plain objects and arrays are copied, however deep; everything else (a Date, an
+ * Error, a Map, an instance of a class) is carried over as it is, except in the
+ * places where secret keys are redacted and where the filter reads fields
+ * afterwards (request headers, user): there any object is copied by its own
+ * fields. Circles and shared parts stay as they are. A getter is read once at
+ * most. What cannot be read or masked is left out or filtered; it never stops
+ * the report and never lets it out unmasked.
+ * A Sentry event (`sentryEvent`) also holds the SDK's live scope and client
+ * under its own `sdkProcessingMetadata`, which is dropped before it is sent:
+ * that one property of the event is carried over as it is.
+ */
+function maskedCopy<T>(value: T, place: Place, sentryEvent = false): T {
+  const copies = new Map<Place, Map<object, object>>();
+  // Filled from a list, not by recursion: no depth is too much for it.
+  const open: [source: object, copy: object, place: Place][] = [];
+  const lists: unknown[][] = [];
+  // What each property of each object gave, so that it is read once however many
+  // places hold the object. One that threw gave nothing.
+  const given = new Map<object, Map<string, { value: unknown } | null>>();
+  const read = (source: object, key: string) => {
+    const known = given.get(source) ?? new Map<string, { value: unknown } | null>();
+    given.set(source, known);
+    if (!known.has(key)) {
+      try {
+        known.set(key, { value: (source as Record<string, unknown>)[key] });
+      } catch {
+        known.set(key, null);
+      }
+    }
+    return known.get(key);
+  };
+
+  const take = (entry: unknown, at: Place): unknown => {
+    if (typeof entry === "string") return maskedText(entry, at);
+    if (typeof entry !== "object" || entry === null) return entry;
+    try {
+      if (at === "other" && !isData(entry)) return entry;
+      const made = copies.get(at) ?? new Map<object, object>();
+      copies.set(at, made);
+      let copy = made.get(entry);
+      if (!copy) {
+        copy = Array.isArray(entry) ? new Array(entry.length) : {};
+        made.set(entry, copy);
+        open.push([entry, copy, at]);
+        if (Array.isArray(copy)) lists.push(copy);
+      }
+      return copy;
+    } catch {
+      return REDACTED_PLACEHOLDER;
+    }
+  };
+
+  const root = take(value, place);
+  for (let next = 0; next < open.length; next += 1) {
+    const [source, copy, at] = open[next];
+    let keys: string[];
+    try {
+      keys = Object.keys(source);
+    } catch {
+      continue;
+    }
+    for (const key of keys) {
+      try {
+        if (at === "body" && SENTRY_REDACTED_BODY_KEYS.has(key.toLowerCase())) {
+          define(copy, key, REDACTED_PLACEHOLDER);
+          continue;
+        }
+        const property = read(source, key);
+        if (!property) continue; // Left out.
+        const kept = sentryEvent && source === value && key === "sdkProcessingMetadata";
+        define(copy, key, kept ? property.value : take(property.value, placeOf(at, key)));
+      } catch {
+        // Left out.
+      }
+    }
+    if (!Array.isArray(copy) && isBoth(keys)) {
+      define(copy, "code", REDACTED_PLACEHOLDER);
+      define(copy, "state", REDACTED_PLACEHOLDER);
+    }
+  }
+  // A list of pairs is known only when all its pairs are filled.
+  for (const list of lists) {
+    if (!list.every(isPair) || !isBoth(list.map(([name]) => name))) continue;
+    // By `forEach`, which passes over an empty slot as `every` does.
+    list.forEach((pair) => {
+      if (pair[0] === "code" || pair[0] === "state") pair[1] = REDACTED_PLACEHOLDER;
+    });
+  }
+  return root as T;
+}
+
+/**
+ * A text with the values of a pair taken out of each query it holds. In `body`
+ * a JSON text is read and written back masked.
+ */
+function maskedText(text: string, place: Place): string {
+  const masked = text.replace(WORD, (word) =>
+    hasParameter(word, "code") && hasParameter(word, "state")
+      ? word.replace(VALUE_OF_PAIR, `$1${REDACTED_PLACEHOLDER}`)
+      : word,
+  );
+  if (place !== "body") return masked;
+  const trimmed = masked.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return masked;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return masked;
+  }
+  try {
+    return JSON.stringify(maskedCopy(parsed, "body"));
+  } catch {
+    return REDACTED_PLACEHOLDER;
+  }
+}
+
+/**
+ * A masked copy of a telemetry record (a span's name, attributes and events, a
+ * Sentry event) with the values of such a pair taken out. The filter returns a
+ * masked copy and never writes to what it was given.
+ */
+export function withoutCodeAndState<T>(value: T, sentryEvent = false): T {
+  return maskedCopy(value, "other", sentryEvent);
+}
+
 export function buildSentryClientOptions(
   args: { runtime: SentryClientRuntime },
 ): SentryClientOptions {
@@ -85,6 +272,8 @@ export function buildSentryClientOptions(
     tracesSampleRate,
     sendDefaultPii: false,
     beforeSend: beforeSendFilter,
+    // Sentry passes a hint as a second argument; it is not this function's.
+    beforeSendTransaction: (event: unknown) => withoutCodeAndState(event, true),
     beforeBreadcrumb: beforeBreadcrumbFilter,
   };
 
@@ -124,7 +313,10 @@ type SentryEvent = {
   }>;
 };
 
-export function beforeSendFilter<T extends SentryEvent>(event: T): T {
+export function beforeSendFilter<T extends SentryEvent>(given: T): T {
+  // Request data, extra and breadcrumb data are redacted by this walk; what
+  // follows writes to the copy only.
+  const event = maskedCopy(given, "report", true);
   if (event.request) {
     if (event.request.headers) {
       event.request.headers = redactObject(
@@ -135,12 +327,6 @@ export function beforeSendFilter<T extends SentryEvent>(event: T): T {
     if (event.request.cookies) {
       event.request.cookies = REDACTED_PLACEHOLDER;
     }
-    if (event.request.data !== undefined && event.request.data !== null) {
-      event.request.data = redactValue(event.request.data);
-    }
-  }
-  if (event.extra) {
-    event.extra = redactValue(event.extra) as Record<string, unknown>;
   }
   if (event.user) {
     // Keep Sentry's identification fields; drop anything else as a safety net.
@@ -153,27 +339,13 @@ export function beforeSendFilter<T extends SentryEvent>(event: T): T {
     }
     event.user = sanitized;
   }
-  if (Array.isArray(event.breadcrumbs)) {
-    event.breadcrumbs = event.breadcrumbs.map((b) => {
-      if (b.data) {
-        return { ...b, data: redactValue(b.data) as Record<string, unknown> };
-      }
-      return b;
-    });
-  }
   return event;
 }
 
 export function beforeBreadcrumbFilter<T extends { data?: unknown }>(
   breadcrumb: T,
 ): T {
-  if (breadcrumb.data !== undefined && breadcrumb.data !== null) {
-    return {
-      ...breadcrumb,
-      data: redactValue(breadcrumb.data),
-    };
-  }
-  return breadcrumb;
+  return maskedCopy(breadcrumb, "crumb");
 }
 
 function redactObject(
@@ -191,58 +363,10 @@ function redactObject(
   return out;
 }
 
-/**
- * Redact a value of any shape.
- *
- * Plain objects and arrays are walked recursively. Strings that look like
- * JSON ({...} or [...]) are parsed, redacted, and re-stringified — Cinatra's
- * API surface is JSON-heavy and Sentry sometimes captures raw bodies as
- * already-stringified payloads.
- *
+/*
  * URLSearchParams / FormData / Buffer never reach Sentry's event payload as
  * non-redacted plain objects; they would be serialised by the integration
- * before this hook runs. If a future integration ever surfaces them, they
- * pass through unchanged for now — the explicit gap is documented in
- * https://docs.cinatra.ai/guides/hosting/error-reporting/.
+ * before this hook runs. If a future integration ever surfaces them in the
+ * redacted places, they are copied by their own fields: the explicit gap is
+ * documented in https://docs.cinatra.ai/guides/hosting/error-reporting/.
  */
-function redactValue(value: unknown, depth = 0): unknown {
-  if (depth > 8) return value;
-  if (value === null || value === undefined) return value;
-  if (Array.isArray(value)) {
-    return value.map((v) => redactValue(v, depth + 1));
-  }
-  if (typeof value === "string") {
-    return redactJsonLikeString(value, depth);
-  }
-  if (typeof value !== "object") return value;
-  const obj = value as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (SENTRY_REDACTED_BODY_KEYS.has(k.toLowerCase())) {
-      out[k] = REDACTED_PLACEHOLDER;
-      continue;
-    }
-    out[k] = redactValue(v, depth + 1);
-  }
-  return out;
-}
-
-function redactJsonLikeString(value: string, depth: number): string {
-  const trimmed = value.trim();
-  if (trimmed.length < 2) return value;
-  const first = trimmed.charCodeAt(0);
-  const looksLikeJson = first === 123 /* { */ || first === 91 /* [ */;
-  if (!looksLikeJson) return value;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return value;
-  }
-  const redacted = redactValue(parsed, depth + 1);
-  try {
-    return JSON.stringify(redacted);
-  } catch {
-    return value;
-  }
-}
