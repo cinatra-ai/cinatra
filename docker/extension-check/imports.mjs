@@ -35,7 +35,7 @@ process.on("exit", () => {
 const stopped = () => ({ state: "stopped-after-20-seconds", reason: `The check did not finish within ${RUN_TIME_LIMIT_MS / 1000} seconds.` });
 const couldNotRun = (reason) => ({ state: "could-not-run", reason });
 
-/** `{ state: "checked", findings }` of the import step over a package tarball, in the form of the rules, or a state without findings. */
+/** `{ state: "checked", findings, notRead?, notReadLeftOut? }` of the import step over a package tarball, in the form of the rules, or a state without findings. */
 export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.execPath }) {
   return new Promise((resolve) => {
     let folder;
@@ -81,7 +81,7 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
         if (late) return answer(stopped());
         if (code !== 0) return failed();
         try {
-          answer({ state: "checked", findings: JSON.parse(Buffer.concat(out).toString("utf8")) });
+          answer({ state: "checked", ...JSON.parse(Buffer.concat(out).toString("utf8")) });
         } catch {
           failed();
         }
@@ -100,10 +100,15 @@ const unread = (finding) => finding.rule === "check.package-unreadable" || findi
 export async function checkPackage({ bytes }, { run = runExtensionCheck, timeLimitMs = RUN_TIME_LIMIT_MS, temp, node } = {}) {
   const began = performance.now();
   const result = await run({ bytes });
-  if (result.state !== "checked" || result.findings.some(unread)) return result;
+  if (result.state !== "checked") return result;
+  if (result.findings.some(unread)) {
+    // The step does not run: a file that the common check cannot parse is listed as not read.
+    const notRead = result.findings.filter(({ rule, file }) => rule === "check.package-unreadable" && file).map(({ file, line = 1 }) => ({ file, line }));
+    return notRead.length ? { ...result, notRead } : result;
+  }
   const step = await importFindings(bytes, { timeMs: timeLimitMs - (performance.now() - began), temp, node });
   if (step.state !== "checked") return step;
   // Formatted once more, so that all stand in one order. One rule reads its file from `sourceFile`.
   const common = result.findings.map(({ message, ...finding }) => ({ ...finding, detail: message, sourceFile: finding.file }));
-  return { state: "checked", findings: formatFindings([...common, ...step.findings]) };
+  return { ...step, findings: formatFindings([...common, ...step.findings]) };
 }

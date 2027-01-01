@@ -7,16 +7,20 @@
 // leads. For that the files stand below the folder, each empty but the package.json ones,
 // the only content Node reads to answer. Code is read from the tarball, never from disk.
 //
-// Read: the start file (cinatra.serverEntry) and each file of the package that it reaches
-// by `import`, `export ... from`, `import x = require()`, `import()` and a require: `require()`,
-// `module.require()`, the helper that a build writes for the requires of a bundled CommonJS
-// library (`__require()`), and one that `createRequire` of node:module, also under another name,
-// makes for the
-// file itself, called directly or by its name. A require counts only where it loads: a module
-// has none of Node's own. Not followed yet: a require that is kept in a property or a list,
-// passed on, or assigned after its declaration. Not read: a name that is put together while the code runs; a require inside a `try`
-// that has a `catch` (an optional library); a name that is the code's own, also a require
-// that `createRequire` makes for another place; a type import.
+// Read: the start file (cinatra.serverEntry) and each file of the package that it reaches by the
+// forms of an allow-list: a static import, `export ... from`, `import()` with a plain text and
+// `require()` or `module.require()` with a plain text, where `require` is Node's or is made by
+// `createRequire` for the file itself. A plain `require()` of a library inside a `try` that has a
+// `catch` asks for an optional library; a type import loads nothing.
+//
+// Not read, and listed in the answer with file and line (`notRead`): every other place that names a
+// loader of Node, in code or as a text (a name that ends in `require`, `createRequire` or
+// `getBuiltinModule` or `mainModule`; Node's `module` beyond `module.exports`; `arguments` of a file; what the file
+// takes from node:module; a call that loads node:module); a data URL; a plain require that a function
+// or a class inside a `try` defers; a require inside a `try` that leads to code of the package, which is not
+// followed from there; a loader asked with a name that is put together while the code runs;
+// and a file that cannot be parsed. Such a place is never guessed. The name of a loader that is itself
+// put together is not seen. Reading more of these forms is the next stage.
 
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
@@ -31,13 +35,16 @@ import { TarballError } from "../../packages/extensions/check/src/tarball-error.
 
 // The answer of the service takes fewer.
 const FINDINGS_LIMIT = 1000;
+// The places that are not read and are listed; how many more there are, the answer counts.
+const NOT_READ_LIMIT = 200;
+// A name over which code reaches a loader of Node, and the module that makes loaders.
+const LOADER_NAME = /(?:require|getBuiltinModule|mainModule)[_\d]*$/i;
+const NODE_MODULE = new Set(["module", "node:module"]);
 // The files whose imports are read when an `import` reaches them. A `require` loads every file as
 // code but those of data and of machine code.
 const CODE_ENDINGS = new Set(["", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]);
 const TYPED_ENDINGS = new Set([".ts", ".mts", ".cts"]);
 const NO_CODE_ENDINGS = new Set([".json", ".node"]);
-// The module that has createRequire.
-const NODE_MODULE = new Set(["module", "node:module"]);
 // The names that Node gives the code of a CommonJS file.
 const COMMONJS_NAMES = ["exports", "require", "module", "__filename", "__dirname"];
 // The one file of a stand-in for a library that the installation brings.
@@ -58,59 +65,46 @@ function caught(ts, node) {
   return false;
 }
 
-/** Whether `node` is `import.meta.url`. */
-const isOwnUrl = (ts, node) => ts.isPropertyAccessExpression(node) && ts.isMetaProperty(node.expression) && node.expression.keywordToken === ts.SyntaxKind.ImportKeyword && node.name.text === "url";
-
-/** Whether `node` is a call with what may be the place of the file itself, as the require of a file is made. */
-function forThisFile(ts, node) {
-  const place = node && ts.isCallExpression(node) ? node.arguments[0] : undefined;
-  return Boolean(place) && (isOwnUrl(ts, place) || (ts.isIdentifier(place) && place.text === "__filename"));
-}
-
-/** The name by which the declaration takes `createRequire` from a module or an object, if it does. */
-const takenName = (ts, node) =>
-  ts.isImportSpecifier(node) || ts.isBindingElement(node) ? (node.propertyName ?? node.name).getText() : undefined;
-
-const unwrapped = (ts, node) => (ts.isParenthesizedExpression(node) ? unwrapped(ts, node.expression) : node);
-
-/** Whether the expression holds the words with which the helper of a build refuses a require. */
-const refusal = (ts, node) =>
-  (ts.isStringLiteralLike(node) && node.text.startsWith("Dynamic require of")) || Boolean(ts.forEachChild(node, (child) => refusal(ts, child) || undefined));
-
-/**
- * The function that the helper of a build is made from, if `declaration` is that helper: a call of
- * a function written there with one argument, a function whose own body throws that refusal.
- */
-function helperBody(ts, declaration) {
-  const value = ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name) ? declaration.initializer : undefined;
-  if (!value || !ts.isCallExpression(value) || value.arguments.length !== 1) return null;
-  const callee = unwrapped(ts, value.expression);
-  const fallback = unwrapped(ts, value.arguments[0]);
-  if (!(ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) || !ts.isFunctionExpression(fallback)) return null;
-  return fallback.body.statements.some((statement) => ts.isThrowStatement(statement) && refusal(ts, statement.expression)) ? fallback : null;
-}
-
-/** The first `require` that the helper reads. */
-function requireIn(ts, node) {
-  const open = [node];
-  while (open.length > 0) {
-    const next = open.pop();
-    if (ts.isIdentifier(next) && next.text === "require") return next;
-    const children = [];
-    ts.forEachChild(next, (child) => void children.push(child));
-    for (let index = children.length - 1; index >= 0; index -= 1) open.push(children[index]);
+/** Whether the `catch` that takes what `node` throws stands in the same function, so that it takes it. */
+function caughtAtOnce(ts, node) {
+  for (let at = node; at.parent; at = at.parent) {
+    // A function and a field of a class can run after the try has ended.
+    if (ts.isFunctionLike(at) || ts.isClassLike(at)) return false;
+    if (ts.isTryStatement(at.parent) && at.parent.tryBlock === at && at.parent.catchClause) return true;
   }
-  return null;
+  return false;
+}
+
+/** Whether `declaration` makes the require of Node for the file it stands in. */
+function ofNode(ts, declaration) {
+  const value = ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name) ? declaration.initializer : undefined;
+  if (value === undefined || !ts.isCallExpression(value) || !/createRequire/i.test(value.expression.getText())) return false;
+  const place = value.arguments[0]?.getText();
+  return place === "import.meta.url" || place === "__filename";
 }
 
 /**
- * The declarations that the code writes for the name at `node`, such as a parameter or an import.
+ * Whether the name at `node` is one that the code gives itself, such as a parameter or an import.
  * The binder of the parser says which declaration a name means.
  */
-function writtenFor(ts, checker, node) {
+function ownName(ts, checker, node) {
   const declarations = checker().getSymbolAtLocation(node)?.declarations ?? [];
   // `module` and `require` of a CommonJS file are declared by no statement of it.
-  return declarations.filter((declaration) => !ts.isSourceFile(declaration) && !ts.isIdentifier(declaration) && !ts.isPropertyAccessExpression(declaration) && !ts.isCallExpression(declaration));
+  const written = declarations.filter((declaration) => !ts.isSourceFile(declaration) && !ts.isIdentifier(declaration) && !ts.isPropertyAccessExpression(declaration) && !ts.isCallExpression(declaration));
+  return written.length > 0 && !written.every((declaration) => ofNode(ts, declaration));
+}
+
+/**
+ * Whether the code declares the name at `node`. The binder also takes `module.exports = x` of a
+ * CommonJS file as a declaration of `module`, which is none of the code's own.
+ */
+function declaredByCode(ts, checker, node) {
+  const declarations = checker().getSymbolAtLocation(node)?.declarations ?? [];
+  // A `var module` of a CommonJS file is the `module` of Node, whatever it is given.
+  const variable = (declaration) => ts.isVariableDeclaration(declaration) && Boolean(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped);
+  return declarations.some((declaration) => variable(declaration) || ts.isBindingElement(declaration) || ts.isParameter(declaration) ||
+    ts.isFunctionDeclaration(declaration) || ts.isFunctionExpression(declaration) || ts.isClassDeclaration(declaration) || ts.isImportClause(declaration) ||
+    ts.isImportSpecifier(declaration) || ts.isNamespaceImport(declaration) || ts.isImportEqualsDeclaration(declaration));
 }
 
 /** The type checker over one parsed file alone, made when it is first asked for. */
@@ -165,177 +159,151 @@ function inModuleScope(files, from) {
   }
 }
 
-/** Whether the statement makes its file a module. */
-function ofModule(ts, statement) {
-  if (ts.isImportDeclaration(statement)) return !statement.importClause?.isTypeOnly;
-  if (ts.isExportDeclaration(statement)) return !statement.isTypeOnly;
-  if (ts.isExportAssignment(statement)) return !statement.isExportEquals;
-  if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isImportEqualsDeclaration(statement)) return false;
-  if (ts.isVariableStatement(statement) && statement.declarationList.flags & (ts.NodeFlags.Const | ts.NodeFlags.Let)) {
-    if (statement.declarationList.declarations.some((declaration) => ts.isIdentifier(declaration.name) && COMMONJS_NAMES.includes(declaration.name.text))) return true;
+const isNodeModule = (ts, written) => Boolean(written) && ts.isStringLiteralLike(written) && NODE_MODULE.has(written.text);
+
+/** The names under which the file takes something from node:module. */
+function takenFromNodeModule(ts, sourceFile) {
+  const names = new Set();
+  for (const statement of sourceFile.statements) {
+    if (!ts.isImportDeclaration(statement) || statement.importClause?.isTypeOnly || !isNodeModule(ts, statement.moduleSpecifier)) continue;
+    const { name, namedBindings } = statement.importClause ?? {};
+    if (name) names.add(name.text);
+    if (namedBindings && ts.isNamespaceImport(namedBindings)) names.add(namedBindings.name.text);
+    else for (const element of namedBindings?.elements ?? []) if (!element.isTypeOnly) names.add(element.name.text);
   }
-  return Boolean(ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword));
+  return names;
 }
 
-function inFunction(ts, node) {
+/** Whether `node` stands in a type, which loads nothing. */
+function typed(ts, node) {
   for (let at = node.parent; at; at = at.parent) {
-    if (ts.isFunctionLike(at)) return true;
+    if (ts.isInterfaceDeclaration(at) || ts.isTypeAliasDeclaration(at) || (ts.isTypeNode(at) && !ts.isExpressionWithTypeArguments(at))) return true;
   }
   return false;
 }
 
-/** Whether `node` stands in a namespace or a module block, where no import loads. */
-function inModuleBlock(ts, node) {
-  for (let at = node.parent; at; at = at.parent) {
-    if (ts.isModuleDeclaration(at)) return true;
+/** Whether the object literal is a pattern that an assignment writes into. */
+function isPattern(ts, literal) {
+  for (let at = literal; at.parent; at = at.parent) {
+    const parent = at.parent;
+    if (ts.isBinaryExpression(parent)) return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.left === at;
+    if (ts.isForOfStatement(parent)) return parent.initializer === at;
+    if (!ts.isObjectLiteralExpression(parent) && !ts.isArrayLiteralExpression(parent) && !ts.isPropertyAssignment(parent)) return false;
   }
   return false;
 }
 
 /**
- * The imports that the file loads: `{ name, line, byRequire }`, in the order they stand.
- * `commonJs` says whether Node runs the file as CommonJS, or is undefined where its code decides.
+ * Whether code can reach something by the name: it is no key that a definition gives, no name of what
+ * node:module gives (the names under which the file takes it are followed) and in no type.
  */
-function importsOf(ts, sourceFile, commonJs) {
+function reaches(ts, node) {
+  const parent = node.parent;
+  const defines = ts.isPropertyDeclaration(parent) || ts.isPropertySignature(parent) || ts.isMethodDeclaration(parent) || ts.isMethodSignature(parent) ||
+    (ts.isPropertyAssignment(parent) && !isPattern(ts, parent.parent));
+  if (defines && parent.name === node) return false;
+  let of = parent;
+  while (of && !ts.isImportDeclaration(of)) of = of.parent;
+  return !(of && isNodeModule(ts, of.moduleSpecifier)) && !typed(ts, node);
+}
+
+const isMember = (ts, node) => ts.isPropertyAccessExpression(node.parent) && node.parent.name === node;
+
+/** Whether the node stands in the file itself, where `arguments` holds the require of a CommonJS file. */
+function ofFile(ts, node) {
+  for (let at = node.parent; at; at = at.parent) if (ts.isFunctionLike(at) && !ts.isArrowFunction(at)) return false;
+  return true;
+}
+
+/** Whether the name, or the text, names a loader. */
+function namesLoader(ts, node, taken) {
+  const { text } = node;
+  const named = (/^[$\w]+$/.test(text) && LOADER_NAME.test(text)) ||
+    (ts.isIdentifier(node) && !isMember(ts, node) && (taken.has(text) || (text === "arguments" && ofFile(ts, node))));
+  return named && reaches(ts, node);
+}
+
+/** Whether the identifier is `module` where more of it is reached than its exports and its require. */
+function holdsLoader(ts, node) {
+  if (node.text !== "module" || isMember(ts, node) || ts.isTypeOfExpression(node.parent) || !reaches(ts, node)) return false;
+  return !(ts.isPropertyAccessExpression(node.parent) && ["exports", "require"].includes(node.parent.name.text));
+}
+
+/**
+ * The imports that the file loads, `{ name, line, byRequire }` in the order they stand, and the lines
+ * that name a loader in a form that is not read.
+ */
+function importsOf(ts, sourceFile) {
   const found = [];
-  const take = (written, byRequire) => {
-    if (written && ts.isStringLiteralLike(written)) {
-      found.push({ name: written.text, byRequire, line: sourceFile.getLineAndCharacterOfPosition(written.getStart(sourceFile)).line + 1 });
-    }
+  const unread = new Set();
+  const lineOf = (node) => sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
+  const list = (node) => unread.add(lineOf(node));
+  const take = (written, byRequire, optional) => {
+    if (written && ts.isStringLiteralLike(written)) found.push({ name: written.text, byRequire, optional, line: lineOf(written) });
   };
+  const taken = takenFromNodeModule(ts, sourceFile);
+  // The names of loaders that stand in a form that is read.
+  const read = new Set();
+  const readName = (callee) => read.add(ts.isPropertyAccessExpression(callee) ? callee.name : callee);
   const checker = checkerOf(ts, sourceFile);
-  // The names under which the file has a require that it makes, or the helper of a build.
-  // What a name means where it is called, the binder says.
-  const loaders = new Set();
-  const helpers = new Set();
-  // Whether the file has syntax that only a module has, outside its statements of import and export.
-  let moduleSyntax = false;
-  // Judged when the whole file is read.
-  const later = [];
+  // `require` or `module.require` of Node: the name of it that could be the code's own.
+  const requireName = (callee) => {
+    if (ts.isIdentifier(callee)) return callee.text === "require" ? callee : null;
+    return ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require" ? callee.expression : null;
+  };
   // A stack of its own: a long chain of operators is deeper than the call stack.
   const open = [sourceFile];
   while (open.length > 0) {
     const node = open.pop();
     if (ts.isImportDeclaration(node)) {
-      if (!node.importClause?.isTypeOnly) later.push(() => take(node.moduleSpecifier, false));
+      if (!node.importClause?.isTypeOnly) take(node.moduleSpecifier, false);
     } else if (ts.isExportDeclaration(node)) {
-      if (!node.isTypeOnly) later.push(() => take(node.moduleSpecifier, false));
+      if (!node.isTypeOnly) {
+        take(node.moduleSpecifier, false);
+        // What node:module gives is handed on.
+        if (isNodeModule(ts, node.moduleSpecifier)) list(node);
+      }
     } else if (ts.isImportEqualsDeclaration(node)) {
-      if (!node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference) && !inModuleBlock(ts, node)) later.push(() => take(node.moduleReference.expression, true));
-    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-      if (forThisFile(ts, node.initializer)) loaders.add(node.name.text);
-      else if (helperBody(ts, node)) helpers.add(node.name.text);
+      if (!node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference)) list(node);
+    } else if (ts.isVariableDeclaration(node)) {
+      // The require that a file makes for itself is read where it is called.
+      if (ts.isIdentifier(node.name) && node.name.text === "require" && ofNode(ts, node)) {
+        read.add(node.name);
+        readName(node.initializer.expression);
+      }
     } else if (ts.isMetaProperty(node)) {
-      moduleSyntax ||= node.keywordToken === ts.SyntaxKind.ImportKeyword;
-    } else if (ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier)) {
-      moduleSyntax ||= !inFunction(ts, node);
+      // Of what `import` offers, only `import()` is read; `import.meta` loads nothing.
+      if (node.keywordToken === ts.SyntaxKind.ImportKeyword && node.name.text !== "meta") list(node);
+    } else if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
+      if (!read.has(node) && (namesLoader(ts, node, taken) || (ts.isIdentifier(node) && holdsLoader(ts, node) && !declaredByCode(ts, checker, node)))) list(node);
     } else if (ts.isCallExpression(node)) {
-      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) later.push(() => take(node.arguments[0], false));
-      else later.push(() => loads(node.expression) && !caught(ts, node) && take(node.arguments[0], true));
+      const [written] = node.arguments;
+      const plain = Boolean(written) && ts.isStringLiteralLike(written);
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        take(written, false);
+        if (!plain || isNodeModule(ts, written)) list(node);
+      } else {
+        const name = requireName(node.expression);
+        if (name && !ownName(ts, checker, name)) {
+          // A function inside a try can run outside it: such a require is not taken as optional.
+          if (plain && (!caught(ts, node) || caughtAtOnce(ts, node))) readName(node.expression);
+          if (isNodeModule(ts, written)) list(node);
+          take(written, true, caught(ts, node));
+        }
+      }
     }
     const children = [];
     ts.forEachChild(node, (child) => void children.push(child));
     for (let index = children.length - 1; index >= 0; index -= 1) open.push(children[index]);
   }
-
-  const runsAsCommonJs = commonJs ?? !(moduleSyntax || sourceFile.statements.some((statement) => ofModule(ts, statement)));
-  const nodeModuleNamed = (written) => Boolean(written) && ts.isStringLiteralLike(written) && NODE_MODULE.has(written.text);
-  /** The expression itself, without the parentheses and the `(0, x)` around it. */
-  const bare = (expression) => {
-    for (;;) {
-      if (ts.isParenthesizedExpression(expression) || ts.isAwaitExpression(expression)) expression = expression.expression;
-      else if (ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.CommaToken) expression = expression.right;
-      else return expression;
-    }
-  };
-  /** Whether the expression is node:module: a name that the file imports it under, or a call that loads it. */
-  const isNodeModule = (expression, depth) => {
-    const value = bare(expression);
-    if (ts.isCallExpression(value)) {
-      const callee = value.expression;
-      const loading = callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require" && writtenFor(ts, checker, callee).length === 0) ||
-        (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "process" && callee.name.text === "getBuiltinModule");
-      return loading && nodeModuleNamed(value.arguments[0]);
-    }
-    if (!ts.isIdentifier(value) || depth > 5) return false;
-    const written = writtenFor(ts, checker, value);
-    return written.length > 0 && written.every((declaration) => {
-      if (ts.isNamespaceImport(declaration)) return nodeModuleNamed(declaration.parent.parent.moduleSpecifier);
-      if (ts.isImportClause(declaration)) return nodeModuleNamed(declaration.parent.moduleSpecifier);
-      if (ts.isImportEqualsDeclaration(declaration)) return ts.isExternalModuleReference(declaration.moduleReference) && nodeModuleNamed(declaration.moduleReference.expression);
-      return ts.isVariableDeclaration(declaration) && Boolean(declaration.initializer) && isNodeModule(declaration.initializer, depth + 1);
-    });
-  };
-  /** Whether the expression is createRequire of node:module, under this or another name. */
-  const isMaker = (expression, depth = 0) => {
-    const value = bare(expression);
-    if (ts.isPropertyAccessExpression(value)) return value.name.text === "createRequire" && isNodeModule(value.expression, depth);
-    if (!ts.isIdentifier(value) || depth > 5) return false;
-    const written = writtenFor(ts, checker, value);
-    return written.length > 0 && written.every((declaration) => {
-      if (ts.isImportSpecifier(declaration)) return takenName(ts, declaration) === "createRequire" && nodeModuleNamed(declaration.parent.parent.parent.moduleSpecifier);
-      if (ts.isBindingElement(declaration)) {
-        const from = declaration.parent.parent;
-        return takenName(ts, declaration) === "createRequire" && ts.isVariableDeclaration(from) && Boolean(from.initializer) && isNodeModule(from.initializer, depth + 1);
-      }
-      return ts.isVariableDeclaration(declaration) && Boolean(declaration.initializer) && isMaker(declaration.initializer, depth + 1);
-    });
-  };
-  /** Whether the declaration is `fileURLToPath(import.meta.url)`, the file's own `__filename` in a module. */
-  const isOwnPath = (declaration) => {
-    const value = ts.isVariableDeclaration(declaration) ? declaration.initializer : undefined;
-    if (!value || !ts.isCallExpression(value) || !ts.isIdentifier(value.expression) || !value.arguments[0] || !isOwnUrl(ts, value.arguments[0])) return false;
-    return writtenFor(ts, checker, value.expression).every((from) =>
-      ts.isImportSpecifier(from) && takenName(ts, from) === "fileURLToPath" && ["url", "node:url"].includes(from.parent.parent.parent.moduleSpecifier.text));
-  };
-  const isOwnPlace = (place) => {
-    if (isOwnUrl(ts, place)) return true;
-    const written = writtenFor(ts, checker, place);
-    return written.length === 0 ? runsAsCommonJs : written.every(isOwnPath);
-  };
-  const makesRequire = (node) => forThisFile(ts, node) && isMaker(node.expression) && isOwnPlace(node.arguments[0]);
-  const makesLoader = (declaration) => ts.isVariableDeclaration(declaration) && Boolean(declaration.initializer) && makesRequire(declaration.initializer);
-  /** Whether `require` or `module` at `name` is Node's, or a require made for this file. */
-  const ofNode = (name) => {
-    const written = writtenFor(ts, checker, name);
-    if (written.length === 0) return runsAsCommonJs && (name.text === "require" || name.text === "module");
-    return written.every(makesLoader);
-  };
-  /** Whether a call of `callee` is a require that loads. */
-  const loads = (callee) => {
-    if (makesRequire(callee)) return true;
-    if (ts.isPropertyAccessExpression(callee)) {
-      return ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require" && ofNode(callee.expression);
-    }
-    if (!ts.isIdentifier(callee)) return false;
-    if (callee.text !== "require" && !loaders.has(callee.text) && !helpers.has(callee.text)) return false;
-    if (helpers.has(callee.text)) {
-      const written = writtenFor(ts, checker, callee);
-      if (written.length > 0 && written.every((declaration) => helperBody(ts, declaration))) {
-        const reached = requireIn(ts, helperBody(ts, written[0]));
-        return Boolean(reached) && ofNode(reached);
-      }
-    }
-    return ofNode(callee);
-  };
-  for (const judge of later) judge();
-  return found;
-}
-
-/** Whether Node runs the file as CommonJS, where its ending or its package.json says so. */
-function runsAs(files, from, ending) {
-  if (ending === ".cjs" || ending === ".cts") return true;
-  if (ending === ".mjs" || ending === ".mts") return false;
-  // The type of the package says nothing of another ending, which a require loads as CommonJS.
-  if (!["", ".js", ".ts"].includes(ending)) return true;
-  return inModuleScope(files, from) ? false : undefined;
+  return { imports: found, unread: [...unread].sort((a, b) => a - b) };
 }
 
 /**
  * The findings for the package `files` (path to bytes), which stand below `root`.
  * `pkg` is its package.json.
  */
-function follow(root, files, pkg, standing) {
+function follow(root, files, pkg, standing, unreadAt) {
   const entry = declaredServerEntry(pkg);
   // A start file that is not there, or is no built file, has a rule of the common check.
   if (entry?.rel === undefined || !/\.(?:mjs|cjs|js)$/.test(entry.written) || !files.has(entry.rel)) return [];
@@ -353,7 +321,9 @@ function follow(root, files, pkg, standing) {
         path = createRequire(asking).resolve(name);
       } else {
         const url = import.meta.resolve(name, asking.href);
-        if (url.startsWith("data:") || isBuiltin(url)) return { loaded: true };
+        // The code in a data URL is not read, nor what another name of node:module gives.
+        const unseen = url.startsWith("data:") || (NODE_MODULE.has(url) && !NODE_MODULE.has(name));
+        if (url.startsWith("data:") || isBuiltin(url)) return { loaded: true, unseen };
         // An address of another kind has no path: the answer is none.
         path = fileURLToPath(url);
       }
@@ -369,7 +339,10 @@ function follow(root, files, pkg, standing) {
     const ending = extname(from).toLowerCase();
     const kind = TYPED_ENDINGS.has(ending) ? ts.ScriptKind.TS : ts.ScriptKind.JS;
     const text = Buffer.from(files.get(from)).toString("utf8");
-    const unreadable = (detail, line) => findings.push({ rule: "check.package-unreadable", severity: "error", file: from, ...(line ? { line } : {}), detail });
+    const unreadable = (detail, line) => {
+      unreadAt(from, line ?? 1);
+      findings.push({ rule: "check.package-unreadable", severity: "error", file: from, ...(line ? { line } : {}), detail });
+    };
     let imports;
     try {
       // The name by which the binder knows the file: one that it reads.
@@ -380,18 +353,30 @@ function follow(root, files, pkg, standing) {
         unreadable(`${JSON.stringify(from).slice(1, -1)} does not parse at line ${line}.`, line);
         continue;
       }
-      imports = importsOf(ts, sourceFile, runsAs(files, from, ending));
+      const loads = importsOf(ts, sourceFile);
+      for (const line of loads.unread) unreadAt(from, line);
+      imports = loads.imports;
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
       unreadable("A file is nested too deeply to be checked.");
       continue;
     }
+    const answers = new Map();
     const judged = new Set();
-    for (const { name, line, byRequire } of imports) {
+    for (const { name, line, byRequire, optional } of imports) {
+      if (provided(name)) continue;
       const asked = `${byRequire} ${name}`;
-      if (judged.has(asked) || provided(name)) continue;
+      if (!answers.has(asked)) answers.set(asked, answerOf(name, from, byRequire));
+      const answer = answers.get(asked);
+      // Every line that asks for what is not read is listed; a finding stands once.
+      if (answer?.unseen) unreadAt(from, line);
+      if (optional) {
+        // What is not there may be missing. Code of the package that is there is not read from here.
+        if (answer && !standing.has(answer.rel) && files.has(answer.rel) && !NO_CODE_ENDINGS.has(extname(answer.rel).toLowerCase())) unreadAt(from, line);
+        continue;
+      }
+      if (judged.has(asked)) continue;
       judged.add(asked);
-      const answer = answerOf(name, from, byRequire);
       if (answer?.loaded) continue;
       if (answer && standing.has(answer.rel)) continue;
       // The one look whether the file is there.
@@ -440,11 +425,12 @@ function standIns(files, pkg) {
 
 /** Writes the package below `folder` and follows its imports. A refused tarball has a finding of the common check. */
 export async function followImports(bytes, folder) {
+  const none = { findings: [] };
   let entries;
   try {
     entries = await readPackageTarball(bytes);
   } catch (error) {
-    if (error instanceof TarballError) return [];
+    if (error instanceof TarballError) return none;
     throw error;
   }
   const files = new Map(entries.map(({ path, bytes }) => [path, bytes]));
@@ -452,10 +438,10 @@ export async function followImports(bytes, folder) {
   try {
     pkg = JSON.parse(Buffer.from(files.get("package.json")).toString("utf8"));
   } catch {
-    return [];
+    return none;
   }
   // Without a start file there is nothing to follow, and nothing to write.
-  if (typeof pkg?.cinatra?.serverEntry !== "string") return [];
+  if (typeof pkg?.cinatra?.serverEntry !== "string") return none;
   mkdirSync(join(folder, "package"), { mode: 0o700 });
   // Node answers with real paths.
   const root = realpathSync(join(folder, "package"));
@@ -477,7 +463,19 @@ export async function followImports(bytes, folder) {
   const plain = broughtLibraries(pkg)
     .filter(([name]) => files.has(`node_modules/${name}`))
     .map(([name]) => libraryNotInPackage(`node_modules/${name}`, undefined, name));
-  return [...plain, ...follow(root, files, pkg, standing)].slice(0, FINDINGS_LIMIT);
+  const notRead = [];
+  let leftOut = 0;
+  // A line of a file stands once.
+  const places = new Set();
+  const unreadAt = (file, line) => {
+    const place = `${line} ${file}`;
+    if (places.has(place)) return;
+    places.add(place);
+    if (notRead.length < NOT_READ_LIMIT) notRead.push({ file, line });
+    else leftOut += 1;
+  };
+  const findings = [...plain, ...follow(root, files, pkg, standing, unreadAt)].slice(0, FINDINGS_LIMIT);
+  return { findings, ...(notRead.length ? { notRead } : {}), ...(leftOut ? { notReadLeftOut: leftOut } : {}) };
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

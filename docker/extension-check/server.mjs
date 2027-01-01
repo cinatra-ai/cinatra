@@ -2,7 +2,9 @@
 //
 //   POST /check    the body is one package tarball, with its length declared. The
 //                  answer is { state, version, findings }; without `findings`
-//                  when the state is not "checked".
+//                  when the state is not "checked". `notRead` lists the places
+//                  ({ file, line }) whose loading was not read, and
+//                  `notReadLeftOut` counts those over the limit of the list.
 //   GET  /version  { number, digest } of the check.
 //
 // Beside the common check, a step of the service finds an import of a library or
@@ -140,7 +142,8 @@ export function createCheckServer({ run = checkPackage, log = console.error, req
       if (result.state !== "checked") log(`The run answered ${result.state}.`);
       // So where the client ended its side: Node then ends the connection by itself.
       if (!request.socket.writable) log("The answer could not be sent: the connection had closed.");
-      send(200, { state: result.state, version, ...(result.state === "checked" ? { findings: bounded(result.findings) } : {}) });
+      const checked = () => ({ findings: bounded(result.findings), notRead: result.notRead, notReadLeftOut: result.notReadLeftOut });
+      send(200, { state: result.state, version, ...(result.state === "checked" ? checked() : {}) });
     } catch (error) {
       // A request that was torn down before it arrived whole has no one left to answer.
       if (request.destroyed && !request.complete) return;
