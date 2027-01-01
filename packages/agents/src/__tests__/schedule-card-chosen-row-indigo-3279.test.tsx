@@ -290,7 +290,7 @@ describe("the schedule card's chosen row", () => {
     const row = await chosenRow(fired);
     const { disc, dot } = marker(row);
     expect(opaque(utility(row.className, "border")).token).toBe("border");
-    expect(utility(row.className, "bg")).toEqual({ token: "border", alpha: 30 });
+    expect(utility(row.className, "bg")).toEqual({ token: "input", alpha: 30 });
     expect(opaque(utility(disc.className, "border")).token).toBe("transparent");
     expect(opaque(utility(disc.className, "bg")).token).toBe("primary");
     expect(opaque(utility(dot.className, "bg")).token).toBe("primary-foreground");

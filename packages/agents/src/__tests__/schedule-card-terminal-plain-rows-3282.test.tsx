@@ -247,15 +247,15 @@ describe("the terminal value is a reading, not a control that has been switched 
     ["the spent one-off", SPENT_ONE_OFF, { firedOnce: true }, 2],
     ["the stopped recurring schedule", STOPPED_RECURRING, {}, 5],
   ] as const) {
-    it(`${name} draws its values in the drawing's muted ink, never the label ink`, async () => {
+    // §VI draws the values of a schedule that is over as fields that are switched
+    // off: the ink of the field at half strength, which reads grey.
+    it(`${name} draws its values in the grey of a switched-off field`, async () => {
       const nodes = valueNodes(await rowsOf(mount(body, aside)));
       // §VI: "The schedule is never drawn as a summary, on any host" (2 or 5).
       expect(nodes).toHaveLength(count);
       for (const node of nodes) {
-        expect(node.classList.contains("text-muted-foreground"), node.textContent ?? "").toBe(
-          true,
-        );
-        expect(node.classList.contains("text-foreground"), node.textContent ?? "").toBe(false);
+        expect(node.classList.contains("text-foreground"), node.textContent ?? "").toBe(true);
+        expect(node.classList.contains("opacity-50"), node.textContent ?? "").toBe(true);
       }
     });
 
