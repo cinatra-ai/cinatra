@@ -127,6 +127,7 @@ export const FIXES = Object.freeze({
   "manifest.license-missing": "Set license in package.json to the package’s license and include its matching text in LICENSE.",
   "manifest.license-list": "Write the licenses as one expression in package.json, such as MIT OR ISC.",
   "manifest.license-file-missing": "Include a nonblank LICENSE file at the package root and point any SEE LICENSE IN reference to it.",
+  "manifest.license-entry-refused": 'Write "license" as one short name or SPDX expression, or write "UNLICENSED" or "SEE LICENSE IN <file>" alone.',
   "manifest.license-text-not-confirmed": "Put the unchanged standard text of the declared license in a top-level LICENSE file.",
   "manifest.license-text-of-another-license": "Make the license name in package.json and the standard text in LICENSE agree.",
   "manifest.sdk-abi-range-malformed": "Remove cinatra.sdkAbiRange from artifacts. For other kinds use a supported range such as ^2.",

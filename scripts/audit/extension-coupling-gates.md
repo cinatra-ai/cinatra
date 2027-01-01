@@ -2063,6 +2063,28 @@ it, because the pipeline refuses it itself. The import of an agent file does not
 gate. The lines of a package with a wrong slot list are not judged: the list has its own
 finding.
 
+**What the import of an agent file asks of the license** (cinatra#7704,
+`packages/extensions/check/src/license-entry.mjs`). The check and the import
+(`detectSpdxLicense`) take one decision, from the same reads of the package in the same
+order. For a package of kind `agent` the check says:
+`manifest.license-entry-refused` for a `license` entry that the import refuses and the
+older license rules let through: longer than 255 bytes, `UNLICENSED` or
+`SEE LICENSE IN` among other words, or a name of letters nobody sees;
+`manifest.license-missing` for a package that names its license only in the old field
+`licenses` and has no SPDX header the import accepts in a license file (a `license` that
+is empty or `null` counts as not there, so such a header answers every finding about the
+entry); `manifest.license-file-missing` where
+the text the entry points at is not a file the import reads. For an agent, a file that only
+the old field names is neither read nor looked up under `manifest.file-name-case`. Where the
+`license` of an agent is absent, `null` or empty, a file that differs only in capitals from
+`LICENSE`, `LICENSE.md`, `COPYING` or `.spdx` is a `manifest.file-name-case` finding: the
+import opens these by their exact names, and a system that ignores capitals gives it the
+other file. A package
+of another kind is judged as before, because no install road judges its entry. A package
+without any license field is reported by the check also where the import would take an SPDX
+header. A license file that the import opens and cannot read refuses the import; a run of the
+check ends with an error there.
+
 **Stated limits.**
 
 - The list records a program file by its path, not by its content: a recorded
