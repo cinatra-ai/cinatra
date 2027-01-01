@@ -56,41 +56,68 @@ function evenName(name: string): boolean {
   return name !== "" && end !== 0 && (end === -1 || !/[\n\r\u2028\u2029]/.test(name.slice(end)));
 }
 
-// A line that the version reading line by line could take for a record with a name
-// or a size. By its length, by a lost character or by a blank that decides whether
-// it does; here each such line counts, whatever it comes to.
-const couldBeRecord = (line: string) => /^\s*[+-]?\d[^]*(?:path|size)/.test(line);
+interface Given {
+  path?: string;
+  size?: number;
+  // Its target is not kept: no link is unpacked.
+  link?: boolean;
+}
 
-// The name and the size that the records of an extended header give, or null when
-// they can have two readings. One version reads the records by their lengths, the
-// other line by line, so a value with a line break can contain a record that only
-// one of them sees.
-function evenRecords(body: Buffer): { path?: string; size?: number; link?: boolean } | null {
-  const given: { path?: string; size?: number; link?: boolean } = {};
-  let at = 0;
-  while (at < body.length && body[at] !== 0) {
-    let space = at;
-    while (body[space] >= 0x30 && body[space] <= 0x39) space++;
-    const digits = body.toString("latin1", at, space);
-    const length = Number(digits);
-    if (length === 0) return null;
-    const record = body.toString("utf8", at, at + length);
-    const lines = record.replace(/\n$/, "").split("\n");
-    // Zeros before the length move the key for one of them.
-    if (lines.slice(digits === `${length}` ? 1 : 0).some(couldBeRecord)) return null;
-    const [key, ...rest] = record.slice(digits.length + 1).split("=");
-    if (key === "linkpath") given.link = true;
-    if (key === "path" || key === "size") {
-      // Bytes that are no text change the length of the text.
-      if (lines.length > 1 || Buffer.byteLength(record) !== length || canBreak(body, at, at + length)) return null;
-      const value = rest.join("=").replace(/\n$/, "");
-      if (key === "size") given.size = Number(value);
-      else if (evenName(value)) given.path = value;
-      else return null;
-    }
+// One record without its length: only the key decides whether it is a name or a size.
+// `cut` takes away what stands behind the NUL that ends a value.
+function take(given: Given, record: string, cut: (value: string) => string): boolean {
+  const [key, ...rest] = record.split("=");
+  const value = cut(rest.join("="));
+  if (key === "linkpath") given.link = true;
+  if (key === "path") given.path = value;
+  if (key === "size" && Number(value) >= 0) given.size = Number(value);
+  return key === "path" || key === "size";
+}
+
+// The records of an extended header by their lengths, as the format defines them:
+// length, blank, key, "=", value, line break. A NUL in place of a length ends them.
+function readByLength(body: Buffer): Given | null {
+  const given: Given = {};
+  for (let at = 0; at < body.length && body[at] !== 0; ) {
+    const blank = body.indexOf(" ", at);
+    const length = Number(body.toString("latin1", at, blank));
+    if (!(length > 0)) return null;
+    take(given, body.toString("utf8", blank + 1, at + length - 1), (value) => value.split("\0", 1)[0]);
     at += length;
   }
-  return body.toString("utf8", at).split("\n").some(couldBeRecord) ? null : given;
+  return given;
+}
+
+// The same header line by line, as one version reads it: a line counts when it starts
+// with its own length. So a line inside a value can count, and a value with a line
+// break does not. Null when a lost character can decide whether a line counts.
+function readByLine(body: Buffer): Given | null {
+  const given: Given = {};
+  for (let at = 0, end = 0; at < body.length; at = end + 1) {
+    end = body.indexOf("\n", at);
+    if (end === -1) end = body.length;
+    const line = body.toString("utf8", at, end);
+    const length = parseInt(line, 10);
+    const needed = Buffer.byteLength(line) + 1;
+    // A lost character makes the text longer, never shorter.
+    const open = length >= needed && canBreak(body, at, end);
+    if (length !== needed && !open) continue;
+    // Behind the NUL this version keeps what follows a line separator.
+    const counts = take(given, line.slice(`${length} `.length), (value) => value.replace(/\0.*/, ""));
+    if (counts && open) return null;
+  }
+  return given;
+}
+
+// The name and the size that an extended header gives, or null when the two readings
+// are not the same.
+function evenRecords(body: Buffer): Given | null {
+  const given = readByLength(body);
+  const byLine = readByLine(body);
+  // An empty name is no name for one of them.
+  if (!given || !byLine || given.path === "") return null;
+  if (given.path !== byLine.path || given.size !== byLine.size) return null;
+  return { ...given, link: given.link || byLine.link };
 }
 
 /**

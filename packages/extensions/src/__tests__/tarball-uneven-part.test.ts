@@ -51,6 +51,7 @@ describe("findUnevenPart finds", () => {
     // One version leaves such a file out when the link name goes outside the folder.
     ["a file with a link name in an extended header", [extended(record("linkpath=../b")), entry("package/a")], stray],
     ["a file with a link name in an extended header before a global one", [extended(record("linkpath=../b")), entry("pax_global_header", record("comment=a"), "g"), entry("package/a")], stray],
+    ["a file with a link name in a line of a comment", [extended(record(`comment=a\n${record("linkpath=../b").trim()}`)), entry("package/a")], stray],
     ["a file with a long link name", [entry("././@LongLink", "../b\0", "K"), entry("package/a")], stray],
     ["a folder with a long link name", [entry("././@LongLink", "../b\0", "K"), entry("package/a/", "", "5")], stray],
     ["a link with its name in an extended header alone", [extended(record("path=package/l"), record("linkpath=x"), record("size=0")), entry("package/l", "", "2"), entry("package/data", manifest)], "a link without a link name of its own"],
@@ -122,6 +123,7 @@ describe("findUnevenPart finds nothing in", () => {
     ["a file of zeros", archive(entry("package/a", zeros(4)), manifest)],
     ["a file that holds an archive", archive(entry("package/a.tar", Buffer.concat([manifest, zeros(1), manifest])))],
     ["a link with a long name", archive(extended(record(`linkpath=${long}`)), entry("package/l", "", "2", [[157, long.slice(0, 100)]]), manifest)],
+    ["a link with a long name not in ASCII in an extended header", archive(extended(record(`linkpath=package/${"é".repeat(300)}`)), entry("package/l", "", "2", [[157, "package/x"]]), manifest)],
     ["a link with a long name not in ASCII", archive(entry("././@LongLink", `package/${"é".repeat(300)}\0`, "K"), entry("package/l", "", "2", [[157, "package/x"]]), manifest)],
     ["a link with its name in an extended header too", archive(extended(record("linkpath=../b")), entry("package/l", "", "2", [[157, "../b"]]), manifest)],
     // Both versions stop at two blocks.
@@ -135,6 +137,11 @@ describe("findUnevenPart finds nothing in", () => {
     ["a record length with many zeros before it", archive(extended("000000000000000030 comment=hi\n"), entry("package/a"))],
     ["a large size before a global header", archive(extended(record("size=1048577")), entry("pax_global_header", record("comment=a"), "g"), entry("package/a", Buffer.alloc(1048577, "ab")))],
     ["an archive that is not packed and starts like a gzip file", Buffer.concat([entry("\x1fvolume", "", "V"), manifest, zeros(2)])],
+    ["a comment with a line that starts with a digit and has the word size", archive(extended(record("comment=first\n2nd line describes file size")), entry("package/a"))],
+    ["a comment with a line that has another length than it says", archive(extended(record("comment=first\n99 path=package/b\n3 size=1")), entry("package/a"))],
+    ["a comment that looks like a whole record", archive(extended(record(`comment=${record("path=package/b").trim()}`)), entry("package/a"))],
+    ["a comment with a line that is a whole record of another kind", archive(extended(record(`comment=first\n${record("uname=path size").trim()}`)), entry("package/a"))],
+    ["a comment not in ASCII with a line about a size, in the second block", archive(extended(record(`comment=${"c".repeat(600)}\n2. größe: size and path`)), entry("package/a"))],
     ["a comment of two lines", archive(extended(record("comment=first\n2nd line"), record("path=package/b")), entry("package/a"))],
     ["a value with a line that starts with no number", archive(extended(record("comment=first\n    path=second")), entry("package/a"))],
     ["a name that ends at a NUL", archive(extended(record("path=package/b\0c")), entry("package/a"))],
