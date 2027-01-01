@@ -54,7 +54,7 @@ const world = vi.hoisted(() => ({
   sent: [] as string[],
   answer: null as null | ((text: string) => unknown),
   // The gate records the park writes and the node claims it remembers, read back by the answer.
-  gates: {} as Record<string, { values?: Record<string, unknown> }>,
+  gates: {} as Record<string, { inputSchema?: Record<string, unknown>; values?: Record<string, unknown> }>,
   claims: {} as Record<string, unknown>,
 }));
 const publish = (name: StreamEvent["name"], payload: unknown) => {
@@ -70,6 +70,17 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", async (orig) => ({
   readLatestAgUiInterrupt: vi.fn(async () =>
     world.stream.filter((e) => e.name === "message").map((e) => JSON.parse(e.data)).filter((e) => e.type === "INTERRUPT").at(-1) ?? null),
 }));
+/** The record of a pause as the real writer stores it. */
+async function storeGate(gate: Parameters<typeof import("../store").writeDurableHitlGateArtifact>[0]) {
+  const { writeDurableHitlGateArtifact } = await vi.importActual<typeof import("../store")>("../store");
+  await writeDurableHitlGateArtifact(gate, {
+    query: async (_text, row) => {
+      world.gates[gate.reviewTaskId] = { inputSchema: JSON.parse(row[3] as string), values: JSON.parse(row[4] as string) };
+      return [];
+    },
+  });
+}
+
 vi.mock("../store", () => {
   class RunTransitionError extends Error {
     constructor(readonly code: string, message: string) {
@@ -96,7 +107,7 @@ vi.mock("../store", () => {
       return { written: true };
     }),
     updateAgentRunA2AContextId: vi.fn(async () => undefined),
-    writeDurableHitlGateArtifact: vi.fn(async (gate: { reviewTaskId: string; values?: Record<string, unknown> }) => void (world.gates[gate.reviewTaskId] = gate)),
+    writeDurableHitlGateArtifact: vi.fn((gate: Parameters<typeof storeGate>[0]) => storeGate(gate)),
     transitionRunStatus: vi.fn(async (_run: string, from: string, to: string) => {
       if (world.run.status !== from) throw new RunTransitionError("stale_from_status", `the run is ${world.run.status}`);
       world.run.status = to;

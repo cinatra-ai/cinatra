@@ -170,6 +170,38 @@ export function isExactlyOwner(
   return selection.length === 1 && selection[0] === "owner";
 }
 
+/**
+ * The one reading of a row of extension_access_policy: the value may be a JSON string, and a
+ * value the schema refuses counts as no policy.
+ */
+export function parseStoredAccessPolicy(stored: unknown): (AgentAuthPolicy & { seededDefault?: true }) | null {
+  let raw = stored;
+  if (typeof stored === "string") {
+    try {
+      raw = JSON.parse(stored);
+    } catch {
+      return null;
+    }
+  }
+  if (raw == null) return null;
+  const parsed = AgentAuthPolicySchema.safeParse(raw);
+  if (!parsed.success) return null;
+  // The connect-time seed marker (cinatra#3408): the schema strips it, so it is put back,
+  // and only the literal `true` the stored row carried.
+  return (raw as { seededDefault?: unknown }).seededDefault === true
+    ? { ...parsed.data, seededDefault: true }
+    : parsed.data;
+}
+
+/**
+ * May a run of this agent have co-owners? `parent` is the agent's stored row in
+ * extension_access_policy, or nothing when it has none. The one rule of the run's
+ * page and of the copy to a scheduled run.
+ */
+export function templateAdmitsRunCoOwners(parent: AgentAuthPolicy | null | undefined): boolean {
+  return !isExactlyOwner(parent?.runListVisibility ?? ["owner"]);
+}
+
 // ---------------------------------------------------------------------------
 // Agent-creation approval access-scope mapping (cinatra#1327).
 //
@@ -202,6 +234,21 @@ export type AgentApprovalAccessTarget = {
   level: "organization" | "team" | "project";
   id: string;
 };
+
+/** The place an agent is installed for (cinatra#7661); the two workspace levels name no id. */
+export type AgentInstallPlace =
+  | AgentApprovalAccessTarget
+  | { level: "workspace" | "admin"; id: null };
+
+/** The place as it is stored, from the target a person chose. */
+export function agentInstallPlace(target: {
+  level: AgentInstallPlace["level"];
+  id: string;
+}): AgentInstallPlace {
+  return target.level === "workspace" || target.level === "admin"
+    ? { level: target.level, id: null }
+    : { level: target.level, id: target.id };
+}
 
 /**
  * Zod schema for the accessTarget the agent-creation approve decision carries.

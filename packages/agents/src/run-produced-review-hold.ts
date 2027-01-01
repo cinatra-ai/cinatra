@@ -729,9 +729,9 @@ export async function holdRunForProducedReview(
 }
 
 /** The run's own recorded step results, for a park whose caller carries none.
- *  Unreadable ⇒ an empty base: the park still has to happen, and losing a
- *  step record is strictly better than not recording the hold at all. */
-async function readStoredStepResults(runId: string, orgId: string): Promise<unknown[]> {
+ *  Unreadable ⇒ null: the park still has to happen. It then leaves the column
+ *  as it is, and the park's own column alone records the hold. */
+async function readStoredStepResults(runId: string, orgId: string): Promise<unknown[] | null> {
   try {
     const [row] = await db
       .select({ stepResults: agentRuns.stepResults })
@@ -744,7 +744,7 @@ async function readStoredStepResults(runId: string, orgId: string): Promise<unkn
       `[produced-review-hold] run=${runId} could not read its step results for the park:`,
       err,
     );
-    return [];
+    return null;
   }
 }
 
@@ -796,7 +796,7 @@ async function parkRun(
   // again, leaving the run byte-identical to the immediate path.
   const base =
     input.stepResults.length > 0 ? input.stepResults : await readStoredStepResults(runId, orgId);
-  const parkedStepResults = attachWithheldTerminal(base, input.withheld);
+  const parkedStepResults = base === null ? null : attachWithheldTerminal(base, input.withheld);
   // AND THE PARK'S OWN COLUMN, written with it (fix leg 12). Both are written
   // because a run parked by this build must stay releasable by a node still
   // running the previous one; the column is what the predicate and the release
@@ -826,7 +826,7 @@ async function parkRun(
         db
           .update(agentRuns)
           .set({
-            stepResults: JSON.stringify(parkedStepResults),
+            ...(parkedStepResults ? { stepResults: JSON.stringify(parkedStepResults) } : {}),
             producedReviewPark: parkColumn,
           })
           .where(
@@ -863,7 +863,7 @@ async function parkRun(
         // ONE COMMIT (fix leg 12): the parked status and the park itself land in
         // the same guarded transaction, so no reader can see one without the other.
         {
-          stepResults: parkedStepResults,
+          ...(parkedStepResults ? { stepResults: parkedStepResults } : {}),
           producedReviewPark: parkColumn,
           ...(input.resumeLeg ? { resumeLeg: input.resumeLeg } : {}),
           ...(input.attemptGeneration !== undefined ? { attemptGeneration: input.attemptGeneration } : {}),
@@ -931,6 +931,7 @@ export async function releaseHeldRun(
       status: agentRuns.status,
       stepResults: agentRuns.stepResults,
       producedReviewPark: agentRuns.producedReviewPark,
+      pauseGeneration: agentRuns.pauseGeneration,
     })
     .from(agentRuns)
     .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, authority.orgId)))
@@ -967,6 +968,8 @@ export async function releaseHeldRun(
       // instead of clearing it. What lands is exactly the payload the executor
       // would have written outright.
       stepResults: stripped,
+      // cinatra#6469: a release belongs to the wait that was read above.
+      waitGeneration: run.pauseGeneration,
       // AND THE PARK IS CLEARED IN THE SAME COMMIT (fix leg 12). Explicitly
       // `null`, never omitted: a terminal row still carrying a park would read
       // back as parked to the sweep and to every surface, which is the same

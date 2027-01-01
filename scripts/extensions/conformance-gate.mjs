@@ -67,8 +67,6 @@ import {
   loadLiveRules,
   NODE_FS_ALLOWLIST,
   PROCESS_ENV_ALLOWLIST,
-  checkPacklist,
-  checkHygiene,
   applyConnectorKnownFindingsFloor as applyFloor,
   staleKnownFinding,
   partitionAgainstBaseline,
@@ -76,42 +74,25 @@ import {
   CONNECTOR_ARTIFACT_BORDER_FLOOR,
   CONNECTOR_OBJECT_WRITE_FLOOR,
   CONNECTOR_KNOWN_FINDINGS_FLOOR,
-  checkKindRoles,
   SETUP_PAGE_FILES,
   setupPageExportFindings,
   loadTypeScriptParser,
   moduleSpecifiers,
   checkAgentKindRoles,
-  extensionKindFindings,
   uiImportFindings,
-  connectorWorkFindings,
-  declaredServerEntry,
   AGENT_HOST_READ_DIRS,
-  programFileInAgentFindings,
-  agentFlowFindings,
-  flowStepFindings,
   FLOW_RECORDED_REL,
   readRecorded,
   AGENT_DEFINITION_PATHS,
-  checkMoreRoleRules,
-  sharingPanelsImportFindings,
-  SHARING_PANELS_SPECIFIERS,
-  checkManifestShape,
-  hostPeerValueImportFindings,
-  readmeFindings,
-  sdkCopyFindings,
   ScannerError,
   SOURCE_EXTENSIONS,
   folderTree,
   isInScope,
   resolvePacklist,
-  checkManifest,
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
 import { connectorArtifactBorder } from "../../packages/extensions/check/src/connector-border.mjs";
-import { manifestValueFindings } from "../../packages/extensions/check/src/manifest-values.mjs";
-import { fileNameCaseFindings } from "../../packages/extensions/check/src/file-name-case.mjs";
-import { contextPortFindings, fsAndEnvFindings, importFindings } from "../../packages/extensions/check/src/source-rules.mjs";
+import { FILE_LIST_RULES, packageFindings, RULES_BY_PART } from "../../packages/extensions/check/src/index.mjs";
 import { stripComments } from "../audit/lib/strip-comments.mjs";
 // cinatra#5421: the manifest rules (`checkManifest`) live in the shared rules, so
 // the install road runs the same code; this script keeps exporting the one it
@@ -126,12 +107,7 @@ const DEFAULT_SDK_ROOT = resolve(__dirname, "..", "..");
 const BASELINE_PATH = resolve(__dirname, "..", "audit", "extension-conformance-known-findings.json");
 
 const DOC_EXTENSIONS = [".md", ".json"];
-// `dist`/`build` are skipped even on a package that (unusually) publishes
-// pre-built output as its `files` — scanning bundled/minified output for
-// import-boundary source patterns is not generally meaningful (no extension
-// observed in this checker's fleet spot-check ships source-only-via-dist).
-// The packlist check (npm pack, independent of this walk) still covers a
-// published dist/ directory's CONTENTS for the packaging rule.
+// The folders `walkAllFiles` does not enter. Its list only stands in where npm gives none.
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage"]);
 
 /** Walk every file under `root` (source + doc/manifest extensions), skipping
@@ -249,8 +225,14 @@ function setupPageRuleFiles(packageDir, treeFiles, publishedRegular) {
   return [...new Set([...treeFiles, ...publishedRegular, ...folders])].sort();
 }
 
-function scopedFiles(allRelFiles, pkg) {
-  return allRelFiles.filter((f) => isInScope(f, pkg.files));
+/**
+ * The files under the names in `files` of package.json, for a run in which npm gives no list. Such a
+ * run fails (`checkPacklist`); this list only keeps its other findings.
+ */
+function filesByName(packageDir, pkg) {
+  return walkAllFiles(packageDir)
+    .map((f) => relative(packageDir, f).split(sep).join("/"))
+    .filter((rel) => isInScope(rel, pkg.files));
 }
 
 function readPackageJson(pkgDir) {
@@ -263,25 +245,30 @@ function readPackageJson(pkgDir) {
   }
 }
 
-function inScopeSourceFiles(pkgDir, pkg) {
-  const allFiles = walkAllFiles(pkgDir).map((f) => relative(pkgDir, f));
-  return scopedFiles(allFiles, pkg).filter(isSourceFile);
+/**
+ * The source files of the package folder that npm publishes (cinatra#8725): npm's own list
+ * (`resolvePacklist`), cut to the endings of source code. Without that list there is no answer.
+ */
+function publishedSourceFiles(pkgDir) {
+  const { files, error } = resolvePacklist(pkgDir);
+  if (files === null) throw new ScannerError(`npm gives no list of the published files (${error}); the check fails closed`);
+  return files.filter(isSourceFile);
 }
+
+/** The recorded uses of connectors (cinatra#3821, cinatra#4529). */
+const CONNECTOR_FLOORS = Object.freeze({ roads: CONNECTOR_ARTIFACT_BORDER_FLOOR, objectWrites: CONNECTOR_OBJECT_WRITE_FLOOR });
 
 /**
  * What a connector's source does with artifacts and objects (`connectorArtifactBorder`), over a
  * package folder, with the two recorded lists of this repository. `relFiles` defaults to the
- * package's in-scope source files (the published scope every other source rule reads). The
+ * source files that npm publishes, the list every other source rule reads. The
  * single-package run (`runConformanceGate`) answers a `stale` entry with a note (`borderNotes`),
  * never a failure; the fleet reading over the materialized tree, which calls this function
  * directly, fails on it.
  */
 export function checkConnectorArtifactBorder(pkgDir, pkg, rules, relFiles) {
   const readText = (rel) => readFileSync(join(pkgDir, rel), "utf8");
-  return connectorArtifactBorder(pkg, relFiles ?? inScopeSourceFiles(pkgDir, pkg), readText, stripComments, rules, {
-    roads: CONNECTOR_ARTIFACT_BORDER_FLOOR,
-    objectWrites: CONNECTOR_OBJECT_WRITE_FLOOR,
-  });
+  return connectorArtifactBorder(pkg, relFiles ?? publishedSourceFiles(pkgDir), readText, stripComments, rules, CONNECTOR_FLOORS);
 }
 
 export function applyConnectorKnownFindingsFloor(pkg, findings) {
@@ -733,6 +720,47 @@ function parseArgs(argv) {
   return args;
 }
 
+/** The rules that the check of a repository does not report, each group with its reason. This is the one list of them. */
+export const RULES_LEFT_OUT_IN_A_REPOSITORY = Object.freeze([
+  { rules: RULES_BY_PART.license, reason: "No repository has been refused for its license so far, and this list adds no refusal (cinatra#7013). A submission reports it." },
+  { rules: RULES_BY_PART.finished, reason: "They judge a package that npm has packed, with its built start file and its libraries." },
+  { rules: FILE_LIST_RULES, reason: "A repository has no limit of its own for the list of files." },
+]);
+const NOT_IN_A_REPOSITORY = new Set(RULES_LEFT_OUT_IN_A_REPOSITORY.flatMap(({ rules }) => rules));
+
+/**
+ * The files of the package folder that each rule reads (`files` of `packageFindings`). Core reads every
+ * regular file of a pinned commit, `dist/` and `build/` included, so most rules read that
+ * (`regular`, cinatra#5331) and no link. The rules about what is published read npm's list; without
+ * it `packlist.pack-dry-run-failed` fails the package, and the names in `files` stand in.
+ */
+function filesOfTheRules(packageDir, pkg, packlist) {
+  const regular = uiImportFiles(packageDir);
+  const names = uiImportFiles(packageDir, { nested: true });
+  const published = packlist.files ?? filesByName(packageDir, pkg);
+  const publishedRegular = published.filter((rel) => {
+    try {
+      return lstatSync(join(packageDir, rel)).isFile();
+    } catch {
+      return false;
+    }
+  });
+  // A definition behind a linked folder makes the package an agent for the rule on UI packages too (cinatra#3828).
+  const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regular.includes(p) && existsSync(join(packageDir, p)));
+  return {
+    regular,
+    names,
+    // Where npm gives no list, every file counts as published, as at install (cinatra#7010).
+    publishedNames: packlist.files ?? names,
+    setupPages: setupPageRuleFiles(packageDir, regular, publishedRegular),
+    uiImports: [...regular, ...linkedDefinition],
+    // cinatra#8725: tooling that a repository does not publish is outside the border of the rules about the source.
+    // cinatra#7020: a flow that is not published, for example beside an assistant, is no part of the package.
+    published,
+    shipped: () => agentShippedFiles(packageDir, published),
+  };
+}
+
 /**
  * What core records about the review and publish steps of its pinned agents, read as core's own check reads
  * it. Null where the file is missing: an extension's own repository checks out only some files of core. A
@@ -765,131 +793,31 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
   if (!pkg) {
     return { infra: true, message: `unreadable/missing package.json under ${packageDir}` };
   }
-  const allFiles = walkAllFiles(packageDir).map((f) => relative(packageDir, f));
-  // The import and other source rules run over the PUBLISHED-PACKAGE scope (package.json
-  // `files`, or src/+cinatra/ by default) — a repo's dev-only tooling
-  // (eslint.config.mjs, tools/, root-level test configs) is real content but
-  // outside the extension→host boundary this gate polices. See `isInScope`.
-  const inScope = scopedFiles(allFiles, pkg);
-  const inScopeSource = inScope.filter(isSourceFile);
-  // cinatra#7012: the private name and internal host rules read the files npm publishes,
-  // whatever their ending. A file with a zero byte is not read as text. Without npm's
-  // list they read nothing, and `checkPacklist` fails the package.
   // npm's list for this run: made once, here, and handed on. The next run makes its own.
   const packlist = resolvePacklist(packageDir);
-  const publishedTexts = new Map();
-  for (const rel of packlist.files ?? []) {
-    const bytes = readFileSync(join(packageDir, rel));
-    if (!bytes.includes(0)) publishedTexts.set(rel, bytes.toString("utf8"));
-  }
-  // cinatra#5331: every regular file of the package tree (`uiImportFiles`), read
-  // by the UI imports rule, the sharing panels rule and the setup page files rule.
-  let regularFiles;
-  let namedFiles;
-  try {
-    regularFiles = uiImportFiles(packageDir);
-    namedFiles = uiImportFiles(packageDir, { nested: true });
-  } catch (err) {
-    if (err instanceof ScannerError) return { infra: true, message: err.message };
-    throw err;
-  }
-
-  // The text of a file without its comments, as the rules over the source text read it.
-  const readCode = (rel) => stripComments(readFileSync(join(packageDir, rel), "utf8"));
-
-  const findings = [
-    // cinatra#7010: a file whose path differs from an expected one only in capitals,
-    // among the regular files of the tree and among the published ones. Where npm
-    // gives no list, every file counts as published, as at install.
-    ...fileNameCaseFindings(pkg, namedFiles, {
-      published: packlist.files ?? namedFiles,
-      readme: true,
-    }),
-    ...importFindings(pkg, inScopeSource, readCode, rules),
-    ...checkManifest(packageDir, pkg, rules, { packed: packlist }),
-    ...contextPortFindings(folderTree(packageDir, packlist), pkg, readCode, rules),
-    ...checkPacklist(pkg, packlist, () => existsSync(join(packageDir, ".npmignore"))),
-    ...checkHygiene((rel) => publishedTexts.get(rel), [...publishedTexts.keys()]),
-    ...fsAndEnvFindings(pkg, inScopeSource, readCode, { fs: NODE_FS_ALLOWLIST, env: PROCESS_ENV_ALLOWLIST }),
-    // cinatra#3828: the kind role rules, over this package's manifest and its
-    // files (`setupPageRuleFiles`): every regular file of the tree, as core
-    // reads every file of the pinned commit, and every published regular file
-    // (npm's own list, `resolvePacklist`; if `npm pack` fails, `checkPacklist`
-    // reports that once and the heuristic list is read instead). Symlinks are
-    // not read: whether the product takes one depends on its target.
-    ...checkKindRoles(
-      pkg,
-      setupPageRuleFiles(
-        packageDir,
-        regularFiles,
-        (packlist.files ?? inScope).filter((rel) => {
-          try {
-            return lstatSync(join(packageDir, rel)).isFile();
-          } catch {
-            return false;
-          }
-        }),
-      ),
-    ),
-    // cinatra#3828, second step: the agent role rule (an agent declares no
-    // host-run code in its manifest). It reads the manifest only.
-    ...checkAgentKindRoles(pkg),
-    // cinatra#3828: the manifest names a known kind (without a `cinatra` block `manifest.missing` stands).
-    ...(pkg.cinatra && typeof pkg.cinatra === "object" ? extensionKindFindings(pkg) : []),
-    // cinatra#3828: the root README.md by the README contract.
-    ...readmeFindings(pkg, (rel) => readFileSync(join(packageDir, rel), "utf8")),
-  ];
-  // cinatra#5331: the UI imports role rule reads the files core's own reader
-  // reads: every regular file of the package tree (core reads every entry of
-  // the pinned commit), `dist/` and `build/` included, not only what is
-  // published (`uiImportFiles`). Links are not read. A missing parser or a
-  // file that does not parse is an error of the check (exit 2), never a pass.
-  // cinatra#3968: the rule that a package of any kind does not import the
-  // sharing panels reads the same files, for the fixed specifiers
-  // SHARING_PANELS_SPECIFIERS.
-  try {
-    const readText = (rel) => readFileSync(join(packageDir, rel), "utf8");
-    // A definition behind a linked folder makes the package an agent for this rule too (cinatra#3828).
-    const linkedDefinition = AGENT_DEFINITION_PATHS.filter((p) => !regularFiles.includes(p) && existsSync(join(packageDir, p)));
-    findings.push(...uiImportFindings(pkg, [...regularFiles, ...linkedDefinition], readText));
-    const published = packlist.files ?? inScope;
-    const packed = new Set(published);
-    const serverEntry = declaredServerEntry(pkg)?.rel;
-    const connectorFiles = regularFiles.filter((rel) => rel.startsWith("src/") || packed.has(rel) || rel === serverEntry);
-    findings.push(...connectorWorkFindings(pkg, connectorFiles, readText));
-    // cinatra#3828: what the install or the loader refuses in any package (the manifest's
-    // dependencies, ports, server entry, setup form, artifact descriptor; a host peer at run time).
-    findings.push(...checkManifestShape(pkg, regularFiles, rules), ...hostPeerValueImportFindings(pkg, regularFiles, readText));
-    // The third list is the one of the UI dependency rule, so both say the same of a package.
-    findings.push(...sdkCopyFindings(pkg, published, regularFiles));
-    // cinatra#7704: what package.json and cinatra/config.json say alone, and the names in the
-    // published folder for migrations.
-    findings.push(...manifestValueFindings(pkg, readText, rules, published));
-    findings.push(...sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
-    // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
-    // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
-    findings.push(...checkMoreRoleRules(pkg, regularFiles, readText));
-    // cinatra#3828: an agent ships no program file, declared or not.
-    findings.push(...programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
-    // cinatra#7020: what an installation refuses in the agent's flow document, as warnings.
-    findings.push(...agentFlowFindings(pkg, regularFiles, readText, rules));
-    // cinatra#7909: one item gets one review and one publish card, and the card shows the item.
-    findings.push(...flowStepFindings(pkg, regularFiles, readText, recordedFlowSteps()));
-  } catch (err) {
-    if (err instanceof ScannerError) return { infra: true, message: err.message };
-    throw err;
-  }
+  let findings;
   // cinatra#3821 class 5: floored findings are reported as known (strict fails them).
   // A floor entry of this package with no finding is a note here, never a
   // failure (also under strict); the fleet reading fails it.
-  let border;
+  let border = { floored: [], stale: [] };
   try {
-    border = checkConnectorArtifactBorder(packageDir, pkg, rules, inScopeSource);
+    const files = filesOfTheRules(packageDir, pkg, packlist);
+    findings = packageFindings({ ...folderTree(packageDir, packlist), paths: files.regular }, pkg, {
+      rules,
+      files,
+      packlist,
+      unusedRules: NOT_IN_A_REPOSITORY,
+      stripComments,
+      allowed: { fs: NODE_FS_ALLOWLIST, env: PROCESS_ENV_ALLOWLIST },
+      floors: CONNECTOR_FLOORS,
+      onFloors: (found) => void (border = found),
+      recordedSteps: recordedFlowSteps(),
+    });
   } catch (err) {
+    // A missing parser, or a file that does not parse, is an error of the check (exit 2), never a pass.
     if (err instanceof ScannerError) return { infra: true, message: err.message };
     throw err;
   }
-  findings.push(...border.findings);
   const borderNotes = border.stale.map((s) => ({
     rule: s.rule,
     file: s.file,
@@ -951,32 +879,38 @@ async function main() {
       result = await checkBaselineAgainstBase();
     } catch (err) {
       console.error(`::error::extension-conformance-gate: ${BASELINE_REL} is not a readable list: ${err?.message ?? err}`);
-      process.exit(2);
+      process.exitCode = 2;
+      return;
     }
     for (const line of result.lines) (result.ok ? console.log : console.error)(line);
-    process.exit(result.ok ? 0 : 1);
+    process.exitCode = result.ok ? 0 : 1;
+    return;
   }
   if (!args.package) {
     console.error("usage: node conformance-gate.mjs --package <dir> [--sdk-root <dir>] [--json] [--strict] | --list-against-base");
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   const packageDir = resolve(args.package);
   if (!existsSync(packageDir) || !statSync(packageDir).isDirectory()) {
     console.error(`::error::extension-conformance-gate: package dir does not exist: ${packageDir}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
 
   const result = runConformanceGate({ packageDir, sdkRoot: args.sdkRoot, strict: args.strict });
   if (result.infra) {
     console.error(`::error::extension-conformance-gate: ${result.message}`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   if (args.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {
     printHumanReport(result);
   }
-  process.exit(result.conform ? 0 : 1);
+  // No process.exit: it would drop the output that a pipe has not taken yet.
+  process.exitCode = result.conform ? 0 : 1;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

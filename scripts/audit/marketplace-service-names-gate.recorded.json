@@ -466,7 +466,8 @@
         "createHttpMarketplaceMcpClient": "Calls: builds the client through which core calls the recorded functions",
         "fetchPublicMarketplaceExtensionDetail": "Looking up: reads one extension from the public catalog",
         "fetchPublicMarketplaceExtensionList": "Looking up: reads a page of the public catalog",
-        "resolveMarketplaceBaseUrl": "Address: the address that core shows in its settings and the client sends its calls to, another one in development"
+        "resolveMarketplaceBaseUrl": "Address: the address that core shows in its settings and the client sends its calls to, another one in development",
+        "whyNothingArrived": "Failures: says that the marketplace could not be reached or refused the size of a call, before the submit route for the command line names that with a code"
       }
     }
   ]

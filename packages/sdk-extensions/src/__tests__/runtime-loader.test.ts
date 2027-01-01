@@ -592,6 +592,25 @@ describe("runRuntimePackageActivation (PNP proof: store -> activate via shared d
     expect(registered).toEqual(["@x/dropped"]);
   });
 
+  // cinatra#7023: the check only warns about such a package.
+  it.each([
+    ["states no SDK version", {}],
+    ["has null as its statement", { sdkAbiRange: null }],
+    ["has an empty statement", { sdkAbiRange: "" }],
+    ["states every version", { sdkAbiRange: "*" }],
+  ])("a package in the store that %s is loaded and registered", async (_, statement) => {
+    const root = "/data/extensions/packages";
+    const registered: string[] = [];
+    const res = await runRuntimePackageActivation(root, {
+      fs: makeFs({ [`${root}/plain/package.json`]: manifest("@x/plain", { serverEntry: "./register.mjs", ...statement }) }, [root, `${root}/plain`]),
+      importModule: async () => serverModule(() => registered.push("@x/plain")),
+      makeContext,
+      verifyIntegrity: async () => true,
+    });
+    expect(res).toContainEqual(expect.objectContaining({ packageName: "@x/plain", status: "registered" }));
+    expect(registered).toEqual(["@x/plain"]);
+  });
+
   it("FAIL-CLOSED: refuses every record for a duplicated UN-VERSIONED package name (cinatra#1040 S4: multiple records + no version identity fences the whole package)", async () => {
     const importModule = vi.fn(async () => serverModule(() => {}));
     const records: PackageStoreRecord[] = [

@@ -75,6 +75,10 @@ function forbiddenLoads(rel, code) {
   if (rel === join("src", "version.mjs")) allowed.add("node:crypto").add("node:util/types");
   if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
   if (rel === join("src", "submission-rules.mjs")) for (const name of ["node:util/types", "@secretlint/core", "@secretlint/core/builtin"]) allowed.add(name);
+  // A run is a worker thread of its own, so that the time limit ends whatever it does.
+  if (rel === join("src", "run-supervisor.mjs")) allowed.add("node:worker_threads");
+  if (rel === join("src", "run-worker.mjs")) allowed.add("node:worker_threads");
+  if (rel === join("src", "run-supervisor.mjs")) allowed.add("node:util/types");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];
@@ -87,7 +91,8 @@ function forbiddenLoads(rel, code) {
     }
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const from = node.moduleSpecifier;
-      if (from && resolve(PACKAGE_DIR, dirname(rel), from.text) === join(PACKAGE_DIR, "src", "read-tarball.mjs")) refuse(node);
+      // The reader stays apart from the rules; only a run reads a tarball and then checks it.
+      if (from && rel !== join("src", "run-findings.mjs") && resolve(PACKAGE_DIR, dirname(rel), from.text) === join(PACKAGE_DIR, "src", "read-tarball.mjs")) refuse(node);
       if (from && !inside(from.text) && !allowed.has(from.text)) refuse(node);
       // Of `node:module` only `createRequire`, under its own name.
       if (from?.text === "node:module" && !/^import \{ createRequire \} from "node:module";$/.test(node.getText(sf))) refuse(node);
@@ -206,6 +211,8 @@ describe("the extension check package stands alone", () => {
     for (const [name, value] of Object.entries(written)) expect(value, name).toEqual(live[name]);
     const rules = readFileSync(join(PACKAGE_DIR, "src", "conformance-rules.mjs"), "utf8");
     for (const [, name] of rules.matchAll(/\brules\??\.([A-Za-z]+)/g)) {
+      // A record of the application, which the caller gives; without it the rule takes none.
+      if (name === "hiddenInputsFilledByCallers") continue;
       expect(Object.keys(written), name).toContain(name);
     }
   });
@@ -348,7 +355,7 @@ describe("the entry checks a package that has no folder", () => {
     ["text", "connector", missing, missing],
     ["a number", 7, missing, missing],
     ["an object without a kind", { sdkAbiRange: "^2" }, unknown, bare],
-    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], bare],
+    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, ["manifest.skill-not-in-package"], bare],
   ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
     const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", version: "0.1.0", license: "MIT", cinatra }), "README.md": readme });
     expect(rulesOf(checkExtensionFiles(files))).toEqual(original);

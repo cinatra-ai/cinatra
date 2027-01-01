@@ -44,10 +44,8 @@ import {
 } from "@/components/ui/dropzone";
 import { toast } from "@/lib/cinatra-toast";
 
-import {
-  installSuppliedArchiveAction,
-  readSuppliedUploadConsentPromptAction,
-} from "./supplied-install-actions";
+import type { SuppliedInstallResult } from "./supplied-install-actions";
+import { readSuppliedUploadConsentPromptAction } from "./supplied-install-server-actions";
 import {
   UploadConsentBlock,
   UploadInstallScopePanel,
@@ -56,7 +54,13 @@ import {
   type UploadInstallScopeContext,
 } from "./upload-install-scope-panel";
 import { useSuppliedInstall } from "./upload-replace-dialog";
-import { readZipEntries, resolveSuppliedArchive, bytesToBase64 } from "./upload-archive";
+import {
+  MAX_SUPPLIED_PACKED_BYTES,
+  SUPPLIED_PACKED_TOO_LARGE,
+  SUPPLIED_UPLOAD_OPTIONS_HEADER,
+  readZipEntries,
+  resolveSuppliedArchive,
+} from "./upload-archive";
 
 type SuppliedPreview = {
   kind: string;
@@ -64,7 +68,8 @@ type SuppliedPreview = {
   version: string;
   contentDigest: string;
   fileName: string;
-  zipBase64: string;
+  /** The bytes that were read; they are what the install sends. */
+  archive: ArrayBuffer;
 };
 
 const KIND_LABEL: Record<string, string> = {
@@ -80,6 +85,7 @@ const KIND_LABEL: Record<string, string> = {
  * the same sentences the server produces, because it is the same function.
  */
 async function readSuppliedArchiveFile(file: File): Promise<SuppliedPreview> {
+  if (file.size > MAX_SUPPLIED_PACKED_BYTES) throw new Error(SUPPLIED_PACKED_TOO_LARGE);
   const buf = await file.arrayBuffer();
   const entries = await readZipEntries(buf);
   const resolved = await resolveSuppliedArchive(entries);
@@ -89,8 +95,31 @@ async function readSuppliedArchiveFile(file: File): Promise<SuppliedPreview> {
     version: resolved.version,
     contentDigest: resolved.contentDigest,
     fileName: file.name,
-    zipBase64: bytesToBase64(new Uint8Array(buf)),
+    archive: buf,
   };
+}
+
+/**
+ * Send the ZIP, as it is, to the upload route. The route answers an install with
+ * the same result the other roads answer, and a file over the limit with the
+ * sentence that names it. Any other answer throws, as a failed call does.
+ */
+async function uploadSuppliedArchive(
+  archive: ArrayBuffer,
+  choices: Record<string, unknown>,
+): Promise<SuppliedInstallResult> {
+  const response = await fetch("/api/extensions/upload", {
+    method: "POST",
+    headers: {
+      "content-type": "application/zip",
+      [SUPPLIED_UPLOAD_OPTIONS_HEADER]: encodeURIComponent(JSON.stringify(choices)),
+    },
+    body: archive,
+  });
+  if (!response.ok && response.status !== 413) {
+    throw new Error(`The upload was refused (${response.status}).`);
+  }
+  return (await response.json()) as SuppliedInstallResult;
 }
 
 /**
@@ -237,8 +266,7 @@ export function ImportAgentForm({ installScope }: ImportAgentFormProps) {
     install: async (accessTarget, replace) => {
       if (!preview) return null;
       const consent = consentPayload(consentPrompt, consentChecked);
-      return installSuppliedArchiveAction({
-        zipBase64: preview.zipBase64,
+      return uploadSuppliedArchive(preview.archive, {
         expectedContentDigest: preview.contentDigest,
         accessTarget,
         ...(consent ? { anthropicUploadConsent: consent } : {}),

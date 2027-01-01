@@ -41,11 +41,9 @@ import "server-only";
 // The DISPATCHER (see `fireArtifactClaimArchivalForRow` in index.ts) fires the
 // scope-exact "org:<id>" scope for an org row, and the cross-org "platform" scope
 // for the NULL-org row ONLY once the OWNER-RULING gate (2026-07-22, groganz) has
-// confirmed no organization still has the extension installed — so, within the
-// process holding the install lock, the platform sweep does not wipe a coexisting
-// org install's assertions. (That lock is PROCESS-LOCAL — the shipped R4a
-// boundary — so cross-worker serialization is bounded, not strengthened here; see
-// the dispatcher header note in index.ts.)
+// confirmed no organization still has the extension installed — so, under
+// the install lock, the platform sweep does not wipe a coexisting org install's
+// assertions.
 //
 // REMAINDER STATUS (cinatra#1454 / cinatra#1837):
 //   R1 platform-scope archive/restore — RESOLVED by the owner ruling 2026-07-22

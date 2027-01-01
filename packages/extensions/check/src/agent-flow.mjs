@@ -43,12 +43,14 @@ export const NESTING_KEYS = Object.freeze(/** @type {const} */ ([
 /**
  * Every object a flow document holds through the nesting keys, with where it is written and its holder; a
  * `$referenced_components` entry also gets its name. A node's payload (data, metadata, headers, ...) is never
- * entered, so an object that only looks like a component inside it is not visited.
+ * entered, so an object that only looks like a component inside it is not visited. `keys`: the keys to follow
+ * instead, for a reader that takes in more places.
  * @param {unknown} document
  * @param {(value: Record<string, unknown>, path: string, holder: string, refName?: string) => void} visit
+ * @param {readonly string[]} [keys]
  * @returns {void}
  */
-export function forEachNestedObject(document, visit) {
+export function forEachNestedObject(document, visit, keys = NESTING_KEYS) {
   /** @type {(value: unknown, path: string, holder: string, refName?: string) => void} */
   function collect(value, path, holder, refName) {
     if (Array.isArray(value)) {
@@ -57,7 +59,7 @@ export function forEachNestedObject(document, visit) {
     }
     if (!isPlainObject(value)) return;
     visit(value, path, holder, refName);
-    for (const key of NESTING_KEYS) {
+    for (const key of keys) {
       if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
       const child = value[key];
       const childPath = `${path}.${key}`;

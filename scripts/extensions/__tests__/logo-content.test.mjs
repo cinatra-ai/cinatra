@@ -32,6 +32,9 @@ vi.mock("node:fs/promises", async (original) => {
   return { ...watched, default: watched };
 });
 
+// The thread of the installation has modules of its own, so its reading runs in this process.
+vi.mock("node:worker_threads", async (original) => (await import("../../../src/lib/__tests__/helpers/reading-in-place")).withReadingInPlace(await original()));
+
 const TOO_LARGE = "manifest.logo-too-large";
 const UNSHOWN = "manifest.logo-not-shown";
 const FILE = "assets/logo.svg";
@@ -98,9 +101,11 @@ This package lets a workspace store a short report and open it again later. Each
 - Save a report with a title and a summary for the team.
 - Open a saved report and review the changes since the last update.
 `;
+/** The fields that each agent has in its manifest. */
+const AGENT_FIELDS = { packageType: "agent", manifestVersion: 1, sourceTemplateId: "made-up", sourceVersionId: "made-up-1", sourceVersionNumber: 1, riskLevel: "low", hasApprovalGates: false, toolAccess: [], ownerOrgId: null };
 /** What a conforming package of each kind that a package may declare holds beside its README, its logo and the common fields. */
 const OF_KIND = {
-  agent: { files: { "cinatra/oas.json": '{ "component_type": "Flow" }' } },
+  agent: { cinatra: AGENT_FIELDS, files: { "cinatra/oas.json": '{ "component_type": "Flow", "$referenced_components": { "start": { "component_type": "StartNode" }, "end": { "component_type": "EndNode" } } }' } },
   connector: {
     cinatra: { serverEntry: "./src/index.ts" },
     files: { "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }), "src/index.ts": "export const made = 1;\n" },

@@ -13,6 +13,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
+import type { AgentInstallPlace } from "@cinatra-ai/agents/auth-policy-types";
 
 import type { ExtensionKind } from "./permissions-kind-hooks";
 import { writeExtensionInstallAccessAtomic } from "./permissions-store";
@@ -190,6 +191,9 @@ export type ExtensionInstallAccessInput = {
   installedByUserId: string | null;
   /** Audit attribution for co-owner grants; defaults to the installer. */
   grantedBy?: string | null;
+  /** `agent_template` only (cinatra#7661): the place this install is made for,
+   *  written in the same transaction as the access. */
+  installedFor?: AgentInstallPlace;
 };
 
 /**
@@ -238,6 +242,7 @@ export async function setExtensionInstallAccess(
     policy,
     installedByUserId: input.installedByUserId,
     coOwners,
+    installedFor: input.installedFor,
   });
 
   // Best-effort legacy projections (lazy-import the hook chain so callers

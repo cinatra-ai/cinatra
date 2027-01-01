@@ -38,6 +38,7 @@ import {
   scanOasForLlmBridgeWiring,
   scanOasForUntrustedUrls,
 } from "../../extensions/check/src/agent-flow-structure.mjs";
+import { isPlainObject } from "../../extensions/check/src/agent-flow.mjs";
 
 export { scanOasForLlmBridgeWiring, scanOasForUntrustedUrls };
 
@@ -182,12 +183,13 @@ function matchJwtShape(value: string): [string] | null {
   return null;
 }
 
-// Placeholder patterns that short-circuit a scanned value to "no finding".
+// Placeholder patterns that short-circuit a scanned value to "no finding". A
+// ${TOKEN} or <API_KEY> does so only when it is the whole value (cinatra#8339).
 const PLACEHOLDER_PATTERNS: RegExp[] = [
   /^\s*\{\{[\s\S]*\}\}\s*$/, // {{var}}
-  /\$\{[A-Z0-9_]+\}/, // ${TOKEN}
+  /^\$\{[A-Z0-9_]+\}$/, // ${TOKEN}
   /^\$[A-Z0-9_]+$/, // $TOKEN
-  /<[A-Z0-9_]+>/, // <API_KEY>
+  /^<[A-Z0-9_]+>$/, // <API_KEY>
   /^\s*\*+\s*$/, // ***
   /^\s*REDACTED\s*$/i,
 ];
@@ -262,11 +264,12 @@ export function detectCredentialPattern(value: string): string | null {
   }
 
   // Bearer-token handling: when the value starts with `Bearer `, extract the
-  // suffix and re-evaluate against the same skip list / pattern set.
+  // suffix and re-evaluate against the same skip list / pattern set. A sample
+  // excuses the suffix only when no other word stands beside it (cinatra#8339).
   const bearerMatch = /^\s*Bearer\s+(\S+)\s*$/i.exec(value);
   if (bearerMatch) {
     const inner = bearerMatch[1];
-    if (isPlaceholderToken(inner)) return null;
+    if (!TOKEN_SPLIT_RE.test(inner) && isPlaceholderToken(inner)) return null;
     return detectCredentialPattern(inner);
   }
 
@@ -340,8 +343,8 @@ function walkOasForScannableStrings(
  * Walks ONLY values under scannable keys (body, data, config, headers,
  * params, system_prompt, prompt_template, message, system, user). Skips
  * placeholders ({{var}}, ${VAR}, <KEY>, ***, REDACTED, anything containing
- * "EXAMPLE" / "redacted" / "placeholder"). Flags known credential prefixes,
- * JWT-shape strings, and high-entropy opaque tokens (Shannon entropy ≥ 4.5
+ * "EXAMPLE" / "redacted" / "placeholder"); ${VAR} and <KEY> only when they are
+ * the whole value. Flags known credential prefixes, JWT-shape strings, and high-entropy opaque tokens (Shannon entropy ≥ 4.5
  * bits/char and length ≥ 24).
  */
 export function scanOasForLiteralSecrets(parsed: Record<string, unknown>): ReviewFinding[] {
@@ -514,14 +517,16 @@ export function scanOasForStartNodeInputsWithoutRequired(
 ): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
   const visit = (
-    refs: Record<string, Record<string, unknown>>,
+    refs: unknown,
     locationPrefix: string,
   ) => {
+    if (!isPlainObject(refs)) return;
     for (const [id, comp] of Object.entries(refs)) {
+      if (!isPlainObject(comp)) continue;
       const compPath = `${locationPrefix}.${id}`;
       if (comp.component_type === "StartNode") {
         const inputs = Array.isArray(comp.inputs)
-          ? (comp.inputs as Array<Record<string, unknown>>)
+          ? comp.inputs.filter(isPlainObject)
           : [];
         if (inputs.length > 0) {
           const cinatraMeta =
@@ -560,18 +565,11 @@ export function scanOasForStartNodeInputsWithoutRequired(
       }
       // Recurse into nested Flow $referenced_components for lane subflows.
       if (comp.component_type === "Flow") {
-        const nested = comp.$referenced_components as
-          | Record<string, Record<string, unknown>>
-          | undefined;
-        if (nested && typeof nested === "object") {
-          visit(nested, `${compPath}.$referenced_components`);
-        }
+        visit(comp.$referenced_components, `${compPath}.$referenced_components`);
       }
     }
   };
-  const topRefs =
-    (parsed.$referenced_components as Record<string, Record<string, unknown>> | undefined) ?? {};
-  visit(topRefs, "$referenced_components");
+  visit(parsed.$referenced_components, "$referenced_components");
   return findings;
 }
 
@@ -800,11 +798,9 @@ export function runLintPolicyScan(
     findings.push(...scanAgentForRequiredLicense(packageJson));
   }
   const declaredTypeOwners = readDeclaredTypeOwners(packageJson);
-  findings.push(
-    ...scanOasForArtifactParityFindings(oas, {
-      produces: readProducesExtensions(packageJson),
-      resolveTypeOwner: (typeId) => declaredTypeOwners.get(typeId) ?? null,
-    }),
-  );
-  return findings;
+  const parity = scanOasForArtifactParityFindings(oas, {
+    produces: readProducesExtensions(packageJson),
+    resolveTypeOwner: (typeId) => declaredTypeOwners.get(typeId) ?? null,
+  });
+  return [...findings, ...parity];
 }

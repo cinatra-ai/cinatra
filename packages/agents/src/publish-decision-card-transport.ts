@@ -91,7 +91,9 @@ export function parsePublishDecisionCardState(data: unknown): PublishDecisionCar
         ? { state: "pending", ...common, decisionId: d.decisionId, mayDecide: d.mayDecide, ...(d.resumeOnly === true ? { resumeOnly: true as const } : {}) }
         : null;
     case "approved":
-      return isNameOrNull(d.deciderName) ? { state: "approved", ...common, deciderName: d.deciderName } : null;
+      return isNameOrNull(d.deciderName)
+        ? { state: "approved", ...common, deciderName: d.deciderName, ...(d.runEnded === true ? { runEnded: true as const } : {}) }
+        : null;
     case "declined":
       return isNameOrNull(d.deciderName) && isNameOrNull(d.reason)
         ? { state: "declined", ...common, deciderName: d.deciderName, reason: d.reason }

@@ -85,6 +85,15 @@ vi.mock("../required-in-prod", () => ({
   readRequiredInProdPackages: vi.fn(() => []),
 }));
 
+const turn = vi.hoisted(() => ({ held: false }));
+const lifecycleLock = vi.hoisted(() => vi.fn(async (run: () => Promise<unknown>) => {
+  turn.held = true;
+  try { return await run(); } finally { turn.held = false; }
+}));
+vi.mock("@cinatra-ai/agents/materialize-agent-package", () => ({ withGlobalExtensionLifecycleLock: lifecycleLock }));
+// The reading of the new package before the uninstall (src/lib/__tests__/extension-reinstall-reading-7013.test.ts has the real one).
+vi.mock("@/lib/extension-reinstall-check", () => ({ withPackageReadBeforeReinstall: (_read: unknown, reinstall: () => Promise<unknown>) => reinstall() }));
+
 import {
   uninstallExtensionPackage,
   archiveExtensionPackage,
@@ -183,5 +192,22 @@ describe("update / reinstall stay functional for a system extension", () => {
     expect(registry.uninstall).toHaveBeenCalledTimes(1);
     expect(registry.install).toHaveBeenCalledTimes(1);
     expect(registry.update).not.toHaveBeenCalled();
+  });
+
+  it("reinstall keeps one turn over both steps", async () => {
+    const held: boolean[] = [];
+    registry.uninstall.mockImplementationOnce(async () => { held.push(turn.held); });
+    registry.install.mockImplementationOnce(async () => { held.push(turn.held); });
+    expect(await reinstallLatestExtensionPackage(NORMAL_PKG, actor)).toEqual({ success: true });
+    expect({ held, turns: lifecycleLock.mock.calls.length }).toEqual({ held: [true, true], turns: 1 });
+  });
+
+  it("reinstall removes nothing when it gets no turn", async () => {
+    lifecycleLock.mockRejectedValueOnce(new Error("Another installation is running. Try again in a moment."));
+    expect(await reinstallLatestExtensionPackage(NORMAL_PKG, actor)).toEqual({
+      success: false,
+      error: "Another installation is running. Try again in a moment.",
+    });
+    expect(registry.uninstall).not.toHaveBeenCalled();
   });
 });

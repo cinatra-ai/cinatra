@@ -58,9 +58,8 @@
 // cinatra-required-extensions.lock.json or cinatra-dev-extensions.lock.json. Missing or unreadable
 // pinned manifests fail closed. Direct registrations, later writes, aliases, flow files and
 // runtime-only installations do not enter this comparison.
-// The ledger records three kinds (cinatra#5849): wayflow-setup-form, which agents installed at
-// runtime declare to identify setup forms, and final-list-review and scrape-schema-review, which
-// no pinned agent declares any more and a later change removes.
+// The ledger records one kind (cinatra#5849): wayflow-setup-form, which agents installed at
+// runtime declare to identify setup forms.
 //
 // HOST PORTS AND SERVICES: unbounded-port-member checks the ports of register(ctx)
 // for a free name paired with an untyped value. unbounded-host-service-member
@@ -369,6 +368,7 @@ import { collectPassthroughSteps } from "./lib/passthrough-steps.mjs";
 import { brandIconSource, installedFontAwesomeBrands } from "./lib/brand-icon-packages.mjs";
 import { connectorDeclaredNames, scanAddressShortNames } from "./lib/address-short-names.mjs";
 import { scanRoleNames } from "./lib/role-names.mjs";
+import { rawSqlTables } from "./lib/raw-sql-table-names.mjs";
 import { isPathData } from "./lib/svg-path-data.mjs";
 import { Document, LineCounter, isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseAllDocuments } from "yaml";
 
@@ -6512,6 +6512,10 @@ export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
 export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
 export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
 export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
+export const VENDOR_CALL_OBJECT_RULE = "vendor-name-in-call-object";
+export const VENDOR_CALL_LIST_RULE = "vendor-name-in-call-list";
+export const VENDOR_JSX_ATTRIBUTE_RULE = "vendor-name-in-jsx-attribute";
+export const VENDOR_RAW_SQL_TABLE_RULE = "vendor-name-in-raw-sql-table";
 export const VENDOR_STACK_RULE = "vendor-name-in-stack-file";
 
 // A part that holds a dot is quoted, so two dotted keys never read alike.
@@ -6519,11 +6523,12 @@ const keyPart = (name) => (/[."]/.test(name) ? JSON.stringify(name) : name);
 
 /** `value`: `name` is the whole value of a string, the one form an ordinary word is read in. `own`: the
  *  word parts of the file that uses the name; what they carry goes before the name a place stays with
- *  is chosen, so no name the caller drops can hide another one. */
+ *  is chosen, so no name the caller drops can hide another one. A name with unknown parts is given as the
+ *  list of its known pieces; no vendor name is joined over two of them. */
 function positionMatches(name, combined, { value = false, own = [] } = {}) {
-  const parts = nameWordParts(name);
+  const pieces = [name].flat().map(nameWordParts);
   const matches = [...combined.keys()].filter((short) => !carriesShortName(own, short) &&
-    (combined.get(short).ordinaryWord ? value && name === short : carriesShortName(parts, short)));
+    (combined.get(short).ordinaryWord ? value && name === short : pieces.some((parts) => carriesShortName(parts, short))));
   // A place that also carries another vendor name stays with that name.
   const others = matches.filter((short) => !combined.get(short).outsideSystem);
   return others.length ? others : matches;
@@ -6578,6 +6583,30 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
     if (value !== null) add(`value of constant ${name}`, value, { value: true });
   }
   return out;
+}
+
+/** One finding for each table that raw SQL in the file declares after an outside vendor. The place is the
+ *  table; the message says which vendors its name carries. */
+function rawSqlTableFindings(file, text, combined) {
+  const sf = /\btable\b/i.test(text) ? parseLiteralRuleFile(file, text) : null;
+  if (!sf) return [];
+  // The text of a name's own declaration in the file: a constant with a plain string. Any other one is unknown.
+  const constantValue = (name) => {
+    const decl = declarationsOfName(name, nameCheckerOf(sf)).find(ts.isVariableDeclaration);
+    return decl && (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const ? plainStringValue(decl.initializer) : null;
+  };
+  // A constant or a plain string, alone or as the only argument of a call such as `quoteIdent(TABLE)`.
+  const valueOf = (expression) => {
+    const outer = unwrap(expression);
+    const e = ts.isCallExpression(outer) && outer.arguments.length === 1 ? unwrap(outer.arguments[0]) : outer;
+    return ts.isIdentifier(e) ? constantValue(e) : plainStringValue(e);
+  };
+  return rawSqlTables(sf, valueOf).flatMap(({ name, known, line }) => {
+    const names = positionMatches(known, combined).sort();
+    if (!names.length) return [];
+    const message = `core declares a table after an outside vendor (${names.join(", ")})`;
+    return [filedByName(finding(VENDOR_RAW_SQL_TABLE_RULE, file, line, `table ${name}`, message), names[0], combined.get(names[0]))];
+  });
 }
 
 /** Is this the value of a variable that holds a function? A function as written, one inside
@@ -6704,14 +6733,19 @@ function firstArgumentIsExempt(call) {
     ["literal", "default", "describe"].includes(schemaMethod(call));
 }
 
+/** The name a call or a `new` is written with: the last part of a chain, else `a call`. */
+function calledName(call) {
+  const callee = unwrap(call.expression);
+  return ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+}
+
 /** One finding per called name and plain string argument of a file, for calls and `new`. */
 function callArgumentFindings(file, sf, combined, baselineKeys) {
   const out = [];
   const seen = new Set();
   const visit = (n) => {
     if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
-      const callee = unwrap(n.expression);
-      const called = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "a call";
+      const called = calledName(n);
       for (const arg of (n.arguments ?? []).slice(firstArgumentIsExempt(n) ? 1 : 0)) {
         const value = nameValue(arg);
         if (value === null) continue;
@@ -6731,6 +6765,112 @@ function callArgumentFindings(file, sf, combined, baselineKeys) {
   return out;
 }
 
+/** The property values in an object as written, also in the objects it holds. A list, a function and
+ *  every other value end the reading. */
+function objectValues(node) {
+  const n = unwrap(node);
+  if (!n || !ts.isObjectLiteralExpression(n)) return [];
+  return n.properties.filter(ts.isPropertyAssignment).flatMap((p) => [p.initializer, ...objectValues(p.initializer)]);
+}
+
+/** The code of a node as written, with one space for each run of comments and white space. */
+function writtenText(node, sf) {
+  let text = "";
+  const add = (n) => {
+    if (ts.isJSDoc(n)) return; // A `/** */` comment is a node of its own.
+    const parts = n.getChildren(sf);
+    if (parts.length) return parts.forEach(add);
+    if (text && n.getStart(sf) > n.pos) text += " ";
+    text += n.getText(sf);
+  };
+  add(node);
+  return text;
+}
+
+/** The name of what is called, for the place of an object or a list: the last part of a chain, also in brackets with
+ *  a written string or number, `a call` for a function or class called where it stands, and the written
+ *  text of every other kind. The border document's table has every kind. */
+function objectCallName(node, sf) {
+  const n = unwrap(node);
+  if (ts.isIdentifier(n)) return n.text;
+  if (ts.isPropertyAccessExpression(n)) return n.name.text;
+  if (ts.isElementAccessExpression(n)) {
+    const key = unwrap(n.argumentExpression);
+    return plainStringValue(key) ?? (ts.isNumericLiteral(key) ? key.text : `[${writtenText(key, sf)}]`);
+  }
+  return ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isClassExpression(n) ? "a call" : writtenText(n, sf);
+}
+
+/** The values in a list as written, also in the lists and objects it holds, and in a list that stands in
+ *  an object. A function, a spread and every other value end the reading. */
+function listValues(node, inList = false) {
+  const n = unwrap(node);
+  if (n && ts.isArrayLiteralExpression(n)) return n.elements.flatMap((element) => listValues(element, true));
+  if (n && ts.isObjectLiteralExpression(n)) return n.properties.filter(ts.isPropertyAssignment).flatMap((p) => listValues(p.initializer, inList));
+  return n && inList ? [n] : [];
+}
+
+/** One finding per place and plain string among `values`, each with the text before and after the string in
+ *  its place, in the order of the file, so that a place points to its first line. `piecesOf` splits a string
+ *  into the parts over which no vendor name is joined. */
+function writtenValueFindings({ rule, message, values, piecesOf = (value) => value }, file, sf, combined, baselineKeys) {
+  const out = [];
+  const seen = new Set();
+  for (const { node, before, after } of values.sort((a, b) => a.node.pos - b.node.pos)) {
+    const value = nameValue(node);
+    if (value === null) continue;
+    const label = `${before} value ${value} of ${after}`.replace(/\p{Cc}/gu, "");
+    if (seen.has(label)) continue;
+    seen.add(label);
+    const names = positionMatches(piecesOf(value), combined);
+    if (names.length) out.push(positionFinding({
+      rule, file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, label, message,
+    }, names, combined, baselineKeys));
+  }
+  return out;
+}
+
+/** One finding per called name and plain string among the values that `valuesOf` takes from an argument,
+ *  for calls and `new`. */
+function handedValueFindings({ rule, kind, holder, valuesOf }, file, sf, combined, baselineKeys) {
+  const values = [];
+  const visit = (n) => {
+    if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      for (const node of (n.arguments ?? []).flatMap((argument) => valuesOf(argument))) {
+        values.push({ node, before: kind, after: objectCallName(n.expression, sf) });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  const message = `core hands a call ${holder} with a value named after an outside vendor`;
+  return writtenValueFindings({ rule, message, values }, file, sf, combined, baselineKeys);
+}
+
+/** The parts of an attribute's value between the characters that stand in no name, such as `?`, `=` and `#`
+ *  in `/run?kind=quill` and `url(#quill)`. The characters that `nameWordParts` splits at stay for it. */
+const attributePieces = (value) => value.split(/[^\p{L}\p{Nd}\-_/.:\s[\]()@]+/u);
+
+/** One finding per component, attribute and plain string: the value of the attribute, bare or in braces,
+ *  and the values of an object or a list that is written there. */
+function jsxAttributeFindings(file, sf, combined, baselineKeys) {
+  const values = [];
+  const visit = (n) => {
+    if (ts.isJsxAttribute(n) && n.initializer) {
+      const value = ts.isJsxExpression(n.initializer) ? n.initializer.expression : n.initializer;
+      const place = { before: `attribute ${writtenText(n.name, sf)}`, after: objectCallName(n.parent.parent.tagName, sf) };
+      if (value) for (const node of [value, ...objectValues(value), ...listValues(value)]) values.push({ node, ...place });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  const message = "core gives a component an attribute with a value named after an outside vendor";
+  return writtenValueFindings({ rule: VENDOR_JSX_ATTRIBUTE_RULE, message, values, piecesOf: attributePieces }, file, sf, combined, baselineKeys);
+}
+
+const CALL_OBJECT = { rule: VENDOR_CALL_OBJECT_RULE, kind: "object", holder: "an object", valuesOf: objectValues };
+const CALL_LIST = { rule: VENDOR_CALL_LIST_RULE, kind: "list", holder: "a list", valuesOf: listValues };
+
 /** Read host ids throughout the file and SDK members in declarations and written types. */
 function vendorCodePositions(file, text, combined, baselineKeys) {
   const sf = parseLiteralRuleFile(file, text);
@@ -6740,6 +6880,8 @@ function vendorCodePositions(file, text, combined, baselineKeys) {
   out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
   out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
   out.push(...callArgumentFindings(file, sf, combined, baselineKeys));
+  for (const handed of [CALL_OBJECT, CALL_LIST]) out.push(...handedValueFindings(handed, file, sf, combined, baselineKeys));
+  out.push(...jsxAttributeFindings(file, sf, combined, baselineKeys));
   const seen = new Set();
   const add = (node, rule, kind, name) => {
     const label = kind + keyPart(name);
@@ -7207,6 +7349,14 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-docker-lock-file",
   // cinatra#7997: a table row that gives a pinned extension a picture.
   "extension-picture-table-in-core",
+  // cinatra#7326: a table that raw SQL declares.
+  "vendor-name-in-raw-sql-table",
+  // cinatra#7326: a value in an object that core hands to a call.
+  "vendor-name-in-call-object",
+  // cinatra#7326: a value in a list that core hands to a call.
+  "vendor-name-in-call-list",
+  // cinatra#7326: a value in an attribute that core gives to a component or an element.
+  "vendor-name-in-jsx-attribute",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -7416,6 +7566,12 @@ export function baselineGrowth(previousDoc, currentDoc) {
   // would reset the floor. A rule is retired only by a change to this guard
   // (RETIRED_RULES).
   const ratcheted = ledgerRules(previousDoc);
+  // The places of a declared outside system carry one rule for all positions, and the key ends with the
+  // rule of the position in brackets (cinatra#7560). They are seeded with the rule of that position.
+  const seeded = (e) => {
+    const position = e.rule === VENDOR_OUTSIDE_SYSTEM_RULE ? /\[([^[\]]+)\]$/.exec(e.key)?.[1] : e.rule;
+    return !ratcheted.has(e.rule) || (KNOWN_RULES.has(position) && !ratcheted.has(position));
+  };
   const headList = Array.isArray(currentDoc?.rules) ? currentDoc.rules : null;
   const grown = [];
   for (const r of ratcheted) {
@@ -7428,7 +7584,7 @@ export function baselineGrowth(previousDoc, currentDoc) {
     const id = `${e.rule}::${e.key}`;
     const was = previous.get(id);
     if (!was) {
-      if (!ratcheted.has(e.rule)) continue;
+      if (seeded(e)) continue;
       if (shrunk.has(id)) continue; // a recorded set that lost a member (cinatra#6513)
       grown.push(`new entry: ${id}`);
       continue;
@@ -7607,6 +7763,7 @@ export function scanRepository({
           positions.push(...typeUnionFindings(file, text, combined, shortNames, baseline.keys));
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
           positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
+          positions.push(...rawSqlTableFindings(file, text, combined));
         }
         const read = (names, readTags) => {
           const input = { file, text, vendors: names, portNames, shortNames, readTags };
@@ -7706,6 +7863,9 @@ export function scanRepository({
   for (const { file, json } of outsideRootsFiles(repoRoot)) {
     const text = readFileSync(join(repoRoot, file), "utf8");
     findings.push(...scanOutsideRootsFile({ file, text, json, packs, workspacePackages, declaredTypeIds: typeIds }));
+    if (vendors && combined.size && file.startsWith(`${OUTSIDE_ROOTS_MIGRATIONS_DIR}/`)) {
+      positions.push(...rawSqlTableFindings(file, text, combined));
+    }
   }
   // cinatra#5360, stage 2: the build config manifest and the migration ledger fragments.
   for (const file of manifestJsonFiles(repoRoot)) {

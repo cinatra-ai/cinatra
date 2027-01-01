@@ -44,8 +44,8 @@
 # `sentence-transformers` (and therefore torch, ~2.5 GB) for exactly ONE thing:
 # the local BGE cross-encoder that `CrossEncoderFactory` falls back to when
 # NEITHER the LLM nor the embedder provider has a native reranker. cinatra always
-# configures the embedder as the `openai` provider shape (hosted OpenAI, or the
-# local OpenAI-compatible `kg-embedder` service — see docker/kg-embedder), so
+# configures the embedder as the `openai` provider shape (the local
+# OpenAI-compatible `kg-embedder` service — see docker/kg-embedder), so
 # `_reranker_for_provider('embedder', ...)` always returns an OpenAIRerankerClient
 # and the BGE branch is unreachable. On top of that, the recall path
 # (`search_nodes`) uses NODE_HYBRID_SEARCH_RRF, which is reciprocal-rank fusion
@@ -61,7 +61,7 @@ FROM python:3.12-slim-bookworm
 ARG GRAPHITI_UPSTREAM_REF=425bf2481b51437e43455e09d241c5f46e3d95f3
 # graphiti-core release installed from PyPI (upstream's own Dockerfiles do the
 # same substitution; we pin the exact release rather than a floor).
-ARG GRAPHITI_CORE_VERSION=0.29.3
+ARG GRAPHITI_CORE_VERSION=0.32.1
 # The time at which the package index is read. uv reads UV_EXCLUDE_NEWER on every
 # command, so `uv lock` and `uv sync` below agree on it.
 ARG GRAPHITI_PACKAGES_AS_OF=2026-12-15T00:00:00Z
@@ -135,6 +135,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=12 \
     CMD curl -fsS http://localhost:8000/health || exit 1
 
-# CONFIG_PATH is set by compose to the mounted cinatra config; `--no-sync` keeps
-# uv from re-resolving at container start.
+# Compose adds `--config` with the mounted cinatra config; `--no-sync` keeps uv
+# from re-resolving at container start.
 CMD ["uv", "run", "--no-sync", "main.py"]
