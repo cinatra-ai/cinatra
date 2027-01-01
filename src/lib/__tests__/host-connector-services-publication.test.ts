@@ -973,8 +973,8 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     type Registry = {
       getServerForCall(...args: unknown[]): Promise<unknown>;
       resolveBearer(...args: unknown[]): Promise<unknown>;
-      saveTwentyConnectionAction(formData: FormData): Promise<void>;
-      disconnectTwentyConnectionAction(formData: FormData): Promise<void>;
+      saveConnectionAction(formData: FormData): Promise<void>;
+      disconnectConnectionAction(formData: FormData): Promise<void>;
       resolveViewerContext(): Promise<unknown>;
       listServers(): unknown;
     };
@@ -1008,11 +1008,11 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
       form.set("instanceUrl", "https://crm.example.com");
       form.set("apiKey", "unit-key");
       form.set("holder", "somebody");
-      await expect(registry.saveTwentyConnectionAction(form)).rejects.toThrow("to /connectors/unit/one/setup?saved=1");
+      await expect(registry.saveConnectionAction(form)).rejects.toThrow("to /connectors/unit/one/setup?saved=1");
       expect(extMcpCalls.saveTwentyConnection.at(-1)).toEqual([
         { instanceUrl: "https://crm.example.com", apiKey: "unit-key", holder: HOLDER },
       ]);
-      await expect(registry.disconnectTwentyConnectionAction(form)).rejects.toThrow("to /connectors/unit/one/setup?deleted=1");
+      await expect(registry.disconnectConnectionAction(form)).rejects.toThrow("to /connectors/unit/one/setup?deleted=1");
       expect(extMcpCalls.disconnectConnectorServer.at(-1)).toEqual([HOLDER]);
       expect(policy.mock.calls.map(([packageName, , action]) => [packageName, action])).toEqual([
         ["@unit/one", "manage"],
@@ -1028,7 +1028,7 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
       const policy = vi.spyOn(connectorPolicy, "enforceConnectorActionPolicy").mockReturnValue({ allowed: false } as never);
       const before = [extMcpCalls.saveTwentyConnection.length, extMcpCalls.disconnectConnectorServer.length];
       const registry = registryFor("@unit/one");
-      for (const act of [registry.saveTwentyConnectionAction, registry.disconnectTwentyConnectionAction]) {
+      for (const act of [registry.saveConnectionAction, registry.disconnectConnectionAction]) {
         await expect(act(new FormData())).rejects.toThrow("to /connectors/unit/one/setup?error=admin-only");
       }
       expect([extMcpCalls.saveTwentyConnection.length, extMcpCalls.disconnectConnectorServer.length]).toEqual(before);

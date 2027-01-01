@@ -497,9 +497,9 @@ type ServersOfConnector = Required<Pick<HostExternalMcpRegistryService, "getServ
   /** What the connect form of the setup page submits to, through a server action of
    * the connector. It owns the right to do it, the check of the address, the live
    * check of the key, the save and the redirect (twenty-connector#39). */
-  saveTwentyConnectionAction(formData: FormData): Promise<void>;
+  saveConnectionAction(formData: FormData): Promise<void>;
   /** Ends the connection that this person saved. It owns the right to do it. */
-  disconnectTwentyConnectionAction(formData: FormData): Promise<void>;
+  disconnectConnectionAction(formData: FormData): Promise<void>;
   /** The viewer as above, with the current organization, and whether this person may
    * connect and disconnect the connector: the right of every connector ("manage"). */
   resolveViewerContext(): Promise<{
@@ -543,7 +543,7 @@ function serversOfConnector(packageName: string, givenCall?: ConnectionCall): Se
     getServerForCall: () => getServerForCall(packageName, givenCall),
     // Whose connection it is follows from the store and the call, never from the connector's word.
     resolveBearer: (server) => readKeyForConnector(packageName, server as ExternalMcpServerRecord, givenCall),
-    saveTwentyConnectionAction: async (formData) => {
+    saveConnectionAction: async (formData) => {
       const holder = await holderInSession(packageName);
       if (!holder) return backToSetupPage(packageName, "error=admin-only");
       try {
@@ -561,7 +561,7 @@ function serversOfConnector(packageName: string, givenCall?: ConnectionCall): Se
       }
       return backToSetupPage(packageName, "saved=1");
     },
-    disconnectTwentyConnectionAction: async () => {
+    disconnectConnectionAction: async () => {
       const holder = await holderInSession(packageName);
       if (!holder) return backToSetupPage(packageName, "error=admin-only");
       await disconnectConnectorServer(holder);

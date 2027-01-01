@@ -122,8 +122,8 @@ type Service = {
   listServers(): ExternalMcpServerRecord[];
   deleteServer(id: string): void;
   resolveViewerContext(): Promise<Record<string, unknown>>;
-  saveTwentyConnectionAction(form: FormData): Promise<void>;
-  disconnectTwentyConnectionAction(form: FormData): Promise<void>;
+  saveConnectionAction(form: FormData): Promise<void>;
+  disconnectConnectionAction(form: FormData): Promise<void>;
 };
 const CAPABILITY = HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry;
 /** The service as the host gives it to this connector. */
@@ -146,11 +146,11 @@ async function submit(action: (form: FormData) => Promise<void>, fields: Record<
 }
 async function connect(id: string, organizationId: string, apiKey: string, instanceUrl = ADDRESS) {
   signIn(id, organizationId);
-  expect(await submit(service().saveTwentyConnectionAction, { instanceUrl, apiKey })).toBe("?saved=1");
+  expect(await submit(service().saveConnectionAction, { instanceUrl, apiKey })).toBe("?saved=1");
 }
 async function disconnect(id: string, organizationId: string) {
   signIn(id, organizationId);
-  expect(await submit(service().disconnectTwentyConnectionAction)).toBe("?deleted=1");
+  expect(await submit(service().disconnectConnectionAction)).toBe("?deleted=1");
 }
 
 /** Runs as a call of this person in this organization, as an agent makes it. */
@@ -386,15 +386,15 @@ describe.skipIf(!DB_URL)("the saved connections of a connector", () => {
     const before = await stored();
     signIn(who, FIRST);
     expect(await service().resolveViewerContext()).toMatchObject({ managesConnection: false });
-    expect(await submit(service().saveTwentyConnectionAction, { instanceUrl: ADDRESS, apiKey: randomUUID() })).toBe("?error=admin-only");
-    expect(await submit(service().disconnectTwentyConnectionAction)).toBe("?error=admin-only");
+    expect(await submit(service().saveConnectionAction, { instanceUrl: ADDRESS, apiKey: randomUUID() })).toBe("?error=admin-only");
+    expect(await submit(service().disconnectConnectionAction)).toBe("?error=admin-only");
     expect(await stored()).toEqual(before);
   });
 
   it("a platform administrator can connect, as for every connector", async () => {
     signIn(PLATFORM, FIRST, "admin");
     expect(await service().resolveViewerContext()).toMatchObject({ managesConnection: true });
-    expect(await submit(service().saveTwentyConnectionAction, { instanceUrl: ADDRESS, apiKey: randomUUID() })).toBe("?saved=1");
+    expect(await submit(service().saveConnectionAction, { instanceUrl: ADDRESS, apiKey: randomUUID() })).toBe("?saved=1");
     expect((await stored()).records).toMatchObject([{ owner_user_id: PLATFORM, organization_id: FIRST }]);
   });
 
@@ -402,14 +402,14 @@ describe.skipIf(!DB_URL)("the saved connections of a connector", () => {
     signIn(COLLEAGUE, FIRST);
     expect(await service().resolveViewerContext()).toMatchObject({ managesConnection: true, organizationId: FIRST });
     await setRole(COLLEAGUE, FIRST, "member");
-    expect(await submit(service().saveTwentyConnectionAction, { instanceUrl: ADDRESS, apiKey: randomUUID() })).toBe("?error=admin-only");
+    expect(await submit(service().saveConnectionAction, { instanceUrl: ADDRESS, apiKey: randomUUID() })).toBe("?error=admin-only");
     expect(await stored()).toEqual({ servers: [], records: [], keys: {} });
   });
 
   it("a page without an active organization can save nothing", async () => {
     signIn(ADMIN, null);
     expect(await service().resolveViewerContext()).toMatchObject({ managesConnection: false, organizationId: null });
-    expect(await submit(service().saveTwentyConnectionAction, { instanceUrl: ADDRESS, apiKey: randomUUID() })).toBe("?error=admin-only");
+    expect(await submit(service().saveConnectionAction, { instanceUrl: ADDRESS, apiKey: randomUUID() })).toBe("?error=admin-only");
     expect(await stored()).toEqual({ servers: [], records: [], keys: {} });
   });
 
@@ -431,12 +431,12 @@ describe.skipIf(!DB_URL)("the saved connections of a connector", () => {
     signIn(ADMIN, FIRST);
     // The other connector names the first one in what it sends.
     const fields = { instanceUrl: "https://other.example.test", apiKey: two, packageName: CONNECTOR, connectorPackageId: CONNECTOR };
-    expect(await submit(service(OTHER_CONNECTOR).saveTwentyConnectionAction, fields)).toBe("?saved=1");
+    expect(await submit(service(OTHER_CONNECTOR).saveConnectionAction, fields)).toBe("?saved=1");
     expect((await stored()).records).toMatchObject([{ connector_package_id: CONNECTOR }, { connector_package_id: OTHER_CONNECTOR }]);
     expect(await inUse(MEMBER, FIRST)).toEqual([`${ADDRESS}/mcp`, one]);
     const held = (await asCall(MEMBER, FIRST, () => service().getServerForCall()))!;
     expect(await asCall(MEMBER, FIRST, () => service(OTHER_CONNECTOR).resolveBearer(held))).toBeNull();
-    expect(await submit(service(OTHER_CONNECTOR).disconnectTwentyConnectionAction)).toBe("?deleted=1");
+    expect(await submit(service(OTHER_CONNECTOR).disconnectConnectionAction)).toBe("?deleted=1");
     expect(await inUse(MEMBER, FIRST)).toEqual([`${ADDRESS}/mcp`, one]);
     await expectWhole();
   });
