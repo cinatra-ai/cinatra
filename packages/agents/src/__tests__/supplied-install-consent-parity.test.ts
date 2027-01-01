@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * CONSENT PARITY FOR SKILLS, ON BOTH SUPPLIED ROADS
  * (cinatra#3204 leg 3 — the issue's recorded decision).
@@ -31,6 +32,8 @@ const session = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(async () => session),
+  getAuthSession: vi.fn(async () => session),
+  isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
 
@@ -148,9 +151,9 @@ vi.mock("@/lib/archive-supplied-install", () => ({
 }));
 
 import {
-  installSuppliedArchiveAction,
   previewSuppliedArchiveAction,
 } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 
 const ZIP = Buffer.from("zip").toString("base64");
 const TARGET = { level: "workspace", id: "org-1" };
@@ -175,7 +178,7 @@ beforeEach(() => {
 
 describe("a skill install honours the upload-consent contract (recorded decision)", () => {
   it("records the FAIL-CLOSED decision through the sanctioned recorder when no consent was given", async () => {
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
     });
@@ -202,7 +205,7 @@ describe("a skill install honours the upload-consent contract (recorded decision
       granted: ["local:@acme/thing-skill"],
     } as never);
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
       anthropicUploadConsent: { granted: true, confirmedClosureDigest: "d".repeat(64) },
@@ -222,7 +225,7 @@ describe("a skill install honours the upload-consent contract (recorded decision
   });
 
   it("snapshots the catalog BEFORE the install, so the closure is what this install added", async () => {
-    await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
     expect(calls.order).toEqual(["snapshot", "install", "record"]);
     const closureArg = (consent.resolveInstalledClosure.mock.calls as unknown as unknown[][])[0]![0] as {
       before: Set<string>;
@@ -235,7 +238,7 @@ describe("a skill install honours the upload-consent contract (recorded decision
       throw new Error("consent store unavailable");
     });
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
     });
@@ -249,7 +252,7 @@ describe("a skill install honours the upload-consent contract (recorded decision
     supplied.kind = "artifact";
     supplied.packageName = "@acme/thing-artifact";
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
     });

@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * AN UPLOAD OF ANOTHER VERSION OF AN INSTALLED EXTENSION (cinatra#5567), at the
  * upload screen's server action: what is asked, what is refused, what the answer
@@ -22,6 +23,7 @@ const state = vi.hoisted(() => ({
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(async () => ({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } })),
   isPlatformAdmin: vi.fn(() => true),
+  getAuthSession: vi.fn(async () => ({ user: { id: "u1" }, session: { activeOrganizationId: "org-1" } })),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
 const authz = vi.hoisted(() => ({
@@ -76,7 +78,7 @@ vi.mock("../db", () => ({
   },
 }));
 
-import { installSuppliedArchiveAction } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 
 const installed = (over: Record<string, unknown> = {}): Row => ({
   id: "iext-1",
@@ -94,7 +96,7 @@ const upload = (
   replace?: { installedVersion: string; contentDigest: string },
   level: "workspace" | "organization" = "workspace",
 ) =>
-  installSuppliedArchiveAction({
+  installThroughRoute({
     zipBase64: Buffer.from("zip").toString("base64"),
     accessTarget: { level, id: "org-1" },
     ...(replace ? { replace } : {}),

@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * THE UPLOAD SCREEN'S SERVER BOUNDARY (cinatra#3204 leg 3 — criteria 13, 14, 15,
  * 21, and the scope half of 32).
@@ -22,6 +23,7 @@ const session = vi.hoisted(() => ({
 }));
 const authState = vi.hoisted(() => ({
   requireAdminSession: vi.fn(async () => session),
+  getAuthSession: vi.fn(async () => session),
   isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
@@ -122,7 +124,7 @@ vi.mock("@/lib/anthropic-skill-config-service", () => ({
   }),
 }));
 
-import { installSuppliedArchiveAction } from "../supplied-install-actions";
+import { installThroughRoute, postToUploadRoute, uploadRequest } from "./upload-route-harness";
 
 const ZIP = Buffer.from("zip").toString("base64");
 
@@ -139,7 +141,7 @@ beforeEach(() => {
 
 describe("the fail-closed scope rule (criterion 13)", () => {
   it("refuses an install with no chosen scope, and installs nothing", async () => {
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP });
+    const result = await installThroughRoute({ zipBase64: ZIP });
     expect(result.ok).toBe(false);
     expect("error" in result && result.error).toMatch(/install scope is required/);
     expect(road.installSuppliedCandidate).not.toHaveBeenCalled();
@@ -151,7 +153,7 @@ describe("the fail-closed scope rule (criterion 13)", () => {
       user: { id: "u1" },
       session: { activeOrganizationId: null },
     } as never);
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: { level: "workspace", id: "org-1" },
     });
@@ -160,10 +162,26 @@ describe("the fail-closed scope rule (criterion 13)", () => {
   });
 });
 
+describe("the upload route refuses its caller, and nothing is installed (cinatra#7230)", () => {
+  it.each([
+    ["a request from another origin", { origin: "http://elsewhere.example" }, true],
+    ["a person who is not an administrator", {}, false],
+  ])("%s", async (_name, headers, admin) => {
+    if (!admin) authState.isPlatformAdmin.mockReturnValueOnce(false);
+    const response = await postToUploadRoute(
+      uploadRequest(new Uint8Array([1]), { accessTarget: { level: "workspace", id: "org-1" } }, headers),
+    );
+    expect(response.status).toBe(403);
+    expect(road.prepareSuppliedArchiveSnapshot).not.toHaveBeenCalled();
+    expect(road.installSuppliedCandidate).not.toHaveBeenCalled();
+    expect(access.setExtensionInstallAccess).not.toHaveBeenCalled();
+  });
+});
+
 describe("installer authority stays server-side (criterion 14)", () => {
   it("refuses a target the actor lacks authority for, even when the client sends it", async () => {
     authz.assertCanInstallAtTarget.mockRejectedValueOnce(new Error("forbidden"));
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: { level: "team", id: "team-9" },
     });
@@ -174,7 +192,7 @@ describe("installer authority stays server-side (criterion 14)", () => {
 
 describe("the chosen target becomes the row anchor (criterion 15)", () => {
   it("installs a WORKSPACE target at the workspace anchor, not the actor's org", async () => {
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: { level: "workspace", id: "forged-by-the-client" },
     });
@@ -187,7 +205,7 @@ describe("the chosen target becomes the row anchor (criterion 15)", () => {
   });
 
   it("installs an ORGANIZATION target at the organization anchor", async () => {
-    await installSuppliedArchiveAction({
+    await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: { level: "organization", id: "org-1" },
     });
@@ -212,7 +230,7 @@ describe("the access write is fail-closed (criteria 13, 32)", () => {
       .mockResolvedValueOnce(null as never);
     access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("policy write failed"));
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: { level: "workspace", id: "org-1" },
     });
@@ -227,7 +245,7 @@ describe("the access write is fail-closed (criteria 13, 32)", () => {
       .mockResolvedValueOnce({ id: "iext-1", kind: "artifact", status: "active" } as never);
     access.setExtensionInstallAccess.mockRejectedValueOnce(new Error("policy write failed"));
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: { level: "workspace", id: "org-1" },
     });
@@ -288,7 +306,7 @@ describe("the audience the chosen target persists (cinatra#3785)", () => {
 
   async function installAgentAt(accessTarget: { level: string; id: string }) {
     road.prepareSuppliedArchiveSnapshot.mockResolvedValueOnce(AGENT_SNAPSHOT as never);
-    const result = await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget } as never);
+    const result = await installThroughRoute({ zipBase64: ZIP, accessTarget } as never);
     expect(result.ok).toBe(true);
     return lastAccessCall();
   }
@@ -310,7 +328,7 @@ describe("the audience the chosen target persists (cinatra#3785)", () => {
   });
 
   it("an ORGANIZATION target on an ARTIFACT still defers to the kind's install default", async () => {
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: { level: "organization", id: "org-1" },
     } as never);
@@ -323,7 +341,7 @@ describe("the audience the chosen target persists (cinatra#3785)", () => {
 
 describe("what a successful install points the operator at (criterion 21)", () => {
   it("names the artifact kind's own observable", async () => {
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: { level: "workspace", id: "org-1" },
     });
@@ -386,7 +404,7 @@ describe("what a successful install points the operator at, per kind (criterion 
         status: "active",
       } as never);
 
-      const result = await installSuppliedArchiveAction({
+      const result = await installThroughRoute({
         zipBase64: ZIP,
         accessTarget: { level: "workspace", id: "org-1" },
       });
