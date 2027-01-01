@@ -154,27 +154,27 @@ describe("recommendSkillsForAgentTask (candidate-gen + scoring)", () => {
 // ---------------------------------------------------------------------------
 // cinatra#2841 — THE GRADED §V DEFECT. The recommendation chip-row printed a
 // catalog `name`, which for an extension-owned skill is the SKILL.md frontmatter
-// name — i.e. the SLUG (`blog-post-matcher`). The label every surface prints is
+// name — i.e. the SLUG (here the made-up `field-note-matcher`). The label every surface prints is
 // the owning extension's manifest `cinatra.displayName`
-// ("Blog Post Matcher Skill"), and it is resolved HERE, server-side, beside the
+// ("Field Note Matcher Skill"), and it is resolved HERE, server-side, beside the
 // rest of the candidate's metadata — never re-derived on the client, never a map.
 // ---------------------------------------------------------------------------
 describe("displayName resolution (cinatra#2841)", () => {
   const ext = (over: Record<string, unknown> = {}) => ({
-    pkgDir: "/x/extensions/cinatra-ai/blog-post-matcher-skill",
-    pkgName: "@cinatra-ai/blog-post-matcher-skill",
-    pkgDirName: "blog-post-matcher-skill",
+    pkgDir: "/x/extensions/example/field-note-matcher-skill",
+    pkgName: "@example/field-note-matcher-skill",
+    pkgDirName: "field-note-matcher-skill",
     kind: "skill",
-    displayName: "Blog Post Matcher Skill",
+    displayName: "Field Note Matcher Skill",
     dependencies: [],
     capabilities: {},
-    slugs: ["blog-post-matcher"],
+    slugs: ["field-note-matcher"],
     ...over,
   });
   const catalogRow = {
-    id: "@cinatra-ai/blog-post-matcher-skill:blog-post-matcher",
-    name: "blog-post-matcher",
-    description: "classifies a blog post",
+    id: "@example/field-note-matcher-skill:field-note-matcher",
+    name: "field-note-matcher",
+    description: "classifies a field note",
     content: "",
     level: "system",
   };
@@ -185,9 +185,9 @@ describe("displayName resolution (cinatra#2841)", () => {
     readSkillMatchesByAgent.mockResolvedValue([{ skillId: catalogRow.id, score: 0.4, matched: true }]);
 
     const [cand] = await buildRecommendationCandidatesForAgent({ agentId: "@x/a", intent: {} });
-    expect(cand.displayName).toBe("Blog Post Matcher Skill");
+    expect(cand.displayName).toBe("Field Note Matcher Skill");
     // The catalog name is preserved as the identity/token surface, unchanged.
-    expect(cand.name).toBe("blog-post-matcher");
+    expect(cand.name).toBe("field-note-matcher");
   });
 
   it("the RANKED row a surface reads carries the manifest title, never the slug", async () => {
@@ -196,10 +196,10 @@ describe("displayName resolution (cinatra#2841)", () => {
     readSkillMatchesByAgent.mockResolvedValue([{ skillId: catalogRow.id, score: 0.4, matched: true }]);
 
     const [row] = await recommendSkillsForAgentTask({ agentId: "@x/a", intent: {} });
-    expect(row.displayName).toBe("Blog Post Matcher Skill");
-    expect(row.displayName).not.toBe("blog-post-matcher");
+    expect(row.displayName).toBe("Field Note Matcher Skill");
+    expect(row.displayName).not.toBe("field-note-matcher");
     // …and never the package-qualified id either.
-    expect(row.displayName).not.toContain("@cinatra-ai/");
+    expect(row.displayName).not.toContain("@example/");
   });
 
   it("FALLBACK: a skill whose owner declares no displayName keeps its catalog name", async () => {
@@ -209,7 +209,7 @@ describe("displayName resolution (cinatra#2841)", () => {
 
     const [row] = await recommendSkillsForAgentTask({ agentId: "@x/a", intent: {} });
     // Exactly the label that shipped before this join existed.
-    expect(row.displayName).toBe("blog-post-matcher");
+    expect(row.displayName).toBe("field-note-matcher");
   });
 
   it("FALLBACK: a skill no scanned extension owns (a user-authored one) keeps its catalog name", async () => {
@@ -230,7 +230,7 @@ describe("displayName resolution (cinatra#2841)", () => {
 
     const rows = await recommendSkillsForAgentTask({ agentId: "@x/a", intent: {} });
     expect(rows.map((r) => r.skillId)).toEqual([catalogRow.id]);
-    expect(rows[0].displayName).toBe("blog-post-matcher");
+    expect(rows[0].displayName).toBe("field-note-matcher");
   });
 
   it("the resolved title does NOT change the scored set (labels are not scored)", async () => {

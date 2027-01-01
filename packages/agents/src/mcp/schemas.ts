@@ -275,7 +275,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "List an agent's versions", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_version_rollback": {
-    description: "Restore an agent template to a previous version snapshot. Applies the target snapshot to the live template and moves the 'current' version pointer to the target — no new version row is created. The target snapshot row is never mutated. Admin-only.",
+    description: "Restore an agent template to a previous version snapshot. Applies the target snapshot to the live template and moves the 'current' version pointer to the target — no new version row is created. The target snapshot row is never mutated. Follows the setting for changing the agent.",
     inputSchema: z.object({
       templateId: z.string().min(1).describe("ID of the agent template to roll back."),
       targetVersionId: z.string().min(1).describe("ID of the version to roll back to. Must belong to the given templateId."),
@@ -742,14 +742,15 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "model step, and refused when that place is not unambiguous) " +
       "and runs the existing agent_creation_review to populate review_report. When that review's fixed " +
       "rule check finds a blocker, nothing is saved and nothing is published: the answer has code " +
-      "'review_blocked' and names the blockers (the review run still counts toward the author's review " +
-      "limit); correct them and propose again. For a NON-ADMIN author " +
+      "'review_blocked' and names the blockers; correct them and propose again. When the review does not " +
+      "finish, nothing is saved either: the answer has code 'review_report_missing'; propose again. Either " +
+      "run counts toward the person's limit of automatic checks in 24 hours. For a NON-ADMIN author " +
       "the proposal NEVER calls live agent_source_* tools or touches agent_templates and queues at " +
       "'proposed'; an admin then reviews + approves at /configuration/agents/approvals, where the gated " +
       "publish runs (private-scoped, under the admin's actor frame). A platform_admin author outside " +
       "the chat who gives accessTarget publishes at once through that same gated pipeline: the target is " +
       "checked as an approval checks it before anything is saved, the approval is refused and the request " +
-      "stays 'proposed' while its review report holds a blocker or has no report, and that access is " +
+      "stays 'proposed' while its review report holds a blocker, and that access is " +
       "written to the published agent. Without accessTarget nothing is published: the request stays " +
       "'proposed' (accessScopeRequired in the answer) for the approval screen, where the access is chosen. " +
       "From the chat a proposal always waits at 'proposed'. " +
@@ -794,7 +795,8 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset). " +
       "When the review's fixed rule check finds a blocker, the edit is not saved: the request stays " +
       "'rejected', nothing is published, and the answer has code 'review_blocked' and names the " +
-      "blockers (the review run still counts toward the author's review limit).",
+      "blockers. When the review does not finish, the edit is not saved either: the answer has code " +
+      "'review_report_missing'. Either run counts toward the person's limit of automatic checks in 24 hours.",
     inputSchema: z
       .object({
         id: z.string().describe("agent_creation_request id."),

@@ -51,11 +51,13 @@ const withoutQuotedText = (finding) =>
 
 // A run judges a submission, and there a model need that package.json does not
 // state as the flow does refuses the package. The install and CI keep these as
-// advice (cinatra#3828).
+// advice (cinatra#3828). So does an assistant with no flow file: nothing is
+// published that cannot be installed (cinatra#7704).
 const REFUSED_IN_A_RUN = new Set([
   "manifest.agent-llm-requirements-missing",
   "manifest.agent-llm-requirements-differs",
   "manifest.agent-llm-requirements-malformed",
+  "manifest.agent-assistant-without-oas",
 ]);
 const asInARun = (finding) => (REFUSED_IN_A_RUN.has(finding.rule) ? { ...finding, severity: "error" } : finding);
 

@@ -224,8 +224,10 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      rejects raised counts and new tool entries. A new model id or skill
      name needs at least as many matches in the same file at the base.
      Every declaring pack needs a new or moved pin. A skill name must
-     also be absent from the base jobs. The list requires stage 4.
-     A base list of an earlier stage is not compared.
+     also be absent from the base jobs. The list requires stage 6.
+     A base list of an earlier stage is not compared. In screen texts of `.tsx`
+     files and under text keys of `.ts` files it also refuses a word for a kind
+     of record that only an extension declares (cinatra#8997).
      See `scripts/audit/core-declared-value-gate.md` for pin rules and limits.
    - `scripts/audit/core-own-scope-gate.mjs` (cinatra#7871). It reads the
      string literals, template pieces and regular expressions in core's product
@@ -484,16 +486,19 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      about a finished package judge no repository and no uploaded archive. What
      that finds is returned as warnings (`checkWarnings`). A reading that fails,
      and one that would open more than 4 MiB of files, are returned as
-     `could-not-run`. None of it stops an installation. When that
+     `could-not-run`. The rules run in a thread of their own
+     (`src/lib/extension-install-check-worker.mjs`), which is ended after 20
+     seconds; that is returned as `stopped-after-20-seconds`. None of these
+     answers stops an installation. When that
      reading ends, the server log has one line for each warning, with the package
      name and version, the rule id and, where the warning names a file of the
      package, that file (a warning about the limits of the file list has none, and
-     is written for a refused package too), and one for `could-not-run`, with the
-     file or the folder it stopped at where the failure says it. A line says what the check found: it
+     is written for a refused package too), one for `could-not-run`, with the
+     file or the folder it stopped at where the failure says it, and one for a
+     reading that was stopped. A line says what the check found: it
      stands also when a later step refuses the package. The sentence of a rule,
      which can quote a file of the package, is only in the result. No screen shows
-     `checkWarnings` yet. A time limit for that reading is a later step of
-     cinatra#7013.
+     `checkWarnings` yet.
    - The step screen component rule (`roles.step-screen-component-declared`,
      cinatra#5649, `stepScreenComponentFindings`) is the seventh kind role rule.
      An agent's step is never drawn by a screen component an extension ships:
@@ -652,12 +657,41 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      component of the flow around it, a reference from a component that is no `Flow` but holds its own
      `$referenced_components`, and an object in the data of a step that looks like a
      reference.
+     Three more (cinatra#7021, `agent-flow-runtime.mjs`) name what the flow service
+     does not load or run, and what only the roads on which an agent is written refuse
+     before that. `flow.step-inputs-not-as-used` (OAS-RUNTIME-001) reads the root flow
+     and each flow below it, in `$referenced_components` or `subflow`: it compares the
+     declared inputs of each ApiNode in the flow's own `$referenced_components` with
+     the names of its plain placeholders, in each text and key of its `url`,
+     `http_method`, `api_spec_uri`, `data`, `query_params` and `headers`. It takes
+     placeholders in quoted texts, comments and raw blocks too, as the flow service
+     does. `flow.placeholder-condition-form` (OAS-RUNTIME-002) reads each text and key
+     of the document. A question mark or a colon in a quoted text, a comment or a raw
+     block is no part of a condition. A condition is also found when it holds braces
+     or a quoted brace, as in `{{ ready ? {} : fallback }}`.
+     `flow.number-default-whole` (OAS-RUNTIME-003) reads each object with a title and
+     a type. Limits: an ApiNode without a list of inputs is right by itself; one
+     written in place, one in a flow that a step written in place in `nodes` holds,
+     and one in a flow of another type than `Flow` are not compared (a later stage); a
+     title that stands twice in a list is not named. `{{CINATRA_BASE_URL}}` written
+     with a JSON escape for one of its letters passes, although the loader does not
+     fill it in. A condition whose text between backticks holds further backticks is
+     not always found, nor one behind a part of the template that never ends or that
+     holds an apostrophe or quote sign outside a quoted text; one in a statement (`{%
+     … %}`) is not looked for. They warn for some flows that the flow service may
+     take: an ApiNode that no flow lists in its `nodes`, a condition in a text that no
+     step fills in, such as a description, an object in a payload that has the form of
+     such a property, and a default written `10.0`, which is read as the whole number
+     10. The next stage is OAS-RUNTIME-004 (the run id of a step) and OAS-RUNTIME-005
+     (the outputs of the end step), which today only the roads on which an agent is
+     written run.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
-     `flow.publish-step-without-item` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
+     `flow.publish-step-without-item`, `flow.publish-item-not-sent`,
+     `flow.publish-item-not-filled` and `flow.name-defined-twice`. They read every `cinatra/*.json` whose root is
      a Flow, less what `scripts/audit/lifecycle-content-gate.recorded.json` records for
      the package; where that file is missing, as in an extension's own repository today,
-     the findings are warnings, except the last one. The product's import does not run them. What they read and
+     the findings are warnings, except the last two. The product's import does not run them. What they read and
      their limits: `scripts/audit/lifecycle-content-gate.md`.
    - The seven kind role rules have one copy: `checkKindRoles`. Core's CI runs
      them over the pinned extensions in the enforcing workflow
@@ -1557,10 +1591,16 @@ These remain open in cinatra#4853, which stays open after this check lands.
 **The rule.** The files are every git-tracked TypeScript/JavaScript test file
 and JSON fixture under `src/`, `packages/` or `docker/` that lies in a test or
 fixture directory (`__tests__`, `__fixtures__`, `__mocks__`, `tests`, `test`,
-`fixtures`) or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, as
-`git ls-files` lists them. A test file is read with the TypeScript parser only
-to list its string literals and the cooked text of its template parts
-(comments are not read); a JSON fixture is read parsed, every string value and
+`fixtures`) or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, or whose name
+ends in `fixture` or `fixtures`, alone or followed by `data` (directly, or after
+a hyphen, an underscore, a dot or a space), in upper or lower case and whatever stands before it
+(`fixtures.ts`, `cardFixtures.ts`, `card-fixture-data.ts`), as `git ls-files`
+lists them. They end in `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`,
+`.cjs` or `.json`, declaration files (`.d.ts`) included; a file with another
+ending (`.jsonl`, `.md`, `.txt`) is not read. A test file is read with the
+TypeScript parser only to list its string literals and the cooked text of its
+template parts (comments, regular expressions and the text between JSX tags are
+not read); a JSON fixture is read parsed, every string value and
 every key, after its escapes decode. A string is a finding when it CONTAINS,
 without case and at a token boundary (no letter, digit, `.`, `_` or `-` before
 it; none after it, a `.` only when a name character follows), one of: a pinned
@@ -1591,10 +1631,13 @@ and judged like any other file's.
 
 **The list.** `core-pack-pin-gate.baseline.json` holds, per file, the count of
 findings per pinned package (no positions, so moving lines does not change
-it). The optional `reasons` object pairs each sentence with a sorted list of
-files that have to name a pinned pack. Each file must be on the committed
-list and may have only one reason. A reason excuses no count and
-`--write-baseline` drops it when its last file goes.
+it). The `reasons` object pairs each sentence with a sorted list of files that
+have to name a pinned pack. Each file must be on the committed list and may
+have only one reason; a listed file without a reason fails (cinatra#7621), so
+the list holds only places with a stated reason. The check reads that a reason
+is there, not whether it is true for the file: that is for the reader of the
+change. A reason excuses no count, `--write-baseline` adds none and drops one
+when its last file goes.
 A count above the list fails, so a new mention in a listed file fails; a
 count below it fails until `--write-baseline` lowers it. The writer only
 shrinks: each count becomes the least of the live count, the committed list's
@@ -1618,7 +1661,9 @@ structure. It knows no pack, no flow and no file name.
 reads: every git-tracked TypeScript/JavaScript test file or test helper and
 every JSON fixture under `src/`, `packages/` or `docker/` that lies in a
 folder named `__tests__`, `__fixtures__`, `__mocks__`, `tests`, `test` or
-`fixtures`, or is named `*.test.*`, `*.spec.*` or `*.fixture.*`. A file the
+`fixtures`, or is named `*.test.*`, `*.spec.*` or `*.fixture.*`, or whose name
+ends in `fixture` or `fixtures`, alone or followed by `data` (directly, or after
+a hyphen, an underscore, a dot or a space), in upper or lower case. A file the
 extension manifest generator writes is not read, and what such a file exports
 is unknown to the check.
 
@@ -1908,6 +1953,16 @@ Only the first of these rules says something about a field that is not there. An
 `cinatra.executionProvider` is not judged: which ones an installation runs is a matter of the
 instance. The members of `produces`, `consumes` and `lifecycle` are not read.
 
+**An agent that only declares an assistant** (`cinatra/config.json` with an `assistant`
+block and no published `cinatra/oas.json`). No install road makes an agent of it: an upload
+and a repository refuse the package at intake (`resolveSuppliedPackageTree`), and an
+install from the registry fails when the agent is built from its flow
+(`buildAgentTemplateInstallSeed`). The check says
+`manifest.agent-assistant-without-oas`: a warning in a repository check, an error in a
+submission. The gate of an installation refuses nothing for it and writes it to the server
+log with its other warnings; the refusal stays where it was. The rule goes, or narrows,
+when the installation learns the form (cinatra#1876).
+
 **Stated limits.**
 
 - The list records a program file by its path, not by its content: a recorded
@@ -2054,9 +2109,19 @@ not match is not read.
 - **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
   each file it exports from with `export * from "./…"` or
   `export { … } from "./…"` (`LOCAL_REEXPORT_RE`), one step.
-- **The start file:** the text that `exports` gives for `cinatra.serverEntry`;
-  of an object its `default`, else its first text; without an entry there, the
-  path that `serverEntry` itself names.
+- **The start file:** the file that the loader takes (`declaredServerEntry`):
+  the target of the `exports` key that `cinatra.serverEntry` names, from a map of
+  conditions the value of `import`, else `default`, else `require`; without that
+  key the path that `serverEntry` itself names. Where the loader takes none, no
+  file is read, and `manifest.server-entry-unresolved` reports the package.
+- **The file of a name**, for the start file and what it exports from
+  (`namedFile`), in the order of the release build: the file itself; the name
+  with `.tsx`, `.ts`, `.jsx` or `.js`; for a name that ends in `.js` or `.jsx`
+  the `.ts` or `.tsx` file, in `.mjs` the `.mts` file, in `.cjs` the `.cts` file;
+  the index file of a folder. After these, the other endings of source code. A
+  named file that is no code file, such as JSON, is not read. Where no file
+  stands for the name a re-export writes, it is looked up again without its query
+  or fragment (`?…`, `#…`), as the release build does.
 - **The files** of the import, file system, environment and connector border
   rules: those that npm publishes, with the ending `.ts`, `.tsx`, `.mts`, `.cts`,
   `.mjs`, `.cjs`, `.js` or `.jsx`. The list is npm's own, taken from the archive of
@@ -2080,10 +2145,6 @@ not match is not read.
   with a type (`"…" as const`) and one before a second argument or a comma.
 - `ctx?.name`, `ctx!.name`, `(ctx as T).name`; the same three of `process`.
 - `export * as name from "./…"` in the start file.
-- The exact file that a re-export names: its ending is taken off first, so
-  `./boot.cjs` can give `boot.mjs`, and `./boot.service` is looked up as `boot`.
-- The conditions of `exports` in the order of the loader (`import`, `default`,
-  `require`).
 - npm's list in four further places: the rule on ports, which follows the start
   file; the three rules on a display entry that is not published, which compare the
   names in `files` as they are written; the model rule and the program files of an
@@ -2092,8 +2153,8 @@ not match is not read.
 
 These are reported today although nothing is wrong, and the next change stops it:
 a text in quotes, in a template or between tags that mentions an import, `ctx.name`
-or `process.env`; `export { type T } from "./…"`, which makes the other file a
-file of ports; and a re-export into a folder that is not entered.
+or `process.env`; and `export { type T } from "./…"`, which makes the other file
+a file of ports.
 
 **Not read, without a stage yet**
 
@@ -2108,6 +2169,14 @@ file of ports; and a re-export into a folder that is not entered.
   another name, and a function of another file that is called with it.
 - A file that the start file imports and then exports, and a second step of
   re-exports.
+- A re-exported folder whose own `package.json` names another file in `main`:
+  the release build takes that file, the rule reads the index file.
+- A name without ending that has a `.json` or `.css` file beside a `.mjs` or
+  `.cjs` file: the release build takes the former, the rule reads the latter.
+- A percent-encoded name is not decoded.
+- A map of `exports` under `cinatra.serverEntry` as the application's own bundle
+  reads it, by the condition `node` or by the order of the keys, where that
+  differs from the loader.
 - `process["env"]`, `const { env } = process`, `process` under another name,
   `env` from `node:process`, and `import.meta.env`.
 - `process.getBuiltinModule("fs")`, and packages that read files for the caller.

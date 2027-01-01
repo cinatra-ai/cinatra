@@ -1,5 +1,5 @@
 // Regression test for cinatra#2753: on a host without a configured instance
-// namespace, /configuration/extensions used to await
+// namespace, /configuration/extensions/installations used to await
 // `loadVerdaccioConfigForReads()` (inside `loadInstalledCardRows`, called from
 // the real `RegistryCatalogScreen`) unguarded — throwing
 // `InstanceNamespaceNotConfiguredError` and hard-500ing the page, while the
@@ -33,7 +33,7 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 
 // A mocked async server "component" that is JSX-rendered (`<RegistryCatalogScreen ... />`),
-// not directly invoked by ExtensionsPage — matching how the real page composes
+// not directly invoked by InstallationsPage — matching how the real page composes
 // it. React (or a real renderer) resolves it at render time, so this test
 // proves the STRUCTURAL fact that the element is present with the right props,
 // rather than asserting the mock function itself was called.
@@ -83,13 +83,14 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe("ExtensionsPage — setup-required card on an unconfigured instance namespace (cinatra#2753)", () => {
+// red-first-expect: Cannot find package
+describe("InstallationsPage — setup-required card on an unconfigured instance namespace (cinatra#2753)", () => {
   it("renders the setup-required card (not a 500) when no instance identity is configured", async () => {
     const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
     vi.mocked(readInstanceIdentity).mockReturnValue(null);
-    const { default: ExtensionsPage } = await import("@/app/configuration/extensions/page");
+    const { default: InstallationsPage } = await import("@/app/configuration/extensions/installations/page");
 
-    const tree = await ExtensionsPage({ searchParams: Promise.resolve({}) });
+    const tree = await InstallationsPage({ searchParams: Promise.resolve({}) });
     const texts = collectText(tree);
 
     expect(texts.some((t) => t.includes("Setup required"))).toBe(true);
@@ -103,9 +104,9 @@ describe("ExtensionsPage — setup-required card on an unconfigured instance nam
   it("renders the setup-required card when the identity row has no instanceNamespace", async () => {
     const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
     vi.mocked(readInstanceIdentity).mockReturnValue({ instanceNamespace: "" } as never);
-    const { default: ExtensionsPage } = await import("@/app/configuration/extensions/page");
+    const { default: InstallationsPage } = await import("@/app/configuration/extensions/installations/page");
 
-    const tree = await ExtensionsPage({ searchParams: Promise.resolve({}) });
+    const tree = await InstallationsPage({ searchParams: Promise.resolve({}) });
     const texts = collectText(tree);
 
     expect(texts.some((t) => t.includes("Setup required"))).toBe(true);
@@ -115,10 +116,10 @@ describe("ExtensionsPage — setup-required card on an unconfigured instance nam
   it("delegates to RegistryCatalogScreen (not the setup-required card) once the instance namespace is configured", async () => {
     const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
     vi.mocked(readInstanceIdentity).mockReturnValue({ instanceNamespace: "vendora" } as never);
-    const { default: ExtensionsPage } = await import("@/app/configuration/extensions/page");
+    const { default: InstallationsPage } = await import("@/app/configuration/extensions/installations/page");
 
     const searchParams = Promise.resolve({});
-    const result = await ExtensionsPage({ searchParams });
+    const result = await InstallationsPage({ searchParams });
     const texts = collectText(result);
 
     const screenElement = findElementByType(result, registryCatalogScreenStub);

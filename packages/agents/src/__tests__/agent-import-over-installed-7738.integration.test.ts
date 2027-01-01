@@ -259,7 +259,7 @@ describe.skipIf(!HAS_DB)("agent_import over an installed agent (real DB and stor
     expect(archived.installs.map((r) => r.status)).toEqual(["archived"]);
     expect(await agentImport(await archive(packageName, "Imported"))).toEqual({
       error:
-        "Import failed: This package is archived in the installed-extensions store — restore it from the Archived tab on /configuration/extensions to relist it. Nothing was changed.",
+        "Import failed: This package is archived in the installed-extensions store — restore it from the Archived tab on /configuration/extensions/installations to relist it. Nothing was changed.",
       check: refusedCheck,
     });
     expect(await stateOf(packageName)).toEqual(archived);

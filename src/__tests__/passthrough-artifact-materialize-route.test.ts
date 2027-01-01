@@ -79,7 +79,7 @@ vi.mock("@/lib/org-write/run-authority-mint", async (importOriginal) => ({
 
 import { POST } from "../app/api/agents/passthrough/route";
 
-const EXT = "@cinatra-ai/blog-post-artifact";
+const EXT = "@example/field-note-artifact";
 
 const RUN = {
   id: "run-1",

@@ -262,9 +262,11 @@ describe("buildAssistantThreadMirrorUpsertQuery", () => {
     expect(q.text).toContain("origin        = COALESCE(assistant_threads.origin, EXCLUDED.origin)");
   });
 
-  it("a named project moves the thread and none keeps its own; scalars mirror the payload wholesale", () => {
+  it("a named project moves the thread and none keeps its own; scalars mirror the payload, and who takes part only grows", () => {
     expect(q.text).toContain("project_id    = COALESCE(EXCLUDED.project_id, assistant_threads.project_id)");
-    expect(q.text).toContain("scalars       = EXCLUDED.scalars");
+    // red-first-expect: to contain
+    expect(q.text).toContain("scalars       = CASE WHEN jsonb_typeof(assistant_threads.scalars->'taggedAssistantUserIds') = 'array' THEN");
+    expect(q.text).toContain("ELSE EXCLUDED.scalars END,");
   });
 
   it("created_at is immutable post-INSERT; updated_at mirrors the payload", () => {
@@ -319,7 +321,8 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
       threadId: "t1",
       turns,
     });
-    expect(ins.text).toContain("SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb, t.ordinal::int");
+    expect(ins.text).toContain("SELECT t.id, $1, NULL, t.assistant_user_id, t.role, 'completed', t.content::jsonb");
+    expect(ins.text).toContain(", t.ordinal::int");
   });
 
   it("writes durable content + ordinal (PR1/PR2) and refreshes them on conflict", () => {
@@ -331,8 +334,9 @@ describe("buildAssistantTurnMirrorReconcileQueries", () => {
     // content + ordinal columns present, cast, and refreshed on a re-write
     // (edit/regenerate reusing the same message id).
     expect(ins.text).toContain("content");
-    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = COALESCE((");
-    expect(ins.text).toContain(", EXCLUDED.content), ordinal = EXCLUDED.ordinal, updated_at = now()");
+    // red-first-expect: to contain
+    expect(ins.text).toContain("ON CONFLICT (id) DO UPDATE SET content = CASE");
+    expect(ins.text).toContain("ELSE EXCLUDED.content END, ordinal = EXCLUDED.ordinal, updated_at = now()");
     // Still never copies the raw legacy `payload` column name.
     for (const { text } of [ins]) {
       expect(text.toLowerCase()).not.toContain("payload");

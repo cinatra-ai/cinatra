@@ -95,7 +95,7 @@ const KEY = "attest-key-under-test";
 function slot(slotId: string) {
   return {
     slotId,
-    acceptedArtifactExtensions: ["@cinatra-ai/brand-voice-artifact"],
+    acceptedArtifactExtensions: ["@example/house-style-artifact"],
     selectionMode: "interactive",
     resolutionMode: "accumulate",
   };
