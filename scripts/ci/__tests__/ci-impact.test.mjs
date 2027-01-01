@@ -448,7 +448,7 @@ test("each real-database tier runs outside the browser job, in a job the build f
   const steps = jobIds.flatMap((job) => buildJob(job).split(/^(?=      - )/m).slice(1).map((text) => ({ job, text })));
 
   // A step named `real-DB tier` cannot sit in the browser job or beside the
-  // fan-in. The one job outside it is a required check of its own.
+  // fan-in. The one job outside it is an expected check of its own.
   const named = steps.filter((step) => /^      - name: .*real-DB tier/m.test(step.text));
   assert.ok(named.length >= HELD_TURN_DB_TIERS.length, "no real-DB tier step was read");
   assert.deepEqual(named.filter((step) => step.job === "chat-hitl-held-turn-e2e").map((step) => step.job), [],
