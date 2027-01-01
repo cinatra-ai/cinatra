@@ -237,7 +237,7 @@ describe("a fault in the build of a flow is a warning of the check", () => {
 
   // The warnings of another rule, which gives one for each step: more than a call takes arguments.
   it("the command line prints each warning when there are very many", () => {
-    const steps = Object.fromEntries(Array.from({ length: 150_000 }, (_, i) => [`s${i}`, { component_type: "ApiNode", id: `s${i}`, url: "/api/llm-bridge" }]));
+    const steps = Object.fromEntries(Array.from({ length: 150_000 }, (_, i) => [`s${i}`, { component_type: "ApiNode", id: `s${i}`, url: "/api/llm-bridge", data: { agent_id: "made-up-agent" } }]));
     const root = folderOf(pack(flow({ cinatra: { llm: {} }, components: steps })));
     const run = (...more) => spawnSync(process.execPath, [join(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "--package", root, ...more], { encoding: "utf8", maxBuffer: 2 ** 29 });
     const printed = run();

@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { inputGateMountFindings } from "../../../packages/extensions/check/src/agent-flow-runtime.mjs";
+import { runExtensionCheck } from "../../../packages/extensions/check/src/run-check.mjs";
 import * as gateRules from "../lib/conformance-rules.mjs";
 import { OAS_RUNTIME_014_EXEMPTIONS } from "../platform-supplied-flow-inputs.mjs";
 import { runConformanceGate } from "../conformance-gate.mjs";
@@ -184,13 +185,12 @@ describe("what is refused only where an agent is written is a warning of the che
     const listed = ofGroups(fromList(oas));
     expect(listed.map((f) => f.rule)).toEqual(expected.map(([rule]) => rule));
     const said = validateOasAgentJson(oas);
-    for (const f of listed) {
-      const begin = `The application refuses this flow when an agent is written or changed there (${CODES[f.rule]}): `;
-      expect(f.detail.startsWith(begin), f.detail).toBe(true);
-      expect(said).toContain(`${CODES[f.rule]} at ${f.item}: ${f.detail.slice(begin.length)}`);
-    }
     const codes = Object.values(CODES);
-    expect(said.filter((sentence) => codes.some((code) => sentence.startsWith(`${code} at `))).length).toBe(listed.length);
+    // The same refusals in the same order, each with the words that the warning puts before it.
+    expect(said.filter((sentence) => codes.some((code) => sentence.startsWith(`${code} at `))).map((sentence) => {
+      const [, code, item, words] = /^(\S+) at (.*?): ([^]*)$/.exec(sentence);
+      return [item, `The application refuses this flow when an agent is written or changed there (${code}): ${words}`];
+    })).toEqual(listed.map((f) => [f.item, f.detail]));
     expect(scanOasForInstallFindings(oas).filter((f) => codes.includes(f.code))).toEqual([]);
   });
 
@@ -222,6 +222,7 @@ describe("an address outside that holds a key", () => {
 
 describe("the hidden inputs that a known caller fills", () => {
   const [NAMED, [FILLED]] = Object.entries(OAS_RUNTIME_014_EXEMPTIONS)[0];
+  const FILLED_PLACE = `inputs[] "${FILLED}" (Flow "made-up-agent")`;
   /** The flow of this package, as its document states it, with this hidden input. */
   const written = (packageName, title = FILLED) => hiding(text(title), undefined, undefined, { metadata: { cinatra: { packageName, type: "leaf" } } });
 
@@ -233,7 +234,7 @@ describe("the hidden inputs that a known caller fills", () => {
   it("give no warning for the agent and the input that are recorded, and one for each other", () => {
     expect(ofGroups(fromGate(written(NAMED), NAMED))).toEqual([]);
     // red-first-expect: to deeply equal
-    expect(places(ofGroups(fromGate(written(NAME))))).toEqual([[HIDDEN, `inputs[] "${FILLED}" (Flow "made-up-agent")`]]);
+    expect(places(ofGroups(fromGate(written(NAME))))).toEqual([[HIDDEN, FILLED_PLACE]]);
     expect(places(ofGroups(fromGate(written(NAMED, "topic"), NAMED)))).toEqual([[HIDDEN, TOPIC_PLACE]]);
   });
 
@@ -241,10 +242,13 @@ describe("the hidden inputs that a known caller fills", () => {
     const rules = { ...builtInRules(), hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS };
     const both = (stated, manifest) => {
       const oas = written(stated);
-      return [ofGroups(fromList(oas, manifest, rules)).length, validateOasAgentJson(oas).filter((sentence) => sentence.startsWith("OAS-RUNTIME-014 ")).length];
+      return [places(ofGroups(fromList(oas, manifest, rules))), validateOasAgentJson(oas).filter((sentence) => sentence.startsWith("OAS-RUNTIME-014 ")).map((sentence) => sentence.split(" can never")[0])];
     };
     // red-first-expect: to deeply equal
-    expect([both(NAME, NAMED), both(NAMED, NAME)]).toEqual([[1, 1], [0, 0]]);
+    expect([both(NAME, NAMED), both(NAMED, NAME)]).toEqual([
+      [[[HIDDEN, FILLED_PLACE]], [`OAS-RUNTIME-014 at ${FILLED_PLACE}: ${NAME}: hidden Flow input "${FILLED}"`]],
+      [[], []],
+    ]);
     const versioned = written(NAME);
     versioned.metadata.cinatra.packageVersion = "0.1.0";
     expect(ofGroups(fromList(versioned))[0].detail).toContain(`: ${NAME}@0.1.0: hidden Flow input`);
@@ -256,20 +260,23 @@ describe("the hidden inputs that a known caller fills", () => {
       const judged = JSON.parse(files["package.json"]);
       const list = Object.entries(files).map(([path, content]) => ({ path, size: content.length }));
       const answer = readInstalledPackage({ storeDir: folderOf(written(name), name), files: list, judged, code: [], shippedFromTree: false, rules: builtInRules(), finished: true });
-      return answer.filter((f) => f.rule === HIDDEN).length;
+      return answer;
     };
     // red-first-expect: to deeply equal
-    expect([warned(NAME), warned(NAMED)]).toEqual([1, 0]);
+    expect([warned(NAME), warned(NAMED)]).toEqual([[{
+      rule: HIDDEN, severity: "warning", file: "cinatra/oas.json", fix: expect.stringMatching(/^In cinatra\/oas\.json, /),
+      message: expect.stringContaining(`The application refuses this flow when an agent is written or changed there (OAS-RUNTIME-014): ${NAME}: hidden Flow input "${FILLED}" can never be supplied`),
+    }], []]);
   });
 
   it("are not known to a check that is given no list, which warns, and are all known to one that is", () => {
     // red-first-expect: to deeply equal
-    expect(places(ofGroups(fromList(written(NAMED), NAMED)))).toEqual([[HIDDEN, `inputs[] "${FILLED}" (Flow "made-up-agent")`]]);
+    expect(places(ofGroups(fromList(written(NAMED), NAMED)))).toEqual([[HIDDEN, FILLED_PLACE]]);
     const rules = { ...builtInRules(), hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS };
     for (const [name, titles] of Object.entries(OAS_RUNTIME_014_EXEMPTIONS)) {
       for (const title of titles) expect(ofGroups(fromList(written(name, title), name, rules)), `${name} ${title}`).toEqual([]);
     }
-    expect(places(ofGroups(fromList(written("constructor"), "constructor", { ...rules, hiddenInputsFilledByCallers: {} })))).toEqual([[HIDDEN, `inputs[] "${FILLED}" (Flow "made-up-agent")`]]);
+    expect(places(ofGroups(fromList(written("constructor"), "constructor", { ...rules, hiddenInputsFilledByCallers: {} })))).toEqual([[HIDDEN, FILLED_PLACE]]);
   });
 });
 
@@ -386,6 +393,11 @@ describe("a step that saves, and its inputs without a source (OAS-RUNTIME-010)",
 });
 
 describe("a large flow", () => {
+  it("is read in the memory of a run when a very long text stands in place of the components", async () => {
+    const files = Object.entries(filesOf({ ...flow(), [COMPONENTS]: "x".repeat(6_000_000) })).map(([path, content]) => ({ path, bytes: Buffer.from(content) }));
+    expect((await runExtensionCheck({ files })).state).toBe("checked");
+  }, 60_000);
+
   const many = (count, made) => Array.from({ length: count }, (_, i) => made(i));
   const took = (run) => {
     const began = performance.now();

@@ -310,6 +310,15 @@ function isTrustedUrl(url) {
 }
 
 /**
+ * The components by their keys. A list or a long text in their place has none.
+ * @param {Record<string, unknown>} parsed
+ * @returns {[string, unknown][]}
+ */
+function componentsOf(parsed) {
+  return isPlainObject(parsed.$referenced_components) ? Object.entries(parsed.$referenced_components) : [];
+}
+
+/**
  * Flag A2AAgent.agent_url and MCPToolBox.url values that point at
  * non-allowlisted external hosts. The default allow-list accepts
  * {{CINATRA_BASE_URL}} placeholders, relative paths starting with `/`,
@@ -320,9 +329,7 @@ function isTrustedUrl(url) {
 export function scanOasForUntrustedUrls(parsed) {
   /** @type {FlowFinding[]} */
   const findings = [];
-  const refs =
-    /** @type {Record<string, Record<string, unknown>> | undefined} */ (parsed.$referenced_components) ?? {};
-  for (const [id, comp] of Object.entries(refs)) {
+  for (const [id, comp] of componentsOf(parsed)) {
     if (!isPlainObject(comp)) continue;
     const ct = comp.component_type;
     /** @type {"agent_url" | "url" | null} */
@@ -376,9 +383,7 @@ function hasAgentIdField(container) {
 export function scanOasForLlmBridgeWiring(parsed) {
   /** @type {FlowFinding[]} */
   const findings = [];
-  const refs =
-    /** @type {Record<string, Record<string, unknown>> | undefined} */ (parsed.$referenced_components) ?? {};
-  for (const [id, comp] of Object.entries(refs)) {
+  for (const [id, comp] of componentsOf(parsed)) {
     if (!isPlainObject(comp) || comp.component_type !== "ApiNode") continue;
     if (!isLlmBridgeUrl(comp.url)) continue;
     const hasInBody = hasAgentIdField(comp.body);
