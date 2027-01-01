@@ -405,6 +405,7 @@ export default defineConfig({
     setupFiles: [
       path.join(root, "vitest/setup-focus-scope-timer.ts"),
       path.join(root, "tests/mock-extension-database-lock.ts"),
+      path.join(root, "tests/mock-ordinary-agent-run.ts"),
     ],
     // Several suites do an in-body `await import("../mcp/handlers")` (deferred so
     // `vi.mock(...)` is set up first). That dynamic import pulls the heavy agents

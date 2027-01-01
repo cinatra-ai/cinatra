@@ -2268,6 +2268,12 @@ def _patch_a2a_agent_bridge_token() -> None:
             and not _WAYFLOW_BRIDGE_TOKEN_WITHHELD.get()
         ):
             request.headers["X-Cinatra-Bridge-Token"] = token
+            # cinatra#6310: a call to the host's A2A proxy also names the calling
+            # task, which the proxy finds the calling run by. Read from the task,
+            # never from the flow.
+            ctx_id = _WAYFLOW_CONTEXT_ID.get()
+            if ctx_id and request.url.path.lower().startswith("/api/a2a/agents/"):
+                request.headers["X-Cinatra-A2A-Context-Id"] = ctx_id
         return await _orig_send(self, request, **kwargs)
 
     _patched_send.__cinatra_patched__ = True  # type: ignore[attr-defined]
