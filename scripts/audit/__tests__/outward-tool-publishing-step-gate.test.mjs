@@ -220,6 +220,45 @@ describe("a publishing step, or a step under one, passes", () => {
   }, 120_000);
 });
 
+describe("a step that files a drafted agent's proposal after a person's answer needs no publish card (cinatra#6472)", () => {
+  const FILING = "agent_creation_request_propose";
+  const SEND = { filesAfterAnswer: { decision: "send" } };
+  const found = async (steps) => {
+    const r = await check(makeRoot({ packs: { "post-agent": agent(Array.isArray(steps) ? flow(steps) : steps) }, outward: [OUTWARD, FILING] }));
+    expect(r.counts.outwardSteps, text(r)).toBe(1);
+    expect(r.ok).toBe(r.found.size === 0);
+    return [...r.found.keys()];
+  };
+  const line = (id, tool = FILING) => `@example-org/post-agent: cinatra/oas.json ${id} ${tool}`;
+
+  it("a passthrough step with a valid declaration passes, also in a nested flow", async () => {
+    expect(await found([passStep("file", FILING, SEND)])).toEqual([]);
+    expect(await found(nestedFlow([passStep("file", FILING, SEND)]))).toEqual([]);
+  }, 120_000);
+
+  it.each([
+    ["no declaration", undefined],
+    ["two fields", { decision: "send", other: "yes" }],
+    ["no field", {}],
+    ["an empty value", { decision: "" }],
+    ["a value that is no text", { decision: true }],
+    ["a text in place of the field", "send"],
+  ])("the same step fails with %s", async (_what, filesAfterAnswer) => {
+    expect(await found([passStep("file", FILING, filesAfterAnswer === undefined ? {} : { filesAfterAnswer })])).toEqual([line("file")]);
+  }, 120_000);
+
+  it("the same declaration fails on another outward tool and on a model step", async () => {
+    expect(await found([passStep("send", OUTWARD, SEND)])).toEqual([line("send", OUTWARD)]);
+    expect(await found([modelStep("file", [FILING], SEND)])).toEqual([line("file")]);
+  }, 120_000);
+
+  it("a valid declaration does not cover publishes: false, riskClass read_only or optional", async () => {
+    for (const cinatra of [{ publishes: false }, { riskClass: "read_only" }, { optional: true }]) {
+      expect(await found([passStep("file", FILING, { ...SEND, ...cinatra })])).toEqual([line("file")]);
+    }
+  }, 120_000);
+});
+
 describe("the pack's own word cannot take an outward step off the road", () => {
   it("publishes: false on the step fails, also under a publishing top-level node", async () => {
     const top = await check(makeRoot({ packs: { "post-agent": agent(flow([modelStep("send", [OUTWARD], { publishes: false })])) } }));
