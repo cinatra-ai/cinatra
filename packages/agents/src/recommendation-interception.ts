@@ -344,25 +344,26 @@ function persistRejectedHalf(
  *     claimed OFFER - the set this hold put to the run - so the tally states
  *     what was actually asked rather than what a later scoring would have.
  *
- * A hold that OWNS no offer keeps the pre-#2906 behaviour, so a hold already
- * parked when this shipped stays decidable. That is the ONLY fall-through: an
- * offer that exists but cannot be READ refuses instead, so a database that did
- * not answer is never mistaken for a hold that offered nothing.
+ * A hold that OWNS no offer is scored at confirm time, so a hold whose draw could
+ * not record one stays decidable. That is the ONLY fall-through: an offer that
+ * exists but cannot be READ refuses instead, so a database that did not answer is
+ * never mistaken for a hold that offered nothing.
  *
- * Writes idempotently (first write per (run, skill) wins) — and because the
- * offer is claimed once and never replaced, a retried confirm derives the same
- * rows from the same offer and converges on them, instead of accumulating a
+ * A later confirmation before the start stores its own revision for each skill
+ * it keeps. Because the offer is claimed once and never replaced, a retried
+ * confirm derives the same rows from the same offer, instead of accumulating a
  * mixed set across a live-state change.
  *
  * WHAT THIS DOES NOT CLOSE, stated plainly rather than left to be discovered.
  *
  * TWO DIFFERENT DECISIONS on one live hold still both write. The hold-instance
- * binding is a read-and-compare, not an atomic claim (see `resolveDecisionHold`),
- * so two readers keeping different subsets can still union in the run's rows.
- * That race predates this change and is unchanged by it; removing it means
- * claiming the park before writing, which belongs with the park store's own
- * transaction. What IS closed is the substitution: whichever of them writes,
- * every row it writes carries a revision that was actually on a card.
+ * binding is a read-and-compare, not an atomic claim (see `resolveDecisionHold`).
+ * With a recorded offer the later decision replaces the earlier one within that
+ * offer. Without one, two readers keeping different subsets can still union in
+ * the run's rows; removing that means claiming the park before writing, which
+ * belongs with the park store's own transaction. What IS closed is the
+ * substitution: whichever of them writes, every row it writes carries a revision
+ * that was actually on a card.
  *
  * "BEFORE ANY WRITE" MEANS THE DECISION, NOT A LOCK. The honourability probe
  * runs before the first statement, so a refusal leaves nothing behind. It does
@@ -485,9 +486,8 @@ export async function confirmRunSkillSelection(
 }
 
 /**
- * THE NO-OFFERED-SET PATH — the pre-cinatra#2906 behaviour, kept verbatim for a
- * hold that has no recorded offer: one parked before the offer was recorded at
- * all, or one whose draw could not record it.
+ * THE NO-OFFERED-SET PATH — for a hold that has no recorded offer: one parked
+ * before the offer was recorded at all, or one whose draw could not record it.
  *
  * It scores at confirm time and resolves the reader's ids against THAT result,
  * which is exactly the seam #2906 closes — so it is reached only where the
@@ -509,7 +509,19 @@ async function confirmWithoutOfferedSet(
     forcedRevisions: input.forcedRevisions,
     adjustedSkillIds: input.adjustedSkillIds,
   });
-  writeRunSelectedSkillRevisions({ runId: input.runId, selections: selection });
+  // The confirmed skills take this confirmation's revision, only before the run
+  // starts. Without an offer, rows of the skills it does not name stay.
+  const applied = replaceRunSelectedSkillRevisionsBeforeStart({
+    runId: input.runId,
+    scopeSkillIds: selection.map((s) => s.skillId),
+    selections: selection,
+  });
+  if (!applied) {
+    return {
+      ok: false,
+      refusal: { reason: RUN_ALREADY_STARTED_REASON, staleSkillIds: [] },
+    };
+  }
   const efficacy = summarizeRecommendationEfficacy({
     recommendations,
     selectedSkillIds: selection.map((s) => s.skillId),

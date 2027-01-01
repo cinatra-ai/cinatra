@@ -3,6 +3,13 @@
   "agentspec_version": "26.1.0",
   "id": "made-up-report",
   "name": "Made-up report",
+  "metadata": {
+    "cinatra": {
+      "type": "leaf"
+    }
+  },
+  "inputs": [],
+  "outputs": [],
   "start_node": {
     "$component_ref": "start"
   },

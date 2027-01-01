@@ -268,10 +268,10 @@ async function refused(run: Seeded, over: Stop, why: RegExp, { report = () => st
   expect(ended.rows.filter((each) => each.table === "agent_run_publish_decisions")).toEqual(stood.rows.filter((each) => each.table === "agent_run_publish_decisions"));
 }
 /** The report is recorded: the run waits at its task, one decision names exactly the calls, and nothing else that is stored of the run changes. */
-async function recorded(run: Seeded, over: Stop, heldCallIds: string[]): Promise<void> {
+async function recorded(run: Seeded, over: Stop, heldCallIds: string[], report = () => stopAfterStep(run, over)): Promise<void> {
   const timeLeft = async () => Number((await one(`SELECT EXTRACT(EPOCH FROM execution_deadline_at - clock_timestamp()) AS left FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]))!.left);
   const [stood, task, most] = [await all(run), over.task ?? taskOf(run), await timeLeft()];
-  await stopAfterStep(run, over);
+  await report();
   const [{ row, rows, keys, ...rest }, least] = [await all(run), await timeLeft()];
   // The time it had left when it stopped is kept for the answer.
   const left = row!.execution_seconds_left as number;
@@ -870,17 +870,64 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     expect(await hold.releaseHeldRun(run.runId, AUTHORITY)).toEqual({ released: true, terminal: "failed" });
     expect([await runRow(run), await callRow(id), endsOf(run)]).toEqual([{ status: "failed", error: expect.stringMatching(UNVERIFIED) }, { status: "cancelled", args: null }, ["RUN_ERROR"]]);
   });
-  it("the job fails and the run stands as it was when neither its stop nor its end can be written; the same report then stops it", async () => {
+  /** Neither the stop nor the end of the run can be written. Returned is the job the queue was given. */
+  const unwritten = async (run: Seeded, over: Stop = {}, report = () => stopAfterStep(run, over)) => {
+    const stood = await all(run);
+    const broken = movesBreak(() => true);
+    await expect(report()).rejects.toMatchObject({ name: "ProducedReviewHoldUnpersistedError", delivered: true, cause: { name: "StopNotRecordedError" } });
+    broken.mockRestore();
+    expect(await all(run)).toEqual({ ...stood, jobs: stood.jobs + 1 });
+    return JSON.parse(JSON.stringify(vi.mocked(jobs.enqueueBackgroundJob).mock.calls.at(-1)![1])) as { runId: string; producedReviewHoldPark: number; producedReviewHoldChain: string; producedReviewHold: unknown };
+  };
+  const later = (job: { runId: string }) => execution.runAgentBuilderExecutionJob(job, "job-6469-later");
+  it("the run stands as it was when neither its stop nor its end can be written, and a later try records the stop", async () => {
     const run = await seedRun();
     await producedJustNow(run);
     const id = await leaveCall(run);
-    const stood = await all(run);
-    const broken = movesBreak(() => true);
-    await expect(stopAfterStep(run)).rejects.toMatchObject({ name: "StopNotRecordedError", message: expect.stringMatching(/: it could not be written$/) });
-    expect(broken.mock.calls.map((args) => args[2])).toEqual(["pending_approval", "pending_approval", "pending_approval", "failed", "pending_approval", "pending_approval", "pending_approval"]);
+    const read = await renamed(run);
+    const job = await unwritten(run, read);
+    await recorded(run, read, [id], () => later(job));
+  });
+  it("the later try ends the run as failed when its stop still cannot be written, and another one follows when its end cannot be either", async () => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    const first = await unwritten(run);
+    const second = await unwritten(run, {}, () => later(first));
+    const broken = movesBreak((to) => to === "pending_approval");
+    await later(second);
     broken.mockRestore();
+    expect([await runRow(run), await callRow(id), endsOf(run)]).toEqual([{ status: "failed", error: expect.stringMatching(UNRECORDED) }, { status: "cancelled", args: null }, ["RUN_ERROR"]]);
+  });
+  it("a second later try follows the first in the same chain, and records the stop", async () => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    const first = await unwritten(run);
+    const second = await unwritten(run, {}, () => later(first));
+    expect([first, second].map((job) => [job.producedReviewHoldPark, job.producedReviewHoldChain])).toEqual([[1, first.producedReviewHoldChain], [2, first.producedReviewHoldChain]]);
+    expect(second.producedReviewHold).toEqual(first.producedReviewHold);
+    await recorded(run, {}, [id], () => later(second));
+  });
+  it("the later try of a stop whose claim is not verified carries nothing of the report and ends the run as failed", async () => {
+    const run = await seedRun();
+    await leaveCall(run);
+    const job = await unwritten(run, { says: "h1:" });
+    expect(job.producedReviewHold).toEqual({ withheld: { status: "failed" }, attempt: { executionAttemptId: run.attemptId }, stop: { report: null, attemptGeneration: 0, leg: 1 } });
+    await refused(run, {}, UNVERIFIED, { report: () => later(job) });
+  });
+  it.each<[string, (run: Seeded) => Promise<unknown>]>([
+    ["it was stopped and resumed", nextLeg],
+    ["its stop was recorded and the calls were allowed", answered],
+    ["another report recorded its stop", waits],
+    ["a retry set it back", setBack],
+    ["a retry set it back and it runs again in a leg of the same number", async (run) => { await setBack(run); await setRun(run, "status = 'running', execution_leg = 1"); await leaveCall({ ...run, retries: 1 }, { n: 2 }); }],
+  ])("the later try changes nothing when %s meanwhile", async (_what, goOn) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    const job = await unwritten(run);
+    await goOn(run);
+    const stood = await all(run);
+    await later(job);
     expect(await all(run)).toEqual(stood);
-    await recorded(run, {}, [id]);
   });
 
   it("in a later leg than its ended stop, the run stops for the calls of that leg, but not at the task of the old decision", async () => {
