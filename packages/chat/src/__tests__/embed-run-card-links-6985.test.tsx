@@ -121,7 +121,7 @@ async function runCard(surface: SurfaceName) {
 }
 
 describe("the run card in the conversation column (cinatra#6985)", () => {
-  it("the run card in the embedded conversation opens app pages in a new tab", async () => {
+  it("the run card in the embedded conversation opens its result and its new run in a new tab", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const { link, button } = await runCard("widget");
     expect(link.getAttribute("target")).toBe("_blank");
