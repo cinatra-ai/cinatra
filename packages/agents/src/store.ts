@@ -1,6 +1,6 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
 import type { AgentInstallPlace } from "./auth-policy-types";
-import { restoreGateSchema, storedPauseSchema } from "./gate-keys-not-from-run-inputs";
+import { restoreGateSchema, storedPauseSchema, type PausedDrafts } from "./gate-keys-not-from-run-inputs";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import { listSavedNangoConnections } from "@/lib/nango-system";
@@ -134,9 +134,11 @@ export type { AgentTemplateIdentityClaim };
 // agent_templates.agent_auth_policy and (per-run override) agent_runs.auth_policy.
 // enforceRunAccess is the policy enforcer; PrimitiveActorContext is the actor
 // envelope every MCP / route call site already constructs.
+import { AuthzError } from "@/lib/authz";
 import type { AgentAuthPolicy, ActorRoleHints, AgentTemplateVisibilityOptions } from "./auth-policy";
 import {
   enforceRunAccess,
+  runListMembershipReader,
   DEFAULT_AGENT_AUTH_POLICY,
   resolveEffectivePolicy,
   withDeterminateInstallScope,
@@ -383,6 +385,7 @@ export type CreateAgentTemplateInput = {
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
   installedFor?: AgentInstallPlace | null;
+  testOfRequest?: string | null; // create only (cinatra#6310): see schema.ts
   keepInstalledFor?: boolean; // update only: a place the row already has stays, decided by the UPDATE itself
 };
 
@@ -438,6 +441,8 @@ export type CreateAgentRunInput = {
   // JSON-serializable identity captured at instantiate. The run-worker
   // replays it at re-authz time. Optional — legacy callers (test fixtures,
   // schema-only paths) omit; new MCP handlers populate it from the actor.
+  /** See AgentRunRecord.statedSchedule. Only a start with a person present states one. */
+  statedSchedule?: AgentRunRecord["statedSchedule"];
   delegatedActorSnapshot?: string | null; launchScopeAnchor?: unknown; launchProducer?: string | null; // cinatra#3450 — launchProducer is the inventory key of the producer that launched this run, handed down by the launch fence and persisted verbatim; never derived here from the dispatch shape, the actor or the presence reading. cinatra#2809 — the IMMUTABLE vantage this run is LAUNCHED from, MINTED by the launching route through buildLaunchScopeAnchor and persisted verbatim; omitted by every headless / A2A / global writer, which persists none. Never inferred here from orgId/projectId/runBy: those move, and an address derived from a moving column moves with it.
   dependentInstallId?: string | null; // SERVER-ONLY trusted dispatch id (cinatra#1392 Gap 2) — never from client input
   humanPresent?: boolean | null; // cinatra#2067 presence discriminator; true only from interactive UI/chat run-start callers
@@ -1591,6 +1596,7 @@ export async function createAgentRun(
     // Derived by the snapshot module's own run-creation seam — see it for
     // why the scopes are decided HERE, at the primitive, and not at each
     // producer, and for why only an explicit human contributes a personal tier.
+    statedSchedule: input.statedSchedule ?? null,
     assignmentScopeSnapshot: buildRunCreationAssignmentScopeSnapshot(input), launchProducer: input.launchProducer ?? null, launchScopeAnchor: input.launchScopeAnchor ?? null, // cinatra#3450 — launchProducer is stamped here ONCE from the key the launch fence received, so the run's record names what started it; never inferred from another column, never backfilled and never updated afterwards (the run-update helpers use explicit column whitelists and this one is on none of them). cinatra#2809 — the IMMUTABLE vantage this run was LAUNCHED from, stamped from the launch route, minted by the launching route and stamped here once, never updated afterwards. Rides this line for the same reason the type fields above do: this module is at its file-size ceiling.
     // persist-at-dispatch OBO scope-ceiling chain (JSON-as-text; null = corrupt
     // anchor → fails closed at mint).
@@ -1925,6 +1931,7 @@ export async function readAgentRunsByTemplate(
     // Resolve template policy ONCE for the whole page (most rows share the
     // template's default). Uses shared resolveEffectivePolicy helper.
     const template = await readAgentTemplateById(templateId);
+    const readMembership = runListMembershipReader();
     const filtered: AgentRunRecord[] = [];
     for (const run of items) {
       const effectivePolicy = resolveEffectivePolicy(run, template);
@@ -1957,9 +1964,11 @@ export async function readAgentRunsByTemplate(
           opts.actor,
           "list",
           opts.roles,
+          readMembership,
         );
         filtered.push(run);
-      } catch {
+      } catch (err) {
+        if (!(err instanceof AuthzError)) throw err;
         // Silent filter — denied rows are not surfaced.
       }
     }
@@ -2467,6 +2476,8 @@ export type DurableHitlGateArtifact = {
   readonly fieldName?: string;
   /** A list step only: its gate node, when the host proved it on the message `values.output` keeps (cinatra#7457). */
   readonly signedChoiceNode?: string;
+  /** The drafts the run could file when it paused (cinatra#6472). */
+  readonly draftsToFile?: PausedDrafts;
 };
 
 /** Minimal parameterized-query seam; tests inject a double. */
@@ -4050,6 +4061,7 @@ export {
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
 export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalModelStep, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
+export { DRAFT_NOT_SENT, draftSentByPerson, readDraftsToFile, spendDraftSentByPerson } from "./run-action-decision-consumption";
 export { assertPassthroughStepTool, boundRunActionRowValues, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";
 // cinatra#6459: the decision a package job queued from an agent run carries is read again when the job acts outward.

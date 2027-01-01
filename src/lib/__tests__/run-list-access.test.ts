@@ -67,7 +67,7 @@ vi.mock("@/lib/auth-session", async (importOriginal) => {
     getActorContext: async () => ({ principalType: "HumanUser", principalId: signedIn.id, platformRole: "member", organizationId: PEOPLE[signedIn.id]!.org }),
     isPlatformAdmin: (of: { user: { id: string } }) => of.user.id === "platform admin",
     resolveOrgRoleForSession: async () => PEOPLE[signedIn.id]!.orgRole,
-    resolveOrgRoleForUser: async (org: string, id: string) => (id !== signedIn.left && org === PEOPLE[id]!.org ? PEOPLE[id]!.orgRole : undefined),
+    resolveOrgRoleForUser: vi.fn(async (org: string, id: string) => (id !== signedIn.left && org === PEOPLE[id]!.org ? PEOPLE[id]!.orgRole : undefined)),
     resolveActorGrantsForUserInOrg: async (id: string, org: string) =>
       org === PEOPLE[id]!.org ? { ...grantsOf(id), orgRole: PEOPLE[id]!.orgRole } : { teamIds: [], projectGrants: [] },
   };
@@ -601,4 +601,21 @@ it("trigger_config_get hands on the limits of the call (cinatra#7957)", async ()
   await save(["owner"]);
   expect(await read({ userIsCaller: true }, "platform admin")).toMatchObject({ runId: "run-1" });
   expect(await read({ userIsCaller: false }, "platform admin")).toEqual({ error: "forbidden" });
+});
+
+it("reads each organization's membership once across the list and its page", async () => {
+  const { readReadableRuns } = await import("../../../packages/agents/src/readable-run-ids");
+  const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
+  const read = vi.mocked(resolveOrgRoleForUser);
+  moreRuns("open", "open", "open", "open");
+  tables.agent_runs![2]!.orgId = OTHER_ORG;
+  tables.agent_runs![3]!.orgId = OTHER_ORG;
+  const actor = { actorType: "model", source: "mcp", userId: "organization member" } as const;
+  for (let call = 0; call < 2; call++) {
+    read.mockClear();
+    const page = await readReadableRuns({}, { actor, roles: undefined, op: "read" }, { offset: 0 });
+    expect(page.total).toBe(2);
+    expect(page.items.map(item => item.id)).toEqual(["run-1", "run-2"]);
+    expect(read.mock.calls).toEqual([[ORG, actor.userId], [OTHER_ORG, actor.userId]]);
+  }
 });

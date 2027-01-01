@@ -127,6 +127,19 @@ async function sql(text: string, values: unknown[]): Promise<Record<string, unkn
 }
 
 /**
+ * cinatra#6310: whether the artifact exists and this run wrote its every revision. A revision another writer adds
+ * afterwards moves the base, so the append's compare-and-set refuses.
+ */
+export async function artifactWrittenOnlyByRun(input: { orgId: string; artifactId: string; runId: string }): Promise<boolean> {
+  const row = await sql(
+    `SELECT bool_and(created_by_run_id IS NOT DISTINCT FROM $3) AS own
+       FROM "${schemaId()}"."representation" WHERE org_id = $1 AND artifact_id = $2`,
+    [input.orgId, input.artifactId, input.runId],
+  );
+  return row?.own === true;
+}
+
+/**
  * cinatra#4762 — THE ONE RESULT of an append that hands back a revision it did not
  * write (a finalized ledger hit at entry, or the winner of a concurrent drive of
  * the same claim). Every such return goes through here, so none can skip the

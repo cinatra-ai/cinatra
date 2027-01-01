@@ -20,8 +20,8 @@
 // temporary folder.
 //
 // `hints` are for the person who approves an extension (hints.mjs): at most 100 and at most
-// 100,000 bytes, with `hintsLeftOut` for the number of the others. Without `hints` they could
-// not be read.
+// 100,000 bytes, of them at most 20 links of a README, with `hintsLeftOut` for the number of
+// the others. Without `hints` they could not be read.
 //
 // One run at a time: while one is read or checked, a second POST /check with an
 // acceptable length is answered 503. The run has its own limits (run-check.mjs). A request that does not
@@ -133,13 +133,15 @@ function boundedHints(hints) {
   if (hints === undefined) return {};
   // The two brackets of the list, and one comma fewer than there are hints.
   let bytes = 1;
-  let kept = 0;
+  const kept = [];
   for (const hint of hints) {
+    // Left out by the thread that read the hints, and counted with the others.
+    if (hint === 0) continue;
     bytes += Buffer.byteLength(JSON.stringify(hint)) + 1;
-    if (kept === ANSWER_HINTS_LIMIT || bytes > ANSWER_HINTS_BYTES) break;
-    kept += 1;
+    if (kept.length === ANSWER_HINTS_LIMIT || bytes > ANSWER_HINTS_BYTES) break;
+    kept.push(hint);
   }
-  return kept === hints.length ? { hints } : { hints: hints.slice(0, kept), hintsLeftOut: hints.length - kept };
+  return kept.length === hints.length ? { hints } : { hints: kept, hintsLeftOut: hints.length - kept.length };
 }
 
 /** The server, not yet listening. A test gives `run`, `log`, `listPath` or the times. */

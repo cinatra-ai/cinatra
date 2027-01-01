@@ -1,5 +1,5 @@
 import type { VerifiedExecutedRunSource } from "@cinatra-ai/sdk-extensions";
-import { verifyRunExecutedSource } from "@cinatra-ai/agents/store";
+import { DRAFT_NOT_SENT, draftSentByPerson, spendDraftSentByPerson, verifyRunExecutedSource } from "@cinatra-ai/agents/store";
 import "server-only";
 import { NextResponse } from "next/server";
 
@@ -42,6 +42,8 @@ import {
   shapeObjectsUpdateInput,
 } from "./objects-update-seam";
 import { LATER_START_UNCONFIRMED, laterStartsRefusal, shapeLaterRunStarts, startLaterRuns, type LaterRunStart } from "./start-later-runs";
+import { PASSTHROUGH_TOOL_CLASSIFICATIONS, allowedInTestAgentRun } from "@/lib/authz/inventory-augment";
+import { TEST_RUN_REFUSED, TEST_RUN_REFUSED_SENTENCE, isTestAgentRun } from "@/lib/authz/test-agent-run";
 import { EXTENSION_SCOPED_TOOLS, shapeObjectsSaveManyInput } from "@/lib/extension-scoped-tools";
 import { EXTENSION_TOOL_REVIEW_TARGETS_KEY } from "@/lib/extension-tool-dispatch";
 import { EXTENSION_TOOL_STEP_UNPROVEN } from "@/lib/extension-scoped-tools-refusals";
@@ -132,8 +134,9 @@ const ALLOWED_TOOLS = new Set([
   // THE AUTHOR AGENT'S DRAFT, FILED AS A PROPOSAL (cinatra#6322). The chat
   // does not draft a new agent: it starts the agent that holds the
   // `agent-author` role as a run, and that run's last flow step posts its
-  // draft here. The tool's registration states that it acts outward, so the step is a
-  // PUBLISHING step: it is served only under the person's released publish
+  // draft here: after a person's answer on a paused step that stored this draft (cinatra#6472), or from a
+  // step that declares it publishes. The tool's registration states that it acts outward, so a
+  // PUBLISHING step is served only under the person's released publish
   // decision for it (the run's publish card), with arguments the host rebuilds
   // from the card's released values (any other argument is refused), and the
   // route uses the release up before any branch runs. Dispatched below to `fileAuthorRunProposal`, never to the
@@ -459,6 +462,12 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // cinatra#3745: the publish check holds no release for this call, so no publishing step governs it.
     return stepRefused("passthrough_step_not_publishing");
   }
+  // cinatra#6310: this road has no MCP boundary for the tools of its list, so a test run's limits are asked here; a
+  // call a person released passes. A connector's declared step is asked at the boundary.
+  if (!publishCallClaim && declaredStep === null &&
+      !allowedInTestAgentRun(PASSTHROUGH_TOOL_CLASSIFICATIONS[tool]) && (await isTestAgentRun(run.id))) {
+    return NextResponse.json({ error: TEST_RUN_REFUSED_SENTENCE, code: TEST_RUN_REFUSED }, { status: 403 });
+  }
   let actor: PrimitiveActorContext;
   let alsActorContext: ActorContext;
   try {
@@ -592,22 +601,24 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
     // Every deterministic branch shares the verified executing-source frame;
     // no materializer, extension-data branch or primitive gets a legacy bypass.
     // Preparation checks the current source and freezes the arguments for every branch.
+    // cinatra#6472: outside a publishing step, the author agent's proposal is filed after a person's answer on a paused
+    // step, with the draft stored with that pause. It is asked here, and again where the proposal is saved.
     // cinatra#6322: the author agent's proposal is filed only from a publishing step under the person's released card,
     // and with exactly the text the card showed: its arguments are rebuilt from the released values and any other
     // argument is refused, the binding a connector's declared publishing step gets. The draft's own checks (the run's
     // role, the typed draft, an agent, no skill) run before the release is used, so a refused draft leaves it unused.
     const authorProposal = tool === "agent_creation_request_propose";
-    if (authorProposal && !publishCallClaim) {
-      return NextResponse.json(
-        { error: "A drafted agent is filed only after the person releases it on the run's publish card.",
-          code: "proposal_needs_a_released_decision" },
-        { status: 403 },
-      );
-    }
+    const draftNotSent = () => NextResponse.json(
+      { error: "A drafted agent is filed only after a person sends it on the paused step that asks about it, or releases it on the run's publish card.", code: DRAFT_NOT_SENT },
+      { status: 403 },
+    );
+    const sentDraft = authorProposal && !publishCallClaim && verifiedExecutedSource
+      ? { orgId: run.orgId, runId: run.id, proof: verifiedExecutedSource, draft: input.draft } : null;
+    if (authorProposal && !publishCallClaim && !(sentDraft && (await draftSentByPerson(sentDraft)))) return draftNotSent();
     if (declaredStep === null) {
       // "read" checks that this step calls the tool. Later starts need no released decision.
       input = await prepareDeclaredRunToolArguments(tool, input,
-        authorProposal ? { passthroughStep: "publishing" } : boundToStep ? { passthroughStep: "read" } : undefined) as Record<string, unknown>;
+        authorProposal && !sentDraft ? { passthroughStep: "publishing" } : boundToStep || sentDraft ? { passthroughStep: "read" } : undefined) as Record<string, unknown>;
     }
     if (authorProposal) {
       const { checkAuthorRunProposal } = await import("@cinatra-ai/agents");
@@ -673,6 +684,14 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
         typeof shaped.artifactId === "string" &&
         typeof shaped.baseRepresentationRevisionId === "string"
       ) {
+        // cinatra#6310: a test run adds a revision only to an artifact of its own.
+        if (await isTestAgentRun(run.id)) {
+          const { artifactWrittenOnlyByRun } = await import("@/lib/artifacts/artifact-revision-append");
+          const own = { orgId: run.orgId, artifactId: shaped.artifactId, runId: run.id };
+          if (!(await artifactWrittenOnlyByRun(own).catch(() => false))) {
+            return NextResponse.json({ error: TEST_RUN_REFUSED_SENTENCE, code: TEST_RUN_REFUSED }, { status: 403 });
+          }
+        }
         // THE SAME WRITE AUTHORIZATION THE CREATE PATH TAKES (convergence
         // round). An append reaches the store directly, so the produces check,
         // the text-authorable form, the content cap and the declared target
@@ -904,8 +923,13 @@ async function handlePassthrough(req: Request, holdRelease: (release: () => Prom
           run: { id: run.id, templateId: run.templateId, runBy: run.runBy },
           draft: input.draft,
           actor: actor as unknown as Record<string, unknown>,
+          ...(sentDraft ? { beforeWrite: (tx) => spendDraftSentByPerson((text, values) => tx.query(text, values), sentDraft) } : {}),
+        }).catch((err: unknown) => {
+          if ((err as { code?: unknown } | null)?.code === DRAFT_NOT_SENT) return null;
+          throw err;
         }),
       );
+      if (!outcome) return draftNotSent();
       if (!outcome.ok) {
         return NextResponse.json({ error: outcome.error, code: outcome.code }, { status: outcome.status });
       }

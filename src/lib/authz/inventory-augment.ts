@@ -22,6 +22,8 @@ export type PrimitiveClassification = {
   action: Action;
   /** Every entry starts "unenforced" and flips to "enforced" when dispatch enforcement lands. */
   status: EnforcementStatus;
+  /** The tool writes nothing but records of the run that calls it, so a test run keeps it (cinatra#6310). */
+  onlyOwnRun?: true;
 };
 
 // ---------------------------------------------------------------------------
@@ -74,7 +76,7 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // primitive hard-enforces agent_run.read at the boundary; the exclude
   // primitive is a WRITE (membership-gated boundary), with the real
   // respondToHitl + run-ownership check owned by the handler.
-  agent_run_hitl_prompts_exclude:  { resourceType: "agent_run", action: "update",  status: "enforced" },
+  agent_run_hitl_prompts_exclude:  { resourceType: "agent_run", action: "update",  status: "enforced", onlyOwnRun: true },
   agent_run_hitl_prompts_list:     { resourceType: "agent_run", action: "read",    status: "enforced" },
   agent_run_list:                  { resourceType: "agent_run", action: "list",    status: "enforced" },
   agent_run_messages_list:         { resourceType: "agent_run", action: "read",    status: "enforced" },
@@ -322,8 +324,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // ───── gmail (connector_instance) ─────
   gmail_aliases_list:    { resourceType: "connector_instance", action: "list",    status: "enforced" },
   gmail_aliases_refresh: { resourceType: "connector_instance", action: "execute", status: "enforced" },
-  gmail_email_find_reply:{ resourceType: "connector_instance", action: "execute", status: "enforced" },
-  gmail_email_send:      { resourceType: "connector_instance", action: "execute", status: "enforced" },
   gmail_status:          { resourceType: "connector_instance", action: "read",    status: "enforced" },
 
   // ───── appointment schedules (connector_instance) ─────
@@ -370,7 +370,8 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   objects_delete:        { resourceType: "object", action: "delete", status: "enforced" },
   objects_get:           { resourceType: "object", action: "read",   status: "enforced" },
   objects_list:          { resourceType: "object", action: "list",   status: "enforced" },
-  objects_save:          { resourceType: "object", action: "create", status: "enforced" },
+  // A save onto another run's object is refused in a test run (objects handler).
+  objects_save:          { resourceType: "object", action: "create", status: "enforced", onlyOwnRun: true },
   objects_types_list:    { resourceType: "object", action: "list",   status: "enforced" },
   objects_update:        { resourceType: "object", action: "update", status: "enforced" },
   // cinatra#1380 (epic #1373) — `memory_recall` is an object LIST read, pinned
@@ -582,6 +583,8 @@ export type PassthroughToolClassification = {
   action: Action;
   /** Where the tool is enforced on this road (see above); never the MCP boundary. */
   status: "passthrough_route" | "host_handler_via_passthrough";
+  /** As on `PrimitiveClassification`. */
+  onlyOwnRun?: true;
 };
 
 /**
@@ -595,6 +598,7 @@ export function viaHostHandler(name: string): PassthroughToolClassification {
     resourceType: host?.resourceType as ResourceType,
     action: host?.action as Action,
     status: "host_handler_via_passthrough",
+    ...(host?.onlyOwnRun ? { onlyOwnRun: true } : {}),
   };
 }
 
@@ -609,7 +613,8 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   agent_runs_start_later:  { resourceType: "agent_run", action: "create",  status: "passthrough_route" },
   artifact_content_read:   { resourceType: "artifact",  action: "read",    status: "passthrough_route" },
   artifact_image_generate: { resourceType: "artifact",  action: "create",  status: "passthrough_route" },
-  artifact_materialize:    { resourceType: "artifact",  action: "create",  status: "passthrough_route" },
+  // An append reaches only an artifact of the run itself in a test run (the route asks).
+  artifact_materialize:    { resourceType: "artifact",  action: "create",  status: "passthrough_route", onlyOwnRun: true },
   artifact_page_capture:   { resourceType: "artifact",  action: "create",  status: "passthrough_route" },
   // The route's own scoped reads (extension-scoped-tools.ts → extension-artifact-reads.ts),
   // limited to the artifact types the calling extension declares.
@@ -630,16 +635,27 @@ export const PASSTHROUGH_TOOL_CLASSIFICATIONS: Record<string, PassthroughToolCla
   // The route's own scoped save of many records (extension-scoped-tools.ts →
   // extension-objects-port.ts): records of a declared type bound to the proven
   // run, each created as objects_save creates one, so the same resource and action.
-  objects_save_many:       { resourceType: "object",    action: "create",  status: "passthrough_route" },
+  objects_save_many:       { resourceType: "object",    action: "create",  status: "passthrough_route", onlyOwnRun: true },
   objects_update: viaHostHandler("objects_update"),
   // Which items of the bound run's released decision were used (extension-scoped-tools.ts):
   // a read of the run's own decision and consumption rows; it writes nothing.
   run_decision_items_used: { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_list:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
   run_folder_read:         { resourceType: "agent_run", action: "read",    status: "passthrough_route" },
-  run_folder_write:        { resourceType: "agent_run", action: "update",  status: "passthrough_route" },
+  run_folder_write:        { resourceType: "agent_run", action: "update",  status: "passthrough_route", onlyOwnRun: true },
   // A flow step's stated refusal (extension-scoped-tools.ts): it reads and writes
   // nothing and acts only inside the bound run's execution, as extension_tool does.
-  run_refuse:              { resourceType: "agent_run", action: "execute", status: "passthrough_route" },
+  run_refuse:              { resourceType: "agent_run", action: "execute", status: "passthrough_route", onlyOwnRun: true },
   trigger_config_set: viaHostHandler("trigger_config_set"),
 };
+
+/**
+ * Whether a test run may call a tool without a person's release, read off the tool's inventory row alone: it reads
+ * (`read` or `list`; an extension's tool has that class only when its registration is marked read-only), or it touches
+ * nothing but the calling run (`onlyOwnRun`). A tool without a row is not served.
+ */
+export function allowedInTestAgentRun(
+  tool: PrimitiveClassification | PassthroughToolClassification | undefined,
+): boolean {
+  return tool !== undefined && (tool.action === "read" || tool.action === "list" || tool.onlyOwnRun === true);
+}

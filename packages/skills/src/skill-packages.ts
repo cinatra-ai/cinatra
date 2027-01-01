@@ -1062,7 +1062,7 @@ export async function readAutosaveTarget(id: string, owner: string, agentId: str
     const stored = JSON.parse((skills.rows[0] as { payload: string }).payload);
     const skill = store.normalizeStoredSkill(stored);
     // The write's check reads the stored level, not one derived from other fields.
-    if (!skill?.isCustomSkill || skill.id !== id || skill.ownerUserId !== owner || skill.agentId !== agentId ||
+    if (!skill?.isCustomSkill || skill.id !== id || (skill.ownerUserId || skill.scope) !== owner || (skill.agentId ?? "") !== agentId ||
         stored.level !== "personal" || (skill.scope && skill.scope !== owner)) return null;
 
     let pkg: PersistedSkillPackage | null = null;
@@ -1112,7 +1112,8 @@ export async function runSkillGuard(queries: Array<{ text: string; values: unkno
  * Statements a catalog write runs first, under its own lock (cinatra#6807): the
  * write is aborted unless the skill is still the row that was read (owner,
  * agent, name, description, text) and is still read by its owner alone (access labels, access
- * policy of its own or its package's, co-owners in both tables). A new co-owner
+ * policy of its own or its package's, co-owners in both tables). A personal skill
+ * that records no owner belongs to the person its scope names. A new co-owner
  * waits for the row lock until the write commits: a `skill_co_owners` row through
  * its foreign key, a shared-table row because its writer takes the same lock
  * (the extensions' permissions store).
@@ -1131,7 +1132,7 @@ export function buildPrivateSkillUnchangedGuard(
         `CROSS JOIN LATERAL (SELECT k.payload::jsonb AS j) r ` +
         `LEFT JOIN ${s}."skill_packages" p ON p.id = r.j->>'packageId' ` +
         `CROSS JOIN LATERAL (SELECT COALESCE(NULLIF(r.j->'accessPolicy', 'null'::jsonb), p.payload::jsonb->'accessPolicy')->'runListVisibility' AS grants) a ` +
-        `WHERE k.id = $1 AND r.j->>'ownerUserId' = $2 AND COALESCE(r.j->>'agentId', '') = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
+        `WHERE k.id = $1 AND COALESCE(NULLIF(r.j->>'ownerUserId', ''), r.j->>'scope') = $2 AND COALESCE(r.j->>'agentId', '') = $3 AND r.j->>'name' = $4 AND r.j->>'content' = $5 ` +
         `AND COALESCE(r.j->>'description', '') = $6 ` +
         `AND r.j->>'level' = 'personal' AND COALESCE(NULLIF(r.j->>'scope', ''), $2) = $2 ` +
         `AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(a.grants) WHEN 'array' THEN a.grants WHEN 'string' THEN jsonb_build_array(a.grants) ELSE '[]'::jsonb END) g(token) WHERE g.token <> 'owner') ` +

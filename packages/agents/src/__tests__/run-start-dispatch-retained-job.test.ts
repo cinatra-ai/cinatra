@@ -54,9 +54,10 @@ beforeEach(() => {
   s.compensate.mockImplementation(async (_id: string, from: string, to: string) => {
     if (s.run.status === from) s.run.status = to;
   });
-  s.enqueue.mockImplementation(async ({ runId }: { runId: string }, options: { jobId: string }) => {
+  s.enqueue.mockImplementation(async ({ runId }: { runId: string }, options: { jobId: string; overwriteIfStale?: boolean }) => {
     if (s.enqueueError) throw new Error("connector preflight failed");
-    if (!s.jobs.has(options.jobId)) {
+    const held = s.jobs.get(options.jobId);
+    if (!held || (held.state === "completed" && options.overwriteIfStale)) {
       s.jobs.set(options.jobId, { runId, state: "waiting" }); s.newJobs.push(options.jobId);
     }
     return { runId, jobId: options.jobId, status: "queued" };
@@ -83,6 +84,13 @@ describe("released recommendation continuation survives retained setup completio
     await dispatch();
     expect(s.newJobs).toEqual([id]);
     expect(runnable()).toEqual([{ runId: "run-1", state: "active" }]);
+  });
+  it("starts again when the job of the same hold ended with the run back at its schedule step -7454", async () => {
+    await dispatch();
+    s.jobs.get(s.newJobs[0])!.state = "completed";
+    s.run.status = "pending_trigger";
+    await dispatch();
+    expect(runnable()).toEqual([{ runId: "run-1", state: "waiting" }]);
   });
   it("keeps no-park callers on their original dedup identity", async () => {
     s.park = null; s.run.status = "pending_input";

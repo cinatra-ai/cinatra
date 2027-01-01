@@ -17,8 +17,24 @@
 // of any package. The compiler's collector (`collectListBindNodesFromOasDocument`)
 // and the host's dispatch (`src/lib/extension-scoped-tools.ts`) both call
 // `readListBindInput`, so they accept and refuse the same shapes. Pure module
-// with no dependencies. The grammar of the many-save's list form (the third
-// list step of the same issue) follows below and reuses these readers.
+// that reads the flow through ./agent-flow.mjs only. The grammar of the many-save's
+// list form (the third list step of the same issue) follows below and reuses
+// these readers; the collectors of both steps stand at the end.
+
+import { walkPassthroughApiNodes } from "./agent-flow.mjs";
+
+/** @typedef {{ objectId: string, path: readonly string[] }} ListBindReference */
+/**
+ * @typedef {object} ListBindSpec
+ * @property {ListBindReference} member
+ * @property {ListBindReference} authority
+ * @property {string} memberKey
+ * @property {string} authorityKey
+ * @property {ReadonlyArray<readonly [string, string]>} fields Member field, authority field.
+ * @property {readonly string[]} requireNonBlank
+ * @property {{ field: string, text: string } | null} mustContain Null when the step declares no text check.
+ */
+/** @typedef {{ ok: true, spec: ListBindSpec } | { ok: false, errors: Array<{ field: string, message: string }> }} ListBindInputReading */
 
 /** The passthrough tool name of the step. */
 export const LIST_BIND_TOOL = "list_bind";
@@ -50,35 +66,19 @@ const MUST_CONTAIN_KEYS = new Set(["field", "text"]);
 /** Names that would reach an object's prototype when written as a property. */
 const RESERVED_NAMES = new Set(["__proto__", "constructor", "prototype"]);
 
-export type ListBindReference = {
-  /** The object's id; a flow value (a placeholder) in the declared step. */
-  objectId: string;
-  /** The field names leading from the object's data to the list. */
-  path: readonly string[];
-};
 
-export type ListBindSpec = {
-  member: ListBindReference;
-  authority: ListBindReference;
-  memberKey: string;
-  authorityKey: string;
-  /** `[memberField, authorityField]` pairs, in declared order. */
-  fields: ReadonlyArray<readonly [string, string]>;
-  requireNonBlank: readonly string[];
-  /** Null when the step declares no text check. */
-  mustContain: { field: string; text: string } | null;
-};
 
-export type ListBindInputReading =
-  | { ok: true; spec: ListBindSpec }
-  | { ok: false; errors: Array<{ field: string; message: string }> };
 
-function isPlainObject(v: unknown): v is Record<string, unknown> {
+function isPlainObject(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** A literal field name: no placeholder, no dot, no surrounding space, no prototype name. */
-export function isListBindFieldName(value: unknown): value is string {
+/**
+ * A literal field name: no placeholder, no dot, no surrounding space, no prototype name.
+ * @param {unknown} value
+ * @returns {value is string}
+ */
+export function isListBindFieldName(value) {
   return (
     typeof value === "string" &&
     value.length > 0 &&
@@ -92,10 +92,10 @@ export function isListBindFieldName(value: unknown): value is string {
 }
 
 function readFieldNameList(
-  value: unknown,
-  field: string,
-  errors: Array<{ field: string; message: string }>,
-): string[] {
+  value,
+  field,
+  errors,
+) {
   if (value === undefined) return [];
   if (!Array.isArray(value) || !value.every(isListBindFieldName)) {
     errors.push({ field, message: `when present, must be a list of literal field names (got ${JSON.stringify(value)})` });
@@ -108,11 +108,14 @@ function readFieldNameList(
   return [...value];
 }
 
+/**
+ * @returns {ListBindReference | null}
+ */
 function readReference(
-  value: unknown,
-  field: string,
-  errors: Array<{ field: string; message: string }>,
-): ListBindReference | null {
+  value,
+  field,
+  errors,
+) {
   if (!isPlainObject(value)) {
     errors.push({ field, message: "must be an object {objectId, path}" });
     return null;
@@ -141,16 +144,18 @@ function readReference(
     });
     ok = false;
   }
-  return ok ? { objectId: (objectId as string).trim(), path: segments } : null;
+  return ok ? { objectId: (objectId).trim(), path: segments } : null;
 }
 
 /**
  * Read the input of a `list_bind` step: the declared step at compile time, the
  * rendered call at run time. Unknown option names are refused, so a step the
  * compiler accepts is one the host reads in full.
+ * @param {unknown} input
+ * @returns {ListBindInputReading}
  */
-export function readListBindInput(input: unknown): ListBindInputReading {
-  const errors: Array<{ field: string; message: string }> = [];
+export function readListBindInput(input) {
+  const errors = [];
   if (!isPlainObject(input)) {
     return { ok: false, errors: [{ field: "input", message: "must be an object" }] };
   }
@@ -159,12 +164,12 @@ export function readListBindInput(input: unknown): ListBindInputReading {
   }
   const member = readReference(input.member, "member", errors);
   const authority = readReference(input.authority, "authority", errors);
-  for (const field of ["memberKey", "authorityKey"] as const) {
+  for (const field of ["memberKey", "authorityKey"]) {
     if (!isListBindFieldName(input[field])) {
       errors.push({ field, message: `must be a literal field name (got ${JSON.stringify(input[field])})` });
     }
   }
-  const fields: Array<readonly [string, string]> = [];
+  const fields = [];
   if (!isPlainObject(input.fields) || Object.keys(input.fields).length === 0) {
     errors.push({ field: "fields", message: "must map at least one member field to an authority field" });
   } else {
@@ -180,7 +185,7 @@ export function readListBindInput(input: unknown): ListBindInputReading {
     }
   }
   const requireNonBlank = readFieldNameList(input.requireNonBlank, "requireNonBlank", errors);
-  let mustContain: ListBindSpec["mustContain"] = null;
+  let mustContain = null;
   if (input.mustContain !== undefined) {
     const value = input.mustContain;
     if (!isPlainObject(value)) {
@@ -220,8 +225,8 @@ export function readListBindInput(input: unknown): ListBindInputReading {
     spec: {
       member,
       authority,
-      memberKey: input.memberKey as string,
-      authorityKey: input.authorityKey as string,
+      memberKey: input.memberKey,
+      authorityKey: input.authorityKey,
       fields,
       requireNonBlank,
       mustContain,
@@ -247,6 +252,18 @@ export function readListBindInput(input: unknown): ListBindInputReading {
 // run field are all distinct. `listRequireNonBlank` names object fields among them.
 // ---------------------------------------------------------------------------
 
+/** @typedef {string | number | boolean | null} ListSaveConstant */
+/**
+ * @typedef {object} ListSaveSpec
+ * @property {ListBindReference} list
+ * @property {string} type
+ * @property {ReadonlyArray<readonly [string, string]>} fields Entry field, object field.
+ * @property {ReadonlyArray<readonly [string, ListSaveConstant]>} constants
+ * @property {string | null} runField
+ * @property {readonly string[]} requireNonBlank
+ */
+/** @typedef {{ ok: true, spec: ListSaveSpec } | { ok: false, errors: Array<{ field: string, message: string }> }} ListSaveInputReading */
+
 /** The passthrough tool whose input this list form is. */
 export const OBJECTS_SAVE_MANY_TOOL = "objects_save_many";
 
@@ -254,7 +271,7 @@ export const OBJECTS_SAVE_MANY_TOOL = "objects_save_many";
 const MAX_TYPE_LENGTH = 256;
 
 /** The options only the list form has; any of them makes an input the list form. */
-export const SAVE_MANY_LIST_OPTIONS: readonly string[] = [
+export const SAVE_MANY_LIST_OPTIONS = [
   "listFrom",
   "listFields",
   "listConstants",
@@ -265,30 +282,16 @@ export const SAVE_MANY_LIST_OPTIONS: readonly string[] = [
 const SAVE_INPUT_KEYS = new Set(["type", ...SAVE_MANY_LIST_OPTIONS]);
 
 /** Does the many-save input use the list form (any list option present)? */
-export function isSaveManyListForm(input: unknown): boolean {
+export function isSaveManyListForm(input) {
   return isPlainObject(input) && SAVE_MANY_LIST_OPTIONS.some((key) => Object.prototype.hasOwnProperty.call(input, key));
 }
 
-/** A constant's value: a flow value (text) or a literal scalar. */
-export type ListSaveConstant = string | number | boolean | null;
-
-export type ListSaveSpec = {
-  list: ListBindReference;
-  type: string;
-  /** `[entryField, objectField]` pairs, in declared order. */
-  fields: ReadonlyArray<readonly [string, string]>;
-  /** `[objectField, value]` pairs, in declared order. */
-  constants: ReadonlyArray<readonly [string, ListSaveConstant]>;
-  /** The object field that receives the bound run; null when the step names none. */
-  runField: string | null;
-  requireNonBlank: readonly string[];
-};
-
-export type ListSaveInputReading =
-  | { ok: true; spec: ListSaveSpec }
-  | { ok: false; errors: Array<{ field: string; message: string }> };
-
-function isConstant(value: unknown): value is ListSaveConstant {
+/**
+ * A constant's value: a flow value (text) or a literal scalar.
+ * @param {unknown} value
+ * @returns {value is ListSaveConstant}
+ */
+function isConstant(value) {
   return (
     value === null ||
     typeof value === "string" ||
@@ -302,9 +305,11 @@ function isConstant(value: unknown): value is ListSaveConstant {
  * the rendered call at run time. Unknown option names are refused, and so is
  * `items` beside a list option, so a step the compiler accepts is one the host
  * reads in full.
+ * @param {unknown} input
+ * @returns {ListSaveInputReading}
  */
-export function readSaveManyListInput(input: unknown): ListSaveInputReading {
-  const errors: Array<{ field: string; message: string }> = [];
+export function readSaveManyListInput(input) {
+  const errors = [];
   if (!isPlainObject(input)) {
     return { ok: false, errors: [{ field: "input", message: "must be an object" }] };
   }
@@ -333,8 +338,8 @@ export function readSaveManyListInput(input: unknown): ListSaveInputReading {
   }
 
   // Every object field the step writes, and the option that writes it.
-  const written = new Map<string, string>();
-  const claim = (objectField: string, where: string) => {
+  const written = new Map();
+  const claim = (objectField, where) => {
     const earlier = written.get(objectField);
     if (earlier !== undefined) {
       errors.push({ field: where, message: `writes the object field "${objectField}", which ${earlier} writes already` });
@@ -343,7 +348,7 @@ export function readSaveManyListInput(input: unknown): ListSaveInputReading {
     }
   };
 
-  const fields: Array<readonly [string, string]> = [];
+  const fields = [];
   if (!isPlainObject(input.listFields) || Object.keys(input.listFields).length === 0) {
     errors.push({ field: "listFields", message: "must map at least one entry field to an object field" });
   } else {
@@ -360,7 +365,7 @@ export function readSaveManyListInput(input: unknown): ListSaveInputReading {
     }
   }
 
-  const constants: Array<readonly [string, ListSaveConstant]> = [];
+  const constants = [];
   if (input.listConstants !== undefined) {
     if (!isPlainObject(input.listConstants)) {
       errors.push({ field: "listConstants", message: "when present, must be an object of object fields to values" });
@@ -381,7 +386,7 @@ export function readSaveManyListInput(input: unknown): ListSaveInputReading {
     }
   }
 
-  let runField: string | null = null;
+  let runField = null;
   if (input.listRunField !== undefined) {
     if (!isListBindFieldName(input.listRunField)) {
       errors.push({
@@ -409,6 +414,59 @@ export function readSaveManyListInput(input: unknown): ListSaveInputReading {
   }
   return {
     ok: true,
-    spec: { list, type: type as string, fields, constants, runField, requireNonBlank },
+    spec: { list, type: type, fields, constants, runField, requireNonBlank },
   };
+}
+
+// The collectors of the two list steps, which the compiler of a flow calls.
+
+/**
+ * Validate every `list_bind` passthrough ApiNode of an OAS document
+ * (cinatra#5278), top-level components and FlowNode subflows alike. The step's
+ * input is read by `readListBindInput`, the same grammar the host's dispatch
+ * reads, so an unknown option or a templated field name is refused here, at
+ * compile time. A data block that is a non-JSON string is refused by the
+ * materialize collector, which reads every passthrough node.
+ */
+export function collectListBindNodesFromOasDocument(doc) {
+  return collectListStepErrors(doc, LIST_BIND_TOOL, readListBindInput);
+}
+
+/**
+ * Validate every `objects_save_many` passthrough ApiNode of an OAS document
+ * whose input uses the list form (cinatra#5278, step three), exactly as
+ * `collectListBindNodesFromOasDocument` validates the binding step: by
+ * `readSaveManyListInput`, the grammar the host's dispatch reads. An input of
+ * ready-made records is not read here, as before.
+ */
+export function collectSaveManyListNodesFromOasDocument(doc) {
+  return collectListStepErrors(doc, OBJECTS_SAVE_MANY_TOOL, (input) =>
+    isSaveManyListForm(input) ? readSaveManyListInput(input) : { ok: true },
+  );
+}
+
+function collectListStepErrors(
+  doc,
+  tool,
+  read,
+) {
+  const errors = [];
+  walkPassthroughApiNodes(doc, (node, refKey, path) => {
+    const nodeId = typeof node.id === "string" && node.id.length > 0 ? node.id : refKey;
+    let data = node.data;
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch {
+        return;
+      }
+    }
+    if (!isPlainObject(data) || data.tool !== tool) return;
+    const reading = read(data.input);
+    if (reading.ok) return;
+    for (const e of reading.errors) {
+      errors.push(`${path} (ApiNode "${nodeId}").data.input.${e.field}: ${e.message}`);
+    }
+  });
+  return { errors };
 }

@@ -51,6 +51,11 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
     state.writes.push(`${id} ${status}`);
     return set(id, { status });
   },
+  readStoredContent: async () => ({}),
+  _internalUpdateInstalledExtensionStatusAndContent: async (row: { id: string; status: string }) => {
+    state.writes.push(`${row.id} ${row.status}`);
+    return set(row.id, row);
+  },
   _internalReanchorInstallRowAtomic: async (a: { rowId: string; destination: Record<string, unknown> }) => ({
     ok: true,
     row: set(a.rowId, a.destination),

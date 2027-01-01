@@ -77,6 +77,18 @@ describe("enforceRunAccess — OBO scope-ceiling (W2/#1051)", () => {
     ).rejects.toMatchObject({ statusCode: 403, reason: "forbidden" });
   });
 
+  it("a run narrowed from a team sees neither a run of that team nor a personal run that is not narrowed, and no run of the team sees it (cinatra#7659)", async () => {
+    const narrowed: OboCeilingChain = [{ tier: "user", id: U, within: [{ tier: "team", id: TEAM }] }, { tier: "organization", id: ORG }];
+    const sees = (asking: OboCeilingChain, oboCeiling: OboCeilingChain) =>
+      enforceRunAccess({ id: "r1", runBy: U, orgId: ORG, oboCeiling }, oboActor(asking), "read").then(() => "seen", (e) => e.statusCode);
+    expect({
+      theTeam: await sees(narrowed, teamChain),
+      notNarrowed: await sees(narrowed, userChain),
+      byTheTeam: await sees(teamChain, narrowed),
+      itself: await sees(narrowed, narrowed),
+    }).toEqual({ theTeam: 403, notNarrowed: 403, byTheTeam: 403, itself: "seen" });
+  });
+
   it("fails closed on a real run whose persisted chain is corrupt (null)", async () => {
     const run = { id: "r1", runBy: U, orgId: ORG, oboCeiling: null };
     await expect(
@@ -104,7 +116,7 @@ describe("enforceRunAccess — OBO scope-ceiling (W2/#1051)", () => {
       source: "ui",
     };
     await expect(
-      enforceRunAccess(run, humanActor, "read"),
+      enforceRunAccess(run, humanActor, "read", undefined, async () => "member" as const),
     ).resolves.toBeUndefined();
   });
 });

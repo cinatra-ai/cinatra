@@ -365,8 +365,8 @@ export const LEGAL_TRANSITIONS = new Set<`${AgentRunStatus}->${AgentRunStatus}`>
 
   // User-driven resets / resumes
   "failed->pending_input",        // run-actions.ts: resetAgentRun
-  "stopped->queued",              // orchestrator-actions.ts: resumeStoppedOrchestratorAction
-  "queued->stopped",              // orchestrator-actions.ts:165 (compensation) + mcp/handlers.ts + orchestrator-execution.ts cancel
+  "stopped->queued",              // run-transition.ts: resumeStoppedRun
+  "queued->stopped",              // mcp/handlers.ts: agent_run_stop + orchestrator-execution.ts cancel
 
   // Cancel paths — user-press-Stop must work from any non-terminal state (Pitfall 3)
   "pending_approval->stopped",    // mcp/handlers.ts: agent_run_stop + orchestrator-execution.ts cancel
@@ -1002,6 +1002,12 @@ export const RUN_START_REPLY_RULE =
   "sentence is your reply: say it back exactly as it is written, add nothing to it, and never " +
   "print the answer itself. When it refuses, relay the refusal the same way and do not try " +
   "another way.";
+
+/** What a stated time does, for the two tools that start an agent for a person (cinatra#7454). */
+export const STATED_SCHEDULE_RULE =
+  "When the person states a later or a repeating time, put it in `schedule` and the inputs they gave in `inputParams`. " +
+  "The run first asks for required inputs that are missing, then its schedule card opens with that time chosen; " +
+  "nothing is scheduled before the person confirms there (`scheduleConfirmed` is false). Leave `schedule` out when they named no time. ";
 
 /** The clause for a start that parked on its recommendation checkpoint. */
 export const RUN_START_PARKED_CLAUSE =

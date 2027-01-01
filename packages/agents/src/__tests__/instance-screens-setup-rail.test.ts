@@ -219,6 +219,8 @@ describe("the setup run page draws the run surface, not a single column", () => 
       .map((l) => l.trim())
       .filter(Boolean);
     expect(props).toEqual([
+      // cinatra#7454: the time stated at the start, while the run has no schedule.
+      "statedSchedule={trigger === null ? (run?.statedSchedule ?? null) : null}",
       "agentId={agentId}",
       "instanceId={instanceId}",
       "templateId={template.id}",

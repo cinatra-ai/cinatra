@@ -176,8 +176,7 @@ beforeEach(() => {
   ]);
   poolQueryMock.mockImplementation(async (text: string) => {
     if (text.includes("SELECT template_id")) return { rows: [{ template_id: "tpl-1" }] };
-    if (text.includes("owner_level")) return { rows: [{ owner_level: "organization", owner_id: "org-a" }] };
-    if (text.includes("project_id")) return { rows: [{ project_id: null }] };
+    if (text.includes("obo_ceiling")) return { rows: [{ obo_ceiling: '[{"tier":"organization","id":"org-a"}]' }] };
     return { rows: [] };
   });
   resolveBoundArtifactTargetMock.mockResolvedValue({

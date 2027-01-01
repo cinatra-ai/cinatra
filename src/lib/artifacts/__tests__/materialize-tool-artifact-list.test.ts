@@ -10,6 +10,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+/** The scope that is stored with the run: the organization (cinatra#7632). */
+const RUN_SCOPE = '[{"tier":"organization","id":"org-a"}]';
+
 const {
   poolQueryMock,
   getAgentPackageMock,
@@ -152,7 +155,7 @@ beforeEach(() => {
   ledger.claims = [];
   ledger.next = 0;
   refuseTitle = null;
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@example-co/note-agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@example-co/note-agent", obo_ceiling: RUN_SCOPE }] });
   getAgentPackageMock.mockResolvedValue({
     manifest: { name: "@example-co/note-agent", cinatra: { produces: [{ extension: EXT }] } },
     payload: null,

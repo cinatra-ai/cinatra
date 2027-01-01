@@ -609,3 +609,66 @@ function assertUnsatisfiableVisibleInputs(input: {
   const agent = input.packageVersion ? `${input.packageName}@${input.packageVersion}` : input.packageName;
   throw new Error(`Run cannot start: ${agent} declares visible input(s) ${bad.map(name => `"${name}"`).join(", ")} with no default, not marked required, and not supplied on this run. Declare these inputs required or give the Flow and StartNode an explicit default and reinstall the package. The application cannot choose a value for them.`);
 }
+
+export function isEmptyDeclaredValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim().length === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value as object).length === 0;
+  return false;
+}
+
+/**
+ * cinatra#3582 — IS THIS REQUIRED FIELD ALREADY ANSWERED?
+ *
+ * The setup loop used to read KEY PRESENCE alone, so a run created with
+ * `brief: ""` had nothing pending: it never parked, never asked, and dispatched
+ * with an empty brief that failed at the agent's first step. Presence is not an
+ * answer — a blank value is the same silence an absent key is, read with
+ * `isEmptyDeclaredValue`.
+ *
+ * A field that declares a `default` IS answered, by that default: the run
+ * carries it and the loop must not ask (the same ruling the approval road takes
+ * in review-task-actions.ts, cinatra#3452).
+ */
+export function setupFieldIsAlreadyAnswered(
+  fieldSchema: Record<string, unknown>,
+  inputParams: Record<string, unknown>,
+  fieldName: string,
+): boolean {
+  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
+  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
+  return !isEmptyDeclaredValue(inputParams[fieldName]);
+}
+
+/**
+ * The required fields a run with these inputs still asks a person for. The setup
+ * loop asks by this rule, and a schedule without a form is allowed by it, so the
+ * two cannot disagree about a field (cinatra#7454). The list `hidden` is not
+ * read: the setup loop asks for a field that only that list names.
+ */
+export function openRequiredInputs(
+  schema: Pick<ResolvedInputSchema, "required" | "properties">,
+  inputParams: Record<string, unknown>,
+): string[] {
+  return schema.required.filter((fieldName) => {
+    const field = schema.properties[fieldName] ?? {};
+    return field["x-hidden"] !== true && !setupFieldIsAlreadyAnswered(field, inputParams, fieldName);
+  });
+}
+
+/**
+ * What a run begins with when nobody fills in a form: the declared defaults of its
+ * required fields, and the fields that stay open. One that has an open field cannot
+ * be scheduled without its form.
+ */
+export function inputsWithoutAForm(
+  schema: Pick<ResolvedInputSchema, "required" | "properties">,
+): { inputParams: Record<string, unknown>; open: string[] } {
+  const inputParams = Object.fromEntries(
+    openRequiredInputs(schema, {})
+      .filter((name) => Object.prototype.hasOwnProperty.call(schema.properties[name] ?? {}, "default"))
+      .map((name) => [name, schema.properties[name]!.default]),
+  );
+  return { inputParams, open: openRequiredInputs(schema, inputParams) };
+}

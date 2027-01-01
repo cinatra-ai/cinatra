@@ -2,8 +2,8 @@
 // (cinatra/oas.json), read from the document alone: OAS-RUNTIME-001 to 005 and
 // the input gates of OAS-RUNTIME-013. The app's authoring roads refuse by them
 // (packages/agents/src/validate-oas-runtime-invariants.ts, which describes each
-// code), and the check of a file list and the CI gate give them as warnings
-// (cinatra#7021).
+// code), and the check of a file list and the CI gate report them as errors; no
+// installation refuses by them (cinatra#7019).
 
 import { gateLabel } from "./agent-flow.mjs";
 import { brokenEdgeReaderOf, flowInputsOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, PYTHON_SPACE, startOutputsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
