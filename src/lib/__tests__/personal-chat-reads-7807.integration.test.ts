@@ -147,7 +147,7 @@ const messagesOf = (id: string, title: string) => [
   { id: `r-${id}`, role: "assistant", content: `${title} reply`, createdAt: at },
 ];
 
-const summaryOf = (id: string, title: string) => ({ id, title, createdAt: at, updatedAt: at });
+const summaryOf = (id: string, title: string) => ({ id, title, createdAt: at, updatedAt: at, assistantPackage: null, instanceId: null });
 
 /** The whole answer of a way that gives the chat: everything it shows, and nothing of another chat. */
 function whole(way: Way, title: string, owned: Owned): unknown {
