@@ -3,7 +3,7 @@ import "server-only";
 import { verifySessionAuthority } from "@/lib/org-write/authority";
 import { enqueueAgentRun, enqueueDepsForTemplate } from "@/lib/agent-run-enqueue";
 import { asActionablePreflightError } from "./actionable-preflight-error";
-import { agentStartRefusalSentence } from "./auth-policy";
+import { agentStartRefusalSentence, agentStartUnreadableSentence } from "./auth-policy";
 import {
   readAgentRunById,
   readAgentTemplateById,
@@ -234,6 +234,8 @@ export async function dispatchRunStartForPrincipal(
     } catch (err) {
       const refusal = agentStartRefusalSentence(err);
       if (refusal) return { ok: false, error: refusal, code: "AGENT_TEMPLATE_SCOPE_DENIED" };
+      const unreadable = agentStartUnreadableSentence(err);
+      if (unreadable) return { ok: false, error: unreadable };
       throw err;
     }
   }

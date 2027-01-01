@@ -1,7 +1,7 @@
 // The two new media displays' registration in this application (cinatra#3091,
 // W3 of #3087).
 //
-// Wave 3 gives the host half of the byte road its display half: eleven display
+// Wave 3 gives the host half of the byte road its display half: ten display
 // packages move to their merged heads, and two of them — the screenshot kind
 // and the slide-deck kind — ship a `ui.renderers` block for the FIRST time.
 // Each package lives in its own repository and carries its own suites; what
@@ -163,12 +163,12 @@ describe.each(NEW_DISPLAYS)("$packageName is registered as a display (#3091)", (
   });
 });
 
-describe("the wave's eleven display packages travel together (#3091)", () => {
+describe("the wave's ten remaining display packages travel together (#3091)", () => {
   // The host half and the display half must ship in ONE commit: a host that
   // reads a byte reference against displays pinned before the byte road would
-  // draw nothing. Each of the eleven is pinned in exactly one of the two
+  // draw nothing. Each of the ten is pinned in exactly one of the two
   // locks, and every pin is an immutable commit sha.
-  const ELEVEN = [
+  const TEN = [
     "@cinatra-ai/image-artifact",
     "@cinatra-ai/video-artifact",
     "@cinatra-ai/audio-artifact",
@@ -176,16 +176,20 @@ describe("the wave's eleven display packages travel together (#3091)", () => {
     "@cinatra-ai/document-artifact",
     "@cinatra-ai/zip-artifact",
     "@cinatra-ai/json-artifact",
-    "@cinatra-ai/cms-snapshot-artifact",
     "@cinatra-ai/text-artifact",
     "@cinatra-ai/screenshot-artifact",
     "@cinatra-ai/slide-deck-artifact",
   ] as const;
 
-  it.each(ELEVEN)("%s is pinned exactly once, at a commit sha", (packageName) => {
+  it.each(TEN)("%s is pinned exactly once, at a commit sha", (packageName) => {
     const inDev = devLockEntries().filter((p) => p.packageName === packageName);
     const inRequired = requiredLockEntries().filter((p) => p.packageName === packageName);
     expect(inDev.length + inRequired.length).toBe(1);
     expect([...inDev, ...inRequired][0].resolvedSha).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it("the retired page snapshot pack is pinned in neither lock (#9088)", () => {
+    const pinned = [...devLockEntries(), ...requiredLockEntries()].map((p) => p.packageName);
+    expect(pinned).not.toContain("@cinatra-ai/cms-snapshot-artifact");
   });
 });

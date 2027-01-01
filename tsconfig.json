@@ -495,8 +495,6 @@
       "@cinatra-ai/audio-artifact/src/renderers/list-row": ["./extensions/cinatra-ai/audio-artifact/src/renderers/list-row.tsx"],
       "@cinatra-ai/binary-artifact/src/renderers/detail": ["./extensions/cinatra-ai/binary-artifact/src/renderers/detail.tsx"],
       "@cinatra-ai/binary-artifact/src/renderers/list-row": ["./extensions/cinatra-ai/binary-artifact/src/renderers/list-row.tsx"],
-      "@cinatra-ai/cms-snapshot-artifact/src/renderers/detail": ["./extensions/cinatra-ai/cms-snapshot-artifact/src/renderers/detail.tsx"],
-      "@cinatra-ai/cms-snapshot-artifact/src/renderers/preview": ["./extensions/cinatra-ai/cms-snapshot-artifact/src/renderers/preview.tsx"],
       "@cinatra-ai/crm-artifacts/src/renderers/detail": ["./extensions/cinatra-ai/crm-artifacts/src/renderers/detail.tsx"],
       "@cinatra-ai/crm-artifacts/src/renderers/list-row": ["./extensions/cinatra-ai/crm-artifacts/src/renderers/list-row.tsx"],
       "@cinatra-ai/crm-artifacts/src/renderers/preview": ["./extensions/cinatra-ai/crm-artifacts/src/renderers/preview.tsx"],

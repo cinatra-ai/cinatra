@@ -74,7 +74,7 @@ import { classifyMidRunHitl, hasMidRunOutputBinding } from "./orchestrator-mid-r
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
 import { useRunWindowScreen } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
-import { useAgUiRunStream } from "./use-ag-ui-run-stream";
+import { followRunAfterItsEnd, useAgUiRunStream } from "./use-ag-ui-run-stream";
 import {
   cancelOrchestratorAction,
   resumeStoppedOrchestratorAction,
@@ -266,6 +266,7 @@ export type OrchestratorStepperPanelProps = {
   inputParams?: Record<string, unknown>;
   stepperSteps: StepperStep[];
   agentId: string;
+  /** The conversation a stopped run resumes, by its older name. Null: the stopped card offers no Resume. */
   lgThreadId: string | null;
   // Agent template ID forwarded into FieldRendererContext so HITL
   // renderers can publish supplemental context for the fill road (cinatra#2934).
@@ -1906,9 +1907,9 @@ function CancelledCard({
   const handleResume = () =>
     startTransition(async () => {
       try {
-        const r = await resumeStoppedOrchestratorAction(runId);
+        const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
         if (!r.ok) {
-          if (r.error === "no-thread") {
+          if (r.error === "no-context") {
             toast.error(
               "This run can't be resumed. Start a fresh run instead.",
             );
@@ -2629,6 +2630,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   const streamedStatus = stream.status;
   const { rowStatus, rowProducedReviewPark, heardFromRun } = useRunRowWatch(runId, {
     enabled: runStreamMayBeMute(streamEnabled, streamedStatus),
+    starts: stream.starts,
   });
   const status = resolveRunSurfaceStatus({
     streamEnabled,
@@ -3057,7 +3059,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   const handleResume = () => {
     startResume(async () => {
       try {
-        const r = await resumeStoppedOrchestratorAction(runId);
+        const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
         if (!r.ok) {
           if (r.error === "no-context") {
             toast.error("This run can't be resumed — no checkpoint found.");

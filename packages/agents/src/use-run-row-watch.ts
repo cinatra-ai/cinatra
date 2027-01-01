@@ -78,7 +78,12 @@ export type RunRowWatch = {
 
 export function useRunRowWatch(
   runId: string,
-  { enabled }: { enabled: boolean },
+  { enabled, starts = 0 }: {
+    enabled: boolean;
+    /** The starts of the run the page has read (cinatra#7462). A new one begins the looks again: a run that was
+     *  stopped and resumed goes on after its row's terminal word. */
+    starts?: number;
+  },
 ): RunRowWatch {
   const [rowStatus, setRowStatus] = useState<string | null>(null);
   const [rowProducedReviewPark, setRowProducedReviewPark] = useState(false);
@@ -106,7 +111,7 @@ export function useRunRowWatch(
       // enabled for is named off the STREAM's last word, and a stream stuck at
       // `running` never leaves it — so a run this watch has already seen finish
       // would be read every five seconds for the life of the tab. The row's own
-      // terminal word is the end of the matter: nothing after it can change,
+      // terminal word is the end of the matter until the run starts again,
       // and the shared reader below keeps its own schedule under `completed`.
       let heardTerminal = false;
       const controller = new AbortController();
@@ -165,7 +170,7 @@ export function useRunRowWatch(
       // change or the window closing must not leave a request behind it.
       if (inFlight !== null) inFlight.abort();
     };
-  }, [runId, enabled]);
+  }, [runId, enabled, starts]);
 
   return { rowStatus, rowProducedReviewPark, heardFromRun };
 }

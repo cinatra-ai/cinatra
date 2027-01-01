@@ -179,7 +179,7 @@ vi.mock("@cinatra-ai/a2a", async (orig) => ({
 const recordLegEnded = vi.hoisted(() => vi.fn(async () => true));
 const bindResumeLeg = vi.hoisted(() => vi.fn(async () => true));
 // cinatra#6469: the one write that binds the first dispatch's answer to its generation; the answer is applied unless a test says otherwise.
-const bindDispatchAnswer = vi.hoisted(() => vi.fn(async (answer: unknown) => { void answer; return true; }));
+const bindDispatchAnswer = vi.hoisted(() => vi.fn(async (answer: unknown): Promise<{ executionAttemptId: string | null } | null> => { void answer; return { executionAttemptId: "attempt-taken" }; }));
 vi.mock("../run-transition", async (orig) => ({
   ...watched((await orig()) as Record<string, unknown>),
   recordExecutionLegEnded: recordLegEnded,
@@ -783,6 +783,28 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     expect(recordLegEnded).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a failed answer: the attempt the run took it in", "answered", () => ({ executionAttemptId: "attempt-taken", a2aTaskId: "task-1" })],
+    ["a fault after the run took the answer: that attempt too", "broken", () => ({ executionAttemptId: "attempt-taken", a2aTaskId: "task-1" })],
+    ["a send that is refused: the attempt this job started", "refused", (started: string) => ({ executionAttemptId: started })],
+  ] as const)("cinatra#6469: the later try of an end that could not be written names its attempt (%s)", async (_what, how, attempt) => {
+    const { holdRunForProducedReview } = await import("../run-produced-review-hold");
+    const { enqueueBackgroundJob } = await import("@/lib/background-jobs");
+    vi.mocked(enqueueBackgroundJob).mockClear();
+    vi.mocked(holdRunForProducedReview).mockResolvedValueOnce({ held: true, reason: "hold-unpersisted" } as never);
+    const transitions = () => storeMock.transitionRunStatus.mock.calls as unknown as [string, string, string, { dispatch?: { attemptId: string } }?][];
+    const started = () => transitions().find(([, , to]) => to === "running")?.[3]?.dispatch?.attemptId;
+    // The attempt this job started is not the one the run reads as: that one is never asked for.
+    storeMock.readAgentRunById.mockImplementation(async () => makeRun({ executionAttemptId: "attempt-read" }));
+    const snapshots = vi.mocked((await import("../step-snapshots")).persistStepSnapshots);
+    if (how === "broken") snapshots.mockRejectedValueOnce(new Error("made-up fault"));
+    if (how !== "refused") sendTask.mockImplementationOnce(async () => failedAnswer());
+    else sendTask.mockRejectedValueOnce(new Error("made-up refusal"));
+    await run();
+    const [[, job]] = vi.mocked(enqueueBackgroundJob).mock.calls as unknown as [[string, { producedReviewHold: { attempt?: unknown } }]];
+    expect(job.producedReviewHold.attempt).toEqual(attempt(started()!));
+  });
+
   /** Between the answer of the runtime and the recording of the stop, and after it, the worker calls no stand-in of this
    *  suite: no write of a run, no word to its log, no job. Vitest numbers the calls of all stand-ins in one order. */
   const onlyRecords = (recording: { mock: { invocationCallOrder: number[] } }) => {
@@ -1014,7 +1036,7 @@ describe("cinatra#6469 - an answer from before a retry", () => {
     const { persistStepSnapshots } = await import("../step-snapshots");
     const { rememberLatestWayflowGateTask } = await import("@cinatra-ai/a2a");
     const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
-    bindDispatchAnswer.mockResolvedValueOnce(false);
+    bindDispatchAnswer.mockResolvedValueOnce(null);
     await handleFirstDispatchTaskState({
       runId: RUN_ID, run: makeRun({ status: "running" }) as never, fromStatus: "running", task: answered(state),
       authority: { orgId: "org-1" } as never, leg: 7, attemptGeneration: 0,

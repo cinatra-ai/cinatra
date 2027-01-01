@@ -8,12 +8,12 @@
  * called. So the writer, that entry, their inventory rows and their floor
  * entries leave.
  *
- * What stays (the issue's "What stays"): the registration of the
- * application-owned snapshot type and its retention policy, and the writer's
- * produced-event emitter in the database constraint, for older rows; it left the
- * closed enumeration with cinatra#4847. Leg 8 removes the picture road. The
- * snapshot target table, which only the writer filled,
- * left core in cinatra#4854 (migration core__0136 drops it).
+ * What stays: the writer's produced-event emitter in the database constraint, for
+ * older rows; it left the closed enumeration with cinatra#4847. Leg 8 removes the
+ * picture road. The snapshot target table, which only the writer filled, left core
+ * in cinatra#4854 (migration core__0136 drops it). The registration of the
+ * application-owned snapshot type and its retention policy, kept at first for
+ * older rows, left with cinatra#9088.
  *
  * Source text, not behaviour: the invariant is the absence of the module and
  * of every name of it (the technique of `cms-review-seam-family-retired-3862.test.ts`).
@@ -119,8 +119,8 @@ describe("cinatra#3862 leg 7 S4 — the page snapshot writer is gone", () => {
     expect(admitted.sort()).toEqual([...PRODUCED_EVENT_EMITTERS, retired].sort());
   });
 
-  it("the application-owned snapshot type stays registered with its retention policy", () => {
-    expect(read("src/lib/register-all-object-types.ts")).toContain("@cinatra-ai/objects:cms-content-snapshot");
-    expect(read("src/lib/object-history/retention-policy.ts")).toContain("@cinatra-ai/objects:cms-content-snapshot");
+  it("cinatra#9088: the application-owned snapshot type has left the registration and the retention table", () => {
+    expect(read("src/lib/register-all-object-types.ts")).not.toContain("@cinatra-ai/objects:cms-content-snapshot");
+    expect(read("src/lib/object-history/retention-policy.ts")).not.toContain("@cinatra-ai/objects:cms-content-snapshot");
   });
 });
