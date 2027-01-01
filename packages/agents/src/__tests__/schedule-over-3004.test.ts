@@ -178,10 +178,12 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("setRunTriggerForActor on a recurring schedule cancelled after a fire", () => {
+  // A time that is always ahead: a past one is refused for that reason first.
+  const nextWeek = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
   const REQUESTS = [
     [
       "scheduled",
-      { runId: RUN_ID, triggerType: "scheduled" as const, scheduledAt: "2027-01-01T09:00" },
+      { runId: RUN_ID, triggerType: "scheduled" as const, scheduledAt: nextWeek },
     ],
     [
       "recurring",

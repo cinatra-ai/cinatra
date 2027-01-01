@@ -184,7 +184,7 @@ export type InstallPipelineDeps = {
    * Install-op journal hooks (the saga's idempotency + the anchor's `finalized`
    * trust gate run over these). The default factory wires the journal store.
    */
-  beginInstallOp: (input: { installOpId: string; packageName: string; orgId: string | null; digest?: string | null }) => Promise<void>;
+  beginInstallOp: (input: { installOpId: string; packageName: string; orgId: string | null; digest?: string | null; /** cinatra#7137 */ category?: unknown }) => Promise<void>;
   advanceInstallOpPhase: (input: { installOpId: string; phase: "materialized" | "granted" | "preflighted" | "finalized" | "failed" | "rolled_back" | "superseded"; digest?: string | null }) => Promise<void>;
   /**
    * FINALIZE the install op — the SUPERSESSION seam (cinatra#158). Unlike a plain

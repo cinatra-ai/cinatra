@@ -7,7 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, 
 import { Client } from "pg";
 
 import { assistantThreadSchemaQueries } from "@/lib/assistant-thread-schema";
-import { applyExternalMentionsToMessages } from "../../../packages/chat/src/chat-routing";
+import { attachRoutingMentionsToMessage } from "../../../packages/chat/src/chat-routing";
 
 const CONNECTION = process.env.SUPABASE_DB_URL ?? "";
 const RUN = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && CONNECTION.length > 0;
@@ -603,7 +603,7 @@ describe.skipIf(!RUN)("the mark that a save of the chat page leaves (real Postgr
   const HELLO: Message = { id: "u0", role: "user", content: "hello" };
   const ASKED: Message = { id: "u1", role: "user", content: "what is new?" };
   /** The message as the page has it once it is known who answers. */
-  const named = (id: string): Message => applyExternalMentionsToMessages([ASKED as never], "u1", [{ handle: "acme", assistantUserId: id, offset: 0, length: 0 }], "u")[0] as never;
+  const named = (id: string): Message => attachRoutingMentionsToMessage([ASKED as never], "u1", { shouldCallLlm: false, externalMentions: [{ handle: "acme", assistantUserId: id, offset: 0, length: 0 }], askedBy: "u" })[0] as never;
   /** A copy that was read from the server when the message had this mark. */
   const read = (id: string, mark: string): Message => ({ ...named(id), mentionState: { [id]: mark } });
 
