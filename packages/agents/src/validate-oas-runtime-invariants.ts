@@ -60,8 +60,9 @@
  *                     `metadata.cinatra.required`. A package that declares an
  *                     input `metadata.cinatra.hidden` (no operator will EVER
  *                     be shown it) and gives it no `default` (the runtime
- *                     demands it anyway) contradicts itself: the only way out
- *                     is a platform supplier — the set in
+ *                     demands it anyway) contradicts itself: the only ways out
+ *                     are a platform supplier and a recorded caller that always
+ *                     gives the input, both listed in
  *                     `scripts/extensions/platform-supplied-flow-inputs.mjs`,
  *                     shared with the dispatcher that writes them. Without
  *                     one, the package installs, arms a schedule, fires, and

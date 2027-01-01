@@ -41,7 +41,12 @@ function packageWith(count) {
   writeFileSync(join(at, "cinatra/oas.json"), JSON.stringify(oas));
   return at;
 }
-const counted = (findings, rule) => findings.filter((f) => f.rule === rule).length;
+/** How many warnings of this rule there are, where they stand at `call0`, `call1` and on, each once and in this order. */
+const counted = (findings, rule) => {
+  const found = findings.filter((f) => f.rule === rule);
+  const other = found.find((f, i) => !f.item.endsWith(`.call${i}`));
+  return other ? `not in its place: ${other.item}` : found.length;
+};
 
 describe("a very long report", () => {
   it("of the gate holds each warning, and its one error blocks", () => {

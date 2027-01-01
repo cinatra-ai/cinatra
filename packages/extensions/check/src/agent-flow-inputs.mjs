@@ -190,7 +190,7 @@ export function unsatisfiableHiddenInputFindings(flow, agentLabel, isExempt) {
   const findings = [];
   const flowInputs = new Set(flow.flowInputTitles);
   const agent = shortened(agentLabel);
-  for (const hidden of flow.startHidden) {
+  for (const hidden of new Set(flow.startHidden)) {
     if (!flowInputs.has(hidden)) continue;
     if (flow.flowInputDefaults.has(hidden)) continue;
     if (PLATFORM_FILLED_INPUTS.includes(hidden)) continue;

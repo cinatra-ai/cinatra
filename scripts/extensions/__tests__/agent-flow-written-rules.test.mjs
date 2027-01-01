@@ -127,6 +127,7 @@ const FAULTS = [
   ["an input step written in place", flow({ nodes: [ref("start"), node("InputMessageNode", "ask", { outputs: [] }), ref("end")] }), [step("declares an EMPTY outputs[]", "$.nodes[1]")]],
   ["a hidden input without a default", hiding(TOPIC), [hidden("topic")]],
   ["a hidden input with a default in the start step only", hiding(TOPIC, text("topic", { default: "" })), [hidden("topic")]],
+  ["a hidden input that the start step names twice", hiding(TOPIC, TOPIC, ["topic", "topic"]), [hidden("topic")]],
   ["a hidden input that is required too", hiding(TOPIC, TOPIC, ["topic"], { start: { inputs: [TOPIC], metadata: { cinatra: { hidden: ["topic"], required: ["topic"] } } } }), [hidden("topic")]],
   ["a hidden input of a start step that is named by its bare id", unfilledFirst, [hidden("topic")]],
   ["the token of the run as a hidden input", hiding(text("__cinatra_run_token__")), [hidden("__cinatra_run_token__")]],
@@ -293,7 +294,8 @@ describe("the end steps of a flow", () => {
   const at = (id, name = "made-up-agent") => `${COMPONENTS}.${id} (Flow "${name}")`;
   const outputs = (oas) => {
     const listed = only([OUTPUT])(fromList(oas));
-    expect(listed.length).toBe(scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code === "OAS-RUNTIME-005").length);
+    const refused = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code === "OAS-RUNTIME-005");
+    expect(listed.map((f) => [f.item, f.detail])).toEqual(refused.map((f) => [f.location, `The application refuses this flow when an agent is written or changed there (OAS-RUNTIME-005): ${f.message}`]));
     return listed.map((f) => [f.item, outputOf(f.detail)]);
   };
   const two = (edges, more) => flow({ steps: { make, ...end("done", "answer"), ...end("stopped", "reason") }, edges, ...more });
@@ -312,7 +314,10 @@ describe("the end steps of a flow", () => {
     const same = flow({ steps: { make, ...end("done", "answer"), ...end("stopped", "answer") }, edges: [DONE] });
     // red-first-expect: to deeply equal
     expect(outputs(same)).toEqual([[at("stopped"), "answer"]]);
-    expect(outputs({ ...same, data_flow_connections: [DONE, edge("make", "gone", "stopped", "answer")] })).toEqual([[at("stopped"), "answer"]]);
+    const fromGone = { ...same, data_flow_connections: [DONE, edge("make", "gone", "stopped", "answer")] };
+    expect(outputs(fromGone)).toEqual([[at("stopped"), "answer"]]);
+    expect(only([OUTPUT])(fromList(fromGone))[0].detail).toContain('sources it from output "gone" of "make"');
+    expect(only([OUTPUT])(fromList(same))[0].detail).toContain("no DataFlowEdge sources it");
     expect(outputs({ ...same, data_flow_connections: [DONE, edge("make", "body", "stopped", "answer")] })).toEqual([]);
   });
 
@@ -444,16 +449,17 @@ describe("a large flow", () => {
     const LONG = "x".repeat(20_000);
     const gates = { ...flow(), metadata: { [LONG]: many(500, (i) => node("InputMessageNode", `a${i}`, { outputs: [] })) } };
     const steps = inputGateMountFindings(gates);
-    expect(steps.length).toBe(500);
+    expect(steps.map((f) => /\ba\d+\b/.exec(f.message)?.[0])).toEqual(many(500, (i) => `a${i}`));
     // red-first-expect: to be less than
     expect(Math.max(...steps.map((f) => JSON.stringify(f).length))).toBeLessThan(4_000);
     const inputs = many(500, (i) => text(`x${i}`));
     const oas = flow({ inputs, start: { inputs, metadata: { cinatra: { hidden: inputs.map((one) => one.title) } } }, metadata: { cinatra: { packageName: LONG, type: "leaf" } } });
     const visible = fromList({ ...oas, id: LONG, start_node: "first", [COMPONENTS]: { ...oas[COMPONENTS], first: node("StartNode", "first", { inputs }) } }).filter((f) => f.rule === VISIBLE);
-    expect(visible.length).toBe(500);
+    const named = inputs.map(({ title }) => `inputs[] "${title}"`);
+    expect(visible.map((f) => f.item.split(" (")[0])).toEqual(named);
     expect(Math.max(...visible.map((f) => JSON.stringify(f).length))).toBeLessThan(4_000);
     const hidden = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code === "OAS-RUNTIME-014");
-    expect(hidden.length).toBe(500);
+    expect(hidden.map((f) => f.location.split(" (")[0])).toEqual(named);
     expect(Math.max(...hidden.map((f) => JSON.stringify(f).length))).toBeLessThan(4_000);
   });
 });
