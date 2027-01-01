@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+// red-first-expect: railSubmissions is not a function
+// red-first-expect: buildDeclaredStepReplays is not a function
 /**
  * THE RAIL CARRIES THE PENDING GATE, AND THE PAGE LEARNS OF IT (cinatra#3007, F3).
  *
@@ -30,16 +32,26 @@
  */
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import { SCHEMA_FIELD_FALLBACK_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { buildRunStepRail } from "../run-step-rail";
 import { RunStepRailPanel } from "../run-step-rail-panel";
-import { RunSurfaceRail } from "../run-surface-rail";
+import { RunSurfaceRail, RunSurfaceRailRow } from "../run-surface-rail";
+import { RunMadeStepSurface } from "../run-made-step-surface";
+import { RUN_MADE_EMPTY_READING, RUN_MADE_STEP_LABEL } from "../run-made-reading";
+import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { buildRunInputRailSteps } from "../run-input-rail-steps";
 import type { RunInputStep } from "../run-input-steps";
-import { runDetailInitialStep, screenDrawsPageRail } from "../instance-screens";
+import { parseRunStepSelection } from "../run-surface-rail-step";
+import { buildDeclaredStepReplays, stepRailLeadsBack, railSubmissions, runDetailInitialStep, screenDrawsPageRail } from "../instance-screens";
+import {
+  createRunWindowScreenStore,
+  RunWindowScreenProvider,
+  RunWindowWithheldContext,
+  useRunWindowScreen,
+} from "../run-window-screen-context";
 
 /** ONE router for the whole page, so the refresh it is asked for can be counted. */
 const router = vi.hoisted(() => ({
@@ -120,6 +132,8 @@ vi.mock("../run-recommendation-actions", () => ({
 vi.mock("../run-actions", () => ({
   resetAgentRun: vi.fn(async () => ({ ok: true })),
   createAndTriggerRun: vi.fn(async () => ({ ok: true, runId: "run-next" })),
+  buildSubmissionMapByStepIndex: vi.fn(async () => []),
+  startDevChildPreviewRun: vi.fn(async () => ({ ok: false })),
   triggerAgentRun: vi.fn(async () => ({ ok: true })),
   readRunOutputEvidence,
 }));
@@ -226,6 +240,272 @@ function answeredSetupStep(): RunInputStep {
     answers: [{ field: "idea", label: "Idea", value: "A post about review gates" }],
   };
 }
+
+describe("finished steps in the run frame", () => {
+  /** The live question the run is paused on, drawn by the real step panel. */
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}) })));
+    streamState.interruptContext = {
+      xRenderer: SCHEMA_FIELD_FALLBACK_RENDERER_ID,
+      schema: { type: "object", properties: { reply: { type: "string", title: "Your reply" } } },
+      values: { stepNumber: 50 },
+      reviewTaskId: "wayflow-task-publish",
+    };
+  });
+  const liveField = () => document.querySelector<HTMLInputElement | HTMLTextAreaElement>("input:not([disabled]), textarea:not([disabled])");
+  const shown = (node: Element | null) => node !== null && node.closest(".hidden") === null;
+
+  /** Every tab of the rail agrees with the one selection. */
+  function frame(status: "completed" | "running" | "pending_approval", address = "detail", asksMore = status !== "completed") {
+    const templateSteps = [
+      { index: 1, stepNumber: 10, label: "Decide" },
+      { index: 2, stepNumber: 20, label: "Draft" },
+      { index: 3, stepNumber: 30, label: "Check" },
+      { index: 4, stepNumber: 40, label: "Private" },
+      ...(asksMore ? [{ index: 5, stepNumber: 50, label: "Publish" }] : []),
+    ];
+    const stepResults = [
+      { output: "unused" },
+      { output_data: { title: "First draft" }, history: ["internal"] },
+      { a2aTaskId: "internal" },
+      { output: "withheld" },
+    ];
+    const rail = buildRunStepRail({ templateSteps, stepResults, submissions: [{ stepIndex: 1, answered: true }] });
+    const { rows, selections, replays } = buildDeclaredStepReplays(rail.entries, templateSteps, [
+      [1, {
+        stepKey: "step-10",
+        submittedValues: { note: "Proceed" },
+        schemaSnapshot: {
+          type: "object",
+          "x-renderer": SCHEMA_FIELD_FALLBACK_RENDERER_ID,
+          properties: { note: { type: "string", title: "Decision" } },
+        },
+      }],
+      [4, { stepKey: "step-40", submittedValues: null, schemaSnapshot: null }],
+    ], stepResults, stepRailLeadsBack(status, status === "completed", rail));
+    // The run's last entry, as the screen composes it for a finished run.
+    const made = {
+      key: "made" as const,
+      reached: true,
+      settled: true,
+      tail: true,
+      surface: <RunMadeStepSurface rows={[]} reading={RUN_MADE_EMPTY_READING} />,
+      row: <RunSurfaceRailRow selectionKey="made" label={RUN_MADE_STEP_LABEL} displayStep={rows.length + 1}
+        reached settled conformanceId="run-surface-rail-step" indicatorConformanceId="run-surface-rail-indicator" action="open-made-step" />,
+    };
+    return (
+      <RunSurfaceRail
+        steps={status === "completed" ? [...selections, made] : selections}
+        initialSelection={parseRunStepSelection(address) ?? "detail"}
+        detail={
+          <OrchestratorStepperPanel
+            runId={RUN_ID}
+            initialStatus={status}
+            initialError={null}
+            agUiEnabled
+            agentPackageName="@example/quill-flow-agent"
+            inputParams={{}}
+            stepperSteps={templateSteps}
+            agentId="example/quill-flow-agent"
+            lgThreadId={null}
+            templateId="template"
+            templateName="Quill Flow Agent"
+            railDrawsTheFrame
+            stepReplays={replays}
+          />
+        }
+        rail={<RunStepRailPanel entries={rows} activeOrdinal={rail.activeOrdinal} reviewHrefBase=""
+          runPaused={status === "pending_approval"} runRunning={status === "running"} />}
+      />
+    );
+  }
+
+  function marked(row: HTMLElement) {
+    expect(document.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-run-surface-rail-selected="true"]')).toHaveLength(1);
+    expect(row.getAttribute("aria-current")).toBe("step");
+    expect(row.getAttribute("data-run-surface-rail-selected")).toBe("true");
+    const selectedTabs = Array.from(document.querySelectorAll('[role="tab"][aria-selected="true"]'));
+    expect(selectedTabs).toEqual([row]);
+  }
+
+  it("opens the stored decision read-only, including on first paint after reload", () => {
+    const view = render(frame("completed"));
+    const decision = view.getByRole("tab", { name: "1 Decide" });
+    fireEvent.click(decision);
+    marked(decision);
+    expect(view.getByDisplayValue("Proceed").closest("fieldset[disabled]")).not.toBeNull();
+    view.unmount();
+    const reload = render(frame("completed", "step:10"));
+    marked(reload.getByRole("tab", { name: "1 Decide" }));
+    expect(reload.getByDisplayValue("Proceed").closest("fieldset[disabled]")).not.toBeNull();
+  });
+
+  // A native button that no handler takes the key from: the browser turns Enter
+  // and Space on it into a press, which jsdom does not do by itself.
+  it.each(["mouse", "Enter", " "])("leaves a finished step by the run's last entry, by %j", (how) => {
+    const view = render(frame("completed"));
+    const decision = view.getByRole("tab", { name: "1 Decide" });
+    fireEvent.click(decision);
+    expect(view.getByDisplayValue("Proceed")).toBeTruthy();
+    const last = view.getByRole("button", { name: new RegExp(RUN_MADE_STEP_LABEL) });
+    expect(last.getAttribute("type")).toBe("button");
+    expect(last.getAttribute("aria-disabled")).toBeNull();
+    if (how !== "mouse") {
+      last.focus();
+      expect(document.activeElement).toBe(last);
+      expect(fireEvent.keyDown(last, { key: how })).toBe(true);
+      expect(fireEvent.keyUp(last, { key: how })).toBe(true);
+    }
+    fireEvent.click(last);
+    expect(view.queryByDisplayValue("Proceed")).toBeNull();
+    expect(view.getByText(RUN_MADE_EMPTY_READING)).toBeTruthy();
+    expect(last.getAttribute("aria-current")).toBe("step");
+    expect(document.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[role="tab"][aria-selected="true"]')).toHaveLength(0);
+    // And the finished step opens again from there.
+    fireEvent.click(decision);
+    marked(decision);
+    expect(view.getByDisplayValue("Proceed")).toBeTruthy();
+    expect(view.queryByText(RUN_MADE_EMPTY_READING)).toBeNull();
+  });
+
+  it("opens only the work output and leaves missing or hidden answers inert", () => {
+    const view = render(frame("completed"));
+    const draft = view.getByRole("tab", { name: "2 Draft" });
+    fireEvent.click(draft);
+    marked(draft);
+    expect(view.getByText("First draft")).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/internal|withheld|unused/);
+    for (const label of ["Check", "Private"]) {
+      const row = view.getByText(label).closest('[data-rail-openable="false"]');
+      expect(row).not.toBeNull();
+      expect(row!.querySelector("button")).toBeNull();
+    }
+  });
+
+  it.each([
+    { kind: "wayflow_response", output: "The run's last answer" },
+    { kind: "external_a2a_response", output_data: { title: "Final report" } },
+    { output_data: { approved: true, stepNumber: 10 } },
+  ])("closes a step with only a run response or bookkeeping (%j)", (result) => {
+    const templateSteps = [{ index: 1, stepNumber: 10, label: "Decide" }];
+    const stepResults = [result];
+    const rail = buildRunStepRail({ templateSteps, stepResults });
+    const { rows, selections } = buildDeclaredStepReplays(rail.entries, templateSteps, [], stepResults);
+    expect(rows[0]).toMatchObject({ status: "completed", openable: false });
+    expect(selections).toHaveLength(0);
+  });
+
+  it("keeps an answer that is typed and not sent while a finished step is open", async () => {
+    const view = render(frame("pending_approval"));
+    await waitFor(() => expect(liveField()).not.toBeNull());
+    fireEvent.change(liveField()!, { target: { value: "Not sent yet" } });
+    fireEvent.click(view.getByRole("tab", { name: "2 Draft" }));
+    expect(view.getByText("First draft")).toBeTruthy();
+    expect(shown(view.getByDisplayValue("Not sent yet"))).toBe(false);
+    fireEvent.click(view.getByRole("tab", { name: "5 Publish" }));
+    expect(shown(view.getByDisplayValue("Not sent yet"))).toBe(true);
+    expect(view.queryByText("First draft")).toBeNull();
+  });
+
+  it("opens no step while the run works past its last question, and shows the live detail again", () => {
+    const view = render(frame("pending_approval"));
+    fireEvent.click(view.getByRole("tab", { name: "2 Draft" }));
+    expect(view.getByText("First draft")).toBeTruthy();
+    view.rerender(frame("running", "detail", false));
+    expect(view.queryByText("First draft")).toBeNull();
+    for (const label of ["Decide", "Draft"]) {
+      const row = view.getByText(label).closest('[data-rail-openable="false"]');
+      expect(row).not.toBeNull();
+      expect(row!.querySelector("button")).toBeNull();
+    }
+    // The step the reader had open does not come back by itself when the run ends.
+    view.rerender(frame("completed"));
+    expect(view.queryByText("First draft")).toBeNull();
+  });
+
+  it("draws no window for any screen that is kept mounted and not shown", () => {
+    const store = createRunWindowScreenStore();
+    function Screen() {
+      useRunWindowScreen({
+        surface: "review", runId: RUN_ID, canManipulate: true, storageKey: "k",
+        conversation: [], promptPending: false, onSubmit: async () => undefined,
+      });
+      return null;
+    }
+    const at = (withheld: boolean) => (
+      <RunWindowScreenProvider store={store}>
+        <RunWindowWithheldContext.Provider value={withheld}><Screen /></RunWindowWithheldContext.Provider>
+      </RunWindowScreenProvider>
+    );
+    const view = render(at(false));
+    expect(store.read()?.canManipulate).toBe(true);
+    view.rerender(at(true));
+    expect(store.read()).toBeNull();
+    view.rerender(at(false));
+    expect(store.read()?.canManipulate).toBe(true);
+  });
+
+  it("does not offer the prompt window under an opened step, where it would act on the hidden question", async () => {
+    // A question the window can work on: the fields of a setup step.
+    streamState.interruptContext = { ...streamState.interruptContext, reviewTaskId: "setup-publish" };
+    const view = render(frame("pending_approval"));
+    const window = () => view.container.querySelector('[data-conformance-id="run-window"]');
+    await waitFor(() => expect(window()).not.toBeNull());
+    fireEvent.click(view.getByRole("tab", { name: "2 Draft" }));
+    await waitFor(() => expect(window()).toBeNull());
+    fireEvent.click(view.getByRole("tab", { name: "5 Publish" }));
+    await waitFor(() => expect(window()).not.toBeNull());
+  });
+
+  const none = { entries: [], activeOrdinal: null };
+  const review = buildRunStepRail({ templateSteps: [], gates: [{ gateId: "g", reviewTaskId: "task", status: "pending", disposition: null, createdAt: 0 }] });
+  const asking = buildRunStepRail({ templateSteps: [{ index: 1, stepNumber: 10, label: "Decide" }] });
+
+  it.each([
+    ["a run whose record row is reached", "completed", true, none, true],
+    ["an ended run with a review still open and no review row yet", "completed", false, none, false],
+    ["a run with a pending review row", "completed", false, review, true],
+    ["a working run that stands at a step row", "running", false, asking, true],
+    ["a waiting run that stands at a step row", "pending_approval", false, asking, true],
+    ["a run that works past its last question", "running", false, none, false],
+    ["a queued run", "queued", false, asking, false],
+  ])("opens a finished step of %s only with a way back", (_name, status, recordReached, rail, expected) => {
+    expect(stepRailLeadsBack(status, recordReached, rail)).toBe(expected);
+  });
+
+  it("counts a step as done only when none of its questions waits", () => {
+    const templateSteps = [{ index: 1, stepNumber: 10, label: "Decide", gateCount: 2 }];
+    const first: Parameters<typeof railSubmissions>[0] = [
+      [1, { stepKey: "a", submittedValues: { note: "one" }, schemaSnapshot: null, awaitsAnswer: true }],
+    ];
+    const statusAt = (runStatus: string) =>
+      buildRunStepRail({ templateSteps, submissions: railSubmissions(first, runStatus) }).entries[0]!.status;
+    expect(statusAt("pending_approval")).not.toBe("completed");
+    expect(statusAt("running")).not.toBe("completed");
+    expect(statusAt("completed")).toBe("completed");
+  });
+
+  it.each(["Enter", " "])("opens and returns with %j while the run advances", (key) => {
+    const view = render(frame("running"));
+    const draft = view.getByRole("tab", { name: "2 Draft" });
+    expect(draft.tabIndex).toBe(0);
+    draft.focus();
+    fireEvent.keyDown(draft, { key });
+    marked(draft);
+    view.rerender(frame("pending_approval"));
+    expect(view.getByText("First draft")).toBeTruthy();
+    marked(draft);
+    const current = view.getByRole("tab", { name: "5 Publish" });
+    fireEvent.keyDown(current, { key });
+    marked(current);
+    expect(shown(liveField())).toBe(true);
+    fireEvent.click(draft);
+    view.rerender(frame("pending_approval", "step:10"));
+    marked(view.getByRole("tab", { name: "1 Decide" }));
+  });
+});
 
 describe("the page's rail for a run with ONE pending review gate (cinatra#3007, F3)", () => {
   it("the page's rail for a run with ONE pending review gate draws that gate's entry, pending and current", () => {
