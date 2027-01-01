@@ -2155,7 +2155,9 @@ the run cannot be told from the syntax tree. A file can run a text when it
   plain name, brackets and types around it aside. An alias, `bind`, `call`,
   `apply`, an import of the name, `typeof` of it, and a first argument that is a
   member, a bound function, a number, a choice or anything else all count;
-- loads a module whose name is not written out;
+- calls a loader (`import(…)`, or a callee whose name ends in `require` or
+  `import`) with anything but a text written as its first argument, brackets and
+  types around it aside;
 - writes the name of `child_process`, `vm`, `worker_threads`, `module`,
   `cluster`, `inspector`, `repl` or `fs` (with or without `node:`), or of
   `fs-extra`, `graceful-fs`, `execa`, `zx`, `cross-spawn`, `shelljs`, `tinyexec`,
@@ -2170,10 +2172,10 @@ the run cannot be told from the syntax tree. A file can run a text when it
 **What they read**
 
 - **An import:** the patterns (`IMPORT_PATTERNS`), and from the tree every
-  `import` and `export … from`, `import … = require(…)`, and every `require(…)`
-  and `import(…)` (a callee whose last name is `require` or `import`), where the
-  module name is a text in quotes or a template without a value, also with
-  brackets or a type around it. A parameter named `require` counts as the loader:
+  `import` and `export … from`, `import … = require(…)`, and every loader call
+  (`import(…)`, or a callee whose last name ends in `require` or `import`, such
+  as `__require` or `loader.import`), where the module name is a text in quotes
+  or a template without a value, also with brackets or a type around it. A parameter named `require` counts as the loader:
   a packed file hands the loader to a function under that name.
 - **The file system:** the pattern `FS_IMPORT_RE` (`fs` or `fs/promises`, with or
   without `node:`, in quotes after `from`, in `require(` or in `import(`), and
@@ -2185,8 +2187,9 @@ the run cannot be told from the syntax tree. A file can run a text when it
   from, one step.
 - **What the start file exports from:** `export * from "./…"`,
   `export * as name from "./…"` and `export { … } from "./…"`, and an import of a
-  relative file, also `import a = require("./…")`, `require("./…")` and
-  `await import("./…")`, that the start file then exports at its top, whole or a
+  relative file, also `import a = require("./…")` and a loader call such as
+  `require("./…")` or `await import("./…")`, that the start file then exports at
+  its top, whole or a
   member of it (`export { a }`, `export default a.b`, `export = a`,
   `export const c = a`, `export import c = a.b`), also after giving it another
   name at the top of the file. A re-export of types only is not followed. In a start file

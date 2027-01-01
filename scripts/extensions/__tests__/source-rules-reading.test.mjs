@@ -60,6 +60,7 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a label for data that is joined", 'export const label = "Input data: " + value + ", done";\nexport const a = "process.env";'],
     ["a text beside a label for data inside a template, behind a value", 'export const label = `${prefix} data: ${value}`;\nexport const a = "process.env";'],
     ["a text beside a class that declares its constructor", 'class Client {\n  constructor(id) {\n    this.id = id;\n  }\n}\nexport const a = "process.env";'],
+    ["a text beside a word and an equals sign before the word for data", 'export const log = `field=data:${value}, done`;\nexport const a = "process.env";'],
     ["a text beside a timer given a function expression", 'setTimeout(function () {}, 1);\nexport const a = "process.env";'],
     ["a text beside a timer given a name in brackets", 'window.setTimeout((done), 1);\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
@@ -158,6 +159,8 @@ describe("what the start file exports from", () => {
     ["what is taken out of a file loaded by require", 'export const { register } = require("./boot");'],
     ["a member of a file loaded for the default", 'export default (await import("./boot")).default;'],
     ["a member of a file loaded under a name", 'const boot = require("./boot");\nexport default boot.register;'],
+    ["a member of a file loaded by the import of a loader", 'export const register = (await loader.import("./boot")).register;'],
+    ["a member of a file loaded by the loader of a bundle", 'export default __require("./boot").register;'],
     ["a re-export that a running file writes", 'await writeFile(target, \'export { register } from "./boot";\');\nawait import(target);'],
     ["a re-export of all under a name in a running file", 'export * as life from "./boot";\neval(source);'],
   ])("is read: %s", (_, entry) => {
@@ -324,6 +327,11 @@ describe("a text that is run is not only shown", () => {
     ["a script address with a blank before its type", "register(`data: text/javascript,export default process.env.A`);", ENV],
     ["a script address after the sign of a flag", 'register("--import=data:" + rest);\nexport const a = "process.env";', ENV],
     ["a script address that a text starts with", 'register(" data:" + rest);\nexport const a = "process.env";', ENV],
+    ["a script address after a flag and a quote", 'register(`--import="data:${mime},process.env.A"`);', ENV],
+    ["the loader of a bundle given a name from a variable", '__require(moduleName);\nexport const a = "process.env";', ENV],
+    ["the import of a loader given a name from a variable", 'loader.import(moduleName);\nexport const a = "process.env";', ENV],
+    ["a loader given a name behind a comma", 'require((prepare(), "a"));\nexport const a = "process.env";', ENV],
+    ["a loader called with nothing", 'db.import();\nexport const a = "process.env";', ENV],
     ["a script address after a flag and a blank", "execSync(`node --import data:${mime},process.env.A app.js`);", ENV],
     ["a script address joined behind a flag and a blank", 'execSync("node --import data:" + mime + ",1");\nexport const a = "process.env";', ENV],
     ["a script address whose type is joined, before its parameter", 'register("data:" + mime + ";base64," + body);\nexport const a = "process.env";', ENV],

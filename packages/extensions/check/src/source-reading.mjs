@@ -22,10 +22,14 @@ const RUN_FLAG_RE = /(?:^|[\s"'])(?:-e|-p|-pe|--eval|--print)(?=$|[\s="'])/;
 const SCRIPT_ADDRESS_RE = /(?<![a-z0-9+.-])data:\s*(?:text\/|application\/)/i;
 // An address whose type is put in: at the start of the text or after a flag, and followed by a type,
 // by `,` or `;`, or by nothing. `\u0000` stands for a value that is put in.
-const PUT_IN_ADDRESS_RE = /(?:^\s*|[="']|--[a-z-]+\s+)data:\s*\u0000+(?:$|\s*(?:[,;]|text\/|application\/))/i;
+const PUT_IN_ADDRESS_RE = /(?:^\s*|--[a-z-]+(?:=|\s+)["']?)data:\s*\u0000+(?:$|\s*(?:[,;]|text\/|application\/))/i;
 
+// A call loads a module when its callee is `import` or ends in one of these words: `require`,
+// `x.require`, a bundle's `__require`, `loader.import`.
+const LOADER_WORDS = "(?:require|import)";
+const LOADER_NAME_RE = new RegExp(`${LOADER_WORDS}$`);
 // A pattern can end in a text in quotes only right after one of these.
-const MODULE_ANCHOR_RE = /(?:from|import|(?:require|import)\()$/;
+const MODULE_ANCHOR_RE = new RegExp(`(?:from|import|${LOADER_WORDS}\\()$`);
 
 const RELATIVE_RE = /^\.\.?\//;
 
@@ -40,6 +44,13 @@ function scriptKind(ts, rel) {
 /** Brackets or a type around an expression: what stands inside is the same value. */
 const isWrapper = (ts, node) =>
   ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node) || ts.isTypeAssertionExpression(node) || ts.isExpressionWithTypeArguments(node);
+
+/** `node` without the brackets and types around it. */
+function withoutTypes(ts, node) {
+  let at = node;
+  while (isWrapper(ts, at)) at = at.expression;
+  return at;
+}
 
 /** `node` without the brackets, types and commas around it: `(0, x)`, `x as T`, `x!`, `x<T>`. */
 function unwrapped(ts, node) {
@@ -58,6 +69,20 @@ function lastName(ts, node) {
   if (ts.isPropertyAccessExpression(inner)) return inner.name.text.replace(/^#/, "");
   const key = ts.isElementAccessExpression(inner) ? unwrapped(ts, inner.argumentExpression) : null;
   return key && ts.isStringLiteralLike(key) ? key.text : null;
+}
+
+/**
+ * The one reading of a call that loads a module. Null for any other node. `name` is the module name
+ * where the first argument is a text, else null; `written` says that this text stands there as it
+ * is, with brackets and types around it at most.
+ */
+function loaderCall(ts, node) {
+  if (!ts.isCallExpression(node)) return null;
+  if (node.expression.kind !== ts.SyntaxKind.ImportKeyword && !LOADER_NAME_RE.test(lastName(ts, node.expression) ?? "")) return null;
+  const [given] = node.arguments;
+  const value = given && unwrapped(ts, given);
+  const name = value && ts.isStringLiteralLike(value) ? value.text : null;
+  return { name, written: name !== null && ts.isStringLiteralLike(withoutTypes(ts, given)) };
 }
 
 /** A text of the code: a string, a piece of a template, a pattern, or the text between tags. */
@@ -109,19 +134,8 @@ function walk(ts, roots, visit) {
 
 const isMember = (ts, node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
 
-/**
- * A function written there, or a plain name: the one first argument with which a timer leaves its
- * file's shown texts unread. Brackets and types around it are taken off. Anything else counts the
- * file, so shown text there is read as before.
- */
-function isFunctionOrName(ts, node) {
-  let at = node;
-  while (isWrapper(ts, at)) at = at.expression;
-  return ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isIdentifier(at);
-}
-
-/** Whether `node`, the name of a timer, is what is called right there: `f(…)`, `a.f(…)`, `(0, a["f"])(…)`. */
-function calledRightThere(ts, node) {
+/** The call whose callee `node` names right there: `f(…)`, `a.f(…)`, `(0, a["f"])(…)`. Else null. */
+function callOf(ts, node) {
   let at = node;
   const isLastAfterComma = () => ts.isBinaryExpression(at.parent) && at.parent.operatorToken.kind === ts.SyntaxKind.CommaToken && at.parent.right === at;
   const outward = () => {
@@ -131,7 +145,23 @@ function calledRightThere(ts, node) {
   const owner = at.parent;
   if ((ts.isPropertyAccessExpression(owner) && owner.name === at) || (ts.isElementAccessExpression(owner) && owner.argumentExpression === at)) at = owner;
   outward();
-  return ts.isCallExpression(at.parent) && at.parent.expression === at;
+  return ts.isCallExpression(at.parent) && at.parent.expression === at ? at.parent : null;
+}
+
+/**
+ * The one reading of a timer, for every node that writes its name (a name, a private one, or a text
+ * of its own): the file counts unless that is a direct call whose first argument is written as a
+ * function or a plain name, with brackets and types around it at most.
+ */
+function timerCounts(ts, node) {
+  let written = null;
+  if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) written = node.text;
+  else if (ts.isPrivateIdentifier(node)) written = node.text.slice(1);
+  if (!TIMERS.has(written)) return false;
+  const given = callOf(ts, node)?.arguments[0];
+  if (!given) return true;
+  const value = withoutTypes(ts, given);
+  return !(ts.isArrowFunction(value) || ts.isFunctionExpression(value) || ts.isIdentifier(value));
 }
 
 /** The place of what stands inside the delimiters of a text. */
@@ -160,9 +190,9 @@ function blanked(code, spans) {
   return out + code.slice(at);
 }
 
-/** The module name of `import a = require("…")`, without one of a type. */
+/** The module name of `import a = require("…")`, also of a type. */
 function requiredName(ts, node) {
-  if (!ts.isImportEqualsDeclaration(node) || node.isTypeOnly || !ts.isExternalModuleReference(node.moduleReference)) return null;
+  if (!ts.isImportEqualsDeclaration(node) || !ts.isExternalModuleReference(node.moduleReference)) return null;
   const name = node.moduleReference.expression;
   return name && ts.isStringLiteralLike(name) ? name.text : null;
 }
@@ -175,9 +205,8 @@ function importOf(ts, bound, node) {
   let at = unwrapped(ts, node);
   while (isMember(ts, at) || ts.isAwaitExpression(at)) at = unwrapped(ts, at.expression);
   if (ts.isIdentifier(at)) return bound.get(at.text);
-  if (!ts.isCallExpression(at) || !(at.expression.kind === ts.SyntaxKind.ImportKeyword || lastName(ts, at.expression) === "require")) return undefined;
-  const name = at.arguments[0] && unwrapped(ts, at.arguments[0]);
-  return name && ts.isStringLiteralLike(name) && RELATIVE_RE.test(name.text) ? name.text : undefined;
+  const name = loaderCall(ts, at)?.name ?? "";
+  return RELATIVE_RE.test(name) ? name : undefined;
 }
 
 /** The names that a declaration of variables binds: `a`, or those taken out of it (`{ a, b: { c } }`). */
@@ -191,7 +220,7 @@ function relativeImports(ts, sf) {
   const bound = new Map();
   // An import is bound before any statement runs, wherever it stands.
   for (const statement of sf.statements) {
-    const required = requiredName(ts, statement);
+    const required = statement.isTypeOnly ? null : requiredName(ts, statement);
     if (required !== null && RELATIVE_RE.test(required)) bound.set(statement.name.text, required);
     if (!ts.isImportDeclaration(statement) || !RELATIVE_RE.test(statement.moduleSpecifier.text ?? "")) continue;
     const clause = statement.importClause;
@@ -241,7 +270,8 @@ function readTree(ts, sf, code) {
   walk(ts, [sf], (node) => {
     if (ts.isImportDeclaration(node)) moduleName(node.moduleSpecifier);
     else if (ts.isImportEqualsDeclaration(node)) {
-      if (ts.isExternalModuleReference(node.moduleReference)) moduleName(node.moduleReference.expression);
+      const required = requiredName(ts, node);
+      if (required !== null) modules.push(required);
       // `export import a = require("./…")`, `export import a = b.c`, at the top of the file.
       if (isExported(node) && ts.isSourceFile(node.parent)) reexport(imported.get(node.name.text));
     }
@@ -260,28 +290,26 @@ function readTree(ts, sf, code) {
         else for (const e of named ?? []) if (!e.isTypeOnly) reexport(imported.get((e.propertyName ?? e.name).text));
       }
     } else if (ts.isExportAssignment(node)) reexport(importOf(ts, imported, node.expression));
-    else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-      const args = node.arguments ?? [];
-      const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
-      const name = isImport ? "import" : lastName(ts, node.expression);
-      if (ts.isCallExpression(node) && (name === "require" || name === "import")) {
-        moduleName(args[0]);
-        if (args[0] && !ts.isStringLiteralLike(unwrapped(ts, args[0]))) runsText = true;
+    else if (ts.isCallExpression(node)) {
+      const load = loaderCall(ts, node);
+      if (load) {
+        if (load.name !== null) modules.push(load.name);
+        if (!load.written) runsText = true;
       }
-      if (TIMERS.has(name) && !(args[0] && isFunctionOrName(ts, args[0]))) runsText = true;
     } else if (ts.isIdentifier(node)) {
-      if (RUNNER_NAMES.has(node.text) || (TIMERS.has(node.text) && !calledRightThere(ts, node))) runsText = true;
+      if (RUNNER_NAMES.has(node.text)) runsText = true;
     } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
       const of = lastName(ts, node.expression);
       if (of === "ctx") ports.push(node.name.text);
       if (of === "process" && node.name.text === "env") env = true;
     }
+    if (timerCounts(ts, node)) runsText = true;
     if (isText(ts, node)) {
       const [start, end] = inside(ts, sf, node);
       const written = !ts.isJsxText(node) && !ts.isRegularExpressionLiteral(node);
       // A name is a whole text; a flag or an address may stand in a piece of a template.
       const whole = ts.isStringLiteralLike(node);
-      if (whole && (RUNNER_NAMES.has(node.text) || RUNNER_MODULE_RE.test(node.text) || (TIMERS.has(node.text) && !calledRightThere(ts, node)))) runsText = true;
+      if (whole && (RUNNER_NAMES.has(node.text) || RUNNER_MODULE_RE.test(node.text))) runsText = true;
       if (written && RUN_FLAG_RE.test(node.text)) runsText = true;
       // An address may be written in pieces, so the whole that a piece belongs to is matched, once.
       const root = written ? textRoot(ts, node) : null;
