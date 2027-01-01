@@ -47,8 +47,9 @@
  * A publishing step has to list a tool that acts outward. A listed tool that states nothing about acting outward is
  * not taken for a write: it is a failure of its own that names the tool, and so is a listed name that nothing
  * registers. The built-in tools of a model step have no registration and are not judged. A step inside a publishing step
- * whose tools cannot be read, or a model step there without a list, is a failure too. A writing call outside every
- * publishing step is judged by the publishing-step checks, not here.
+ * whose tool list cannot be read is a failure too. A model step without a list is none, as no rule requires a step list
+ * (cinatra#6459); a publishing step from which no tool can be named is reported as naming none. A writing call outside
+ * every publishing step is judged by the publishing-step checks, not here.
  *
  * Stand-ins in this file:
  * - expireRunStream skips Redis stream expiry after a terminal transition.
@@ -634,12 +635,11 @@ function listedProblems(listed: string[], outward: Set<string>, stated: Set<stri
 
 /** What the steps inside one publishing step name, for the judging above: the calls that can be read, without a model
  * step's built-in tools, which have no registration; and what cannot be judged. */
-function stepsInside(named: Call[], withoutList: string[], inside: (stepId: string) => boolean, builtins: Set<string>) {
+function stepsInside(named: Call[], inside: (stepId: string) => boolean, builtins: Set<string>) {
   const own = named.filter(call => inside(call.stepId));
   return {
     listed: own.filter(call => !call.reason && !(call.kind === "model" && builtins.has(call.tool))),
-    unjudged: [...own.filter(call => call.reason).map(call => `contains ${call.stepId}: ${call.reason}`),
-      ...withoutList.filter(inside).map(id => `contains ${id}, a model step without a tool list`)],
+    unjudged: own.filter(call => call.reason).map(call => `contains ${call.stepId}: ${call.reason}`),
   };
 }
 
@@ -676,7 +676,7 @@ async function tryEach(where: string, writes: Call[], attempt: (call: Call) => P
 }
 
 /** What the steps inside one publishing step of a flow name, as the product's readers find them. */
-function insideStep(flow: Flow, nodeId: string, { tools: named, withoutList }: { tools: Call[]; withoutList: string[] },
+function insideStep(flow: Flow, nodeId: string, { tools: named }: { tools: Call[] },
   builtins: Set<string>) {
   // The product's lookup, over this publishing step alone: also a step that stands inside another top-level step too, or
   // whose id another step carries, is judged here.
@@ -685,7 +685,7 @@ function insideStep(flow: Flow, nodeId: string, { tools: named, withoutList }: {
     return parent.kind === "resolved" && parent.nodeId === nodeId;
   };
   const alone = { ...flow, nodes: [{ $component_ref: nodeId }] };
-  const read = stepsInside(named, withoutList, stepId => within(alone, stepId), builtins);
+  const read = stepsInside(named, stepId => within(alone, stepId), builtins);
   // Every ApiNode is asked, whatever it lists: also one with an empty list, and one of two that carry one id.
   const carriers = new Map<string, Set<object>>();
   invariants.forEachRunStep(flow, ({ node, id }) => {
@@ -724,8 +724,8 @@ it("judges every step inside a publishing step, and no built-in tool of a model 
   const flow = madeUpFlow({ publish: outer, elsewhere: passing("note_read"), outside: model("outside") as unknown as Part });
   const read = insideStep(flow, "publish", stepTools.namedTools(invariants, flow), new Set(["shell"]));
   expect(read.listed.map(c => `${c.stepId} ${c.tool}`)).toEqual(["write note_send", "pass shell"]);
-  expect(read.unjudged).toEqual(["contains broken: its tool list cannot be read (the value is not a list)",
-    "contains open, a model step without a tool list"]);
+  // The model step without a list is no failure: no rule requires one.
+  expect(read.unjudged).toEqual(["contains broken: its tool list cannot be read (the value is not a list)"]);
   // A step that two publishing steps share is judged at each of them.
   const within = () => ({ component_type: "FlowNode", metadata: { cinatra: { publishes: true } }, subflow: {
     component_type: "Flow", nodes: [{ $component_ref: "common" }] } }) as unknown as Part;
@@ -744,8 +744,7 @@ it("judges every step inside a publishing step, and no built-in tool of a model 
     for (const list of [undefined, []]) {
       const shared = madeUpFlow({ first: within(), second: within(), common: model("common", list) as unknown as Part });
       shared.nodes = shared.nodes!.filter(node => (node as { $component_ref: string }).$component_ref !== "common");
-      expect(insideStep(shared, publishing, namedIn(shared), new Set()).unjudged, publishing)
-        .toEqual([...(list ? [] : ["contains common, a model step without a tool list"]), twice("common")]);
+      expect(insideStep(shared, publishing, namedIn(shared), new Set()).unjudged, publishing).toEqual([twice("common")]);
     }
   }
 });
@@ -869,7 +868,7 @@ it("reports what cannot be judged at a publishing step and what its tools state,
   const known = { outward: new Set(["note_send", "note_post"]), stated: new Set<string>(),
     registered: new Set(["note_send", "note_post", "note_read"]), unstated: new Set<string>() };
   const call = (tool: string): Call => ({ stepId: "publish", kind: "passthrough", tool });
-  const unjudged = "contains open, a model step without a tool list";
+  const unjudged = "contains broken: its tool list cannot be read (the value is not a list)";
   const read = judgedStep({ listed: ["note_send", "note_read", "note_post"].map(call), unjudged: [unjudged] }, {}, [],
     known);
   expect(read.problems).toEqual([unjudged, "lists note_read, which states nothing about acting outward"]);
@@ -1006,7 +1005,7 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
   const failures: string[] = [];
   let found = 0;
   for (const { name, flow, pkg } of agents) {
-    const { tools: named, withoutList }: { tools: Call[]; withoutList: string[] } = namedIn(flow);
+    const { tools: named }: { tools: Call[] } = namedIn(flow);
     failures.push(...unidentified(flow).map(problem => `${name} ${problem}`));
     const reasons = writerReasons(flow, pkg, named, recorded);
     if (!reasons.length) continue;
@@ -1033,7 +1032,7 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
       for (const nodeId of publishing.steps) {
         const gate = partOf(flow as unknown as Flow, nodeId) as Step;
         const { problems, writes } = judgedStep(
-          insideStep(flow as unknown as Flow, nodeId, { tools: named, withoutList }, builtins), gate,
+          insideStep(flow as unknown as Flow, nodeId, { tools: named }, builtins), gate,
           compiled.rows[nodeId] ?? []);
         failures.push(...problems.map(problem => `${name} ${nodeId} ${problem}`));
         failures.push(...await tryEach(`${name} ${nodeId}`, writes, call => exercise({ ...call, nodeId,
