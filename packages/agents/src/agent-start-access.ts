@@ -151,7 +151,9 @@ function standingInsideTheRun(actor: PrimitiveActorContext, roles: ActorRoleHint
  * The probe stands for a run that does not exist yet, so the caller is not its
  * owner for this check: `templateExecuteProbe` makes enforceRunAccess apply the
  * agent's own execute policy and admit directly only the agent's trusted
- * parties. An error that is not a decision is thrown on.
+ * parties. An error that is not a decision is thrown on; under `strict` it is a
+ * fact that could not be read (`enforceRunAccess` reads the role of a person who
+ * has none once more).
  */
 async function refusalOfSetting(
   template: StartTemplate, actor: PrimitiveActorContext, standing: ActorRoleHints, orgId: string, strict: boolean,
@@ -172,8 +174,9 @@ async function refusalOfSetting(
     );
     return null;
   } catch (err) {
-    if (!(err instanceof AuthzError)) throw err;
-    return err;
+    if (err instanceof AuthzError) return err;
+    if (!strict || err instanceof AgentStartAccessUnreadableError) throw err;
+    throw new AgentStartAccessUnreadableError({ cause: err });
   }
 }
 

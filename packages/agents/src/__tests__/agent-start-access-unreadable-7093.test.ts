@@ -34,10 +34,10 @@ vi.mock("pg", () => {
   return { Pool, default: { Pool } };
 });
 vi.mock("@/lib/auth-session", () => ({
-  resolveOrgRoleForUser: async () => "member",
+  resolveOrgRoleForUser: async (_org: string, id: string) => read("role", id === "guest" ? undefined : "member"),
   resolveActorGrantsForUserInOrg: async (id: string) =>
     read("memberships", {
-      orgRole: "member",
+      ...(id === "guest" ? {} : { orgRole: "member" }),
       teamIds: id === "teammate" ? ["blue"] : [],
       projectGrants: id === "project writer" ? [{ projectId: "shared", effectiveRole: "write", accessSource: "user" }] : [],
     }),
@@ -107,6 +107,14 @@ it.each(["installer", "co-owners", "memberships", "administrator"])(
     expect(await outcome("stranger")).toBe(UNREADABLE);
   },
 );
+
+it("is no answer either when the role of a person who has none cannot be read once more", async () => {
+  facts.setting = setting("workspace");
+  expect(await outcome("guest")).toBe("allowed");
+  facts.down.add("role");
+  expect(await outcome("guest")).toBe(UNREADABLE);
+  expect(audit).not.toHaveBeenCalled();
+});
 
 // red-first-pin: refuses a person when every fact was read and none admits the person
 it("refuses a person when every fact was read and none admits the person", async () => {
