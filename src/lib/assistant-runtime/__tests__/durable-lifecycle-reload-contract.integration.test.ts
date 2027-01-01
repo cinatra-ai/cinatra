@@ -2200,9 +2200,9 @@ describe("the shipped writer still runs the mirror this tier drives", () => {
     // The dispatch is handed the edit's OWN context (which ends at the edited
     // prompt), not the transcript the save posts — the ordering pinned here is
     // the same either way, and naming the real argument keeps it pinned.
-    for (const regenerate of ["await streamResponse(dispatchContext,", "void streamResponse(dispatchContext,"]) {
-      expect(body.indexOf(regenerate)).toBeGreaterThan(intentSaveAt);
-    }
+    const regenerations = [...body.matchAll(/streamResponse\(\s*dispatchContext,/g)].map((match) => match.index);
+    expect(regenerations).toHaveLength(1);
+    expect(regenerations[0]).toBeGreaterThan(intentSaveAt);
 
     // ...and a failed intent does not degrade silently: it stops the flow and
     // says so on a never-blank bubble, the fail-closed affordance this file

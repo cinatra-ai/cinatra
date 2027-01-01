@@ -704,7 +704,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     for (const [n, [title, owned, orgId]] of chats.entries()) {
       const id = randomUUID();
       await write(id, title, owned);
-      await db.query(`UPDATE "${schema}".assistant_threads SET org_id = $2, created_at = $3 WHERE id = $1`, [id, orgId, `2026-02-0${n + 1}T00:00:00Z`]);
+      await db.query(`UPDATE "${schema}".assistant_threads SET org_id = $2, created_at = $3, assistant_package = $4, instance_id = $5 WHERE id = $1`, [id, orgId, `2026-02-0${n + 1}T00:00:00Z`, ...(title === "mine" ? ["@example/helper", "site-1"] : [null, null])]);
       if (title.endsWith("message")) await db.query(`DELETE FROM "${schema}".assistant_turns WHERE thread_id = $1`, [id]);
     }
     // Every stored form of no owner and of no team: null and the empty string mean none, blanks count as somebody.
@@ -723,12 +723,13 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       .map((id) => getAssistantThread(id)!)
       .filter((t) => (t.ownerUserId ? t.ownerUserId === me : !t.teamId))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .map(({ id, title, createdAt, updatedAt }) => ({ id, title, createdAt, updatedAt }));
+      .map(({ id, title, createdAt, updatedAt, assistantPackage, instanceId }) => ({ id, title, createdAt, updatedAt, assistantPackage, instanceId }));
 
     signIn("workspace administrator");
     const { handleListAssistantThreads } = await import("@/lib/assistant-thread-http");
     const listed = (await (await handleListAssistantThreads()).json()) as Array<{ title: string }>;
     expect(listed).toEqual(oneByOne);
+    expect(listed.find((t) => t.title === "mine")).toMatchObject({ assistantPackage: "@example/helper", instanceId: "site-1" });
     expect(listed.map((t) => t.title)).toEqual([
       "nobody's, of an organization", "nobody's", "mine, with a team", "mine, of no organization", "mine, of another organization", "mine",
       'owner "", team ""', 'owner "", team null', 'owner null, team ""', "owner null, team null",
