@@ -37,10 +37,13 @@ import {
   checkMoreRoleRules,
   checkPacklist,
   connectorWorkFindings,
+  declaredServerEntry,
   extensionKindFindings,
   flowStepFindings,
   hostPeerValueImportFindings,
+  isOwnFile,
   programFileInAgentFindings,
+  publishedPaths,
   readmeFindings,
   sdkCopyFindings,
   sharingPanelsImportFindings,
@@ -115,31 +118,33 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *   given what stands on them and which of them match nothing.
  * - `recordedSteps`: the recorded exceptions of the steps of flows (`flowStepFindings`).
  * - `packlist`: npm's list of the published files, `{ files, error }`, where the caller has asked npm.
+ * - `repository`: the tree is a whole repository or an archive, and npm is not asked: what the package
+ *   publishes is read from its manifest (`publishedPaths`). Else every file of the tree is published.
  * - `files`: paths, where a rule reads others than those of the tree:
  *   - `regular`: every rule that no other list here names;
  *   - `names`: the rule about capitals, and `publishedNames` those of them that are published;
  *   - `setupPages`: the rule about the files of a setup page;
  *   - `code`: the rules about imports, steps and roles, and `uiImports` the one about UI packages;
- *   - `connectorWork`, `flow`: the rules of these parts;
- *   - `published`: the rules about values of the manifest and about copies of the SDK;
+ *   - `published`: what the package publishes, for every rule about that;
  *   - `shipped`: the rule about program files of an agent, each a path or `{ rel, link }`, or a
  *     function that gives them; it is asked when the rule runs, so after `onFileList`;
- *   - `packed`: the rules about published files and their source, and `searched` those about their text;
  *   - `isOwn`: whether the rule about ports follows an export of the start file to this file.
  *
  * A file that a rule cannot read is thrown to the caller, never passed.
  *
  * @param {any} tree
  * @param {any} pkg
- * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, listed?: any[], onFileList?: (findings: any[]) => void, stepReading?: any, stripComments?: (text: string) => string, allowed?: { fs: ReadonlySet<string>, env: ReadonlySet<string> }, floors?: any, onFloors?: (border: { floored: any[], stale: any[] }) => void, recordedSteps?: any, packlist?: { files: string[] | null, error?: any }, files?: { regular?: string[], names?: string[], publishedNames?: string[], setupPages?: string[], code?: string[], uiImports?: string[], connectorWork?: string[], flow?: string[], published?: string[], shipped?: any, packed?: string[], searched?: string[], isOwn?: (rel: string) => boolean } }} [options]
+ * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, listed?: any[], onFileList?: (findings: any[]) => void, stepReading?: any, stripComments?: (text: string) => string, allowed?: { fs: ReadonlySet<string>, env: ReadonlySet<string> }, floors?: any, onFloors?: (border: { floored: any[], stale: any[] }) => void, recordedSteps?: any, packlist?: { files: string[] | null, error?: any }, repository?: boolean, files?: { regular?: string[], names?: string[], publishedNames?: string[], setupPages?: string[], code?: string[], uiImports?: string[], published?: string[], shipped?: any, isOwn?: (rel: string) => boolean } }} [options]
  */
 export function packageFindings(tree, pkg, options = {}) {
   const { rules = builtInRules(), unusedRules = new Set(), finished = false, manifest = pkg, listed, onFileList, stepReading, stripComments } = options;
   const { allowed = { fs: new Set(), env: new Set() }, floors = { roads: {}, objectWrites: {} }, onFloors, recordedSteps = null, files = {} } = options;
   const all = tree.paths.filter(outside(".git"));
   const { regular = all.filter(outside("node_modules")) } = files;
-  const { code = regular, published = tree.paths, shipped = tree.paths, packed = regular, isOwn } = files;
-  const { packlist = { files: packed, error: null } } = options;
+  const { repository = false } = options;
+  const { code = regular, published = repository ? publishedPaths(pkg, tree.paths) : tree.paths, shipped = tree.paths, isOwn } = files;
+  const { packlist = { files: published.filter(isOwnFile), error: null } } = options;
+  const isPublished = new Set(published);
   const readText = (rel) => tree.readText(rel);
   // `<path>/` for each exact setup page path that is a folder.
   const setupFolders = () => SETUP_PAGE_FILES.filter((p) => all.some((rel) => rel.startsWith(`${p}/`))).map((p) => `${p}/`);
@@ -153,7 +158,8 @@ export function packageFindings(tree, pkg, options = {}) {
     return stripped.get(text);
   };
   const readCode = (rel) => codeOf(readText(rel));
-  const source = packed.filter(isSourceFile);
+  // Where npm gives no list, `published` stands in.
+  const source = (packlist.files ?? published).filter(isSourceFile);
   // The start file can export the files of a library: they are followed only where the caller does not leave them out.
   const followed = isOwn ? { isFile: (rel) => isOwn(rel) && tree.isFile(rel) } : tree;
 
@@ -172,17 +178,18 @@ export function packageFindings(tree, pkg, options = {}) {
     ...checkAgentKindRoles(pkg),
     ...ifUsed("readme", () => readmeFindings(pkg, readText)),
     ...uiImportFindings(pkg, files.uiImports ?? code, readText),
-    ...ifUsed("connectorWork", () => connectorWorkFindings(pkg, files.connectorWork ?? regular, readText)),
+    ...ifUsed("connectorWork", () => connectorWorkFindings(pkg, regular.filter((rel) => rel.startsWith("src/") || isPublished.has(rel) || rel === declaredServerEntry(pkg)?.rel), readText)),
     ...ifUsed("manifestValues", () => manifestValueFindings(manifest, readText, rules, published)),
     ...ifUsed("hostPeerImport", () => hostPeerValueImportFindings(pkg, regular, readText)),
     ...ifUsed("sdkCopy", () => sdkCopyFindings(pkg, published, tree.paths)),
     ...sharingPanelsImportFindings(pkg, code, readText, SHARING_PANELS_SPECIFIERS),
     ...checkMoreRoleRules(pkg, code, readText, stepReading, PINNED_MODEL_FACTS),
     ...programFileInAgentFindings(pkg, (typeof shipped === "function" ? shipped() : shipped).map((entry) => (typeof entry === "string" ? { rel: entry, link: false } : entry))),
-    ...ifUsed("agentFlow", () => agentFlowFindings(pkg, files.flow ?? regular, readText, rules)),
+    // From a repository the host reads the flow also where the package does not publish it.
+    ...ifUsed("agentFlow", () => agentFlowFindings(pkg, regular.filter((rel) => repository || isPublished.has(rel)), readText, rules)),
     ...ifUsed("source", () => [...importFindings(pkg, source, readCode, rules), ...contextPortFindings(followed, pkg, readCode, rules), ...fsAndEnvFindings(pkg, source, readCode, allowed)]),
     ...ifUsed("publishedFiles", () => checkPacklist(pkg, packlist, () => finished || tree.exists(".npmignore"))),
-    ...ifUsed("publishedText", () => publishedTextFindings(tree, files.searched ?? packlist.files ?? [])),
+    ...ifUsed("publishedText", () => publishedTextFindings(tree, packlist.files ?? [])),
     ...ifUsed("flowSteps", () => flowStepFindings(pkg, code, readText, recordedSteps)),
     ...ifUsed("connectorSource", () => {
       const border = connectorArtifactBorder(pkg, source, readText, codeOf, rules, floors);
@@ -195,12 +202,11 @@ export function packageFindings(tree, pkg, options = {}) {
 
 /** The private names and internal hosts in the text of these files. A file with a zero byte is no text. */
 function publishedTextFindings(tree, paths) {
-  const texts = new Map();
-  for (const rel of paths) {
+  // One after the other, so only one of them is in the memory.
+  return paths.flatMap((rel) => {
     const bytes = Buffer.from(tree.readBytes(rel));
-    if (!bytes.includes(0)) texts.set(rel, bytes.toString("utf8"));
-  }
-  return checkHygiene((rel) => texts.get(rel), [...texts.keys()]);
+    return bytes.includes(0) ? [] : checkHygiene(() => bytes.toString("utf8"), [rel]);
+  });
 }
 
 /**

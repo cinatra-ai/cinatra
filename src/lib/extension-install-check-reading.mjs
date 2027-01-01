@@ -12,24 +12,20 @@ import {
   connectorConnectionProblems,
   isAgentManifest,
   isAgentPack,
-  scopeOf,
+  isOwnFile,
   loadTypeScriptParser,
   MORE_ROLE_RULES,
   packageFindings,
   packageTree,
   ScannerError,
-  SOURCE_EXTENSIONS,
 } from "../../packages/extensions/check/src/index.mjs";
 import { formatFindings } from "../../packages/extensions/check/src/result.mjs";
 import { stripComments } from "../../scripts/audit/lib/strip-comments.mjs";
 
 // The second reading parses what the refusing one only searches, so very large files could use up
-// the time and the memory. It opens files of at most this size together.
+// the time and the memory. It reads the text of files of at most this size together.
 // Measured: 4 s for 4.4 MB of dense code; the largest of the 120 pinned packages has 1.6 MB.
 const MOST_BYTES_OPENED = 4 * 1024 * 1024;
-
-/** The endings of the files in which the rules about published text look, beside each package.json. */
-const TEXT_ENDINGS = [...SOURCE_EXTENSIONS, ".md"];
 
 /**
  * Reads the package. `tell` gets each limit of the file list as `{ limit, name, version }`, and then,
@@ -123,13 +119,14 @@ function isOwn(rel) {
   return !rel.split("/").includes("node_modules");
 }
 
-/** The files as the rules read them. A file is opened only when a rule reads it, and `count` is told before. */
+/**
+ * The files as the rules read them. A file is opened only when a rule reads it. `count` is told before a
+ * rule reads one as a text, and not when it takes the bytes: the search for names in the published files
+ * takes those of every file, and needs 5 ms for 1 MB.
+ */
 function treeOf({ storeDir, files, sizes }, count = () => {}) {
-  const open = (rel) => {
-    count(rel);
-    return at(rel, () => readFileSync(path.join(storeDir, rel)));
-  };
-  return packageTree(
+  const open = (rel) => at(rel, () => readFileSync(path.join(storeDir, rel)));
+  const tree = packageTree(
     files.map((rel) => ({
       path: rel,
       size: sizes.get(rel) ?? 0,
@@ -138,6 +135,11 @@ function treeOf({ storeDir, files, sizes }, count = () => {}) {
       },
     })),
   );
+  const readText = (rel) => {
+    count(rel);
+    return tree.readText(rel);
+  };
+  return { ...tree, readText };
 }
 
 /** What both readings give the entry of the check as the files of its rules. */
@@ -149,18 +151,6 @@ function filesOfTheRules({ judged, files, code, judgedAsAgent }, tree, { wholeTr
     // It reads and parses files, so it is a function: the limits are told before.
     shipped: () => (wholeTree && judgedAsAgent ? agentFilesShippedFromTree(judged, files, (rel) => tree.readText(rel)) : files),
   };
-}
-
-/** The files of the rules that only the second reading runs. */
-function filesOfThePublishedRules({ judged, files }, { wholeTree }) {
-  // What stands below a folder `node_modules` is no file of the package. A file of that name is one.
-  const isOwnFile = (rel) => isOwn(path.posix.dirname(rel));
-  const own = files.filter(isOwnFile);
-  // A repository and an archive can hold files that npm would not publish: there the names in `files` say what ships.
-  const packed = wholeTree ? own.filter(scopeOf(judged.files)) : own;
-  // Not every file: a picture or a file of data would count for the limit of this reading.
-  const isSearched = (rel) => path.posix.basename(rel) === "package.json" || TEXT_ENDINGS.some((ending) => rel.endsWith(ending));
-  return { packed, searched: packed.filter(isSearched), isOwn: isOwnFile };
 }
 
 /** The findings that refuse the package. */
@@ -206,7 +196,7 @@ function signInMethodsOf(store) {
 /**
  * What every rule finds in a package that is not refused.
  *
- * `count` counts what the rules open: each file once, by its size and before it is read
+ * `count` counts what the rules read as a text: each file once, by its size and before it is read
  * (package.json, which is read already, first). A rule can take a failure for a file it cannot
  * read, so the first file that went beyond the limit decides, whatever the rules made of it.
  */
@@ -223,10 +213,11 @@ function warningsOf(store, data) {
     count("package.json");
     const tree = treeOf(store, count);
     const found = packageFindings(tree, store.judged, {
-      files: { ...filesOfTheRules(store, tree, data), ...filesOfThePublishedRules(store, data) },
+      files: { ...filesOfTheRules(store, tree, data), isOwn: isOwnFile },
       rules: data.allRules,
       stripComments,
       finished: !data.wholeTree,
+      repository: data.wholeTree,
       // Only the refusing reading runs the step rule, with the walk of the compiler. A package that comes to
       // this one has no finding of it, and the walk that the rule has without a compiler finds others.
       stepReading: { isFlowFile: () => false },

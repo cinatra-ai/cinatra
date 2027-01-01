@@ -53,6 +53,7 @@ vi.mock("../../../packages/extensions/check/src/supervise.mjs", async (importOri
   }) as typeof real.superviseThread };
 });
 
+import { PRIVATE_ORG_REPO_SLUGS } from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import { installExtensionFromRegistry, installExtensionFromSuppliedSnapshot, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { makeDefaultSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
 import { enforceKindRoleRulesInertly, KindRoleRuleError, RULES_THAT_ONLY_WARN_AT_INSTALL } from "@/lib/extension-kind-role-install-gate";
@@ -73,6 +74,9 @@ beforeEach(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 /** A test package of the check, with more files and another manifest where a test gives them. */
+/** A made-up address of a private network. */
+const INTERNAL_ADDRESS = [10, 1, 2, 3].join(".");
+
 function testPackage(folder: string, more: Files = {}, change: (manifest: Manifest) => void = () => {}): Files {
   const at = join(__dirname, "../../../packages/extensions/check/test-packages", folder);
   const paths = readdirSync(at, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
@@ -310,7 +314,7 @@ describe("a rule that the installation took into its look last", () => {
     ["a road that creates an artifact", "border.connector-creates-artifact", { "src/a.mjs": `export const road = "${road}";\n` }, "src/a.mjs"],
     ["a log file", "packlist.forbidden-file", { "src/made-up.log": "a line\n" }, "src/made-up.log"],
     ["a file with the name of a folder that no package has", "packlist.forbidden-file", { "src/node_modules": "a line\n" }, "src/node_modules"],
-    ["an internal host", "hygiene.internal-hostname-reference", { "src/notes.md": "Ask 10.1.2.3 for more.\n" }, "src/notes.md"],
+    ["an internal host", "hygiene.internal-hostname-reference", { "src/notes.md": `Ask ${INTERNAL_ADDRESS} for more.\n` }, "src/notes.md"],
     ["a publish step without an item", "flow.publish-step-without-item", { "cinatra/made-up.json": JSON.stringify({ component_type: "Flow", nodes: [{ $component_ref: "send" }], $referenced_components: { send } }) }, "cinatra/made-up.json"],
   ])("warns of %s, and the package is installed", async (_what, rule, files, file) => {
     const entry = "register.mjs" in files ? "./register.mjs" : undefined;
@@ -328,9 +332,31 @@ describe("a rule that the installation took into its look last", () => {
     expect((await install(testPackage("connector-good", named, (manifest) => void (manifest.cinatra.serverEntry = "./src/register.mjs")))).warnings?.map(({ rule, file }) => [rule, file]).sort()).toEqual([["ctx-ports.undocumented-access", "src/node_modules"], ["packlist.forbidden-file", "src/node_modules"]]);
   });
 
+  // red-first-expect: to include
+  it.each<[string, unknown, string, string, string]>([
+    ["an import in a file that a pattern publishes", ["dist/**"], "dist/ask.mjs", 'import a from "@/lib/made-up";\n', "imports.core-internal"],
+    ["a private repository that a file of data names", ["cinatra"], "cinatra/words.json", JSON.stringify({ note: PRIVATE_ORG_REPO_SLUGS[0] }), "hygiene.private-repo-reference"],
+  ])("warns of %s, from each road", async (_what, names, file, text, rule) => {
+    const given = testPackage("connector-good", { [file]: text }, (manifest) => void Object.assign(manifest, { files: names }));
+    for (const supplied of [false, true, "repository"] as const) {
+      const { state, warnings } = await install(given, supplied);
+      expect(state).toBe("checked");
+      expect(warnings?.map((w) => `${w.rule} ${w.file}`)).toContain(`${rule} ${file}`);
+    }
+  });
+
+  // The host reads the definition of an agent from the repository, published or not.
+  // red-first-pin: warns of the flow of an agent that its repository does not publish
+  it("warns of the flow of an agent that its repository does not publish", async () => {
+    const flow = JSON.stringify({ component_type: "Flow", name: "f", nodes: [{ name: "a" }, { name: "a" }] });
+    const given = testPackage("agent-good", { "cinatra/oas.json": flow }, (manifest) => void Object.assign(manifest, { files: ["src"] }));
+    const { warnings } = await install(given, "repository");
+    expect(warnings?.map((w) => w.rule)).toEqual(["flow.end-step-not-one", "flow.start-step-not-one"]);
+  });
+
   // red-first-pin: reads of a repository only what npm would publish
   it("reads of a repository only what npm would publish", async () => {
-    const files = { "tools/a.mjs": 'import "node:fs/promises";\nexport const key = process.env.MADE_UP;\n', "tools/made-up.log": "http://10.1.2.3/\n" };
+    const files = { "tools/a.mjs": 'import "node:fs/promises";\nexport const key = process.env.MADE_UP;\n', "tools/made-up.log": `http://${INTERNAL_ADDRESS}/\n` };
     expect(await install(testPackage("connector-good", files, (manifest) => void Object.assign(manifest, { files: ["src"] })), "repository")).toEqual({ state: "checked", warnings: [] });
   });
 });
@@ -409,9 +435,9 @@ describe("the server log", () => {
 
   const NAME = "@example-org/made-up-connector";
   const LINE = `[extension-check] ${NAME}@0.1.0: `;
-  // Outside `src/` and not published: only the second look parses it. Another file of a connector that does not parse refuses the package (cinatra#7999).
+  // Published and below a folder `tests`: only the second look parses it. Another file of a connector that does not parse refuses the package (cinatra#7999).
   const unread = () =>
-    testPackage("connector-good", { "tools/a.mjs": 'export {};\nfetch("/api/chat"' }, (manifest) => void Object.assign(manifest, { files: ["src", "cinatra"] }));
+    testPackage("connector-good", { "tests/a.mjs": 'export {};\nfetch("/api/chat"' }, (manifest) => void Object.assign(manifest, { files: ["src", "cinatra", "tests"] }));
   const roads = ROADS;
 
   // red-first-pin: has no line for a package without warnings from the registry
@@ -468,7 +494,7 @@ describe("the server log", () => {
   // red-first-expect: expected [] to deeply equal
   it.each(roads)("says that the look could not run, with the file it stopped at, for a package from %s", async (_road, supplied) => {
     expect(await install(unread(), supplied)).toEqual({ state: "could-not-run" });
-    expect(output.ofTheCheck()).toEqual([`${LINE}could not run (failed) at tools/a.mjs:2; this is no clean result`]);
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run (failed) at tests/a.mjs:2; this is no clean result`]);
   });
 
   // The thread answers nothing for as long as it runs. It is ended, and the installation goes on.

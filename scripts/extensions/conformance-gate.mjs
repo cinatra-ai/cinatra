@@ -80,7 +80,6 @@ import {
   moduleSpecifiers,
   checkAgentKindRoles,
   uiImportFindings,
-  declaredServerEntry,
   AGENT_HOST_READ_DIRS,
   FLOW_RECORDED_REL,
   readRecorded,
@@ -88,7 +87,7 @@ import {
   ScannerError,
   SOURCE_EXTENSIONS,
   folderTree,
-  scopeOf,
+  isInScope,
   resolvePacklist,
   checkConnectorManifestBorder,
 } from "./lib/conformance-rules.mjs";
@@ -233,7 +232,7 @@ function setupPageRuleFiles(packageDir, treeFiles, publishedRegular) {
 function filesByName(packageDir, pkg) {
   return walkAllFiles(packageDir)
     .map((f) => relative(packageDir, f).split(sep).join("/"))
-    .filter(scopeOf(pkg.files));
+    .filter((rel) => isInScope(rel, pkg.files));
 }
 
 function readPackageJson(pkgDir) {
@@ -739,8 +738,6 @@ function filesOfTheRules(packageDir, pkg, packlist) {
   const regular = uiImportFiles(packageDir);
   const names = uiImportFiles(packageDir, { nested: true });
   const published = packlist.files ?? filesByName(packageDir, pkg);
-  const isPublished = new Set(published);
-  const serverEntry = declaredServerEntry(pkg)?.rel;
   const publishedRegular = published.filter((rel) => {
     try {
       return lstatSync(join(packageDir, rel)).isFile();
@@ -757,12 +754,9 @@ function filesOfTheRules(packageDir, pkg, packlist) {
     publishedNames: packlist.files ?? names,
     setupPages: setupPageRuleFiles(packageDir, regular, publishedRegular),
     uiImports: [...regular, ...linkedDefinition],
-    connectorWork: regular.filter((rel) => rel.startsWith("src/") || isPublished.has(rel) || rel === serverEntry),
+    // cinatra#8725: tooling that a repository does not publish is outside the border of the rules about the source.
+    // cinatra#7020: a flow that is not published, for example beside an assistant, is no part of the package.
     published,
-    // cinatra#8725: tooling that a repository does not publish is outside the border of these rules.
-    packed: published,
-    // cinatra#7020: a draft that is not published, for example beside an assistant, is no part of the package.
-    flow: regular.filter((rel) => isPublished.has(rel)),
     shipped: () => agentShippedFiles(packageDir, published),
   };
 }

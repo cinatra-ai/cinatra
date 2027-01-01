@@ -1829,6 +1829,169 @@ function filesFieldReader(pkg) {
   return (rel) => entries.some((e) => rel.toLowerCase() === e || rel.toLowerCase().startsWith(`${e}/`));
 }
 
+// What npm leaves out of a package if nothing else names it, by the name of a file or a folder. Also `build/config.gypi`.
+const LEFT_OUT_NAME = /^(?:\.npmignore|\.gitignore|\.git|\.svn|\.hg|cvs|npm-debug\.log|\.npmrc|\.lock-wscript|\.wafpickle-.*|\..*\.swp|\.ds_store|\._.*|.*\.orig)$/s;
+// The folders that it leaves out with all they hold.
+const LEFT_OUT_FOLDER = /^(?:\.git|\.svn|\.hg|cvs|\.ds_store|\._.*|archived-packages)$/s;
+// What it publishes whatever `files` says, and what it never does, in the root folder.
+const ALWAYS_PUBLISHED = /^(?:package\.json|(?:readme|copying|licen[cs]e)(?:\.[^/]*[^/~$])?)$/;
+const NEVER_IN_THE_ROOT = /^(?:\.git|node_modules|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb)$/;
+const isPattern = (name) => /[*?[\]{}()|\r\n]/.test(name);
+
+/** Is `rel` a file of the package itself, and not one below a folder `node_modules`? A file of that name is one. */
+export const isOwnFile = (rel) => !rel.split("/").slice(0, -1).includes("node_modules");
+
+/**
+ * The files of `paths` (a whole repository or an archive) that the package publishes, where npm is not
+ * asked. It follows the order of npm's rules (npm-packlist 10), in which the last rule that fits decides:
+ * what npm leaves out by itself, the folders and patterns of `files`, the files that `files` names (of
+ * them the first decides), README, license and package.json, lock files, `browser`, `main` and `bin`.
+ * In each folder below the root, what npm leaves out by itself counts once more.
+ *
+ * LIMITS: an ignore file takes nothing out. An entry of `files` with a pattern other than `/*`, `/**` or
+ * `/**\/*` at its end publishes every file, and takes nothing out where it starts with `!`. A pattern in
+ * `main` or `browser` is read as a name. An entry with a part `.` after its first one, or that ends in
+ * `..`, is read as if it were not there. A library that the package brings along (below `node_modules`)
+ * is no file of the package itself. Of the programs in the folder `directories.bin` npm keeps one for
+ * each name of a file or folder, whichever it reads last: here all count.
+ */
+export function publishedPaths(pkg, paths) {
+  const all = new Set(paths);
+  const folders = new Set(paths.flatMap((rel) => [...rel.matchAll(/\//g)].map(({ index }) => rel.slice(0, index))));
+  const field = Array.isArray(pkg?.files) && pkg.files.every((e) => typeof e === "string") ? pkg.files : null;
+  // A rule is `{ at, out }`; of two at one place the one with the higher `at` decides.
+  const later = (a, b) => (!a || (b && b.at > a.at) ? b : a);
+  const byName = new Map();
+  const foldersByName = new Map();
+  const root = { next: new Map() };
+  let everything = null;
+  const addName = (names, name, rule) => names.set(name, later(names.get(name), rule));
+  /** `self`: the path; `folder`: the path if it is a folder; `below`: what the folder holds. npm enters each folder on the way to what is published. */
+  const addPath = (path, rule, { self = true, folder = false, below = false }) => {
+    let node = root;
+    for (const part of path.split("/")) {
+      if (node !== root && !rule.out) node.enter = later(node.enter, rule);
+      if (!node.next.has(part)) node.next.set(part, { next: new Map() });
+      node = node.next.get(part);
+    }
+    if (self) node.self = later(node.self, rule);
+    if (folder) node.folder = later(node.folder, rule);
+    if (below) node.below = later(node.below, rule);
+  };
+  const isNowhere = (parts) => parts.includes(".") || parts.includes("..");
+  /** The parts of a path, each folder before a `..` taken away with it. */
+  const partsOf = (path) => {
+    const at = [];
+    for (const part of withoutTrailingSlashes(path.replace(/^\//, "")).split("/")) {
+      if (part === ".." && at.length > 0 && !isNowhere(at.slice(-1))) at.pop();
+      else at.push(part);
+    }
+    return at;
+  };
+  const count = field?.length ?? 0;
+  // For a folder of the root, the names of the files in it that `files` names.
+  const required = new Map();
+  for (const [i, entry] of (field ?? []).entries()) {
+    const marks = entry.match(/^!*/)[0].length;
+    const out = marks % 2 === 1;
+    // npm takes `./` away here, and not after a `!`. A `\\` is no sign between folders to it: it drops out. It asks for a file or folder with the blanks at the end, and compares without.
+    const asked = (marks > 0 ? entry.slice(marks) : entry.replace(/^\.\//, "/")).replace(/\\/g, "").replace(/\/{2,}/g, "/");
+    const written = asked.trimEnd();
+    const exists = (set) => asked === written && set.has(exact);
+    const text = asked !== written ? written : written.replace(/\/(?:\*|\*\*|\*\*\/\*)$/, "");
+    const below = text !== written;
+    const parts = partsOf(text);
+    const exact = parts.join("/");
+    const name = exact.toLowerCase();
+    const rule = { at: i + 1, out };
+    // npm finds nothing under a name with such a part, or with a `\\` at its end.
+    if (isNowhere(parts) || entry.endsWith("\\") || (name === "" && asked !== written)) continue;
+    if (/^\**$/.test(name)) everything = rule;
+    else if (isPattern(name)) everything = out ? everything : rule;
+    else if (below) addPath(name, rule, { self: false, below });
+    else if (text.endsWith("/")) {
+      // Only a folder fits, and one of this name in any folder.
+      if (/^[^/]+\/$/.test(text)) addName(foldersByName, name, rule);
+      addPath(name, rule, { self: false, folder: true, below: exists(folders) });
+    } else {
+      const isFile = exists(all);
+      if (isFile) rule.at = 2 * count + 1 - i;
+      if (isFile && marks === 0 && parts.length === 2) {
+        if (!required.has(parts[0])) required.set(parts[0], new Set());
+        required.get(parts[0]).add(parts[1].toLowerCase());
+      }
+      if (text.includes("/")) addPath(name, rule, {});
+      else addName(byName, name, rule);
+      if (exists(folders)) addPath(name, rule, { self: false, below: true });
+    }
+  }
+  // npm writes each program as a path from the root folder, with `/` for `\\` and `:`.
+  const programPath = (name) => {
+    const at = [];
+    for (const part of (typeof name === "string" ? name : "").split(/[\\/:]/)) {
+      if (part === "..") at.pop();
+      else if (part !== "" && part !== ".") at.push(part);
+    }
+    return at.join("/");
+  };
+  // With a `/` at its end npm keeps it, and then no file fits.
+  const programFile = (path) => programPath(path) + (/[^\\/:.][\\/:]+$/.test(path) ? "/" : "");
+  // Each program has the last part of its name. Where two share it npm keeps the last one, and of a name
+  // that it had to change before one that it did not.
+  const lastPart = (name) => name.split("/").filter(Boolean).at(-1) ?? "";
+  const given = Array.isArray(pkg?.bin) ? pkg.bin.map((name) => [lastPart(String(name)), name]) : isPlainObject(pkg?.bin) ? Object.entries(pkg.bin) : [["program", pkg?.bin]];
+  const isChanged = ([name]) => lastPart(programPath(name)) !== name;
+  const inOrder = [...given.filter((one) => !isChanged(one)), ...given.filter(isChanged)].filter(([name, path]) => typeof path === "string" && lastPart(programPath(name)) !== "");
+  const bin = [...new Map(inOrder.map(([name, path]) => [lastPart(programPath(name)), programFile(path)])).values()];
+  // A folder of programs stands for what it holds where the manifest has no `bin`.
+  const inFolder = pkg?.directories?.bin;
+  const start = programPath(inFolder) === "" ? "" : `${programPath(inFolder)}/`;
+  const inPrograms = pkg?.bin || !inFolder || typeof inFolder !== "string" ? [] : [...paths, ...folders].filter((rel) => rel.startsWith(start) && !/(?:^|\/)\./.test(rel.slice(start.length)));
+  const named = [pkg?.browser, pkg?.main, ...bin, ...inPrograms];
+  for (const name of named) {
+    if (typeof name !== "string" || name === "") continue;
+    const written = name.replace(/\\/g, "").replace(/\/{2,}/g, "/").trimEnd();
+    const parts = partsOf(written);
+    // npm takes `./` away from a name in `bin` alone: it does not publish the file of a `main` that starts with it.
+    if (isNowhere(parts) || name.endsWith("\\")) continue;
+    addPath(parts.join("/").toLowerCase(), { at: 2 * count + 4, out: false }, written.endsWith("/") ? { self: false, folder: true } : {});
+  }
+
+  const leftOut = { at: -1, out: true };
+  const noEntry = field ? { at: 0, out: true } : null;
+  const always = { at: 2 * count + 2, out: false };
+  const never = { at: 2 * count + 3, out: true };
+  return paths.filter((rel) => {
+    if (!isOwnFile(rel) || rel.includes("*")) return false;
+    const path = rel.toLowerCase();
+    const parts = path.split("/");
+    let node = root;
+    let below;
+    let isNamed = false;
+    const requiredHere = required.get(rel.split("/")[0]);
+    for (const [i, part] of parts.entries()) {
+      const isFile = i === parts.length - 1;
+      // In a folder of the root npm asks once more for these names, also in the folders below it.
+      const isRequired = i > 0 && requiredHere?.has(part) === true;
+      const byItsName = LEFT_OUT_NAME.test(part) || (!isFile && LEFT_OUT_FOLDER.test(part));
+      const byItsPath = part === "config.gypi" && parts[i - 1] === "build";
+      if ((i > 0 && byItsName && !(i === 1 && isRequired)) || (i > 1 && byItsPath && !(i === 2 && isRequired))) return false;
+      node = node?.next.get(part);
+      let rule = [noEntry, everything, below, byName.get(part), node?.self].reduce(later, byItsName || byItsPath || (i > 0 && LEFT_OUT_FOLDER.test(parts[0])) ? leftOut : undefined);
+      if (i === 0 && ALWAYS_PUBLISHED.test(part)) rule = later(rule, always);
+      if (part === ".npmrc" || (i === 0 && NEVER_IN_THE_ROOT.test(part))) rule = later(rule, never);
+      if (!isFile) {
+        below = later(below, node?.below);
+        const asFolder = [below, foldersByName.get(part), node?.folder].reduce(later, rule);
+        if (i === 0) isNamed = !rule?.out || !asFolder?.out;
+        rule = later(asFolder, node?.enter);
+      }
+      if (rule?.out && !(isRequired && isNamed)) return false;
+    }
+    return true;
+  });
+}
+
 /** The files of `files` that the string `text`, written in a file of the folder `dir` ("" for the root), names. */
 function filesNamedBy(text, dir, files) {
   const value = text.split(/[?#]/)[0].split("*")[0];
@@ -4305,10 +4468,7 @@ export function candidateFile(tree, relNoExt) {
 // npm's own `pack` all agree on.
 export const DEFAULT_SCOPE_DIRS = ["src", "cinatra"];
 
-export const isInScope = (relPath, filesField) => scopeOf(filesField)(relPath);
-
-/** `isInScope` for many paths of one package: the names of `files` are read once, and a path looks up itself and its folders. */
-export function scopeOf(filesField) {
+export function isInScope(relPath, filesField) {
   const entries = (Array.isArray(filesField) && filesField.length > 0 ? filesField : DEFAULT_SCOPE_DIRS).map(textOrEmpty);
   // npm's `files` glob entries tolerate a trailing slash on a directory
   // entry ("src/__tests__/" === "src/__tests__") — strip it before matching,
@@ -4316,16 +4476,12 @@ export function scopeOf(filesField) {
   // live on drupal-mcp-connector/wordpress-mcp-connector's "!src/__tests__/"
   // during this checker's own fleet spot-check).
   const norm = withoutTrailingSlashes;
-  const positive = new Set(entries.filter((e) => !e.startsWith("!")).map(norm));
-  const negative = new Set(entries.filter((e) => e.startsWith("!")).map((e) => norm(e.slice(1))));
-  return (relPath) => {
-    const names = (patterns) => {
-      if (patterns.has(relPath)) return true;
-      for (let end = relPath.indexOf("/"); end !== -1; end = relPath.indexOf("/", end + 1)) if (patterns.has(relPath.slice(0, end))) return true;
-      return false;
-    };
-    return names(positive) && !names(negative);
-  };
+  const positive = entries.filter((e) => !e.startsWith("!")).map(norm);
+  const negative = entries.filter((e) => e.startsWith("!")).map((e) => norm(e.slice(1)));
+  const matches = (pattern) => relPath === pattern || relPath.startsWith(`${pattern}/`);
+  if (!positive.some(matches)) return false;
+  if (negative.some(matches)) return false;
+  return true;
 }
 
 // ---------------------------------------------------------------------------
