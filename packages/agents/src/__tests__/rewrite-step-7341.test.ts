@@ -146,6 +146,35 @@ describe("rewriteStep", () => {
   });
 });
 
+// The compile and the loader read a reference written as a bare id too.
+describe("rewriteStep with references written as bare ids", () => {
+  const bareBranch = (subflow: string) => ({ ...node("branch", "FlowNode"), subflow });
+  const drafting = (rewriteStep: string) => flow([node("draft", "LlmNode"), declared(rewriteStep)]);
+  it("refuses a subflow that resolves nowhere, as the object form is refused", () => {
+    expect(checkRewriteSteps(flow([draft, file, bareBranch("missing")]))).toEqual(unread);
+  });
+  it("checks a declaration in a flow that only the registry holds", () => {
+    expect(checkRewriteSteps(flow([bareBranch("child")]), { child: drafting("nowhere") }))
+      .toEqual(invalid("unknown rewriteStep"));
+    expect(checkRewriteSteps(flow([bareBranch("child")]), { child: drafting("draft") })).toEqual({ ok: true });
+  });
+  it("counts the steps of a registry flow for an ambiguous name", () => {
+    const doc = flow([draft, file, bareBranch("child")]);
+    expect(checkRewriteSteps(doc, { child: flow([node("draft", "LlmNode")]) }))
+      .toEqual(invalid("ambiguous rewriteStep"));
+  });
+  it("walks a registry node that a nested flow lists by its bare id", () => {
+    const child = flow([draft]);
+    (child.nodes as unknown[]).push("each");
+    const each = { ...node("each", "FlowNode"), subflow: drafting("nowhere") };
+    expect(checkRewriteSteps(flow([holding(child)]), { each })).toEqual(invalid("unknown rewriteStep"));
+  });
+  it("takes no string in the data of a step for a reference", () => {
+    const written = { ...file, data: { ...file.data, agent: "the writer", tools: ["web_search"] } };
+    expect(checkRewriteSteps(flow([draft, written]))).toEqual({ ok: true });
+  });
+});
+
 describe("walkComponents", () => {
   it("resolves a reference in the nearest definitions", () => {
     const near = node("near", "Agent");

@@ -1253,7 +1253,7 @@ def _step_host_route(step: Any, request_url: str, base_url: str) -> Optional[str
 
 # The no-retry stop applies to EVERY call the host compiler reads as a bridge
 # call (cinatra#4220, cinatra#4737): the rule is ``_targets_llm_bridge``, the
-# one rule of ``targetsLlmBridge`` in packages/agents/src/oas-compiler.ts,
+# one rule of ``targetsLlmBridge`` in packages/agents/src/artifact-binding.ts,
 # defined once further down (read at call time). A call to another path, even
 # one whose text contains it (``/api/llm-bridge-shadow``,
 # ``/api/llm-bridge/more``), keeps WayFlow's handling.
@@ -1496,7 +1496,7 @@ def _install_step_declared_failure_stop(request: Dict[str, Any]) -> None:
 
     EVERY call the host compiler reads as a bridge call gets it, whatever its
     host: the rule is ``_targets_llm_bridge``, the one rule of
-    ``targetsLlmBridge`` in packages/agents/src/oas-compiler.ts. Nothing on
+    ``targetsLlmBridge`` in packages/agents/src/artifact-binding.ts. Nothing on
     the step bypasses it: an auth of the request's own stays inside the hook
     (``_step_declared_failure_auth``), and a step that takes bad answers
     itself (``ignore_bad_http_requests``) still stops, because the hook raises
@@ -4827,7 +4827,7 @@ def _read_bridge_token() -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 #: The host route the derivation applies to. Mirrors `targetsLlmBridge` in
-#: `packages/agents/src/oas-compiler.ts`: the bare path, the authored
+#: `packages/agents/src/artifact-binding.ts`: the bare path, the authored
 #: `{{CINATRA_BASE_URL}}` template form, or any absolute URL ending in it.
 #: The declared-failure stop reads the same rule at call time
 #: (`_install_step_declared_failure_stop`).

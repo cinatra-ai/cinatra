@@ -992,6 +992,15 @@ export type WalkedComponent = {
   unresolved: boolean;
 };
 
+/** The keys under which a component holds another one, in place or by reference. */
+const HOLDING_KEYS: ReadonlySet<string> = new Set(NESTING_KEYS.filter((key) => key !== "$referenced_components"));
+
+/** A held value with each bare id in it (through lists) written as a reference object. */
+function asReferences(held: unknown): unknown {
+  if (typeof held === "string") return { $component_ref: held };
+  return Array.isArray(held) ? held.map(asReferences) : held;
+}
+
 /** A component's scopes: its own `$referenced_components` before those around it. */
 function scopesOf(component: Record<string, unknown>, around: readonly Record<string, unknown>[]): readonly Record<string, unknown>[] {
   const own = component.$referenced_components;
@@ -1001,7 +1010,9 @@ function scopesOf(component: Record<string, unknown>, around: readonly Record<st
 /**
  * Every object under `value`, each once, with the scopes its references resolve
  * in, as the compile resolves them: the nearest enclosing
- * `$referenced_components` first, then `outer`. A reference object is followed.
+ * `$referenced_components` first, then `outer`. A reference is followed in
+ * either form: a reference object, or a bare id that a component writes under
+ * one of the keys that hold components.
  * The publishing-route check and the rewrite-step check read a flow through
  * this one walk.
  */
@@ -1028,7 +1039,11 @@ export function* walkComponents(value: unknown, outer: readonly Record<string, u
     }
     yield { component, scopes, owner: who, unresolved: refers && (!target || typeof target !== "object") };
     if (target && typeof target === "object") stack.push([target, scopes, who]);
-    for (const child of Object.values(component)) stack.push([child, scopes, who]);
+    // Only a component holds by these keys; a step's payload keeps its strings.
+    const holds = typeof component.component_type === "string";
+    for (const [key, child] of Object.entries(component)) {
+      stack.push([holds && HOLDING_KEYS.has(key) ? asReferences(child) : child, scopes, who]);
+    }
   }
 }
 
@@ -1079,7 +1094,7 @@ export function checkRewriteSteps(
     note(component);
     if (component.component_type !== "Flow" || !Array.isArray(component.nodes)) continue;
     for (const entry of component.nodes) {
-      // A list entry may be a bare id, which the walk does not follow.
+      // An entry is a node in place or a reference to one, in either form.
       const node = resolveHeldComponent(entry, scopes);
       if (!node) unread = true;
       else if (!steps.has(node)) steps.set(node, scopesOf(node, scopes));
