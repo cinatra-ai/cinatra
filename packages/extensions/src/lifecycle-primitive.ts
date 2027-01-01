@@ -420,6 +420,20 @@ export async function transitionExtensionLifecycle(
   }
 
   if (newStatus === ext.status && op !== "update") return ext;
+  // cinatra#7137: a record made live again is asked for the category of the version it serves,
+  // with the write, in the one turn for extension changes.
+  if (ext.status === "archived" && newStatus !== "archived" && ext.kind === "connector") {
+    const { withInstallLock } = await import("@cinatra-ai/agents/materialize-agent-package");
+    return withInstallLock(ext.packageName, async () => {
+      const { recordCategoryProblem, CategoryRefusedError } = await import("./dependency-closure");
+      const now = await readInstalledExtensionById(id);
+      // A record that changed while the change waited is judged again from the start: a lock stays.
+      if (now?.status !== ext.status) return transitionExtensionLifecycle(id, op, opts);
+      const problem = await recordCategoryProblem(now, now.organizationId);
+      if (problem) throw new CategoryRefusedError(`Cannot restore ${ext.packageName}: ${problem}`);
+      return _internalUpdateInstalledExtensionStatus(id, newStatus);
+    });
+  }
   return _internalUpdateInstalledExtensionStatus(id, newStatus);
 }
 
@@ -567,7 +581,7 @@ export async function supersedeOrganizationRowsForWorkspaceInstall(
 /** Why a re-anchor was refused. Typed, transport-independent, no-write. */
 export class ReanchorRefusedError extends Error {
   constructor(
-    public readonly code: "not_found" | "anchor_conflict" | "closure_broken",
+    public readonly code: "not_found" | "anchor_conflict" | "closure_broken" | "category_taken",
     message: string,
     public readonly details?: Record<string, unknown>,
   ) {
@@ -629,6 +643,14 @@ export async function reanchorInstallRow(args: {
   // cycle (the same reason the dispatcher imports it this way).
   const { withInstallLock } = await import("@cinatra-ai/agents/materialize-agent-package");
   return withInstallLock(current.packageName, async () => {
+    // cinatra#7137: a move serves the version somewhere else, so the category is asked there, from
+    // where the record stands in the turn: an earlier move may have taken it elsewhere.
+    const now = (await readInstalledExtensionById(rowId)) ?? current;
+    if (!sameRowAnchor(now, destination) && now.status !== "archived") {
+      const { recordCategoryProblem } = await import("./dependency-closure");
+      const problem = await recordCategoryProblem(now, destination.organizationId);
+      if (problem) throw new ReanchorRefusedError("category_taken", `Cannot move ${now.packageName}: ${problem}`);
+    }
     const result = await _internalReanchorInstallRowAtomic({
       rowId,
       destination,

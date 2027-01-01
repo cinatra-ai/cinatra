@@ -507,8 +507,8 @@ function scanForInternalA2aAgentMisuse(
           code: "OAS-RUNTIME-008",
           severity: "blocker",
           message:
-            `A2AAgent "${id}" at ${path} targets an internal URL (` +
-            `${agentUrl || "<empty agent_url>"}). A2A is the cross-instance/` +
+            `A2AAgent "${id}" at ${path} targets an internal URL in its ` +
+            `agent_url. A2A is the cross-instance/` +
             `external protocol; internal sub-agent composition must use ` +
             `FlowNode subflow inlining (the email-outreach-agent pattern) ` +
             `or a deterministic MCP primitive. wayflowcore's ` +
@@ -1528,6 +1528,9 @@ export function checkOptionalSteps(
  */
 export const OPTIONAL_COULD_NOT_RUN_EXCEPTION = "OptionalStepCouldNotRun";
 export const OPTIONAL_REPORTED_FAILURE_EXCEPTION = "StepDeclaredFailureError";
+/** cinatra#6469: the id prefix of the waiting step the loader puts behind each AI step. MUST equal
+ *  WAITING_STEP_ID_PREFIX in docker/wayflow/waiting_calls.py; an authored id with it never mounts. */
+export const WAITING_STEP_ID_PREFIX = "cinatra_waiting_calls__";
 const EXCEPTION_OF_KIND: Readonly<Record<OptionalFailureKind, string>> = {
   could_not_run: OPTIONAL_COULD_NOT_RUN_EXCEPTION,
   reported_failure: OPTIONAL_REPORTED_FAILURE_EXCEPTION,
@@ -1582,10 +1585,12 @@ function innermostOptionalStepOfFailure(
       const flow = value.flow;
       const flowRefs = isObj(flow.$referenced_components) ? flow.$referenced_components : null;
       const flowScopes = flowRefs ? [flowRefs, ...inner] : inner;
-      // The wrapped step: the one node of the wrapper's flow that is not its own start or end.
+      // The wrapped step: the one node of the wrapper's flow that is not its own start or end, nor the waiting step
+      // the loader puts behind a wrapped AI step (cinatra#6469).
       const wrapped = (Array.isArray(flow.nodes) ? flow.nodes : [])
         .map((entry) => ({ key: componentRefId(entry), node: resolveHeldComponent(entry, flowScopes) }))
-        .filter((e) => e.node && e.node.component_type !== "StartNode" && e.node.component_type !== "EndNode");
+        .filter((e) => e.node && e.node.component_type !== "StartNode" && e.node.component_type !== "EndNode" &&
+          !(typeof e.node.id === "string" && e.node.id.startsWith(WAITING_STEP_ID_PREFIX)));
       const only = wrapped.length === 1 ? wrapped[0]! : null;
       const declared = only?.node ? readOptionalStepShape(cinatraOf(only.node)?.optional) : null;
       if (only && only.key !== null && declared?.ok && declared.value.tolerates.includes(kind)) {

@@ -17,6 +17,7 @@
     "test:lifecycle-moment": {},
     "test:named-agent-start": {},
     "test:outside-answer-save": {},
+    "test:pinned-writing-agents-card": {},
     "test:run-folder": {},
     "test:run-window": {},
     "test:screen-fill": {},

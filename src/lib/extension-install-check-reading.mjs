@@ -12,6 +12,7 @@ import {
   connectorConnectionProblems,
   isAgentManifest,
   isAgentPack,
+  isOwnFile,
   loadTypeScriptParser,
   MORE_ROLE_RULES,
   packageFindings,
@@ -19,10 +20,11 @@ import {
   ScannerError,
 } from "../../packages/extensions/check/src/index.mjs";
 import { formatFindings } from "../../packages/extensions/check/src/result.mjs";
+import { stripComments } from "../../scripts/audit/lib/strip-comments.mjs";
 import { OAS_RUNTIME_014_EXEMPTIONS } from "../../scripts/extensions/platform-supplied-flow-inputs.mjs";
 
 // The second reading parses what the refusing one only searches, so very large files could use up
-// the time and the memory. It opens files of at most this size together.
+// the time and the memory. It reads the text of files of at most this size together.
 // Measured: 4 s for 4.4 MB of dense code; the largest of the 120 pinned packages has 1.6 MB.
 const MOST_BYTES_OPENED = 4 * 1024 * 1024;
 
@@ -109,18 +111,23 @@ function readStorePackage(storeDir, expectedKind) {
     files,
     sizes,
     judgedAsAgent: isAgentPack(kind, files.map((rel) => ({ rel }))),
-    // Bundled code is no code of the package.
-    code: files.filter((rel) => !rel.split("/").includes("node_modules")),
+    code: files.filter(isOwn),
   };
 }
 
-/** The files as the rules read them. A file is opened only when a rule reads it, and `count` is told before. */
+/** Bundled code is no code of the package. */
+function isOwn(rel) {
+  return !rel.split("/").includes("node_modules");
+}
+
+/**
+ * The files as the rules read them. A file is opened only when a rule reads it. `count` is told before a
+ * rule reads one as a text, and not when it takes the bytes: the search for names in the published files
+ * takes those of every file, and needs 5 ms for 1 MB.
+ */
 function treeOf({ storeDir, files, sizes }, count = () => {}) {
-  const open = (rel) => {
-    count(rel);
-    return at(rel, () => readFileSync(path.join(storeDir, rel)));
-  };
-  return packageTree(
+  const open = (rel) => at(rel, () => readFileSync(path.join(storeDir, rel)));
+  const tree = packageTree(
     files.map((rel) => ({
       path: rel,
       size: sizes.get(rel) ?? 0,
@@ -129,10 +136,15 @@ function treeOf({ storeDir, files, sizes }, count = () => {}) {
       },
     })),
   );
+  const readText = (rel) => {
+    count(rel);
+    return tree.readText(rel);
+  };
+  return { ...tree, readText };
 }
 
-/** What both readings give the entry of the check. */
-function inputsOf({ judged, files, code, judgedAsAgent }, tree, { wholeTree }) {
+/** What both readings give the entry of the check as the files of its rules. */
+function filesOfTheRules({ judged, files, code, judgedAsAgent }, tree, { wholeTree }) {
   // The shared rules use the application's own copy of the parser.
   loadTypeScriptParser(() => ts);
   return {
@@ -148,7 +160,7 @@ function refusalsOf(store, data, tell) {
   const { definitionFile, passthroughUrl, warnsOnly } = data;
   const tree = treeOf(store);
   const found = packageFindings(tree, judged, {
-    ...inputsOf(store, tree, data),
+    files: filesOfTheRules(store, tree, data),
     rules: data.refusingRules,
     // The step rule reads the one flow the compiler reads, and its calls only, and only for an agent:
     // nothing compiles a definition of another kind. A call is an API step, among the components the
@@ -162,9 +174,6 @@ function refusalsOf(store, data, tell) {
         }),
     },
     unusedRules: data.notRunAtInstall,
-    // No installation has refused a package for the capitals of a name in an import so far
-    // (cinatra#7013). The rule itself refuses for the other names it reads.
-    importedNames: false,
     onFileList: (limits) => limits.forEach(({ rule }) => tell({ limit: rule, name: textOf(judged?.name), version: textOf(judged?.version) })),
   });
   // One fault, one finding: where the manifest rules already report a
@@ -188,7 +197,7 @@ function signInMethodsOf(store) {
 /**
  * What every rule finds in a package that is not refused.
  *
- * `count` counts what the rules open: each file once, by its size and before it is read
+ * `count` counts what the rules read as a text: each file once, by its size and before it is read
  * (package.json, which is read already, first). A rule can take a failure for a file it cannot
  * read, so the first file that went beyond the limit decides, whatever the rules made of it.
  */
@@ -205,9 +214,11 @@ function warningsOf(store, data) {
     count("package.json");
     const tree = treeOf(store, count);
     const found = packageFindings(tree, store.judged, {
-      ...inputsOf(store, tree, data),
+      files: { ...filesOfTheRules(store, tree, data), isOwn: isOwnFile },
       rules: { ...data.allRules, hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS },
+      stripComments,
       finished: !data.wholeTree,
+      repository: data.wholeTree,
       // Only the refusing reading runs the step rule, with the walk of the compiler. A package that comes to
       // this one has no finding of it, and the walk that the rule has without a compiler finds others.
       stepReading: { isFlowFile: () => false },

@@ -217,6 +217,8 @@ const storeMock = vi.hoisted(() => ({
 }));
 vi.mock("../store", () => storeMock);
 vi.mock("../orchestrator-execution", () => ({ cancelOrchestratorRun: vi.fn() }));
+// The handling of the runtime's answer: resume-ends-after-review-6469.integration.test.ts.
+vi.mock("../execution", () => ({ handleWayflowTaskState: vi.fn(async () => undefined) }));
 vi.mock("../wayflow-run-token-carrier", () => ({ mintResumeRunTokenMetadata: vi.fn(async () => ({ token: "t" })) }));
 vi.mock("../wayflow-url", () => ({
   WAYFLOW_A2A_TIMEOUT_MS: 86_400_000,
@@ -224,7 +226,7 @@ vi.mock("../wayflow-url", () => ({
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
 }));
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({ publishAgUiEvent: vi.fn(async () => undefined) }));
-const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", status: { state: "working" } })));
+const sendTask = vi.hoisted(() => vi.fn(async () => ({ id: "task-2", contextId: "ctx-1", status: { state: "completed" } })));
 vi.mock("@cinatra-ai/a2a", () => ({ createExternalA2AClient: vi.fn(async () => ({ sendTask })) }));
 
 const decisions = vi.hoisted(() => ({

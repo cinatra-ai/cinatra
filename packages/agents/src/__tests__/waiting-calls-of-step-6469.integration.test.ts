@@ -18,10 +18,12 @@ const PRIOR_SCHEMA = process.env.SUPABASE_SCHEMA;
 const HAS_DB = DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 const T = (table: string) => `"${TEST_SCHEMA}"."${table}"`;
 const STEP = "write_summary";
+const AUTHORITY = { orgId: "org-6469", can: () => true } as never;
 
 let calls: typeof import("@/lib/connector-instance-pending-call-store");
 let waiting: typeof import("../waiting-calls-of-step");
 let dbMod: typeof import("../db");
+let runs: typeof import("../run-transition");
 let admin: Client;
 
 type Run = { runId: string; orgId: string; contextId: string; attemptId: string };
@@ -64,6 +66,7 @@ beforeAll(async () => {
   calls = await import("@/lib/connector-instance-pending-call-store");
   waiting = await import("../waiting-calls-of-step");
   dbMod = await import("../db");
+  runs = await import("../run-transition");
 }, 120_000);
 afterEach(() => void vi.restoreAllMocks());
 afterAll(async () => {
@@ -85,7 +88,9 @@ describe.skipIf(!HAS_DB)("whether a step left calls that wait", () => {
 
   it("is no for a step that left none, also while another run waits at a step of the same name", async () => {
     const run = await seedRun();
-    await leaveCall(await seedRun());
+    const other = await seedRun({ attemptId: run.attemptId }); // only the run differs
+    await leaveCall(other);
+    expect(await ask(other)).toBe(true);
     expect(await ask(run)).toBe(false);
   });
 
@@ -99,30 +104,59 @@ describe.skipIf(!HAS_DB)("whether a step left calls that wait", () => {
   });
 
   it.each([
-    ["an earlier attempt", "run_attempt_id = 'attempt-before'"],
-    ["an earlier start of the run", "run_generation = -1"],
-    ["a later start of the run", "run_generation = 1"],
+    ["another attempt", "run_attempt_id = 'attempt-before'"],
     ["another organization", "org_id = 'org-other'"],
-  ])("does not count a waiting call of %s", async (_name, set) => {
+  ])("counts no call of %s", async (_name, set) => {
     const run = await seedRun();
     const call = await leaveCall(run);
     expect(await ask(run)).toBe(true);
     await setCall(call, set);
     expect(await ask(run)).toBe(false);
+    await setCall(call, "status = 'cancelled', args = NULL"); // as the end of a run leaves it
+    expect(await ask(run)).toBe(false);
   });
 
-  it.each(["stopped", "failed", "completed", "pending_approval", "queued"])("has no answer for a run that is %s", async (status) => {
+  it.each([
+    ["was stopped while the step worked", "stopped", "status = 'stopped'"],
+    ["is being resumed after a stop", "stopped", "status = 'queued'"],
+    ["was resumed under another attempt after a stop", "stopped", "status = 'running', execution_attempt_id = 'attempt-after'"],
+    ["failed and was started again", "failed", "status = 'running', execution_attempt_id = 'attempt-after', reset_generation = reset_generation + 1"],
+  ] as const)("says what the step left in the attempt that asks, when the run %s", async (_name, end, after) => {
+    const [left, none, refused, before, later] = [await seedRun(), await seedRun(), await seedRun(), await seedRun(), await seedRun()];
+    const closed = await leaveCall(left);
+    await leaveCall(none, { stepId: "another-step" });
+    await setCall(await leaveCall(before), "run_attempt_id = 'attempt-before'");
+    const next = await leaveCall(later);
+    const call = await leaveCall(refused);
+    await setCall(call, "status = 'cancelled', args = NULL, decided_by = 'user-6469'");
+    for (const run of [left, none, refused, before, later]) {
+      // The run's own end, which closes its waiting calls.
+      await runs.transitionRunStatus(run.runId, "running", end, { completedAt: new Date() }, AUTHORITY);
+      await setRun(run, after);
+    }
+    const { rows } = await admin.query(`SELECT status, args, decided_by FROM ${T("connector_instance_pending_call")} WHERE id = $1`, [closed]);
+    expect(rows).toEqual([{ status: "cancelled", args: null, decided_by: null }]);
+    // As the next attempt leaves its own call.
+    await setCall(next, "run_attempt_id = 'attempt-after', status = 'pending', args = '{}'::jsonb");
+    expect(await ask(left)).toBe(true);
+    expect(await ask(none)).toBe(false);
+    expect(await ask(refused)).toBe(false);
+    expect(await ask(before)).toBe(false);
+    expect(await ask(later)).toBe(false);
+  });
+
+  it.each(["failed", "completed", "pending_approval"])("has no answer for a run that is %s", async (status) => {
     const run = await seedRun();
     await leaveCall(run);
     await setRun(run, `status = '${status}'`);
     expect(await ask(run)).toBeNull();
   });
 
-  it("has no answer for another attempt or another conversation than the run's", async () => {
+  it("reads the run of the conversation only: a call of another run does not count, and without a run there is no answer", async () => {
     const run = await seedRun();
     await leaveCall(run);
     const other = await seedRun();
-    expect(await ask(run, { executionAttemptId: other.attemptId })).toBeNull();
-    expect(await ask(run, { contextId: other.contextId })).toBeNull();
+    expect(await ask(run, { contextId: other.contextId })).toBe(false);
+    expect(await ask(run, { contextId: "ctx-of-no-run" })).toBeNull();
   });
 });
