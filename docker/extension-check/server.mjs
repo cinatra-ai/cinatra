@@ -112,7 +112,8 @@ function bounded(findings) {
 /** The hints of a run in their order, up to the two limits, and how many are left out; nothing where there are none to read. */
 function boundedHints(hints) {
   if (hints === undefined) return {};
-  let bytes = 0;
+  // The two brackets of the list, and one comma fewer than there are hints.
+  let bytes = 1;
   let kept = 0;
   for (const hint of hints) {
     bytes += Buffer.byteLength(JSON.stringify(hint)) + 1;
