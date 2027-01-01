@@ -469,6 +469,31 @@ describe("the project where the chat started", () => {
       expect(net.turns).toHaveLength(0);
     });
 
+    it("sends no turn when another chat is opened and then this one again, in this page", async () => {
+      const { net } = await waiting();
+      act(() => selectThread(THREAD_ONE));
+      act(() => selectThread(net.saves[0].id));
+      await net.settleAll();
+      expect(net.turns).toHaveLength(0);
+    });
+
+    it("sends no turn when another chat is opened and then this one again, each in a page built anew", async () => {
+      const { net, view, ChatPage } = await waiting();
+      view.unmount();
+      render(<ChatPage initialThreadId={THREAD_ONE} userId="u-1" />).unmount();
+      render(<ChatPage initialThreadId={net.saves[0].id} userId="u-1" />);
+      await net.settleAll();
+      expect(net.turns).toHaveLength(0);
+    });
+
+    it("sends the turn when a page for the same chat is built after this one", async () => {
+      const { net, view, ChatPage } = await waiting();
+      view.unmount();
+      render(<ChatPage initialThreadId={net.saves[0].id} userId="u-1" />);
+      await net.settleAll();
+      await waitFor(() => expect(asked(net)).toEqual([FIRST]));
+    });
+
     it("sends the turn when the page is left for one that is no chat", async () => {
       const { net, view } = await waiting();
       view.unmount();

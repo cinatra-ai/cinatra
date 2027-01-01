@@ -182,3 +182,9 @@ it("a chat that was not opened in a project does not wait for its save, and name
   await saved;
   expect(roads().sort()).toEqual(["save", "turn"]);
 });
+
+it("a save that is sent on to the sign-in page fails for its caller, who tries it again", async () => {
+  answers = [redirected(), redirected()];
+  await expect(client.saveChatThreadInOrder({ id: "elm", messages: [] }, { attempts: 2 })).rejects.toThrow("after a redirect");
+  expect(roads()).toEqual(["save", "save"]);
+});

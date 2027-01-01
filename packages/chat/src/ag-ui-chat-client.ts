@@ -1013,7 +1013,7 @@ async function firstSaveOfNewChat(threadId: string, signal: AbortSignal, isPromp
 /**
  * POST one whole-transcript thread save.
  *
- * A NON-OK RESPONSE IS A FAILURE, and it says so (cinatra#2823 S9j).
+ * A NON-OK RESPONSE IS A FAILURE, and it says so (cinatra#2823 S9j). A redirected one is too.
  * It used to resolve on any response at all, so "the save landed" and "the
  * server rejected it" were the same value to every caller. That is tolerable for
  * a best-effort save whose caller only logs, and it is NOT tolerable for the
@@ -1047,14 +1047,12 @@ export async function saveChatThreadViaFetch(
       body: JSON.stringify({ projectId: newChatProjects.get(thread.id)?.projectId, ...thread }),
       signal: bound.signal,
     });
-    if (!res.ok) {
-      throw new Error(`saveChatThread: POST /api/assistants/threads returned ${res.status}`);
+    // The sign-in page that an ended session is sent on to stores nothing, whatever it answers.
+    if (!res.ok || res.redirected) {
+      throw new Error(`saveChatThread: POST /api/assistants/threads returned ${res.status}${res.redirected ? " after a redirect" : ""}`);
     }
-    // The sign-in page that an ended session is sent on to stores nothing.
-    if (!res.redirected) {
-      newChatProjects.get(thread.id)?.noteStored();
-      newChatProjects.delete(thread.id);
-    }
+    newChatProjects.get(thread.id)?.noteStored();
+    newChatProjects.delete(thread.id);
   } finally {
     clearTimeout(expire);
   }

@@ -138,9 +138,10 @@ import { ConversationColumn, CHAT_THREAD_HOST } from "./conversation-column";
 // above.
 // ---------------------------------------------------------------------------
 
-/** The conversation that the reader has open. Kept outside the page, because a page
- *  that another one replaced still ends what it began (cinatra#8188). */
-let openThreadId: string | null = null;
+/** The conversation that the reader has open, and how often it changed. Kept outside the page,
+ *  because a page that another one replaced still ends what it began (cinatra#8188). */
+let openThreadId: string | null = null, openings = 0;
+const noteOpenThread = (id: string | null) => { if (id !== openThreadId) openings += 1; return (openThreadId = id); };
 
 export function ChatPage({ initialProjectId, initialThreadId, initialThreadName, initialAssistantPackage, initialInstanceId, remoteChat, userId, initialMention, initialMode, initialPrompt, widgets = EMPTY_WIDGETS, widgetManifests = EMPTY_WIDGET_MANIFESTS, chatViews = EMPTY_CHAT_VIEWS }: ChatPageProps = {}) {
   // The code highlight follows the MODE, never the palette's name (cinatra#4727).
@@ -275,7 +276,7 @@ export function ChatPage({ initialProjectId, initialThreadId, initialThreadName,
   // can detect thread switches after an await and no-op their patches.
   const activeThreadIdRef = useRef<string | null>(null);
   const setActiveThreadId = useCallback((id: string | null) => {
-    activeThreadIdRef.current = openThreadId = id; // at once, not only when it is drawn
+    activeThreadIdRef.current = noteOpenThread(id); // at once, not only when it is drawn
     openConversation(id);
   }, [openConversation]);
   // Paperclip upload + cinatra#1890 visible-refusal surface (see use-chat-attachments).
@@ -382,7 +383,7 @@ export function ChatPage({ initialProjectId, initialThreadId, initialThreadName,
   // (The auto-scroll lock release that used to sit here moved into
   // ConversationColumn with the lock itself — cinatra#2683.)
   useEffect(() => {
-    activeThreadIdRef.current = openThreadId = activeThreadId;
+    activeThreadIdRef.current = noteOpenThread(activeThreadId);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Notify ChatThreadPanel of the active thread so it can highlight without router navigation.
@@ -622,7 +623,7 @@ export function ChatPage({ initialProjectId, initialThreadId, initialThreadName,
   async function streamAgUiResponse(contextMessages: Message[], threadId: string, handle?: string, authorUserId?: string, endpoint?: string, assistant?: string, anchorMessageId?: string | null, boundCard?: { refs: string[]; focused: string | null }) {
     const assistantId = generateId();
     const abortController = new AbortController();
-    const promptId = anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null;
+    const promptId = anchorMessageId ?? contextMessages[contextMessages.length - 1]?.id ?? null, openedBefore = openings;
     const token = beginStream(assistantId, abortController, promptId); // the PROMPT, never the id; the tail is it only when the caller did not name one (cinatra#2823)
     try {
       await driveAssistantChatTurn({
@@ -633,7 +634,7 @@ export function ChatPage({ initialProjectId, initialThreadId, initialThreadName,
         ...(endpoint ? { endpoint } : {}), ...(assistant ? { assistant } : {}), chatContainer: chatTurnContainer(threadId),
         slack: isSlackModeRef.current,
         signal: abortController.signal,
-        isPromptGone: () => isGone(threadId, promptId ?? ""),
+        isPromptGone: () => openings !== openedBefore || isGone(threadId, promptId ?? ""), // another chat was opened: also when the reader came back
         messages: contextMessages.map((m) => ({
           role: m.role,
           content: m.content,
