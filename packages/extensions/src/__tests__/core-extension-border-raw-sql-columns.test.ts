@@ -165,12 +165,22 @@ describe("columns and indexes that raw SQL in core names", () => {
     ["a comment that holds a statement", "-- CREATE INDEX quill_notes_idx ON notes (id)\n CREATE INDEX notes_idx ON notes (id)", []],
     ["a string with a comma and a bracket", "CREATE TABLE notes (kind text DEFAULT 'a, b) c', quill_id text)", [column()]],
     ["a string that looks like a comment", "ALTER TABLE notes ADD COLUMN kind text DEFAULT 'a -- b', ADD COLUMN quill_id text", [column()]],
+    ["a dollar string as a value", "CREATE TABLE notes (kind text DEFAULT $a$one, quill_kind (two$a$, quill_id text)", [column()]],
+    ["a dollar string that holds the vendor's name", "CREATE TABLE notes (kind text DEFAULT $a$Connect local, quill or more$a$, id int)", []],
+    ["a dollar string in a change", "ALTER TABLE notes ADD COLUMN kind text DEFAULT $a$one; two, ADD quill_kind$a$, ADD COLUMN quill_id text", [column()]],
+    ["a comment in a comment", "/* one /* two */ CREATE INDEX quill_notes_idx ON notes (id); */ CREATE INDEX notes_idx ON notes (id)", []],
+    ["a comment in a comment of a list", "CREATE TABLE notes (/* a /* b */ , quill_kind text */ quill_id text)", [column()]],
     ["a string that holds the vendor's name", "CREATE TABLE notes (kind text DEFAULT 'a, quill_id text', id int)", []],
   ])("reads %s, also in a statement that stands in a string", (_name, statement, expected) => {
     const quoted = statement.replaceAll("'", "''");
     for (const text of [statement, `DO $$ BEGIN ${statement}; END $$`, `DO $$ BEGIN EXECUTE '${quoted}'; END $$`, `DO $$ BEGIN EXECUTE format('${quoted.replace("notes", "%I.notes")}', current_schema()); END $$`]) {
       expect(details(sql(text)), text).toEqual(expected);
     }
+  });
+
+  it("reads a string with escapes as one value", () => {
+    expect(details(sql("CREATE TABLE notes (kind text DEFAULT E'it\\\\'s one, quill_kind text', quill_id text)"))).toEqual([column()]);
+    expect(details(sql("CREATE TABLE notes (help text DEFAULT $$Connect local, quill or more$$)"))).toEqual([]);
   });
 
   it("counts a column once for each table and points to its line", () => {

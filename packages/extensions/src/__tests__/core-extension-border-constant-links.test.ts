@@ -38,7 +38,7 @@ function scan(text: string, { file = FILE, entries = [] as Entry[], repository =
     put("cinatra-dev-extensions.lock.json", lock);
     put("src/app/page.tsx", "export default function Page() { return null; }");
     put("packages/agents/src/kind-table.ts", 'const RENDERER_KIND_TABLE = { "note-input": { renderer: C } };');
-    put("package.json", JSON.stringify({ name: "product", repository }));
+    put("package.json", JSON.stringify({ name: "product", ...(repository !== null && { repository }) }));
     put(file, text);
     put("ledger.json", JSON.stringify({ rules: [...gate.KNOWN_RULES], entries }));
     const result = gate.scanRepository({
@@ -118,7 +118,7 @@ describe("addresses of an outside vendor in a constant", () => {
   it.each<[string, unknown, boolean]>([
     ["an object with an address", { type: "git", url: "https://quill.example/example-org/product" }, true],
     ["a text with an address", "https://quill.example/example-org/product.git", true],
-    ["no field", undefined, false],
+    ["no field", null, false],
     ["a short form without a host", "example-org/product", false],
   ])("reads the own repository from %s", (_name, repository, known) => {
     expect(details('const DOCS_URL = "https://quill.example/example-org/product/docs"', repository)).toEqual(known ? [] : [link("DOCS_URL")]);

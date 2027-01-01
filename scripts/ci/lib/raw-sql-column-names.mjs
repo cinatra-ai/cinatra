@@ -4,10 +4,20 @@ import { CREATE, NAME, PART } from "./raw-sql-table-names.mjs";
 
 const ts = typescript;
 
+// A block comment of SQL can hold block comments, here up to three deep.
+const BLOCK_COMMENT = [1, 2, 3].reduce((inner) => String.raw`\/\*(?:${inner}(?!\/\*|\*\/)[^])*\*\/` + "|", "");
 // The strings, quoted names and comments of a statement, and each other character. A statement that stands in
 // a string, as in `EXECUTE '…'`, writes each quote of its own strings twice.
-const TOKEN_RE = /'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[^]*?\*\/|[^]/g;
-const INNER_TOKEN_RE = /''(?:[^']|'''')*?''|"(?:[^"]|"")*"|--[^\n]*|\/\*[^]*?\*\/|[^]/g;
+const tokensOf = (string) => new RegExp(String.raw`${string}|"(?:[^"]|"")*"|--[^\n]*|${BLOCK_COMMENT}[^]`, "g");
+const ESCAPED_STRING = String.raw`\b[eE]'(?:\\[^]|[^'\\]|'')*'`;
+const PLAIN_STRING = String.raw`'(?:[^']|'')*'`;
+const INNER_STRING = String.raw`'{2}(?:[^']|'{4})*?'{2}`;
+const DOLLAR_STRING = String.raw`\$(\w*)\$[^]*?\$\1\$`;
+const TOKEN_RE = tokensOf(`${ESCAPED_STRING}|${PLAIN_STRING}`);
+const INNER_TOKEN_RE = tokensOf(INNER_STRING);
+// A dollar string in a list is a value. Anywhere else it can be the body of a block that holds statements.
+const LIST_TOKEN_RE = tokensOf(`${ESCAPED_STRING}|${PLAIN_STRING}|${DOLLAR_STRING}`);
+const INNER_LIST_TOKEN_RE = tokensOf(`${INNER_STRING}|${DOLLAR_STRING}`);
 const NEW_TABLE_RE = new RegExp(String.raw`${CREATE}\s*\(`, "gi");
 const TABLE_CHANGE_RE = new RegExp(String.raw`\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?${NAME}\s`, "gi");
 const INDEX_RE = new RegExp(
@@ -59,7 +69,7 @@ function readable(text) {
   });
   const reading = (place) => {
     const string = strings.find(([start, end]) => start <= place && place < end);
-    return string ? { end: string[1], tokens: INNER_TOKEN_RE } : { end: code.length, tokens: TOKEN_RE };
+    return string ? { end: string[1], tokens: INNER_LIST_TOKEN_RE } : { end: code.length, tokens: LIST_TOKEN_RE };
   };
   return { code, reading };
 }
@@ -92,7 +102,9 @@ function listParts(code, start, { end, tokens }) {
 export function rawSqlColumnsAndIndexes(source, valueOf) {
   const found = new Map();
   const visit = (node) => {
+    ts.forEachChild(node, visit);
     const { text, lineAt } = sqlText(node, source, valueOf);
+    if (!/\b(?:table|index)\b/i.test(text)) return;
     const { code, reading } = readable(text);
     const add = (written, place, labelOf) => {
       const name = bare(written);
@@ -110,7 +122,6 @@ export function rawSqlColumnsAndIndexes(source, valueOf) {
     for (const match of code.matchAll(INDEX_RE)) {
       add(match[1] ?? match[3], (match.indices[1] ?? match.indices[3])[0], (name) => `index ${name}`);
     }
-    ts.forEachChild(node, visit);
   };
   visit(source);
   return [...found.values()];
