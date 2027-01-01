@@ -330,10 +330,9 @@ function persistRejectedHalf(
  *     written at its offered revision, because no confirm-time scoring is
  *     consulted at all;
  *   · a kept skill the offer can no longer honour — no longer assigned to this
- *     agent, or no longer in the installed catalogue — REFUSES the whole confirm
- *     with a typed reason BEFORE anything is written. Never a silent
- *     substitution, never a silent drop, and never an empty set that delivery
- *     would read as "no set" and replace with the computed assignment;
+ *     agent in any scope of the run, or no longer in the installed catalogue —
+ *     REFUSES the whole confirm with a typed reason BEFORE anything is written.
+ *     Never a silent substitution and never a silent drop;
  *   · the efficacy split and its durable rejected rows are measured against the
  *     claimed OFFER - the set this hold put to the run - so the tally states
  *     what was actually asked rather than what a later scoring would have.

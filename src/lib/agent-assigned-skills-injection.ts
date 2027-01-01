@@ -152,6 +152,11 @@ export type AssignedSkillTierDeps = {
    */
   cap?: number;
   /**
+   * The default revalidation scans the extensions strict, for a caller that
+   * checks a choice. A replaced `resolveAssignability` does not see it.
+   */
+  strictScan?: boolean;
+  /**
    * Rows from the OLDER custom-assignment store, already carrying their scope
    * as (`scopeKind`, `scopeId`), per cinatra#2815 S3.
    *
@@ -254,8 +259,9 @@ function degraded(
  */
 function revalidateAgainstCatalogSnapshot(
   skillIds: readonly string[],
+  strictScan?: boolean,
 ): Promise<Map<string, SkillAssignability>> {
-  return resolveSkillAssignability(skillIds, { readCatalog: readCatalogSnapshotSource });
+  return resolveSkillAssignability(skillIds, { readCatalog: readCatalogSnapshotSource, strictScan });
 }
 
 /**
@@ -427,7 +433,8 @@ export async function resolveAssignedSkillTier(
   // ---- (3) resolution-time REVALIDATION --------------------------------
   let verdicts: Map<string, SkillAssignability>;
   try {
-    verdicts = await (deps.resolveAssignability ?? revalidateAgainstCatalogSnapshot)(orderedIds);
+    verdicts = await (deps.resolveAssignability
+      ?? ((ids) => revalidateAgainstCatalogSnapshot(ids, deps.strictScan)))(orderedIds);
   } catch (err) {
     // The predicate is itself fail-closed, so a throw here means the seam broke
     // rather than a conjunct refusing. Either way: withhold everything, proceed.

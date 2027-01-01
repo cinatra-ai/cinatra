@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 import {
   readAgentCatalogFromDatabase,
@@ -444,13 +444,14 @@ const PROVIDER_DEFAULT_VENDOR_SEGMENT = "cinatra-ai";
  * The first-party default is always retained. Mirrors
  * `safeVendorSegmentsForRead()` in agent-source-paths.ts.
  */
-function safeProviderVendorSegments(): string[] {
+function safeProviderVendorSegments(options: { throwOnError?: boolean } = {}): string[] {
   const out: string[] = [];
   let instanceSegment = PROVIDER_DEFAULT_VENDOR_SEGMENT;
   try {
     const identity = readInstanceIdentity();
     if (identity?.instanceNamespace) instanceSegment = identity.instanceNamespace;
   } catch (err) {
+    if (options.throwOnError) throw err;
     // A read failure must not crash the picker — fall back to first-party only.
     console.warn("[agents-store] readInstanceIdentity failed:", err);
   }
@@ -486,7 +487,20 @@ export function readProviderDeclaredAgents(
     return [];
   }
 
-  if (!existsSync(installRoot)) return [];
+  // Under `throwOnError` only a missing path counts as missing.
+  const isThere = (target: string): boolean => {
+    if (!options.throwOnError) return existsSync(target);
+    try {
+      statSync(target);
+      return true;
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (code === "ENOENT" || code === "ENOTDIR") return false;
+      throw err;
+    }
+  };
+
+  if (!isThere(installRoot)) return [];
 
   // cinatra#538: collect one candidate per on-disk location where an agent
   // actually exists — the operator's OWN vendor dir AND the first-party
@@ -498,7 +512,7 @@ export function readProviderDeclaredAgents(
   // all, an approved user agent materialized under
   // `<installRoot>/<operator-vendor>/...` never surfaced in `/agents`.
   const candidates: Array<{ oasSourcePath: string; siblingPkgPaths: string[] }> = [];
-  const vendorSegments = safeProviderVendorSegments();
+  const vendorSegments = safeProviderVendorSegments(options);
 
   // Which directories are agent sources, and in what state, is decided by one
   // classifier (cinatra#4920, shared with the listing handler and the boot
@@ -506,13 +520,13 @@ export function readProviderDeclaredAgents(
   // `<vendor>/<slug>/cinatra/oas.json` is read; any other directory that looks
   // like an agent source (an old-layout file, a flat <installDir>/<slug>/) is
   // named in a warning, never read.
-  const present = (dir: string) => DEFINITION_PLACES.filter((place) => existsSync(path.join(dir, place)));
+  const present = (dir: string) => DEFINITION_PLACES.filter((place) => isThere(path.join(dir, place)));
   const looked: AgentSourceCandidate[] = [];
 
   // New layout: <installDir>/<vendor>/<slug>/
   for (const vendor of vendorSegments) {
     const vendorDir = path.join(installRoot, vendor);
-    if (!existsSync(vendorDir)) continue;
+    if (!isThere(vendorDir)) continue;
     try {
       for (const sub of readdirSync(vendorDir, { withFileTypes: true })) {
         if (!sub.isDirectory()) continue;
@@ -981,11 +995,16 @@ export async function getAssignedSkillIdsForAgent(
   // writes no row and queues no job.
   // `failOnReadError: true` rejects when a source cannot be read, so a caller
   // that checks a person's choice never takes an unread assignment for a missing one.
+  // It takes the persisted catalog too, because the rebuild reads around a file it
+  // cannot parse, and it scans the extensions strict.
   // `beforeRunLimit: true` keeps every assignment of the scopes, for the same
   // caller: the limit per run only shapes what is delivered without a choice.
   options: { snapshot?: boolean; failOnReadError?: boolean; beforeRunLimit?: boolean } = {},
 ) {
-  const runLimit = options.beforeRunLimit ? { cap: Number.POSITIVE_INFINITY } : {};
+  const tierReads = {
+    ...(options.beforeRunLimit ? { cap: Number.POSITIVE_INFINITY } : {}),
+    ...(options.failOnReadError ? { strictScan: true } : {}),
+  };
   const onUnread = (what: string, cause?: unknown) => {
     if (options.failOnReadError) throw new Error(`Assigned skills: ${what} could not be read.`, { cause });
   };
@@ -1117,7 +1136,9 @@ export async function getAssignedSkillIdsForAgent(
     // slug like `web-scrape-agent` cannot resolve to `@cinatra-ai/web-scrape-agent`
     // and skill_matches lookups miss rows keyed by packageId.
     [catalog, agents] = await Promise.all([
-      (options.snapshot ? readSkillsCatalogSnapshot() : readSkillsCatalog()) as Promise<typeof catalog>,
+      (options.snapshot || options.failOnReadError
+        ? readSkillsCatalogSnapshot()
+        : readSkillsCatalog()) as Promise<typeof catalog>,
       installed ?? readAgentsForSkillMatching({ throwOnError: options.failOnReadError }),
     ]);
   } catch (err) {
@@ -1136,7 +1157,7 @@ export async function getAssignedSkillIdsForAgent(
     const degradedTier = await resolveAssignedSkillTier(agentId, installed ?? null, {
       runScope: deliveryScope,
       customScopeRows,
-      ...runLimit,
+      ...tierReads,
     });
     return filterToRuntimeDeliverableSkillIds(
       Array.from(
@@ -1174,7 +1195,7 @@ export async function getAssignedSkillIdsForAgent(
   const assignedTierPromise = resolveAssignedSkillTier(agentId, agents, {
     runScope: deliveryScope,
     customScopeRows,
-    ...runLimit,
+    ...tierReads,
   });
 
   try {

@@ -633,7 +633,7 @@ async function listStoreInstalledSkillPackageDirs(
     const { listInstalledStorePackageDirs } = await import(
       "@/lib/extension-data-root"
     );
-    return listInstalledStorePackageDirs("skill").map((entry) => ({
+    return listInstalledStorePackageDirs("skill", { strict }).map((entry) => ({
       dir: entry.dir,
       // The reserved chat-namespace allowlist keys on a package's dir BASENAME,
       // and in the store the payload dir is named by its content digest. The

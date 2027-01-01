@@ -3,7 +3,7 @@
 // Only dispatch, the queue and its Redis flag are doubled in the delivery path.
 // The worker job is the real one.
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "pg";
@@ -60,6 +60,11 @@ const workspaceSkill = "@test/notes-skill:workspace";
 const requiredAgent = "@test/required-agent-7455";
 const ownSkill = "@test/notes-skill:own";
 const revision = (skillId: string) => `${skillId}@7`;
+// A skill of a package in the installed store, which a direct assignment can name.
+const storedPackage = "@test/stored-skill-7455";
+const storedSkill = `${storedPackage}:pinned`;
+const storedDigest = "a5".repeat(32);
+const storedManifest = JSON.stringify({ name: storedPackage, cinatra: { kind: "skill" } });
 const recommendationRule = {
   orgId, checkpoint: "recommendation", artifactType: "*",
   destinationClass: "none", originKind: "agent_produced",
@@ -300,6 +305,18 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
       level: "agent", agentId: requiredAgent, isCustom: true, packageId: "@test/notes-skill",
       packageName: "Notes", packageSlug: "notes",
     }]);
+    await admin.query(`INSERT INTO "${schema}".skills (id, payload, lifecycle_state)
+      VALUES ($1, $2, 'active')`, [storedSkill, {
+      id: storedSkill, slug: "pinned", name: "pinned", description: "pinned", content: "pinned",
+      prefillText: "pinned", level: "workspace", packageId: storedPackage, packageName: storedPackage,
+      packageSlug: "stored-skill-7455",
+      source: { origin: "extension", scope: null, packageRef: storedPackage,
+        revision: { kind: "digest", value: storedDigest }, relativePath: "skills/pinned/SKILL.md" },
+    }]);
+    await admin.query(`INSERT INTO "${schema}".installed_extension
+      (id, package_name, owner_level, owner_id, organization_id, kind, status, source, version)
+      VALUES ($1, $2, 'organization', $3, $3, 'skill', 'active', '{}', '1.0.0')`,
+      [`install-${suffix}`, storedPackage, orgId]);
     await assign(agentId, [alpha, gamma], "organization", orgId);
     await assign(shortId, [beta], "organization", orgId);
   }, 90_000);
@@ -684,5 +701,83 @@ describe.skipIf(!HAS_DB)("Which skills reach the model step", () => {
 
   it("The step rejects a failed skip read -7455", async () => {
     await expectFailedRead("run_recommendation_skips");
+  });
+
+  // Each source of the check on a chosen skill, made unreadable in turn. The
+  // skill is assigned to the workspace and installed in the extension store.
+  describe("a chosen skill of the installed store", () => {
+    const storedTemplate = randomUUID();
+    let root = "";
+    let priorRoot: string | undefined;
+    const manifestPath = () => join(root, "skill", storedPackage, storedDigest, "package.json");
+
+    beforeAll(async () => {
+      const { WORKSPACE_ASSIGNMENT_SCOPE } = await import("@/lib/agent-assigned-skills-store");
+      root = await mkdtemp(join(tmpdir(), "store-7455-"));
+      const slugDir = join(root, "skill", storedPackage);
+      await mkdir(join(slugDir, storedDigest, "skills", "pinned"), { recursive: true });
+      await writeFile(manifestPath(), storedManifest);
+      await writeFile(join(slugDir, storedDigest, "skills", "pinned", "SKILL.md"), "pinned");
+      await writeFile(join(slugDir, "current"), storedDigest);
+      priorRoot = process.env.CINATRA_EXTENSION_DATA_ROOT;
+      process.env.CINATRA_EXTENSION_DATA_ROOT = root;
+      const agent = "@test/stored-agent-7455";
+      await store.createAgentTemplate({
+        id: storedTemplate, orgId, name: "Stored notes", sourceNl: "Write notes", packageName: agent,
+        status: "active", compiledPlan: [], inputSchema: {}, approvalPolicy: { steps: [] },
+      });
+      await admin.query(`INSERT INTO "${schema}".agent_assigned_skills
+        (agent_package_name, skill_id, scope_kind, scope_id, "position", created_by)
+        VALUES ($1, $2, 'workspace', $3, 0, $4)`,
+        [agent, storedSkill, WORKSPACE_ASSIGNMENT_SCOPE.scopeId, userId]);
+    });
+
+    afterAll(async () => {
+      if (priorRoot === undefined) delete process.env.CINATRA_EXTENSION_DATA_ROOT;
+      else process.env.CINATRA_EXTENSION_DATA_ROOT = priorRoot;
+      await rm(root, { recursive: true, force: true });
+    });
+
+    const sources: Array<[string, () => Promise<() => Promise<unknown>>]> = [
+      ["assignment table", async () => {
+        await admin.query(`ALTER TABLE "${schema}".agent_assigned_skills RENAME TO unavailable`);
+        return () => admin.query(`ALTER TABLE "${schema}".unavailable RENAME TO agent_assigned_skills`);
+      }],
+      ["package manifest in the extension scan", async () => {
+        await writeFile(manifestPath(), storedManifest.slice(0, 12));
+        return () => writeFile(manifestPath(), storedManifest);
+      }],
+      ["folder of the installed store", async () => {
+        // A link to itself: the folder cannot be read, and it is not missing.
+        const folder = join(root, "skill");
+        await rename(folder, `${folder}.kept`);
+        await symlink("skill", folder);
+        return async () => {
+          await rm(folder);
+          await rename(`${folder}.kept`, folder);
+        };
+      }],
+    ];
+
+    it.each(sources)("An unreadable %s stops the step and keeps the choice -7455", async (_source, breakIt) => {
+      const runId = await newRun(storedTemplate);
+      expect(choices.replaceRunSelectedSkillRevisionsBeforeStart({
+        runId, scopeSkillIds: [storedSkill],
+        selections: [{
+          skillId: storedSkill, skillRevisionId: revision(storedSkill), selectionSource: "recommended_confirmed",
+        }],
+      })).toBe(true);
+      expect(injectedCatalogSkillIds(await step(runId))).toEqual([storedSkill]);
+      expect(await recordedByTheWorker(runId)).toEqual([storedSkill]);
+      const restore = await breakIt();
+      try {
+        await expect(step(runId)).rejects.toThrow("could not be read");
+        expect(await recordedByTheWorker(runId)).toEqual([storedSkill]);
+        expect(pins(runId)).toEqual([{ skillId: storedSkill, skillRevisionId: revision(storedSkill) }]);
+      } finally {
+        await restore();
+      }
+      expect(injectedCatalogSkillIds(await step(runId))).toEqual([storedSkill]);
+    });
   });
 });
