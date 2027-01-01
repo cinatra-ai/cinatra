@@ -1220,6 +1220,7 @@ describe("the values a bound outward call takes from the released decision (cina
     expect(consumptions()).toEqual([]);
   });
 
+  // red-first-pin: fills the address and the subject of each card's call from the list row of that card
   it("fills the address and the subject of each card's call from the list row of that card", async () => {
     const { boundRunActionRowValues } = await loadModule();
     const fromRow = { to: { input: "recipients", field: "email", key: "artifactId" },
