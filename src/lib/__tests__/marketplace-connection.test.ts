@@ -12,6 +12,7 @@ const db = vi.hoisted(() => ({
   rows: new Map<string, string>(),
   refuseWriteOf: null as string | null,
   failRelease: false,
+  afterRead: null as ((key: string) => void) | null,
   /** Runs before each token-bound write. */
   beforeWrite: null as ((key: string, value: unknown) => void) | null,
 }));
@@ -22,7 +23,11 @@ vi.mock("@/lib/database", () => ({
   readMetadataValueFromDatabase: (key: string, fallback: unknown) =>
     db.rows.has(key) ? JSON.parse(db.rows.get(key)!) : fallback,
   writeMetadataValueToDatabase: (key: string, value: unknown) => void db.rows.set(key, JSON.stringify(value)),
-  readRawMetadataStringFromDatabase: (key: string) => db.rows.get(key) ?? null,
+  readRawMetadataStringFromDatabase: (key: string) => {
+    const raw = db.rows.get(key) ?? null;
+    db.afterRead?.(key);
+    return raw;
+  },
   writeMetadataValueIfAbsentToDatabase: (key: string, value: unknown) => {
     if (db.rows.has(key)) return false;
     db.rows.set(key, JSON.stringify(value));
@@ -327,6 +332,7 @@ beforeEach(() => {
   db.refuseWriteOf = null;
   db.failRelease = false;
   db.beforeWrite = null;
+  db.afterRead = null;
   db.rows.clear();
   db.rows.set(
     IDENTITY_KEY,
@@ -789,6 +795,17 @@ describe("whoever writes holds the lease, and answers success only from its last
     expect(await disconnect()).toEqual(BUSY_END);
     expect(statuses()).toEqual(["ended", "active"]);
     expect(db.rows.get(CONNECTION_KEY)).toBe(theirs);
+  });
+
+  it("is asked after the row is read: a takeover meanwhile means no activation", async () => {
+    const reference = await start();
+    db.afterRead = (key) => {
+      if (key !== CONNECTION_KEY || !stored()?.pending) return;
+      db.afterRead = null;
+      takenOver();
+    };
+    expect((await arrive(reference)).outcome).toBe("busy");
+    expect(market.count("activate")).toBe(0);
   });
 
   it("a callback whose lease ran out in the middle writes nothing after another took over", async () => {

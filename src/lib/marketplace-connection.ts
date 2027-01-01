@@ -308,9 +308,10 @@ async function keysLeft(lease: Lease, keys: ConnectionKey[]): Promise<Connection
 
 /** Activates the stored key, if one waits. The new one then replaces the old. */
 async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> {
-  // Also between two tries: after a takeover the row is another operation's.
-  lease.assertHeld();
   const record = readStored();
+  // Asked after the read, right before the call. Also between two tries: after a
+  // takeover the row is another operation's.
+  lease.assertHeld();
   if (!record?.pending) return null;
   const { pending } = record;
   const answer = await activateConnection(openKey(pending));
