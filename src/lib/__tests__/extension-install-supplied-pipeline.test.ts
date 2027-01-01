@@ -11,7 +11,7 @@
  * supplied install against the same recording deps and require the two gate
  * sequences to be identical.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   installExtensionFromRegistry,
@@ -22,6 +22,13 @@ import {
   type SuppliedInstallPipelineDeps,
 } from "@/lib/extension-install-pipeline";
 import { makeTestSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
+
+// These installs come from a made-up store directory that has no package.json. The declared fields
+// of a connector read as none there; the category rule has its own tests (connector-category.test.ts).
+vi.mock("@/lib/extension-install-canonical-row-deps", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/extension-install-canonical-row-deps")>()),
+  readConnectorConnectionDeclarationFromStore: async () => null,
+}));
 
 const DIGEST = "a".repeat(64);
 const TARBALL = new TextEncoder().encode("supplied-tarball-bytes");

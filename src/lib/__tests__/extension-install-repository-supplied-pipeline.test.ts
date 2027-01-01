@@ -15,7 +15,7 @@
  * declared would not match the digest of what was materialized, and the pipeline
  * would refuse. It matching is the proof.
  */
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,6 +27,13 @@ import { previewRepositorySuppliedPackage } from "@cinatra-ai/skills/repository-
 import { buildNpmLayoutTarball } from "@/lib/supplied-package-tarball";
 import { makeTestSuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline-deps";
 import type { SuppliedInstallPipelineDeps } from "@/lib/extension-install-pipeline";
+
+// These installs come from a made-up store directory that has no package.json. The declared fields
+// of a connector read as none there; the category rule has its own tests (connector-category.test.ts).
+vi.mock("@/lib/extension-install-canonical-row-deps", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/extension-install-canonical-row-deps")>()),
+  readConnectorConnectionDeclarationFromStore: async () => null,
+}));
 
 const COMMIT = "9".repeat(40);
 const OTHER_COMMIT = "8".repeat(40);
