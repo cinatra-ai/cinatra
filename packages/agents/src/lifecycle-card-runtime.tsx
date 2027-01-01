@@ -43,9 +43,11 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactElement,
   type ReactNode,
 } from "react";
+import Link from "next/link";
 
 import {
   parseLifecycleResolveEnvelope,
@@ -1264,6 +1266,48 @@ export function useComposerFocusBinding(params: {
  */
 export function useLifecycleCardAuth(): LifecycleCardAuth | null {
   return useContext(LifecycleCardAuthContext);
+}
+
+/**
+ * LINK POLICY for the one conversation column (cinatra#2683, epic #2564 S8f).
+ *
+ * A link to an app page navigates IN PLACE on `/chat` and on the app's own
+ * pages. That is wrong in the widget: the same column and the same cards render
+ * inside `/embed/assistant`, an iframe on somebody else's site, where a
+ * same-tab navigation replaces the conversation with an app page inside a small
+ * panel. So the destination is unchanged and the TARGET adapts: there the page
+ * opens in a new tab, under the reader's own session.
+ *
+ * It keys off the host's own declaration, so the link policy cannot disagree
+ * with the credential policy. TRUE only where a valid broker credential says,
+ * positively, "this is the widget". The default is the opposite of the request
+ * guard's on purpose: a request sent with the wrong credential leaks, while a
+ * link's target defaulting to "new tab" would change first-party surfaces.
+ */
+export function useBrokerCredentialSurface(): boolean {
+  return useLifecycleCardAuth() !== null;
+}
+
+export type AppRouteLinkProps = Omit<ComponentProps<typeof Link>, "children"> & {
+  children: ReactNode;
+};
+
+/**
+ * A `next/link` to a FIRST-PARTY app route, with the host's link policy applied.
+ * Use it wherever the conversation column or one of its cards links into the
+ * app; a link that is already external keeps its own `target="_blank"`. It only
+ * ever widens a target: it never narrows one and never rewrites an address.
+ */
+export function AppRouteLink({ children, ...props }: AppRouteLinkProps) {
+  const brokered = useBrokerCredentialSurface();
+  return (
+    <Link
+      {...props}
+      {...(brokered ? { target: "_blank", rel: "noreferrer noopener" } : {})}
+    >
+      {children}
+    </Link>
+  );
 }
 
 /** The header the lifecycle routes select their widget branch on. */
