@@ -59,6 +59,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readOutwardStatement, readPrimitiveProvenance } from "@cinatra-ai/mcp-server/capability-plan";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { CONDITIONS } from "../helpers/served-connector-tool-statements";
+import { PLATFORM_FILLED_INPUTS } from "../../../../packages/extensions/check/src/agent-flow-inputs.mjs";
 import { shapeArtifactMaterializeInput } from "@/app/api/agents/passthrough/artifact-materialize-shaper";
 import { shapeArtifactMaterializeListInput } from "@/lib/artifacts/artifact-materialize-list-shaper";
 import { endPublishDecisionSuite } from "../../../../packages/agents/src/__tests__/__fixtures__/publish-decision-suite-teardown";
@@ -486,6 +487,9 @@ const SAMPLE_READS: Record<string, (words: string) => Values> = {
   }),
 };
 
+/** The tools whose input the route gives back as it is written; another tool's may be shaped on the way. */
+const GIVEN_BACK_AS_WRITTEN = new Set(["artifacts_get", "objects_save"]);
+
 /** The field of an input given back that the route writes the call's id over. */
 const writtenOver = (named: unknown) => typeof named === "string" ? named : "id";
 
@@ -516,17 +520,21 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
   const call = passedCall(part);
   if (call) {
     const { result_input_passthrough: echoes, result_id_field: saved } = dataOf(part);
-    // Where the route gives a step's input back, that settles every field but the id's, and but the review targets
-    // a connector's tool files.
-    if (echoes === true && output !== writtenOver(saved)
-      && !(call.tool === "extension_tool" && output === "reviewTargets")) {
-      const echoed = call.tool === "objects_save" ? call.input?.rawData : call.input;
-      if (echoed && typeof echoed === "object" && Object.hasOwn(echoed, output)) {
-        return render((echoed as Values)[output], handed(flow, part, words));
+    // Where the route gives a step's input back, that settles every field but the one it writes the call's id over.
+    if (echoes === true) {
+      if (!GIVEN_BACK_AS_WRITTEN.has(call.tool)) throw unread("an input the route may shape before it gives it back");
+      // The route writes the id the call answers there: a save answers one, a read of an artifact none.
+      if (output === writtenOver(saved)) {
+        if (call.tool === "artifacts_get") return null;
+      } else {
+        const echoed = call.tool === "objects_save" ? call.input?.rawData : call.input;
+        if (echoed && typeof echoed === "object" && Object.hasOwn(echoed, output)) {
+          return render((echoed as Values)[output], handed(flow, part, words));
+        }
+        const written = part.outputs?.find(p => p.title === output)?.default;
+        if (written === undefined) throw unread("an output the input given back does not contain");
+        return written;
       }
-      const written = part.outputs?.find(p => p.title === output)?.default;
-      if (written === undefined) throw unread("an output the input given back does not contain");
-      return written;
     }
   }
   const sample = SAMPLE_READS[call?.tool ?? ""]?.(words);
@@ -537,8 +545,8 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
   // A start step's inputs are what it hands on.
   const port = (part.component_type === "StartNode" && !own?.length ? part.inputs : own)?.find(p => p.title === output);
   // The start of a run takes what the flow itself writes as a default, an empty one too, as the compiler reads it; the
-  // copy on the start step does not decide. The host fills the run's own id.
-  const written = part.component_type === "StartNode" && output !== "cinatra_run_id"
+  // copy on the start step does not decide. The platform fills the run's own id, under either of its names.
+  const written = part.component_type === "StartNode" && !PLATFORM_FILLED_INPUTS.includes(output)
     ? flow.inputs?.find(p => p.title === output) : undefined;
   if (written && "default" in written) return written.default;
   if (!port) throw unread("an output the step does not declare");
@@ -607,6 +615,7 @@ function filed(t: Pick<Trial, "flow" | "rows" | "nodeId">, words: string): (Page
     if (!id || slot(item?.artifactId) !== id || !revision) throw unread;
     const from = feeding(read, id), at = feeding(read, revision);
     if (!from || !at || from.source !== at.source) throw unread;
+    if (passedCall(from.source)?.tool === "artifacts_get") throw unread;
     if (materializes(from.source) && (from.output !== "artifactId" || at.output !== "representationRevisionId")) {
       throw unread;
     }
@@ -933,15 +942,16 @@ it("takes the written default of a flow input from the flow, for the start of a 
     start: { component_type: "StartNode", inputs: [{ title: "mode", type: "string" },
       { title: "limit", type: "integer" }, { title: "note", type: "string" },
       { title: "drift", type: "string", default: "on the start step only" }, { title: "cinatra_run_id", type: "string" },
-      { title: "error", type: "string" }] },
+      { title: "error", type: "string" }, { title: "agent_run_id", type: "string" }] },
     read: { ...passing("note_read"), outputs: [{ title: "mode", type: "string" }] },
   });
   flow.inputs = [{ title: "mode", type: "string", default: "draft" }, { title: "limit", type: "integer", default: 5 },
     { title: "note", type: "string", default: "" }, { title: "drift", type: "string" },
-    { title: "cinatra_run_id", type: "string", default: "" }, { title: "error", type: "string", default: "none" }];
+    { title: "cinatra_run_id", type: "string", default: "" }, { title: "error", type: "string", default: "none" },
+    { title: "agent_run_id", type: "string", default: "" }];
   const at = (step: string, output: string) => made(flow, flow.$referenced_components[step]!, output, "w");
-  expect(["mode", "limit", "note", "drift", "cinatra_run_id", "error"].map(output => at("start", output)))
-    .toEqual(["draft", 5, "", "42", "42", "none"]);
+  expect(["mode", "limit", "note", "drift", "cinatra_run_id", "agent_run_id", "error"].map(output => at("start", output)))
+    .toEqual(["draft", 5, "", "42", "42", "42", "none"]);
   // A later step answers for itself, whatever a flow input of the same name holds.
   expect(at("read", "mode")).toBe("42");
 });
@@ -958,16 +968,17 @@ it("takes a field the route gives back from the step's own input, not from a sam
       [...text("mode", "reviewTargets", "ok", "gone"), { title: "kept", type: "string", default: "stays" }]),
     saved: echo("objects_save", { rawData: { senderName: "{{ mode }}" } }, { result_id_field: "campaignId" },
       text("senderName", "campaignId")),
-    named: echo("note_read", { id: "{{ id }}" }, {}, text("id")),
-    filed: echo("extension_tool", { reviewTargets: "written" }, {}, text("reviewTargets")),
+    named: echo("artifacts_get", { id: "{{ id }}" }, {}, text("id")),
+    shaped: echo("objects_update", { data: "{{ id }}" }, {}, text("data")),
     plain: { ...passing("note_read", { mode: "{{ mode }}" }), inputs: [{ title: "mode" }], outputs: text("mode") },
   }, [["form", "output", "gather", "mode"], ["form", "output", "saved", "mode"]]);
   const read = (step: string, output: string) => made(flow, flow.$referenced_components[step]!, output, "w");
   expect(["reviewTargets", "mode", "ok", "kept"].map(output => read("gather", output)))
-    .toEqual(['[{"artifactId": "a-7"}]', '"draft"', "42", "stays"]);
+    .toEqual(['[{"artifactId": "a-7"}]', '"draft"', null, "stays"]);
   expect(() => read("gather", "gone")).toThrow("an output the input given back does not contain");
   expect([read("saved", "senderName"), read("saved", "campaignId")]).toEqual(['"draft"', "42"]);
-  expect([read("named", "id"), read("filed", "reviewTargets"), read("plain", "mode")]).toEqual(["42", "42", "42"]);
+  expect([read("named", "id"), read("plain", "mode")]).toEqual([null, "42"]);
+  expect(() => read("shaped", "data")).toThrow("an input the route may shape before it gives it back");
 });
 
 it("keeps the ordinary item of an items row that no filing step fills, beside a filed one", () => {
@@ -1005,6 +1016,7 @@ it("follows a read back to the filing step only where the read gives that one it
       form: template('{"title": {{ x | tojson }}}', "a"),
       file,
       other: file,
+      again: passing("artifacts_get"),
       gather: { component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
         data: { tool: "artifacts_get", input, ...more } },
       publish: passing("note_send"),
@@ -1025,7 +1037,9 @@ it("follows a read back to the filing step only where the read gives that one it
     read({ artifactId: "{{ id }}", list: [item] }, undefined, ["other", "representationRevisionId"]),
     read({ artifactId: "{{ id }}", list: [item] }, undefined, undefined, ["file", "items"]),
     read({ artifactId: "{{ id }}", list: [item] }, { result_input_passthrough: true, result_id_field: "list" }),
-    read({ artifactId: "{{ id }}", id: [item] }, undefined, undefined, undefined, "id")]) {
+    read({ artifactId: "{{ id }}", id: [item] }, undefined, undefined, undefined, "id"),
+    read({ artifactId: "{{ id }}", list: [item] }, undefined, ["again", "representationRevisionId"],
+      ["again", "artifactId"])]) {
     expect(wrong).toThrow("the item is read in a form this test cannot read");
   }
 });
