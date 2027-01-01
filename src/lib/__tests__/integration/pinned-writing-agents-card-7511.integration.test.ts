@@ -30,8 +30,9 @@
  * product's lookup (`findPublishingAncestor`): it counts every entry of a
  * component registry, tells steps apart by their id, and follows no reference
  * written as a bare id, so a write reached only that way counts for no
- * publishing step. A step inside a publishing step that stands inside another too,
- * or whose id another step carries, is a failure.
+ * publishing step. An ApiNode inside a publishing step whose id another ApiNode
+ * carries, or that stands inside two top-level steps, is a failure, whatever it
+ * lists.
  *
  * Not read (next stages, cinatra#7511): what reaches a publishing step from the
  * steps above it, so no data edge, template or check program of a flow is read;
@@ -521,7 +522,11 @@ function withoutPayloads(value: unknown): unknown {
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, child]: [string, unknown]) => {
     if (key === "$referenced_components") {
-      return [key, Object.fromEntries(Object.entries(child as object).map(([n, entry]) => [n, withoutPayloads(entry)]))];
+      // A component that writes no id is read under its registry key, so the tools it lists are not lost.
+      return [key, Object.fromEntries(Object.entries(child as object).map(([name, entry]) => {
+        const copy = withoutPayloads(entry) as { id?: unknown };
+        return [name, copy.id ? copy : { ...copy, id: name }];
+      }))];
     }
     if ((NESTING_KEYS as readonly string[]).includes(key)) return [key, withoutPayloads(child)];
     if (key === "data" && child && typeof child === "object") return [key, { tool: (child as { tool?: unknown }).tool }];
@@ -659,17 +664,23 @@ async function tryEach(where: string, writes: Call[], attempt: (call: Call) => P
 /** What the steps inside one publishing step of a flow name, as the product's readers find them. */
 function insideStep(flow: Flow, nodeId: string, { tools: named, withoutList }: { tools: Call[]; withoutList: string[] },
   builtins: Set<string>) {
-  // The product's lookup, over this publishing step alone: also a step that stands inside another top-level step too, or whose
-  // id another step carries, is judged here. The product answers no publishing step for such a one and refuses its call.
+  // The product's lookup, over this publishing step alone: also a step that stands inside another top-level step too, or
+  // whose id another step carries, is judged here.
   const within = (document: object, stepId: string) => {
     const parent = invariants.findPublishingAncestor(document, stepId);
     return parent.kind === "resolved" && parent.nodeId === nodeId;
   };
   const alone = { ...flow, nodes: [{ $component_ref: nodeId }] };
   const read = stepsInside(named, withoutList, stepId => within(alone, stepId), builtins);
-  const shared = [...new Set([...named.map(call => call.stepId), ...withoutList])]
-    .filter(id => within(alone, id) && invariants.findPublishingAncestor(flow, id).kind === "ambiguous")
-    .map(id => `contains ${id}, which stands inside another step too, so the product refuses its call`);
+  // Every ApiNode is asked, whatever it lists: also one with an empty list, and one of two that carry one id.
+  const carriers = new Map<string, Set<object>>();
+  invariants.forEachRunStep(flow, ({ node, id }) => {
+    if (id && node.component_type === "ApiNode") carriers.set(id, (carriers.get(id) ?? new Set<object>()).add(node));
+  });
+  const shared = [...carriers]
+    .filter(([id, steps]) => within(alone, id) &&
+      (steps.size > 1 || invariants.findPublishingAncestor(flow, id).kind === "ambiguous"))
+    .map(([id]) => `contains ${id}, which this test cannot judge: another step carries the id, or it stands inside two`);
   return { listed: read.listed, unjudged: [...read.unjudged, ...shared] };
 }
 
@@ -704,17 +715,24 @@ it("judges every step inside a publishing step, and no built-in tool of a model 
   // A step that two publishing steps share is judged at each of them.
   const within = () => ({ component_type: "FlowNode", metadata: { cinatra: { publishes: true } }, subflow: {
     component_type: "Flow", nodes: [{ $component_ref: "common" }] } }) as unknown as Part;
-  const shared = madeUpFlow({ first: within(), second: within(), common: model("common") as unknown as Part });
-  shared.nodes = shared.nodes!.filter(node => (node as { $component_ref: string }).$component_ref !== "common");
-  const twice = (id: string) => `contains ${id}, which stands inside another step too, so the product refuses its call`;
-  // Nor does a step whose id another step carries count as one publishing step's own.
+  const twice = (id: string) =>
+    `contains ${id}, which this test cannot judge: another step carries the id, or it stands inside two`;
+  // Nor does a step whose id another step carries count as one publishing step's own, inside two or inside one.
   const own = (tool: string) => ({ ...within(), subflow: { component_type: "Flow", nodes: [{ $component_ref: "execute" }],
     $referenced_components: { execute: { ...passing(tool), id: "execute" } } } }) as unknown as Part;
   const twins = madeUpFlow({ first: own("note_send"), second: own("note_read") });
+  const both = madeUpFlow({ publish: { ...within(), subflow: { component_type: "Flow",
+    nodes: [{ $component_ref: "left" }, { $component_ref: "right" }], $referenced_components: {
+      left: { ...own("note_send"), id: "left" }, right: { ...own("note_send"), id: "right" } } } } as unknown as Part });
+  expect(insideStep(both, "publish", namedIn(both), new Set()).unjudged).toEqual([twice("execute")]);
   for (const publishing of ["first", "second"]) {
-    expect(insideStep(shared, publishing, namedIn(shared), new Set()).unjudged, publishing)
-      .toEqual(["contains common, a model step without a tool list", twice("common")]);
     expect(insideStep(twins, publishing, namedIn(twins), new Set()).unjudged, publishing).toEqual([twice("execute")]);
+    for (const list of [undefined, []]) {
+      const shared = madeUpFlow({ first: within(), second: within(), common: model("common", list) as unknown as Part });
+      shared.nodes = shared.nodes!.filter(node => (node as { $component_ref: string }).$component_ref !== "common");
+      expect(insideStep(shared, publishing, namedIn(shared), new Set()).unjudged, publishing)
+        .toEqual([...(list ? [] : ["contains common, a model step without a tool list"]), twice("common")]);
+    }
   }
 });
 
@@ -809,6 +827,9 @@ it("takes an agent for a writer by a declared step, by a named tool, or by its r
   const declared = { ...passing("note_read"), metadata: { cinatra: { publishes: true } } } as Part;
   expect(why({ send: declared })).toEqual(["publishes at send"]);
   expect(why({ send: passing("note_send") })).toEqual(["send names outward tool note_send"]);
+  const unnamed = { id: undefined, component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: {},
+    metadata: { cinatra: { tools: ["note_send"] } } } as unknown as Part;
+  expect(why({ send: unnamed })).toEqual(["send names outward tool note_send"]);
   expect(why({ review })).toEqual([`reviews artifacts and requires outward connector ${connector}`]);
   for (const pkg of [needing("required"), { cinatra: { agentDependencies: { [connector]: "^1" } } }]) {
     expect(why({ review }, pkg)).toEqual([`reviews artifacts and requires outward connector ${connector}`]);
