@@ -14,6 +14,8 @@ const db = vi.hoisted(() => ({
   failRelease: false,
   afterRead: null as ((key: string) => void) | null,
   afterWrite: null as ((key: string) => void) | null,
+  /** Runs each time an operation has just taken the lease. */
+  onLeaseTaken: null as (() => void) | null,
   /** Runs before each token-bound write. */
   beforeWrite: null as ((key: string, value: unknown) => void) | null,
 }));
@@ -32,6 +34,7 @@ vi.mock("@/lib/database", () => ({
   writeMetadataValueIfAbsentToDatabase: (key: string, value: unknown) => {
     if (db.rows.has(key)) return false;
     db.rows.set(key, JSON.stringify(value));
+    if ((value as { token?: unknown } | null)?.token) db.onLeaseTaken?.();
     return true;
   },
   writeMetadataValueIfGuardTokenHeldToDatabase: (key: string, value: unknown, guard: string, token: string) => {
@@ -46,6 +49,7 @@ vi.mock("@/lib/database", () => ({
     if (db.failRelease && (value as { token?: unknown }).token === null) throw new Error("connection lost");
     if (db.rows.get(key) !== expected) return false;
     db.rows.set(key, JSON.stringify(value));
+    if ((value as { token?: unknown }).token) db.onLeaseTaken?.();
     return true;
   },
 }));
@@ -114,6 +118,9 @@ const market = {
   /** Runs once while the next end of a connection is on its way. */
   duringEnd: null as (() => Promise<unknown>) | null,
 
+  /** Runs when a call arrives. */
+  onCall: null as (() => void) | null,
+
   /** What a hook threw: the client would take it for a lost answer. */
   failures: [] as unknown[],
 
@@ -123,6 +130,7 @@ const market = {
 
   reset() {
     this.failures = [];
+    this.onCall = null;
     this.duringEnd = null;
     this.duringActivate = null;
     this.duringToken = null;
@@ -158,6 +166,7 @@ const market = {
     if (!route) return error(404, "rest_no_route");
     const authorization = (init.headers as Record<string, string>).Authorization;
     this.calls.push({ route, url, authorization, redirect: init.redirect });
+    this.onCall?.();
     const fault = this.faults[route]?.shift();
     if (fault === "lost-before") throw new TypeError("fetch failed");
     if (fault && fault !== "lost-after") {
@@ -355,6 +364,7 @@ beforeEach(() => {
   db.failRelease = false;
   db.beforeWrite = null;
   db.afterRead = null;
+  db.onLeaseTaken = null;
   db.afterWrite = null;
   db.rows.clear();
   db.rows.set(
@@ -822,40 +832,6 @@ describe("whoever writes holds the lease, and answers success only from its last
     expect(await startAnswer()).toEqual([409, { reason: "busy" }]);
   });
 
-  it("an end that stalls and is taken over ends no further key and says no success", async () => {
-    await connect();
-    market.faults.activate = ["lost-before"];
-    await connect();
-    market.duringEnd = async () => {
-      runOut();
-      expect((await refresh()).status).toBe("not_connected");
-    };
-    expect(await disconnect()).toEqual(BUSY_END);
-    expect(statuses()).toEqual(["ended", "ended"]);
-    // One by the end before it stalled, two by the refresh, none afterwards.
-    expect(market.count("end")).toBe(3);
-    expect(market.count("activate")).toBe(2);
-  });
-
-  it("a callback that lost its lease during the exchange leaves the new key to expire", async () => {
-    market.duringToken = async () => takenOver();
-    expect((await connect()).outcome).toBe("busy");
-    expect(market.count("end")).toBe(0);
-    expect(market.count("activate")).toBe(0);
-    expect(holdsNoKey()).toBe(true);
-  });
-
-  it("is asked after the row is read: a takeover meanwhile means no activation", async () => {
-    const reference = await start();
-    db.afterRead = (key) => {
-      if (key !== CONNECTION_KEY || !stored()?.pending) return;
-      db.afterRead = null;
-      takenOver();
-    };
-    expect((await arrive(reference)).outcome).toBe("busy");
-    expect(market.count("activate")).toBe(0);
-  });
-
   it("a callback whose lease ran out in the middle writes nothing after another took over", async () => {
     let theirs: string | undefined;
     market.faults.activate = ["lost-after"];
@@ -967,6 +943,96 @@ it("activates the same key again after a write of the active one was refused", a
   expect((await refresh()).status).toBe("connected");
   expect(market.count("activate")).toBe(2);
   expect(statuses()).toEqual(["active"]);
+});
+
+describe("no call to the marketplace after the lease is lost", () => {
+  const takeOver = () => db.rows.set(LEASE_KEY, JSON.stringify({ token: "another", until: Date.now() + 60_000 }));
+
+  /** An active connection, and a request of another account the browser is about to arrive for. */
+  async function replacing() {
+    await connect();
+    market.account = "account-2";
+    return start();
+  }
+
+  /** Each operation: its state is made, then it is run. `calls` is what it asks when nobody takes over. */
+  const operations: Record<string, { calls: Route[]; prepare: () => Promise<() => Promise<boolean>> }> = {
+    "a start": {
+      calls: ["request"],
+      prepare: async () => async () => (await startAnswer())[0] === 409,
+    },
+    "a callback": {
+      calls: ["token", "activate", "end"],
+      prepare: async () => {
+        const reference = await replacing();
+        return async () => (await arrive(reference)).outcome === "busy";
+      },
+    },
+    "a callback that cannot store the key": {
+      calls: ["token", "end"],
+      prepare: async () => {
+        const reference = await start();
+        db.refuseWriteOf = CONNECTION_KEY;
+        return async () => (await arrive(reference)).outcome === "busy";
+      },
+    },
+    "a refresh with a waiting key": {
+      calls: ["activate", "show", "end"],
+      prepare: async () => {
+        const reference = await replacing();
+        market.faults.activate = ["lost-before"];
+        await arrive(reference);
+        return async () => (await refreshAnswer())[0] === 409;
+      },
+    },
+    "a refresh whose activation stays unanswered": {
+      calls: ["activate", "show"],
+      prepare: async () => {
+        const reference = await replacing();
+        market.faults.activate = ["lost-before"];
+        await arrive(reference);
+        market.faults.activate = ["lost-before"];
+        return async () => (await refreshAnswer())[0] === 409;
+      },
+    },
+    "a refresh of an active connection": {
+      calls: ["show"],
+      prepare: async () => {
+        await connect();
+        return async () => (await refreshAnswer())[0] === 409;
+      },
+    },
+    "an end": {
+      calls: ["end", "end"],
+      prepare: async () => {
+        const reference = await replacing();
+        market.faults.activate = ["lost-before"];
+        await arrive(reference);
+        return async () => String((await disconnect()).reason) === "busy";
+      },
+    },
+  };
+
+  /** `lost`: the number of the call before which the lease is lost; one more than there are calls: never. */
+  const table = Object.entries(operations).flatMap(([operation, { calls }]) =>
+    [...calls, null].map((route, index) => ({ operation, lost: index + 1, route: route ?? "none" })),
+  );
+
+  it.each(table)("$operation, lease lost before call $lost ($route)", async ({ operation, lost }) => {
+    const { calls, prepare } = operations[operation];
+    const run = await prepare();
+    const before = market.calls.length;
+    const asked = () => market.calls.slice(before).map((call) => call.route);
+    if (lost === 1) db.onLeaseTaken = takeOver;
+    market.onCall = () => {
+      if (lost <= calls.length && asked().length === lost - 1) takeOver();
+    };
+    const busy = await run();
+    db.onLeaseTaken = null;
+    db.refuseWriteOf = null;
+    expect(asked()).toEqual(calls.slice(0, lost - 1));
+    expect(busy).toBe(lost <= calls.length);
+  });
 });
 
 describe("a key is opened only for the marketplace that issued it", () => {

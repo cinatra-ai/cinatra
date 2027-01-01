@@ -185,15 +185,14 @@ async function startAlone(lease: Lease, admin: ConnectingAdmin): Promise<StartAn
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const name = (identity.instanceDisplayName || identity.instanceNamespace).replace(/\p{C}|\p{Zl}|\p{Zp}/gu, "");
-  lease.assertHeld();
-  const answer = await requestConnection({
+  const answer = await ask(lease, () => requestConnection({
     instance_id: identity.instanceId,
     instance_name: Array.from(name).slice(0, 190).join(""),
     namespace: `@${identity.instanceNamespace}`,
     return_address: returnAddress(),
     state,
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-  });
+  }));
   if (!answer.ok) return { ok: false, reason: failureWord(answer) };
   const started: StartedRequest = {
     ...admin,
@@ -243,19 +242,19 @@ async function completeAlone(lease: Lease, admin: ConnectingAdmin, answer: Callb
   lease.write(REQUEST_KEY, null);
   if (answer.error !== null || !answer.code) return "refused";
 
-  const exchanged = await exchangeConnectionCode({
-    code: answer.code,
+  const { code } = answer;
+  const exchanged = await ask(lease, () => exchangeConnectionCode({
+    code,
     code_verifier: started.verifier,
     return_address: returnAddress(),
     instance_id: started.instanceId,
-  });
+  }));
   if (!exchanged.ok) return exchanged.code === "invalid_grant" && exchanged.status === 400 ? "invalid_grant" : failureWord(exchanged);
 
   if (!storePendingKey(lease, exchanged.data)) {
     // Not stored: never activated. The old connection stays as it is. A key that
     // is not stored cannot be listed, so its one try to end it is here.
-    lease.assertHeld();
-    await endConnection(exchanged.data.key);
+    await ask(lease, () => endConnection(exchanged.data.key));
     return "not_stored";
   }
   const outcome = await activatePendingKey(lease);
@@ -303,12 +302,23 @@ function isOver(answer: MarketplaceAnswer<unknown>): boolean {
   return answer.ok || OVER[answer.code] === answer.status;
 }
 
-async function tryEnd(stored: ConnectionKey): Promise<boolean> {
+/**
+ * The one door to the marketplace: every call of an operation goes through
+ * here. The lease is asked first; when it is lost the operation ends as busy.
+ */
+async function ask<T>(lease: Lease, call: () => Promise<T>): Promise<T> {
+  lease.assertHeld();
+  return call();
+}
+
+async function tryEnd(lease: Lease, stored: ConnectionKey): Promise<boolean> {
+  let key: string;
   try {
-    return isOver(await endConnection(openKey(stored)));
+    key = openKey(stored);
   } catch {
     return false;
   }
+  return isOver(await ask(lease, () => endConnection(key)));
 }
 
 /**
@@ -320,8 +330,7 @@ async function endListedKeys(lease: Lease): Promise<number> {
   if (!record?.replaced.length) return 0;
   const left: ConnectionKey[] = [];
   for (const stored of record.replaced) {
-    lease.assertHeld();
-    if (!(await tryEnd(stored))) left.push(stored);
+    if (!(await tryEnd(lease, stored))) left.push(stored);
   }
   if (left.length < record.replaced.length) lease.write(CONNECTION_KEY, { ...record, replaced: left });
   return left.length;
@@ -330,12 +339,9 @@ async function endListedKeys(lease: Lease): Promise<number> {
 /** Activates the stored key, if one waits. The new one then replaces the old. */
 async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> {
   const record = readStored();
-  // Asked after the read, right before the call: after a takeover the row is
-  // another operation's.
-  lease.assertHeld();
   if (!record?.pending) return null;
   const { pending } = record;
-  const answer = await activateConnection(openKey(pending));
+  const answer = await ask(lease, () => activateConnection(openKey(pending)));
   if (!answer.ok) {
     if (isStaff(answer)) {
       // Refused: written down as one to be ended, so it never waits again.
@@ -404,7 +410,8 @@ async function refreshAlone(lease: Lease): Promise<MarketplaceConnectionStatus> 
 async function readActive(lease: Lease): Promise<"connected" | "unreachable" | "staff_account"> {
   const record = readStored();
   if (!record?.active) return "connected";
-  const answer = await readConnection(openKey(record.active));
+  const { active } = record;
+  const answer = await ask(lease, () => readConnection(openKey(active)));
   if (!answer.ok && !isOver(answer)) {
     // Not reached, or refused while the account is staff: the key stays.
     return isStaff(answer) ? "staff_account" : "unreachable";
