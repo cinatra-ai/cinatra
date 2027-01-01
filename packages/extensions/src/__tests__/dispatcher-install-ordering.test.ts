@@ -581,7 +581,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     // did NOT throw and did NOT create a placeholder row or fire the activate hook.
     await expect(
       extensionRegistry.install("workflow", makeRef("@v/wf-store-down"), orgActor),
-    ).resolves.toMatchObject({ state: "not-checked" });
+    ).resolves.toEqual({ state: "not-checked", sentence: expect.any(String) });
     expect(handler.install).toHaveBeenCalledTimes(1);
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(fireExtensionActivate).not.toHaveBeenCalled();
@@ -687,7 +687,7 @@ describe("dispatcher host-install ordering + rollback", () => {
     fireExtensionActivate.mockResolvedValueOnce({ finalized: true, activated: true });
     await expect(
       extensionRegistry.install("connector", makeRef("@v/retry-connector"), orgActor),
-    ).resolves.toMatchObject({ state: "not-checked" });
+    ).resolves.toEqual({ state: "not-checked", sentence: expect.any(String) });
 
     // The hook fired again on the retry (so the package hot-activated without a
     // restart), no SECOND row was created (still exactly one create from step 1),

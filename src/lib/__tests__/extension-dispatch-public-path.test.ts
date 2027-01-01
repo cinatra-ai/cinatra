@@ -413,7 +413,7 @@ describe("public dispatch — connector model-B reachable / bundled-react requir
 
     await expect(
       extensionRegistry.install("connector", ref("@v/schema-connector"), orgActor),
-    ).resolves.toMatchObject({ state: "not-checked" });
+    ).resolves.toEqual({ state: "not-checked", sentence: expect.any(String) });
     expect(rows.filter((r) => r.packageName === "@v/schema-connector")[0].source?.integrity).toBe("sha512-real");
   });
 
