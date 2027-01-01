@@ -629,6 +629,14 @@ export async function reportComesAfterStop(runId: string, leg: number, executor:
   return rowsOf(found).length > 0;
 }
 
+/** cinatra#6469: whether one of these decisions was recorded and the run still waits at it. */
+export async function stopStandsRecorded(runId: string, decisionIds: readonly string[]): Promise<boolean> {
+  const d = agentRunPublishDecisions;
+  const found = await db.select({ id: d.id }).from(d).innerJoin(agentRuns, eq(agentRuns.id, d.runId))
+    .where(and(eq(d.runId, runId), inArray(d.id, [...decisionIds]), eq(d.status, "parked"), eq(agentRuns.status, "pending_approval"))).limit(1);
+  return found.length > 0;
+}
+
 /** The newest decision of the run's current attempt still waiting for an answer. */
 export async function readOpenDecisionForRun(runId: string): Promise<PublishDecisionRow | null> {
   const [row] = await db
