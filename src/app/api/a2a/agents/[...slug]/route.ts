@@ -1,6 +1,7 @@
 import "server-only";
 import { NextResponse } from "next/server";
 import { Agent as UndiciAgent, fetch as undiciFetch } from "undici";
+import { TEST_RUN_REFUSED, TEST_RUN_REFUSED_SENTENCE, isTestAgentRun } from "@/lib/authz/test-agent-run";
 import { isAuthorizedBridgeRequest } from "@/lib/wayflow-bridge-auth";
 import {
   resolveWayflowUrl,
@@ -83,6 +84,16 @@ const MAX_INBOUND_BODY_BYTES = 1_000_000;
 // in the background until the socket closes, but produces no further effect).
 const INBOUND_BODY_TIMEOUT_MS = 60_000;
 
+async function callingRunId(contextId: string | null): Promise<string | null> {
+  if (!contextId) return null;
+  try {
+    const { readAgentRunByContextId } = await import("@cinatra-ai/agents");
+    return (await readAgentRunByContextId(contextId))?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ slug: string[] }> },
@@ -153,6 +164,17 @@ export async function POST(
     throw err;
   } finally {
     if (inboundTimer !== undefined) clearTimeout(inboundTimer);
+  }
+
+  // cinatra#6310: the other agent's calls do not come back on the calling run's
+  // frame, so a test run calls no other agent here. The flow runtime sends the
+  // calling task's context id; a call that names no run is refused as well.
+  const caller = await callingRunId(req.headers.get("x-cinatra-a2a-context-id"));
+  if (caller === null) {
+    return NextResponse.json({ error: "The run that makes this call could not be found.", code: "calling_run_unknown" }, { status: 403 });
+  }
+  if (await isTestAgentRun(caller)) {
+    return NextResponse.json({ error: TEST_RUN_REFUSED_SENTENCE, code: TEST_RUN_REFUSED }, { status: 403 });
   }
 
   // Forward an allowlisted set of

@@ -102,7 +102,7 @@ const taskOf = (run: Seeded) => `task-${run.runId}`;
 
 /** `attempt`: the one the runtime signs, null for a signature over no attempt. `sent`: the attempt the dispatch named, in place of the run's.
  *  `resumed`: the answer belongs to no first dispatch. `says`: the attestation in place of the one the runtime signs. `bent`: what is done to the whole answer. */
-type Stop = { resumed?: boolean; /** The count of retries at the dispatch, in place of the run's. */ retries?: number; /** The run as its dispatch read it. */ row?: AgentRunRecord; leg?: number; key?: string; step?: string; task?: string; context?: string; attempt?: string | null; sent?: string; says?: string; state?: string; bent?: (task: Report, run: Seeded) => void };
+type Stop = { resumed?: boolean; /** The count of retries at the dispatch, in place of the run's. */ retries?: number; /** The run as its dispatch read it. */ row?: AgentRunRecord; leg?: number; key?: string; step?: string; task?: string; context?: string; attempt?: string | null; sent?: string; says?: string; state?: string; bent?: (task: Report, run: Seeded) => void; /** What the handler tells its caller of the stop. */ became?: string[] };
 /** The answer of the runtime, for a test that takes a part of it away or changes it. */
 type Report = { id?: unknown; contextId?: unknown; status: { state?: string; message?: unknown }; history?: Array<{ role?: string; parts: unknown[]; metadata?: Record<string, unknown> & { cinatra_gate_node?: unknown } }> };
 
@@ -128,7 +128,7 @@ async function stopAfterStep(run: Seeded, over: Stop = {}): Promise<void> {
     runId: run.runId, authority: AUTHORITY, fromStatus: "running", leg: "leg" in over ? over.leg : 1, attemptGeneration: over.resumed ? undefined : retries,
     attemptId: "sent" in over ? over.sent : over.retries === undefined ? run.attemptId : run.first,
     run: { ...(over.row ?? (await store.readAgentRunById(run.runId))!), resetGeneration: retries },
-    task: report as never,
+    task: report as never, onStopForHeldCalls: (became) => { over.became?.push(became); },
   });
 }
 
@@ -671,11 +671,10 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     await refused(wrong, { says: "h1:" }, UNVERIFIED);
   });
 
-  it("an answer with the claim of the stop that names no count of retries, as no answer but a first dispatch's does, is no stop yet: it goes the ordinary way, with no decision", async () => {
+  it("the answer to a resume, which names no count of retries, records the stop as the answer to a first dispatch does", async () => {
     const run = await seedRun();
-    await leaveCall(run);
-    await stopAfterStep(run, { resumed: true });
-    expect([(await runRow(run))?.status, await decisionsOf(run)]).toEqual(["pending_approval", []]);
+    const id = await leaveCall(run);
+    await recorded(run, { resumed: true }, [id]);
   });
 
   it("the decision that is written last is the newest, also when the transaction of the stop began before the other decision", async () => {
@@ -700,16 +699,21 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
   });
 
   /**
-   * Starts `reports` while another session holds the run row by `lock`, waits until Postgres shows that many sessions
-   * waiting for that session, does `before` in it and commits. The move of the stop is the first write of a report.
+   * Starts `reports` while another session holds the run row by `lock`, waits until Postgres shows each of them waiting for
+   * that session, does `before` in it and commits. The move of the stop is the first write of a report.
+   * Counted are only the connections the reports took. Test files that run beside this one can wait behind a report too: a
+   * schema with foreign keys to `public.organization` is set up or dropped under a lock on that table, which a report reads.
    */
-  async function whileTheRunIsLocked(run: Seeded, lock: "UPDATE" | "SHARE", reports: Array<() => Promise<void>>, before: (holder: Client) => Promise<void> = async () => {}, whileTheyWait: (holder: Client) => Promise<void> = async () => {}) {
+  async function whileTheRunIsLocked(run: Seeded, lock: "UPDATE" | "SHARE", reports: Array<() => Promise<void>>, before: (holder: Client) => Promise<void> = async () => {}, whileTheyWait: (holder: Client, own: number[]) => Promise<void> = async () => {}) {
     const holder = new Client({ connectionString: DB_URL });
     await holder.connect();
+    const own = new Set<number>();
+    const taken = (connection: unknown) => void own.add((connection as { processID: number }).processID);
     try {
       await holder.query("BEGIN");
       await holder.query(`SELECT id FROM ${T("agent_runs")} WHERE id = $1 AND status = 'running' FOR ${lock}`, [run.runId]);
       await before(holder);
+      dbMod.agentBuilderPool.on("acquire", taken);
       const running = Promise.all(reports.map((report) => report()));
       const { pid } = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0] as { pid: number };
       // The second waiter queues behind the first one, so the sessions are followed along the chain of blockers.
@@ -718,13 +722,14 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
           `WITH RECURSIVE waiting AS (
              SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))
              UNION SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid)) WHERE a.wait_event_type = 'Lock')
-           SELECT pid FROM waiting`, [pid]);
+           SELECT pid FROM waiting WHERE pid = ANY($2)`, [pid, [...own]]);
         expect(rows).toHaveLength(reports.length);
       }, { timeout: 20_000, interval: 20 });
-      await whileTheyWait(holder);
+      await whileTheyWait(holder, [...own]);
       await holder.query("COMMIT");
       await running;
     } finally {
+      dbMod.agentBuilderPool.off("acquire", taken);
       await holder.end();
     }
   }
@@ -749,6 +754,27 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     expect(await runRow(run)).toMatchObject({ status: "pending_approval", error: null });
     expect((await decisionsOf(run)).map((row) => [row.status, row.surfaced_values, row.held_calls_leg])).toEqual([["parked", JSON.stringify({ stepId: STEP, heldCallIds: [id] }), 1]]);
     expect(await callRow(id)).toMatchObject({ status: "pending" });
+  });
+
+  it("stops once when two reports of its stop are at the move at the same time, also while two sessions of others wait behind the same lock", async () => {
+    const run = await seedRun();
+    const id = await leaveCall(run);
+    const others = [new Client({ connectionString: DB_URL }), new Client({ connectionString: DB_URL })];
+    const waiting = async (pids: number[]) => (await admin.query("SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND pid = ANY($1)", [pids])).rows;
+    let theirs: Promise<unknown> | undefined;
+    try {
+      await Promise.all(others.map((other) => other.connect()));
+      const pids = await Promise.all(others.map(async (other) => (await other.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number));
+      await whileTheRunIsLocked(run, "UPDATE", [() => stopAfterStep(run), () => stopAfterStep(run)], async () => {
+        theirs = Promise.all(others.map((other) => other.query(`SELECT id FROM ${T("agent_runs")} WHERE id = $1 FOR UPDATE`, [run.runId])));
+        await vi.waitFor(async () => expect(await waiting(pids)).toHaveLength(2), { timeout: 20_000, interval: 20 });
+      }, async (_holder, own) => expect(await waiting(own), "both reports wait, not only the others").toHaveLength(2));
+      await theirs;
+    } finally {
+      await Promise.all(others.map((other) => other.end()));
+    }
+    expect(await runRow(run)).toMatchObject({ status: "pending_approval", error: null });
+    expect((await decisionsOf(run)).map((row) => [row.status, row.surfaced_values, row.held_calls_leg])).toEqual([["parked", JSON.stringify({ stepId: STEP, heldCallIds: [id] }), 1]]);
   });
 
   // The report has begun and stands right before its move; then another one is recorded, a person acts or a retry sets the run back.
@@ -996,19 +1022,32 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     expect(waitsTold(run)).toHaveLength(1);
     const read = vi.spyOn(decisions, "stopStandsRecorded");
     await later(job);
-    expect([await Promise.all(read.mock.results.map((result) => result.value)), waitsTold(run).length]).toEqual([[false], 1]);
+    expect([await Promise.all(read.mock.results.map((result) => result.value)), waitsTold(run).length]).toEqual([[null], 1]);
   });
-  it("a stop stands recorded only while the run waits and its own decision is open", async () => {
+  it("a stop of its own is told apart: the run waits at it, it is answered or left, or it was never recorded", async () => {
     const run = await seedRun();
     await waits(run);
     const ids = (await decisionsOf(run)).map((decision) => decision.id as string);
     const stands = (of = ids) => decisions.stopStandsRecorded(run.runId, of);
-    expect([ids.length, await stands(), await stands(["another-decision"])]).toEqual([1, true, false]);
+    expect([ids.length, await stands(), await stands(["another-decision"])]).toEqual([1, "waits", null]);
     await setRun(run, "status = 'running'");
-    expect(await stands()).toBe(false);
+    expect(await stands()).toBe("left");
     await setRun(run, "status = 'pending_approval'");
     await admin.query(`UPDATE ${T("agent_run_publish_decisions")} SET status = 'released', decided_by = $2, decided_at = now() WHERE run_id = $1`, [run.runId, USER]);
-    expect(await stands()).toBe(false);
+    expect(await stands()).toBe("left");
+  });
+  it.each<[string, string[], (run: Seeded) => Promise<unknown>, Stop]>([
+    ["is recorded", ["recorded"], async () => {}, {}],
+    ["cannot be verified", ["failed"], async () => {}, { says: "h1:" }],
+    ["cannot be verified and the work of the run needs a review first", ["failed"], producedJustNow, { says: "h1:" }],
+    ["was recorded by another report", ["late"], async (run) => { await stopAfterStep(run); }, {}],
+  ])("the handler says what became of a stop that %s", async (_what, told, before, over) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await before(run);
+    const became: string[] = [];
+    await stopAfterStep(run, { ...over, became });
+    expect(became).toEqual(told);
   });
   it.each<[string, (run: Seeded) => Promise<unknown>, number]>([
     ["another report records the stop before the second try: only that one tells it", stopAfterStep, 1],
@@ -1019,7 +1058,10 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     const writes = writesEnd(told ? "taken back" : "made, and not confirmed");
     const between: Array<Promise<unknown>> = [];
     vi.spyOn(console, "warn").mockImplementation((text: unknown) => { if (String(text).includes("could not be written, attempt 1")) between.push(goOn(run)); });
-    await stopAfterStep(run);
+    const became: string[] = [];
+    await stopAfterStep(run, { became });
+    // A decision of its own that was answered meanwhile was recorded; one that was taken back never was.
+    expect(became).toEqual([told ? "late" : "recorded"]);
     expect([between.length, writes.mock.calls.length > 1]).toEqual([1, true]);
     await between[0];
     expect(waitsTold(run)).toHaveLength(told);

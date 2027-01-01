@@ -168,7 +168,7 @@ describe("runtime-invariant validator — list_bind passthrough steps (cinatra#5
 
 describe("readListBindInput — the one grammar (cinatra#5278)", () => {
   async function load() {
-    const mod = await import("../list-bind-grammar").catch(() => null);
+    const mod = await import("../../../extensions/check/src/list-bind-grammar.mjs").catch(() => null);
     expect(mod, "the module ../list-bind-grammar exists").not.toBeNull();
     return mod!;
   }
