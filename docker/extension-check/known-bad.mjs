@@ -22,6 +22,10 @@
 // The time then does not depend on the list: measured on the list of 2027-01-01, the worst cases
 // take under half a second. A file or an entry that cannot be read is counted
 // as "not compared" too.
+//
+// What a finding costs, the search of its texts for a token, is bounded as well: no more list
+// findings are built than the answer can carry (BUILT_LIMIT). Further matches are counted
+// without a search, and the answer says how many findings are left out, as an error.
 
 import { readFileSync, statSync } from "node:fs";
 import semver from "semver";
@@ -34,6 +38,8 @@ const LOCKS = new Set(["npm-shrinkwrap.json", "package-lock.json"]);
 const LIBRARY_MANIFEST = /(?:^|\/)node_modules\/((?:[^/]*@[^/]*\/)?[^/]+)\/package\.json$/;
 // A folder of a lock below node_modules; what follows the last one is the library's name.
 const LOCKED_LIBRARY = /^(?:.*\/)?node_modules\/(.*)$/s;
+// The answer lists 500 findings, the last of them the one that says how many are left out.
+const BUILT_LIMIT = 499;
 const FINDING = { harmful: knownHarmful, critical: knownCriticalHole };
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -169,18 +175,20 @@ const HELD_BACK = {
  * from the package, and none of them is repeated where it holds a token. `seen` keeps the
  * answers of one comparison.
  */
-async function listFinding(kind, parts, seen) {
+async function listFinding(kind, parts, seen, holds) {
   const told = { ...parts };
   for (const [part, text] of Object.entries(parts)) {
-    if (!seen.has(text)) seen.set(text, await holdsToken(text));
+    if (!seen.has(text)) seen.set(text, await holds(text));
     if (seen.get(text)) told[part] = HELD_BACK[part];
   }
   return FINDING[kind](told.file, told.name, told.version);
 }
 
 /** `{ findings, notCompared }`: what of `installed` the `list` names, and how much could not be compared. */
-export async function knownBadFindings({ installed, unread, omitted }, list) {
-  const findings = new Map();
+export async function knownBadFindings({ installed, unread, omitted }, list, { holds = holdsToken } = {}) {
+  const findings = [];
+  // The kind, name and version of each match: one of them is one finding.
+  const matches = new Set();
   const seen = new Map();
   let notCompared = unread + omitted;
   let spent = 0;
@@ -193,12 +201,16 @@ export async function knownBadFindings({ installed, unread, omitted }, list) {
     for (const entry of entries ?? []) {
       if (!affects(entry, version)) continue;
       const key = JSON.stringify([entry.kind, name, version]);
-      if (!findings.has(key)) findings.set(key, await listFinding(entry.kind, { file, name, version }, seen));
+      if (matches.has(key)) continue;
+      matches.add(key);
+      if (findings.length < BUILT_LIMIT) findings.push(await listFinding(entry.kind, { file, name, version }, seen, holds));
     }
   }
   notCompared += installed.length - compared;
-  if (omitted > 0 || compared < installed.length) findings.set("too-many", tooManyToCompare());
-  return { findings: [...findings.values()], notCompared };
+  const leftOut = matches.size - findings.length;
+  // First, so that the limit of the answer never leaves it out.
+  if (omitted > 0 || compared < installed.length) findings.unshift(tooManyToCompare());
+  return { findings, notCompared, ...(leftOut ? { leftOut } : {}) };
 }
 
 const loaded = new Map();

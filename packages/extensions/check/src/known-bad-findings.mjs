@@ -14,7 +14,7 @@ export const COMPARED_LIMIT = 50000;
 export const KNOWN_BAD_FIXES = Object.freeze({
   [KNOWN_BAD_RULES.harmful]: "Remove the named version from the package and from every place that names it, then submit the package again.",
   [KNOWN_BAD_RULES.critical]: "Move to a version of the named library that has no listed critical hole, or remove the library, then submit the package again.",
-  [KNOWN_BAD_RULES.tooMany]: "Ship fewer libraries, or leave the lock file out, so that the comparison stays within its limit.",
+  [KNOWN_BAD_RULES.tooMany]: "Ship fewer libraries in one package, so that the comparison stays within its limit.",
 });
 
 const NAME_LENGTH = 200;

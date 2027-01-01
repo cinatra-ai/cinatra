@@ -124,6 +124,8 @@ export async function checkPackage({ bytes }, { run = runExtensionCheck, timeLim
   return {
     ...read,
     lists: { state: "checked", day: list.day, notCompared: known.notCompared },
+    // The list findings that were not built; all of them are errors.
+    ...(known.leftOut ? { findingsLeftOut: known.leftOut } : {}),
     findings: formatFindings([...common, ...step.findings, ...known.findings]),
   };
 }

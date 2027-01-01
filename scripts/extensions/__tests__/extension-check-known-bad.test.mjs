@@ -247,6 +247,16 @@ describe("what a package installs", () => {
     ]);
   });
 
+  it("builds no more findings than the answer carries and searches only those for a token", async () => {
+    const installed = Array.from({ length: 1200 }, (_, at) => ({ name: "made-up", version: `1.0.${at}`, file: "package.json" }));
+    const searched = [];
+    const holds = async (text) => searched.push(text) < 0;
+    const known = await knownBadFindings({ installed, unread: 0, omitted: 0 }, listOf({ "made-up": [harmful({ ranges: [{ introduced: "0" }] })] }), { holds });
+    expect([known.findings.length, known.leftOut, known.notCompared]).toEqual([499, 701, 0]);
+    // The path and the name once, and each version of a finding that is built.
+    expect(searched.length).toBe(501);
+  });
+
   it("counts comparisons, not libraries: each listed version and bound of a name costs", async () => {
     // One record of 997 bounds and 1 version: a library of this name costs 1000.
     const dear = critical({ versions: ["9.0.0"], ranges: [...Array.from({ length: 498 }, () => ({ introduced: "5.0.0", fixed: "6.0.0" })), { introduced: "7.0.0" }] });
@@ -467,6 +477,15 @@ describe("the answer of the service about its list", () => {
     const answer = await answerOf(path, gzipSync(Buffer.concat([...Object.entries(files).map(([file, bytes]) => entry(file, bytes)), Buffer.alloc(1024)])));
     expect([answer.lists, answer.notRead]).toEqual([{ state: "checked", day: "2027-01-01", notCompared: 0 }, [{ file: "register.mjs", line: 1 }]]);
     expect(answer.findings.filter(([rule]) => rule === CRITICAL)).toEqual([found]);
+  });
+
+  it("refuses a package with more listed libraries than the answer carries, and says how many are left out", async () => {
+    const path = listFile({ "made-up-library": [critical({ versions: [], ranges: [{ introduced: "0" }] })] });
+    const packages = Object.fromEntries(Array.from({ length: 600 }, (_, at) => [`node_modules/a${at}/node_modules/made-up-library`, { version: `1.0.${at}` }]));
+    const answer = await answerOf(path, skill({ "npm-shrinkwrap.json": { lockfileVersion: 3, packages } }));
+    expect(answer.findings.length).toBe(500);
+    expect(answer.findings.filter(([rule]) => rule === CRITICAL).length).toBe(499);
+    expect(answer.findings.at(-1).slice(0, 4)).toEqual(["check.findings-left-out", "error", "", "Findings left out of this answer: 101."]);
   });
 
   it("says in its answer how many libraries were not compared, so that a person sees it", async () => {

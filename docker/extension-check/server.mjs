@@ -44,8 +44,9 @@
 // file of this folder at their common root, where both find the libraries.
 //
 // Logged: the port at the start, the state of a run that could not check, an answer
-// of a run that could not be sent, the state of hints that could not be read, and for a failed request the class of the error
-// and its code. No message of an error: it can quote a file of
+// of a run that could not be sent, the state of hints that could not be read, why a list cannot
+// be read (the place and rule, or the class of the error), how many files and packages the list
+// could not be compared with, and for a failed request the class of the error and its code. No message of an error: it can quote a file of
 // a package, and that file can hold a key.
 
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -97,11 +98,14 @@ const errorClass = (error) => {
 const sendable = (finding) =>
   Object.fromEntries(Object.entries({ file: "", ...finding }).map(([key, value]) => [key, typeof value === "string" ? value.toWellFormed() : value]));
 
-/** All findings, or, over a limit, the errors first, each that still fits, and how many are left out. */
-function bounded(findings, limit) {
+/**
+ * All findings, or, over a limit, the errors first, each that still fits, and how many are left
+ * out. `unbuilt` counts the errors that a step left out already.
+ */
+function bounded(findings, limit, unbuilt = 0) {
   const all = findings.map(sendable);
   const size = (finding) => Buffer.byteLength(JSON.stringify(finding)) + 1;
-  if (all.length <= ANSWER_FINDINGS_LIMIT && all.reduce((sum, finding) => sum + size(finding), 0) <= limit) return all;
+  if (!unbuilt && all.length <= ANSWER_FINDINGS_LIMIT && all.reduce((sum, finding) => sum + size(finding), 0) <= limit) return all;
   const ordered = all.sort((a, b) => (b.severity === "error") - (a.severity === "error"));
   const kept = [];
   let bytes = 0;
@@ -115,9 +119,9 @@ function bounded(findings, limit) {
   const errors = (list) => list.filter((finding) => finding.severity === "error").length;
   return [...kept, {
     rule: "check.findings-left-out",
-    severity: errors(ordered) > errors(kept) ? "error" : "warning",
+    severity: unbuilt || errors(ordered) > errors(kept) ? "error" : "warning",
     file: "",
-    message: `Findings left out of this answer: ${ordered.length - kept.length}.`,
+    message: `Findings left out of this answer: ${ordered.length - kept.length + unbuilt}.`,
     fix: kept.length
       ? "Correct the listed findings and submit the package again."
       : "Run the extension check on the package to read them, correct them and submit it again.",
@@ -193,7 +197,7 @@ export function createCheckServer({ run = checkWithHints, log = console.error, l
         const { notRead, notReadLeftOut } = result;
         // The places that are not read take their part of the bytes of the findings.
         const limit = ANSWER_FINDINGS_BYTES - (notRead ? Buffer.byteLength(JSON.stringify(notRead)) : 0);
-        return { findings: bounded(result.findings, limit), ...boundedHints(result.hints), notRead, notReadLeftOut };
+        return { findings: bounded(result.findings, limit, result.findingsLeftOut), ...boundedHints(result.hints), notRead, notReadLeftOut };
       };
       send(200, { state: result.state, version, lists, ...(result.state === "checked" ? checked() : {}) });
     } catch (error) {
