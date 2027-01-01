@@ -42,6 +42,8 @@ import { checkParentSatisfiedContextSlots, contextSlotProblemsInFlow, readContex
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
+import { iterFlowComponents } from "./agent-flow-graph.mjs";
+import { scanApiNodePlaceholderInputsParity, scanForFloatPropertyIntegerDefault, scanForJsTernaryPlaceholders } from "./agent-flow-runtime.mjs";
 import { flowStructureFindings } from "./agent-flow-structure.mjs";
 import { itemRowFaults, listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
@@ -410,11 +412,14 @@ export const RULE_DAYS = Object.freeze({
     "flow.model-step-without-model",
     "flow.model-step-without-toolboxes",
     "flow.node-listed-twice",
+    "flow.number-default-whole",
     "flow.old-field",
+    "flow.placeholder-condition-form",
     "flow.publish-item-not-filled",
     "flow.publish-item-not-sent",
     "flow.reference-without-target",
     "flow.start-step-not-one",
+    "flow.step-inputs-not-as-used",
     "flow.step-tools-invalid",
     "manifest.agent-assistant-without-oas",
     "manifest.skill-file-at-another-place",
@@ -1897,7 +1902,7 @@ export function programFileInAgentFindings(pkg, shipped) {
  * The rules of a flow document, by the code the app shows: those it refuses at an installation
  * (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs) and those it refuses only
  * where an agent is written (./agent-flow-structure.mjs, some of whose faults the compile at an
- * installation refuses too, and ./agent-flow-model-steps.mjs).
+ * installation refuses too, ./agent-flow-model-steps.mjs and ./agent-flow-runtime.mjs).
  */
 export const AGENT_FLOW_RULES = Object.freeze({
   "legacy_field": "flow.old-field",
@@ -1907,6 +1912,9 @@ export const AGENT_FLOW_RULES = Object.freeze({
   "start_node_count": "flow.start-step-not-one",
   "end_node_count": "flow.end-step-not-one",
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-001": "flow.step-inputs-not-as-used",
+  "OAS-RUNTIME-002": "flow.placeholder-condition-form",
+  "OAS-RUNTIME-003": "flow.number-default-whole",
   "OAS-RUNTIME-006": "flow.model-step-without-model",
   "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
   "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
@@ -1956,9 +1964,13 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     ];
     const whereWritten = [
       ...flowStructureFindings(document, LISTED_FLOW_FAULTS, LISTED_FLOW_TEXT).map((f) => ({ ...f, message: cutText(f.message), location: cutText(f.location) })),
+      ...scanForJsTernaryPlaceholders(document),
+      ...scanForFloatPropertyIntegerDefault(document),
       ...scanForCinatraLlmInSource(document),
       ...scanForToolboxIdsInSource(document),
       ...scanForStepToolDeclarations(document),
+      // This one reads one flow at a time: the root flow and each flow inside it.
+      ...[...iterFlowComponents(document)].flatMap(scanApiNodePlaceholderInputsParity),
     ];
     const refused = [
       ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),

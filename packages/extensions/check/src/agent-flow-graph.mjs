@@ -6,12 +6,17 @@
 
 import { extractDefaultedTitles, extractStartStringList, resolveComponentRef } from "./agent-flow-inputs.mjs";
 
+/** What `\s` takes in a regular expression of Python; that of JavaScript takes other signs. */
+export const PYTHON_SPACE = String.raw`[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`;
+
 // pyagentspec's exact placeholder regex from
 // `pyagentspec/templating.TEMPLATE_PLACEHOLDER_REGEXP`. Filtered
 // placeholders (`{{ x | tojson }}`), dotted forms (`{{ obj.field }}`),
 // and JS-ternaries (`{{ x ? a : b }}`) are intentionally INVISIBLE — the
 // inferred placeholder set match must mirror pyagentspec exactly.
-const PLACEHOLDER_REGEX = /\{\{\s*(\w+)\s*\}\}/g;
+// Python counts the letters and digits of every script as `\w`, and its `\s` is
+// not that of JavaScript: it has U+001C to U+001F and U+0085, and not U+FEFF.
+const PLACEHOLDER_REGEX = new RegExp(`\\{\\{${PYTHON_SPACE}*([\\p{L}\\p{N}_]+)${PYTHON_SPACE}*\\}\\}`, "gu");
 
 // `docker/wayflow/agent_loader.py::_substitute_placeholders` fills
 // `{{CINATRA_BASE_URL}}` BEFORE pyagentspec sees the OAS and refuses any other
@@ -273,18 +278,24 @@ function listEndNodes(raw) {
  * @returns {string}
  */
 function serializeApiNodePlaceholderSources(apiNode) {
+  // pyagentspec reads each text by itself, the keys of an object too
+  // (`get_placeholders_from_json_object`). A NUL can stand in no placeholder, so
+  // none is read across two texts.
   /** @type {string[]} */
-  const parts = [];
-  for (const key of APINODE_PLACEHOLDER_SOURCES) {
-    const value = apiNode[key];
-    if (value === undefined) continue;
-    // Serialize JSON so nested fields like `data.user` and `headers["X-Foo"]`
-    // contribute their string values. pyagentspec walks the same nested
-    // structures; JSON.stringify gives a stable text representation that
-    // catches every placeholder regardless of nesting depth.
-    parts.push(JSON.stringify(value));
-  }
-  return parts.join("\n");
+  const texts = [];
+  /** @type {(value: unknown) => void} */
+  const collect = (value) => {
+    if (typeof value === "string") texts.push(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (isPlainObject(value)) {
+      for (const [key, held] of Object.entries(value)) {
+        texts.push(key);
+        collect(held);
+      }
+    }
+  };
+  for (const key of APINODE_PLACEHOLDER_SOURCES) collect(apiNode[key]);
+  return texts.join("\0");
 }
 
 /**
@@ -303,7 +314,8 @@ export function inferPlaceholderSet(text) {
     // Env-var placeholders (`{{CINATRA_BASE_URL}}`, `{{SOME_ENV}}`) are
     // substituted by agent_loader.py BEFORE pyagentspec sees the OAS,
     // so they must NOT be treated as flow input descriptors.
-    if (ENV_VAR_PLACEHOLDER.test(name)) continue;
+    // The loader reads the form without spaces only; `{{ TOPIC }}` is an input.
+    if (m[0] === `{{${name}}}` && ENV_VAR_PLACEHOLDER.test(name)) continue;
     result.add(name);
   }
   return result;
