@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
+import { RULES_BY_PART, builtInRules, checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { inputGateMountFindings } from "../../../packages/extensions/check/src/agent-flow-runtime.mjs";
 import { runExtensionCheck } from "../../../packages/extensions/check/src/run-check.mjs";
 import * as gateRules from "../lib/conformance-rules.mjs";
@@ -108,6 +108,9 @@ const hidingFirst = { ...hiding(TOPIC), start_node: ref("first"), nodes: ["first
 const OTHER = [ADDRESS, `${COMPONENTS}.other.agent_url`, "untrusted agent_url on A2AAgent other: "];
 const BOX = [ADDRESS, `${COMPONENTS}.box.url`, "untrusted url on MCPToolBox box: "];
 const WRITE = [AGENT_ID, `${COMPONENTS}.write`, "ApiNode write targets /api/llm-bridge but data/body/config lacks agent_id"];
+/** The same of the step `write` in the flow inside the flow. */
+const INSIDE = `${COMPONENTS}.inner.subflow.${COMPONENTS}`;
+const WRITE_INSIDE = [AGENT_ID, `${INSIDE}.write`, WRITE[2]];
 const step = (words, place = ASK_PLACE) => [INPUT_STEP, place, words];
 const hidden = (title) => [HIDDEN, `inputs[] "${title}" (Flow "made-up-agent")`, `hidden Flow input "${title}" can never be supplied`];
 /** What is written, the flow, and its warnings. */
@@ -121,6 +124,10 @@ const FAULTS = [
   ["a model step with a number as agent_id", call({ data: { agent_id: 1 } }), [WRITE]],
   ["a model step with its data in one text", call({ data: '{"agent_id":"made-up-agent"}' }), [WRITE]],
   ["an address outside and a model step without agent_id, both behind a component that is null", flow({ components: { gone: null, box: node("MCPToolBox", "box", { url: "http://example.com/mcp" }), write: call({})[COMPONENTS].write } }), [BOX, WRITE]],
+  ["a model step without agent_id in a flow inside the flow", flow({ steps: inside(call({})) }), [WRITE_INSIDE]],
+  ["a model step without agent_id two flows deep", flow({ steps: { outer: node("FlowNode", "outer", { subflow: { ...flow({ steps: inside(call({ data: {} })) }), id: "middle" } }) } }), [[AGENT_ID, `${COMPONENTS}.outer.subflow.${INSIDE}.write`, WRITE[2]]]],
+  ["a model step without agent_id in a flow of a parallel step", flow({ steps: { both: node("ParallelFlowNode", "both", { subflows: [{ ...flow(), id: "first" }, { ...call({}), id: "second" }] }) } }), [[AGENT_ID, `${COMPONENTS}.both.subflows[1].${COMPONENTS}.write`, WRITE[2]]]],
+  ["a model step without agent_id at the top and one of the same id in a flow inside the flow", flow({ steps: { ...inside(call({})), write: call({})[COMPONENTS].write } }), [WRITE_INSIDE, WRITE]],
   ["an input step in the form that the loader writes", ask({}, "PluginInputMessageNode"), [step('is authored as "PluginInputMessageNode"')]],
   ["an input step with two outputs", ask({ outputs: [text("reply"), text("note")] }), [step('declares 2 outputs ["reply", "note"]')]],
   ["an input step with an empty list of outputs", ask({ outputs: [] }), [step("declares an EMPTY outputs[]")]],
@@ -155,6 +162,8 @@ const SOUND = [
   ["a model step with agent_id in its data", call({ data: { agent_id: "made-up-agent" } })],
   ["a model step with agent_id in its body", call({ body: { agent_id: "made-up-agent" } })],
   ["a model step with agent_id in its config", call({ config: { agent_id: "made-up-agent" } })],
+  ["a model step with agent_id in a flow inside the flow", flow({ steps: inside(call({ data: { agent_id: "made-up-agent" } })) })],
+  ["a model step that is only a value in the data of a step inside the flow", flow({ steps: inside(call({ data: { agent_id: "made-up-agent", subflow: { [COMPONENTS]: { example: { ...call({})[COMPONENTS].write, id: "example", name: "example" } } } } })) })],
   ["a step that asks the bridge for its state", call({ url: "{{CINATRA_BASE_URL}}/api/llm-bridge/status" })],
   ["an input step with one output", ask({})],
   ["an input step without a list of outputs", ask({ outputs: undefined })],
@@ -260,7 +269,7 @@ describe("the hidden inputs that a known caller fills", () => {
     const warned = (name) => {
       const data = {
         storeDir: folderOf(written(name), name), expectedKind: "agent", wholeTree: false, warnings: true,
-        refusingRules: builtInRules(), allRules: builtInRules(), notRunAtInstall: new Set(), warnsOnly: new Set(),
+        refusingRules: builtInRules(), allRules: builtInRules(), notRunAtInstall: new Set(Object.values(RULES_BY_PART).flat()), warnsOnly: new Set(),
         definitionFile: "cinatra/oas.json", passthroughUrl: "{{CINATRA_BASE_URL}}/api/agents/passthrough",
       };
       return readInstalledPackage(data, (part) => expect(part).toMatchObject({ refusals: [] }));

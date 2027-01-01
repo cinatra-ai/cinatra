@@ -92,3 +92,31 @@ describe("guardAppRoute — session-cookie-present path forwards CURRENT_PATH_HE
     expect(res.headers.get(`x-middleware-request-${CURRENT_PATH_HEADER}`)).toBe("/dashboards");
   });
 });
+
+describe("guardAppRoute — the marketplace's answer keeps its code out of addresses", () => {
+  const CALLBACK = "/configuration/marketplace/connect/callback";
+  const SEARCH = "?code=one-time-code&state=some-state";
+
+  it("sends a signed-out browser to sign-in without the query of the callback", async () => {
+    const res = await guardAppRoute(fakeRequest(CALLBACK, { search: SEARCH }));
+    expect(res.status).toBe(307);
+    const location = res.headers.get("location") as string;
+    expect(new URL(location).searchParams.get("next")).toBe(CALLBACK);
+    expect(location).not.toContain("one-time-code");
+  });
+
+  it("forwards the callback path without its query when a session cookie is present", async () => {
+    const res = await guardAppRoute(fakeRequest(CALLBACK, { search: SEARCH, cookie: SESSION_COOKIE }));
+    expect(res.headers.get(`x-middleware-request-${CURRENT_PATH_HEADER}`)).toBe(CALLBACK);
+  });
+
+  it.each([
+    "/configuration/marketplace/connect",
+    "/configuration/marketplace/connect/callbacks",
+    "/configuration/marketplace/connect/callback/more",
+  ])("keeps the query of the neighbouring path %s", async (path) => {
+    const res = await guardAppRoute(fakeRequest(path, { search: "?tab=one" }));
+    const url = new URL(res.headers.get("location") as string);
+    expect(url.searchParams.get("next")).toBe(`${path}?tab=one`);
+  });
+});
