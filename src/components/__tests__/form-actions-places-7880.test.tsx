@@ -111,13 +111,13 @@ describe("the logging settings", () => {
     expect(rowOf("Save logging administration")).toEqual(["Delete all log entries", "Save logging administration"]);
   });
 
-  it("the Enter key saves: Save is the first submit button of its form", async () => {
+  it("Save is the default button of the settings form, and it saves", async () => {
     const { action, clearAction } = draw();
     rowOf("Save logging administration");
     const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save logging administration" });
     const submits = [...document.querySelectorAll("button")].filter((button) => button.type === "submit" && button.form === save.form);
     expect(submits).toEqual([save]);
-    // What a browser does on Enter: the first submit button submits the form.
+    // The default button of a form is its first submit button.
     fireEvent.click(submits[0]!);
     await waitFor(() => expect(action).toHaveBeenCalledTimes(1));
     expect(clearAction).not.toHaveBeenCalled();

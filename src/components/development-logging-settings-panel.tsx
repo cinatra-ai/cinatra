@@ -61,7 +61,7 @@ export function DevelopmentLoggingSettingsPanel({
 
         <FormActions main={<Button type="submit">Save logging administration</Button>}>
           {/* The button belongs to the form below. In this form it would be the
-              first submit button, and the Enter key would press it. */}
+              first submit button, which is the default button of the form. */}
           <Button type="submit" form={CLEAR_FORM_ID} variant="destructive">
             Delete all log entries
           </Button>

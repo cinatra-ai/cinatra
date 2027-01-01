@@ -49,6 +49,8 @@ it("stands at the right end with one button and with more than one", async () =>
     expect(labels(row).at(-1)).toBe("Save");
     expect(row.classList.contains("flex")).toBe(true);
     expect(row.classList.contains("justify-end")).toBe(true);
+    // In a narrow window the row wraps instead of running out of its card.
+    expect(row.classList.contains("flex-wrap")).toBe(true);
     // No class turns the order round, so the Tab key follows the screen.
     expect([...row.classList].filter((name) => /reverse|order-/.test(name))).toEqual([]);
     cleanup();
