@@ -163,7 +163,7 @@
     {
       "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/campaigns/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-app-file-imports-vendor-named-module",
@@ -183,7 +183,7 @@
     {
       "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/configuration/llm/apis-page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-app-file-imports-vendor-named-module",
@@ -213,7 +213,7 @@
     {
       "rule": "core-app-file-imports-vendor-named-module",
       "key": "src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core file under src/app that is no route entry and imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-app-file-imports-vendor-named-module",
@@ -228,17 +228,17 @@
     {
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/nango/connect/session/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/nango/connections/save/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/api/nango/webhook/route.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core route that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-page-imports-vendor-named-module",
@@ -248,7 +248,7 @@
     {
       "rule": "core-page-imports-vendor-named-module",
       "key": "src/app/configuration/skills/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing core page that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core page that imports a module core names after one vendor: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "core-page-imports-vendor-named-module",
@@ -2617,7 +2617,7 @@
     {
       "rule": "vendor-named-module-import",
       "key": "src/app/campaigns/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -2632,7 +2632,7 @@
     {
       "rule": "vendor-named-module-import",
       "key": "src/app/configuration/llm/apis-page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -2662,7 +2662,7 @@
     {
       "rule": "vendor-named-module-import",
       "key": "src/app/configuration/skills/page.tsx::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -2672,7 +2672,7 @@
     {
       "rule": "vendor-named-module-import",
       "key": "src/app/setup/model/actions.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A standing import of a module named after an outside vendor. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-named-module-import",
@@ -3057,7 +3057,7 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/app/api/nango/connect/session/route.ts::constant NANGO_UNREACHABLE_CAUSE_CODES carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
@@ -3452,7 +3452,7 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/external-mcp-registry.ts::constant EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
@@ -3462,17 +3462,17 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/nango-system.ts::constant CINATRA_NANGO_CONNECTION_IDS carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/nango-system.ts::constant CINATRA_NANGO_PROVIDER_CONFIG_KEYS carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/nango-system.ts::constant NANGO_CONNECTOR_DEFINITIONS carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#5067 removes it."
+      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
       "rule": "vendor-name-in-module-constant",
@@ -5067,62 +5067,62 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export insertNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export listNangoConnectionsByConnector carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export listNangoConnectionsByOwner carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export listNangoConnectionsForScopeFilter carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export NangoConnectionIdentity carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export readNangoConnectionById carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export readNangoConnectionByNaturalKey carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/extensions/src/connection-identity-store.ts::export softDeleteNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/google-oauth-connection/src/index.ts::export classifyNangoSyncFailure carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4526 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/google-oauth-connection/src/index.ts::export clearGoogleOAuthNangoSyncMarker carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4526 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/google-oauth-connection/src/index.ts::export describeNangoSyncFailure carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4526 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/google-oauth-connection/src/index.ts::export NangoSyncFailureCode carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#4526 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -5857,52 +5857,52 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/marketplace.ts::export NangoFrontendConfig carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/marketplace.ts::export NangoUserConnectButton carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango-managed-api-card.tsx::export NangoManagedApiCard carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::export NangoFrontendConfig carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::export NangoUserConnectButton carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::export NangoUserConnectCard carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango.ts::export NangoFrontendConfig carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango.ts::export NangoManagedApiCard carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango.ts::export NangoUserConnectButton carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "packages/sdk-ui/src/nango.ts::export NangoUserConnectCard carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -5917,17 +5917,17 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/app/api/nango/connect/session/route.ts::export isNangoServerUnreachable carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/app/campaigns/actions.ts::export saveNangoConnectionAction carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/app/campaigns/actions.ts::export saveOpenAIConnectionAction carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -6242,27 +6242,27 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export readRawOpenAIConnectionRow carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export readStoredNangoPlatformSettingsForPreflight carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export readUnsealedOpenAIConnectionRow carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export upgradeLegacyOpenAIConnectionRow carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/database-metadata.ts::export writeSealedOpenAIConnectionRow carries openai",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -6287,192 +6287,192 @@
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/extension-schema-config.ts::export NangoConnectField carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/external-mcp-registry.ts::export EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export buildBearerAuthHeaderFromNango carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export CINATRA_NANGO_CONNECTION_IDS carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export CINATRA_NANGO_PROVIDER_CONFIG_KEYS carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export clearNangoConnectionRecords carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export createNangoConnectSession carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export deleteNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export deleteNangoConnectionStrict carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export ensureNangoConnectorIntegration carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export ensureNangoIntegration carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoCredentials carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoFrontendConfig carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoOAuth2IntegrationCredentials carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoOAuthCallbackUrl carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoSettings carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoSettingsEnvManaged carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoStatus carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getNangoSystem carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getPrimarySavedNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export getPrimarySavedNangoConnections carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export importNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export isNangoConfigured carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export listNangoConnectionAddressesForPreflight carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export listSavedNangoConnections carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NANGO_CONNECTOR_DEFINITIONS carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NangoConnectionDetails carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NangoConnectorDefinition carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NangoConnectorKey carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NangoFrontendConfig carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export NangoSettings carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export readNangoOAuthClientConfigurationPresenceForPreflight carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export removeNangoConnectionRecord carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export requireNangoSystem carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export SavedNangoConnection carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export saveNangoConnectionAction carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
       "key": "src/lib/nango-system.ts::export saveNangoConnectionRecord carries nango",
-      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#5067 removes it."
+      "reason": "A standing core export that carries the short name of an extension calling an outside vendor host. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-export",
@@ -6632,17 +6632,17 @@
     {
       "rule": "vendor-short-name-in-core-name",
       "key": "packages/sdk-ui/src/nango-managed-api-card.tsx::file nango-managed-api-card carries nango",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
       "key": "packages/sdk-ui/src/nango-user-connect-button.tsx::file nango-user-connect-button carries nango",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
       "key": "packages/sdk-ui/src/nango.ts::file nango carries nango",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
@@ -6652,7 +6652,7 @@
     {
       "rule": "vendor-short-name-in-core-name",
       "key": "src/app/api/nango::route nango carries nango",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
@@ -6737,7 +6737,7 @@
     {
       "rule": "vendor-short-name-in-core-name",
       "key": "src/lib/nango-system.ts::file nango-system carries nango",
-      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#5067 removes it."
+      "reason": "A standing core name that carries the short name of an extension calling an outside vendor host: the gateway of one vendor in core. cinatra#7254 removes it."
     },
     {
       "rule": "vendor-short-name-in-core-name",
@@ -6787,7 +6787,7 @@
     {
       "rule": "vendor-short-name-key-in-core",
       "key": "src/lib/connector-config-secret-fields.ts::nango vs SECRET_CONFIG_FIELDS (object key)",
-      "reason": "A core table keyed by connector id holds one connector's secret config fields under its short name. cinatra#5067 removes it."
+      "reason": "A core table keyed by connector id holds one connector's secret config fields under its short name. cinatra#5114 removes it."
     },
     {
       "rule": "vendor-name-in-type-union",
