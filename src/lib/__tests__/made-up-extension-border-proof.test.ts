@@ -52,7 +52,7 @@
 //                                   provider rows the routing page (/connectors/email) draws, beside a
 //                                   second eligible provider, and platform mail (`sendPlatformEmail`,
 //                                   src/lib/email-system.ts) goes only to the provider the stored choice names
-//   family.blog-system / social-media-system / email-system   pass (cinatra#4850): with two
+//   family.social-media-system / email-system   pass (cinatra#4850): with two
 //                                   providers and no choice the product returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
@@ -319,7 +319,6 @@ import {
   CRM_PROVIDER_CAPABILITY,
   PM_PROVIDER_CAPABILITY,
   EMAIL_SEND_CAPABILITY,
-  BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
   LLM_PROVIDER_SURFACE_CAPABILITY,
@@ -1295,16 +1294,9 @@ import { getLlmProviderSurface, getLlmProviderAdapterSurface } from "@/lib/llm-p
 import { resolveProviderAdapter } from "../../../packages/llm/src/registry";
 import { findEmailSendProvider } from "@/lib/email-send-providers";
 import { listEmailProvidersWithStatus, sendPlatformEmail, setEmailPurposeProvider } from "@/lib/email-system";
-import type { BlogSystemProvider, EmailConnector, EmailConnectorDefinition, EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
+import type { EmailConnector, EmailConnectorDefinition, EmailSystemProvider } from "@cinatra-ai/sdk-extensions";
 import { resolveSocialMediaSystem } from "@/lib/social-media-system-provider";
 import { chooseCapabilityProvider, setCapabilityProviderChoice } from "@/lib/pm-work-store-selection";
-
-// Core has no blog-system reader of its own (cinatra#4864): the generic chooser reads the family.
-const resolveBlogSystem = () =>
-  chooseCapabilityProvider(
-    BLOG_SYSTEM_CAPABILITY,
-    (impl): impl is BlogSystemProvider => typeof (impl as { buildDraftPayload?: unknown } | null)?.buildDraftPayload === "function",
-  );
 import "@/lib/register-crm-providers";
 import "@/lib/register-pm-providers";
 import { lookupCrmProvider, lookupPmProvider } from "@cinatra-ai/sdk-extensions";
@@ -1411,7 +1403,6 @@ const ALL_CAPABILITIES = [
   CRM_PROVIDER_CAPABILITY,
   PM_PROVIDER_CAPABILITY,
   EMAIL_SEND_CAPABILITY,
-  BLOG_SYSTEM_CAPABILITY,
   SOCIAL_MEDIA_SYSTEM_CAPABILITY,
   EMAIL_SYSTEM_CAPABILITY,
   LLM_PROVIDER_SURFACE_CAPABILITY,
@@ -1489,12 +1480,6 @@ export function register(ctx) {
           return { providerId: ${JSON.stringify(PROVIDER_ID)}, providerMessageId: ${JSON.stringify(`${SLUG}-message`)}, sentAt: "1970-01-01T00:00:00.000Z" };
         },
       },
-    },
-  });
-  ctx.capabilities.registerProvider(${JSON.stringify(BLOG_SYSTEM_CAPABILITY)}, {
-    impl: {
-      marker: "made-up",
-      buildDraftPayload: async () => ({ builtBy: "made-up" }), materializeBlogImage: async () => null, getWordPressContentConverter: () => null,
     },
   });
   ctx.capabilities.registerProvider(${JSON.stringify(SOCIAL_MEDIA_SYSTEM_CAPABILITY)}, {
@@ -1914,10 +1899,6 @@ beforeAll(async () => {
 
   // The incumbent of each singleton/selectable family, already in force.
   const incumbent = { packageName: INCUMBENT };
-  registerCapabilityProvider(BLOG_SYSTEM_CAPABILITY, {
-    ...incumbent,
-    impl: { marker: "incumbent", buildDraftPayload: async () => ({ builtBy: "incumbent" }), materializeBlogImage: async () => null, getWordPressContentConverter: () => null },
-  });
   registerCapabilityProvider(SOCIAL_MEDIA_SYSTEM_CAPABILITY, {
     ...incumbent,
     impl: { marker: "incumbent", publishPost: async () => ({ providerPostId: "incumbent" }) },
@@ -3551,14 +3532,6 @@ const POINTS: Record<string, () => Promise<void>> = {
   // and the made-up provider registered and no choice, the product returns none
   // (no provider wins by order); the product's own choice of the made-up
   // provider makes it the one returned, and a call through it reaches it.
-  "family.blog-system": async () => {
-    expect(resolveBlogSystem(), "two blog providers and no choice: none is returned").toBeNull();
-    setCapabilityProviderChoice(BLOG_SYSTEM_CAPABILITY, CONNECTOR);
-    const chosen = resolveBlogSystem();
-    expectObserved(returnedProvider(BLOG_SYSTEM_CAPABILITY, chosen), `returned provider: ${CONNECTOR} marker=made-up`);
-    const built = await chosen!.buildDraftPayload({} as never, {} as never);
-    expect(built, "the call reaches the made-up implementation").toEqual({ builtBy: "made-up" });
-  },
   "family.social-media-system": async () => {
     expect(resolveSocialMediaSystem(), "two social media providers and no choice: none is returned").toBeNull();
     setCapabilityProviderChoice(SOCIAL_MEDIA_SYSTEM_CAPABILITY, CONNECTOR);
@@ -4584,7 +4557,7 @@ describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
 });
 
 describe("core keeps no blog-system reader of its own (cinatra#4864)", () => {
-  it("the blog provider module is gone, so that point asks the generic chooser", () => {
+  it("the blog provider module is gone, so core has no blog-system point to prove", () => {
     expect(existsSync(path.join(REPO_ROOT, "src/lib/blog-system-provider.ts"))).toBe(false);
   });
 });
