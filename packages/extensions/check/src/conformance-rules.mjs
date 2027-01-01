@@ -155,21 +155,26 @@ export const PRIVATE_ORG_REPO_SLUGS = [
   "cinatra-ai/ops",
 ];
 
-/** An address in a text: no letter from A to Z and no digit stands beside it, but the end of an escape (`\n`, `\u003c`) or of a percent
- *  code (`%2F`) before it is no part of it. An underscore may stand there (`_..._` is emphasis in Markdown), so this is not `\b`. */
-const address = (parts) => new RegExp(String.raw`(?:(?<![0-9A-Za-z])|(?<=\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2}))${parts}(?![0-9A-Za-z])`);
+/** The end of an escape (`\n`, `\u003c`) or of a percent code (`%2F`): its letters and digits are no part of what follows it. */
+const ESCAPE_END = String.raw`\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2}`;
+/** One part of an address, 0 to 255. Four numbers with a larger part among them are a version number. */
+const PART = String.raw`(?:25[0-5]|2[0-4]\d|[01]?\d?\d)`;
+/** An address in a text: no letter from A to Z and no digit stands beside it (an escape before it is neither), and no dot with a
+ *  digit, which makes the four numbers a piece of a longer dotted number (a version of five parts, an object identifier). An
+ *  underscore may stand there (`_..._` is emphasis in Markdown), so this is not `\b`. */
+const address = (parts) => new RegExp(String.raw`(?:(?<![0-9A-Za-z])|(?<=${ESCAPE_END}))(?<![0-9]\.)${parts}(?![0-9A-Za-z]|\.[0-9])`);
 
 /** Internal-infra hostname fragments that must never leak into a public repo. */
 export const INTERNAL_HOSTNAME_PATTERNS = [
   /\.internal\.cinatra\.ai\b/,
   /konsoleh/i,
   /coolify/i,
-  address(String.raw`10\.\d{1,3}\.\d{1,3}\.\d{1,3}`),
+  address(String.raw`10\.${PART}\.${PART}\.${PART}`),
   // The private range 172.16/12
-  address(String.raw`172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}`),
-  address(String.raw`192\.168\.\d{1,3}\.\d{1,3}`),
+  address(String.raw`172\.(?:1[6-9]|2\d|3[01])\.${PART}\.${PART}`),
+  address(String.raw`192\.168\.${PART}\.${PART}`),
   // The shared range of network providers, 100.64/10
-  address(String.raw`100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}`),
+  address(String.raw`100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.${PART}\.${PART}`),
 ];
 
 // ---------------------------------------------------------------------------
@@ -6089,10 +6094,15 @@ function escapeRegExp(s) {
 // the name is ".git". Everything else after it ends the name: the end of the
 // text, a slash, a quote, white space, a fragment or query mark, a closing
 // bracket, and also any other punctuation (fail closed).
+// Nor does it match when a longer owner name stands before it (cinatra#8725): a letter
+// or a digit, with or without one hyphen between (`other-` or `x` before the name). An
+// underscore, a dot, two hyphens and the end of an escape leave the name on its own.
 const REPO_NAME_CHAR = "[A-Za-z0-9_-]";
+// Before a name more escapes are read than before an address, where `\v10` can start a folder of a path.
+const NAME_START = String.raw`(?:(?<![0-9A-Za-z]-?)|(?<=(?:${ESCAPE_END}|\\[bfv0]|\\x[0-9A-Fa-f]{2})-?))`;
 const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   slug,
-  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
+  re: new RegExp(`${NAME_START}${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
 }));
 
 export function checkHygiene(readText, allRelFiles) {
