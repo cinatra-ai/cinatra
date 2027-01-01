@@ -1624,11 +1624,16 @@ async function announceFailedEnd(args: {
   runId: string;
   error: string;
   attemptGeneration?: number;
+  /** The leg a resume claimed: a run that was stopped meanwhile, or runs under another attempt, has not failed here. */
+  resumeLeg?: ResumeGateIdentity;
 }): Promise<void> {
-  const { runId, error, attemptGeneration } = args;
+  const { runId, error, attemptGeneration, resumeLeg } = args;
   if (attemptGeneration !== undefined) {
     const now = await readAgentRunById(runId).catch(() => null);
     if (!now || (now.resetGeneration ?? 0) !== attemptGeneration) return;
+  } else if (resumeLeg) {
+    const now = await readAgentRunById(runId).catch(() => null);
+    if (now && (now.status === "stopped" || (now.executionAttemptId ?? null) !== resumeLeg.executionAttemptId)) return;
   }
   try {
     await publishAgUiEvent(runId, { type: "RUN_ERROR", threadId: runId, runId, message: error, timestamp: Date.now() } as never);
@@ -2132,12 +2137,12 @@ export type HandleWayflowTaskStateArgs = {
   };
   /**
    * cinatra#3745: the gate a resume CLAIMED before it sent (its a2a task and
-   * execution attempt; the MCP resume passes it). The answer is then applied
+   * execution attempt; the MCP resume and the resume after a stop pass it). The answer is then applied
    * only while the run is still `running` at that claim (bindResumeLegToTask),
    * and every edge below carries the leg in its CAS (`resumeLeg`). Absent on
    * every other road.
    */
-  claimedGate?: ResumeGateIdentity;
+  claimedGate?: { a2aTaskId: string | null; executionAttemptId: string | null };
   /**
    * cinatra#6532: present ONLY on the worker's first dispatch (and the waiver's
    * own resume from it): the execution attempt that dispatch bound. A declared
@@ -2571,7 +2576,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     ) {
       return;
     }
-    await announceFailedEnd({ runId, error, attemptGeneration });
+    await announceFailedEnd({ runId, error, attemptGeneration, resumeLeg: legFence?.resumeLeg });
     // Defense-in-depth same-status short-circuit (failed -> failed is also
     // not in LEGAL_TRANSITIONS, though no real call path should hit this).
     if (fromStatus === "failed") {

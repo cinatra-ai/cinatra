@@ -87,14 +87,15 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
   });
 }
 
-// Where the common check cannot read the package, no search for keys has run over it: nothing more of it is quoted.
-const unread = (finding) => finding.rule === "check.package-unreadable" || finding.rule.startsWith("archive.");
+// Where the common check cannot read the package, no search for keys has run over it, and where it found a key or a
+// password, a name that the step would quote can repeat it: nothing more of the package is quoted.
+const quotesNoMore = ({ rule }) => rule === "check.package-unreadable" || rule === "secrets.key-in-package" || rule.startsWith("archive.");
 
 /** As `runExtensionCheck` for a tarball, with the findings of the import step beside those of the common check. */
 export async function checkPackage({ bytes }, { run = runExtensionCheck, timeLimitMs = RUN_TIME_LIMIT_MS, temp, node } = {}) {
   const began = performance.now();
   const result = await run({ bytes });
-  if (result.state !== "checked" || result.findings.some(unread)) return result;
+  if (result.state !== "checked" || result.findings.some(quotesNoMore)) return result;
   const step = await importFindings(bytes, { timeMs: timeLimitMs - (performance.now() - began), temp, node });
   if (step.state !== "checked") return step;
   // Formatted once more, so that all stand in one order. One rule reads its file from `sourceFile`.
