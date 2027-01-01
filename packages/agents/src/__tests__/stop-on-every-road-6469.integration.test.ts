@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { endPublishDecisionSuite } from "./__fixtures__/publish-decision-suite-teardown";
+import { signedStepOutputs } from "./__fixtures__/signed-step-outputs";
 
 const TEST_SCHEMA = "cinatra_test_stop_every_road_6469";
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -113,15 +114,15 @@ async function seed(status: "running" | "pending_approval") {
   return runId;
 }
 
-/** The AI step leaves one call waiting, and the runtime stops behind it: its answer, signed for the attempt the run has now. */
-async function stopped(runId: string, { says }: { says?: string } = {}) {
+/** The AI step leaves one call waiting, and the runtime stops behind it: its answer, signed for the attempt the run has now. `made`: the work its finished steps handed over. */
+async function stopped(runId: string, { says, made }: { says?: string; made?: string } = {}) {
   const attemptId = (await rowOf(runId)).attempt as string;
   const parked = await calls.parkRunToolCall({ visit: { orgId: ORG, runId, generation: 0, attemptId, stepId: STEP, stepCallId: "visit-1" }, toolName: "record_update", args: { n: 1 },
     owner: { kind: "extension", packageName: "@acme/made-up-connector", version: "1.2.0", name: "record_update" }, userId: USER });
   expect(parked.outcome).toBe("parked");
   const task = `stop-${runId}`;
   const attestation = says ?? `h1:${createHmac("sha256", KEY).update(`h1\nctx-${runId}\n${task}\n${STEP}\n${attemptId}`).digest("hex")}`;
-  return { id: task, kind: "task", contextId: `ctx-${runId}`, status: { state: "input-required" }, history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation } } }] };
+  return { id: task, kind: "task", contextId: `ctx-${runId}`, status: { state: "input-required" }, history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation }, ...(made && signedStepOutputs(KEY, runId, made)) } }] };
 }
 
 /** The decision on a review, and its delivery: not sent yet, or sent, with the answer in its record. */
@@ -134,8 +135,10 @@ async function decided(runId: string, sent?: { answer: unknown; attempts: number
     [gateId, runId, sent ? "delivering" : "pending", sent?.attempts ?? 0, sent ? "lease-before" : null, sent ? JSON.stringify(sent.answer) : null]);
 }
 const sweep = () => delivery.sweepArtifactReviewResumeIntents();
+/** The steps whose work is stored for the run. */
+const outputsOf = async (runId: string) => (await admin.query(`SELECT node_id FROM ${T("agent_run_step_snapshots")} WHERE run_id = $1 AND NOT ambiguous ORDER BY node_id`, [runId])).rows.map((row) => row.node_id);
 /** The runtime's next answer. */
-const answers = (runId: string, over?: { says?: string }) => wire.sendTask.mockImplementationOnce(() => stopped(runId, over));
+const answers = (runId: string, over?: { says?: string; made?: string }) => wire.sendTask.mockImplementationOnce(() => stopped(runId, over));
 
 /** Runs `road` while no move out of `running` and no park can be written; `queued`: the jobs it left behind. */
 async function whileNoMoveIsWritten(road: () => Promise<unknown>): Promise<{ answer: unknown; queued: Array<{ runId: string; producedReviewHold: { stop?: unknown; attempt?: unknown } }> }> {
@@ -188,6 +191,13 @@ describe.skipIf(!HAS_DB)("a stop for held calls on a road that resumes the run",
     expect(await callOf(runId)).toBe("pending");
   });
 
+  it.each(RESUMES)("%s: what the finished steps handed over is stored with the stop", async (_road, resume) => {
+    const runId = await seed("pending_approval");
+    answers(runId, { made: "made up" });
+    await resume(runId);
+    expect([(await rowOf(runId)).status, await outputsOf(runId)]).toEqual(["pending_approval", ["cinatra:segment-receipt", "write"]]);
+  });
+
   it.each(RESUMES)("%s: a stop nobody signed ends the run as failed, and the call is closed", async (_road, resume) => {
     const runId = await seed("pending_approval");
     answers(runId, { says: "h1:made-up" });
@@ -236,6 +246,21 @@ describe.skipIf(!HAS_DB)("a stop for held calls on a road that resumes the run",
     if (road === "the resume tool") expect(told).toMatchObject({ status: "stopped", error: expect.stringContaining("the reply was not applied") });
   });
 
+  it.each(RESUMES)("%s: the run runs in a newer leg when the answer comes: that leg goes on, and nothing of the answer is stored", async (road, resume) => {
+    const runId = await seed("pending_approval");
+    let before: unknown;
+    wire.sendTask.mockImplementationOnce(async () => {
+      const answer = await stopped(runId, { made: "made up" });
+      await admin.query(`UPDATE ${T("agent_runs")} SET execution_leg = execution_leg + 1, execution_attempt_id = 'newer-' || id WHERE id = $1`, [runId]);
+      before = await rowOf(runId);
+      return answer;
+    });
+    const told = await resume(runId);
+    expect(before).toMatchObject({ status: "running", leg: 5 });
+    expect([await rowOf(runId), await stopsOf(runId), await outputsOf(runId), await callOf(runId)]).toEqual([before, [], [], "pending"]);
+    if (road === "the resume tool") expect(told).toMatchObject({ status: "running", error: expect.stringContaining("the reply was not applied") });
+  });
+
   it("the resume tool: the run is stopped again after a first try of its stop was rolled back: the sender learns that nothing was applied", async () => {
     const runId = await seed("pending_approval");
     answers(runId);
@@ -275,6 +300,7 @@ describe.skipIf(!HAS_DB)("a stop for held calls on a road that resumes the run",
     const { answer, queued } = await whileNoMoveIsWritten(() => resume(runId));
     expect(await rowOf(runId)).toMatchObject({ status: "running", leg: 4 });
     if (road === "the resume tool") expect(answer).toEqual({ runId, status: "running" });
+    if (road === "the delivery of a review decision") expect(await intentOf(runId)).toEqual({ status: "done", dead: false });
     expect((await one(`SELECT pause_send_alive_at AS at FROM ${T("agent_runs")} WHERE id = $1`, [runId])).at).toBeNull();
     await finishesTheStop(runId, queued, 4);
   });
@@ -298,13 +324,14 @@ describe.skipIf(!HAS_DB)("a run that a person stops while it waits at its stop f
 });
 
 describe.skipIf(!HAS_DB)("a stop for held calls in the recorded answer to a review decision", () => {
-  it.each([["that is delivered again", 1], ["whose attempts are used up", 20]])("an answer %s: the stop is recorded for the leg the run is in", async (_what, attempts) => {
+  it.each([["that is delivered again", 1], ["whose attempts are used up", 20]])("an answer %s: the stop is recorded for the leg the run is in, and what the finished steps handed over is stored", async (_what, attempts) => {
     const runId = await seed("running");
-    await decided(runId, { answer: await stopped(runId), attempts });
+    await decided(runId, { answer: await stopped(runId, { made: "made up" }), attempts });
     await sweep();
     expect(wire.sendTask).not.toHaveBeenCalled();
     expect(await rowOf(runId)).toMatchObject({ status: "pending_approval", task: `stop-${runId}`, leg: 3 });
     expect(await stopsOf(runId)).toEqual([{ leg: 3, task: `stop-${runId}`, status: "parked" }]);
+    expect(await outputsOf(runId)).toEqual(["cinatra:segment-receipt", "write"]);
     expect(await intentOf(runId)).toEqual({ status: "done", dead: false });
   });
 
