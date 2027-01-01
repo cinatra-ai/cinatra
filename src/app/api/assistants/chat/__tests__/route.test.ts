@@ -84,8 +84,6 @@ vi.mock("@/lib/assistant-selector-audience", () => ({
 vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
-  // The route of the log: no legacy row, so the structured one decides.
-  loadChatThreadForActorAccess: () => null,
 }));
 vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   // The real rule of which assistant a chat belongs to.
@@ -93,9 +91,12 @@ vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   ownAssistantPackageOfChat: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).ownAssistantPackageOfChat,
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
-  // The route of the log finds a run only by the turn that POST stored.
-  findAssistantTurnByRunId: (runId: string) =>
-    appendAssistantTurn.mock.calls.map(([turn]) => turn).find((turn) => turn.runId === runId) ?? null,
+  // The route of the log finds a run only by the turn that POST stored, and whose chat it is by the row of the chat.
+  readRunChatAccess: (runId: string) => {
+    const turn = appendAssistantTurn.mock.calls.map(([stored]) => stored).find((stored) => stored.runId === runId);
+    const chat = turn && getAssistantThread(turn.threadId);
+    return chat ? { ownerUserId: chat.ownerUserId, teamId: null, isActorTeamMember: false } : null;
+  },
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
   updateAssistantTurn: (...a: unknown[]) => updateAssistantTurn(...a),
   touchAssistantThread: (id: string) => touchAssistantThread(id),
