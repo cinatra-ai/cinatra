@@ -873,7 +873,8 @@ export function runConformanceGate({ packageDir, sdkRoot, strict = false, baseli
     add(sharingPanelsImportFindings(pkg, regularFiles, readText, SHARING_PANELS_SPECIFIERS));
     // cinatra#3828: five more role rules (extension tool steps, UI dependencies, HITL
     // declarations outside an agent, design primitive copies, screen files of a skill or workflow).
-    add(checkMoreRoleRules(pkg, regularFiles, readText, undefined, PINNED_MODEL_FACTS));
+    // The model rule reads what npm publishes, and the start file (cinatra#8725).
+    add(checkMoreRoleRules(pkg, regularFiles, readText, undefined, PINNED_MODEL_FACTS, (rel) => packed.has(rel) || rel === serverEntry));
     // cinatra#3828: an agent ships no program file, declared or not.
     add(programFileInAgentFindings(pkg, agentShippedFiles(packageDir, published)));
     // cinatra#7020: what the app refuses in the agent's flow document, as warnings. A draft

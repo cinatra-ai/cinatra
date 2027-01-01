@@ -161,7 +161,7 @@ const address = (parts) => new RegExp(String.raw`(?:(?<![0-9A-Za-z])|(?<=\\[nrt]
 
 /** Internal-infra hostname fragments that must never leak into a public repo. */
 export const INTERNAL_HOSTNAME_PATTERNS = [
-  /\.internal\.cinatra\.ai\b/,
+  /\.internal\.cinatra\.ai\b/i,
   /konsoleh/i,
   /coolify/i,
   address(String.raw`10\.\d{1,3}\.\d{1,3}\.\d{1,3}`),
@@ -2639,8 +2639,10 @@ export function connectorSkillFindings(pkg, files) {
 // list that the callers hand in). A test compares the list with the pinned commits
 // (scripts/extensions/__tests__/connector-model-rule.test.mjs).
 //
-// WHICH FILES: package.json, and every code file under `src/` or that the
-// manifest's `files` publishes (`filesFieldReader`: `dist/*`, `dist/**` and
+// WHICH FILES: package.json, and code files. The conformance gate reads those
+// that npm publishes and the start file `cinatra.serverEntry` names. Every other
+// caller, the installation among them, reads every code file under `src/` or that
+// the manifest's `files` publishes (`filesFieldReader`: `dist/*`, `dist/**` and
 // `dist/**/*` are the folder `dist`, as npm packs them; an entry with any other
 // pattern, or no `files`, counts as everything, an empty list as nothing; an entry that starts with `!` is
 // dropped before that is asked, also one that npm reads as a pattern, `!(...)`).
@@ -2674,12 +2676,12 @@ export function connectorSkillFindings(pkg, files) {
 // or `import x = require()`; an address with a blank anywhere, without its `//`,
 // after a control character or with a dot after the host; a name or a host put
 // together from parts, or a host without its scheme in other letters or with more
-// text beside it; an address in JSON or another field of the manifest; a `files`
-// entry that starts with `!` and npm reads as a pattern; a library or host that no
-// pinned provider names; an alias in the dependencies; code of a bundled package, of
-// an unpublished file outside `src/` that other code loads, or of a file that
-// `main`, `bin`, `browser` or `serverEntry` names and `files` leaves out; a
-// service id taken from a constant of the SDK.
+// text beside it; an address in JSON or another field of the manifest; a library or
+// host that no pinned provider names; an alias in the dependencies; code of a bundled
+// package; in the gate, a file npm leaves out that other code loads; for the other
+// callers, a file outside `src/` that `files` does not publish, and one a `files`
+// entry that npm reads as a pattern with `!` would publish; a service id taken from
+// a constant of the SDK.
 // LIMITS: an address that no provider writes in its own code cannot be learned (one
 // pinned provider has its address only inside its library); `import()` of a name that stands in a constant;
 // without the parser, a library or host that only the code names, and a service id
@@ -2698,10 +2700,11 @@ const MODEL_DEPENDENCY_FIELDS = Object.freeze(["dependencies", "optionalDependen
 
 const declaresModelProvider = (pkg) => kindOf(pkg) === CONNECTOR_KIND && isPlainObject(pkg.cinatra.llmProvider);
 
-/** The code files of a connector that the model rule reads. */
-function modelRuleFiles(pkg, files) {
+/** The code files of a connector that the model rule reads. `ships` is given by a caller that knows what npm publishes. */
+function modelRuleFiles(pkg, files, ships) {
   const published = filesFieldReader(pkg);
-  const read = files.filter((rel) => isUiImportFile(rel) && !/(?:^|\/)(?:node_modules|tests?|__tests__)\//.test(rel) && (rel.startsWith("src/") || published(rel)));
+  const counts = ships ?? ((rel) => rel.startsWith("src/") || published(rel));
+  const read = files.filter((rel) => isUiImportFile(rel) && !/(?:^|\/)(?:node_modules|tests?|__tests__)\//.test(rel) && counts(rel));
   return [...new Set(read)].sort();
 }
 
@@ -2786,7 +2789,7 @@ function hasTypeScriptParser() {
 }
 
 /** RULE: every file of a connector that this rule reads parses, and a connector that declares no model provider asks no model. `facts` are what the model providers name; the host's services are looked for without them too. */
-export function connectorModelFindings(pkg, files, readText, facts = NO_MODEL_FACTS) {
+export function connectorModelFindings(pkg, files, readText, facts = NO_MODEL_FACTS, ships) {
   if (kindOf(pkg) !== CONNECTOR_KIND) return [];
   const isProvider = declaresModelProvider(pkg);
   // First every file is parsed, also a provider's and also one that nothing imports: a string can write an address in more than one form, and a
@@ -2795,7 +2798,7 @@ export function connectorModelFindings(pkg, files, readText, facts = NO_MODEL_FA
   const canParse = hasTypeScriptParser();
   const mustParse = (text) => canParse || (!isProvider && MODEL_SERVICES.some((id) => text.includes(id)));
   const parsed = [];
-  for (const rel of modelRuleFiles(pkg, files)) {
+  for (const rel of modelRuleFiles(pkg, files, ships)) {
     const text = readText(rel);
     if (mustParse(text)) parsed.push([rel, modelUses(rel, text)]);
   }
@@ -2863,8 +2866,8 @@ export function screenFileFindings(pkg, files) {
 }
 
 /** The five rules, the two connector rules and the assistant rule over one package: its manifest, its regular files and their text. */
-export function checkMoreRoleRules(pkg, files, readText, stepReading, modelFacts) {
-  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText, modelFacts), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+export function checkMoreRoleRules(pkg, files, readText, stepReading, modelFacts, modelShips) {
+  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText, modelFacts, modelShips), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
 }
 
 // ---------------------------------------------------------------------------
@@ -5097,11 +5100,11 @@ function checkArtifactUiRenderers(tree, pkg, renderers, rules) {
           file,
           detail: `${at}.entry "${renderer.entry}" does not resolve to a file in the package (must resolve via the package's exports/files).`,
         });
-      } else if (!tree.shipsEveryFile && !isInScope(resolved, pkg.files)) {
+      } else if (!tree.shipsEveryFile && !publishedFiles(tree, pkg).isPublished(resolved)) {
         findings.push({
           rule: "manifest.artifact-ui-entry-out-of-scope",
           file,
-          detail: `${at}.entry "${renderer.entry}" resolves outside the published "files" allowlist — it would not ship in the package tarball.`,
+          detail: `${at}.entry "${renderer.entry}" resolves outside the published files — it would not ship in the package tarball.`,
         });
       }
       // THE PACKAGING RULE (cinatra#3025, item 0.8). Only asked of an entry
@@ -5236,11 +5239,11 @@ function checkArtifactUiRegistryItems(tree, pkg, registryItems, rules) {
           file,
           detail: `${at}.entry "${item.entry}" does not resolve to a file in the package (must resolve via the package's exports/files).`,
         });
-      } else if (!tree.shipsEveryFile && !isInScope(resolved, pkg.files)) {
+      } else if (!tree.shipsEveryFile && !publishedFiles(tree, pkg).isPublished(resolved)) {
         findings.push({
           rule: "manifest.artifact-ui-registry-item-entry-out-of-scope",
           file,
-          detail: `${at}.entry "${item.entry}" resolves outside the published "files" allowlist — it would not ship in the package tarball.`,
+          detail: `${at}.entry "${item.entry}" resolves outside the published files — it would not ship in the package tarball.`,
         });
       }
     }
@@ -5379,8 +5382,8 @@ function checkChatViews(tree, pkg, rules) {
       const resolved = resolveDisplayEntry(tree, rel);
       if (!resolved) {
         findings.push({ rule: "manifest.chat-views-entry-unresolved", file, detail: `${at}.entry "${entry.entry}" does not resolve to a file in the package (must resolve via the package's exports/files).` });
-      } else if (!tree.shipsEveryFile && !isInScope(resolved, pkg.files)) {
-        findings.push({ rule: "manifest.chat-views-entry-out-of-scope", file, detail: `${at}.entry "${entry.entry}" resolves outside the published "files" allowlist — it would not ship in the package tarball.` });
+      } else if (!tree.shipsEveryFile && !publishedFiles(tree, pkg).isPublished(resolved)) {
+        findings.push({ rule: "manifest.chat-views-entry-out-of-scope", file, detail: `${at}.entry "${entry.entry}" resolves outside the published files — it would not ship in the package tarball.` });
       }
     }
     if (!Number.isInteger(entry.propsApiVersion) || entry.propsApiVersion < 1) {
@@ -6056,7 +6059,7 @@ function escapeRegExp(s) {
 const REPO_NAME_CHAR = "[A-Za-z0-9_-]";
 const PRIVATE_REPO_NAME_MATCHERS = PRIVATE_ORG_REPO_SLUGS.map((slug) => ({
   slug,
-  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`),
+  re: new RegExp(`${escapeRegExp(slug)}(?!${REPO_NAME_CHAR})(?!\\.(?!git(?!${REPO_NAME_CHAR}))${REPO_NAME_CHAR})`, "i"),
 }));
 
 export function checkHygiene(readText, allRelFiles) {
