@@ -13,7 +13,8 @@
 // form and `require()`, names another module passes on, the package's own name,
 // classes, objects and functions handed on as values. A tool is listed when its code calls or hands on a name
 // that writes a row (`createAgentTemplate`, `createLocalAgentTemplateVersion`,
-// `upsertExternalAgentTemplate`, `importAgent*`, `ensureAgentPackage*`),
+// `upsertExternalAgentTemplate`, `upsertBuiltInAssistantAgentTemplate`,
+// `importAgent*`, `ensureAgentPackage*`),
 // inserts into `agentTemplates` (the query builder or a statement in SQL), or
 // loads a computed path, which the walk cannot read. Each tool listed is run with a package-less write and
 // must refuse it with nothing written; the same tool with a named package must
@@ -26,11 +27,17 @@
 // `packages/agents/src` are not read: a write reached through one counts only
 // when the name the agents code uses is one of the names above. Tools
 // registered outside the agents package are not walked: outside it these names
-// are called by the two boot loaders of files on disk and by the two A2A
-// connection roads (`upsertExternalAgentTemplate`), none of which is a tool.
+// are called by the two boot loaders of files on disk, by the two A2A
+// connection roads (`upsertExternalAgentTemplate`) and by the boot registration
+// of the built-in assistants (`upsertBuiltInAssistantAgentTemplate`), none of
+// which is a tool.
 // The tools the registry adds for each published agent start runs and are not
 // walked either. A function that is put in place at run time (through a
 // registry or a setter) is followed only from the code that names it.
+//
+// The names above are checked against the sources: every exported function of
+// `packages/agents/src` that inserts into the table, itself or through a
+// function its module keeps to itself, must be one of them.
 //
 // The package names below are made up and occur nowhere in core.
 
@@ -210,7 +217,7 @@ const SRC_DIR = join(REPO_ROOT, "packages/agents/src");
 
 /** The names that write an `agent_templates` row (see the header). */
 const ROW_WRITE_ROAD =
-  /^(?:createAgentTemplate|createLocalAgentTemplateVersion|upsertExternalAgentTemplate|importAgent\w*|ensureAgentPackage\w*)$/;
+  /^(?:createAgentTemplate|createLocalAgentTemplateVersion|upsert(?:External|BuiltInAssistant)AgentTemplate|importAgent\w*|ensureAgentPackage\w*)$/;
 
 /** The registry install road: it takes a published package name as a required
  *  input and reads the row from that package. Not followed. */
@@ -257,24 +264,36 @@ type Module = {
   passOn: Map<string, Binding>;
   /** `export * from`. */
   passAll: string[];
+  /** The names of this module that another module can read. */
+  exports: Set<string>;
 };
 type Code = [mod: string, node: ts.Node];
 
 function parseModule(path: string, source: string): Module {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const m: Module = { units: new Map(), imports: new Map(), namespaces: new Map(), passOn: new Map(), passAll: [] };
+  const m: Module = { units: new Map(), imports: new Map(), namespaces: new Map(), passOn: new Map(), passAll: [], exports: new Set() };
+  const isExport = (s: ts.Statement) =>
+    ts.canHaveModifiers(s) && (ts.getModifiers(s)?.some((x) => x.kind === ts.SyntaxKind.ExportKeyword) ?? false);
   const bound = (name: ts.BindingName): string[] =>
     ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((e) => (ts.isBindingElement(e) ? bound(e.name) : []));
   for (const s of file.statements) {
     if (ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s)) {
       m.units.set(s.name?.text ?? "default", s);
+      if (isExport(s)) m.exports.add(s.name?.text ?? "default");
       if (s.name && s.modifiers?.some((x) => x.kind === ts.SyntaxKind.DefaultKeyword)) {
         m.passOn.set("default", { spec: null, name: s.name.text });
       }
     } else if (ts.isVariableStatement(s)) {
-      for (const d of s.declarationList.declarations) for (const name of bound(d.name)) m.units.set(name, d);
+      for (const d of s.declarationList.declarations) {
+        for (const name of bound(d.name)) {
+          m.units.set(name, d);
+          if (isExport(s)) m.exports.add(name);
+        }
+      }
     } else if (ts.isExportAssignment(s)) {
       m.units.set("default", s);
+      m.exports.add("default");
+      if (ts.isIdentifier(s.expression)) m.exports.add(s.expression.text);
     } else if (ts.isImportDeclaration(s)) {
       const spec = (s.moduleSpecifier as ts.StringLiteral).text;
       const clause = s.importClause;
@@ -286,7 +305,12 @@ function parseModule(path: string, source: string): Module {
       const spec = s.moduleSpecifier ? (s.moduleSpecifier as ts.StringLiteral).text : null;
       if (!s.exportClause) m.passAll.push(spec!);
       else if (ts.isNamespaceExport(s.exportClause)) m.namespaces.set(s.exportClause.name.text, spec!);
-      else for (const e of s.exportClause.elements) m.passOn.set(e.name.text, { spec, name: (e.propertyName ?? e.name).text });
+      else {
+        for (const e of s.exportClause.elements) {
+          m.passOn.set(e.name.text, { spec, name: (e.propertyName ?? e.name).text });
+          if (spec === null) m.exports.add((e.propertyName ?? e.name).text);
+        }
+      }
     }
   }
   return m;
@@ -392,6 +416,60 @@ function makeWalk(sources: Map<string, string>, aliases: Record<string, string> 
     return [...m.units.keys(), ...m.passOn.keys(), ...m.namespaces.keys(), ...passed];
   };
 
+  /** The declaration of a name a piece of code reads: a variable it declares
+   *  itself, else what the module declares or imports under that name. */
+  const declared = (mod: string, scope: ts.Node, name: string): string => {
+    let own: string | null = null;
+    const visit = (n: ts.Node) => {
+      if (ts.isVariableDeclaration(n) && n.name.getText() === name) own = n.getText();
+      else ts.forEachChild(n, visit);
+    };
+    visit(scope);
+    return own ?? lookUp(mod, name).map(([at, unit]) => moduleAt(at).units.get(unit)!.getText()).join(" ");
+  };
+
+  /** True when this node inserts a row into the agent table: the query builder,
+   *  or a statement in SQL whose target names the table, itself or through the
+   *  declaration of a name in it. */
+  const insertsRow = (mod: string, scope: ts.Node, n: ts.Node): boolean => {
+    if (ts.isCallExpression(n)) {
+      const call = n.expression;
+      const into = n.arguments[0];
+      if (!into || !ts.isPropertyAccessExpression(call) || call.name.text !== "insert") return false;
+      const table = ts.isIdentifier(into) ? (moduleAt(mod).imports.get(into.text)?.name ?? into.text) : into.getText();
+      return /(^|\.)agentTemplates$/.test(table);
+    }
+    if (!ts.isStringLiteralLike(n) && !ts.isTemplateExpression(n)) return false;
+    const target = /\binsert\s+into\s+((?:\$\{[^}]*\}|[^\s(${}])+)/i.exec(n.getText())?.[1] ?? "";
+    const held = [...target.matchAll(/\$\{([^}]*)\}/g)].flatMap(([, inner]) => inner!.match(/[A-Za-z_]\w*/g) ?? []);
+    return [target, ...held.map((name) => declared(mod, scope, name))].some((t) => /\bagent_templates\b|\bagentTemplates\b/.test(t));
+  };
+
+  /** The exported functions of the sources that insert into the agent table,
+   *  one the module keeps to itself counted as those of the module that use it. */
+  const inserters = (): string[] => {
+    const names = new Set<string>();
+    for (const mod of sources.keys()) {
+      const m = moduleAt(mod);
+      const some = (unit: ts.Node, is: (n: ts.Node) => boolean): boolean =>
+        is(unit) || (ts.forEachChild(unit, (n) => some(n, is) || undefined) ?? false);
+      const queue = [...m.units].filter(([, unit]) => some(unit, (n) => insertsRow(mod, unit, n))).map(([name]) => name);
+      const seen = new Set<string>();
+      while (queue.length > 0) {
+        const name = queue.pop()!;
+        if (seen.has(name)) continue;
+        seen.add(name);
+        if (m.exports.has(name)) names.add(name);
+        else {
+          for (const [user, unit] of m.units) {
+            if (some(unit, (n) => ts.isIdentifier(n) && n.text === name && isReference(n))) queue.push(user);
+          }
+        }
+      }
+    }
+    return [...names].sort();
+  };
+
   /** The row-write roads reached from these pieces of code. */
   const roadsFrom = (roots: Code[]): string[] => {
     const seen = new Set<ts.Node>();
@@ -416,8 +494,7 @@ function makeWalk(sources: Map<string, string>, aliases: Record<string, string> 
         // `extends Base` is counted as a type node by the parser, but it is code.
         const typeOnly = ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n);
         if (typeOnly || ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n)) return;
-        const text = ts.isStringLiteralLike(n) || ts.isTemplateExpression(n) ? n.getText() : "";
-        if (/insert\s+into\s+[^;]*agent_templates/i.test(text)) roads.add("insert(agentTemplates)");
+        if (insertsRow(mod, scope, n)) roads.add("insert(agentTemplates)");
         const loads =
           ts.isCallExpression(n) &&
           (n.expression.kind === ts.SyntaxKind.ImportKeyword || n.expression.getText() === "require");
@@ -437,11 +514,6 @@ function makeWalk(sources: Map<string, string>, aliases: Record<string, string> 
         } else if (ts.isCallExpression(n)) {
           const callee = ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : n.expression.getText();
           road(callee);
-          const into = n.arguments[0];
-          const table = into && ts.isIdentifier(into) ? (m.imports.get(into.text)?.name ?? into.text) : into?.getText();
-          if (callee === "insert" && /(^|\.)agentTemplates$/.test(table ?? "")) {
-            roads.add("insert(agentTemplates)");
-          }
         }
         if (ts.isIdentifier(n) && isReference(n)) {
           const imported = m.imports.get(n.text);
@@ -483,7 +555,7 @@ function makeWalk(sources: Map<string, string>, aliases: Record<string, string> 
 
   const roadsOfUnit = (mod: string, name: string) => roadsFrom([[mod, moduleAt(mod).units.get(name)!]]);
 
-  return { roadsFrom, roadsOfUnit, toolsOfMap };
+  return { roadsFrom, roadsOfUnit, toolsOfMap, inserters };
 }
 
 /** Made-up modules for the walk: a tool in mcp/ and a writer outside it, in
@@ -545,6 +617,20 @@ const MADE_UP_WRITES: Array<[string, Record<string, string>, string?]> = [
   ["a statement in SQL", {
     "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
     "insert.ts": "export const copyAsCaller = async () => pool.query(`INSERT INTO ${schema}.agent_templates (id) VALUES ($1)`);",
+  }, "insert(agentTemplates)"],
+  ["a statement in SQL with the table held in a name", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
+    "insert.ts": [
+      "export async function copyAsCaller() {",
+      '  const table = sql.raw(`"${schema}"."agent_templates"`);',
+      "  await db.execute(sql`INSERT INTO ${table} (id) VALUES (1)`);",
+      "}",
+    ].join("\n"),
+  }, "insert(agentTemplates)"],
+  ["a statement in SQL with the table named in another module", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
+    "insert.ts": 'import { TABLE } from "./table";\nexport const copyAsCaller = async () => pool.query(`insert into ${TABLE} (id) values (1)`);',
+    "table.ts": `export const TABLE = "agent_templates";`,
   }, "insert(agentTemplates)"],
   ["an insert into the table", {
     "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
@@ -685,6 +771,20 @@ describe("cinatra#6311: no MCP tool writes an agent row without a package", () =
 
   it.each(MADE_UP_WRITES)("the walk finds a row write behind %s", (_form, modules, road = "createAgentTemplate") => {
     expect(madeUpWalk(modules).roadsOfUnit("mcp/made-up.ts", "tool")).toEqual([road]);
+  });
+
+  it("every function of the agents package that inserts an agent row is a name the walk looks for", () => {
+    const inserters = makeWalk(agentSources(), packageAliases()).inserters();
+    expect(inserters).toEqual(["createAgentTemplate", "upsertBuiltInAssistantAgentTemplate", "upsertExternalAgentTemplate"]);
+    for (const name of inserters) expect(name).toMatch(ROW_WRITE_ROAD);
+  }, 60_000);
+
+  it("an insert into another table that reads the agent table is not an agent row", () => {
+    const walk = madeUpWalk({
+      "mcp/made-up.ts": tool("await keep();", `import { keep } from "../keep";`),
+      "keep.ts": "export const keep = async () => pool.query(`INSERT INTO ${schema}.agent_versions (id) SELECT id FROM ${schema}.agent_templates`);",
+    });
+    expect(walk.roadsOfUnit("mcp/made-up.ts", "tool")).toEqual([]);
   });
 
   it("the walk follows neither the registry install road nor a function nothing reaches", () => {
