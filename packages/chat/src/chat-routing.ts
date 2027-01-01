@@ -40,22 +40,22 @@ export function shouldEnterSlackModeOnSend(args: {
 
 /**
  * Write on a sent or edited user message whom it asks: the outside assistants, then the one
- * that it names and that answers in the chat, whose name is then known at its answer. The next
- * save brings the names, and the server marks the message for the outside ones (cinatra#7877).
- * The assistant of the chat, which answers here without a name, is not among them: once it
- * answers from outside, a later save would ask it all these messages again. `askedBy` is
+ * that answers in the chat, whose name is then known at its answer. The next save brings the
+ * names, and the server marks the message for the outside ones (cinatra#7877). `askedBy` is
  * the person who sent it: the page keeps that too, for the case that somebody else is signed
- * in at a later save. Pure (prev) => next transform.
+ * in at a later save. It stands for the outside ones only: with it, the one that answers in the
+ * chat would be asked all its messages again, once it answers from outside. Pure (prev) => next
+ * transform.
  */
 export function attachRoutingMentionsToMessage(
   prev: UiMessage[],
   userMessageId: string,
   routing: MessageRoutingResult,
 ): UiMessage[] {
-  const { externalMentions = [], hostRuntimeMention, askedBy, answersForChat } = routing;
-  const mentions = hostRuntimeMention && !answersForChat ? [...externalMentions, hostRuntimeMention] : externalMentions;
+  const { externalMentions = [], hostRuntimeMention, askedBy } = routing;
+  const mentions = hostRuntimeMention ? [...externalMentions, hostRuntimeMention] : externalMentions;
   if (mentions.length === 0) return prev;
-  const asked = askedBy ? { askedBy: Object.fromEntries(mentions.map((mention) => [mention.assistantUserId, askedBy])) } : {};
+  const asked = askedBy && externalMentions.length > 0 ? { askedBy: Object.fromEntries(externalMentions.map((mention) => [mention.assistantUserId, askedBy])) } : {};
   return prev.map((m) => (m.id === userMessageId ? { ...m, mentions, ...asked } : m));
 }
 
