@@ -20,10 +20,12 @@ import {
   ADMIN_SUBMISSION_FIELDS,
   APPLICATION_ROW_FIELDS,
   createStub,
+  OWN_SUBMISSION_FIELDS,
   SUBMISSIONS,
   VENDOR_APPLICATIONS,
   VENDOR_SUBMISSION_FIELDS,
 } from "../../../../../tests/e2e/marketplace-approvals/marketplace-mcp-stub.mjs";
+import { marketplaceTime } from "../../../../lib/marketplace-answer-fields";
 import { marketplaceSection } from "../../../../../packages/extensions/src/screens/marketplace-section-model";
 
 // A key map names every key of one client type and marks it required or optional, as the type does.
@@ -132,6 +134,16 @@ describe("marketplace MCP stub", () => {
     expect(section.status).toEqual({ version: "1.0.0", state, dateLabel, date });
   });
 
+  it("writes each time of its own list in the form that the shared reader reads", async () => {
+    const times = (await client.extensionSubmissionListSelf()).submissions.flatMap((row) => [
+      row.submitted_at,
+      row.decided_at,
+      row.since,
+    ]);
+    expect(times.length).toBeGreaterThan(0);
+    for (const time of times) expect(marketplaceTime(time), String(time)).not.toBeNull();
+  });
+
   it("answers the instance's own application status", async () => {
     expect((await client.vendorApplicationStatus()).state).toBe("approved");
   });
@@ -175,6 +187,7 @@ describe("marketplace MCP stub", () => {
 
     it("cuts each list row to the field list of its type", () => {
       expect(sorted(VENDOR_SUBMISSION_FIELDS)).toEqual(sorted(Object.keys(SUBMISSION_KEYS)));
+      expect(sorted(OWN_SUBMISSION_FIELDS)).toEqual(sorted(Object.keys(OWN_SUBMISSION_KEYS)));
       expect(sorted(ADMIN_SUBMISSION_FIELDS)).toEqual(sorted(Object.keys(ADMIN_SUBMISSION_KEYS)));
       expect(sorted(APPLICATION_ROW_FIELDS)).toEqual(sorted(Object.keys(APPLICATION_KEYS)));
     });

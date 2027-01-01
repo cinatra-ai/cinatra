@@ -6,6 +6,7 @@
 // Anything the answer does not say clearly reads as "the status cannot be read".
 // Why a submission was refused is not part of any type here.
 
+import { marketplaceLink, marketplaceTime } from "@/lib/marketplace-answer-fields";
 import { comparePluginVersions } from "@cinatra-ai/registries/src/version-compare";
 
 /** @internal Until the settings page calls the function, only its tests use these. */
@@ -89,28 +90,7 @@ function isText(value: unknown): value is string {
   return typeof value === "string" && value !== "";
 }
 
-/** The marketplace writes `YYYY-MM-DD HH:MM:SS` in UTC. */
-function marketplaceTime(value: unknown): number | null {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) return null;
-  const iso = `${value.replace(" ", "T")}.000Z`;
-  const time = Date.parse(iso);
-  // A day that does not exist is moved to another one by the parser.
-  return Number.isNaN(time) || new Date(time).toISOString() !== iso ? null : time;
-}
-
 const asDate = (time: number): string => new Date(time).toISOString().replace(".000Z", "Z");
-
-/** `value` when it is an https address of the configured marketplace. */
-function marketplaceLink(value: unknown, marketplaceUrl: string): string | null {
-  if (typeof value !== "string") return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return null;
-    return url.host === new URL(marketplaceUrl).host ? url.href : null;
-  } catch {
-    return null;
-  }
-}
 
 /**
  * The entries of this package, newest first; `null` when the answer cannot be

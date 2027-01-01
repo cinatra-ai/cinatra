@@ -81,6 +81,13 @@ export const MAX_ARCHIVE_ENTRIES = MAX_SUPPLIED_TREE_ENTRIES;
 export const MAX_ARCHIVE_ENTRY_BYTES = MAX_SUPPLIED_ENTRY_BYTES;
 export const MAX_ARCHIVE_TOTAL_BYTES = MAX_SUPPLIED_TREE_BYTES;
 
+// THE UPLOAD OF A FILE (cinatra#7230). The form and the route read the limit of
+// the packed file, its sentence and the header of the choices from here.
+export const MAX_SUPPLIED_PACKED_BYTES = 50 * 1024 * 1024;
+export const SUPPLIED_PACKED_TOO_LARGE = `The file is larger than the ${MAX_SUPPLIED_PACKED_BYTES / (1024 * 1024)} MB limit.`;
+/** The request header with the choices that travel beside the raw file, as URI-encoded JSON. */
+export const SUPPLIED_UPLOAD_OPTIONS_HEADER = "x-extension-install";
+
 /** Unix file-type bits carried in a ZIP central directory's external attributes. */
 const S_IFMT = 0o170000;
 const S_IFLNK = 0o120000;
@@ -554,14 +561,4 @@ export function buildCanonicalAgentZip(resolved: ResolvedAgentArchive): Uint8Arr
     files.push({ name, content });
   }
   return buildStoredZip(files);
-}
-
-/** Base64-encode bytes without blowing the argument-spread limit. */
-export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-  }
-  return btoa(binary);
 }
