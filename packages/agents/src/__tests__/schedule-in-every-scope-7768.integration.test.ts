@@ -41,12 +41,9 @@ type Change = (typeof PERSON)[number];
 type Cell = (typeof POINTS)[number] | Change;
 
 const everywhere: Partial<Record<Cell, number[]>> = {
-  "start place": [7138],
-  address: [7138],
   owner: [7661, 7138],
   skills: [7811],
   "co-owners": [6437],
-  "data stored for the scope": [7138],
 };
 const shared: Partial<Record<Cell, number[]>> = {
   ...everywhere,
@@ -59,15 +56,13 @@ const waitsFor: Record<Scope | typeof TEAM_AGENT, Partial<Record<Cell, number[]>
   workspace: {
     ...everywhere,
     owner: [7667, 7138],
-    "waived reviews": [7138],
     "leaves the organization": [7923],
     "is deleted": [7923],
   },
-  organization: { ...shared, "waived reviews": [7138] },
-  team: { ...shared, "waived reviews": [7138], context: [7774] },
+  organization: shared,
+  team: { ...shared, context: [7774] },
   project: shared,
-  // The address of a personal run names no scope, so it is the same without the start place.
-  personal: { ...everywhere, address: undefined, context: [7811], "leaves the organization": [7775], "is deleted": [7775] },
+  personal: { ...everywhere, context: [7811], "leaves the organization": [7775], "is deleted": [7775] },
   [TEAM_AGENT]: { "second limit": [7661, 7138] },
 };
 
