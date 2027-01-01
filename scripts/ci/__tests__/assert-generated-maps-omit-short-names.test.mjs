@@ -40,8 +40,8 @@ const COPIED = [
   ...["conformance-rules", "agent-flow", "agent-flow-inputs", "agent-flow-review", "agent-flow-recorded", "agent-flow-steps", "assistant-declaration", "constants", "context-slots", "llm-requirements", "logo-content", "package-files"]
     .map((name) => `packages/extensions/check/src/${name}.mjs`)
     .filter((rel) => existsSync(path.join(REPO_ROOT, rel))),
-  // The rules on model steps, those on the build of a flow, those on what the flow service does not load or run, and the reading of a flow they stand on (cinatra#7021).
-  ...["agent-flow-model-steps", "agent-flow-structure", "agent-flow-runtime", "agent-flow-graph"]
+  // The rules on model steps, those on the build of a flow, those on what the flow service does not load or run, the one on an optional step, and the reading of a flow they stand on (cinatra#7021).
+  ...["agent-flow-model-steps", "agent-flow-structure", "agent-flow-runtime", "agent-flow-optional", "agent-flow-graph"]
     .map((name) => `packages/extensions/check/src/${name}.mjs`)
     .filter((rel) => existsSync(path.join(REPO_ROOT, rel))),
   ...(generatorSource.includes(path.basename(CONNECTION_FIELDS)) ? [CONNECTION_FIELDS] : []),

@@ -760,13 +760,31 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      the package in `OAS_RUNTIME_014_EXEMPTIONS`, by the package name that the document
      states. The gate, the installation and the
      import of an archive give that record to the check; a run of the package by itself
-     does not have it and warns. Not read: an address or a model step in a flow below the
-     root or written in place, an address in another field, as in the transport of a
+     does not have it and warns. Not read: an address in a flow below the
+     root or written in place, a model step written in place, an address in another
+     field, as in the transport of a
      toolbox, and a model step whose `url` has something behind the path; an
      InputMessageNode without a list of outputs; a start step written in place; outside
      an input step, an entry of a list of inputs or outputs that is no object. They warn
      for some flows that the flow service may take: a component that no step uses, and an
      object in the data of a step that has the form of an input step.
+     Three more (cinatra#7021) end the list. `flow.model-settings-form`
+     (`agent-flow-structure.mjs`) reads `metadata.cinatra.llm` of the root: an object
+     with `preferredProvider` (one of the SDK's `LLM_PROVIDERS` where the caller gives them,
+     as the gate and the import of an agent file do; else only its form is judged, a name of
+     1 to 64 characters in lowercase kebab case), `preferredModel` (a text
+     that is not empty) and `capabilityRequired` (one of its `LLM_CAPABILITIES`), and no
+     other field; a model, and the capability `media_input`, need a provider beside them.
+     `flow.agent-called-over-a2a` (OAS-RUNTIME-008, the same file) reads each object of
+     the document with the `component_type` A2AAgent, at any depth: an `agent_url` with
+     `{{CINATRA_BASE_URL}}`, with a host of the machine itself or with the path
+     `/api/a2a/agents/` is named. `flow.optional-step-form` (`agent-flow-optional.mjs`)
+     reads `metadata.cinatra.optional` of each component below the root. Not read:
+     `cinatra_llm` in the data of a step; whether the provider offers the model and has
+     media input; where an optional step may stand, its defaults beside its outputs, and
+     whether it only reads. They warn for an object in the data of a step that has the
+     form of such an A2AAgent. What of the validator stays in the application, and
+     why, is named in `scripts/extensions/__tests__/agent-flow-parts-in-the-app.test.mjs`.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item`, `flow.publish-item-not-sent`,
