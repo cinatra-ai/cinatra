@@ -36,6 +36,7 @@
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 const SCREENS = path.resolve(__dirname, "..");
@@ -248,15 +249,37 @@ describe('clause: "Errors are a toast, never inline"', () => {
 
 describe("the conformance id binds the in-card panel", () => {
   it("carries the drawn `extension-install-panel` anchor on the install face, once", () => {
-    // Comments out first: a comment that quotes the attribute neither passes nor counts.
-    const source = CARD.replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/(^|[ \t])\/\/.*$/gm, "$1");
-    // The opening tag of the install face's root element, attributes in any order.
-    const face = source.slice(source.indexOf("function MarketplaceListingCardInstallFace("));
-    const openingTag = face.match(/<div\b[^>]*>/)?.[0] ?? "";
-    expect(openingTag).toMatch(/\sdata-testid="extension-install-panel"(?=[\s/>])/);
-    expect(openingTag).toMatch(/\sdata-conformance-id="extension-install-panel"(?=[\s/>])/);
-    expect(source.match(/data-conformance-id="extension-install-panel"/g) ?? []).toHaveLength(1);
+    // The syntax tree, not the text: comments are not attributes, and neither
+    // the order of the attributes nor a `>` inside one of them matters.
+    const file = ts.createSourceFile("card.tsx", CARD, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const literal = (attribute: ts.JsxAttribute) => {
+      const value = attribute.initializer;
+      const inner = value && ts.isJsxExpression(value) ? value.expression : value;
+      return inner && ts.isStringLiteralLike(inner) ? inner.text : undefined;
+    };
+    // Every `name="value"` of every element, as the element that carries it.
+    const carriers = (name: string, value: string) => {
+      const found: ts.Node[] = [];
+      const visit = (node: ts.Node) => {
+        if (ts.isJsxAttribute(node) && node.name.getText() === name && literal(node) === value) {
+          found.push(node.parent.parent);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(file);
+      return found;
+    };
+    // The root element of the install face: what its function returns.
+    const face = file.statements
+      .filter(ts.isFunctionDeclaration)
+      .find((node) => node.name?.text === "MarketplaceListingCardInstallFace");
+    let root: ts.Node | undefined = face?.body?.statements.find(ts.isReturnStatement)?.expression;
+    while (root && ts.isParenthesizedExpression(root)) root = root.expression;
+    const openingTag = root && ts.isJsxElement(root) ? root.openingElement : undefined;
+    expect(openingTag).toBeDefined();
+    expect(carriers("data-testid", "extension-install-panel")).toContain(openingTag);
+    const marked = carriers("data-conformance-id", "extension-install-panel");
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toBe(openingTag);
   });
 });
