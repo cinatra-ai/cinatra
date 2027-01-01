@@ -77,7 +77,11 @@ export const MARKETPLACE_CALLBACK_PATH = "/configuration/marketplace/connect/cal
  * A parameter name written in percent form is not recognised.
  */
 const WORD = /[^\s"'<>#]+/g;
-const VALUE_OF_PAIR = /((?:^|[?&])(?:code|state)=)[^&]*/g;
+// A value ends at the first character that cannot stand unescaped in a query
+// value, because each can close the JSON, HTML or text around it: `&`, a
+// backslash, a backtick and a brace here, and `#`, a quote, an angle bracket and
+// white space where the words end.
+const VALUE_OF_PAIR = /((?:^|[?&])(?:code|state)=)[^&\\`{}]*/g;
 const hasParameter = (word: string, name: "code" | "state") => new RegExp(`(?:^|[?&])${name}=`).test(word);
 const isBoth = (names: unknown[]) => names.includes("code") && names.includes("state");
 const isPair = (entry: unknown): entry is [string, unknown] =>

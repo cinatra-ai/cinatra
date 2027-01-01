@@ -108,6 +108,37 @@ describe.each(["beforeSend", "beforeSendTransaction"] as const)("the Sentry even
   });
 });
 
+describe("the values end before a character that can close what surrounds them", () => {
+  type Make = (code: string, state: string, password: string) => string;
+  const address = (code: string, state: string) => `https://cinatra.example/cb?code=${code}&state=${state}`;
+  const json = JSON.stringify;
+
+  /** A request body with a password beside the address, in every form the filter meets. */
+  const forms: [string, Make][] = [
+    ["a plain string, last", (c, s, password) => json({ password, url: address(c, s) })],
+    ["a plain string, then a field", (c, s, password) => json({ url: address(c, s), password })],
+    ["JSON inside a string", (c, s, password) => json({ inner: json({ url: address(c, s), password }) })],
+    [
+      "two levels of escaping",
+      (c, s, password) => json({ outer: json({ inner: json({ url: address(c, s), password }) }) }),
+    ],
+    ["quoted in a message", (c, s, password) => json({ message: `failed for "${address(c, s)}"`, password })],
+    ["at the end of a line", (c, s, password) => json({ log: `GET ${address(c, s)}\nnext line`, password })],
+    ["an HTML attribute", (c, s, password) => json({ html: `<a href="${address(c, s)}">back</a>`, password })],
+    ["between backticks", (c, s, password) => json({ text: `see \`${address(c, s)}\` now`, password })],
+    ["between braces", (c, s, password) => json({ text: `{${address(c, s)}}`, password })],
+  ];
+
+  it.each(forms)("%s: the pair and the password go, the rest stays", async (_name, make) => {
+    const { buildSentryClientOptions } = await import("@cinatra-ai/errors");
+    const scrub = buildSentryClientOptions({ runtime: "node" }).beforeSend as (event: {
+      request: { data: string };
+    }) => { request: { data: string } };
+    const event = scrub({ request: { data: make("one-time-code", "some-state", "hunter2") } });
+    expect(event.request.data).toBe(make(FILTERED, FILTERED, FILTERED));
+  });
+});
+
 describe("a real Sentry client", () => {
   // Its events hold its own live objects until they are put into an envelope.
   it("still delivers an error report and a transaction, without the code", async () => {
