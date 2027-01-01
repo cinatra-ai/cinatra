@@ -126,7 +126,7 @@ export async function claimAnswer(request: {
     seen = lease ?? seen;
     const waited = performance.now() - from;
     if ((alive && lease !== null && waited >= ANSWER_RENEW_MS) || waited >= CLAIM_MS) return { kind: "taken" };
-    await delay(RETRY_MS, undefined, { signal: request.signal });
+    await delay(RETRY_MS);
   }
 }
 
