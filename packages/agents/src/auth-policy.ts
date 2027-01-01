@@ -1334,7 +1334,9 @@ export async function enforceRunAccess(
   // Another person's run requires current membership, even with role hints (#7448).
   // A caller without an identity has none. Only the product's own workers, which
   // act for no caller, are not asked.
-  if (run.orgId && actor.actorType !== "system" && !platformAdmin && !ownAccount) {
+  // A start is no view of another person's run: the install-scope gate
+  // (assertAgentRunScopeAuthorized) asks the membership before a run exists.
+  if (run.orgId && actor.actorType !== "system" && !platformAdmin && !ownAccount && !templateProbe) {
     const currentRole = actor.userId
       ? await (membership ?? readMembership(run.orgId, actor.userId))
       : undefined;
