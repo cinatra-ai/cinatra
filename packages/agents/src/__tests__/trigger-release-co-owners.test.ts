@@ -8,6 +8,7 @@ const tick = vi.hoisted(() => ({
   launch: vi.fn(async () => ({ carrier: { kind: "run", run: copy } })),
   template: vi.fn<() => Promise<null>>(),
   carry: vi.fn<() => Promise<void>>(),
+  copyChoice: vi.fn<() => Promise<void>>(),
   openGate: vi.fn<() => Promise<void>>(),
   advance: vi.fn<() => Promise<void>>(),
 }));
@@ -42,6 +43,7 @@ vi.mock("../lifecycle-coordinator", () => ({
   advanceAgentRun: tick.advance,
 }));
 vi.mock("../run-co-owners-store", () => ({ carryCoOwnersToScheduledRun: tick.carry }));
+vi.mock("@/lib/run-selected-skill-revisions", () => ({ copyRunSkillChoice: tick.copyChoice }));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -76,6 +78,8 @@ it("copies the co-owners in the run's creation, before its gate opens and before
   expect(tick.carry).toHaveBeenCalledExactlyOnceWith(
     { scheduleRunId: "schedule", runId: "copy", orgId: "org" }, tx,
   );
+  // The skill choice of the scheduled run is copied on the same transaction.
+  expect(tick.copyChoice).toHaveBeenCalledExactlyOnceWith(tx, "schedule", "copy");
   expect(after).toEqual({
     gate: { runId: "copy", carried: true },
     start: { runId: "copy", carried: true },

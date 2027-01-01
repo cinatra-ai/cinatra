@@ -62,7 +62,7 @@ vi.mock("server-only", () => ({}));
  * those the run was started with (`assignmentScopeSnapshot`), whose assignments count. */
 const { RUN, sent, hashOf, isRun } = vi.hoisted(() => {
   const RUN = {
-    id: "run-0", orgId: "org-1", runBy: "user-2", sourceType: null, templateId: null, projectId: "project-2", dependentInstallId: null,
+    id: "run-0", orgId: "org-1", runBy: "user-2", sourceType: null, templateId: null as string | null, projectId: "project-2", dependentInstallId: null,
     assignmentScopeSnapshot: { v: 1, orgId: "org-1", projectId: "project-1", teamIds: ["team-1"], originatingHumanUserId: "user-1" },
   };
   const { createHash } = process.getBuiltinModule("node:crypto");
@@ -81,7 +81,8 @@ vi.mock("@cinatra-ai/agents", async () => ({
   readAgentRunById: async (id: string) => (isRun(id) ? structuredClone(RUN) : null),
   readAgentRunByTokenHash: async (hash: string) => (hash === hashOf(sent.token) ? { id: RUN.id, orgId: RUN.orgId, runBy: RUN.runBy } : null),
   readAgentRunTokenHashById: async (id: string) => (isRun(id) ? hashOf(sent.token) : null),
-  readAgentTemplateById: async () => null,
+  // Only a run with a choice needs its own agent here.
+  readAgentTemplateById: async (id: string) => (id === RUN.templateId ? { packageName: RUN_AGENT } : null),
 }));
 vi.mock("@cinatra-ai/agents/store", async () => ({
   verifyRunExecutedSource: async (run: string, org: string, proof: unknown) => {
@@ -101,19 +102,34 @@ vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({
   resolveAgentRuntimeMountDir: () => "/nonexistent-install-dir",
   resolveDevExtensionSourceRoot: () => "/nonexistent-install-dir",
 }));
+// The execution environment of that agent is not judged here: it declares none and has no manifest on disk.
+vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({ resolveRunEnvironmentSources: async () => ({}) }));
+vi.mock("@/lib/execution/resolve-run-execution-binding", () => ({ resolveRunExecutionBinding: async () => ({ kind: "l0" }) }));
 vi.mock("@/lib/a2a-auth", () => ({ verifyLangGraphBridgeToken: async () => ({ ok: false, response: new Response("forbidden", { status: 403 }) }) }));
 vi.mock("@cinatra-ai/a2a", async (importOriginal) => ({ ...(await importOriginal<Record<string, unknown>>()), openModelStepAnswer: async () => "made-up-invocation" }));
-vi.mock("@/lib/agent-run-actor-resolve", () => ({
-  resolveAssignedSkillsActorForRun: async (run: typeof RUN | null) => (run?.id !== RUN.id ? undefined : {
+vi.mock("@/lib/agent-run-actor-resolve", () => {
+  const resolveAssignedSkillsActorForRun = async (run: typeof RUN | null) => (run?.id !== RUN.id ? undefined : {
     principalType: "HumanUser", principalId: RUN.runBy, organizationId: RUN.orgId, authSource: "ui", policyVersion: "v2",
     teamIds: ["team-2"], projectIds: ["project-2"], platformRole: "member",
-  }),
-  resolveAgentRunMcpActor: async () => null,
-}));
+  });
+  return {
+    resolveAssignedSkillsActorForRun,
+    // As core asks it: with the run's person and the scopes recorded with the run.
+    resolveAssignedSkillIdsForRun: async (run: typeof RUN | null, agentId: string, options = {}) => {
+      const { getAssignedSkillIdsForAgent } = await import("@/lib/agents-store");
+      const actor = (await resolveAssignedSkillsActorForRun(run)) as Parameters<typeof getAssignedSkillIdsForAgent>[1];
+      return getAssignedSkillIdsForAgent(agentId, actor, { snapshot: run?.assignmentScopeSnapshot, durableOrgId: run?.orgId ?? null }, options);
+    },
+    resolveAgentRunMcpActor: async () => null,
+  };
+});
 
 // --- what the person set ----------------------------------------------------
 vi.mock("@/lib/run-selected-skill-revisions", () => ({
-  readRunSelectedSkillRevisions: (run: string) => (isRun(run) ? bridge.chosen.toSorted((a, b) => (a.skillId < b.skillId ? -1 : 1)).map((row) => ({ ...row })) : []),
+  readRunSkillChoice: (run: string) => {
+    const selections = isRun(run) ? bridge.chosen.toSorted((a, b) => (a.skillId < b.skillId ? -1 : 1)).map((row) => ({ ...row })) : [];
+    return selections.length > 0 ? { kind: "selected", selections } : { kind: "unanswered" };
+  },
 }));
 /** The rows of a package, by their scopes as the store gives them. */
 const assignedRows = (pkg: string) => (bridge.assigned.get(pkg) ?? [])
@@ -222,6 +238,8 @@ type Member = [skillId: string, rank: string, revisionId: string | null];
 const slugOf = (pkg: string) => pkg.split("/").at(-1)!;
 /** The one scope id of every row for the workspace (`WORKSPACE_SCOPE_SENTINEL`). */
 const WORKSPACE = "__workspace__";
+/** The agent of a run with a choice. A choice reaches a step only as far as this agent has the skills assigned. */
+const { RUN_AGENT } = vi.hoisted(() => ({ RUN_AGENT: "@example/agent-of-the-run" }));
 /** The full name of a package as a part of an id: no two packages used here give the same. */
 const idOf = (pkg: string) => pkg.slice(1).replace("/", "--");
 /** The skills a person assigned to an agent, one at each scope. They bear the full name of its package. */
@@ -285,6 +303,9 @@ async function setOf(flow: unknown, step: Step, choice: Chosen[] = []): Promise<
   sent.steps += 1;
   Object.assign(sent, { context: `made-up-context-${sent.steps}`, token: `made-up-run-token-${sent.steps}` });
   RUN.id = `run-${sent.steps}`;
+  RUN.templateId = choice.length > 0 ? "template-of-the-run" : null;
+  if (choice.length > 0 && !bridge.installed.includes(RUN_AGENT)) bridge.installed = [...bridge.installed, RUN_AGENT];
+  bridge.assigned.set(RUN_AGENT, choice.map((row) => ({ skillId: row.skillId, scopeKind: "workspace", scopeId: WORKSPACE })));
   Object.assign(bridge, { source: JSON.stringify(flow), chosen: choice, handed: [] });
   const quiet = vi.spyOn(console, "info").mockImplementation(() => undefined);
   const response = await POST(new Request("http://localhost:3000/api/llm-bridge", {
