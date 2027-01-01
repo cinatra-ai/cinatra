@@ -73,6 +73,7 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { CONDITIONS } from "../helpers/served-connector-tool-statements";
 import { parseManifestDependencyEdges } from "../../../../packages/extensions/src/manifest-dependencies";
 import { NESTING_KEYS } from "../../../../packages/extensions/check/src/agent-flow.mjs";
+import { isInstallBlockingEdge } from "../../../../packages/extensions/src/dependency-closure";
 import { endPublishDecisionSuite } from "../../../../packages/agents/src/__tests__/__fixtures__/publish-decision-suite-teardown";
 import type { PublishRowsMap } from "../../../../packages/agents/src/publish-decision-card";
 
@@ -522,11 +523,7 @@ function withoutPayloads(value: unknown): unknown {
   if (!value || typeof value !== "object") return value;
   return Object.fromEntries(Object.entries(value).map(([key, child]: [string, unknown]) => {
     if (key === "$referenced_components") {
-      // A component that writes no id is read under its registry key, so the tools it lists are not lost.
-      return [key, Object.fromEntries(Object.entries(child as object).map(([name, entry]) => {
-        const copy = withoutPayloads(entry) as { id?: unknown };
-        return [name, copy.id ? copy : { ...copy, id: name }];
-      }))];
+      return [key, Object.fromEntries(Object.entries(child as object).map(([n, entry]) => [n, withoutPayloads(entry)]))];
     }
     if ((NESTING_KEYS as readonly string[]).includes(key)) return [key, withoutPayloads(child)];
     if (key === "data" && child && typeof child === "object") return [key, { tool: (child as { tool?: unknown }).tool }];
@@ -536,6 +533,17 @@ function withoutPayloads(value: unknown): unknown {
     }
     return [key, child && typeof child === "object" ? undefined : child];
   }));
+}
+
+/** The ApiNode steps that write no id. The run knows a step by its id, and so does this test: it cannot judge one. */
+function unidentified(flow: unknown) {
+  const found: string[] = [];
+  invariants.forEachRunStep(flow, ({ node, path, id }) => {
+    if (id === null && node.component_type === "ApiNode") {
+      found.push(`has an ApiNode without an id at ${path}, which this test cannot judge`);
+    }
+  });
+  return found;
 }
 
 /** The tools the steps of a flow name. The shared reading walks the whole document, so it gets no payload. */
@@ -551,13 +559,19 @@ function writerReasons(flow: Agent["flow"], pkg: Pack, named: Call[], recorded: 
     if ((node as Step).metadata?.cinatra?.publishes === true) reasons.add(`publishes at ${id ?? path}`);
   });
   for (const reason of toolReasons(named, recorded, known)) reasons.add(reason);
-  const review = flow.nodes?.some(entry => {
-    const step = partOf(flow as unknown as Flow, entry);
-    return step.component_type === "InputMessageNode" && binding.readArtifactReviewTargetsInput(step) !== undefined;
-  });
-  // The product's reading of both ways a package names what it needs. Only a connector is ever among the writers.
+  let review = false;
+  const reviews = (step: Part) => {
+    if (step.component_type === "InputMessageNode" && binding.readArtifactReviewTargetsInput(step) !== undefined) {
+      review = true;
+    }
+  };
+  // The run's steps, nested ones too, and the top-level nodes, also one written in the list itself.
+  invariants.forEachRunStep(flow, ({ node }) => reviews(node as Part));
+  for (const entry of flow.nodes ?? []) reviews(partOf(flow as unknown as Flow, entry));
+  // The product's reading of both ways a package names what it needs, and its rule for an edge an install needs: a
+  // peer is none. Only a connector is ever among the writers.
   for (const dep of parseManifestDependencyEdges(pkg).edges) {
-    if (review && dep.requirement === "required" && known.writers.has(dep.packageName)) {
+    if (review && isInstallBlockingEdge(dep) && known.writers.has(dep.packageName)) {
       reasons.add(`reviews artifacts and requires outward connector ${dep.packageName}`);
     }
   }
@@ -814,8 +828,8 @@ it("takes an agent for a writer by a declared step, by a named tool, or by its r
     registered: new Set<string>(), writers: new Set<string>(), configs: new Map<string, unknown>() };
   noteServed("note_send", { outward: {} }, connector, new Set([connector]), new Set(), known);
   // A dependency as a package writes it: the entry may name no kind, and the older map of names and ranges counts too.
-  const needing = (requirement: string, kind?: string) => ({ cinatra: { dependencies: [{ packageName: connector,
-    edgeType: "runtime", requirement, versionConstraint: { kind: "semver-range", range: "^1" },
+  const needing = (requirement: string, kind?: string, edgeType = "runtime") => ({ cinatra: { dependencies: [{
+    packageName: connector, edgeType, requirement, versionConstraint: { kind: "semver-range", range: "^1" },
     ...(kind ? { kind } : {}) }] } });
   const why = (parts: Record<string, Part>, pkg: Pack = needing("required", "connector")) => {
     const flow = madeUpFlow(parts);
@@ -827,14 +841,22 @@ it("takes an agent for a writer by a declared step, by a named tool, or by its r
   const declared = { ...passing("note_read"), metadata: { cinatra: { publishes: true } } } as Part;
   expect(why({ send: declared })).toEqual(["publishes at send"]);
   expect(why({ send: passing("note_send") })).toEqual(["send names outward tool note_send"]);
+  // A step without an id is reported, for any agent; one with an id is not.
   const unnamed = { id: undefined, component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: {},
     metadata: { cinatra: { tools: ["note_send"] } } } as unknown as Part;
-  expect(why({ send: unnamed })).toEqual(["send names outward tool note_send"]);
+  expect(unidentified(madeUpFlow({ send: unnamed })))
+    .toEqual([expect.stringMatching(/^has an ApiNode without an id at .*send, which this test cannot judge$/)]);
+  expect(unidentified(madeUpFlow({ send: passing("note_send") }))).toEqual([]);
   expect(why({ review })).toEqual([`reviews artifacts and requires outward connector ${connector}`]);
   for (const pkg of [needing("required"), { cinatra: { agentDependencies: { [connector]: "^1" } } }]) {
     expect(why({ review }, pkg)).toEqual([`reviews artifacts and requires outward connector ${connector}`]);
   }
   expect(why({ review }, needing("optional", "connector"))).toEqual([]);
+  expect(why({ review }, needing("required", "connector", "peer"))).toEqual([]);
+  // A review counts wherever the run has it, also inside a step's own flow.
+  const nested = { component_type: "FlowNode", subflow: { component_type: "Flow", nodes: [{ $component_ref: "ask" }],
+    $referenced_components: { ask: { ...review, id: "ask" } } } } as unknown as Part;
+  expect(why({ nested })).toEqual([`reviews artifacts and requires outward connector ${connector}`]);
   expect(why({})).toEqual([]);
   // A flow a step only stores is not run: its call makes no writer of the agent, wherever the step keeps it.
   const kept = { nodes: [{ ...passing("note_send"), id: "kept" }] };
@@ -985,6 +1007,7 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
   let found = 0;
   for (const { name, flow, pkg } of agents) {
     const { tools: named, withoutList }: { tools: Call[]; withoutList: string[] } = namedIn(flow);
+    failures.push(...unidentified(flow).map(problem => `${name} ${problem}`));
     const reasons = writerReasons(flow, pkg, named, recorded);
     if (!reasons.length) continue;
     found++;
