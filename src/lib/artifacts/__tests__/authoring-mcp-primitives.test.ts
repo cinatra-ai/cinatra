@@ -376,7 +376,7 @@ describe("artifact_extension_search description", () => {
     expect(search).toBeDefined();
     expect(search!.description).not.toMatch(/e\.g\./);
     expect(search!.description).toContain(
-      "by intent words, matched against each extension's short label",
+      "by intent words, matched against the words of each extension's package name, without its scope",
     );
   });
 });

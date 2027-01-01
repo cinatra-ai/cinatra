@@ -36,12 +36,13 @@ const flow = vi.hoisted(() => ({
     status: { state: "completed" },
     contextId: "ctx-1",
   })),
+  record: vi.fn(async (_row: { submittedValues?: Record<string, unknown> | null }) => "captured-prompt"),
   claim: vi.fn(async () => ({ kind: "claimed", token: "tok", generation: 1, expiresAt: new Date(0) })),
 }));
 const gateRow = vi.hoisted(() => ({
   current: null as null | { xRenderer: string; inputSchema: unknown; values: unknown; materializedAt: string },
 }));
-// The run's latest interrupt, which the server reads when no gate row was written (requireAnswerToPausedGate).
+// The run's latest interrupt, which the server reads when no gate row was written (readPausedQuestion).
 const interrupt = vi.hoisted(() => ({
   current: null as null | { xRenderer: string; schema: Record<string, unknown>; values: Record<string, unknown>; reviewTaskId: string },
 }));
@@ -92,7 +93,7 @@ vi.mock("../store", () => ({
 }));
 vi.mock("../agent-run-hitl-prompts", () => ({
   readDurableHitlGateForContinue: async () => gateRow.current,
-  captureHitlPromptForContinue: async () => "captured-prompt",
+  captureHitlPromptForContinue: flow.record,
   recordSuccessfulContinue: async () => {},
   continueBindingDigest: () => "",
   continueGateDigest: () => "",
@@ -115,8 +116,11 @@ vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: vi.fn(async () => "member"),
 }));
 // The session read of the action is stood in for; the approve core is the real one.
+// The values of every approval the screens sent, as they reach the server action.
+const approvedValues = vi.hoisted(() => [] as unknown[]);
 vi.mock("../actions", () => ({
   approveReviewTask: async (...args: [string, unknown?, string?, (Record<string, unknown> | null)?]) => {
+    approvedValues.push(args[1]);
     const { approveReviewTaskInternal } = await import("../review-task-actions");
     await approveReviewTaskInternal(args[0], "user-1", args[1], args[2], args[3]);
   },
@@ -171,19 +175,32 @@ vi.mock("../run-name-actions", () => ({
 vi.mock("../use-runtime-field-renderer-bindings", () => ({
   useRuntimeFieldRendererBindings: () => ({ bindings: {}, loading: false }),
 }));
-vi.mock("../agent-hitl-screen-actions", () => ({
-  getAgentHitlScreenStateAction: async () => ({
-    state: "asking",
-    runId: RUN.id,
-    screenRef: "screen-1",
-    gate: {
-      reviewTaskId: "wayflow-task-1",
-      xRenderer: gateRow.current!.xRenderer,
-      inputSchema: gateRow.current!.inputSchema,
-      currentValues: gateRow.current!.values,
-      fieldName: undefined,
-    },
-  }),
+const screenState = vi.hoisted(() => () => ({
+  state: "asking" as const,
+  runId: "run-1",
+  screenRef: "screen-1",
+  gate: {
+    reviewTaskId: "wayflow-task-1",
+    xRenderer: gateRow.current!.xRenderer,
+    inputSchema: gateRow.current!.inputSchema,
+    currentValues: gateRow.current!.values,
+    fieldName: undefined,
+  },
+}));
+vi.mock("../agent-hitl-screen-actions", () => ({ getAgentHitlScreenStateAction: async () => screenState() }));
+// The route of the card on a website is the real one, down to the approve core. Who asks is stood in for.
+vi.mock("../agent-hitl-screen-core", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  agentHitlScreenStateForRun: async () => screenState(),
+}));
+vi.mock("../auth-policy", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  enforceRunAccess: async () => undefined,
+}));
+vi.mock("@/lib/lifecycle/widget-lifecycle-actor", () => ({ WIDGET_HITL_SCREEN_SUBMIT_GRANT: {} }));
+vi.mock("@/lib/lifecycle/recommendation-hold-widget-branch", () => ({
+  resolveWidgetRecommendationCaller: async () => ({ claims: { userId: "user-1" }, actorCtx: { actor: { userId: "user-1" } } }),
+  widgetSessionOwnsRun: () => true,
 }));
 
 import { Button } from "@/components/ui/button";
@@ -198,6 +215,7 @@ import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { ensureDefaultFieldRenderersRegistered } from "../register-default-renderers";
 import { requireAnswerToPausedGate } from "../review-task-actions";
+import { POST as websiteSubmitRoute } from "../../../../src/app/api/lifecycle-views/hitl-screen/submit/route";
 
 const MARKER = "[Approved by operator]";
 /** A binding whose component this build does not hold: its form is drawn instead. */
@@ -206,7 +224,7 @@ const ABSENT = "@cinatra-test/pack-agent:absent-review";
  *  declares an output translator. */
 const ABSENT_OUTPUT = "@cinatra-test/pack-agent:output";
 const LIST = "@cinatra-test/pack-agent:list-picker";
-/** A component whose values the surfaces also send as a note. */
+/** A component whose id ends in a name that core once built a note for. */
 const FINAL_LIST = "@cinatra-test/pack-agent:final-list-review";
 const TASK = "wayflow-task-1";
 
@@ -366,6 +384,17 @@ describe.each(SURFACES)("%s: a person's answer is what the run resumes with", (_
     expect(sentText()).toBe("Winter travel");
   });
 
+  it.each([['{"text":""}'], [`{"text":"${MARKER}","attachments":[]}`]])(
+    "a form with one field: a typed text that is JSON is that text (cinatra#7570): %s",
+    async (typed) => {
+      ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, ONE_FIELD);
+      draw();
+      await fill({ topic: typed });
+      await pressContinue();
+      expect(sentText()).toBe(typed);
+    },
+  );
+
   it("a form with several fields: a reject stays a reject", async () => {
     ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, DECISION);
     draw();
@@ -507,13 +536,16 @@ it("conversation card: Continue waits for the paused question's minimum length a
   expect(sentText()).toBe("abcde");
 });
 
-it("stepper: the declared fields are what the run resumes with, also where the values travel as a note too", async () => {
+it("stepper: the declared fields are what the run resumes with, and no note is built from the step's name", async () => {
+  approvedValues.length = 0;
   ask(FINAL_LIST, { type: "object", properties: { listName: text, note: text }, required: ["listName"] });
   SURFACES.find(([name]) => name === "stepper")![1]();
   await waitFor(() => expect(document.body.textContent).toContain("Name it"));
   fireEvent.click(Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Name it")!);
   await pressContinue();
   expect(sentText()).toBe(JSON.stringify({ listName: "Spring" }));
+  expect(approvedValues).toHaveLength(1);
+  expect(approvedValues[0]).not.toHaveProperty("approvalNote");
 });
 
 // cinatra#5291: a step that declares its choice sends the picked ids as they are,
@@ -597,7 +629,6 @@ describe("the server never turns a missing answer into an approval", () => {
     ["a bare press", PRESS],
     ["no values", undefined],
     ["the marker as words", { userResponse: MARKER }],
-    ["the marker beside a file", { userResponse: JSON.stringify({ text: MARKER, attachments: [FILE] }) }],
     ["an answer that is not in the words", { ...PRESS, decision: "reject" }],
   ])("refuses a form with a required field: %s", async (_what, values) => {
     ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, DECISION);
@@ -717,8 +748,6 @@ describe("the server never turns a missing answer into an approval", () => {
     expect(sentText()).toBe(MARKER);
   });
 
-  // The call names no renderer: the code before cinatra#5291 read one for the list step.
-  // red-first-expect: Cannot read properties of undefined (reading 'endsWith')
   it("files join the answer, and never the approval marker in its place", () => {
     const sent = carryGateAnswer({
       reviewTaskId: TASK,
@@ -733,5 +762,97 @@ describe("the server never turns a missing answer into an approval", () => {
     const gate = await import("../hitl-gate-submit");
     expect(() => gate.readApproveOutcome({ ok: false, answerMissing: true })).toThrow(/no answer arrived.*still open/);
     expect(gate.gateSubmitFailureText(new gate.GateAnswerMissingError())).toBe(gate.GATE_ANSWER_MISSING_TEXT);
+  });
+});
+
+// cinatra#8711: a question whose one field is a text named `userResponse`, the name of the text the run goes on with.
+const NAMED_LIKE_THE_TEXT = { type: "object", properties: { userResponse: text }, required: ["userResponse"] };
+const recorded = () => flow.record.mock.calls[0]?.[0]?.submittedValues;
+const submitOnWebsite = (values: unknown) =>
+  websiteSubmitRoute(new Request("https://app.example/submit", { method: "POST", body: JSON.stringify({ runId: RUN.id, reviewTaskId: TASK, values }) }));
+/** The card in a chat window on a website: it answers through the app's own route; what it asks is stood in for. */
+const ON_WEBSITE: [string, () => void] = [
+  "card on a website",
+  () => {
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit) =>
+      path.endsWith("/submit") ? websiteSubmitRoute(new Request(`https://app.example${path}`, init)) : Response.json(screenState()));
+    render(
+      <LifecycleCardSurfaceProvider host="site_widget" auth={{ headers: () => ({}), credentials: "omit" }} frame={{ assistant: "a", instanceId: "i" }}>
+        <AgentHitlScreenCard runId={RUN.id} wireRef="wire-1" />
+      </LifecycleCardSurfaceProvider>,
+    );
+  },
+];
+
+describe.each([...SURFACES, ON_WEBSITE])("%s: one text field named userResponse is recorded as it was typed", (_name, draw) => {
+  it.each(["anna@example.com", "42", '{"a":1}', '{"userResponse":"x"}', '{"text":"","attachments":[]}', " two\nlines "].flatMap((typed) => [[typed, true], [typed, false]] as const))(
+    "%j, required: %s",
+    async (typed, required) => {
+      ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, required ? NAMED_LIKE_THE_TEXT : { ...NAMED_LIKE_THE_TEXT, required: [] });
+      draw();
+      await fill({ userResponse: typed });
+      // A one-line box holds no line break; everything else is the text as it was typed.
+      const stands = typed.replace("\n", "");
+      await pressContinue();
+      expect(sentText()).toBe(stands);
+      expect(recorded()).toEqual({ userResponse: stands });
+    },
+  );
+
+  it("a second field named userResponseFieldName keeps its answer", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { type: "object", properties: { userResponse: text, userResponseFieldName: text }, required: ["userResponse"] });
+    draw();
+    await fill({ userResponse: "Warm.", userResponseFieldName: "userResponse" });
+    await pressContinue();
+    expect(sentText()).toBe("Warm.");
+    // The text of userResponse is not recorded beside a second field, as before (a later piece of cinatra#8711).
+    const { approved: _approved, approvedAt: _approvedAt, ...answer } = recorded()!;
+    expect(answer).toEqual({ userResponseFieldName: "userResponse" });
+  });
+});
+
+describe("the server's answer to values that hold no answer", () => {
+  const COUNT = { type: "object", properties: { count: { type: "number" } }, required: ["count"] };
+  const STAMP = { approved: true, approvedAt: "2026-12-17T00:00:00.000Z" };
+  const named = { userResponseFieldName: "userResponse" };
+  /** Values without an answer, each with and without the name that the form sends. */
+  const EMPTY = [["no text", {}], ["an empty text", { userResponse: "" }], ["a blank text", { userResponse: " \n" }], ["the approval marker", { userResponse: MARKER }]].flatMap(
+    ([what, values]) => [[`${what}, named`, { ...STAMP, ...(values as object), ...named }], [`${what}, not named`, { ...STAMP, ...(values as object) }]] as Array<[string, unknown]>,
+  );
+  const nothingHappened = () => {
+    expect(flow.claim).not.toHaveBeenCalled();
+    expect(flow.sendTask).not.toHaveBeenCalled();
+    expect(flow.record).not.toHaveBeenCalled();
+  };
+  it.each<[string, unknown, unknown]>([
+    ...EMPTY.map(([what, values]): [string, unknown, unknown] => [what, NAMED_LIKE_THE_TEXT, values]),
+    ["a number that JSON cannot hold, as it arrives", COUNT, JSON.parse(JSON.stringify({ ...STAMP, count: Infinity }))],
+  ])("a question that needs an answer refuses them, in the app and on a website: %s", async (_what, schema, values) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, schema);
+    expect(await approveReviewTask(TASK, values)).toEqual({ ok: false, answerMissing: true });
+    nothingHappened();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const answer = await submitOnWebsite(values);
+    expect(await answer.json()).toEqual({ outcome: { ok: false, error: "This question could not be answered from here." } });
+    expect(warn.mock.calls.flat().join(" ")).toContain(GATE_ANSWER_MISSING_TEXT);
+    warn.mockRestore();
+    nothingHappened();
+  });
+
+  it.each(EMPTY)("where the text may stay empty, the run is told that nothing was filled in: %s", async (_what, values) => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, { ...NAMED_LIKE_THE_TEXT, required: [] });
+    for (const answer of [() => approveReviewTask(TASK, values), () => submitOnWebsite(values)]) {
+      flow.sendTask.mockClear();
+      flow.record.mockClear();
+      await answer();
+      expect(sentText()).toBe("{}");
+      expect(recorded()).toEqual({});
+    }
+  });
+
+  it("a question that needs an answer refuses a number that JSON cannot hold, as the action is given it", async () => {
+    ask(SCHEMA_FIELD_FALLBACK_RENDERER_ID, COUNT);
+    expect(await approveReviewTask(TASK, { ...STAMP, count: Infinity })).toEqual({ ok: false, answerMissing: true });
+    nothingHappened();
   });
 });

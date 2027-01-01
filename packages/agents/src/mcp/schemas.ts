@@ -13,10 +13,11 @@ import { AgentApprovalAccessTargetSchema } from "../auth-policy-types";
  * One tool's registration data. `outward: {}` states that the tool acts outward
  * on a person's behalf (it publishes, or answers a person's pending gate): on an
  * agent run's frame it is served only with the person's recorded decision
- * (src/lib/authz/mcp-boundary.ts). The registry hands it to the registration.
+ * (src/lib/authz/mcp-boundary.ts); `outward: "none"` states that it does not
+ * (cinatra#6423). The registry hands either to the registration.
  * `annotations`: the five markings by what the handler does (scripts/audit/tool-markings-gate.md).
  */
-export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never>; annotations?: McpToolMarkings };
+export type ToolMeta = { description: string; inputSchema: z.ZodTypeAny; outward?: Record<string, never> | "none"; annotations?: McpToolMarkings };
 
 export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   "agent_compile": {
@@ -249,7 +250,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Export an agent package", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_import": {
-    description: "Import an agent template from a ZIP archive created by agent_export. When the archive carries a package.json whose name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside cinatra/oas.json for provenance). Newly created templates start in 'draft' status.",
+    description: "Import an agent template from a ZIP archive created by agent_export. When the archive carries a package.json whose name matches an existing template's packageName, that template is updated in place (upsert); otherwise a new template is created with a fresh ID (the original OAS Flow id is preserved inside cinatra/oas.json for provenance). Newly created templates start in 'draft' status. An archive whose package is installed is refused and nothing changes. The answer's check lists what the common extension check finds in the archive, the required dependencies that are not installed and whether the package's SDK version statement admits this host; none of these refuses the import. state 'incomplete' means that the check ended before the rules about the package, and 'could-not-run' that the archive was not checked; neither means that it is clean.",
     inputSchema: z.object({
       zipBase64: z.string().describe("Base64-encoded ZIP archive produced by agent_export."),
       name: z.string().optional().describe("Override the agent name on import. If omitted, the original name from the archive is used."),
@@ -307,7 +308,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "List an agent's versions", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_version_rollback": {
-    description: "Restore an agent template to a previous version snapshot. Applies the target snapshot to the live template and moves the 'current' version pointer to the target — no new version row is created. The target snapshot row is never mutated. Admin-only.",
+    description: "Restore an agent template to a previous version snapshot. Applies the target snapshot to the live template and moves the 'current' version pointer to the target — no new version row is created. The target snapshot row is never mutated. Follows the setting for changing the agent.",
     inputSchema: z.object({
       templateId: z.string().min(1).describe("ID of the agent template to roll back."),
       targetVersionId: z.string().min(1).describe("ID of the version to roll back to. Must belong to the given templateId."),
@@ -322,7 +323,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_source_read": {
     description:
-      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path.",
+      "Exploration tool — use before agent_source_write to inspect the current definition. Reads the OAS Flow file <vendor>/<packageSlug>/cinatra/oas.json from the extension source directory, in the operator's own vendor directory first, then in cinatra-ai. Only cinatra/oas.json is read: when the first directory that holds a definition file for the slug has only an old-layout file (cinatra/agent.json or agent.json), the call returns an error that names that file and the exact place to move it. Returns the parsed content and file path. For platform administrators; for anyone else no file is found.",
     inputSchema: z.object({
       packageSlug: z
         .string()
@@ -418,7 +419,7 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
         .string()
         .optional()
         .describe(
-          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json. Must not contain path separators.",
+          "Package directory name under `extensions/<instance namespace>/` (e.g. 'email-test-delivery-agent'). When provided without `content`, validate auto-loads the on-disk oas.json, for platform administrators; for anyone else no file is found. Must not contain path separators.",
         ),
     }),
     annotations: { title: "Validate an agent definition", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -713,11 +714,13 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       scheduledAt: z
         .string()
         .datetime()
+        .nullable()
         .optional()
         .describe(
           "ISO datetime when scheduled triggers fire. Required for triggerType='scheduled'.",
         ),
       cronExpression: z.string().max(256)
+        .nullable()
         .optional()
         .describe(
           "Cron expression (5-field). Required for triggerType='recurring'. Max 256 chars.",
@@ -738,11 +741,22 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
     annotations: { title: "Set an agent run's trigger", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },
   "agent_run_trigger_get": {
-    description: "Get the trigger configuration for a run.",
+    description:
+      "Get the trigger configuration of a run you may read, or null when the run has none. The error 'run not found' means that the run no longer exists, 'forbidden' that you may not read it.",
     inputSchema: z.object({
       runId: z.string().describe("ID of the run."),
     }),
     annotations: { title: "Read an agent run's trigger", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  "agent_run_trigger_list": {
+    description:
+      "List the schedules of the agent runs you may read, newest run first: one-time starts and repeated ones. runId is the id of the run that holds the schedule; it never changes, so use it as the key of the schedule. scheduledAt is the time of a one-time start (null for a repetition), cronExpression the repetition (five fields, read in timezone; null for a one-time start), nextRunAt the next start of an active schedule. state is 'active' (it will start a run), 'paused' (switched off, it can be switched on again) or 'ended' (cancelled, or a one-time start that was made or whose run ended before it). A one-time start whose time has passed but that was not made yet is overdue, not ended: its state stays 'active' and its nextRunAt is null. An ended schedule stays in the list as long as its run exists; a schedule that was removed from its run is not listed. If nextCursor is present, call again with cursor=<nextCursor> to retrieve the next page. `total` counts all schedules you may read.",
+    inputSchema: z.object({
+      limit: z.number().int().min(1).max(200).optional().describe("Max results per page (default 50, max 200)."),
+      cursor: z.string().optional().describe("Opaque cursor token from a previous response's nextCursor field. Omit to start from the first page."),
+    }),
+    outward: "none",
+    annotations: { title: "List the schedules of agent runs", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "agent_run_trigger_delete": {
     description:
@@ -761,14 +775,15 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "model step, and refused when that place is not unambiguous) " +
       "and runs the existing agent_creation_review to populate review_report. When that review's fixed " +
       "rule check finds a blocker, nothing is saved and nothing is published: the answer has code " +
-      "'review_blocked' and names the blockers (the review run still counts toward the author's review " +
-      "limit); correct them and propose again. For a NON-ADMIN author " +
+      "'review_blocked' and names the blockers; correct them and propose again. When the review does not " +
+      "finish, nothing is saved either: the answer has code 'review_report_missing'; propose again. Either " +
+      "run counts toward the person's limit of automatic checks in 24 hours. For a NON-ADMIN author " +
       "the proposal NEVER calls live agent_source_* tools or touches agent_templates and queues at " +
       "'proposed'; an admin then reviews + approves at /configuration/agents/approvals, where the gated " +
       "publish runs (private-scoped, under the admin's actor frame). A platform_admin author outside " +
       "the chat who gives accessTarget publishes at once through that same gated pipeline: the target is " +
       "checked as an approval checks it before anything is saved, the approval is refused and the request " +
-      "stays 'proposed' while its review report holds a blocker or has no report, and that access is " +
+      "stays 'proposed' while its review report holds a blocker, and that access is " +
       "written to the published agent. Without accessTarget nothing is published: the request stays " +
       "'proposed' (accessScopeRequired in the answer) for the approval screen, where the access is chosen. " +
       "From the chat a proposal always waits at 'proposed'. " +
@@ -813,7 +828,8 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
       "transitions the row back to 'proposed' with a fresh snapshot_hash (the CAS guard is reset). " +
       "When the review's fixed rule check finds a blocker, the edit is not saved: the request stays " +
       "'rejected', nothing is published, and the answer has code 'review_blocked' and names the " +
-      "blockers (the review run still counts toward the author's review limit).",
+      "blockers. When the review does not finish, the edit is not saved either: the answer has code " +
+      "'review_report_missing'. Either run counts toward the person's limit of automatic checks in 24 hours.",
     inputSchema: z
       .object({
         id: z.string().describe("agent_creation_request id."),

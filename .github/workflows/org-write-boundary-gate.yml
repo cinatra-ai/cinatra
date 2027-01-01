@@ -45,9 +45,9 @@ concurrency:
 # the runner services on the box carry today.
 # Enforced by scripts/audit/vitest-worker-cap.mjs.
 env:
-  # End a git transfer that gets no byte for 60 seconds, so that a dead fetch
-  # fails and the checkout action tries it again.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1"
+  # End a git transfer that stays under 1000 bytes a second for 60 seconds, so
+  # that a dead fetch fails and the checkout action tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "60"
   VITEST_MAX_WORKERS: "3"
 

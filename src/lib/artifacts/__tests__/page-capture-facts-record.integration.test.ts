@@ -34,7 +34,7 @@ import {
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
 const RUN_DB = process.env.CINATRA_DB_INTEGRATION_TESTS === "1" && DB_URL !== "" && !isPlaceholderDbUrl(DB_URL);
 const SCHEMA = `t4223_facts_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
-const TYPE = "@cinatra-ai/screenshot-artifact:screenshot";
+const TYPE = "@example/page-capture-artifact:screenshot";
 const FACTS = {
   capturedUrl: "https://shop.example/checkout",
   viewport: { width: 1440, height: 900 },
@@ -108,7 +108,7 @@ describe.skipIf(!RUN_DB)("page capture facts record on a real Postgres (cinatra#
       expect(readPageCaptureFactsForRevision({ ...other, objectType: TYPE }, read)).toEqual({ status: "absent" });
     }
     expect(
-      readPageCaptureFactsForRevision({ ...ids, objectType: "@cinatra-ai/chart-artifact:chart" }, read),
+      readPageCaptureFactsForRevision({ ...ids, objectType: "@example/drawn-chart-artifact:chart" }, read),
     ).toEqual({ status: "absent" });
   });
 

@@ -31,6 +31,11 @@ const storeMock = vi.hoisted(() => ({
   InvalidStateTransitionError: class extends Error {},
 }));
 vi.mock("@/lib/agent-creation-requests-store", () => storeMock);
+// cinatra#8895 — the limits on submissions have their own test, on Postgres.
+const limitsMock = vi.hoisted(() => ({
+  startSubmissionCheck: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
+}));
+vi.mock("@/lib/extension-submission-limits", () => limitsMock);
 
 const auditMock = vi.hoisted(() => ({ logAuditEventStrict: vi.fn(async () => ({ id: "audit-1" })) }));
 vi.mock("@/lib/authz/audit", () => auditMock);
@@ -203,11 +208,16 @@ const accessMock = vi.hoisted(() => ({ setExtensionInstallAccess: vi.fn(async ()
 vi.mock("@cinatra-ai/extensions/install-access-contract", () => accessMock);
 
 import {
-  handleAgentCreationRequestPropose,
+  handleAgentCreationRequestPropose as proposeHandler,
   handleAgentCreationRequestDecide,
   handleAgentCreationRequestGet,
   handleAgentCreationRequestRetryPublish,
 } from "../mcp/agent-creation-request-handlers";
+import { handleAgentCreationReview } from "../agent-creation-review";
+import { eachCheckRunsOnce } from "./each-check-runs-once";
+
+const atItsCost = eachCheckRunsOnce(limitsMock.startSubmissionCheck, vi.mocked(handleAgentCreationReview));
+const handleAgentCreationRequestPropose = atItsCost(proposeHandler);
 
 function req(name: string, input: Record<string, unknown>, actor: Record<string, unknown>) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1357,7 +1367,7 @@ describe("agent_creation_request handlers", () => {
   // refuses it, advice of the review agents never does, and reject always works.
   describe("review report gates the approval (cinatra#6302)", () => {
     const lintBlocker = {
-      code: "OAS-LITERAL-SECRET", severity: "blocker", source: "agent-lint-policy",
+      code: "OAS-LITERAL-SECRET", severity: "blocker", source: "rule-check",
       message: "A literal credential is in the flow.",
     };
     const preflightBlocker = {

@@ -1,0 +1,271 @@
+"use client";
+
+import { useState } from "react";
+import type { ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { describeConnectError, useConnectWindow, type ConnectSettings, type ConnectWindow } from "./connect-window";
+import { StatusPill } from "./status-pill";
+import { Button } from "./ui/button";
+import { toast } from "./toast";
+
+// Host-pure connect UI primitives — connectors depend only on the SDK. All host
+// data arrives via props; `connectorKey` is `string` (the SDK does not import the
+// host connector-roster union). The two fetch endpoints are stable host API
+// routes; the host page owns the data (connect settings / connection state).
+
+type UserConnectButtonProps = {
+  connectorKey: string;
+  reconnectConnectionId?: string;
+  connected?: boolean;
+  connectLabel?: string;
+  reconnectLabel?: string;
+  connectSettings?: ConnectSettings;
+  className?: string;
+  // Optional leading glyph rendered before the label (e.g. the §II indigo-plug
+  // "Connect" mark). Strictly additive and purely presentational: it does NOT
+  // change the connect-session logic, so a connector page can render the design
+  // glyph without duplicating this button's connect flow (github-connector#43,
+  // item 7). Omit it and the button renders exactly as before. Hidden from
+  // assistive tech (aria-hidden) because the button label already names the
+  // action; the icon is decorative. Suppressed while pending so it does not sit
+  // beside the "Opening..." label.
+  leadingIcon?: ReactNode;
+  prerequisiteErrorMessage?: string;
+  // Disable the button when a precondition is unmet (e.g. a required OAuth
+  // client is not configured yet). Mirrors tailscale-connect-form's
+  // `disabled={isPending || !canSubmit}` — pair with guidance text explaining
+  // what to do. Always OR-ed with the internal pending state.
+  disabled?: boolean;
+  onError?: (message: string) => void;
+  onClickOverride?: () => void | Promise<void>;
+};
+
+type UserConnectState = {
+  pending: boolean;
+  openConnection: (() => Promise<void>) | null;
+};
+
+function useUserConnect({
+  connectorKey,
+  reconnectConnectionId,
+  connectSettings,
+  prerequisiteErrorMessage,
+  onError,
+}: Pick<
+  UserConnectButtonProps,
+  "connectorKey" | "reconnectConnectionId" | "prerequisiteErrorMessage" | "onError" | "connectSettings"
+>): UserConnectState {
+  const router = useRouter();
+  const open = useConnectWindow();
+  const [pending, setPending] = useState(false);
+
+  async function handleClick() {
+    if (pending || !open) {
+      return;
+    }
+
+    if (prerequisiteErrorMessage) {
+      onError?.(prerequisiteErrorMessage);
+      return;
+    }
+
+    setPending(true);
+    onError?.("");
+
+    // Hoisted so the catch blocks below can close the Connect UI iframe.
+    // open() mounts a full-viewport modal (skeleton loaders) BEFORE a
+    // session token exists; without close() on the failure paths the modal is
+    // orphaned: it spins forever and keeps body scroll locked (#48).
+    // close() is idempotent and safe to call before a token is set.
+    let connect: ConnectWindow | undefined;
+    try {
+      connect = await open({
+        settings: connectSettings,
+        async onConnected({ providerConfigKey, connectionId }) {
+          // The caller does not await onConnected — a thrown error would become
+          // an unhandled rejection and orphan the modal, so failures must be
+          // handled here.
+          try {
+            const response = await fetch("/api/nango/connections/save", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                connectorKey,
+                providerConfigKey,
+                connectionId,
+                scope: "user",
+              }),
+            });
+
+            if (!response.ok) {
+              const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+              throw new Error(payload?.error ?? "Unable to save the connection.");
+            }
+
+            connect?.close();
+            setPending(false);
+            toast.success("Connected.");
+            router.refresh();
+          } catch (error) {
+            connect?.close();
+            setPending(false);
+            onError?.(error instanceof Error ? error.message : "Unable to save the connection.");
+          }
+        },
+        onError(message) {
+          setPending(false);
+          onError?.(describeConnectError(message));
+        },
+        onClosed() {
+          setPending(false);
+        },
+      });
+
+      const response = await fetch("/api/nango/connect/session", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          connectorKey,
+          reconnectConnectionId,
+          scope: "user",
+        }),
+      });
+      const payload = (await response.json().catch(() => null)) as { sessionToken?: string; error?: string } | null;
+      if (!response.ok || !payload?.sessionToken) {
+        throw new Error(payload?.error ?? "Unable to start the connection flow.");
+      }
+
+      connect.setSessionToken(payload.sessionToken);
+    } catch (error) {
+      // Close the orphaned Connect UI so the error is actually visible
+      // (programmatic close() does not emit a "close" event, so pending is
+      // cleared here explicitly).
+      connect?.close();
+      setPending(false);
+      onError?.(error instanceof Error ? error.message : "Unable to open the connection flow.");
+    }
+  }
+
+  return {
+    pending,
+    openConnection: open ? handleClick : null,
+  };
+}
+
+export function UserConnectButton({
+  connectorKey,
+  reconnectConnectionId,
+  connected = false,
+  connectLabel = "Connect",
+  reconnectLabel = "Reconnect",
+  connectSettings,
+  className,
+  leadingIcon,
+  prerequisiteErrorMessage,
+  disabled = false,
+  onError,
+  onClickOverride,
+}: UserConnectButtonProps) {
+  // Fallback error surface: no call site is required to pass `onError`, and a
+  // connect-session failure must still be visible once the orphaned Connect UI
+  // is closed (#48). When the caller supplies `onError` it owns the surface (no
+  // toast — avoids double-surfacing); otherwise the failure sinks to a toast.
+  const { pending, openConnection } = useUserConnect({
+    connectorKey,
+    reconnectConnectionId,
+    connectSettings,
+    prerequisiteErrorMessage,
+    onError: onError ?? ((message) => { if (message) toast.error(message); }),
+  });
+
+  return (
+    <Button
+      type="button"
+      onClick={() => {
+        if (onClickOverride) {
+          void onClickOverride();
+          return;
+        }
+        void openConnection?.();
+      }}
+      disabled={pending || disabled || (!openConnection && !onClickOverride)}
+      className={className}
+    >
+      {leadingIcon && !pending ? (
+        <span className="inline-flex shrink-0 items-center" aria-hidden="true">
+          {leadingIcon}
+        </span>
+      ) : null}
+      {pending ? "Opening..." : connected ? reconnectLabel : connectLabel}
+    </Button>
+  );
+}
+
+type UserConnectCardProps = Pick<
+  UserConnectButtonProps,
+  "connectorKey" | "reconnectConnectionId" | "connected" | "connectSettings" | "prerequisiteErrorMessage" | "disabled"
+> & {
+  title: string;
+  icon: ReactNode;
+  subtitle?: string;
+  className?: string;
+  onClickOverride?: () => void | Promise<void>;
+};
+
+export function UserConnectCard({
+  connectorKey,
+  reconnectConnectionId,
+  connected = false,
+  connectSettings,
+  prerequisiteErrorMessage,
+  disabled = false,
+  title,
+  subtitle,
+  icon,
+  className,
+  onClickOverride,
+}: UserConnectCardProps) {
+  const { pending, openConnection } = useUserConnect({
+    connectorKey,
+    reconnectConnectionId,
+    connectSettings,
+    prerequisiteErrorMessage,
+    onError: (message) => { if (message) toast.error(message); },
+  });
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      onClick={() => {
+        if (onClickOverride) {
+          void onClickOverride();
+          return;
+        }
+        void openConnection?.();
+      }}
+      disabled={pending || disabled || (!openConnection && !onClickOverride)}
+      className={
+        className ??
+        "group flex h-full w-full flex-col justify-between rounded-card border border-line bg-surface-strong p-6 text-left transition hover:border-primary hover:shadow-strong disabled:cursor-wait disabled:opacity-80 h-auto items-stretch whitespace-normal"
+      }
+    >
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex h-14 w-14 items-center justify-center rounded-control border border-line bg-surface-muted text-foreground">
+          {icon}
+        </div>
+        <StatusPill status={connected ? "approved" : "idle"}>
+          {connected ? "Connected" : "Not connected"}
+        </StatusPill>
+      </div>
+      <div className="mt-6">
+        <h2 className="text-xl font-semibold tracking-tight text-foreground">{title}</h2>
+        {subtitle ? <p className="mt-2 text-sm leading-6 text-muted-foreground">{subtitle}</p> : null}
+      </div>
+    </Button>
+  );
+}

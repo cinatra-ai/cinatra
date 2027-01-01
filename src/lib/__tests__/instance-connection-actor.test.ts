@@ -60,7 +60,7 @@ function identity(over: Partial<NangoConnectionIdentity> = {}): NangoConnectionI
   return {
     id: "identity-1",
     organizationId: "org-1",
-    connectorPackageId: "@cinatra-ai/wordpress-mcp-connector",
+    connectorPackageId: "@example/site-connector",
     connectorKey: "wordpress",
     connectionId: "conn-1",
     ownerUserId: "user-1",

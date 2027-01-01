@@ -273,6 +273,18 @@ export function tombstonedClaimedTypeMessage(id: string): string {
   );
 }
 
+/** The kinds of record core keeps that the rows of an artifact type may stand
+ * for (cinatra#8061). A claim names one in `coreRecord`. Mirrored, value-equal,
+ * by the extension check (packages/extensions/check/src/conformance-rules.mjs). */
+export const CORE_RECORD_KINDS = ["dashboard"] as const;
+
+/** Why a claim's `coreRecord` is refused, or null for a kind core has. */
+function coreRecordKindProblem(value: string): string | null {
+  return (CORE_RECORD_KINDS as readonly string[]).includes(value)
+    ? null
+    : `coreRecord names ${JSON.stringify(value)}, which is no record kind of this Cinatra version (known: ${CORE_RECORD_KINDS.join(", ")})`;
+}
+
 export const artifactObjectTypeClaimManifestSchema = z.strictObject({
   /** The claimed object type id (`@scope/package:local-id`). Rejected when it
    * falls under a permanently-tombstoned dynamic namespace (cinatra#1789) — a
@@ -290,6 +302,16 @@ export const artifactObjectTypeClaimManifestSchema = z.strictObject({
     }),
   /** Claim kind — arbitration is kind-over-scope (see claimPrecedenceRank). */
   claim: z.enum(ARTIFACT_CLAIM_KINDS),
+  /** The kind of core record the rows stand for (cinatra#8061); the access rule
+   * of that record holds for the row. A kind core does not have is refused. That
+   * only the owner of a type declares it is judged where the package is known. */
+  coreRecord: z
+    .string()
+    .superRefine((kind, ctx) => {
+      const problem = coreRecordKindProblem(kind);
+      if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
+    })
+    .optional(),
   /** Per-claim disposition payload (projection/pinnable/snapshot/redaction/
    * sensitivity) — the same strict union the claim registry validates at
    * reserve time. Optional: an absent payload defers to platform defaults. */

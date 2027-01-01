@@ -21,6 +21,9 @@ const authSessionMock = vi.hoisted(() => ({
   getAuthSession: vi.fn(),
   isPlatformAdmin: vi.fn(),
   requireAuthSession: vi.fn(),
+  // The caller is a member of the organization their session names.
+  resolveOrgRoleForUser: vi.fn(async (orgId: string, userId: string) =>
+    orgId === "org-A" && userId === "u1" ? "member" : undefined),
 }));
 vi.mock("@/lib/auth-session", () => authSessionMock);
 

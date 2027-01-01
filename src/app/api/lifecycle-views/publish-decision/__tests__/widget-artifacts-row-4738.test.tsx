@@ -26,6 +26,10 @@ const readLatestDecisionForRun = vi.fn();
 const readDeciderName = vi.fn();
 const resolveOrgRoleForUser = vi.fn();
 const recordIslandCredentialGrant = vi.fn();
+const readProvenPublishDecisionSubject = vi.fn();
+const readPinnedTargetHeaders = vi.fn();
+vi.mock("../../../../../../packages/agents/src/publish-decision-island-subject", () => ({ readProvenPublishDecisionSubject }));
+vi.mock("@/lib/lifecycle/lifecycle-target-headers", () => ({ readPinnedTargetHeaders }));
 
 vi.mock("@/lib/lifecycle/widget-lifecycle-actor", async (importOriginal) => ({
   ...((await importOriginal()) as Record<string, unknown>),
@@ -127,6 +131,10 @@ beforeEach(() => {
   readDeciderName.mockResolvedValue(null);
   resolveOrgRoleForUser.mockResolvedValue("member");
   recordIslandCredentialGrant.mockReturnValue(true);
+  readProvenPublishDecisionSubject.mockResolvedValue({ targets: PARKED.surfacedValues.reviewTargets, decided: false });
+  readPinnedTargetHeaders.mockResolvedValue({
+    complete: true, headers: [{ title: "Spring launch", typeLabel: "Page", objectType: "page", revisionId: "rev-1", facts: [] }],
+  });
   originalFetch = globalThis.fetch;
   // The card's broker read goes to the REAL route handler, with the headers the card sent.
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -181,6 +189,15 @@ describe("a widget publish card's artifacts row, through the real broker route",
       reviewTaskId: publishDecisionIslandSubjectKey({ decisionId: "d1", input: "reviewTargets" }),
       userId: "user-widget",
     });
+  });
+
+  it("draws the review card's header above the item, under the row's own label", async () => {
+    await mountWidgetCard();
+    // red-first-expect: the header of a declared item
+    const headers = Array.from(itemsRow()?.querySelectorAll('[data-conformance-id="review-target-header"]') ?? []);
+    expect(headers.map((header) => header.querySelector("span")?.textContent), "the header of a declared item").toEqual(["Spring launch"]);
+    expect(headers[0]!.compareDocumentPosition(frame()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(itemsRow()?.querySelector("dt")?.textContent).toBe("Proposed page");
   });
 
   it("a second read of the same decision keeps the same frame on the same address", async () => {

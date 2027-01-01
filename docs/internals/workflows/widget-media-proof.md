@@ -175,9 +175,10 @@ characters or with a control character) are refused before anything is filed.
 
 ## File the six media kinds
 
-The review island draws media only through the byte road, which serves six
-kinds: image, video, audio, pdf, document and archive. This development command
-files one artifact of each kind for one user, and can open a real review gate
+The review island draws media only through the byte road. It serves the forms
+that the built-in display packages declare and the content channel does not
+carry. This development command files one artifact for each of six kinds (image,
+video, audio, pdf, document and archive) for one user, and can open a real review gate
 that pins all six:
 
 ```sh

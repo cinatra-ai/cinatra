@@ -15,6 +15,8 @@ vi.mock("@/lib/instance-identity-store", async (importActual) => ({
   readInstanceIdentity: () => h.identity,
 }));
 
+import { MAX_SUBMIT_BODY_BYTES, MAX_SUBMIT_PACKAGE_BYTES } from "@/lib/cli-api/extension-submit";
+
 let POST: typeof import("../route").POST;
 import {
   FAKE_ENCRYPTION_KEY,
@@ -124,6 +126,78 @@ describe("POST /api/cli/extensions/submit", () => {
     expect(stub.calls).toEqual([]);
   });
 
+  describe("the size limit", () => {
+    // A stated Content-Length over the limit is refused before the body is read.
+    // The body sent here is the small SUBMISSION, whatever length is stated.
+    const declaring = (length: number) =>
+      new Request("https://inst.example.test/api/cli/extensions/submit", {
+        method: "POST",
+        headers: { "content-type": "application/json", "content-length": String(length) },
+        body: JSON.stringify(SUBMISSION),
+      });
+
+    afterEach(() => {
+      vi.doUnmock("@/lib/cli-api/extension-submit");
+      vi.resetModules();
+    });
+
+    it("names the package limit for a stated length one byte above the body limit", async () => {
+      const res = await POST(declaring(MAX_SUBMIT_BODY_BYTES + 1));
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: "The package is larger than the 16 MB limit." });
+      expect(stub.calls).toEqual([]);
+    });
+
+    it("does not refuse a stated length of exactly the body limit for its size", async () => {
+      const res = await POST(declaring(MAX_SUBMIT_BODY_BYTES));
+      expect(res.status).toBe(200);
+    });
+
+    it("takes the number from the constant", async () => {
+      vi.resetModules();
+      vi.doMock("@/lib/cli-api/extension-submit", async (importActual) => ({
+        ...(await importActual<typeof import("@/lib/cli-api/extension-submit")>()),
+        MAX_SUBMIT_PACKAGE_BYTES: 7 * 1024 * 1024,
+      }));
+      const { POST: changed } = await import("../route");
+      const res = await changed(declaring(MAX_SUBMIT_BODY_BYTES + 1));
+      expect(await res.json()).toEqual({ error: "The package is larger than the 7 MB limit." });
+    });
+
+    // A package of exactly `size` bytes, as the command line sends it.
+    const carrying = (size: number, wrap = false) => {
+      const base64 = Buffer.alloc(size, 1).toString("base64");
+      return {
+        ...SUBMISSION,
+        artifact_size_bytes: size,
+        tarball_base64: wrap ? base64.replace(/.{76}/g, "$&\n") : base64,
+      };
+    };
+
+    it("refuses a package one byte above the package limit and calls nothing", async () => {
+      // The stated size is the caller's word; the route measures the package.
+      const res = await POST(post({ ...carrying(MAX_SUBMIT_PACKAGE_BYTES + 1), artifact_size_bytes: 4 }));
+      expect(res.status).toBe(413);
+      expect(await res.json()).toEqual({ error: "The package is larger than the 16 MB limit." });
+      expect(stub.calls).toEqual([]);
+    });
+
+    it.each([
+      ["on one line", false],
+      ["on wrapped lines", true],
+    ])("sends on a package of exactly the package limit, %s", async (_form, wrap) => {
+      const body = carrying(MAX_SUBMIT_PACKAGE_BYTES, wrap);
+      const res = await POST(post(body));
+      expect(res.status).toBe(200);
+      expect(stub.calls.map((call) => call.args)).toEqual([body]);
+    });
+
+    it("leaves more than 1 MB of room in the body limit for a package at its limit in base64", () => {
+      const packageAsBase64 = 4 * Math.ceil(MAX_SUBMIT_PACKAGE_BYTES / 3);
+      expect(MAX_SUBMIT_BODY_BYTES).toBeGreaterThan(packageAsBase64 + 1024 * 1024);
+    });
+  });
+
   it("never puts the stored login into a response", async () => {
     const ok = await (await POST(post(SUBMISSION))).text();
     h.identity = null;
@@ -174,7 +248,6 @@ describe("POST /api/cli/extensions/submit", () => {
   });
 
   const fallback = "The marketplace refused the submission (HTTP 502).";
-  // red-first-expect: local refusal sentence
   it.each([
     ["cinatra.license_missing", "The package.json of this extension names no license. Add one and submit again."],
     ["cinatra.target_already_promoted", "This version exists already. Raise the version and submit again."],

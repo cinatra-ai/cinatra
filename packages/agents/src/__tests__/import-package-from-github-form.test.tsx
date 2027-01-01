@@ -167,26 +167,26 @@ describe("the resolved panel installs what the person typed, not the name it res
       ok: true,
       preview: {
         kind: "skill",
-        packageName: "@cinatra-ai/web-research-skill",
+        packageName: "@example/desk-research-skill",
         version: "0.1.0",
         contentDigest: "a".repeat(64),
         resolvedSha: SHA,
-        repo: "cinatra-ai/web-research-skill",
+        repo: "example/desk-research-skill",
         ref: "main",
-        archiveUrl: "https://codeload.github.com/cinatra-ai/web-research-skill/zip/main",
+        archiveUrl: "https://codeload.github.com/example/desk-research-skill/zip/main",
       },
     });
     actions.installSuppliedRepositoryAction.mockResolvedValue({
       ok: true,
       kind: "skill",
-      packageName: "@cinatra-ai/web-research-skill",
+      packageName: "@example/desk-research-skill",
       version: "0.1.0",
       observable: { label: "Skills", href: "/configuration/extensions" },
     });
 
     render(<ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />);
     fireEvent.change(screen.getByLabelText("Repository URL"), {
-      target: { value: "https://github.com/cinatra-ai/web-research-skill" },
+      target: { value: "https://github.com/example/desk-research-skill" },
     });
     fireEvent.click(screen.getByTestId("github-upload-submit"));
 
@@ -203,11 +203,11 @@ describe("the resolved panel installs what the person typed, not the name it res
       ref: string;
       pin: { resolvedSha: string; contentDigest: string };
     };
-    expect(sent.repoUrl).toBe("https://github.com/cinatra-ai/web-research-skill");
+    expect(sent.repoUrl).toBe("https://github.com/example/desk-research-skill");
     expect(sent.ref).toBe("main");
     expect(sent.pin.resolvedSha).toBe(SHA);
     // The resolved package name is never sent as the thing to install from.
-    expect(JSON.stringify(sent)).not.toContain("@cinatra-ai/web-research-skill");
+    expect(JSON.stringify(sent)).not.toContain("@example/desk-research-skill");
   });
 
   it("asks before it replaces the installed version, and sends the answer with the same link (cinatra#5567)", async () => {

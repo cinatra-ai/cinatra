@@ -19,7 +19,7 @@ const subjectModule = vi.hoisted(() => ({
 }));
 // The subject module by its relative source path (the package export resolves to this same file), so this file
 // loads before the fix, when the package does not export it yet.
-vi.mock("../../../../packages/agents/src/publish-decision-island-subject", () => subjectModule);
+vi.mock("../../../../packages/agents/src/publish-decision-island-subject", async (original) => ({ ...(await original<object>()), ...subjectModule }));
 
 const verifyRunAccess = vi.fn();
 const gatePorts = vi.hoisted(() => ({
@@ -35,7 +35,7 @@ vi.mock("@/lib/authz/build-actor-context", () => ({
   buildActorContextFromPrimitive: (actor: unknown, orgId: string) => ({ kernel: true, actor, orgId }),
 }));
 
-import { publishDecisionIslandSubjectKey } from "../lifecycle-card-ref";
+import { publishDecisionIslandSubjectKey, publishItemVersionsKey } from "../lifecycle-card-ref";
 // The module under test is loaded inside the tests (beforeEach), so before the fix this file loads and every test
 // fails on the missing module.
 import type * as IslandModule from "../publish-decision-island";
@@ -53,7 +53,7 @@ const TARGETS = [
   { artifactId: "art-1", representationRevisionId: "rev-1" },
   { artifactId: "art-2", representationRevisionId: "rev-2" },
 ];
-const ARGS = { runId: "run-1", decisionId: "dec-1", input: "reviewTargets", actorCtx: ACTOR };
+const ARGS = { runId: "run-1", decisionId: "dec-1", input: "reviewTargets", versions: "", actorCtx: ACTOR };
 const SUBJECT = { runId: "run-1", orgId: "org-1", decided: false, targets: TARGETS };
 const STARTED = TARGETS.map((target) => ({ target, prepared: Promise.resolve({}) }));
 const STREAMS = [{ stream: 1 }, { stream: 2 }];
@@ -74,6 +74,9 @@ beforeEach(async () => {
     "../publish-decision-island"
   ));
   vi.clearAllMocks();
+  // Set and asserted here, so a tree without the key loads this file and fails on this line (cinatra#7468).
+  expect(publishItemVersionsKey, "the key of the shown revisions exists").toBeTypeOf("function");
+  ARGS.versions = publishItemVersionsKey(TARGETS);
   gatePorts.bindReviewRunGatePorts.mockReturnValue({ verifyRunAccess });
 });
 
@@ -130,6 +133,21 @@ describe("the loader's rungs", () => {
     const p = ports({ revisionsMadeByRun: vi.fn(async () => false) });
     expect(await loadPublishDecisionIslandSurfaceWith(ARGS, p)).toEqual({ kind: "refused" });
     expect(p.begin).not.toHaveBeenCalled();
+  });
+
+  it("draws exactly the revisions the frame's ref names, else nothing (cinatra#7468)", async () => {
+    const moved = ports();
+    const other = publishItemVersionsKey([TARGETS[0]!, { artifactId: "art-2", representationRevisionId: "rev-9" }]);
+    expect(await loadPublishDecisionIslandSurfaceWith({ ...ARGS, versions: other }, moved)).toEqual({ kind: "refused" });
+    expect(moved.begin).not.toHaveBeenCalled();
+  });
+
+  it("asks who made the recorded revisions of an item shown at a person's correction (cinatra#7468)", async () => {
+    const corrected = [TARGETS[0]!, { artifactId: "art-2", representationRevisionId: "rev-9" }];
+    const p = ports({ readSubject: vi.fn(async () => ({ ...SUBJECT, targets: corrected, recorded: TARGETS })) });
+    expect(await loadPublishDecisionIslandSurfaceWith({ ...ARGS, versions: publishItemVersionsKey(corrected) }, p)).toMatchObject({ kind: "ready" });
+    expect(p.revisionsMadeByRun).toHaveBeenCalledWith({ orgId: "org-1", runId: "run-1", targets: TARGETS });
+    expect(p.begin).toHaveBeenCalledWith(expect.objectContaining({ targets: corrected }));
   });
 
   it("3. only a literal true admits: a truthy non-boolean answer refuses", async () => {

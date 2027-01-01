@@ -4,21 +4,21 @@
  * checks again at enqueue and refuses an unread connection because a person is there to try again.
  *
  * Real: the three roads, the chat launch, enqueueAgentRun and both connection checks.
- * Doubles: stores, permissions, outside services, the queue and five made-up connectors.
+ * Doubles: stores, permissions, outside services, the queue and the connectors.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const RUN = "run-1";
 const { AGENT, state, row } = vi.hoisted(() => ({
   AGENT: "@example/agent-6981",
-  state: { needs: [] as string[], runStatus: "", started: [] as string[] },
+  state: { needs: [] as string[], runStatus: "", started: [] as string[], status: {} as unknown },
   row: { runId: "run-1", triggerType: "scheduled", enabled: true, stoppedAt: null, releasedAt: null, jobSchedulerId: null },
 }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("@cinatra-ai/connectors-catalog/descriptors.mjs")>();
-  const descriptors = ["missing", "unreadable", "present", "silent", "late"].map((need) => {
+  const descriptors = ["missing", "unreadable", "present", "silent", "late", "odd", "unchecked", "apollo", "gemini"].map((need) => {
     const slug = `${need}-connector`;
     return { packageId: `@example/${slug}`, slug, displayName: slug, connectionConfigurationOnly: true };
   });
@@ -30,6 +30,10 @@ vi.mock("@cinatra-ai/connectors-catalog/descriptors.mjs", async (importOriginal)
       descriptors.find((d) => d.packageId === id) ?? real.getConnectorDescriptorByPackageId(id),
   };
 });
+// The built-in check of one connector reads this answer; every other module is not loaded.
+vi.mock("@/lib/connector-modules.server", () => ({
+  loadConnectorModule: async (slug: string) => (slug === "apollo-connector" ? { getApolloAPIStatus: () => state.status } : null),
+}));
 vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readInstalledExtensionsByPackageName: async (packageName: string) => [
@@ -136,6 +140,7 @@ vi.mock("../../../packages/agents/src/agent-start-access", async (importOriginal
   decideAgentStart: async () => ({ allowed: true, viaProject: null }),
 }));
 
+import "@/lib/connector-readiness.server";
 import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import { registerConnectorReadinessProbe, resolveConnectorBadgeState } from "@/lib/connectors-registry.server";
 import { createAgentBuilderPrimitiveHandlers } from "../../../packages/agents/src/mcp/handlers";
@@ -159,6 +164,10 @@ connector("present", async () => ({ connected: true }), present);
 connector("unreadable", unreadable, unreadable);
 connector("silent", silent, silent);
 connector("late", unreadable, present);
+connector("odd", async () => ({ connected: "yes" }) as never, present);
+for (const need of ["unchecked", "apollo", "gemini"]) {
+  registerCapabilityProvider("connection-configuration-presence", { packageName: `@example/${need}-connector`, impl: { readPresence: present } });
+}
 
 /** Each road, and what it says when it refuses. */
 const ROADS: Record<string, () => Promise<string>> = {
@@ -195,6 +204,10 @@ const PAIRS = (road: string) => [
     : { pair: "unreadable beside present starts", needs: ["unreadable", "present"], starts: true },
   { pair: "late beside present starts", needs: ["late", "present"], starts: true },
   { pair: "missing beside an error with an unreadable message is refused", needs: ["missing", "silent"], starts: false },
+  { pair: "unreadable beside missing is refused", needs: ["unreadable", "missing"], starts: false },
+  { pair: "present beside missing is refused", needs: ["present", "missing"], starts: false },
+  { pair: "an answer nobody defines beside missing is refused", needs: ["odd", "missing"], starts: false },
+  { pair: "missing beside an answer nobody defines is refused", needs: ["missing", "odd"], starts: false },
 ];
 
 beforeEach(() => {
@@ -222,5 +235,37 @@ describe.each(Object.keys(ROADS))("%s", (road) => {
     if (starts || error) expect(said).toBe(error ?? "");
     const named = new Set(said.match(/\b[\w-]+-connector\b/g) ?? []);
     expect([...named]).toEqual(starts || error ? [] : ["missing-connector"]);
+  });
+});
+
+// Each kind of answer on each road. The enqueue of the chat reads these connections as present.
+const ANSWERS = [
+  { kind: "status connected", need: "apollo", status: { status: "connected" }, starts: true },
+  { kind: "status not_connected", need: "apollo", status: { status: "not_connected" }, starts: false },
+  { kind: "status incomplete", need: "apollo", status: { status: "incomplete" }, starts: false },
+  { kind: "a status the connectors do not define", need: "apollo", status: { status: "unknown" }, starts: true },
+  { kind: "an empty status", need: "apollo", status: { status: "" }, starts: true },
+  { kind: "no status", need: "apollo", status: {}, starts: true },
+  { kind: "neither true nor false", need: "odd", starts: true },
+  { kind: "no check", need: "unchecked", starts: true },
+  { kind: "a module that is not loaded", need: "gemini", starts: true },
+];
+// red-first-pin: one answer, the release job 'status connected' -6981
+// red-first-pin: one answer, the release job 'status not_connected' -6981
+// red-first-pin: one answer, the release job 'status incomplete' -6981
+// red-first-pin: one answer, a run right after setup 'status connected' -6981
+// red-first-pin: one answer, a run right after setup 'status not_connected' -6981
+// red-first-pin: one answer, a run right after setup 'status incomplete' -6981
+// red-first-pin: one answer, a start from the chat 'status connected' -6981
+// red-first-pin: one answer, a start from the chat 'status not_connected' -6981
+// red-first-pin: one answer, a start from the chat 'status incomplete' -6981
+describe.each(Object.keys(ROADS))("one answer, %s", (road) => {
+  it.each(ANSWERS)("$kind -6981", async ({ need, status, starts }) => {
+    state.needs = [need];
+    state.status = status;
+    const said = await ROADS[road]!();
+    expect(state.started).toEqual(starts ? [RUN] : []);
+    if (starts) expect(said).toBe("");
+    else expect(said).toContain(`${need}-connector`);
   });
 });

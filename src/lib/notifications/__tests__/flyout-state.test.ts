@@ -417,7 +417,7 @@ function progressRow(
       progress: {
         status: "running",
         runId,
-        packageName: "@cinatra-ai/planner-agent",
+        packageName: "@example/flow-planner-agent",
         milestone,
         ts: createdAt,
       },
@@ -495,7 +495,7 @@ describe("configuration-needs entry — metadata predicate + extractor", () => {
     expect(
       isConfigurationNeedsNotification(
         configNeedsRow([
-          { displayName: "Apollo", packageName: "@cinatra-ai/apollo-connector", settingsHref: "/x/setup" },
+          { displayName: "Apollo", packageName: "@example/contact-source-connector", settingsHref: "/x/setup" },
         ]),
       ),
     ).toBe(true);
@@ -510,14 +510,14 @@ describe("configuration-needs entry — metadata predicate + extractor", () => {
   it("extracts the agent + connector links (displayName -> settingsHref)", () => {
     const meta = getConfigurationNeedsMetadata(
       configNeedsRow([
-        { displayName: "Apollo", packageName: "@cinatra-ai/apollo-connector", settingsHref: "/connectors/cinatra-ai/apollo/setup" },
-        { displayName: "LinkedIn", packageName: "@cinatra-ai/linkedin-connector", settingsHref: "/connectors/cinatra-ai/linkedin/setup" },
+        { displayName: "Apollo", packageName: "@example/contact-source-connector", settingsHref: "/connectors/example/apollo/setup" },
+        { displayName: "LinkedIn", packageName: "@example/social-note-connector", settingsHref: "/connectors/example/linkedin/setup" },
       ]),
     );
     expect(meta?.agentDisplayName).toBe("Sales Agent");
     expect(meta?.connectors.map((c) => [c.displayName, c.settingsHref])).toEqual([
-      ["Apollo", "/connectors/cinatra-ai/apollo/setup"],
-      ["LinkedIn", "/connectors/cinatra-ai/linkedin/setup"],
+      ["Apollo", "/connectors/example/apollo/setup"],
+      ["LinkedIn", "/connectors/example/linkedin/setup"],
     ]);
   });
 
@@ -540,7 +540,7 @@ describe("configuration-needs entry — metadata predicate + extractor", () => {
   it("tolerates a null settingsHref (unresolved setup surface)", () => {
     const meta = getConfigurationNeedsMetadata(
       configNeedsRow([
-        { displayName: "Apollo", packageName: "@cinatra-ai/apollo-connector", settingsHref: null },
+        { displayName: "Apollo", packageName: "@example/contact-source-connector", settingsHref: null },
       ]),
     );
     expect(meta?.connectors[0]?.settingsHref).toBeNull();

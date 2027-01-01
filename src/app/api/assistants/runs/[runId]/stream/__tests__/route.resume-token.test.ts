@@ -16,8 +16,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const getAuthSession = vi.fn();
 const isPlatformAdmin = vi.fn();
 const findAssistantTurnByRunId = vi.fn();
-const getAssistantThread = vi.fn();
-const loadChatThreadForActorAccess = vi.fn();
+const readRunChatAccess = vi.fn();
 const subscribeToAgUiEventsWithId = vi.fn();
 
 const parentLiveness = vi.fn((_jti: unknown) => "live" as "live" | "dead" | "unknown");
@@ -35,10 +34,8 @@ vi.mock("@/lib/auth-session", () => ({
 }));
 vi.mock("@/lib/assistant-thread-store", () => ({
   findAssistantTurnByRunId: (id: string) => findAssistantTurnByRunId(id),
-  getAssistantThread: (id: string) => getAssistantThread(id),
-}));
-vi.mock("@/lib/chat-thread-store", () => ({
-  loadChatThreadForActorAccess: (i: unknown) => loadChatThreadForActorAccess(i),
+  // red-first-expect: No "getAssistantThread" export
+  readRunChatAccess: (runId: string, actorUserId: string) => readRunChatAccess(runId, actorUserId),
 }));
 const isWidgetBrokerSessionLive = vi.fn();
 // cinatra#2575 (epic #2564 S8b) — the resume seam now re-probes the widget
@@ -56,7 +53,7 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
 
 import { GET } from "../route";
 import { issueWidgetChatResumeToken } from "@/lib/widget-chat-resume-token";
-import { issueWidgetMcpActorToken } from "@/lib/widget-mcp-actor-token";
+import { issueWidgetMcpActorToken, verifyWidgetMcpActorToken } from "@/lib/widget-mcp-actor-token";
 
 // The mcp-obo token mint reads the MCP credentials; stub them so the cross-type
 // reject fixture can be minted.
@@ -117,8 +114,7 @@ beforeEach(() => {
   getAuthSession.mockResolvedValue(null);
   isPlatformAdmin.mockReturnValue(false);
   findAssistantTurnByRunId.mockReturnValue({ id: "turn-1", threadId: "th1", runId: RUN });
-  getAssistantThread.mockReturnValue(null);
-  loadChatThreadForActorAccess.mockReturnValue(null);
+  readRunChatAccess.mockReturnValue(null);
   subscribeToAgUiEventsWithId.mockImplementation(oneTerminalEvent);
 });
 
@@ -250,7 +246,17 @@ describe("resume seam — chat-token / cross-type REJECT (option A, not B)", () 
       jti: "turn-nonce",
       parentJti: "cwu-row-1",
       turnRunId: RUN,
+      assistant: "assistant-1",
     });
+    // It is a token the MCP verifier accepts, its assistant included: the
+    // refusal below is about the kind of token.
+    const accepted = verifyWidgetMcpActorToken({
+      authHeader: `Bearer ${mcp}`,
+      request: new Request("https://cinatra-test.example/api/mcp"),
+      expectedAudience: "https://cinatra-test.example/api/mcp",
+      expectedIssuer: "https://cinatra-test.example/api/auth",
+    });
+    expect(accepted?.assistant).toBe("assistant-1");
     const res = await GET(...req(RUN, { authHeader: `Bearer ${mcp}` }));
     expect(res.status).toBe(401);
     expect(subscribeToAgUiEventsWithId).not.toHaveBeenCalled();
@@ -275,8 +281,7 @@ describe("resume seam — run-binding + missing credential REJECT", () => {
 describe("resume seam — session mode unchanged + precedence", () => {
   it("still authorizes the in-app session owner (byte-unchanged path)", async () => {
     getAuthSession.mockResolvedValue({ user: { id: "user-1" }, session: {} });
-    loadChatThreadForActorAccess.mockReturnValue({
-      payload: {},
+    readRunChatAccess.mockReturnValue({
       ownerUserId: "user-1",
       teamId: null,
       isActorTeamMember: false,
@@ -287,8 +292,7 @@ describe("resume seam — session mode unchanged + precedence", () => {
 
   it("takes the SESSION path when a session exists even if an Authorization header rides along", async () => {
     getAuthSession.mockResolvedValue({ user: { id: "user-1" }, session: {} });
-    loadChatThreadForActorAccess.mockReturnValue({
-      payload: {},
+    readRunChatAccess.mockReturnValue({
       ownerUserId: "user-1",
       teamId: null,
       isActorTeamMember: false,

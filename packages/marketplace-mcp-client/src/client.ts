@@ -40,8 +40,6 @@ import type {
   MarketplaceExtensionSubmitForReviewOutput,
   MarketplaceInstanceAttachSelfInput,
   MarketplaceInstanceAttachSelfOutput,
-  MarketplacePackageSyncFromRegistryInput,
-  MarketplacePackageSyncFromRegistryOutput,
   MarketplaceVendorApplicationApplyInput,
   MarketplaceVendorApplicationApplyOutput,
   MarketplaceVendorApplicationApproveInput,
@@ -103,9 +101,6 @@ export interface MarketplaceMcpClient {
   ): Promise<MarketplaceExtensionInstallGrantRefreshOutput>;
   vendorGet(input: MarketplaceVendorGetInput): Promise<MarketplaceVendorGetOutput>;
   vendorApply(input: MarketplaceVendorApplyInput): Promise<MarketplaceVendorApplyOutput>;
-  packageSyncFromRegistry(
-    input: MarketplacePackageSyncFromRegistryInput,
-  ): Promise<MarketplacePackageSyncFromRegistryOutput>;
 
   // Vendor self-service.
   vendorRegisterSelf(
@@ -243,8 +238,6 @@ export interface MockFixtures {
   vendors?: Record<string, MarketplaceVendorGetOutput>;
   /** Self-service vendor record for the calling instance (merged over defaults). */
   self?: Partial<MarketplaceVendorGetSelfOutput>;
-  /** Optional spy — invoked on every `packageSyncFromRegistry` call. */
-  onSync?: (input: MarketplacePackageSyncFromRegistryInput) => void;
   /**
    * Install-authorize fixtures for `extensionInstallAuthorize`, keyed by either
    * `"<packageName>@<version>"` (exact match, preferred) or `"<packageName>"`
@@ -285,8 +278,10 @@ const DEFAULT_SELF: MarketplaceVendorGetSelfOutput = {
   registry_url: "https://registry.cinatra.ai",
 };
 
+/** Now, in the marketplace's form of a submission's times. */
+const marketplaceNow = (): string => new Date().toISOString().slice(0, 19).replace("T", " ");
+
 export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): MarketplaceMcpClient {
-  let nextCatalogId = 1;
   let nextSubmissionId = 0;
   let self: MarketplaceVendorGetSelfOutput = { ...DEFAULT_SELF, ...(fixtures.self ?? {}) };
   const mockSubmissions: MarketplaceVendorSubmission[] = [];
@@ -391,10 +386,6 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
       };
       return { vendor };
     },
-    async packageSyncFromRegistry(input) {
-      fixtures.onSync?.(input);
-      return { catalogEntryId: `mock-catalog-${nextCatalogId++}`, changed: true, warnings: [] };
-    },
     async vendorRegisterSelf(input) {
       self = {
         ...self,
@@ -453,7 +444,7 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
         status: "pending",
         target_final_identity: target,
         artifact_digest: input.artifact_digest_sha256,
-        submitted_at: new Date().toISOString(),
+        submitted_at: marketplaceNow(),
         decided_at: null,
         decision_reason: null,
         promotion_state: "none",
@@ -469,7 +460,7 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
     },
     async extensionSubmissionListSelf(input) {
       const { offset, limit } = input ?? { offset: 0, limit: mockSubmissions.length };
-      return { submissions: mockSubmissions.slice(offset, offset + limit) };
+      return { submissions: mockSubmissions.slice(offset, offset + limit), attempts: [] };
     },
     async extensionSubmissionListAdmin(input) {
       const wanted = input?.status ?? "pending";
@@ -496,7 +487,7 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
         throw new Error(`Mock: submission "${input.submission_id}" is not pending (status=${row.status}).`);
       }
       row.status = "withdrawn";
-      row.decided_at = new Date().toISOString();
+      row.decided_at = marketplaceNow();
       return { submission_id: row.submission_id, status: row.status };
     },
     async extensionSubmissionApprove(input) {
@@ -511,7 +502,7 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
       row.status = "promoted";
       row.promotion_state = "complete";
       row.final_artifact_digest = row.artifact_digest;
-      row.decided_at = new Date().toISOString();
+      row.decided_at = marketplaceNow();
       return {
         submission_id: row.submission_id,
         status: row.status,
@@ -530,7 +521,7 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
         throw new Error("Mock: reject requires a non-empty reason.");
       }
       row.status = "rejected";
-      row.decided_at = new Date().toISOString();
+      row.decided_at = marketplaceNow();
       row.decision_reason = input.reason;
       return { submission_id: row.submission_id, status: row.status };
     },

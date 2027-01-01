@@ -3,15 +3,21 @@ import "server-only";
 import { upsertChatThreadInDatabase } from "@/lib/database";
 import {
   reconstructThreadPayload,
-  listAssistantThreadIdsWithDurableContent,
-  listAssistantThreadSummariesForOwnerInOrg,
   getAssistantThread,
 } from "@/lib/assistant-thread-store";
+import {
+  listAssistantThreadSummariesForAdmin,
+  listAssistantThreadSummariesForOwnerInOrg,
+} from "@/lib/assistant-thread-snapshot";
 import {
   isActorTeamMemberForChat,
   readChatThreadOwnershipById,
 } from "@/lib/chat-thread-store";
+import {
+  readNamedAssistantsForActor,
+} from "@/lib/assistant-registry-reader";
 import { readAssistantThreadPayloadForActor } from "@/lib/assistant-thread-read";
+import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import {
   getAuthSession,
   isPlatformAdmin,
@@ -40,9 +46,9 @@ import type { ProjectGrant } from "@/lib/authz/actor-context";
 // handlers and the legacy subroutes are then deletable (a later stage — they
 // stay in place, untouched, until then). The authorization primitives are the
 // SAME lib helpers the legacy routes import, so the ownership/tenant matrix is
-// byte-identical (personal → owner-or-admin; team → member-of-owning-org-or-
-// admin; legacy unowned → public; missing/denied read → 404, existence not
-// disclosed across tenants).
+// byte-identical (personal → owner; team → member-of-owning-org-or-admin;
+// legacy unowned → public; missing/denied read → 404, existence not disclosed
+// across tenants).
 // ---------------------------------------------------------------------------
 
 /**
@@ -103,6 +109,89 @@ type ThreadSummary = {
   updatedAt: string;
 };
 
+type Caller = Parameters<typeof readNamedAssistantsForActor>[0];
+type SaveOptions = NonNullable<Parameters<typeof upsertChatThreadInDatabase>[1]>;
+type SavedMessage = { role?: unknown; content?: unknown; mentions?: unknown; mentionState?: unknown; askedBy?: unknown };
+
+/** Whom a user message names (`Mention`). */
+function namedIn(message: SavedMessage | null): string[] {
+  if (message?.role !== "user" || !Array.isArray(message.mentions)) return [];
+  return message.mentions.map((mention) => mention?.assistantUserId).filter((id) => typeof id === "string" && id !== "");
+}
+
+/**
+ * What a save says about assistants, as the server lets it stand (cinatra#7877).
+ *
+ * THE MARKS. A save brings names and no marks. A message with a text waits for each assistant that it
+ * names, that this caller may see, and that is told by webhook or by poll; the upsert keeps
+ * a mark that is stored already. A copy that says "handled" was read after the answer: it
+ * does not ask again, and it settles a mark that waits, as before, whoever saves it and also
+ * when the copy lacks the name.
+ *
+ * WHO ASKS. `askedBy` says for each name whose save brought it, and only a save of that
+ * person makes the message wait for that assistant: in a chat of several people nobody else's
+ * rights count. The server writes it; what is stored first stays (the upsert). When a copy
+ * brings back a message that is gone, only the names that this caller brought keep it.
+ * The page writes it with the names of a message. A name without it, sent or stored, never
+ * waits.
+ *
+ * WHO TAKES PART is told later messages. A save adds those that this caller may see and
+ * passes on no other one. Those that are stored stay, by the upsert.
+ *
+ * When it cannot be read whom the caller may see, or that has changed when the save is
+ * written (`stands`), nobody is asked or added and the chat is still saved: the next save brings the
+ * names again.
+ *
+ * It is awaited BEFORE a save reads the stored chat: between that read and the write
+ * nothing is awaited, so what others did to the chat meanwhile is what the save goes by.
+ */
+async function namedAssistants(
+  thread: Record<string, unknown>,
+  caller: Caller,
+): Promise<{ said: Record<string, unknown>; stands?: SaveOptions["stands"] }> {
+  const messages: (SavedMessage | null)[] = Array.isArray(thread.messages) ? thread.messages : [];
+  const tagged: unknown[] | null = Array.isArray(thread.taggedAssistantUserIds) ? thread.taggedAssistantUserIds : null;
+  const visible = new Set<unknown>();
+  const outside = new Set<string>();
+  const named = new Set<unknown>([...messages.flatMap(namedIn), ...(tagged ?? [])]);
+  let stands: SaveOptions["stands"];
+  if (named.size > 0) {
+    try {
+      const seen = await readNamedAssistantsForActor(caller, named);
+      for (const { assistantUserId, delivery } of seen.assistants) {
+        if (!assistantUserId) continue;
+        visible.add(assistantUserId);
+        if (delivery === "webhook" || delivery === "mcp-poll") outside.add(assistantUserId);
+      }
+      stands = seen.stands;
+    } catch (error) {
+      console.error("[assistant-threads] the assistants of the caller could not be read:", error);
+    }
+  }
+  const marked = messages.map((message) => {
+    if (typeof message !== "object" || message === null) return message;
+    const names = namedIn(message);
+    const asked = message.askedBy as Record<string, unknown> | null | undefined;
+    const brought = names.filter((id) => asked?.[id] === caller.userId);
+    const says = typeof message.content === "string" && message.content !== "";
+    const waits = brought.filter((id) => says && outside.has(id)).map((id) => [id, "pending"]);
+    const copy = message.mentionState;
+    const read = message.role === "user" && typeof copy === "object" && copy !== null && !Array.isArray(copy) ? Object.entries(copy) : [];
+    const answered = read.filter(([, state]) => state === "handled");
+    const marks = [...waits, ...answered];
+    return {
+      ...message,
+      mentionState: marks.length > 0 ? Object.fromEntries(marks) : undefined,
+      askedBy: brought.length > 0 ? Object.fromEntries(brought.map((id) => [id, caller.userId])) : undefined,
+    };
+  });
+  const said = {
+    ...(Array.isArray(thread.messages) ? { messages: marked } : {}),
+    ...(tagged ? { taggedAssistantUserIds: tagged.filter((id) => visible.has(id)) } : {}),
+  };
+  return { said, stands };
+}
+
 /** POST /api/assistants/threads — upsert (save) a chat thread.
  *
  * Ownership axes are derived from the EXISTING persisted row (never from the
@@ -124,28 +213,51 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   const isAdmin = isPlatformAdmin(session);
   const orgId = session.session?.activeOrganizationId ?? null;
 
-  // Authorization derives from the existing row, never the body — same order
-  // the read path (evaluateChatThreadAccess) uses, so a caller can never write
-  // a thread they could not read.
+  // ONE membership read, for TWO answers this save owes (cinatra#2815 S3): the
+  // read grants that decide whether the body's project is reachable, and the
+  // caller's teams, which the mirror freezes when it creates the conversation.
+  // It is the same resolution lineage the first turn's freeze reads, under the
+  // same active organization, so a conversation created by a save and one
+  // created by a turn cannot disagree about the scopes their creator granted.
+  const { projectGrants, teamIds } = orgId
+    ? await resolveActorGrantsForUserInOrg(callerId, orgId)
+    : { projectGrants: [] as ProjectGrant[], teamIds: [] as string[] };
+
+  // The body's project, checked before anything is written. A project this
+  // caller cannot reach is REFUSED below rather than frozen or dropped.
+  const projectRefusal = await refuseUnreachableThreadProject({
+    projectId: typeof body.projectId === "string" ? body.projectId.trim() || null : null,
+    orgId,
+    projectGrants,
+    isAdmin,
+  });
+  const { said, stands } = await namedAssistants(body, { userId: callerId, activeOrgId: orgId, isPlatformAdmin: isAdmin });
+
+  // Authorization derives from the existing row, never the body. All that is awaited
+  // is awaited above (`namedAssistants`).
   const existing = readChatThreadOwnershipById(body.id);
 
   let ownerUserId: string | null;
   let teamId: string | null;
 
   if (existing) {
+    // Who may not read a thread is refused the save here, by the read's own rule
+    // (cinatra#7807).
+    const mayUse = evaluateChatThreadAccess({
+      ...existing,
+      actorUserId: callerId,
+      isPlatformAdmin: isAdmin,
+      isActorTeamMember:
+        !existing.ownerUserId && !!existing.teamId && isActorTeamMemberForChat(existing.teamId, callerId),
+    });
+    if (!mayUse) {
+      return Response.json({ error: "Forbidden" }, { status: 403 });
+    }
     if (existing.ownerUserId) {
-      // Personal thread — only the owner (or a platform admin) may overwrite it.
-      if (existing.ownerUserId !== callerId && !isAdmin) {
-        return Response.json({ error: "Forbidden" }, { status: 403 });
-      }
       ownerUserId = existing.ownerUserId;
       teamId = existing.teamId;
     } else if (existing.teamId) {
-      // Team-owned thread — writable by a member of the team's owning org (or a
-      // platform admin). Team ownership is preserved (never made personal).
-      if (!isAdmin && !isActorTeamMemberForChat(existing.teamId, callerId)) {
-        return Response.json({ error: "Forbidden" }, { status: 403 });
-      }
+      // Team ownership is preserved (never made personal).
       ownerUserId = null;
       teamId = existing.teamId;
     } else {
@@ -166,6 +278,8 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
     }
   }
 
+  if (projectRefusal) return projectRefusal;
+
   // Persist with server-derived ownership axes overriding the body — any
   // client-supplied ownerUserId/teamId is dropped first so it can never spoof.
   const thread: { id: string } & Record<string, unknown> = { ...body, id: body.id };
@@ -173,26 +287,6 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   delete thread.teamId;
   if (ownerUserId) thread.ownerUserId = ownerUserId;
   if (teamId) thread.teamId = teamId;
-
-  // ONE membership read, for TWO answers this save owes (cinatra#2815 S3): the
-  // read grants that decide whether the body's project is reachable, and the
-  // caller's teams, which the mirror freezes when it creates the conversation.
-  // It is the same resolution lineage the first turn's freeze reads, under the
-  // same active organization, so a conversation created by a save and one
-  // created by a turn cannot disagree about the scopes their creator granted.
-  const { projectGrants, teamIds } = orgId
-    ? await resolveActorGrantsForUserInOrg(callerId, orgId)
-    : { projectGrants: [] as ProjectGrant[], teamIds: [] as string[] };
-
-  // The body's project, checked before anything is written. A project this
-  // caller cannot reach is REFUSED here rather than frozen or dropped.
-  const projectRefusal = await refuseUnreachableThreadProject({
-    projectId: typeof body.projectId === "string" ? body.projectId.trim() || null : null,
-    orgId,
-    projectGrants,
-    isAdmin,
-  });
-  if (projectRefusal) return projectRefusal;
 
   // assistantMirrorOrgId anchors the structured assistant_threads mirror row
   // (cinatra#1037 P2b) to the caller's auth-derived org — distinct from the
@@ -202,13 +296,14 @@ export async function handleSaveAssistantThread(request: Request): Promise<Respo
   // tombstone authorizes against it and would hand back its whole self-harm
   // boundary to a spoofable field. On a team or legacy-unowned thread this
   // caller is one writer among several, and the tombstone refuses itself there.
-  upsertChatThreadInDatabase(thread, {
+  upsertChatThreadInDatabase({ ...thread, ...said }, {
     orgId,
     assistantMirrorOrgId: orgId,
     actorUserId: callerId,
     // The creator's teams for the creation-time scope freeze. Read above from
     // this caller's own membership, never from the body.
     creatorTeamIds: teamIds,
+    ...(stands ? { stands } : {}),
   });
   return Response.json({ ok: true });
 }
@@ -316,6 +411,12 @@ export async function handleSaveAssistantThreadForWidget(
     return Response.json({ error: "Missing thread id" }, { status: 400 });
   }
 
+  // Awaited before the row is read (`namedAssistants`). A widget adds nobody to a chat.
+  const { said, stands } = await namedAssistants(
+    { messages: body?.messages },
+    { userId: principal.userId, activeOrgId: principal.orgId, isPlatformAdmin: false },
+  );
+
   // The EXISTING row decides, never the body — the same order the first-party
   // writer and the read path use, so a caller can never write a thread they
   // could not read. ALL FOUR refusals below answer identically.
@@ -335,18 +436,15 @@ export async function handleSaveAssistantThreadForWidget(
 
   // OMISSION IS A MUTATION HERE, so the fields this caller does not own are
   // CARRIED FORWARD rather than left out (codex round 1). The mirror upsert
-  // writes `project_id` and `scalars` WHOLESALE from the payload — they are
-  // projections, not set-once axes — so a body that simply omitted them would
-  // NULL the thread's project and erase its `/chat` render state (the tagged
-  // assistants, the Slack mode) on every widget turn. The values come from the
+  // writes `scalars` WHOLESALE from the payload (but for the tagged assistants, which it
+  // keeps itself), so a body that simply omitted them would erase the thread's `/chat`
+  // render state (the Slack mode) on every widget turn. The project is stated as it is stored;
+  // the upsert keeps it for a payload that names none. The values come from the
   // PERSISTED row, never from the request: the caller cannot set them and
   // cannot clear them.
   const persisted = reconstructThreadPayload(threadId);
   const carried: Record<string, unknown> = {};
   if (anchored.projectId) carried.projectId = anchored.projectId;
-  if (Array.isArray(persisted?.taggedAssistantUserIds)) {
-    carried.taggedAssistantUserIds = persisted.taggedAssistantUserIds;
-  }
   if (typeof persisted?.slackMode === "boolean") carried.slackMode = persisted.slackMode;
 
   // THE ALLOW-LIST. Everything the mirror reads and this caller does not decide
@@ -358,7 +456,7 @@ export async function handleSaveAssistantThreadForWidget(
     id: threadId,
     ownerUserId: principal.userId,
     ...(typeof body.title === "string" ? { title: body.title } : {}),
-    ...(Array.isArray(body.messages) ? { messages: body.messages } : {}),
+    ...said,
     ...(typeof body.createdAt === "string" ? { createdAt: body.createdAt } : {}),
     ...(typeof body.updatedAt === "string" ? { updatedAt: body.updatedAt } : {}),
     ...(typeof body.activeAssistantHandle === "string"
@@ -421,6 +519,7 @@ export async function handleSaveAssistantThreadForWidget(
     // is personally owned BY that principal (the `writable` check above), so the
     // tombstone's own ownership predicate simply re-states what was authorized.
     actorUserId: principal.userId,
+    ...(stands ? { stands } : {}),
   });
   return Response.json({ ok: true });
 }
@@ -463,36 +562,23 @@ export async function handleListAssistantThreads(): Promise<Response> {
   // ZERO chat_threads reads. The durable-content gate, the #134 org+owner
   // scoping, the ownerless-quarantine and the team exclusion are all resolved
   // against the structured mirror.
-  let result: ThreadSummary[];
-  if (isAdmin) {
-    // Platform admin bypasses the org scope AND additionally sees the
-    // ownerless-quarantined legacy rows; team threads still live in the team
-    // panel. Enumerate the durable-content threads and resolve the ownership
-    // axes from the structured mirror row.
-    const admin: ThreadSummary[] = [];
-    for (const id of listAssistantThreadIdsWithDurableContent()) {
-      const t = getAssistantThread(id);
-      if (!t) continue;
-      const isOwn = !!t.ownerUserId && t.ownerUserId === userId;
-      const isOwnerless = !t.ownerUserId && !t.teamId;
-      if (!isOwn && !isOwnerless) continue; // another user's or a team thread — excluded
-      admin.push({ id: t.id, title: t.title ?? "", createdAt: t.createdAt, updatedAt: t.updatedAt });
-    }
-    result = admin;
-  } else if (activeOrgId) {
-    // Non-admin: the caller's own durable-content threads anchored to the acting
-    // org (team + ownerless + cross-org rows are excluded by the store op's
-    // owner+org predicate + durable-content EXISTS gate).
-    result = listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId).map((t) => ({
-      id: t.id,
-      title: t.title ?? "",
-      createdAt: t.createdAt,
-      updatedAt: t.updatedAt,
-    }));
-  } else {
-    // No active org — fail-closed to an empty list.
-    result = [];
-  }
+  // One awaited query in each case, so a slow database never stops the server (cinatra#9008).
+  const listed = isAdmin
+    ? // A platform administrator bypasses the org scope AND additionally sees the
+      // ownerless-quarantined legacy rows; team threads still live in the team panel.
+      await listAssistantThreadSummariesForAdmin(userId)
+    : activeOrgId
+      ? // Everyone else: the caller's own durable-content threads anchored to the
+        // acting org (team + ownerless + cross-org rows are excluded by the query).
+        await listAssistantThreadSummariesForOwnerInOrg(activeOrgId, userId, 200, { forOwner: true })
+      : // No active org — fail-closed to an empty list.
+        [];
+  const result: ThreadSummary[] = listed.map((t) => ({
+    id: t.id,
+    title: t.title ?? "",
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt,
+  }));
 
   // Sidebar ordering PINNED createdAt DESC (cinatra#1037 PR2 hardening) — the
   // legacy sidebar sorts by creation, never updated_at (that would be drift).
@@ -576,14 +662,11 @@ export async function handleGetAssistantThreadByIdForWidget(
   // Team-owned threads mirror with a NULL anchor by policy, so they are not
   // readable through a widget — the narrowing direction, stated rather than
   // discovered.
-  const anchored = getAssistantThread(threadId);
-  if (!anchored || anchored.orgId !== principal.orgId) {
-    return Response.json({ error: "Not found" }, { status: 404 });
-  }
   return readAssistantThreadForActor({
     threadId,
     actorUserId: principal.userId,
     isPlatformAdmin: false,
+    orgId: principal.orgId,
   });
 }
 
@@ -596,10 +679,11 @@ async function readAssistantThreadForActor(input: {
   threadId: string;
   actorUserId: string;
   isPlatformAdmin: boolean;
+  orgId?: string;
 }): Promise<Response> {
   // A denied, a missing and a pre-cutover thread (no durable content) all read
   // as null → 404, so a thread's existence is not disclosed.
-  const payload = readAssistantThreadPayloadForActor(input);
+  const payload = await readAssistantThreadPayloadForActor(input);
   if (payload === null) {
     return Response.json({ error: "Not found" }, { status: 404 });
   }

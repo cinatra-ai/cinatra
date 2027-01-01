@@ -110,11 +110,25 @@ export type AgentOasRead = { path: string; relPath: string; rootDir: string };
  * definition file. Never reads an old file.
  */
 export function resolveAgentOasPathForRead(packageSlug: string): AgentOasRead | { error: string } | null {
+  return definitionUnder(safeVendorSegmentsForRead, packageSlug);
+}
+
+/**
+ * The definition of the package with exactly this name, `@vendor/name`, from
+ * the folder of that vendor, never the same name of another vendor. The flat
+ * directory is looked at only to name an old definition file in it.
+ */
+export function resolveAgentOasPathForPackage(packageName: string): AgentOasRead | { error: string } | null {
+  const [, vendor, name] = /^@([^/]+)\/([^/]+)$/.exec(packageName) ?? [];
+  return isSafePathSegment(vendor) ? definitionUnder(() => [vendor], name) : null;
+}
+
+function definitionUnder(vendors: () => string[], packageSlug: string): AgentOasRead | { error: string } | null {
   const root = resolveDevExtensionSourceRoot();
   if (!isSafePathSegment(packageSlug)) return null;
   const found = findAgentDefinition({
     root,
-    vendors: safeVendorSegmentsForRead(),
+    vendors: vendors(),
     slug: packageSlug,
   });
   if (!found) return null;

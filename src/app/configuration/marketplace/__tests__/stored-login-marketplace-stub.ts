@@ -24,7 +24,7 @@ export const PENDING_SUBMISSION = {
   status: "pending",
   target_final_identity: "@acme/widget@1.0.0",
   artifact_digest: "a".repeat(64),
-  submitted_at: "2026-12-20T10:00:00Z",
+  submitted_at: "2026-12-20 10:00:00",
   decided_at: null,
   decision_reason: null,
   promotion_state: "none",

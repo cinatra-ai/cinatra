@@ -505,9 +505,13 @@ def test_a_hand_down_from_an_already_carried_slot_fails_the_mount():
             }
         ]
     )
-    # The author's own resolution marker for the parent's slot.
-    doc["$referenced_components"]["pipeline-work"]["metadata"] = {
-        "cinatra": {"purpose": "author-placed-context-resolution-for-brandVoice"}
+    # The author's own context step for the parent's slot.
+    doc["$referenced_components"]["brand-voice-step"] = {
+        "component_type": "FlowNode",
+        "id": "brand-voice-step",
+        "metadata": {
+            "cinatra": {"purpose": "author-placed-context-resolution-for-brandVoice"}
+        },
     }
     with pytest.raises(ContextInjectionError) as err:
         inject_context_subflows(doc, "pipeline")

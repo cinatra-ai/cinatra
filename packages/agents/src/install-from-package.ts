@@ -1,10 +1,12 @@
 import "server-only";
+import type { AgentInstallPlace } from "./auth-policy-types";
 // Consumes @cinatra-ai/registries for tarball extraction. Agent-specific
 // schema validation is re-applied after the generic extract, and reinstall
 // uses upsert semantics so install-after-bootstrap does not collide on the
 // agent_templates.packageName unique index. The FULL-TREE installer lives in
 // ./install-package-with-dependencies (cinatra#1039 Phase 2: unified planner).
 
+import type { InstallCheckWarnings } from "@/lib/extension-kind-role-install-gate";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { STATIC_EXTENSION_MANIFEST } from "@/lib/generated/extensions.server";
@@ -122,6 +124,8 @@ export type InstallAgentFromPackageInput = {
   // have not been updated.
   ownerLevel?: "user" | "team" | "organization" | "workspace" | "project";
   ownerId?: string;
+  /** The place a person chose for this install (cinatra#7661). Absent: the stored one stays. */
+  installedFor?: AgentInstallPlace;
   /**
    * cinatra#2616: the organization on whose behalf this install runs — the
    * IDENTITY CLAIMANT for `agent_templates.package_name`. Defaults to
@@ -165,6 +169,9 @@ export type InstallAgentFromPackageResult = {
   } | null;
   /** Explanation when materialize was skipped. */
   materializeSkippedReason?: string;
+  /** What the common check found beyond the refusals (cinatra#7013). Absent for an agent
+   *  from the store: the install pipeline checked it, and its own result holds this. */
+  checkWarnings?: InstallCheckWarnings;
 };
 
 export async function installAgentFromPackage(
@@ -202,7 +209,7 @@ async function acquireAgentPackagePayload(
     expectedIntegrity?: string;
   },
   resolvedConfig: VerdaccioConfig,
-): Promise<Awaited<ReturnType<typeof extractAgentPackage>>> {
+): Promise<Awaited<ReturnType<typeof extractAgentPackage>> & { checkWarnings?: InstallCheckWarnings }> {
   try {
     const { resolveFinalizedStorePayload } = await import("@/lib/extension-store-payload");
     const payload = await resolveFinalizedStorePayload({
@@ -273,7 +280,7 @@ async function acquireAgentPackagePayload(
   // kind this road installs. The extract is this road's own temporary copy, so
   // a refusal removes it; no store directory is touched. The finalized store
   // payload above was judged by the pipeline when it was installed.
-  const { readKindRoleFindingsFromStore, KindRoleRuleError } = await import("@/lib/extension-kind-role-install-gate");
+  const { installCheckWarnings, readKindRoleFindingsFromStore, KindRoleRuleError } = await import("@/lib/extension-kind-role-install-gate");
   // No store stands before this road, so it refuses a manifest kind other than
   // "agent" itself, as the store does for a contradicting kind.
   const declaredKind = (extracted.manifest as { cinatra?: { kind?: unknown } } | undefined)?.cinatra?.kind;
@@ -293,7 +300,7 @@ async function acquireAgentPackagePayload(
     const detail = findings.map((f) => `  [${f.rule}] ${f.file}: ${f.detail}`).join("\n");
     throw new KindRoleRuleError(`refusing to install ${input.packageName}:\n${detail}`, findings);
   }
-  return extracted;
+  return { ...extracted, checkWarnings: await installCheckWarnings({ storeDir: extracted.tempDir, packageName: extracted.packageName, packageVersion: extracted.packageVersion, expectedKind: "agent" }) };
 }
 
 async function _installAgentFromPackageImpl(
@@ -751,6 +758,7 @@ async function _installAgentFromPackageImpl(
           orgId: effectiveOrgId,
           ownerLevel: input.ownerLevel,
           ownerId: input.ownerId,
+          installedFor: input.installedFor,
         };
         // The claimed row carries only its identity columns; the undo needs them all.
         const held = await readAgentTemplateByPackageName(extracted.packageName);
@@ -780,6 +788,19 @@ async function _installAgentFromPackageImpl(
       // new runs take the latest one, so none may stay from a failed install.
       if (claimed.mode !== "created") {
         await createAgentVersion({ id: versionId, templateId, contentHash, snapshot });
+      } else if (input.installedFor) {
+        // The place of a NEW agent is the last write (cinatra#7661): an install
+        // that fails before it leaves no place. Nothing is undone after it: the
+        // commit below swallows its own failure, so the catch cannot be reached.
+        // The lock holds in this process only: a place that a reinstall in
+        // another one stored since the INSERT stays.
+        const placed = await updateAgentTemplate(templateId, { installedFor: input.installedFor, keepInstalledFor: true }, claim);
+        if (!placed) {
+          throw new Error(
+            `[installAgentFromPackage] the place chosen for '${extracted.packageName}' could not be ` +
+              "stored — the template row moved or was removed mid-install. Retry the install.",
+          );
+        }
       }
 
       // Commit the materialize (deletes .old backup).
@@ -791,6 +812,7 @@ async function _installAgentFromPackageImpl(
         versionId,
         packageName: extracted.packageName,
         packageVersion: extracted.packageVersion,
+        ...(extracted.checkWarnings ? { checkWarnings: extracted.checkWarnings } : {}),
         agentDependencies,
         materialized: materializeResult?.materialized
           ? { targetDir: materializeResult.targetDir, wasReinstall: materializeResult.wasReinstall }

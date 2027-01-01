@@ -50,7 +50,7 @@ import { ExtensionRendererSlot } from "../extension-renderer-slot";
 import { DynamicRendererLoader } from "../dynamic-renderer-loader";
 import { RendererDegradedNotice } from "../renderer-degraded-notice";
 
-const PKG = "@cinatra-ai/json-artifact";
+const PKG = "@example/structured-note-artifact";
 const DIGEST = "a".repeat(128);
 
 function tuple(over: Partial<AdmittedClientBundleTuple> = {}): AdmittedClientBundleTuple {

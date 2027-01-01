@@ -261,10 +261,9 @@ describe("the run-scoped resolve", () => {
     expect(resolveProposalForRun).not.toHaveBeenCalled();
   });
 
-  it("a store failure is an `absent`, not an existence signal", async () => {
+  // red-first-expect: instead of rejecting
+  it("a store failure is a failed read, never an `absent` -6981", async () => {
     resolveProposalForRun.mockRejectedValue(new Error("store down"));
-    const card = await resolveTriggerScheduleProposalCard({ ref: RUN_REF, ...READER });
-    expect(card.state).toEqual({ state: "absent" });
-    expect(card.view).toBeNull();
+    await expect(resolveTriggerScheduleProposalCard({ ref: RUN_REF, ...READER })).rejects.toThrow("store down");
   });
 });

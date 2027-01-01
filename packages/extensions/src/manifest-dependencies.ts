@@ -37,7 +37,7 @@
 //     gate that consumes the persisted row.
 import "server-only";
 
-import type { ExtensionDependency, VersionConstraint } from "./canonical-types";
+import type { ExtensionDependency, InstallRowOwnership, VersionConstraint } from "./canonical-types";
 import {
   DEPENDENCY_EDGE_TYPES,
   DEPENDENCY_REQUIREMENTS,
@@ -384,4 +384,59 @@ export async function persistDependencyEdgesOnCanonicalRows(input: {
     ...(input.organizationId !== undefined ? { organizationId: input.organizationId } : {}),
   });
   return writeDependencyEdgesToCanonicalRows(targets, input.edges);
+}
+
+/** What an install did not bring along (cinatra#7014). */
+export type NotInstalledDependencies = {
+  notInstalledDependencies?: Array<
+    Pick<ExtensionDependency, "packageName" | "edgeType" | "requirement"> & { kind: string | null; version: string }
+  >;
+  /** It could not be told what is missing; given in place of the list, never beside it. */
+  dependenciesNotRead?: string;
+};
+
+/**
+ * The optional and the peer dependencies of a package that are not installed. An
+ * install brings only the required ones that are no peers.
+ *
+ * `readManifest` gives the manifest of the version that was installed; `anchor`
+ * is the place it was installed at. Nothing is written, and it never throws: the
+ * install is done by then.
+ *
+ * LIMIT: an agent that a workspace package can use can also stand in an organization
+ * (`resolveMemberRowOwnership`), where this does not look. When such an agent, or
+ * a dependency of no stated kind, is not found, the answer is `dependenciesNotRead`.
+ */
+export async function readNotInstalledDependencies(
+  packageName: string,
+  readManifest: () => unknown,
+  anchor: Pick<InstallRowOwnership, "ownerLevel" | "organizationId">,
+): Promise<NotInstalledDependencies> {
+  const notRead = {
+    dependenciesNotRead: `The optional and peer dependencies of ${packageName} could not be compared with what is installed.`,
+  };
+  try {
+    const manifest = await readManifest();
+    if (manifest === null || typeof manifest !== "object") throw new Error("the installed version gave no manifest");
+    const { isInstallBlockingEdge, makeScopedManifestLookup } = await import("./dependency-closure");
+    const edges = parseManifestDependencyEdges(manifest, { packageName }).edges.filter((edge) => !isInstallBlockingEdge(edge));
+    if (edges.length === 0) return { notInstalledDependencies: [] };
+    const { readInstalledExtensionsByPackageNames } = await import("./canonical-store");
+    const rows = await readInstalledExtensionsByPackageNames(edges.map((edge) => edge.packageName));
+    const installed = makeScopedManifestLookup([...rows.values()].flat(), anchor.organizationId);
+    const missing = edges.filter((edge) => !installed(edge.packageName));
+    if (anchor.ownerLevel === "workspace" && missing.some((edge) => (edge.kind ?? "agent") === "agent")) return notRead;
+    return {
+      notInstalledDependencies: missing.map((edge) => ({
+        packageName: edge.packageName,
+        kind: edge.kind ?? null,
+        edgeType: edge.edgeType,
+        requirement: edge.requirement,
+        version: versionConstraintToRange(edge.versionConstraint),
+      })),
+    };
+  } catch (error) {
+    console.warn("[extensions] the dependencies of %s could not be read after its install:", packageName, error);
+    return notRead;
+  }
 }

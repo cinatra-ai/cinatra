@@ -4,6 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fireEvent, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -16,6 +17,7 @@ import { SetupAnthropicProviderStep } from "@/app/setup/model/anthropic-provider
 import { MarketplaceDetailHeader } from "@/components/marketplace-detail-header";
 import { Alert } from "@/components/ui/alert";
 import { AgenticRunPanel } from "../../../packages/agents/src/agentic-run-panel";
+import { ImportAgentForm } from "../../../packages/agents/src/import-form";
 import { LifecycleCardSurfaceProvider } from "../../../packages/agents/src/lifecycle-card-runtime";
 import { SubAgentNode } from "../../../packages/agents/src/orchestrator-sub-agent-node";
 import { PublishDecisionCard } from "../../../packages/agents/src/publish-decision-card-view";
@@ -31,6 +33,11 @@ vi.mock("@/lib/setup-readiness-saga", () => ({ isAnthropicUploadOptInStanding: (
 vi.mock("@cinatra-ai/extensions/screens/marketplace-detail-modal", () => ({
   MarketplaceDetailModal: () => null,
 }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...await importOriginal<typeof import("next/navigation")>(),
+  useRouter: () => ({ push: vi.fn() }),
+}));
+vi.mock("../../../packages/agents/src/supplied-install-actions", () => ({}));
 vi.mock("../../../packages/agents/src/run-actions", () => ({}));
 vi.mock("../../../packages/agents/src/run-window-actions", () => ({}));
 vi.mock("../../../packages/agents/src/server-actions", () => ({}));
@@ -102,6 +109,34 @@ const publishCard = (
 );
 
 describe("boxes keep their 14px and their retro mark", () => {
+  it("selected extension archive row", async () => {
+    const form = render(<ImportAgentForm installScope={{
+      installTargets: [],
+      ownerEntityNames: {},
+      activeOrgId: "org-1",
+      availability: { state: "ready", defaultValue: "workspace" },
+    }} />);
+    const file = new File([], "extension.zip", { type: "application/zip" });
+    // Keep the row pending so the test needs no archive or install preview.
+    file.arrayBuffer = () => new Promise<ArrayBuffer>(() => {});
+    try {
+      fireEvent.change(form.container.querySelector('input[type="file"]')!, {
+        target: { files: [file] },
+      });
+      const row = await form.findByRole("listitem", { name: "dropzone-file-list-item" });
+      expect(row.tagName).toBe("LI");
+      expect(corners(row.className)).toEqual(["rounded-none"]);
+      expect(row.querySelector(".rounded-card")).toBeNull();
+      expect(row.children).toHaveLength(1);
+      const box = row.children[0];
+      expect(box.tagName).toBe("DIV");
+      expectBox(box);
+      expect(box.textContent).toContain(file.name);
+    } finally {
+      form.unmount();
+    }
+  });
+
   it("final transcript row", () => {
     expectBox(drawn(
       <AgenticRunPanel

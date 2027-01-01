@@ -273,9 +273,9 @@ describe("resolveCardDisplayName — a package-name lookalike catalog value fall
   // as ABSENT so the manifest rescue can fire. The DURABLE fix is the catalog
   // backfill (mkt#217 / mkt#229, on the release wave); this is the app-side
   // defensive resolution.
-  const PKG = "@cinatra-ai/mcp-client-connector"; // the live-finding example
-  const SLUG = "mcp-client-connector"; // unscoped slug (deriveIconSlug form)
-  const DEAT = "cinatra-ai/mcp-client-connector"; // detail-route form (leading "@" dropped)
+  const PKG = "@example/tool-client-connector"; // the live-finding example
+  const SLUG = "tool-client-connector"; // unscoped slug (deriveIconSlug form)
+  const DEAT = "example/tool-client-connector"; // detail-route form (leading "@" dropped)
   const MANIFEST_NAME = "MCP Clients"; // the real bundled manifest name
 
   it("EQUAL-NAME FALLTHROUGH: a catalog display_name equal to the package name is treated as absent → the manifest name wins", () => {
@@ -873,8 +873,8 @@ describe("safeManifestLogoSrc — the extension's own logo guard (cinatra#1325)"
 
 describe("deriveIconSlug — the client-icon-map key (cinatra#1325)", () => {
   it("strips the npm scope to the /connectors + ICON_BY_SLUG slug", () => {
-    expect(deriveIconSlug("@cinatra-ai/youtube-connector")).toBe("youtube-connector");
-    expect(deriveIconSlug("@cinatra-ai/linkedin-connector")).toBe("linkedin-connector");
+    expect(deriveIconSlug("@example/video-host-connector")).toBe("video-host-connector");
+    expect(deriveIconSlug("@example/social-note-connector")).toBe("social-note-connector");
   });
 
   it("returns a bare (unscoped) name as-is and degrades garbage to null", () => {
@@ -888,19 +888,19 @@ describe("deriveIconSlug — the client-icon-map key (cinatra#1325)", () => {
 describe("catalogEntryToCardData — cinatra#1325 icon-chain enrichment", () => {
   it("populates manifestLogoUrl from the injected manifest.logo + iconSlug from the package name", () => {
     const card = catalogEntryToCardData(
-      catalogEntry({ package_name: "@cinatra-ai/youtube-connector", kind_slug: "connector" }),
+      catalogEntry({ package_name: "@example/video-host-connector", kind_slug: "connector" }),
       { manifestLogo: LOGO_DATA_URI },
     );
     expect(card!.manifestLogoUrl).toBe(LOGO_DATA_URI);
-    expect(card!.iconSlug).toBe("youtube-connector");
+    expect(card!.iconSlug).toBe("video-host-connector");
   });
 
   it("leaves manifestLogoUrl null when no manifest.logo is injected (un-enriched / storefront-only)", () => {
     const card = catalogEntryToCardData(
-      catalogEntry({ package_name: "@cinatra-ai/youtube-connector" }),
+      catalogEntry({ package_name: "@example/video-host-connector" }),
     );
     expect(card!.manifestLogoUrl).toBeNull();
-    expect(card!.iconSlug).toBe("youtube-connector");
+    expect(card!.iconSlug).toBe("video-host-connector");
   });
 
   it("guards an injected manifest.logo through safeManifestLogoSrc (a bad scheme → null)", () => {
