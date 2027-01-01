@@ -49,7 +49,6 @@ describe("renderer module public surface (#1219 S3)", () => {
         "RenderableViewCard",
         "RenderableViewFallback",
         "RENDERABLE_VIEW_COMPONENTS",
-        "ContentChangeProposalCard",
         "ArtifactPreviewCard",
         "CitationGroupCard",
         "ChangeHistoryCard",

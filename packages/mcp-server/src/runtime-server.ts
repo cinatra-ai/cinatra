@@ -131,12 +131,11 @@ export async function createMcpRuntimeServer(input: {
    * that re-checks `mcpRequestContextStorage.delegatedRestricted` at call
    * time. "unrestricted" (default) registers everything as before.
    *
-   * "delegated-widget" (S5-W1 §4.1) applies the CLOSED, KIND-KEYED
-   * `public_site_widget` allowlist instead: only the bound kind's
-   * `*_content_editor_run` primitive registers (`widgetDelegationKind` names
-   * the kind). This is STRICTLY narrower than delegated-chat and enforces the
-   * G9 knd↔primitive binding at the boundary — a wordpress widget token can
-   * never see/call `drupal_content_editor_run`, and vice versa.
+   * "delegated-widget" (S5-W1 §4.1) applies the CLOSED `public_site_widget`
+   * allowlist instead: only the host's own primitives that policy lists
+   * register, and only for a known kind (`widgetDelegationKind` names the
+   * kind). No connector tool registers for a widget token of any kind (G9,
+   * cinatra#4515).
    */
   toolPolicyMode?: "unrestricted" | "delegated-chat" | "delegated-widget";
   /**
@@ -291,9 +290,9 @@ export async function createMcpRuntimeServer(input: {
       // widens it, and its decision still reads only (kind, name).
       if (!widgetKind) return "widget_kind_unresolved";
       // The name AS REGISTERED, never the normalized one: the widget allowlist
-      // is deliberately case-SENSITIVE (a `WordPress_Content_Editor_Run` is a
+      // is deliberately case-SENSITIVE (a `Schedule_Proposal_Render` is a
       // DIFFERENT primitive and must be denied, not case-folded into the
-      // editor), so handing it a lower-cased name would widen it.
+      // listed one), so handing it a lower-cased name would widen it.
       return isDelegatedWidgetMcpToolAllowed(widgetKind, planned.registeredName)
         ? null
         : "widget_policy_denied";
@@ -385,17 +384,18 @@ export async function createMcpRuntimeServer(input: {
       // closure. Any failure of the boundary check (failed import, runtime
       // exception, etc.) MUST fail closed — never fall through to the user
       // handler.
+      let observeCall: import("@/lib/authz/mcp-boundary").McpBoundaryDecision["observeCall"];
       try {
         const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
         // cinatra#3745: a run frame's call first proves the run's verified executing
-        // source and the step's declared tools, and the handler gets the frozen copy
+        // source and checks the planned tool for optional steps. The handler gets a frozen copy
         // of its arguments. Prepared inside this frame, never one an await dropped.
         // cinatra#4860: the planned outward declaration, so a tool that declares
         // `bind` gets its arguments filled from the released decision.
         if (ctx?.runId) {
           const { prepareDeclaredRunToolArguments } = await import("@/lib/extension-host-context");
           cbArgs[0] = await mcpRequestContextStorage.run(ctx, () =>
-            prepareDeclaredRunToolArguments(name, cbArgs[0], { outward: planned.declaredOutward }));
+            prepareDeclaredRunToolArguments(name, cbArgs[0], { outward: planned.declaredOutward, onlyReads: planned.onlyReads }));
         }
         const decision = await enforceMcpBoundary({
           primitiveName: name,
@@ -417,10 +417,11 @@ export async function createMcpRuntimeServer(input: {
           outwardSubject: planned.declaredOutward?.subject ?? null,
           toolArguments: cbArgs[0],
         });
+        observeCall = decision.observeCall;
         if (!decision.allowed && decision.shouldBlock) {
           return {
             content: [
-              { type: "text", text: `Authorization denied for ${name}: ${decision.reason}` },
+              { type: "text", text: decision.message ?? `Authorization denied for ${name}: ${decision.reason}` },
             ],
             isError: true,
           };
@@ -459,7 +460,8 @@ export async function createMcpRuntimeServer(input: {
         policyMode === "delegated-chat" && ctx
           ? { ...ctx, delegatedChatAdmissionSnapshot: admissionSnapshot }
           : ctx;
-      return frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs);
+      const invoke = () => frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs);
+      return observeCall ? observeCall(invoke) : invoke();
       });
     } catch (error) {
       // The SDK refused it (a duplicate name, an unusable schema). The entry is
@@ -520,6 +522,14 @@ export async function createMcpRuntimeServer(input: {
         screen_id: z.string().optional(),
         module: z.string().optional(),
       }),
+      // It reads the screens registered on this server and stores nothing.
+      annotations: {
+        title: "Screen lookup",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     (async (lookupInput: { screen_id?: string; module?: string }) => {
       const entries = [...screenRegistry.values()];

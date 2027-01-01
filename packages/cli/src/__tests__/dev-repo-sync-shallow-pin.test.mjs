@@ -42,23 +42,23 @@ import * as repoSync from "../dev-repo-sync.mjs";
 
 const { syncOneRepo, defaultRepoSyncDeps } = repoSync;
 
-const DEST = "/repo/extensions/example-vendor/blog-pipeline-agent";
+const DEST = "/repo/extensions/example-vendor/story-pipeline-agent";
 const PARENT = path.dirname(DEST);
-const SOURCE = "/repo/extensions/example-vendor/.blog-pipeline-agent.restored";
-const URL = "https://github.com/example-vendor/blog-pipeline-agent.git";
+const SOURCE = "/repo/extensions/example-vendor/.story-pipeline-agent.restored";
+const URL = "https://github.com/example-vendor/story-pipeline-agent.git";
 const PIN = "0123456789abcdef0123456789abcdef01234567";
 const OTHER = "fedcba9876543210fedcba9876543210fedcba98";
 
 const STDERR = {
-  reset: "fatal: unable to access 'https://github.com/example-vendor/blog-pipeline-agent.git/': Recv failure: Connection reset by peer\n",
-  resolve: "fatal: unable to access 'https://github.com/example-vendor/blog-pipeline-agent.git/': Could not resolve host: github.com\n",
-  timedOut: "fatal: unable to access 'https://github.com/example-vendor/blog-pipeline-agent.git/': Connection timed out after 300000 milliseconds\n",
-  tooSlow: "fatal: unable to access 'https://github.com/example-vendor/blog-pipeline-agent.git/': Operation too slow. Less than 1000 bytes/sec transferred the last 60 seconds\n",
+  reset: "fatal: unable to access 'https://github.com/example-vendor/story-pipeline-agent.git/': Recv failure: Connection reset by peer\n",
+  resolve: "fatal: unable to access 'https://github.com/example-vendor/story-pipeline-agent.git/': Could not resolve host: github.com\n",
+  timedOut: "fatal: unable to access 'https://github.com/example-vendor/story-pipeline-agent.git/': Connection timed out after 300000 milliseconds\n",
+  tooSlow: "fatal: unable to access 'https://github.com/example-vendor/story-pipeline-agent.git/': Operation too slow. Less than 1000 bytes/sec transferred the last 60 seconds\n",
   unadvertised: `error: Server does not allow request for unadvertised object ${PIN}\n`,
   notOurRef: `fatal: remote error: upload-pack: not our ref ${PIN}\n`,
   sourceNotOurRef: `fatal: git upload-pack: not our ref ${PIN}\nfatal: remote error: upload-pack: not our ref ${PIN}\n`,
   locked: "fatal: cannot mkdir .git: Permission denied\n",
-  forbidden: "fatal: unable to access 'https://github.com/example-vendor/blog-pipeline-agent.git/': The requested URL returned error: 403\n",
+  forbidden: "fatal: unable to access 'https://github.com/example-vendor/story-pipeline-agent.git/': The requested URL returned error: 403\n",
   noSpace: "error: unable to write file: No space left on device\n",
 };
 
@@ -226,7 +226,7 @@ function makeDeps({
   return deps;
 }
 
-const PKG = "@cinatra-ai/blog-pipeline-agent";
+const PKG = "@example/story-pipeline-agent";
 
 function run(deps, extra = {}) {
   const lines = [];
@@ -399,9 +399,9 @@ describe("syncOneRepo --shallow — an absent checkout fetches the pin at depth 
 
   it("refuses a remote URL with credentials, before any git call, and never prints them", () => {
     for (const url of [
-      "https://x-access-token:secret123@github.com/example-vendor/blog-pipeline-agent.git",
-      "https://secret123@github.com/example-vendor/blog-pipeline-agent.git",
-      "ssh://git:secret123@github.com/example-vendor/blog-pipeline-agent.git",
+      "https://x-access-token:secret123@github.com/example-vendor/story-pipeline-agent.git",
+      "https://secret123@github.com/example-vendor/story-pipeline-agent.git",
+      "ssh://git:secret123@github.com/example-vendor/story-pipeline-agent.git",
     ]) {
       const deps = makeDeps();
       const { thrown } = run(deps, { url });
@@ -414,18 +414,18 @@ describe("syncOneRepo --shallow — an absent checkout fetches the pin at depth 
 
   it("lets the plain ssh://git@github.com form through (a user name, no credential)", () => {
     const deps = makeDeps();
-    const { result, thrown } = run(deps, { url: "ssh://git@github.com/example-vendor/blog-pipeline-agent.git" });
+    const { result, thrown } = run(deps, { url: "ssh://git@github.com/example-vendor/story-pipeline-agent.git" });
     expect(thrown).toBeNull();
     expect(result).toEqual(CLONED);
   });
 
   it("refuses a remote URL with a query, a fragment or user info in any case, before any git call, and never prints it", () => {
     for (const url of [
-      "https://github.com/example-vendor/blog-pipeline-agent.git?access_token=secret123",
-      "https://github.com/example-vendor/blog-pipeline-agent.git#secret123",
-      "HTTPS://secret123@github.com/example-vendor/blog-pipeline-agent.git",
-      "ssh://deploy:secret123@github.com/example-vendor/blog-pipeline-agent.git",
-      "file:///srv/mirror/blog-pipeline-agent.git?secret123",
+      "https://github.com/example-vendor/story-pipeline-agent.git?access_token=secret123",
+      "https://github.com/example-vendor/story-pipeline-agent.git#secret123",
+      "HTTPS://secret123@github.com/example-vendor/story-pipeline-agent.git",
+      "ssh://deploy:secret123@github.com/example-vendor/story-pipeline-agent.git",
+      "file:///srv/mirror/story-pipeline-agent.git?secret123",
     ]) {
       const deps = makeDeps();
       const { thrown, lines } = run(deps, { url });
@@ -439,11 +439,11 @@ describe("syncOneRepo --shallow — an absent checkout fetches the pin at depth 
 
   it("lets the plain forms through: https and ssh://git@ to github.com, git@github.com:, file:// and an absolute path", () => {
     for (const url of [
-      "https://github.com/example-vendor/blog-pipeline-agent.git",
-      "ssh://git@github.com/example-vendor/blog-pipeline-agent.git",
-      "git@github.com:example-vendor/blog-pipeline-agent.git",
-      "file:///srv/mirror/blog-pipeline-agent.git",
-      "/srv/mirror/blog-pipeline-agent.git",
+      "https://github.com/example-vendor/story-pipeline-agent.git",
+      "ssh://git@github.com/example-vendor/story-pipeline-agent.git",
+      "git@github.com:example-vendor/story-pipeline-agent.git",
+      "file:///srv/mirror/story-pipeline-agent.git",
+      "/srv/mirror/story-pipeline-agent.git",
     ]) {
       const deps = makeDeps();
       const { result, thrown } = run(deps, { url });
@@ -454,11 +454,11 @@ describe("syncOneRepo --shallow — an absent checkout fetches the pin at depth 
 
   it("refuses whitespace or a control character anywhere in a plain form, before any git call, and never prints the URL", () => {
     const plain = [
-      "https://github.com/example-vendor/blog-pipeline-agent.git",
-      "ssh://git@github.com/example-vendor/blog-pipeline-agent.git",
-      "git@github.com:example-vendor/blog-pipeline-agent.git",
-      "file:///srv/mirror/blog-pipeline-agent.git",
-      "/srv/mirror/blog-pipeline-agent.git",
+      "https://github.com/example-vendor/story-pipeline-agent.git",
+      "ssh://git@github.com/example-vendor/story-pipeline-agent.git",
+      "git@github.com:example-vendor/story-pipeline-agent.git",
+      "file:///srv/mirror/story-pipeline-agent.git",
+      "/srv/mirror/story-pipeline-agent.git",
     ];
     const variants = (u) => [
       `${u}\n`,
@@ -468,8 +468,8 @@ describe("syncOneRepo --shallow — an absent checkout fetches the pin at depth 
       ` ${u}`,
       `${u} `,
       `${u}\n::error::forged`,
-      u.replace("blog-pipeline", "blog\tpipeline"),
-      u.replace("blog-pipeline", "blog pipeline"),
+      u.replace("story-pipeline", "story\tpipeline"),
+      u.replace("story-pipeline", "story pipeline"),
       `${u}\u0000`,
       `${u}\u001b[31m`,
       `${u}\u007f`,
@@ -485,7 +485,7 @@ describe("syncOneRepo --shallow — an absent checkout fetches the pin at depth 
         const { thrown, lines } = run(deps, { url });
         expect(String(thrown?.message), shown).toMatch(/whitespace or a control character/);
         expect(String(thrown?.message), shown).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/);
-        expect(String(thrown?.message), shown).not.toMatch(/forged|blog-pipeline-agent\.git/);
+        expect(String(thrown?.message), shown).not.toMatch(/forged|story-pipeline-agent\.git/);
         expect(lines, shown).toEqual([]);
         expect(deps.calls, shown).toEqual([]);
         expect(deps.state.exists.size, shown).toBe(0);
@@ -495,16 +495,16 @@ describe("syncOneRepo --shallow — an absent checkout fetches the pin at depth 
 
   it("refuses a Unicode format character (soft hyphen, zero-width, bidi, word joiner, BOM) anywhere in a plain form, and never prints the URL", () => {
     const plain = [
-      "https://github.com/example-vendor/blog-pipeline-agent.git",
-      "ssh://git@github.com/example-vendor/blog-pipeline-agent.git",
-      "git@github.com:example-vendor/blog-pipeline-agent.git",
-      "file:///srv/mirror/blog-pipeline-agent.git",
-      "/srv/mirror/blog-pipeline-agent.git",
+      "https://github.com/example-vendor/story-pipeline-agent.git",
+      "ssh://git@github.com/example-vendor/story-pipeline-agent.git",
+      "git@github.com:example-vendor/story-pipeline-agent.git",
+      "file:///srv/mirror/story-pipeline-agent.git",
+      "/srv/mirror/story-pipeline-agent.git",
     ];
     const format = ["\u00ad", "\u200b", "\u200e", "\u202e", "\u2060", "\u2066", "\ufeff"];
     for (const base of plain) {
       for (const c of format) {
-        for (const url of [base.replace("blog-pipeline", `blog${c}pipeline`), `${base}${c}`]) {
+        for (const url of [base.replace("story-pipeline", `story${c}pipeline`), `${base}${c}`]) {
           const shown = JSON.stringify(url);
           expect(repoSync.shallowRemoteRefusal(url), shown).toMatch(/whitespace or a control character/);
           expect(repoSync.shownGitUrl(url), shown).toMatch(/^\(not shown/);
@@ -512,7 +512,7 @@ describe("syncOneRepo --shallow — an absent checkout fetches the pin at depth 
           const { thrown, lines } = run(deps, { url });
           expect(String(thrown?.message), shown).toMatch(/whitespace or a control character/);
           expect(String(thrown?.message), shown).not.toMatch(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/);
-          expect(String(thrown?.message), shown).not.toMatch(/blog-pipeline-agent\.git/);
+          expect(String(thrown?.message), shown).not.toMatch(/story-pipeline-agent\.git/);
           expect(lines, shown).toEqual([]);
           expect(deps.calls, shown).toEqual([]);
         }
@@ -968,9 +968,9 @@ describe("redactGitUrl — a query, a fragment and scp-style user info are never
     // The scp and path forms pass the GitHub-or-local allowlist and are refused by the shallow check; the https form with an
     // "@" in its password reads as another host, so the allowlist refuses it first, on both roads.
     for (const [url, shallowRefusal] of [
-      ["git@github.com:example-vendor/blog-pipeline-agent.git?access_token=secret123", /carries credentials, a query or a fragment/],
-      ["/srv/mirror/blog-pipeline-agent.git?secret123", /carries credentials, a query or a fragment/],
-      ["https://user:p@ssword123@github.com/example-vendor/blog-pipeline-agent.git", /refusing a git remote that is not GitHub or a local path/],
+      ["git@github.com:example-vendor/story-pipeline-agent.git?access_token=secret123", /carries credentials, a query or a fragment/],
+      ["/srv/mirror/story-pipeline-agent.git?secret123", /carries credentials, a query or a fragment/],
+      ["https://user:p@ssword123@github.com/example-vendor/story-pipeline-agent.git", /refusing a git remote that is not GitHub or a local path/],
     ]) {
       for (const shallow of [false, true]) {
         const deps = makeDeps();
@@ -988,7 +988,7 @@ describe("redactGitUrl — a query, a fragment and scp-style user info are never
   it("a refused scp-style remote with user info never prints it (any road)", () => {
     for (const shallow of [false, true]) {
       const deps = makeDeps();
-      const { thrown } = run(deps, { url: "secret123@github.com:example-vendor/blog-pipeline-agent.git", shallow });
+      const { thrown } = run(deps, { url: "secret123@github.com:example-vendor/story-pipeline-agent.git", shallow });
       expect(String(thrown?.message)).toMatch(/refusing a git remote/);
       expect(String(thrown?.message)).not.toMatch(/secret123/);
       expect(deps.calls).toEqual([]);
@@ -1008,13 +1008,13 @@ describe("redactGitUrl — a query, a fragment and scp-style user info are never
 
   it("a refused remote is never printed with a query, a fragment, whitespace or a control character, on any road", () => {
     for (const url of [
-      "C:\\mirror\\blog-pipeline-agent.git#access_token=secret123",
-      "C:/mirror/blog-pipeline-agent.git?access_token=secret123",
-      "\\\\server\\share\\blog-pipeline-agent.git?secret123",
-      "github.com:example-vendor/blog-pipeline-agent.git?access_token=secret123",
-      "https://github.com/example-vendor/blog-pipeline-agent.git?access_token=x\nsecret123",
-      "https://github.com/example-vendor/blog-pipeline-agent.git#\tsecret123",
-      "-https://user:secret123@github.com/example-vendor/blog-pipeline-agent.git",
+      "C:\\mirror\\story-pipeline-agent.git#access_token=secret123",
+      "C:/mirror/story-pipeline-agent.git?access_token=secret123",
+      "\\\\server\\share\\story-pipeline-agent.git?secret123",
+      "github.com:example-vendor/story-pipeline-agent.git?access_token=secret123",
+      "https://github.com/example-vendor/story-pipeline-agent.git?access_token=x\nsecret123",
+      "https://github.com/example-vendor/story-pipeline-agent.git#\tsecret123",
+      "-https://user:secret123@github.com/example-vendor/story-pipeline-agent.git",
       "--upload-pack=secret123",
     ]) {
       for (const shallow of [false, true]) {
@@ -1028,9 +1028,9 @@ describe("redactGitUrl — a query, a fragment and scp-style user info are never
 
   it("no remote makes the sync print a line of its own, on any road", () => {
     for (const url of [
-      "https://github.com/example-vendor/blog-pipeline-agent.git\n::error::forged",
-      "https://github.com/example-vendor/blog-pipeline-agent.git\r::error::forged",
-      "/srv/mirror/blog-pipeline-agent.git\n::add-mask::forged",
+      "https://github.com/example-vendor/story-pipeline-agent.git\n::error::forged",
+      "https://github.com/example-vendor/story-pipeline-agent.git\r::error::forged",
+      "/srv/mirror/story-pipeline-agent.git\n::add-mask::forged",
       "-x\n::error::forged",
     ]) {
       for (const shallow of [false, true]) {
@@ -1044,9 +1044,9 @@ describe("redactGitUrl — a query, a fragment and scp-style user info are never
 
   it("the branch-road clone log, the non-git-directory refusal and the origin-mismatch refusal never print a query, a password or a line of their own", () => {
     const hostile = [
-      "https://github.com/example-vendor/blog-pipeline-agent.git?access_token=secret123",
-      "https://user:secret123@github.com/example-vendor/blog-pipeline-agent.git",
-      "https://github.com/example-vendor/blog-pipeline-agent.git\n::error::secret123",
+      "https://github.com/example-vendor/story-pipeline-agent.git?access_token=secret123",
+      "https://user:secret123@github.com/example-vendor/story-pipeline-agent.git",
+      "https://github.com/example-vendor/story-pipeline-agent.git\n::error::secret123",
     ];
     const said = ({ thrown, lines }) => [String(thrown?.message ?? ""), ...lines].join("\n");
     const check = (text, label) => {

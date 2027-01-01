@@ -141,7 +141,7 @@ const ROADS: Array<[string, () => Promise<Response>]> = [
     method: "POST", headers: signedHeaders(), body: JSON.stringify({ user: "hi" }),
   }))],
 ];
-const decided = (status: string) => ({ id: DECISION, orgId: "org-1", runId: "run-1", nodeId: NODE, status, runGeneration: 0 });
+const decided = (status: string) => ({ id: DECISION, orgId: "org-1", runId: "run-1", nodeId: NODE, status, declaredRows: [], runGeneration: 0 });
 
 const seamSlot = globalThis as { __cinatraArtifactReviewGateSeam?: unknown };
 const before = { seam: seamSlot.__cinatraArtifactReviewGateSeam, key: process.env.CINATRA_CONTEXT_ATTEST_KEY, token: process.env.CINATRA_BRIDGE_TOKEN };

@@ -55,7 +55,7 @@ import {
 } from "../auth-policy";
 
 const STARTED = {
-  packageName: "@cinatra-ai/blog-draft-writer-agent",
+  packageName: "@example/draft-writer-agent",
   runId: "06a703fe-e779-4ba5-852c-73c41c513924",
 };
 
@@ -332,7 +332,7 @@ describe("what a start that threw answers with", () => {
     });
 
   it("a SCOPE DENIAL answers in the platform's sentence, with the diagnostic nowhere in it", () => {
-    const answered = startFailureAnswer(scopeDenial(), "@cinatra-ai/lint-policy-agent");
+    const answered = startFailureAnswer(scopeDenial(), "@example/flow-lint-agent");
 
     expect(answered.error).toBe(AGENT_TEMPLATE_SCOPE_START_REFUSAL);
     // The exact string a reader was shown before, named so it cannot come back.
@@ -347,7 +347,7 @@ describe("what a start that threw answers with", () => {
   });
 
   it("A FAULT is not dressed up as a decision — it keeps the answer it always had", () => {
-    const answered = startFailureAnswer(new Error("connection terminated"), "@cinatra-ai/lint-policy-agent");
+    const answered = startFailureAnswer(new Error("connection terminated"), "@example/flow-lint-agent");
     expect(answered.error).toBe("Run failed: connection terminated");
     expect(answered.code).toBeUndefined();
   });
@@ -355,8 +355,8 @@ describe("what a start that threw answers with", () => {
   it("the identifier the start named is NOT put into what the person reads", () => {
     // It goes to the log line, where a diagnostic belongs. A refusal that named
     // the agent back would confirm which names resolve to a template.
-    const answered = startFailureAnswer(scopeDenial(), "@cinatra-ai/lint-policy-agent");
-    expect(answered.error).not.toContain("@cinatra-ai/lint-policy-agent");
+    const answered = startFailureAnswer(scopeDenial(), "@example/flow-lint-agent");
+    expect(answered.error).not.toContain("@example/flow-lint-agent");
   });
 });
 

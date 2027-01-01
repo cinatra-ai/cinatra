@@ -8,9 +8,8 @@
 import type { LlmProvider } from "./types";
 
 /**
- * Thrown by the four orchestrate-* batch dispatchers when the requested
- * provider does not support the OpenAI Batch API surface (today: anthropic
- * and gemini). Throwing — rather than returning null — is intentional: it
+ * Thrown by the four batch entry points when the provider's adapter declares
+ * no neutral `batchV2` surface, or no cancel on it. Throwing — rather than returning null — is intentional: it
  * forces callers to handle the gap explicitly so a future swap to a
  * supporting provider is observable.
  */
@@ -34,9 +33,8 @@ export class BatchNotSupportedError extends Error {
  * point: an empty array is indistinguishable from "the batch ended and every
  * row is gone", which would silently persist zero results for a live batch.
  *
- * Thrown by BOTH sides of the routing seam — core's legacy v1 bridge (which
- * must retrieve the batch anyway, to learn the file ids) and a v2 adapter's own
- * `download`. Connector-realm copies carry the same `.code`, so
+ * Thrown by an adapter's own `batchV2.download`. Connector-realm copies carry
+ * the same `.code`, so
  * {@link isBatchResultsNotReadyError} recognises them across module realms
  * exactly as `isBatchNotSupportedError` does.
  */
@@ -348,8 +346,8 @@ export function isMcpApprovalUnsupportedError(err: unknown): err is McpApprovalU
 
 /**
  * A skill chosen for a run is pinned to a revision (the run-start choice), and
- * that revision cannot be delivered: the revision store has no readable body for
- * it, or the delivery way holds only another revision of the skill. The step
+ * that revision cannot be delivered: the revision store has no readable body or
+ * files for it, or the delivery way holds only another revision of the skill. The step
  * fails; it never falls back to the skill's current revision.
  */
 export class PinnedSkillRevisionUnreadableError extends Error {
@@ -357,11 +355,12 @@ export class PinnedSkillRevisionUnreadableError extends Error {
   readonly skillId: string;
   readonly revisionId: string;
 
-  constructor(skillId: string, revisionId: string, reason: string) {
+  constructor(skillId: string, revisionId: string, reason: string, options?: { cause?: unknown }) {
     super(
       `The skill "${skillId}" is pinned to revision "${revisionId}" for this run, ` +
         `and that revision cannot be delivered: ${reason}. The step does not fall back ` +
         "to the skill's current revision.",
+      options,
     );
     this.name = "PinnedSkillRevisionUnreadableError";
     this.skillId = skillId;

@@ -21,7 +21,7 @@ services:
   wayflow:
     image: cinatra-wayflow:local
     ports:
-      - "@@WAYFLOW_PORT@@:3010"
+      - "127.0.0.1:@@WAYFLOW_PORT@@:3010"
     environment:
       PORT: "3010"
       CINATRA_AGENTS_DIR: "/agents"

@@ -1,9 +1,14 @@
 import { defineConfig } from "vitest/config";
 import * as path from "node:path";
+import "../../tests/vitest.setup.git-env";
 
 export default defineConfig({
   resolve: {
     alias: {
+      "@/lib/extension-install-ops": path.join(__dirname, "../../src/lib/extension-install-ops.ts"),
+      "@/lib/extension-install-anchor": path.join(__dirname, "../../src/lib/extension-install-anchor.ts"),
+      "@cinatra-ai/extensions/canonical-types": path.join(__dirname, "src/canonical-types.ts"),
+      "@cinatra-ai/extensions/static-bundle-anchor": path.join(__dirname, "src/static-bundle-anchor.ts"),
       "server-only": path.join(__dirname, "src/__tests__/__mocks__/server-only.ts"),
       "@cinatra-ai/mcp-client": path.join(
         __dirname,
@@ -119,6 +124,22 @@ export default defineConfig({
         __dirname,
         "../../src/lib/marketplace-credentials.ts",
       ),
+      // @/lib/marketplace-answer-fields — the reading of the time and the page
+      // address in a marketplace answer, value-imported by the section model.
+      "@/lib/marketplace-answer-fields": path.join(
+        __dirname,
+        "../../src/lib/marketplace-answer-fields.ts",
+      ),
+      "@/lib/marketplace-submit-failure": path.join(
+        __dirname,
+        "../../src/lib/marketplace-submit-failure.ts",
+      ),
+      // The check of an archive that marketplace-submit.ts shares with an installation,
+      // and what its module imports.
+      "@/lib/extension-materialization-plan-executor": path.join(__dirname, "../../src/lib/extension-materialization-plan-executor.ts"),
+      "@/lib/extension-materialization-plan-core": path.join(__dirname, "../../src/lib/extension-materialization-plan-core.ts"),
+      "@/lib/extension-package-store-core": path.join(__dirname, "../../src/lib/extension-package-store-core.ts"),
+      "@/lib/fs-safety": path.join(__dirname, "../../src/lib/fs-safety.ts"),
       // @/lib/marketplace-submit-notices — the bounded notices of a submission
       // answer, value-imported by marketplace-submit.ts (cinatra#7122).
       "@/lib/marketplace-submit-notices": path.join(
@@ -132,6 +153,7 @@ export default defineConfig({
       // isExactlyOwner — both live in auth-policy-types.ts — so this alias is a
       // safe, suite-wide substitution (mirrors the package-contract leaf alias).
       "@cinatra-ai/agents/auth-policy": path.join(__dirname, "../../packages/agents/src/auth-policy-types.ts"),
+      "@cinatra-ai/agents/frame-role-hints": path.join(__dirname, "../../packages/agents/src/frame-role-hints.ts"),
       // permissions-actions.ts value-imports { betterAuthDb, betterAuthUsers };
       // the containment request-level test mocks the module, so it only needs to
       // RESOLVE (aliasing to real source keeps the specifier resolvable without
@@ -178,6 +200,10 @@ export default defineConfig({
       "@/lib/extension-protection-host": path.join(
         __dirname,
         "src/__tests__/__mocks__/extension-protection-host.ts",
+      ),
+      "@/lib/sign-in-use-host": path.join(
+        __dirname,
+        "src/__tests__/__mocks__/sign-in-use-host.ts",
       ),
       // aliases for marketplace-listing-card.test.tsx (cinatra#1003 — the §IV
       // ListingCard's CompatMeta plain-row + RatingRow rating-star-token
@@ -237,6 +263,7 @@ export default defineConfig({
     },
   },
   test: {
+    setupFiles: [path.resolve(__dirname, "../../tests/mock-extension-database-lock.ts")],
     // The wholesale package suite runs on the same constrained self-hosted
     // runner as the root suite and hits the same starvation under load —
     // imports and hooks alone can cross vitest's 5s/10s defaults. Give

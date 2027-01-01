@@ -16,14 +16,8 @@ import type { LlmAttachmentRef } from "@cinatra-ai/llm";
 //       ? <payloadText>                                  // legacy: VERBATIM
 //       : JSON.stringify({ text: <payloadText>, attachments });
 //
-// Critical invariants enforced by this helper: the legacy `payloadText` is
-// preserved BYTE-IDENTICAL inside the envelope's `text` field — for renderers
-// that already emit a structured JSON payload (auditor /
-// campaign-recipients / email-drafts / trigger-agent), the existing JSON
-// string ends up nested as a string inside `text`. Downstream WayFlow nodes
-// that re-parse `text` get the SAME shape they got before; the envelope is
-// opt-in opaque to them until they're updated.
-// ---------------------------------------------------------------------------
+// Keep the original payload text intact. A downstream node that parses
+// JSON from the text field must receive the same string with or without attachments.
 
 /** Cap the attachment list to the SAME 20-ref ceiling the
  *  receiving-side parser enforces (`src/app/api/llm-bridge/user-envelope.ts`
@@ -81,8 +75,7 @@ export function wrapUserResponseWithAttachments(
   // by bad metadata). Uses the CANONICALIZER variant
   // (`sanitizeAttachmentRefForEmit`) — defensive on the WRITE side:
   // drops invalid optional fields rather than failing the whole ref,
-  // strips extras. The READ side (`tryParseWrappedUserResponse`) uses
-  // the STRICT variant that mirrors bridge `.strict()` rejection.
+  // strips extras.
   const valid: LlmAttachmentRef[] = [];
   for (const r of attachments) {
     const sanitized = sanitizeAttachmentRefForEmit(r);
@@ -164,134 +157,6 @@ function sanitizeAttachmentRefForEmit(ref: unknown): LlmAttachmentRef | null {
     ) {
       out.size = r.size;
     }
-    return out;
-  } catch {
-    return null;
-  }
-}
-
-/** Convenience: parse the wrapped envelope back into `{text, attachments}`
- *  (mirroring the bridge's parser). Returns `null` if the input is NOT a
- *  valid envelope (e.g. a legacy plain `payloadText`). Useful for tests
- *  + future per-caller assertions that the wrap round-trips byte-perfect. */
-export function tryParseWrappedUserResponse(
-  userResponse: string,
-):
-  | { text: string; attachments: LlmAttachmentRef[] }
-  | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(userResponse);
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  // STRICT bridge-rejection mirror. The bridge
-  // (`src/app/api/llm-bridge/user-envelope.ts`) uses zod `.strict()`
-  // on the envelope object: top-level extra fields are REJECTED, the
-  // refs array is `.max(20)`, every ref must pass refSchema. Return
-  // null on ANY violation so this helper cannot bless a wire payload
-  // the bridge would 400 on.
-  const allowedKeys = new Set(["text", "attachments"]);
-  for (const k of Object.keys(parsed as object)) {
-    if (!allowedKeys.has(k)) return null;
-  }
-  const obj = parsed as { text?: unknown; attachments?: unknown };
-  if (typeof obj.text !== "string") return null;
-  // The bridge `envelopeSchema` makes `attachments` OPTIONAL
-  // (`.array(refSchema).max(20).optional()`). A wire envelope with
-  // only `{text}` (or `{text, attachments: undefined}`) is
-  // bridge-accepted and round-trips to `{text, attachments: []}`. The
-  // helper must accept it too — asymmetric rejection breaks true
-  // bridge equivalence.
-  let rawAttachments: unknown[] = [];
-  if (obj.attachments !== undefined) {
-    if (!Array.isArray(obj.attachments)) return null;
-    if (obj.attachments.length > 20) return null;
-    rawAttachments = obj.attachments;
-  }
-  // STRICT bridge mirror, not the lenient emit
-  // sanitizer. The bridge's `refSchema.strict()` rejects unknown
-  // keys, AND rejects present-but-invalid optional fields (size=-1,
-  // title=42, etc.). The emit canonicalizer DROPS those — fine for
-  // write-boundary defense but wrong for "would this round-trip
-  // through the bridge?". Use the strict variant here.
-  const refs: LlmAttachmentRef[] = [];
-  for (const r of rawAttachments) {
-    const strict = validateAttachmentRefStrict(r);
-    if (!strict) return null;
-    refs.push(strict);
-  }
-  return { text: obj.text, attachments: refs };
-}
-
-const REF_KEYS_ALLOWED = new Set([
-  "artifactId",
-  "representationRevisionId",
-  "digest",
-  "mime",
-  "originKind",
-  "title",
-  "filename",
-  "size",
-]);
-
-/** STRICT bridge-mirror validator (read boundary). Byte-equivalent to
- *  `src/app/api/llm-bridge/user-envelope.ts:refSchema` (.strict() +
- *  optional fields' present-value validation). Returns null on ANY
- *  bridge-rejectable input — no silent recovery. Used ONLY by
- *  `tryParseWrappedUserResponse` to ensure a parse-success here implies
- *  the bridge would accept the payload. */
-function validateAttachmentRefStrict(
-  ref: unknown,
-): LlmAttachmentRef | null {
-  try {
-    if (!ref || typeof ref !== "object" || Array.isArray(ref)) return null;
-    // Unknown-key rejection: refSchema.strict() rejects any property
-    // not in the schema.
-    for (const k of Object.keys(ref)) {
-      if (!REF_KEYS_ALLOWED.has(k)) return null;
-    }
-    const r = ref as Partial<LlmAttachmentRef>;
-    if (
-      typeof r.artifactId !== "string" || r.artifactId.length === 0 ||
-      typeof r.representationRevisionId !== "string" ||
-      r.representationRevisionId.length === 0 ||
-      typeof r.digest !== "string" || r.digest.length === 0 ||
-      typeof r.mime !== "string" || r.mime.length === 0
-    ) {
-      return null;
-    }
-    if (
-      typeof r.originKind !== "string" ||
-      !ORIGIN_KINDS.has(r.originKind as LlmAttachmentRef["originKind"])
-    ) {
-      return null;
-    }
-    // Optional fields — when PRESENT they MUST validate (not be
-    // silently dropped). Bridge's `.optional()` only permits
-    // `undefined` / omitted, not invalid values.
-    if (r.title !== undefined && typeof r.title !== "string") return null;
-    if (r.filename !== undefined && typeof r.filename !== "string") return null;
-    if (r.size !== undefined) {
-      if (
-        typeof r.size !== "number" ||
-        !Number.isInteger(r.size) ||
-        r.size < 0
-      ) {
-        return null;
-      }
-    }
-    const out: LlmAttachmentRef = {
-      artifactId: r.artifactId,
-      representationRevisionId: r.representationRevisionId,
-      digest: r.digest,
-      mime: r.mime,
-      originKind: r.originKind as LlmAttachmentRef["originKind"],
-    };
-    if (r.title !== undefined) out.title = r.title;
-    if (r.filename !== undefined) out.filename = r.filename;
-    if (r.size !== undefined) out.size = r.size;
     return out;
   } catch {
     return null;

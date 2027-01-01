@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   resolve: vi.fn(),
-  loadChatThreadForActorAccess: vi.fn(),
+  storedAxes: vi.fn(),
   getAssistantThread: vi.fn(),
   reconstructThreadPayload: vi.fn(),
 }));
@@ -39,12 +39,15 @@ vi.mock("@/lib/chat-route-resolver", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/chat-route-resolver")>()),
   resolveChatRouteForCurrentActor: mocks.resolve,
 }));
-vi.mock("@/lib/chat-thread-store", () => ({
-  loadChatThreadForActorAccess: mocks.loadChatThreadForActorAccess,
-}));
 vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThread: mocks.getAssistantThread,
-  reconstructThreadPayload: mocks.reconstructThreadPayload,
+}));
+// The read asks the reader's rule about the row it reads (cinatra#7807).
+vi.mock("@/lib/assistant-thread-snapshot", () => ({
+  readAssistantThreadSnapshot: async (id: string, reader: { admits: (thread: object) => boolean }) => {
+    const axes = mocks.storedAxes();
+    return axes && reader.admits({ orgId: null, ...axes }) ? mocks.reconstructThreadPayload(id) : null;
+  },
 }));
 vi.mock("@/lib/assistants-directory.server", () => ({
   resolveRemoteChatForBoundRoute: vi.fn(async () => null),
@@ -54,11 +57,11 @@ vi.mock("@cinatra-ai/chat/chat-page", () => ({ ChatPage: () => null }));
 import ChatPageMount from "../chat/[[...slug]]/page";
 
 const THREAD_ID = "0f0f4a25-6a0d-4c60-9d3a-2f1a1b1c9d20";
-const ASSISTANT = { packageName: "@cinatra-ai/cinatra-assistant", remoteCapable: false };
+const ASSISTANT = { packageName: "@example/helper-assistant", remoteCapable: false };
 
 async function mountProps() {
   const element = await ChatPageMount({
-    params: Promise.resolve({ slug: ["cinatra-ai", "cinatra-assistant", "a-thread"] }),
+    params: Promise.resolve({ slug: ["example", "helper-assistant", "a-thread"] }),
   });
   return (element as unknown as { props: Record<string, unknown> }).props;
 }
@@ -72,7 +75,7 @@ beforeEach(() => {
     threadId: THREAD_ID,
   });
   // A legacy thread: no owner, no team.
-  mocks.loadChatThreadForActorAccess.mockReturnValue({
+  mocks.storedAxes.mockReturnValue({
     ownerUserId: null,
     teamId: null,
     isActorTeamMember: false,

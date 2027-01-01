@@ -71,6 +71,7 @@ import {
   readArtifactForSettledReview,
   type ArtifactSummary,
 } from "@/lib/artifacts/artifact-service";
+import type { ArtifactReviewTarget } from "@/lib/artifacts/artifact-review-target";
 import { artifactKindLabelFor } from "@/lib/artifacts/artifact-kind-label";
 import { ARTIFACT_RENDERER_PROPS_API_VERSION } from "@/lib/artifacts/artifact-renderer-props";
 import { reviewTargetRowFacts } from "@/lib/artifacts/review-target-row-facts";
@@ -166,11 +167,24 @@ export async function readReviewTargetHeadersReading(
     if (!payload) return NO_HEADERS;
     const gate = await readReviewGate(payload.runId, payload.reviewTaskId);
     if (!gate || gate.pinnedTargets.length === 0) return NO_HEADERS;
-    const pinnedCount = gate.pinnedTargets.length;
+    return readPinnedTargetHeaders(gate.pinnedTargets, actorCtx, state.state === "settled");
+  } catch {
+    return NO_HEADERS;
+  }
+}
+
+/** Compose headers only after the caller has authorized the pinned set. */
+export async function readPinnedTargetHeaders(
+  targets: readonly ArtifactReviewTarget[],
+  actorCtx: ReviewActorContext,
+  settled: boolean,
+): Promise<ReviewTargetHeadersReading> {
+  try {
+    const pinnedCount = targets.length;
     // Every pin's revision id, the ones this reader cannot read among them:
     // the island selects its target among all of them.
     const distinctRevisions =
-      new Set(gate.pinnedTargets.map((target) => target.representationRevisionId)).size ===
+      new Set(targets.map((target) => target.representationRevisionId)).size ===
       pinnedCount;
 
     const actor = buildActorContextFromPrimitive(
@@ -204,7 +218,7 @@ export async function readReviewTargetHeadersReading(
     // has no header, so the headers no longer name every pinned target, and
     // only the gate's one aggregate island renders every pinned target.
     let allRead = true;
-    for (const target of gate.pinnedTargets) {
+    for (const target of targets) {
       reached += 1;
       // WHICH READING, AND WHY THE TWO ARE NOT INTERCHANGEABLE. Both carry the
       // same authorization — the same actor-scoped ownership filter and the same
@@ -223,18 +237,8 @@ export async function readReviewTargetHeadersReading(
       //     the same reader on the same reading, so it must withhold exactly
       //     what that reading withholds — a header is not a side door onto a
       //     deleted row.
-      const read =
-        state.state === "settled"
-          ? readArtifactForSettledReview({
-              artifactId: target.artifactId,
-              orgId: actorCtx.orgId,
-              actor,
-            })
-          : readArtifactForDetail({
-              artifactId: target.artifactId,
-              orgId: actorCtx.orgId,
-              actor,
-            });
+      const readArtifact = settled ? readArtifactForSettledReview : readArtifactForDetail;
+      const read = readArtifact({ artifactId: target.artifactId, orgId: actorCtx.orgId, actor });
       // A target this reader cannot read names nothing, and it makes the
       // reading NOT complete (`complete` below): pairs drawn over the other
       // headers would drop it from under the gate's one decision.
@@ -264,11 +268,22 @@ export async function readReviewTargetHeadersReading(
           : null;
       const revision = projectReviewTargetHeaderRevision(target.representationRevisionId);
       if (!revision.exact) allExact = false;
-      if (pinnedCount === 1) {
-        displays.push(
-          await readPinnedRevisionDisplay(actorCtx.orgId, actor, artifact, target, state.state === "settled"),
-        );
-      }
+      // WHAT DRAWS THE PINNED REVISION, AND WHAT THAT DISPLAY SAYS OF ITSELF:
+      // one membership read and one mount resolution per target, as the
+      // target's preview makes them.
+      const drawing = await readPinnedRevisionDrawing(
+        actorCtx.orgId,
+        actor,
+        artifact,
+        target,
+        settled,
+      );
+      if (pinnedCount === 1) displays.push(drawing.display);
+      const drawnBy = drawing.identity.drawnBy;
+      // Only for an id that names this one pin: the card finds the address by it.
+      const recordAddress = revision.exact && distinctRevisions
+        ? await readPinnedRecordAddress(actorCtx.orgId, artifact, target, settled)
+        : null;
       headers.push({
         title: clamp(artifact.title ?? artifact.artifactId, artifact.artifactId),
         typeLabel: artifact.objectType
@@ -286,9 +301,16 @@ export async function readReviewTargetHeadersReading(
           updatedAt: artifact.updatedAt,
           ownerName,
           organizationName,
-        })
+        }, undefined, drawing.identity.facts)
+          // The bound holds every cell the identity leaf admits plus the
+          // scope facts, so this cut never drops one (cinatra#3092).
           .slice(0, LIFECYCLE_TARGET_HEADER_FACTS_MAX)
           .map((fact) => clamp(fact, "—")),
+        ...(recordAddress !== null ? { recordAddress } : {}),
+        // THE RENDERER, where the display names itself (cinatra#3092,
+        // lifecycle-cards §XIII.7); absent otherwise, so the header of a
+        // display that declares nothing is the header it always was.
+        ...(drawnBy === null ? {} : { drawnBy: clamp(drawnBy, drawnBy) }),
       });
       if (headers.length === LIFECYCLE_TARGET_HEADERS_MAX) break;
     }
@@ -312,7 +334,8 @@ export async function readReviewTargetHeadersReading(
 }
 
 /**
- * THE DISPLAY THAT DRAWS THE PINNED REVISION (cinatra#3033).
+ * THE DISPLAY THAT DRAWS THE PINNED REVISION (cinatra#3033), AND WHAT IT SAYS
+ * OF ITSELF (cinatra#3092).
  *
  * The media type alone does not say which display draws a target: the dispatch
  * gives an extension artifact's own detail renderer priority over the display of
@@ -329,6 +352,18 @@ export async function readReviewTargetHeadersReading(
  * value. A revision that is not a member, and a read or a resolution that throws,
  * name no display: no display, no reading drawn from it.
  *
+ * THE IDENTITY LINE IS READ THE WAY THE ARTIFACT PAGE READS IT. lifecycle-cards
+ * §XIII.7: "the extension's display draws on the card exactly what it draws on
+ * the artifact's own page", and "the platform the page lives on is carried in
+ * the identity line, which also names the one renderer both CMS extensions
+ * draw through … so a WordPress page and a Drupal page are told apart there
+ * and nowhere else". For a display mounted from the build map, the same load
+ * decision the page makes (`buildMapDisplayDecision`) and the same generic read
+ * of the module's two optional exports (`readPinnedArtifactDisplayIdentity`,
+ * over `displayIdentityFromModule`), fed the PINNED revision's content exactly
+ * as the binder builds it for the card's display. A runtime mount, a floor, a
+ * decision the slot would not mount and any failure declare nothing.
+ *
  * DYNAMIC on purpose, the resolve route's `readReviewGateRecordedPrompt`
  * posture: the binder module carries the display resolution, and this leaf
  * keeps it off the static graph of every route that reaches the header. The
@@ -336,13 +371,13 @@ export async function readReviewTargetHeadersReading(
  * of the props module would hand this file every export of it, the artifact
  * page's edit grant among them (w4-edit-capability-repo-wide.test.ts).
  */
-async function readPinnedRevisionDisplay(
+async function readPinnedRevisionDrawing(
   orgId: string,
   actor: ReturnType<typeof buildActorContextFromPrimitive>,
   artifact: ArtifactSummary,
   target: { artifactId: string; representationRevisionId: string },
   settled: boolean,
-): Promise<LifecycleTargetDisplay | null> {
+): Promise<{ display: LifecycleTargetDisplay | null; identity: PinnedDisplayIdentity }> {
   try {
     const { bindArtifactReviewPorts } = await import("@/app/artifacts/[id]/review-target-prepare");
     const { artifactDisplayFamily } = await import("@/app/artifacts/[id]/renderer-resolution");
@@ -351,13 +386,72 @@ async function readPinnedRevisionDisplay(
       settled && typeof ports.revisionMemberHistorical === "function"
         ? await ports.revisionMemberHistorical(target.artifactId, target.representationRevisionId)
         : await ports.revisionMember(target.artifactId, target.representationRevisionId);
-    if (typeof member?.mime !== "string") return null;
+    if (typeof member?.mime !== "string") return NO_DRAWING;
+    const mime = member.mime;
     const mount = await ports.resolveMount({
       artifact,
-      mime: member.mime,
+      mime,
       propsApiVersion: ARTIFACT_RENDERER_PROPS_API_VERSION,
     });
-    return artifactDisplayFamily(orgId, mount, member.mime);
+    const display = artifactDisplayFamily(orgId, mount, mime);
+    if (mount.kind !== "build-map" || typeof ports.buildProps !== "function") {
+      return { display, identity: NO_IDENTITY };
+    }
+    const { buildMapDisplayDecision, readPinnedArtifactDisplayIdentity } = await import(
+      "@/app/artifacts/[id]/artifact-display-identity"
+    );
+    const identity = await readPinnedArtifactDisplayIdentity({
+      // The review road resolves at the detail slot, as the page does.
+      decision: buildMapDisplayDecision(
+        { generatedKey: mount.generatedKey, packageName: mount.packageName, slot: mount.slot ?? "detail" },
+        ARTIFACT_RENDERER_PROPS_API_VERSION,
+      ),
+      readContent: async () =>
+        (
+          await ports.buildProps({
+            artifact,
+            representationRevisionId: target.representationRevisionId,
+            mime,
+            propsApiVersion: ARTIFACT_RENDERER_PROPS_API_VERSION,
+            member,
+          })
+        ).content,
+      propsApiVersion: ARTIFACT_RENDERER_PROPS_API_VERSION,
+    });
+    return { display, identity };
+  } catch {
+    return NO_DRAWING;
+  }
+}
+
+/** What the display of a pinned revision declares of itself, or nothing. */
+type PinnedDisplayIdentity = {
+  readonly drawnBy: string | null;
+  readonly facts: { readonly revision: readonly string[]; readonly closing: readonly string[] } | null;
+};
+const NO_IDENTITY: PinnedDisplayIdentity = Object.freeze({ drawnBy: null, facts: null });
+const NO_DRAWING = Object.freeze({ display: null, identity: NO_IDENTITY });
+
+/**
+ * THE ADDRESS OF THE REVIEWED ITEM'S OWN RECORD (cinatra#3092), from the pinned
+ * revision, under the same live or historical bound as the preview; null for a
+ * type that names none and for every failure. Dynamic for the reason above.
+ */
+async function readPinnedRecordAddress(
+  orgId: string,
+  artifact: ArtifactSummary,
+  target: { artifactId: string; representationRevisionId: string },
+  settled: boolean,
+): Promise<string | null> {
+  try {
+    const { readDeclaredRecordAddress } = await import("@/lib/artifacts/declared-record-address");
+    return await readDeclaredRecordAddress({
+      orgId,
+      objectType: artifact.objectType,
+      artifactId: target.artifactId,
+      representationRevisionId: target.representationRevisionId,
+      liveOnly: !settled,
+    });
   } catch {
     return null;
   }

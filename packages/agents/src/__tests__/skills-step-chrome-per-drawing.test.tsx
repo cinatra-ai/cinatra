@@ -66,7 +66,7 @@ import { LifecycleCardSurfaceProvider } from "../lifecycle-card-runtime";
 import { RecommendationHoldCard } from "../run-recommendation-chip-row";
 
 const RUN_ID = "run-3047";
-const PKG = "@cinatra-ai/blog-draft-writer-agent";
+const PKG = "@example/draft-writer-agent";
 
 /** One candidate the scorer recommended (its box opens ticked), one it did not. */
 const HELD = {

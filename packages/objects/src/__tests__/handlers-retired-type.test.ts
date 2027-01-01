@@ -1,14 +1,7 @@
 // A RETIRED host type keeps its stored rows read-only (cinatra#4366).
-//
-// The Drupal pack moved its pointer type into its own namespace, so the host's
-// former id `@cinatra-ai/drupal:node` has no definer any more. Its stored rows
-// stay registered as a host tombstone (projection artifact-safe, as before the
-// move, so they stay listed and open read-only), and neither content write path
-// may reach them: `objects_save` refuses the retired type exactly as
-// it refuses an unregistered one, and `objects_update` refuses any change to a
-// row of it before anything is written.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { z } from "zod";
 
 vi.mock("server-only", () => ({}));
 
@@ -41,7 +34,7 @@ import { upsertObjectAndEnqueue, getObjectById } from "@/lib/objects-store";
 import { objectTypeRegistry } from "../registry";
 import { registerAllObjectTypes } from "../integration/register-types";
 
-const RETIRED = "@cinatra-ai/drupal:node";
+const RETIRED = "@acme/old:node-pointer";
 
 const mockUpsert = upsertObjectAndEnqueue as unknown as ReturnType<typeof vi.fn>;
 const mockGet = getObjectById as unknown as ReturnType<typeof vi.fn>;
@@ -59,7 +52,7 @@ const POINTER = {
   title: "Node 42",
   connectorRef: {
     url: "https://cms.example.test/node/42",
-    connectorId: "drupal-1",
+    connectorId: "cms-1",
     externalId: "42",
     state: "linked",
   },
@@ -93,6 +86,20 @@ beforeEach(() => {
   mockUpsert.mockReturnValue(retiredRow({ version: 2 }));
   objectTypeRegistry._clearForTests();
   registerAllObjectTypes();
+  objectTypeRegistry.registerRetired({
+    type: RETIRED,
+    category: "content",
+    schema: z.record(z.string(), z.unknown()),
+    lifecycle: { sources: ["agent"], mutableBy: ["agent"] },
+    renderers: { listRow: () => null, card: () => null, detail: () => null },
+    dispositions: {
+      projection: "artifact-safe",
+      pinnable: false,
+      snapshotPolicy: "none",
+      sensitivity: "normal",
+      mutability: "external",
+    },
+  });
 });
 
 describe("a retired host type is read-only (cinatra#4366)", () => {

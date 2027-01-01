@@ -63,11 +63,11 @@ const readManifest = vi.fn(
     JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as Record<string, unknown>,
 );
 
-async function card(logo: unknown, integrityVerified = true) {
+async function card(logo: unknown, integrityVerified = true, more: Record<string, unknown> = {}) {
   readManifest.mockClear();
   writeFileSync(
     path.join(storeDir, "package.json"),
-    JSON.stringify({ name: PACKAGE, cinatra: { displayName: "Made Up", logo } }),
+    JSON.stringify({ name: PACKAGE, cinatra: { displayName: "Made Up", logo, ...more } }),
   );
   return resolveRuntimeConnectorCardRecord(PACKAGE, actor, {
     resolveTrustAnchor: async () =>
@@ -134,6 +134,16 @@ describe("the declared logo of a connector installed at run time", () => {
     for (const logo of ["./missing.svg", "./folder.svg", "./package.json", "data:image/png;base64,AAAA", 7, undefined]) {
       expect((await card(logo))?.logo).toBeNull();
     }
+  });
+
+  it.each([
+    ["QuillPress", "QuillPress"],
+    ["  QuillPress ", "QuillPress"],
+    ["  ", null],
+    [7, null],
+    [undefined, null],
+  ])("reads the paired brand %j as %j", async (pairedBrand, read) => {
+    expect((await card(undefined, true, { pairedBrand }))?.pairedBrand).toBe(read);
   });
 
   it("reads nothing from a package that fails the trust gate", async () => {

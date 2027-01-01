@@ -18,10 +18,8 @@ answers **410 Gone**, and the parent's `.cw-login` gate no longer exists. This
 suite proves that integration end-to-end (button → panel + frame mount →
 frame-owned sign-in → prompt → in-frame AG-UI reply). The unified
 `/api/assistants/chat` stream carries **no** field-level `changes` diff card
-(retired in #87); an edit turn's content-edit signal is the
-`*_content_editor_run` `TOOL_CALL_START` on the wire. It does **not** exercise a
-real CMS mutation via WayFlow — the scripted provider stands in for the
-content-editor agent.
+(retired in #87). It does **not** exercise an edit: the widget is offered no tool
+that edits a page, so an edit request is answered in text with no tool call.
 
 ## Scenarios (14)
 
@@ -30,8 +28,8 @@ button renders on seeded content, (3) click → panel opens, the frame mounts, t
 frame-owned sign-in ceremony completes and the in-frame composer goes active
 (also the live frame-ancestors check), (4) prompt → in-frame AG-UI reply (asserts
 the `CINATRA_UAT_OK` sentinel in `[data-embed-content]`) over the real
-frame-owned auth path, (5) edit prompt → a `*_content_editor_run` tool round-trip
-against the seeded page/node with **no direct CMS egress** (cinatra#1214), fenced
+frame-owned auth path, (5) edit request on the seeded page/node → a text reply
+with no tool call and **no direct CMS egress** (cinatra#1214), fenced
 on the client-consumed `RUN_FINISHED` terminal, (6) invalid API key → graceful
 non-500 admin-facing error, (7) **credential egress** — after a real sign-in and
 a real turn, no Cinatra credential is on any parent-origin surface (network, DOM,

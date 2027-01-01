@@ -244,7 +244,8 @@ async function driveCustomRenderer(
 
   switch (screen.xRenderer) {
     case "@cinatra-ai/agent-builder:schema-field-fallback":
-      await advanceSchemaFieldFallback(page, screen.action);
+      if (Array.isArray(screen.action.choose)) await advanceDeclaredChoice(page, screen.action.choose.map(String));
+      else await advanceSchemaFieldFallback(page, screen.action);
       break;
     // cinatra#1796 / #2047 row 8: the four retiring reviewer cases and the
     // auditor `:review` case were REMOVED with the retirement teardown — the
@@ -258,9 +259,6 @@ async function driveCustomRenderer(
       // clicking outer-panel Continue.
       await advanceDraftsReview(page, screen.action);
       break;
-    case "@cinatra-ai/email-outreach-agent:list-picker":
-      await advanceEmailOutreachListPicker(page, screen.action);
-      break;
     case "@cinatra-ai/email-test-delivery-agent:input":
       await advanceEmailTestDeliveryInput(page, screen.action);
       break;
@@ -269,16 +267,6 @@ async function driveCustomRenderer(
       break;
     case "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review":
       await advanceCampaignRecipientsReview(page, screen.action);
-      break;
-    case "@cinatra-ai/list-curator-agent:scrape-schema-review":
-    case "@cinatra-ai/list-curator-agent:final-list-review":
-      // List-curator agent gates. The renderers
-      // (packages/agents/src/list-curator-{scrape-schema,final-list}-renderer.tsx)
-      // both expose an "Approve" button (final-list variant is "Approve list")
-      // that emits `{approved: true, ...}` via onChange. Outer panel Continue
-      // submits the gate. The helper accepts any approve-style button via
-      // a name regex.
-      await advanceListCuratorApprove(page);
       break;
     default:
       throw new Error(
@@ -290,45 +278,15 @@ async function driveCustomRenderer(
 }
 
 /**
- * Advancement for `@cinatra-ai/email-outreach-agent:list-picker`.
- *
- * The renderer (`list-picker-renderer.tsx`) lists each available list as
- * a `role="button"` Card showing the list name + a memberType Badge.
- * Selecting a card calls onChange; the outer panel's Continue button
- * (shown because `:list-picker` is classified midRunHitl) commits the
- * selection.
- *
- * `action.listName` is the name of the list to pick — must match a
- * `seedContactList`-created row's `name` field.
+ * Advancement for a declared choice step (cinatra#5291): the product draws the
+ * step's rows with its generic choice; each title in `choose` names a row to
+ * tick. The rows are read before the step pauses, so they are there once it is.
  */
-async function advanceEmailOutreachListPicker(
-  page: Page,
-  action: Record<string, unknown>,
-): Promise<void> {
-  const listName =
-    typeof action.listName === "string"
-      ? action.listName
-      : "UAT Recipients — Example";
-  // The list Cards render the name inside a CardTitle span. Wait for the
-  // seeded list to load (fetchAvailableLists round-trips crm_list_search
-  // via the provider-agnostic CRM facade).
-  //
-  // Use a 90s wait because under sustained Playwright load the dev server
-  // runs into Postgres-sync starvation and the
-  // gate-page reload + renderer mount + fetchAvailableLists chain can
-  // exceed 30s. Email-recipient-selection passes at 3.3m on a clean
-  // re-run but fails at 1.4m on a sustained chain — toBeVisible was
-  // expiring before the picker rendered the card, not because the card
-  // was missing. Companion to the trigger-page nav budget bump (120s →
-  // 240s) and the single-AgentNode runTimeoutMs bump (300s → 600s).
-  const listCard = page
-    .getByRole("button")
-    .filter({ hasText: listName })
-    .first();
-  await expect(listCard).toBeVisible({ timeout: 90_000 });
-  await listCard.click();
-  // Outer panel Continue — shown for midRunHitl renderers.
-  const submitBtn = page.getByRole("button", { name: /^(Continue|Submit)$/ }).first();
+async function advanceDeclaredChoice(page: Page, choose: string[]): Promise<void> {
+  const surface = page.locator("[data-a2ui-gate-surface]").first();
+  await expect(surface).toBeVisible({ timeout: 90_000 });
+  for (const title of choose) await surface.getByText(title, { exact: true }).first().click();
+  const submitBtn = surface.getByRole("button", { name: /^Continue$/ });
   await expect(submitBtn).toBeEnabled({ timeout: 15_000 });
   await submitBtn.click();
 }
@@ -529,31 +487,6 @@ async function advanceEmailTestDeliveryInput(
     .first();
   await expect(continueBtn).toBeEnabled({ timeout: 45_000 });
   await continueBtn.click();
-}
-
-/**
- * Advancement for `@cinatra-ai/list-curator-agent:{scrape-schema,final-list}-review`.
- *
- * Both renderers (list-curator-scrape-schema-renderer.tsx +
- * list-curator-final-list-renderer.tsx) show an Approve button that emits
- * `{approved: true, ...}` via onChange. Variant labels: "Approve" + "Approve list".
- * After the inner click, the outer panel's Continue submits the gate.
- */
-async function advanceListCuratorApprove(page: Page): Promise<void> {
-  // Click the inner Approve button (or "Approve list").
-  const innerApprove = page
-    .locator('[data-hitl-output="true"]')
-    .getByRole("button", { name: /^Approve(\s+list)?$/ })
-    .first();
-  await expect(innerApprove).toBeVisible({ timeout: 30_000 });
-  await expect(innerApprove).toBeEnabled({ timeout: 15_000 });
-  await innerApprove.click();
-  // Outer panel Continue submits the gate.
-  const outerContinue = page
-    .getByRole("button", { name: /^Continue$/ })
-    .last();
-  await expect(outerContinue).toBeEnabled({ timeout: 15_000 });
-  await outerContinue.click();
 }
 
 // cinatra#2573 (epic #2564 S7): `advanceTriggerAgentConfigure` and its

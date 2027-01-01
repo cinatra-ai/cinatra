@@ -89,16 +89,13 @@ const ownerActor = (userId: string) => ({
   source: "ui" as const,
 });
 
+/** Who reads a trigger: decided as every reading of the run is (cinatra#7957). */
+const reader = (userId: string) => ({ actorType: "human" as const, source: "ui" as const, userId });
+
 const mcpActor = (userId: string) => ({
   userId,
   role: null,
   source: "mcp" as const,
-});
-
-const adminActor = (userId: string) => ({
-  userId,
-  role: "admin",
-  source: "ui" as const,
 });
 
 describe("trigger service + handlers + server-action wrapper", () => {
@@ -258,7 +255,7 @@ describe("trigger service + handlers + server-action wrapper", () => {
       triggerType: "immediate",
     });
 
-    const result = await getRunTriggerForActor(ownerActor(ownerId), runId);
+    const result = await getRunTriggerForActor(reader(ownerId), runId, undefined);
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.trigger).not.toBeNull();
@@ -281,7 +278,7 @@ describe("trigger service + handlers + server-action wrapper", () => {
       triggerType: "immediate",
     });
 
-    const result = await getRunTriggerForActor(ownerActor(otherUserId), runId);
+    const result = await getRunTriggerForActor(reader(otherUserId), runId, undefined);
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -305,7 +302,7 @@ describe("trigger service + handlers + server-action wrapper", () => {
       triggerType: "immediate",
     });
 
-    const result = await getRunTriggerForActor(adminActor(adminId), runId);
+    const result = await getRunTriggerForActor(reader(adminId), runId, { platformRole: "platform_admin" });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.trigger).not.toBeNull();
@@ -331,7 +328,7 @@ describe("trigger service + handlers + server-action wrapper", () => {
     });
     expect(deleteResult).toEqual({ ok: true });
 
-    const getResult = await getRunTriggerForActor(ownerActor(ownerId), runId);
+    const getResult = await getRunTriggerForActor(reader(ownerId), runId, undefined);
     expect(getResult.ok).toBe(true);
     if (getResult.ok) {
       expect(getResult.trigger).toBeNull();

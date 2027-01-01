@@ -30,6 +30,8 @@ export type ConnectorDescriptor = (typeof CONNECTOR_DESCRIPTORS)[number];
 
 export type ConnectorReadiness = {
   connected: boolean;
+  /** The connection could not be read. The badge shows disconnected, but this cannot block a start. */
+  unknown?: true;
   connectedLabel?: string;
 };
 
@@ -228,17 +230,33 @@ function resolveSetupPageLoader(
   return getConnectorSetupPageLoader(slug);
 }
 
-const READINESS_PROBES: Record<string, ConnectorReadinessProbe> = {};
+// One registry per process. Next.js compiles the boot code, the routes and the
+// pages apart, so a plain module constant would hold the probes of one of them.
+const READINESS_PROBES_KEY = Symbol.for("@cinatra-ai/host:connector-readiness-probes/v1");
+const probesHolder = globalThis as unknown as {
+  [k: symbol]: Record<string, ConnectorReadinessProbe> | undefined;
+};
+const READINESS_PROBES: Record<string, ConnectorReadinessProbe> =
+  (probesHolder[READINESS_PROBES_KEY] ??= {});
 
 export function registerConnectorReadinessProbe(
   packageId: string,
   probe: ConnectorReadinessProbe,
 ): void {
-  READINESS_PROBES[packageId] = probe;
+  READINESS_PROBES[packageId] = async (ctx) => {
+    const answer = await probe(ctx);
+    const connected = answer?.connected;
+    if (typeof connected !== "boolean" || answer.unknown) {
+      return { connected: false, unknown: true };
+    }
+    const { connectedLabel } = answer;
+    return typeof connectedLabel === "string" ? { connected, connectedLabel } : { connected };
+  };
 }
 
 const DEFAULT_PROBE: ConnectorReadinessProbe = async () => ({
   connected: false,
+  unknown: true,
 });
 
 export function getConnectorReadinessProbe(
@@ -250,7 +268,7 @@ export function getConnectorReadinessProbe(
 /**
  * Whether the host has an ACTUAL registered readiness probe for this connector
  * (cinatra#3214). `getConnectorReadinessProbe` cannot answer this: it fail-softs
- * to `DEFAULT_PROBE`, which always reads "not connected". The setup page uses it
+ * to `DEFAULT_PROBE`, which always returns unknown. The setup page uses it
  * to decide whether the Connection status card gets a re-check road at all - a
  * connector with no registered probe gets Check in the drawing's disabled
  * treatment instead of a control that can only ever repeat "Disconnected".
@@ -259,19 +277,22 @@ export function hasConnectorReadinessProbe(packageId: string): boolean {
   return Object.prototype.hasOwnProperty.call(READINESS_PROBES, packageId);
 }
 
+function describeThrown(value: unknown): string {
+  try {
+    return String(value instanceof Error ? value.message : value);
+  } catch {
+    return "unknown error";
+  }
+}
+
 /**
  * The HOST-side connection state + count for a single connector, resolved
  * through the SAME readiness-probe pipeline that feeds the `/connectors` card
  * grid (`packages/connectors/src/pages.tsx`). This is the source of
- * truth for the host-injected setup-page badge: the badge and the card stay in
- * lock-step because both read this probe.
+ * truth for the host-injected setup-page badge. The card reads this probe too,
+ * except for an installed version that answers itself (`readConnectorReadiness`).
  *
- * FAIL-SOFT (mirrors `resolveReadinessFailSoft` for the card grid): a connector
- * with no registered probe falls back to `DEFAULT_PROBE` ({connected:false}),
- * and a probe that THROWS (the connector's host deps were never registered, a
- * status read fails) degrades to "not connected" rather than 500-ing the setup
- * page. A runtime-only connector (no catalog descriptor, hence no built-in
- * probe) therefore renders a disconnected badge — exactly as its card does.
+ * A missing or failed probe leaves the badge disconnected and the cause unknown.
  *
  * SECURITY: this is a READ-ONLY status read. It exposes nothing the card grid
  * does not already expose to the same actor, and it runs AFTER the dispatch
@@ -290,9 +311,9 @@ export async function resolveConnectorBadgeState(
       "[connectors-registry] setup-page readiness probe failed for \"%s\" " +
         "(rendering the badge as not connected):",
       packageId,
-      err instanceof Error ? err.message : err,
+      describeThrown(err),
     );
-    return { connected: false };
+    return { connected: false, unknown: true };
   }
 }
 

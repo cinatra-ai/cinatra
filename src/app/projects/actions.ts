@@ -6,7 +6,7 @@ import { actorFromSession } from "@/lib/authz/build-actor-context";
 import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
 import { AuthzError } from "@/lib/authz/errors";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
-import { readProjectCoOwners } from "@/lib/project-co-owners-store";
+import { readCoOwnerIdsForCall } from "@/lib/project-co-ownership";
 import { readProjectById, updateProject } from "@/lib/projects-store-dao";
 import type { ProjectRecord } from "@/lib/projects-store";
 
@@ -61,7 +61,6 @@ export async function updateProjectAction(formData: FormData): Promise<{
   }
 
   const project = await readProjectById(projectId);
-  const coOwners = project ? await readProjectCoOwners(project.id) : [];
 
   await enforceResourceAccess(
     project
@@ -75,7 +74,7 @@ export async function updateProjectAction(formData: FormData): Promise<{
           ownerLevel: normalizeOwnerLevel(project.ownerLevel),
           ownerId: project.ownerId,
           visibility: null,
-          coOwnerUserIds: coOwners.map((c) => c.userId),
+          coOwnerUserIds: await readCoOwnerIdsForCall(project, { userId: actor.userId, orgId: actor.organizationId }),
         }
       : null,
     actor,
@@ -186,7 +185,6 @@ export async function renameProjectSlugAction(formData: FormData): Promise<{
   if (!project) {
     return { ok: false, error: "not-found" };
   }
-  const coOwners = await readProjectCoOwners(project.id);
 
   try {
     await enforceResourceAccess(
@@ -197,7 +195,7 @@ export async function renameProjectSlugAction(formData: FormData): Promise<{
         ownerLevel: normalizeOwnerLevel(project.ownerLevel),
         ownerId: project.ownerId,
         visibility: null,
-        coOwnerUserIds: coOwners.map((c) => c.userId),
+        coOwnerUserIds: await readCoOwnerIdsForCall(project, { userId: actor.userId, orgId: actor.organizationId }),
       },
       actor,
       "project.update",

@@ -20,11 +20,14 @@
  * `../db` is mocked to feed the bulk SELECT and the per-row re-read;
  * `../run-transition` is mocked so transitionRunStatus is a scriptable spy.
  */
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const ORG = "org-1";
 
 const shared = vi.hoisted(() => ({
+  lastCondition: null as SQL | null,
   rows: [] as Array<{ id: string; status: string; orgId: string }>,
   calls: [] as Array<{ runId: string; from: string; to: string; auth: unknown }>,
   // per-run script: "ok" | "throw" | "stale-terminal" | "stale-then-ok"
@@ -40,7 +43,8 @@ vi.mock("../db", () => ({
   db: {
     select: (cols: Record<string, unknown>) => ({
       from: () => ({
-        where: async () => {
+        where: async (condition: SQL) => {
+          shared.lastCondition = condition;
           // Bulk select projects {id,...}; the per-row re-read projects
           // {status, orgId} (no id) — distinguish by the presence of `id`.
           if (cols && "id" in cols) return shared.rows;
@@ -77,12 +81,13 @@ vi.mock("../run-transition", async (orig) => {
   };
 });
 
-import { bulkStopAgentRuns, bulkStopAgentRunsByTemplate } from "../store";
+import { bulkStopAgentRuns, readStoppableRunIdsByTemplate } from "../store";
 
 const AUTH = { orgId: ORG, can: () => true };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  shared.lastCondition = null;
   shared.rows = [];
   shared.calls = [];
   shared.behavior = new Map();
@@ -92,6 +97,15 @@ beforeEach(() => {
 });
 
 describe("bulkStopAgentRuns — canonical transitions", () => {
+  it("binds 70,000 run ids as one array parameter", async () => {
+    const ids = Array.from({ length: 70_000 }, (_, i) => `run-${i}`);
+    await bulkStopAgentRuns(ids, AUTH);
+    expect(shared.lastCondition).not.toBeNull();
+    const { params } = new PgDialect().sqlToQuery(shared.lastCondition!);
+    expect(params.length).toBe(1);
+    expect(params[0]).toEqual(ids);
+  });
+
   it("empty runIds is a no-op (no DB read, no transitions)", async () => {
     const res = await bulkStopAgentRuns([], AUTH);
     expect(res).toEqual({ stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 });
@@ -171,13 +185,17 @@ describe("bulkStopAgentRuns — canonical transitions", () => {
   });
 });
 
-describe("bulkStopAgentRunsByTemplate — canonical transitions", () => {
+describe("readStoppableRunIdsByTemplate — canonical transitions", () => {
+  // red-first-expect: readStoppableRunIdsByTemplate is not a function
   it("transitions every returned (pre-filtered stoppable) row, threading authority", async () => {
     shared.rows = [
       { id: "t-1", status: "running", orgId: ORG },
       { id: "t-2", status: "armed", orgId: ORG },
     ];
-    const res = await bulkStopAgentRunsByTemplate("tmpl-1", AUTH);
+    const ids = await readStoppableRunIdsByTemplate("tmpl-1");
+    expect(ids).toEqual(["t-1", "t-2"]);
+    expect(shared.calls).toHaveLength(0);
+    const res = await bulkStopAgentRuns(ids, AUTH);
     expect(res).toEqual({ stopped: 2, alreadyTerminal: 0, resuming: 0, total: 2 });
     expect(shared.calls).toEqual([
       { runId: "t-1", from: "running", to: "stopped", auth: AUTH },
@@ -185,13 +203,16 @@ describe("bulkStopAgentRunsByTemplate — canonical transitions", () => {
     ]);
   });
 
+  // red-first-expect: readStoppableRunIdsByTemplate is not a function
   it("no matching rows is a no-op", async () => {
     shared.rows = [];
-    const res = await bulkStopAgentRunsByTemplate("tmpl-empty", AUTH);
+    const ids = await readStoppableRunIdsByTemplate("tmpl-empty");
+    const res = await bulkStopAgentRuns(ids, AUTH);
     expect(res).toEqual({ stopped: 0, alreadyTerminal: 0, resuming: 0, total: 0 });
     expect(shared.calls).toHaveLength(0);
   });
 
+  // red-first-expect: readStoppableRunIdsByTemplate is not a function
   it("stale-swallow (terminal re-read) applies per row", async () => {
     shared.rows = [
       { id: "t-1", status: "running", orgId: ORG },
@@ -199,7 +220,8 @@ describe("bulkStopAgentRunsByTemplate — canonical transitions", () => {
     ];
     shared.behavior.set("t-1", "stale-terminal");
     shared.reread.set("t-1", "completed");
-    const res = await bulkStopAgentRunsByTemplate("tmpl-1", AUTH);
+    const ids = await readStoppableRunIdsByTemplate("tmpl-1");
+    const res = await bulkStopAgentRuns(ids, AUTH);
     expect(res).toEqual({ stopped: 1, alreadyTerminal: 1, resuming: 0, total: 2 });
   });
 });

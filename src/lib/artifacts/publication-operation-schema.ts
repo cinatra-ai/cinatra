@@ -158,6 +158,19 @@ export function publishDecisionSchemaQueries(schemaName: string): { text: string
       // default, no backfill: null = no call was ever started. Operator-upgrade twin in migrations/core/core__0141.
       text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS first_call_at timestamptz`,
     },
+    {
+      // released_items (cinatra#7468): the recorded items the card showed at another revision when it was allowed
+      // (JSON object, recorded revision id to shown revision id), written in the releasing UPDATE. NULLABLE, no
+      // default, no backfill: null = every item allowed at its recorded revision. Operator-upgrade twin in
+      // migrations/core/core__0166.
+      text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS released_items text`,
+    },
+    {
+      // held_calls_leg (cinatra#6469): the leg of the run that stopped for the calls an AI step left for a person, set
+      // only on the decision of such a stop. NULLABLE, no default, no backfill: null = the decision of a publishing
+      // step. A new nullable column needs no numbered migration (migrations/README.md).
+      text: `ALTER TABLE "${q}"."agent_run_publish_decisions" ADD COLUMN IF NOT EXISTS held_calls_leg integer`,
+    },
   ];
 }
 

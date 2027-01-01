@@ -23,7 +23,6 @@ import {
   ARTIFACT_PREVIEW_SCHEMA_VERSION,
   CHANGE_HISTORY_SCHEMA_VERSION,
   CITATION_GROUP_SCHEMA_VERSION,
-  CONTENT_CHANGE_PROPOSAL_SCHEMA_VERSION,
   LIFECYCLE_VIEW_SCHEMA_VERSION,
   isLifecycleDataPartViewType,
   type KnownRenderableViewType,
@@ -45,13 +44,9 @@ afterEach(() => cleanup());
 // Minimal VALID payload per registered viewType. Keyed exhaustively: the
 // `satisfies` clause breaks the build when a new view is registered without
 // extending this dispatch matrix.
+// Before the card was removed, the registry held a view this matrix lacks:
+// red-first-expect: Cannot read properties of undefined (reading 'kind')
 const MINIMAL_VALID_VIEWS = {
-  content_change_proposal: {
-    viewType: "content_change_proposal",
-    schemaVersion: CONTENT_CHANGE_PROPOSAL_SCHEMA_VERSION,
-    rich: false,
-    fields: [{ field: "title", before: "Old", after: "New" }],
-  },
   artifact_preview: {
     viewType: "artifact_preview",
     schemaVersion: ARTIFACT_PREVIEW_SCHEMA_VERSION,
@@ -138,17 +133,17 @@ describe("ConversationTurn — registered-inventory dispatch (S4 #1220)", () => 
   });
 
   it("renders the safe fallback for a KNOWN viewType with an invalid payload", () => {
-    // content_change_proposal missing its required `rich` + `fields`.
+    // change_history missing its required `entries`.
     const state = turnWith(
       dataPart({
-        viewType: "content_change_proposal",
-        schemaVersion: CONTENT_CHANGE_PROPOSAL_SCHEMA_VERSION,
+        viewType: "change_history",
+        schemaVersion: CHANGE_HISTORY_SCHEMA_VERSION,
       }),
     );
     const { container } = render(<ConversationTurn state={state} />);
     expect(container.querySelector('[data-view-type="__fallback__"]')).toBeTruthy();
     expect(
-      container.querySelector('[data-view-type="content_change_proposal"]'),
+      container.querySelector('[data-view-type="change_history"]'),
     ).toBeNull();
   });
 

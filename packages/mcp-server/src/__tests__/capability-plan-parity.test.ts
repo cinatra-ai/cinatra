@@ -460,7 +460,7 @@ describe("readPrimitiveProvenance", () => {
 // THE CLOSED PERIMETERS DECIDE ABOUT THE NAME THE WIRE SERVES.
 //
 // The widget allowlist is deliberately case-SENSITIVE: a
-// `WordPress_Content_Editor_Run` is a DIFFERENT primitive from the editor and
+// `Schedule_Proposal_Render` is a DIFFERENT primitive from the listed one and
 // must be denied, never case-folded into it. Deciding about a normalized name
 // would silently repeal that.
 // ---------------------------------------------------------------------------
@@ -486,12 +486,17 @@ describe("closed perimeters and non-canonical casing", () => {
     return outcome;
   }
 
-  it("registers the widget kind's canonical primitive", async () => {
-    expect(await registersUnderWidget("wordpress_content_editor_run")).toBe(true);
+  it("registers a listed primitive under its canonical name", async () => {
+    expect(await registersUnderWidget("schedule_proposal_render")).toBe(true);
+  });
+
+  it("REFUSES a connector's tool on the widget perimeter, the bound kind's own connector included (cinatra#4515)", async () => {
+    expect(await registersUnderWidget("wordpress_content_editor_run")).toBe(false);
+    expect(await registersUnderWidget("drupal_content_editor_run")).toBe(false);
   });
 
   it("REFUSES the same primitive under a non-canonical casing", async () => {
-    expect(await registersUnderWidget("WordPress_Content_Editor_Run")).toBe(false);
+    expect(await registersUnderWidget("Schedule_Proposal_Render")).toBe(false);
   });
 
   it("REFUSES a non-canonical casing on the delegated-chat perimeter too", async () => {
@@ -542,7 +547,7 @@ describe("a STAMPED registration may not claim the host owner", () => {
   const plan = (ownerPackage: string) =>
     planPrimitiveRegistration({
       name: hostDeclaredName,
-      config: claimingHostOwner(ownerPackage),
+      config: { ...claimingHostOwner(ownerPackage), annotations: { readOnlyHint: true } },
       order: 0,
       host: { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
     });
@@ -551,6 +556,7 @@ describe("a STAMPED registration may not claim the host owner", () => {
     const planned = plan(HOST_PRIMITIVE_OWNER_PACKAGE);
 
     expect(planned.identityFailure).toBe("host_owner_claimed");
+    expect(planned.onlyReads).toBe(false);
     expect(planned.ownerPackage).toBeNull();
     expect(planned.resolvedVersion).toBeNull();
     expect(planned.dispatchTarget).toBeNull();
@@ -590,4 +596,17 @@ describe("a STAMPED registration may not claim the host owner", () => {
     expect(planned.ownerPackage).toBe(HOST_PRIMITIVE_OWNER_PACKAGE);
     expect(planned.declaredClass).toBe(HOST_PRIMITIVE_DECLARATIONS[hostDeclaredName]);
   });
+});
+
+it("only a marked read that does not act outward qualifies for optional model steps", () => {
+  const reads = (config: unknown) => planPrimitiveRegistration({
+    name: "example_tool", config, order: 0,
+    host: { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
+  }).onlyReads;
+  const marked = { annotations: { readOnlyHint: true } };
+  expect(reads(marked)).toBe(true);
+  expect(reads({})).toBe(false);
+  expect(reads({ annotations: { readOnlyHint: false } })).toBe(false);
+  expect(reads({ get annotations() { throw new Error("unreadable"); } })).toBe(false);
+  expect(reads({ ...marked, outward: { subject: "example" } })).toBe(false);
 });

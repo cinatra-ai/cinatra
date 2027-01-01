@@ -92,7 +92,7 @@ function installNangoStub(options: NangoStubOptions = {}) {
   const ensureCalls: { credentials?: { client_id?: string; client_secret?: string } }[] = [];
   let mirrored: { clientId?: string; clientSecret?: string } | null = null;
   registerCapabilityProvider(NANGO_SYSTEM_CAPABILITY, {
-    packageName: "@cinatra-ai/nango-connector",
+    packageName: "@example/vault-connector",
     impl: {
       isNangoConfigured: () => true,
       getNangoStatus: () => ({ status: "connected", detail: "" }),

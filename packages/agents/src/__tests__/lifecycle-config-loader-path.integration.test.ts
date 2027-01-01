@@ -61,8 +61,6 @@ const REPO_ROOT = resolve(__dirname, "..", "..", "..", "..");
 /** The producing package under proof — the REAL extension identity wave124
  * drove, not a synthetic stand-in. */
 const WORDPRESS_AGENT_PACKAGE = "@cinatra-ai/wordpress-agent";
-/** The lock-pinned commit/tree whose manifest declares the capability. */
-const WORDPRESS_AGENT_VERSION = "0.1.9";
 /** The pinned clone-back tree the dev-boot scan loads from. Present in a dev
  * checkout and in the conformance jobs; absent in the DB-tier CI job, which is
  * why the fixture below falls back to a synthesized tree carrying the same
@@ -72,7 +70,7 @@ const PINNED_OAS_PATH = join(PINNED_AGENT_DIR, "cinatra", "oas.json");
 const PINNED_MANIFEST_PATH = join(PINNED_AGENT_DIR, "package.json");
 
 /**
- * The lifecycle declaration `@cinatra-ai/wordpress-agent@0.1.9` ships in its
+ * The lifecycle declaration the pinned `@cinatra-ai/wordpress-agent` ships in its
  * `package.json#cinatra.lifecycle` (with `repairFindingsInput` since
  * cinatra#4424). Kept as a literal so the DB-tier CI job can
  * still run the whole proof without the clone-back tree, but NEVER a
@@ -89,11 +87,10 @@ const WORDPRESS_AGENT_LIFECYCLE = { repairCapable: true, repairFindingsInput: { 
  * silently-reshaped column cannot pass. */
 const EXPECTED_LIFECYCLE_CONFIG = JSON.stringify(WORDPRESS_AGENT_LIFECYCLE);
 
-/** A produced CMS-snapshot event's emitter + object type. `document` is
+/** The object type of the produced event. `document` is
  * deliberately NOT a core-repairable role, so `producer_repair` here can ONLY
  * come from the manifest declaration reaching the column — never from core's
  * own `CORE_REPAIRABLE_PRODUCED_ROLES` fallback. */
-const CMS_SNAPSHOT_EMITTER = "object_cms_snapshot_capture";
 const NON_CORE_REPAIRABLE_OBJECT_TYPE = "document";
 
 let outboxStore: typeof import("../lifecycle-produced-outbox-store");
@@ -222,20 +219,19 @@ function resolveWordPressFixture(): Promise<{ oasPath: string; fromPinnedTree: b
 
   if (existsSync(PINNED_OAS_PATH) && existsSync(PINNED_MANIFEST_PATH)) {
     const pinned = JSON.parse(readFileSync(PINNED_MANIFEST_PATH, "utf8")) as {
-      version?: string;
       cinatra?: { lifecycle?: unknown };
     };
     // Pin drift guard: the literal above must still BE what the pinned
     // commit/tree declares, or every CI-only run of this suite would prove the wrong thing.
+    // The version is not compared: the lock pins a commit, and a new one may declare the same.
     expect(pinned.cinatra?.lifecycle).toEqual(WORDPRESS_AGENT_LIFECYCLE);
-    expect(pinned.version).toBe(WORDPRESS_AGENT_VERSION);
     return Promise.resolve({ oasPath: PINNED_OAS_PATH, fromPinnedTree: true });
   }
 
   return writeGitFileFixture({
     slug: "wordpress-agent",
     packageName: WORDPRESS_AGENT_PACKAGE,
-    version: WORDPRESS_AGENT_VERSION,
+    version: "0.0.0",
     lifecycle: { ...WORDPRESS_AGENT_LIFECYCLE },
   }).then((oasPath) => ({ oasPath, fromPinnedTree: false }));
 }
@@ -272,7 +268,7 @@ async function produce(producerRunId: string): Promise<ArtifactProducedEvent> {
     artifactId,
     representationRevisionId,
     eventKind: "artifact_produced",
-    emitter: CMS_SNAPSHOT_EMITTER,
+    emitter: "createSemanticArtifact",
     producerRunId,
     producerAgentId: null,
     originKind: "agent_produced",

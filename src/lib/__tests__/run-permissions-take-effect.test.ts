@@ -79,15 +79,18 @@ vi.mock("../../../packages/agents/src/db", async () => {
   };
   // A list reads each run with its agent's access, and then the whole runs of its page.
   const agentAccess = (r: Row) => tables.agent_templates!.find((agent) => agent.id === r.templateId)?.agentAuthPolicy ?? null;
+  // The page joins the asking person's co-ownership and the run's schedule: here there is neither.
+  const page = {
+    where: () => answer(() => (tables.agent_runs ?? []).map((r) => ({ run: { ...r }, agentAuthPolicy: agentAccess(r), coOwner: null, schedule: null }))),
+    leftJoin: () => page,
+  };
   return {
     db: {
       select: () => ({ from: (t: unknown) => ({
         where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r }))),
         leftJoin: () => ({
           where: (w: unknown) => answer(() => matching(t, w).map((r) => ({ ...r, agentAuthPolicy: agentAccess(r) }))),
-          leftJoin: () => ({
-            where: (w: unknown) => answer(() => (tables.agent_runs ?? []).map((r) => ({ run: { ...r }, agentAuthPolicy: agentAccess(r), coOwner: null }))),
-          }),
+          leftJoin: () => page,
         }),
       }) }),
       update: (t: unknown) => ({ set: (patch: Row) => ({ where: (w: unknown) => answer(() => matching(t, w).map((r) => Object.assign(r, patch))) }) }),
@@ -132,7 +135,11 @@ async function save(runId: string, selection: string[]): Promise<void> {
 async function tool(name: string, input: Record<string, unknown>): Promise<Record<string, unknown> | null> {
   const handlers = createAgentBuilderPrimitiveHandlers() as unknown as Record<string, (request: unknown) => Promise<unknown>>;
   const answer = (await handlers[name]!({
-    primitiveName: name, mode: "deterministic", input, actor: { actorType: "human", source: "ui", userId: signedIn.id },
+    primitiveName: name, mode: "deterministic", input,
+    actor: {
+      actorType: "human", source: "ui", userId: signedIn.id,
+      orgWriteAuthority: { orgId: PEOPLE[signedIn.id]!.org, can: () => true },
+    },
   })) as Record<string, unknown>;
   if (answer.error === undefined) return answer;
   expect(["Run access denied.", `Run not found: ${String(input.runId)}`]).toContain(answer.error);

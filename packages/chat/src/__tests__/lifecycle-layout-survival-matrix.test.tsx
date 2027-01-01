@@ -196,6 +196,7 @@ import {
 } from "../ag-ui-chat-client";
 import { LIFECYCLE_VIEW_RESOLVE_PATH } from "../renderable-views/lifecycle-card";
 import { mountSurface } from "./conversation-column-harness";
+import { AGENT_RUN_TOOL_NAME, NAMED_AGENT_START_TOOL_NAME } from "../run-start-tool-names";
 import type { UiMessage } from "../types";
 
 // ---------------------------------------------------------------------------
@@ -216,6 +217,7 @@ type Liveness = (typeof LIVENESS)[number];
 
 type Cell = {
   carriage: Carriage;
+  startName?: string;
   layout: Layout;
   prose: Prose;
   outcome: Outcome;
@@ -283,7 +285,7 @@ function frames(cell: Cell): Array<{ id: string; event: AgUiEvent }> {
     out.push(
       {
         id: "3-0",
-        event: { type: "TOOL_CALL_START", toolCallId: "t1", toolCallName: "agent_run" } as AgUiEvent,
+        event: { type: "TOOL_CALL_START", toolCallId: "t1", toolCallName: cell.startName ?? AGENT_RUN_TOOL_NAME } as AgUiEvent,
       },
       { id: "3-1", event: { type: "TOOL_CALL_END", toolCallId: "t1" } as AgUiEvent },
       {
@@ -456,6 +458,22 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("a lifecycle item survives every layout, every turn outcome, live and reloaded", () => {
+  it("keeps the widget run slot in the Slack projection after a stream error", async () => {
+    const driven = await driveCell({
+      carriage: "recommendation_slot",
+      startName: NAMED_AGENT_START_TOOL_NAME,
+      layout: "slack",
+      prose: "no-prose",
+      outcome: "error",
+      liveness: "live",
+    });
+    const turn = driven.find((m) => m.id === ASSISTANT_ID);
+    expect(turn?.parts).toBeUndefined();
+    expect(turn?.lifecycleParts).toMatchObject([
+      { kind: "tool_call", name: NAMED_AGENT_START_TOOL_NAME, runId: RUN_ID },
+    ]);
+  });
+
   for (const cell of MATRIX) {
     it(cellName(cell), async () => {
       // A RECOMMENDATION CELL NEEDS A HOLD TO DRAW, and this is the fixture that
@@ -511,7 +529,7 @@ describe("a lifecycle item survives every layout, every turn outcome, live and r
         ]);
       } else {
         const slots = [...(turn?.parts ?? []), ...(turn?.lifecycleParts ?? [])].filter(
-          (p) => p.kind === "tool_call" && p.name === "agent_run",
+          (p) => p.kind === "tool_call" && p.name === AGENT_RUN_TOOL_NAME,
         );
         expect(slots, `${cellName(cell)}: the lifecycle slot was dropped`).toHaveLength(1);
       }

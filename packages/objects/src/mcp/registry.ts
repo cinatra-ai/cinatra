@@ -37,9 +37,9 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Dry-run classify raw data. Returns type + confidence + normalizedData with NO write.",
     inputSchema: schemas.objectsClassifySchema,
-    // Writes no object, but the classifier may call the model provider, and that call
-    // adds a usage row.
-    annotations: { title: "Classify data", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    // Writes no object. The classifier may call the model provider, and the usage row
+    // that call adds is a record of the call itself.
+    annotations: { title: "Classify data", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   "objects_types_list": {
     description: "List all registered object types.",
@@ -103,7 +103,8 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
     description:
       "Probe remote freshness for a change-set's CMS-tagged events. Returns a per-event verdict (fresh/changed/missing/unknown/unsupported). Reader authz; results are limited to events the actor can read.",
     inputSchema: schemas.freshnessCheckForChangeSetSchema,
-    // A write: each probe of the remote system adds an audit row.
+    // A write: the first probe of a connection stores its default tool policy and
+    // server enrollment.
     annotations: { title: "Check remote content for changes", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   "remote_effect_attempts_list_for_change_set": {
@@ -136,15 +137,15 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
  * "not resolved" state both gates read as NO grants, so the failure direction
  * is a refusal, never a widening.
  */
-async function resolveFrameProjectGrants(
+async function resolveFrameGrants(
   userId: string | null,
   orgId: string | null,
-): Promise<Array<{ projectId: string }> | undefined> {
+): Promise<{ projectGrants: Array<{ projectId: string }>; teamIds: string[] } | undefined> {
   if (!userId || !orgId) return undefined;
   try {
     const { resolveActorGrantsForUserInOrg } = await import("@/lib/auth-session");
-    const { projectGrants } = await resolveActorGrantsForUserInOrg(userId, orgId);
-    return projectGrants;
+    const { projectGrants, teamIds } = await resolveActorGrantsForUserInOrg(userId, orgId);
+    return { projectGrants, teamIds };
   } catch {
     return undefined;
   }
@@ -189,7 +190,7 @@ export function registerObjectsPrimitives(server: McpRuntimeToolServer) {
         // kernel `resolveRoles` returns [] for cookie-authenticated admins
         // on org-visibility objects, and `filterByAuthz` silently drops
         // every row in `objects_list` — including legitimately accessible
-        // lists that the list-picker UI then renders as "No lists yet."
+        // lists, which a caller then reads as "no lists".
         // Switch actorType to "human" when a session-derived platformRole
         // is present, otherwise keep "model" for in-process agent calls
         // (no session).
@@ -231,8 +232,9 @@ export function registerObjectsPrimitives(server: McpRuntimeToolServer) {
         // (A2A carrier lineage). This registry has no A2A branch (identity is
         // the transport-resolved pair only), so it resolves the axis for that
         // pair through the canonical assembly instead of a carrier.
-        const projectGrants = await resolveFrameProjectGrants(userId, orgId);
-        if (projectGrants) {
+        const grants = await resolveFrameGrants(userId, orgId);
+        if (grants) {
+          const { projectGrants, teamIds } = grants;
           actorBase.projectGrants = projectGrants;
           // Single canonical derivation (sorted), never set independently of
           // the grants — mirrors `buildActorContextFromPrimitive`
@@ -241,6 +243,10 @@ export function registerObjectsPrimitives(server: McpRuntimeToolServer) {
           actorBase.projectIds = projectGrants
             .map((g) => g.projectId)
             .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+          // A run finds the rows that only the team of its place may see. Other
+          // teams of the person, and a call outside a run, are not named.
+          const place = requestCtx?.oboCeiling?.filter((part) => part.tier === "team");
+          if (place?.length) actorBase.teamIds = teamIds.filter((id) => place.some((part) => part.id === id));
         }
 
         const result = await handler({

@@ -61,6 +61,11 @@ import { Worker } from "node:worker_threads";
 type QueryInput = {
   text: string;
   values?: unknown[];
+  /** Leaves this statement out, on the same connection, when an earlier statement of the list
+   *  answered: `result` is its place in the list, `column` a column of its first row. Only the
+   *  value `true` leaves the statement out; every other answer, also none, lets it run. The
+   *  result of a statement that was left out is empty. */
+  skipWhen?: { result: number; column: string };
 };
 
 type QueryResult = {
@@ -207,6 +212,10 @@ async function main() {
     }
 
     for (const query of workerData.queries) {
+      if (query.skipWhen && results[query.skipWhen.result]?.rows[0]?.[query.skipWhen.column] === true) {
+        results.push({ rows: [], rowCount: 0 });
+        continue;
+      }
       const result = await client.query(query.text, query.values || []);
       results.push({
         rows: result.rows,

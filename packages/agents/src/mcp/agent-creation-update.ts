@@ -2,8 +2,6 @@ import "server-only";
 
 import semver from "semver";
 import { listAgentCreationRequests } from "@/lib/agent-creation-requests-store";
-import { can } from "@/lib/authz";
-import type { ResourceRef } from "@/lib/authz";
 import { resolveInstanceVendorSegment } from "./agent-source-paths";
 import type { AgentAuthPolicy } from "../auth-policy-types";
 
@@ -121,57 +119,32 @@ export function isNewerVersion(version: string, agent: InstalledChatAgent): bool
 }
 
 /**
- * Whether the actor may change the installed agent: `agent.update` on it (the
- * existing permission; held by organization owners and administrators, and by
- * the developer role where a grant of it covers the agent: a grant for the
- * whole organization, or for the team or project the agent's access scope
- * names), and the actor is inside the access scope the approval chose for the
- * agent (who may use it). A platform administrator may.
+ * Whether the actor may change the installed agent: the rule of
+ * `roleAllowsAgentUpdate`, with the access scope the approval chose for the
+ * agent. A platform administrator may.
  */
 export async function mayEditInstalledAgent(actor: ActorLike, orgId: string, agent: InstalledChatAgent): Promise<boolean> {
   if (actor.platformRole === "platform_admin") return true;
   if (!actor.userId) return false;
-  const { actorContextFromMcpRequest, evaluateActorWithinAgentTemplateScope, policyAllows, resolveEffectivePolicy } =
-    await import("../auth-policy");
+  const { actorContextFromMcpRequest, roleAllowsAgentUpdate } = await import("../auth-policy");
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const ctx = (await actorContextFromMcpRequest(actor as any, orgId)) as Awaited<ReturnType<typeof actorContextFromMcpRequest>> & {
-    roles?: string[];
-  };
+  const ctx = await actorContextFromMcpRequest(actor as any, orgId);
   // The person asked about, not the session that asks (an approving
   // administrator's session must not lend its standing to the author).
   ctx.platformRole = undefined;
+  // The organization role the person's own request carries in this organization,
+  // else the stored one.
+  const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+  const frame = mcpRequestContextStorage.getStore();
+  ctx.orgRole = frame?.userId === actor.userId && frame.orgId === orgId ? frame.orgRole : undefined;
   if (!ctx.orgRole) {
     const { resolveOrgRoleForUser } = await import("@/lib/auth-session");
     ctx.orgRole = await resolveOrgRoleForUser(orgId, actor.userId);
   }
   const { template } = agent;
-  const policy = resolveEffectivePolicy(null, { agentAuthPolicy: template.agentAuthPolicy });
-  const scopeTokens = new Set<string>([
-    ...policy.runListVisibility,
-    ...policy.runDataVisibility,
-    ...policy.runExecuteVisibility,
-  ].map(String));
-  // A role grant names its scope; the developer role counts only where its scope covers this agent.
   const { readRoleGrantsForUser } = await import("@/lib/authz/role-grant-store");
-  const developerHere = (await readRoleGrantsForUser(actor.userId, orgId)).some(
-    (grant) =>
-      grant.role === "developer"
-      && ((grant.scopeLevel === "organization" && grant.scopeRecordId === orgId)
-        || scopeTokens.has(`${grant.scopeLevel}:${grant.scopeRecordId}`)),
-  );
-  ctx.roles = developerHere ? ["developer"] : [];
-  const ref: ResourceRef = {
-    resourceType: "agent",
-    resourceId: template.id,
-    organizationId: template.orgId ?? undefined,
-    ownerType: template.ownerLevel === "team" ? "team" : template.ownerLevel === "user" ? "user" : "organization",
-    ownerId: template.ownerId ?? template.orgId ?? undefined,
-  };
-  return (
-    can(ctx, "agent.update", ref)
-    && evaluateActorWithinAgentTemplateScope(template, ctx).allowed
-    && policyAllows(policy, "execute", ctx)
-  );
+  const grants = await readRoleGrantsForUser(actor.userId, orgId);
+  return roleAllowsAgentUpdate(ctx, orgId, template, template.agentAuthPolicy, grants);
 }
 
 /**

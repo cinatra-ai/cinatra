@@ -11,7 +11,7 @@ import {
 
 describe("vendorScopeOfPackage", () => {
   it("extracts the scope from a scoped package name", () => {
-    expect(vendorScopeOfPackage("@cinatra-ai/contract-artifact")).toBe("@cinatra-ai");
+    expect(vendorScopeOfPackage("@cinatra-ai/agreement-artifact")).toBe("@cinatra-ai");
     expect(vendorScopeOfPackage("@acme/widget")).toBe("@acme");
   });
 
@@ -215,7 +215,7 @@ describe("dependencyScopePrefixesFor", () => {
   });
 
   it("deduplicates for a first-party root", () => {
-    expect(dependencyScopePrefixesFor("@cinatra-ai/blog-idea-generator-agent")).toEqual([
+    expect(dependencyScopePrefixesFor("@cinatra-ai/topic-finder-agent")).toEqual([
       `${FIRST_PARTY_PACKAGE_SCOPE}/`,
     ]);
   });

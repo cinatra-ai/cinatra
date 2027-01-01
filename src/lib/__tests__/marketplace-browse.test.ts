@@ -293,7 +293,7 @@ describe("loadPublicMarketplaceDetail", () => {
     if (!res.ok) return;
     expect(res.detail.displayName).toBe("Weather Agent");
     expect(res.detail.kindLabel).toBe("Agent");
-    expect(res.detail.cost).toBe("Open source");
+    expect(res.detail.cost).toBe("Free, Open Source");
     expect(res.detail.license).toBe("MIT");
     expect(res.detail.installCount).toBe(128);
     expect(res.detail.sdkAbiRange).toBe("^2");
@@ -301,6 +301,28 @@ describe("loadPublicMarketplaceDetail", () => {
     expect(res.detail.reviews).toHaveLength(1);
     expect(res.detail.vendor?.storeUrl).toBe("https://marketplace.cinatra.ai/store/weatherworks/");
     expect(res.detail.iconUrl).toBe("https://cdn.example/i.png");
+  });
+
+  it.each([
+    ["a free licence without a price", { text: "Free", variant: "free", license: null }, "Free"],
+    ["a paid listing", { text: "$9/mo", variant: "price", license: null }, "$9/mo"],
+    ["no commerce badge", null, null],
+    ["an unknown badge variant", { text: "Trial", variant: "trial", license: null }, null],
+    ["an empty badge variant", { text: "Trial", variant: "", license: null }, null],
+  ])("gives the price line for %s", async (_case, commerceBadge, expected) => {
+    publicDetailMock.mockResolvedValue({
+      packageName: "@vendor/weather-agent",
+      name: "@vendor/weather-agent",
+      kind: "agent",
+      currentVisibility: "public",
+      commerceBadge,
+    });
+
+    const res = await loadPublicMarketplaceDetail("@vendor/weather-agent");
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.detail.cost).toBe(expected);
   });
 
   it("forces the neutral 'Extension' label for a served 'workflow' kind — the wire kindLabel is not trusted (cinatra#1035)", async () => {
@@ -411,8 +433,7 @@ describe("loadPublicMarketplaceDetail", () => {
   it("never projects a banner: a wire bannerUrl does not reach the client-safe view (the §V modal has no banner surface)", async () => {
     // Owner-flagged invention guard (PR #995 review): the §V drawing has no
     // banner / coloured ground in the modal. `bannerUrl` stays an unused wire
-    // field (the full-page route header keeps its own path); the modal's
-    // client-safe projection must not carry it at all.
+    // field; the modal's client-safe projection must not carry it at all.
     publicDetailMock.mockResolvedValue({
       packageName: "@vendor/weather-agent",
       name: "@vendor/weather-agent",
@@ -535,5 +556,74 @@ describe("loadPublicMarketplaceDetail", () => {
     publicDetailMock.mockRejectedValue(new MarketplaceMcpError("boom", 502, ""));
     const res = await loadPublicMarketplaceDetail("@vendor/flaky-agent");
     expect(res).toEqual({ ok: false, reason: "error" });
+  });
+});
+
+describe("the license of the details window", () => {
+  it.each([
+    ["the declared license, not the badge's", { license: "MIT OR Apache-2.0" }, "MIT OR Apache-2.0"],
+    ["no license when none is declared, whatever the badge says", { license: null }, null],
+  ])("gives %s", async (_case, declared, expected) => {
+    publicDetailMock.mockResolvedValue({
+      packageName: "@vendor/weather-agent",
+      name: "@vendor/weather-agent",
+      kind: "agent",
+      currentVisibility: "public",
+      commerceBadge: { text: "Open source", variant: "oss", license: "BUSL-1.1" },
+      ...declared,
+    });
+
+    const res = await loadPublicMarketplaceDetail("@vendor/weather-agent");
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.detail.license).toBe(expected);
+  });
+});
+
+describe("the vendor's terms and privacy addresses of the details window", () => {
+  it.each([
+    ["both", "https://vendor.example/terms", "https://vendor.example/privacy"],
+    ["the terms alone", "https://vendor.example/terms", null],
+    ["the privacy policy alone", null, "https://vendor.example/privacy"],
+    ["neither", null, null],
+  ])("gives %s", async (_case, termsUrl, privacyUrl) => {
+    publicDetailMock.mockResolvedValue({
+      packageName: "@vendor/weather-agent",
+      name: "@vendor/weather-agent",
+      kind: "agent",
+      currentVisibility: "public",
+      license: null,
+      termsUrl,
+      privacyUrl,
+    });
+
+    const res = await loadPublicMarketplaceDetail("@vendor/weather-agent");
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect([res.detail.termsUrl, res.detail.privacyUrl]).toEqual([termsUrl, privacyUrl]);
+  });
+});
+
+describe("the address of a vendor's own license text in the details window", () => {
+  it.each([
+    ["the address the answer gives", "https://vendor.example/license"],
+    ["no address where the answer gives none", null],
+  ])("gives %s", async (_case, licenseUrl) => {
+    publicDetailMock.mockResolvedValue({
+      packageName: "@vendor/weather-agent",
+      name: "@vendor/weather-agent",
+      kind: "agent",
+      currentVisibility: "public",
+      license: "Acme Commercial License",
+      licenseUrl,
+    });
+
+    const res = await loadPublicMarketplaceDetail("@vendor/weather-agent");
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.detail.licenseUrl).toBe(licenseUrl);
   });
 });

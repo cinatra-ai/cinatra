@@ -2,7 +2,7 @@ import "server-only";
 import { mintAgentRunExecutionAuthority } from "@/lib/org-write/agent-run-authority-mint";
 /** Stable code carried by AgentTemplateScopeError (cinatra#2485 C) — branch on
  *  the CODE, not `instanceof`, so a refusal is recognized across bundle /
- *  module-mock boundaries (the site-level pattern `project-dispatch.ts` uses
+ *  module-mock boundaries (the site-level pattern `agent-executor.ts` uses
  *  for OBO_CEILING_DISJOINT_CODE). */
 const AGENT_TEMPLATE_SCOPE_DENIED_CODE = "AGENT_TEMPLATE_SCOPE_DENIED";
 const isScopeDenial = (err: unknown): err is { reason: string } =>
@@ -771,7 +771,7 @@ async function deliverWayflowResume(
       const { taskStateEndsExecutionLeg } = await import("./run-status");
       if (taskStateEndsExecutionLeg(task.status?.state)) {
         const { recordExecutionLegEnded } = await import("./run-transition");
-        await recordExecutionLegEnded({ runId: run.id, orgId: run.orgId, leg }, authority);
+        await recordExecutionLegEnded({ runId: run.id, orgId: run.orgId, leg, attemptGeneration: run.resetGeneration ?? 0 }, authority);
       }
     }
     return outcome;

@@ -40,8 +40,6 @@
 import { argv, env, exit } from "node:process";
 import { readFileSync, writeFileSync } from "node:fs";
 
-const RESPONSES_URL = "https://api.openai.com/v1/responses";
-
 // The restricted arm's allowlist is SUPPLIED, never hardcoded here.
 //
 // The exposed catalog is derived per turn from what the instance can serve and
@@ -145,9 +143,9 @@ function estimateCostUsd({ inputTokens, cachedInputTokens, outputTokens }, rates
   );
 }
 
-async function runTurn({ arm, prompt, request, apiKey }) {
+async function runTurn({ arm, prompt, request, apiKey, responsesUrl }) {
   const startedAt = new Date().toISOString();
-  const response = await fetch(RESPONSES_URL, {
+  const response = await fetch(responsesUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -201,6 +199,7 @@ async function main() {
         "  OPENAI_API_KEY        the provider credential",
         "  CINATRA_MCP_BEARER    a delegated chat actor token for the self-MCP server",
         "  CINATRA_MCP_URL       the publicly reachable MCP server URL",
+        "  CINATRA_MEASURE_RESPONSES_URL  the absolute HTTPS URL of the responses endpoint",
         "",
         "Usage:",
         "  node scripts/measure/mcp-allowlist-ab.mjs --confirm",
@@ -272,6 +271,12 @@ async function main() {
   const apiKey = requireEnv("OPENAI_API_KEY");
   const bearer = requireEnv("CINATRA_MCP_BEARER");
   const serverUrl = requireEnv("CINATRA_MCP_URL");
+  const responsesUrl = requireEnv("CINATRA_MEASURE_RESPONSES_URL");
+  const endpoint = URL.parse(responsesUrl);
+  if (!/^https:\/\/[^/\\\s?#]/i.test(responsesUrl) || endpoint?.protocol !== "https:" || endpoint.username || endpoint.password) {
+    console.error("Invalid CINATRA_MEASURE_RESPONSES_URL. Supply an absolute HTTPS URL without embedded credentials.");
+    exit(2);
+  }
   const system = args.get("system") ?? "You are the assistant of Cinatra, The Open Source Agentic Teams Workspace.";
 
   const rows = [];
@@ -287,7 +292,7 @@ async function main() {
           bearer,
           allowedTools,
         });
-        const row = await runTurn({ arm, prompt, request, apiKey });
+        const row = await runTurn({ arm, prompt, request, apiKey, responsesUrl });
         rows.push(row);
         console.log(
           `${arm} turn ${i + 1} "${prompt}": input=${row.usage.inputTokens} ` +

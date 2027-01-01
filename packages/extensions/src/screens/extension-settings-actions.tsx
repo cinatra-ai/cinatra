@@ -35,6 +35,7 @@ import {
 } from "../removal-failure";
 
 type ButtonVariant = ComponentProps<typeof Button>["variant"];
+export type ConfirmAction = () => void | Promise<void | { ok: false; error: string }>;
 
 /** A trigger button that is disabled-in-place with a reason tooltip. */
 export function DisabledActionButton({
@@ -89,9 +90,13 @@ export function ConfirmActionButton({
   confirmLabel: string;
   confirmVariant?: ButtonVariant;
   /** Bound server action (identity baked in); redirects on success. */
-  action: () => void | Promise<void>;
+  action: ConfirmAction;
 }) {
   const [open, setOpen] = useState(false);
+  async function handleConfirm() {
+    const result = await action();
+    if (result && result.ok === false) toast.error(result.error);
+  }
   return (
     <>
       <Button
@@ -113,7 +118,7 @@ export function ConfirmActionButton({
             <Button type="button" variant="outline" autoFocus onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <form action={action}>
+            <form action={handleConfirm}>
               <Button type="submit" variant={confirmVariant}>
                 {confirmLabel}
               </Button>

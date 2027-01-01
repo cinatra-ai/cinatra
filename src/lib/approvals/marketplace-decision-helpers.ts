@@ -3,7 +3,6 @@ import "server-only";
 import { createHttpMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-client/http-client";
 
 import { resolveMarketplaceAdminToken } from "@/lib/marketplace-credentials";
-import { enqueueCatalogSyncForApprovedSubmission } from "@/app/configuration/marketplace/submissions/catalog-sync-enqueue";
 
 import {
   classifyMarketplaceDecideError,
@@ -61,8 +60,6 @@ function unknownAction(action: string): Extract<DecideResult, { ok: false }> {
  * resolve the ADMIN credential, NOT the consumer/instance token; an absent
  * admin token FAILS CLOSED as a clean refusal). Mirrors the admin queue page
  * and `decideMarketplaceVendorApplication`.
- * On approve, enqueues the SAME single-package catalog reconcile the drill-down
- * approve action does (shared helper) so the two approve paths never diverge.
  */
 export async function decideMarketplaceSubmission(
   input: DecideInput,
@@ -87,9 +84,7 @@ export async function decideMarketplaceSubmission(
   const client = createHttpMarketplaceMcpClient({ token });
   try {
     if (action === "approve") {
-      const result = await client.extensionSubmissionApprove({ submission_id: input.rowId });
-      // Best-effort fast-freshness catalog reconcile (never rolls back approval).
-      await enqueueCatalogSyncForApprovedSubmission(result);
+      await client.extensionSubmissionApprove({ submission_id: input.rowId });
     } else {
       // reject — `reason` validated non-empty above.
       await client.extensionSubmissionReject({ submission_id: input.rowId, reason: reason ?? "" });

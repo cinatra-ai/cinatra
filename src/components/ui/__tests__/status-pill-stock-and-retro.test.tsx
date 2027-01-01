@@ -10,6 +10,8 @@
 // and ink of each state, the capsule, the 11.5px semibold label, the 10px
 // icon, the 7px dot) is a set of rules of the retro stylesheet on the stock
 // classes.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 
@@ -20,7 +22,7 @@ import { retroAdditive, retroRemap, retroRemapOn } from "./retro-stylesheet-rule
 afterEach(cleanup);
 
 const VARIANT: Record<StatusPillStatus, string> = {
-  running: "default",
+  running: "outline",
   approved: "secondary",
   hold: "outline",
   "needs-review": "outline",
@@ -60,7 +62,8 @@ const key = (status: string) => `[data-slot="status-pill"]:is([data-status="${st
 
 describe("the stock form", () => {
   it.each(STATES)("draws %s as the stock badge in its variant, with its icon before the label", (status) => {
-    const el = pill(status);
+    // Running draws the dot by default; its icon is drawn when a caller asks.
+    const el = pill(status, status === "running" ? "icon" : undefined);
     expect(el.getAttribute("data-variant")).toBe(VARIANT[status]);
     expect(el.getAttribute("data-status")).toBe(status);
     expect(el.getAttribute("data-glyph")).toBe("icon");
@@ -101,11 +104,40 @@ describe("the stock form", () => {
     expect(dot.getAttribute("aria-hidden")).toBe("true");
   });
 
+  it("draws Running as an outline pill with a primary dot and no primary fill", () => {
+    const el = pill("running");
+    expect(el.getAttribute("data-variant")).toBe("outline");
+    expect(el.getAttribute("data-glyph")).toBe("dot");
+    expect(el.querySelector("svg")).toBeNull();
+    expect(tokens(el)).toEqual(expect.arrayContaining(["border-border", "text-foreground"]));
+    expect(tokens(el)).not.toContain("bg-primary");
+    expect(tokens(el)).not.toContain("text-primary-foreground");
+    const dot = el.querySelector('[data-slot="status-pill-dot"]')!;
+    expect(tokens(dot)).toContain("bg-primary");
+    expect(tokens(dot)).not.toContain("bg-current");
+  });
+
   it("takes the label of the caller and a class of the caller", () => {
     const { container } = render(<StatusPill status="hold" className="shrink-0">Awaiting you</StatusPill>);
     const el = container.querySelector('[data-slot="status-pill"]')!;
     expect(el.textContent).toBe("Awaiting you");
     expect(tokens(el)).toContain("shrink-0");
+  });
+});
+
+describe("a plain label", () => {
+  // The design draws a label chip muted, never filled in the primary colour.
+  // The stock badge fills when a call site names no variant.
+  it.each([
+    ["src/components/nav-group.tsx", "{children}"],
+    ["src/app/configuration/environment/page.tsx", "Editable"],
+    ["src/app/design-fixtures/conformance/component-surface-fixtures.tsx", "Beta"],
+    ["src/app/design-fixtures/fixtures-core.tsx", "New"],
+  ])("is not filled in %s", (file, label) => {
+    const source = readFileSync(join(process.cwd(), file), "utf8");
+    const end = source.indexOf(`>${label}</Badge>`);
+    expect(end, `no <Badge> draws ${label}`).toBeGreaterThan(-1);
+    expect(source.slice(source.lastIndexOf("<Badge", end), end)).toContain('variant="secondary"');
   });
 });
 
@@ -122,7 +154,7 @@ describe("the retro form: the roster of the retro drawing, in the retro styleshe
   });
 
   it.each([
-    ["running", "bg-primary", "text-primary-foreground", mix("primary", 30), mix("primary", 10), "var(--primary)"],
+    ["running", "border-border", "text-foreground", mix("primary", 30), mix("primary", 10), "var(--primary)"],
     ["approved", "bg-secondary", "text-secondary-foreground", mix("success", 30), mix("success", 10), "var(--success)"],
     ["hold", "border-border", "text-foreground", mix("warning", 42), mix("warning", 16), "var(--mustard-ink)"],
     ["needs-review", "border-border", "text-foreground", mix("warning", 40), mix("warning", 15), "var(--warning)"],

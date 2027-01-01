@@ -9,7 +9,7 @@ import {
 } from "../consumes";
 
 function manifest(cinatra: Record<string, unknown>): unknown {
-  return { name: "@cinatra-ai/blog-linkedin-publish-agent", version: "0.1.0", cinatra };
+  return { name: "@example/note-publish-agent", version: "0.1.0", cinatra };
 }
 
 describe("validateConsumedPrimitiveShape", () => {
@@ -106,7 +106,7 @@ describe("parseConsumedPrimitives", () => {
 
   it("uses the package label from the manifest name in errors", () => {
     expect(() => parseConsumedPrimitives(manifest({ consumes: null }))).toThrow(
-      /@cinatra-ai\/blog-linkedin-publish-agent/,
+      /@example\/note-publish-agent/,
     );
   });
 });

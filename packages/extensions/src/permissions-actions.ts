@@ -34,6 +34,7 @@ import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 // "org" case, so malformed input could otherwise widen access rather
 // than fail closed.
 import { AgentAuthPolicySchema, isExactlyOwner } from "@cinatra-ai/agents/auth-policy";
+import { templateAdmitsRunCoOwners } from "@cinatra-ai/agents/auth-policy-types";
 
 import {
   type ExtensionKind,
@@ -142,13 +143,13 @@ function editDeniedError(kind: ExtensionKind): string {
 
 const KIND_REVALIDATE_PATHS: Record<ExtensionKind, string[]> = {
   agent_run: ["/agents"],
-  agent_template: ["/configuration/extensions"],
+  agent_template: ["/configuration/extensions/installations"],
   skill_package: ["/skills"],
   skill: ["/skills"],
   // Installed-extension-anchored kinds.
   connector: ["/connectors"],
-  artifact: ["/configuration/extensions"],
-  workflow: ["/configuration/extensions"],
+  artifact: ["/configuration/extensions/installations"],
+  workflow: ["/configuration/extensions/installations"],
   // Per-connection grants (cinatra#951) surface on the connectors screens.
   connection: ["/connectors"],
 };
@@ -456,14 +457,16 @@ export async function saveExtensionAccessPolicy(
       throw err;
     }
   } else {
-    await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
+    try {
+      await writeExtensionAccessPolicy(kind, resourceId, validatedPolicy);
+    } catch (err) {
+      if (kind !== "agent_template") throw err;
+      console.warn("[extensions/permissions-actions] Could not save agent access", resourceId);
+      return { ok: false, error: "access_not_saved" };
+    }
   }
 
-  // Per-kind post-write side effects (e.g. skill's compatibility projection
-  // back into (level, scope)). Never throws — wrapped to keep the canonical
-  // write durable. Hook failures are logged but not surfaced via this
-  // action's return; install-time callers carry their own warnings[] via
-  // the import action shape.
+  // Remaining projections (such as skill level and scope) are best-effort.
   try {
     await hooks.afterPolicyWrite?.(resourceId, validatedPolicy);
   } catch (err) {
@@ -545,7 +548,10 @@ export async function setExtensionInstaller(
   }
 
   const { setExtensionInstalledBy } = await import("./permissions-store");
-  await setExtensionInstalledBy(kind, resourceId, installedByUserId);
+  const stored = await setExtensionInstalledBy(kind, resourceId, installedByUserId);
+  if (kind === "agent_template" && !stored) {
+    return installedByUserId === null ? { ok: true } : { ok: false, error: "access_not_saved" };
+  }
 
   // Mirror to the kind-specific installer projection (e.g.
   // skill_packages.payload.installedByUserId) so readers of that projection
@@ -726,14 +732,19 @@ export async function addExtensionCoOwner(
     const run = await readAgentRunById(resourceId);
     if (run?.templateId) {
       const parentPolicy = await readExtensionAccessPolicy("agent_template", run.templateId);
-      const parentList = parentPolicy?.runListVisibility ?? (["owner"] as const);
-      if (isExactlyOwner(parentList)) {
+      if (!templateAdmitsRunCoOwners(parentPolicy)) {
         return { ok: false, error: "scope_exceeds_parent" };
       }
     }
   }
 
-  await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  if (kind === "agent_run") {
+    const { addRunOwner } = await import("@cinatra-ai/agents/store");
+    const added = await addRunOwner(resourceId, targetUserId, userId);
+    if (!added.ok) return added;
+  } else {
+    await addExtensionCoOwnerStore(kind, resourceId, targetUserId, userId);
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {
@@ -770,7 +781,13 @@ export async function removeExtensionCoOwner(
     return { ok: false, error: editDeniedError(kind) };
   }
 
-  await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  if (kind === "agent_run") {
+    const { removeRunOwner } = await import("@cinatra-ai/agents/store");
+    const removed = await removeRunOwner(resourceId, targetUserId, userId);
+    if (!removed.ok) return removed;
+  } else {
+    await removeExtensionCoOwnerStore(kind, resourceId, targetUserId);
+  }
 
   // Mirror to the kind-specific co-owner projection.
   try {

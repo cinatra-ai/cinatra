@@ -58,13 +58,12 @@ import {
 } from "./artifact-page-review-reading";
 import { ArtifactMetaLine } from "./artifact-meta-line";
 import { ReviewGateSettled } from "@cinatra-ai/agents/review-gate-states";
-import { admittedDashboardLiveAddress, readArtifactTypeGate } from "./artifact-type-read-gate";
+import { admittedRecordLiveAddress, readArtifactTypeGate } from "./artifact-type-read-gate";
 import {
   artifactDisplayTitle,
   buildArtifactDetailHeader,
 } from "./artifact-detail-header";
-import { readArtifactDisplayIdentity } from "./artifact-display-identity";
-import { loadArtifactRenderer } from "@/lib/artifacts/artifact-renderer-loader";
+import { buildMapDisplayDecision, readArtifactDisplayIdentity } from "./artifact-display-identity";
 import { resolveArtifactContentClass } from "@/lib/artifacts/artifact-content-channel";
 import { projectRecordedPageCaptureFacts } from "@/lib/artifacts/page-capture-facts-record";
 import {
@@ -284,23 +283,23 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
                 : "no-write-rights",
         );
 
-  // THE DASHBOARD'S LIVE ADDRESS (cinatra#4311). The drawing binds the display's
+  // THE RECORD'S LIVE ADDRESS (cinatra#4311, cinatra#8061). A dashboard display binds its
   // "Open live dashboard" link to `artifact.sourceUrl`, and the service fills
-  // that field from a connector reference only, so a dashboard row reads null.
-  // The type's read gate above already authorized the dashboard and answers its
+  // that field from a connector reference only, so such a row reads null.
+  // The type's read gate above already authorized the record and answers its
   // canonical path, so the display's copy of the row carries that path. Where the
-  // gate admits the dashboard but rejects its path, the live address is null and
+  // gate admits the record but rejects its path, the live address is null and
   // so is the display's copy: a record address the row may still carry is never
-  // the dashboard's address, so it does not stand in. A dashboard draws no "Open
+  // the record's address, so it does not stand in. Such a row draws no "Open
   // in source application" in the header below either; every other row keeps its
   // record's own address in both places. The gate module answers whether the
-  // row is an admitted dashboard, so this page names the pointer only where it
+  // row stands for an admitted record, so this page names the pointer only where it
   // draws it, after the dispatch below answered a floor.
-  const dashboardLive = admittedDashboardLiveAddress(typeGate);
-  const displayedArtifact: ArtifactSummary = dashboardLive
-    ? { ...artifact, sourceUrl: dashboardLive.liveAddress }
+  const recordLive = admittedRecordLiveAddress(typeGate);
+  const displayedArtifact: ArtifactSummary = recordLive
+    ? { ...artifact, sourceUrl: recordLive.liveAddress }
     : artifact;
-  const sourceApplicationHref = dashboardLive ? null : artifact.sourceUrl;
+  const sourceApplicationHref = recordLive ? null : artifact.sourceUrl;
 
   // THE REVIEW READING (cinatra#3092). Read here, past the row's own read
   // authorization and the type's own read gate above, so a reader the row is
@@ -372,12 +371,7 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
   // the slot, which awaits the same decision.
   const buildMapDecision =
     mount.kind === "build-map"
-      ? loadArtifactRenderer({
-          generatedKey: mount.generatedKey,
-          packageName: mount.packageName,
-          slot: mount.slot,
-          expectedPropsApiVersion: rendererProps.propsApiVersion,
-        })
+      ? buildMapDisplayDecision(mount, rendererProps.propsApiVersion)
       : null;
 
   // THE IDENTITY LINE NAMES THE RENDERER THAT DREW THE ROW, where that display
@@ -440,8 +434,8 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
         // on all twenty-two artifact frames. "Open in source application" is not
         // one: it is where a connector-referenced row came FROM, not its bytes.
         // It reads the row's record address (a connector reference), never the
-        // display's copy, which carries a dashboard's live address, and a
-        // dashboard row draws none (cinatra#4311).
+        // display's copy, which carries the record's live address, and such a
+        // row draws none (cinatra#4311).
         actions={
           sourceApplicationHref ? (
             <Button asChild variant="outline">

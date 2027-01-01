@@ -53,7 +53,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
   verifyRunExecutedSource: h.verifyRunExecutedSource,
   isRunExecutedSourceCurrent: async () => true,
   readRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
-  readTrustedOptionalStepToolLimit: () => ({ kind: "undeclared" }),
+  readTrustedOptionalModelStep: () => false,
   readCurrentRunStepToolPolicy: async () => ({ source: "bound-source-under-test" }),
   assertRunStepToolAllowed: () => ({ kind: "undeclared" }),
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
@@ -290,6 +290,41 @@ describe("a run anchored to a scope: objects_save and objects_save_many write al
       ["user", "user-1"],
       ["user", "user-1"],
     ]);
+  });
+});
+
+describe("the origin a flow step saves under (cinatra#6464)", () => {
+  const sources = () => h.upsert.mock.calls.map((c) => (c[0] as { upsertInput: { source: unknown } }).upsertInput.source);
+
+  it("stores the row as written by the agent, through either tool, and leaves the source of the call as it was", async () => {
+    expect((await POST(saveOne({ key: "a" }))).status).toBe(200);
+    expect((await POST(saveMany([{ key: "b" }]))).status).toBe(200);
+    expect(sources()).toEqual(["agent", "agent"]);
+    // Authorization and audit read this one: how the call came in.
+    expect(h.handlerActors.map((a) => a.source)).toEqual(["a2a", "a2a"]);
+  });
+
+  it("takes no origin from the call: not from the input, the record or the body", async () => {
+    const forged = { source: "worker", storedSource: "worker" };
+    const send = (extraInput: Record<string, unknown>) => POST(new Request("http://localhost:3000/api/agents/passthrough", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-cinatra-a2a-context-id": CTX, ...sourceHeaders() },
+      body: JSON.stringify({
+        tool: "objects_save",
+        input: { typeHint: TYPE, rawData: { key: "a", ...forged }, ...extraInput },
+        agent_run_id: RUN.id,
+        ...forged,
+        actor: forged,
+      }),
+    }));
+    // Fields of the record and of the body name no origin.
+    expect((await send({})).status).toBe(200);
+    expect(sources()).toEqual(["agent"]);
+    // The save takes no field of that name: the call is refused, nothing is written.
+    for (const extra of [{ source: "worker" }, { storedSource: "worker" }, { actor: forged }]) {
+      expect((await send(extra)).status).toBe(500);
+    }
+    expect(sources()).toEqual(["agent"]);
   });
 });
 

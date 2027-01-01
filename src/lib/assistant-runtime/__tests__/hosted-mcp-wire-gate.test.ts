@@ -176,7 +176,10 @@ import { getLlmProviderAdapterSurface } from "@/lib/llm-provider-surfaces";
 // the matrix is the declarations the provider connectors ship (generated map).
 import { generatedLlmProviderDeclarationEntries } from "../../../../packages/agents/src/__tests__/helpers/activated-llm-provider-declarations";
 import { coreDelegatedChatAdmittedNames } from "@cinatra-ai/mcp-server/core-delegated-chat-surface";
-import { delegatedWidgetAllowedToolNames } from "@cinatra-ai/mcp-server/delegated-widget-tool-policy";
+import {
+  DELEGATED_WIDGET_NAMED_AGENT_START,
+  delegatedWidgetAllowedToolNames,
+} from "@cinatra-ai/mcp-server/delegated-widget-tool-policy";
 // The connectors' REAL adapter factories. Imported by path (the packages'
 // `exports` maps do not publish the adapter module) — this file is a test, so
 // the core→extension import ban's `__tests__` exemption applies.
@@ -823,37 +826,180 @@ describe("Gemini — conversation-only, with NO tools block on the wire", () => 
   });
 
   it("the request carries NO top-level tools key (asserted, not silently passing)", async () => {
-    const send = vi.fn();
-    await runAssistantTurn(
-      buildCinatraAssistantRuntimeConfig(),
-      turnArgs(send, surfaces()[0]),
-    );
+    const llm = await import("@cinatra-ai/llm");
+    for (const surface of surfaces()) {
+      vi.clearAllMocks();
+      captured.length = 0;
+      const send = vi.fn();
+      await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(send, surface));
 
-    const errorFrames = send.mock.calls.filter((c) => c[0] === "error");
-    expect(errorFrames, `unexpected error frame: ${JSON.stringify(errorFrames)}`).toEqual([]);
-    expect(captured.length, "no provider request reached the wire").toBeGreaterThan(0);
+      const errorFrames = send.mock.calls.filter((c) => c[0] === "error");
+      expect(errorFrames, `${surface.id}: unexpected error frame: ${JSON.stringify(errorFrames)}`).toEqual([]);
+      expect(llm.stream, surface.id).toHaveBeenCalled();
+      expect(vi.mocked(llm.stream).mock.calls[0][0], surface.id).toMatchObject({ tools: [] });
+      expect(captured.length, `${surface.id}: no provider request reached the wire`).toBeGreaterThan(0);
 
-    const body = captured[0].body;
-    expect(captured[0].url).toContain("streamGenerateContent");
-    // The degraded shape is ABSENCE, not an empty container: a
-    // `"tools":[{"functionDeclarations":[]}]` block is a real defect
-    // (cinatra#2776 item 4) and fails here.
-    expect(Object.keys(body)).not.toContain("tools");
-    expect(JSON.stringify(body)).not.toContain("functionDeclarations");
+      const body = captured[0].body;
+      expect(captured[0].url, surface.id).toContain("streamGenerateContent");
+      // The degraded shape is ABSENCE, not an empty container: a
+      // `"tools":[{"functionDeclarations":[]}]` block is a real defect
+      // (cinatra#2776 item 4) and fails here.
+      expect(Object.keys(body), surface.id).not.toContain("tools");
+      expect(JSON.stringify(body), surface.id).not.toContain("functionDeclarations");
+    }
   });
 
   it("Gemini is never handed the self-MCP toolbox nor the native_mcp requirement", async () => {
-    const send = vi.fn();
     const llm = await import("@cinatra-ai/llm");
-    await runAssistantTurn(
-      buildCinatraAssistantRuntimeConfig(),
-      turnArgs(send, surfaces()[0]),
-    );
-    expect(vi.mocked(llm.buildLlmMcpServerToolForChat)).not.toHaveBeenCalled();
-    const streamInput = vi.mocked(llm.stream).mock.calls[0][0] as Record<string, unknown>;
-    expect("capabilityRequired" in streamInput).toBe(false);
-    expect(streamInput.tools).toEqual([]);
+    for (const surface of surfaces()) {
+      vi.clearAllMocks();
+      captured.length = 0;
+      await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(vi.fn(), surface));
+
+      expect(llm.stream, surface.id).toHaveBeenCalled();
+      expect(llm.buildLlmMcpServerToolForChat, surface.id).not.toHaveBeenCalled();
+      expect(llm.buildLlmMcpServerToolForWidget, surface.id).not.toHaveBeenCalled();
+      const streamInput = vi.mocked(llm.stream).mock.calls[0][0] as Record<string, unknown>;
+      expect("capabilityRequired" in streamInput, surface.id).toBe(false);
+      expect(streamInput.tools, surface.id).toEqual([]);
+    }
   });
+});
+
+describe("a tool call the provider runs itself is reported to the host (cinatra#7642)", () => {
+  const id = "mcp_7642";
+  type Recording = { name: string; args: string; result: string };
+  const chat = {
+    name: "agent_run",
+    args: JSON.stringify({ agentId: "agent-7642" }),
+    result: '{"runId":"run-7642"}',
+  };
+  const widget = {
+    name: DELEGATED_WIDGET_NAMED_AGENT_START,
+    args: JSON.stringify({ packageName: "@example/draft-writer-agent", inputParams: "{}" }),
+    result: JSON.stringify({ ok: true, runId: "run-7642", status: "queued" }),
+  };
+  const event = (type: string, data = {}) =>
+    `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+
+  const cases = [
+    {
+      provider: "openai",
+      model: "gpt-5.5",
+      createAdapter: async () => createOpenAIProviderAdapter({ apiKey: "sk-wire-gate-test" }),
+      answer: ({ name, args, result }: Recording) => sse([
+        event("response.created", {
+          response: { id: "resp_7642", object: "response", status: "in_progress", output: [] },
+        }),
+        event("response.completed", {
+          response: {
+            id: "resp_7642", object: "response", status: "completed", model: "gpt-5.5",
+            output: [
+              { type: "mcp_call", id, name, server_label: "cinatra", arguments: args, output: result },
+              {
+                type: "message", role: "assistant", phase: "final_answer",
+                content: [{ type: "output_text", text: "ok", annotations: [] }],
+              },
+            ],
+            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+          },
+        }),
+      ]),
+    },
+    {
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      createAdapter: async () =>
+        createAnthropicProviderAdapter({ apiKey: "sk-ant-wire-gate", mcpMode: "native" } as never),
+      answer: ({ name, args, result }: Recording) => sse([
+        event("message_start", {
+          message: {
+            id: "msg_7642", type: "message", role: "assistant", model: "claude-sonnet-4-6",
+            content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
+          },
+        }),
+        event("content_block_start", {
+          index: 0, content_block: { type: "mcp_tool_use", id, name, server_name: "cinatra", input: {} },
+        }),
+        event("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: args } }),
+        event("content_block_stop", { index: 0 }),
+        event("content_block_start", {
+          index: 1,
+          content_block: {
+            type: "mcp_tool_result", tool_use_id: id, is_error: false,
+            content: [{ type: "text", text: result }],
+          },
+        }),
+        event("content_block_stop", { index: 1 }),
+        event("content_block_start", { index: 2, content_block: { type: "text", text: "" } }),
+        event("content_block_delta", { index: 2, delta: { type: "text_delta", text: "ok" } }),
+        event("content_block_stop", { index: 2 }),
+        event("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }),
+        event("message_stop"),
+      ]),
+    },
+    {
+      provider: "gemini",
+      model: "gemini-3.5-flash",
+      createAdapter: async () => createGeminiProviderAdapter("gemini-wire-gate"),
+      limit: "Native MCP is unsupported, so Gemini receives no reference and runs no self-MCP tool (cinatra#1717).",
+    },
+  ] as const;
+
+  // red-first-pin: every declared provider has a recorded answer or an unsupported native MCP limit
+  it("every declared provider has a recorded answer or an unsupported native MCP limit", () => {
+    expect(cases.map((c) => c.provider).sort()).toEqual(Object.keys(CONNECTOR_DECLARATIONS).sort());
+    for (const c of cases) {
+      if ("limit" in c) {
+        expect(CONNECTOR_DECLARATIONS[c.provider].capabilities.native_mcp.status, c.limit).toBe("unsupported");
+      }
+    }
+  });
+
+  for (const c of cases) {
+    const install = (answer: () => Response) => {
+      state.provider = c.provider;
+      state.defaultModel = c.model;
+      registerAdapterSurface(c.provider, c.createAdapter);
+      responder = answer;
+    };
+
+    if ("limit" in c) {
+      // red-first-pin: gemini receives no MCP tool
+      it(`${c.provider} receives no MCP tool`, async () => {
+        install(geminiSse);
+        const llm = await import("@cinatra-ai/llm");
+        for (const surface of surfaces()) {
+          vi.clearAllMocks();
+          captured.length = 0;
+          await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(vi.fn(), surface));
+          expect(llm.stream, surface.id).toHaveBeenCalled();
+          expect(vi.mocked(llm.stream).mock.calls[0][0], surface.id).toMatchObject({ tools: [] });
+        }
+      });
+      continue;
+    }
+
+    // red-first-pin: openai reports the self-MCP call and result on chat and widget
+    it(`${c.provider} reports the self-MCP call and result on chat and widget`, async () => {
+      for (const surface of surfaces()) {
+        const recording = surface.id === "browser chat" ? chat : widget;
+        const { name, result } = recording;
+        expect(surface.allowed, surface.id).toContain(name);
+        install(() => c.answer(recording));
+        const send = vi.fn();
+        await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), turnArgs(send, surface));
+        const frames = send.mock.calls.filter(([type]) =>
+          type === "tool_call" || type === "tool_result" || type === "error",
+        );
+        const call = { id, name, serverLabel: "cinatra" };
+        expect.soft(frames, surface.id).toEqual([
+          ["tool_call", expect.objectContaining(call)],
+          ["tool_result", expect.objectContaining({ ...call, result })],
+        ]);
+      }
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -962,6 +1108,7 @@ async function mintRealChatBearerAt(instant: string): Promise<string> {
       userId: "u-wire-gate",
       orgId: "org-wire-gate",
       platformRole: "member",
+      assistant: "cinatra",
     })}`;
   } finally {
     vi.useRealTimers();
@@ -1001,6 +1148,11 @@ describe("prefix stability (GATED — cinatra#2771 lever 2)", () => {
     expect(captured.length, "no provider request reached the wire").toBeGreaterThan(0);
     return cacheablePrefixProjection(captured[0].body);
   }
+
+  it("the bearer of the prefix names the assistant that answers (cinatra#7915)", async () => {
+    const [, claims] = (await mintRealChatBearerAt(MINT_T0)).split(".");
+    expect(JSON.parse(Buffer.from(claims, "base64url").toString("utf8")).asst).toBe("cinatra");
+  });
 
   it("the cacheable projection is BYTE-IDENTICAL across two turns 90 s apart", async () => {
     const first = await projectionForTurnMintedAt(MINT_T0);

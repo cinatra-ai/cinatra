@@ -510,8 +510,8 @@
      "testName": "THE CONFORMANCE CLAUSE: no lifecycle interaction kind appears on a broker surface"
     },
     {
-     "file": "src/lib/lifecycle/__tests__/lifecycle-surface-matrix-conformance.test.ts",
-     "testName": "BY CONSTRUCTION: neither carrier-run creation site sets humanPresent"
+     "file": "packages/agents/src/__tests__/recommendation-hold.test.ts",
+     "testName": "a run without a person is refused before anything that leads to a hold"
     },
     {
      "file": "src/lib/lifecycle/__tests__/lifecycle-surface-matrix-conformance.test.ts",
@@ -519,7 +519,7 @@
     },
     {
      "file": "src/lib/lifecycle/__tests__/lifecycle-surface-matrix-conformance.test.ts",
-     "testName": "a widget delegation reaches its OWN content-editor primitive, the read-only pulls, the ONE lent action and the fill, and nothing else"
+     "testName": "a widget delegation reaches the read-only pulls, the ONE lent action, the ONE named agent start and the fill, and nothing else"
     }
    ],
    "unitProofs": [

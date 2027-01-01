@@ -7,10 +7,8 @@ import "server-only";
 //   - cinatra.extension_co_owners
 //   - cinatra.extension_access_policy
 //
-// All call sites pass (resource_kind, resource_id) — there are no per-kind
-// SQL helpers here. Per-kind concerns (cross-resource auth, compat
-// projections, resource-existence checks) live in
-// `./permissions-kind-hooks.ts` so the storage layer stays thin.
+// Agent template saves and installs delegate to the agent store so the
+// template column and the permissions row share a transaction.
 // ---------------------------------------------------------------------------
 
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
@@ -21,7 +19,7 @@ import { getPostgresConnectionString, postgresSchema } from "@/lib/database";
 // server-only enforcement graph (authz, mcp-server) across the package
 // boundary. This module needs the schema solely to coerce a stored scalar
 // visibility field to a non-empty array on read.
-import { AgentAuthPolicySchema, type AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy-types";
+import { parseStoredAccessPolicy, type AgentAuthPolicy, type AgentInstallPlace } from "@cinatra-ai/agents/auth-policy-types";
 
 import type { ExtensionKind } from "./permissions-kind-hooks";
 
@@ -123,39 +121,10 @@ export async function readExtensionAccessPolicies(
   });
   type Row = { resource_id: string; policy: AgentAuthPolicy | string };
   for (const r of (result?.rows ?? []) as Row[]) {
-    let raw: unknown;
-    if (typeof r.policy === "string") {
-      try {
-        raw = JSON.parse(r.policy);
-      } catch {
-        raw = null;
-      }
-    } else {
-      raw = r.policy;
-    }
-    if (raw == null) continue;
-    // Multi-scope W1: coerce stored SCALAR visibility fields to non-empty
-    // arrays on read via the canonical schema (its z.union transform). Legacy
-    // rows persisted one token per field; without this a downstream `field[0]`
-    // read would index into the string. A schema-invalid row is treated as
-    // absent (fail-closed — the caller applies the kind's default).
-    const parsed = AgentAuthPolicySchema.safeParse(raw);
-    if (!parsed.success) continue;
-    // SEED-PROVENANCE MARKER (cinatra#3408). The connect-time grant seed
-    // (`registerSavedConnectionIdentity`) stores `seededDefault: true` inside
-    // the policy jsonb so a share surface can tell an UNTOUCHED seed from an
-    // explicit owner save. The canonical schema is a `z.object`, so its parse
-    // strips every key it does not name — the marker with them, which left no
-    // reader able to see an untouched seed (the Sharing tab's recommending
-    // connector drew no line and no pre-selected scope). Re-attach the marker
-    // the stored row actually carried, and ONLY that: never synthesized, only
-    // the literal `true`, so an explicitly saved policy (the save's own zod
-    // parse strips the marker durably) stays unmarked.
-    const seeded = (raw as { seededDefault?: unknown }).seededDefault === true;
-    const policy: AgentAuthPolicy & { seededDefault?: true } = seeded
-      ? { ...parsed.data, seededDefault: true }
-      : parsed.data;
-    out.set(r.resource_id, policy);
+    // Multi-scope W1: the schema turns a legacy one-token field into a list. A row it
+    // refuses is treated as absent (fail-closed: the caller applies the kind's default).
+    const policy = parseStoredAccessPolicy(r.policy);
+    if (policy) out.set(r.resource_id, policy);
   }
   return out;
 }
@@ -192,6 +161,10 @@ export async function writeExtensionAccessPolicy(
   policy: AgentAuthPolicy,
   installedByUserId?: string | null,
 ): Promise<void> {
+  if (resourceKind === "agent_template") {
+    const { writeAgentTemplateAccessPolicy } = await import("@cinatra-ai/agents/store");
+    return writeAgentTemplateAccessPolicy(resourceId, policy, postgresSchema, installedByUserId);
+  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   // ON CONFLICT DO UPDATE so save-flow is upsert. installed_by_user_id is
@@ -255,7 +228,7 @@ export async function seedExtensionAccessPolicyIfAbsent(
 /**
  * Atomically write the canonical install-time access for a resource: the
  * access policy (+ installer pointer) and any seed co-owners in ONE
- * transaction (BEGIN/COMMIT/ROLLBACK via runPostgresQueriesSync). Either every
+ * transaction, including the template column for agents. Either every
  * canonical row lands or none do — no partially-configured access after a
  * mid-write failure. Legacy projection hooks (best-effort) run separately by
  * the caller; they are not part of this atomic unit.
@@ -266,8 +239,13 @@ export async function writeExtensionInstallAccessAtomic(args: {
   policy: AgentAuthPolicy;
   installedByUserId: string | null;
   coOwners: Array<{ userId: string; grantedBy: string }>;
+  installedFor?: AgentInstallPlace;
 }): Promise<void> {
-  const { resourceKind, resourceId, policy, installedByUserId, coOwners } = args;
+  const { resourceKind, resourceId, policy, installedByUserId, coOwners, installedFor } = args;
+  if (resourceKind === "agent_template") {
+    const { writeAgentTemplateAccessPolicy } = await import("@cinatra-ai/agents/store");
+    return writeAgentTemplateAccessPolicy(resourceId, policy, postgresSchema, installedByUserId, coOwners, installedFor);
+  }
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
   const schemaQ = schema.replaceAll('"', '""');
@@ -300,38 +278,39 @@ export async function setExtensionInstalledBy(
   resourceKind: ExtensionKind,
   resourceId: string,
   installedByUserId: string | null,
-): Promise<void> {
+): Promise<boolean> {
   const connectionString = getPostgresConnectionString();
-  const schema = postgresSchema;
-  // If no policy row exists yet, seed one with a permissive default so the
-  // install_by pointer has somewhere to land. The default is "owner"
-  // visibility + sharing enabled — same defaults the loader applies for
-  // resources without a stored policy.
-  // Multi-scope W1: seed the default in array form (all writes are arrays).
-  const defaultPolicy = JSON.stringify({
-    runListVisibility: ["owner"],
-    runDataVisibility: ["owner"],
-    runExecuteVisibility: ["owner"],
-    allowRunSharing: true,
-  });
-  runPostgresQueriesSync({
-    connectionString,
-    queries: [
-      {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_access_policy"
+  const table = `"${postgresSchema.replaceAll('"', '""')}"."extension_access_policy"`;
+  // Only a policy save or install can create both agent policy records together.
+  const query = resourceKind === "agent_template"
+    ? {
+        text: `UPDATE ${table} SET installed_by_user_id = $3
+               WHERE resource_kind = $1 AND resource_id = $2`,
+        values: [resourceKind, resourceId, installedByUserId],
+      }
+    : {
+        text: `INSERT INTO ${table}
                  (resource_kind, resource_id, policy, installed_by_user_id, updated_at)
                VALUES ($1, $2, $3::jsonb, $4, now())
                ON CONFLICT (resource_kind, resource_id) DO UPDATE
                  SET installed_by_user_id = EXCLUDED.installed_by_user_id,
                      updated_at = now()`,
-        values: [resourceKind, resourceId, defaultPolicy, installedByUserId],
-      },
-    ],
-  });
+        values: [resourceKind, resourceId, JSON.stringify({
+          runListVisibility: ["owner"],
+          runDataVisibility: ["owner"],
+          runExecuteVisibility: ["owner"],
+          allowRunSharing: true,
+        }), installedByUserId],
+      };
+  const [result] = runPostgresQueriesSync({ connectionString, queries: [query] });
+  return result.rowCount > 0;
 }
 
+/** The kinds other than a run. Its owners change under its lock: `store-run-owners.ts` of the agents. */
+type OtherKind = Exclude<ExtensionKind, "agent_run">;
+
 export async function addExtensionCoOwner(
-  resourceKind: ExtensionKind,
+  resourceKind: OtherKind,
   resourceId: string,
   userId: string,
   grantedBy: string,
@@ -353,7 +332,7 @@ export async function addExtensionCoOwner(
 }
 
 export async function removeExtensionCoOwner(
-  resourceKind: ExtensionKind,
+  resourceKind: OtherKind,
   resourceId: string,
   userId: string,
 ): Promise<void> {

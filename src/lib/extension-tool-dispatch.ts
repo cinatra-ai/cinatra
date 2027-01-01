@@ -96,8 +96,9 @@ export type ExtensionToolClock = { now(): Date };
  * any other kind is refused.
  *
  * THE READ ADMITS BY PROVENANCE, NEVER BY TYPE. `read({ objectId })` answers
- * `{ objectId, type, data }` only for an object of the run's own organisation
- * whose run is the bound run or an ancestor of it through the parent-run link.
+ * `{ objectId, type, version, data }` only for an object of the run's own organisation
+ * whose run is the bound run or an ancestor of it through the parent-run link,
+ * or the run that started it when the bound run's inputs name the object by id.
  * A missing object, an object outside that lineage and an object of another
  * organisation are refused in one and the same sentence, so no answer says
  * whether an object exists; an object larger than the artifact content cap is

@@ -36,7 +36,7 @@ import { publishCallAllowed } from "../publish-decision-actions";
 
 const RUN = { id: "run-1", templateId: "tmpl-1" };
 const ENDED = (release: () => Promise<void>) => { void release(); };
-const RELEASED = { id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", status: "released", runGeneration: 0 };
+const RELEASED = { id: "d1", orgId: "org-1", runId: "run-1", nodeId: "publish", declaredRows: [], status: "released", runGeneration: 0 };
 const APPROVED_REVIEW = { id: "gate-1", status: "resolved", disposition: "approve", createdAt: new Date("2026-11-01T00:00:00Z"),
   runGeneration: 0, fingerprint: "e".repeat(64), resolvedBy: "user-reviewer", successorGateId: null };
 const reviewSeam = { listReviews: vi.fn(), hasPendingProducedReview: vi.fn() };
