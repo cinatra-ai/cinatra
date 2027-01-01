@@ -42,6 +42,8 @@ import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slo
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
 import { visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
+import { iterFlowComponents } from "./agent-flow-graph.mjs";
+import { scanAgentRunIdPropagation, scanApiNodePlaceholderInputsParity, scanEndNodeOutputSources, scanForFloatPropertyIntegerDefault, scanForJsTernaryPlaceholders } from "./agent-flow-runtime.mjs";
 import { flowStructureFindings } from "./agent-flow-structure.mjs";
 import { itemRowFaults, listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
@@ -410,15 +412,23 @@ export const RULE_DAYS = Object.freeze({
     "flow.model-step-without-model",
     "flow.model-step-without-toolboxes",
     "flow.node-listed-twice",
+    "flow.number-default-whole",
     "flow.old-field",
+    "flow.placeholder-condition-form",
     "flow.publish-item-not-filled",
     "flow.publish-item-not-sent",
     "flow.reference-without-target",
     "flow.start-step-not-one",
+    "flow.step-inputs-not-as-used",
     "flow.step-tools-invalid",
+    "manifest.agent-assistant-without-oas",
     "manifest.skill-file-at-another-place",
     "manifest.skill-more-than-one",
     "manifest.skill-not-in-package",
+  ],
+  "2027-01-01": [
+    "flow.output-without-source",
+    "flow.run-id-not-supplied",
   ],
 });
 
@@ -534,7 +544,12 @@ export function connectorConnectionProblems(declaration, ownName) {
 // A category's name is an opaque key: a lower-case letter first, then lower-case
 // letters and digits in groups joined by one hyphen. No list of names stands anywhere in core.
 const CATEGORY_NAME_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
-const CATEGORY_KEYS = Object.freeze(["is", "label", "needsProvider", "provides"]);
+const CATEGORY_KEYS = Object.freeze(["is", "label", "needsProvider", "providers", "provides"]);
+const PROVIDER_KEYS = Object.freeze(["capability", "functions"]);
+// A provider's function is a method of the object the connector registers, so its
+// name is what JavaScript accepts as a method name: a letter of any alphabet, and
+// also a reserved word such as `delete`.
+const PROVIDER_FUNCTION_RE = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
 const CATEGORY_NAME_FORM = "a lower-case letter first, then lower-case letters and digits, with single hyphens between them";
 
 /**
@@ -545,7 +560,7 @@ const CATEGORY_NAME_FORM = "a lower-case letter first, then lower-case letters a
  */
 function connectorCategoryProblems(category) {
   if (category === null || typeof category !== "object" || Array.isArray(category)) {
-    return [`cinatra.category must be an object, such as { "is": "example", "label": "Example" } or { "provides": ["example"] }; it is ${JSON.stringify(category)}.`];
+    return [`cinatra.category must be an object, such as { "is": "example", "label": "Example", "needsProvider": false } or { "provides": ["example"] }; it is ${JSON.stringify(category)}.`];
   }
   const block = /** @type {Record<string, unknown>} */ (category);
   /** @param {string} key */
@@ -571,8 +586,13 @@ function connectorCategoryProblems(category) {
     if (has("needsProvider") && typeof block.needsProvider !== "boolean") {
       problems.push(`cinatra.category.needsProvider must be true or false; it is ${JSON.stringify(block.needsProvider)}.`);
     }
+    if (block.needsProvider === false) {
+      if (has("providers")) problems.push('Leave out cinatra.category.providers when "needsProvider" is false.');
+    } else {
+      problems.push(...categoryProvidersProblems(block.providers));
+    }
   } else {
-    for (const key of ["label", "needsProvider"]) {
+    for (const key of ["label", "needsProvider", "providers"]) {
       if (has(key)) problems.push(`cinatra.category.${key} belongs to a category connector; write it only beside "is".`);
     }
   }
@@ -588,6 +608,28 @@ function connectorCategoryProblems(category) {
         problems.push(`A connector cannot be the category connector and a provider of the same category; take ${JSON.stringify(block.is)} out of cinatra.category.is or out of cinatra.category.provides.`);
       }
     }
+  }
+  return problems;
+}
+
+/** @param {unknown} providers */
+function categoryProvidersProblems(providers) {
+  if (providers === null || typeof providers !== "object" || Array.isArray(providers)) {
+    return [`cinatra.category.providers must be an object, such as { "capability": "example-provider", "functions": ["findItem"] }; it is ${JSON.stringify(providers)}.`];
+  }
+  const { capability, functions } = /** @type {Record<string, unknown>} */ (providers);
+  const problems = [];
+  const unknown = Object.keys(providers).filter((key) => !PROVIDER_KEYS.includes(key));
+  if (unknown.length > 0) {
+    problems.push(`cinatra.category.providers may only declare ${PROVIDER_KEYS.join(", ")}; unexpected: ${unknown.join(", ")}.`);
+  }
+  if (typeof capability !== "string" || !/^\S+$/.test(capability)) {
+    problems.push(`cinatra.category.providers.capability must be a non-empty string without whitespace, such as "example-provider"; it is ${JSON.stringify(capability)}.`);
+  }
+  if (!Array.isArray(functions) || functions.length === 0 || !functions.every((name) => typeof name === "string" && PROVIDER_FUNCTION_RE.test(name))) {
+    problems.push(`cinatra.category.providers.functions must be a list of at least one plain JavaScript function name, such as ["findItem", "saveItem"]; it is ${JSON.stringify(functions)}.`);
+  } else if (new Set(functions).size !== functions.length) {
+    problems.push(`cinatra.category.providers.functions must name each function once; it is ${JSON.stringify(functions)}.`);
   }
   return problems;
 }
@@ -1291,12 +1333,13 @@ export const FINISHED_PACKAGE_RULES = Object.freeze({
   pathTooLong: "files.path-too-long",
 });
 
-/** The rules of ./agent-manifest.mjs. */
+/** What an installation asks of the manifest of an agent (./agent-manifest.mjs), and of its flow file beside an assistant declaration (`checkAgentManifest`). */
 export const AGENT_MANIFEST_RULES = Object.freeze({
   field: "manifest.agent-field-invalid",
   libraries: "manifest.agent-top-level-dependencies",
   entrypoint: "manifest.agent-entrypoint",
   graph: "manifest.agent-graph-not-in-package",
+  assistantWithoutOas: "manifest.agent-assistant-without-oas",
 });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
@@ -1890,7 +1933,7 @@ export function programFileInAgentFindings(pkg, shipped) {
  * The rules of a flow document, by the code the app shows: those it refuses at an installation
  * (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs) and those it refuses only
  * where an agent is written (./agent-flow-structure.mjs, some of whose faults the compile at an
- * installation refuses too, and ./agent-flow-model-steps.mjs).
+ * installation refuses too, ./agent-flow-model-steps.mjs and ./agent-flow-runtime.mjs).
  */
 export const AGENT_FLOW_RULES = Object.freeze({
   "legacy_field": "flow.old-field",
@@ -1900,6 +1943,11 @@ export const AGENT_FLOW_RULES = Object.freeze({
   "start_node_count": "flow.start-step-not-one",
   "end_node_count": "flow.end-step-not-one",
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-001": "flow.step-inputs-not-as-used",
+  "OAS-RUNTIME-002": "flow.placeholder-condition-form",
+  "OAS-RUNTIME-003": "flow.number-default-whole",
+  "OAS-RUNTIME-004": "flow.run-id-not-supplied",
+  "OAS-RUNTIME-005": "flow.output-without-source",
   "OAS-RUNTIME-006": "flow.model-step-without-model",
   "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
   "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
@@ -1949,9 +1997,17 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     ];
     const whereWritten = [
       ...flowStructureFindings(document, LISTED_FLOW_FAULTS, LISTED_FLOW_TEXT).map((f) => ({ ...f, message: cutText(f.message), location: cutText(f.location) })),
+      ...scanForJsTernaryPlaceholders(document),
+      ...scanForFloatPropertyIntegerDefault(document),
       ...scanForCinatraLlmInSource(document),
       ...scanForToolboxIdsInSource(document),
       ...scanForStepToolDeclarations(document),
+      // These three read one flow at a time: the root flow and each flow inside it.
+      ...[...iterFlowComponents(document)].flatMap((flow) => [
+        ...scanApiNodePlaceholderInputsParity(flow),
+        ...scanAgentRunIdPropagation(flow),
+        ...scanEndNodeOutputSources(flow),
+      ]),
     ];
     const refused = [
       ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),
@@ -5588,7 +5644,7 @@ function checkWebhooksDeclaration(pkg) {
 //   - A published cinatra/oas.json must parse (the materializer refuses a
 //     tarball without it: packages/agents/src/materialize-agent-package.ts; the
 //     install compiles it). One in the checkout that is not published is
-//     reported as such unless the package is a valid published assistant.
+//     reported as such; beside an assistant declaration, by the warning below.
 //   - A published old cinatra/agent.json or root agent.json without a published
 //     cinatra/oas.json fails with the file to move. An old file that is not
 //     published is ignored: the product never sees it.
@@ -5604,6 +5660,15 @@ function checkWebhooksDeclaration(pkg) {
 //     with one exception: when it parses and declares an assistant block, it
 //     fails as unpublished, because its author meant an assistant the product
 //     would never see. An unpublished config that does not parse is ignored.
+//   - No install road makes an agent of such a package today: an upload and a
+//     repository refuse it (`resolveSuppliedPackageTree`,
+//     packages/extension-types/src/index.ts), and an install from the registry
+//     compiles cinatra/oas.json (`buildAgentTemplateInstallSeed`,
+//     packages/agents/src/build-agent-template-seed.ts). So an assistant with no
+//     published cinatra/oas.json gets a warning here and an error in a
+//     submission (./run-findings.mjs). The gate of an installation lists the
+//     warning and refuses nothing for it. The rule goes, or narrows, when the
+//     installation learns the form (cinatra#1876).
 // Not checked here: the platform-scope rule (an assistant installs only at
 // platform scope) is a property of the install request, not of the package; the
 // install gate (assertAssistantInstallConstraints) enforces it.
@@ -5725,9 +5790,10 @@ function checkAgentManifest(tree, pkg) {
       ...config.findings,
     ];
   }
-  // A config-only assistant (clean when valid and published), or a config that
-  // does not parse: its own findings.
-  if (config.assistant || config.findings.length > 0) return config.findings;
+  // An assistant with no flow file: the findings of its config, and what an
+  // installation does with it. A config that does not parse: its own findings.
+  if (config.assistant) return [...config.findings, assistantWithoutOas(tree, published)];
+  if (config.findings.length > 0) return config.findings;
   if (tree.exists(oasRel)) {
     return [
       {
@@ -5743,9 +5809,24 @@ function checkAgentManifest(tree, pkg) {
     {
       rule: "manifest.agent-missing-oas",
       file: oasRel,
-      detail: "agent extensions must ship cinatra/oas.json, the agent's one definition file, or declare an assistant in cinatra/config.json.",
+      detail: "agent extensions must ship cinatra/oas.json, the agent's one definition file: no installation takes an agent without it.",
     },
   ];
+}
+
+// A warning, so the repository of an assistant stays green until the installation
+// takes the form; a submission refuses it (REFUSED_IN_A_RUN, ./run-findings.mjs).
+function assistantWithoutOas(tree, published) {
+  const file = "cinatra/oas.json";
+  const unpublished = tree.exists(file)
+    ? ` The file is there but is not published${notPublishedHow(published.viaDryRun, published.shippedBy)}; add "cinatra" to package.json "files" and make sure no .npmignore excludes it.`
+    : "";
+  return {
+    rule: AGENT_MANIFEST_RULES.assistantWithoutOas,
+    file,
+    severity: "advisory",
+    detail: `cannot be installed: the package holds no cinatra/oas.json. An installation reads the flow of each agent from that file.${unpublished}`,
+  };
 }
 
 // Returns { assistant: whether cinatra/config.json declares an assistant block,

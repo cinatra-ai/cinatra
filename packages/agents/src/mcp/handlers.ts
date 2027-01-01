@@ -26,7 +26,6 @@ import {
   resolveDefaultOrgId,
   diffSnapshots,
   createAgentTemplateVersionIfChanged,
-  rollbackAgentTemplateToVersion,
   bulkStopAgentRuns,
   readStoppableRunIdsByTemplate,
   readAgentTemplateByPackageName,
@@ -2448,11 +2447,11 @@ async function handleAgentBuilderVersionGet(
 async function handleAgentBuilderVersionRollback(
   req: PrimitiveRequest<{ templateId: string; targetVersionId: string }>,
 ): Promise<unknown> {
-  const result = await rollbackAgentTemplateToVersion(
-    req.input.templateId,
-    req.input.targetVersionId,
-    req.actor?.userId ?? null,
-);
+  // The decision and the change are one transaction.
+  const { rollbackAgentAsCaller } = await import("../agent-change");
+  const result = await rollbackAgentAsCaller(
+    req.actor as PrimitiveActorContext, req.input.templateId, req.input.targetVersionId);
+  if ("error" in result) return result;
   void logAuditEvent({
     actorPrincipalId: req.actor?.userId,
     actorPrincipalType: (req.actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",
@@ -5719,6 +5718,8 @@ async function handleAgentBuilderRegistryPublish(
     templateId?: string;
     semver?: string;
     changelog?: string;
+    license?: string;
+    licenseAcknowledged?: boolean;
   }>,
 ): Promise<unknown> {
   // (admin gate BEFORE resolvePublishDestination.
@@ -5733,7 +5734,7 @@ async function handleAgentBuilderRegistryPublish(
   const publisherOrgId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined).catch(() => null);
   if (publisherOrgId === null) return { error: "Active organization required." };
 
-  const { templateId, semver, changelog = "Initial release" } = request.input;
+  const { templateId, semver, changelog = "Initial release", license, licenseAcknowledged = false } = request.input;
   if (!templateId) return { error: "templateId is required." };
   if (!semver) return { error: "semver is required." };
 
@@ -5803,17 +5804,26 @@ async function handleAgentBuilderRegistryPublish(
       hasApprovalGates: publishMetadata.hasApprovalGates,
       // Legacy packument agentDependencies — flattened bare ranges (cinatra#1058).
       agentDependencies: buildPublishAgentDependencies(template.agentDependencies),
+      license,
+      licenseAcknowledged,
     },
     registryPublishConfig,
     // cinatra#6400 — the checks a version must pass before it is recorded.
-    { checkPackageDir: (await import("./agent-source-review-checks")).ownRegistryRecordRefusal },
+    {
+      checkPackageDir: async (packageDir) =>
+        (await import("./agent-source-review-checks")).ownRegistryRecordRefusal(packageDir, { licenseAcknowledged }),
+    },
   ).catch((err: unknown) => {
     // cinatra#8339 — a key in a file of the package: nothing was sent. The answer
     // has the form of the other publish tools; every other failure is thrown on.
-    if (err instanceof Error && err.name === "PackageKeyRefusal") return { refusal: `Publish failed: ${err.message}` };
+    if (err instanceof Error && err.name === "PackageKeyRefusal") return { refusal: { error: `Publish failed: ${err.message}` } };
+    // cinatra#6986: the license refusals answer as on the other publish tools.
+    if (err instanceof LicenseDetectionRejectedError || err instanceof LicenseAcknowledgementRequiredError) {
+      return { refusal: { error: err.message, code: err.code } };
+    }
     throw err;
   });
-  if ("refusal" in result) return { error: result.refusal };
+  if ("refusal" in result) return result.refusal;
 
   // persist origin coordinates after successful publish.
   // single source of truth: scope comes from registryPublishConfig.packageScope,

@@ -124,6 +124,12 @@ export default defineConfig({
         __dirname,
         "../../src/lib/marketplace-credentials.ts",
       ),
+      // @/lib/marketplace-answer-fields — the reading of the time and the page
+      // address in a marketplace answer, value-imported by the section model.
+      "@/lib/marketplace-answer-fields": path.join(
+        __dirname,
+        "../../src/lib/marketplace-answer-fields.ts",
+      ),
       "@/lib/marketplace-submit-failure": path.join(
         __dirname,
         "../../src/lib/marketplace-submit-failure.ts",

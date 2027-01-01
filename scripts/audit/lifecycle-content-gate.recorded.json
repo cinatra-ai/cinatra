@@ -13,7 +13,7 @@
     {"file":"packages/chat/src/pending-tool-confirmation-card.tsx","what":"<pre>","count":1,"issue":"cinatra#7909"}
   ],
   "flows": [
-    {"pack":"@cinatra-ai/drupal-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
+    {"pack":"@cinatra-ai/drupal-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909","reason":"Kept for now: the page snapshot of an edit does not yet show a change of markup only, nor a field it leaves out, so the card still lists the values as they are sent (a list row draws up to 50 records)."},
     {"pack":"@cinatra-ai/email-delivery-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
     {"pack":"@cinatra-ai/email-outreach-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
     {"pack":"@cinatra-ai/email-test-delivery-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"}
@@ -26,10 +26,5 @@
   "notSent": [
     { "pack": "@cinatra-ai/drupal-agent", "file": "cinatra/oas.json", "step": "publish_page", "input": "reviewedPage", "issue": "cinatra#7909", "reason": "The step sends no content: it makes the draft that is on the site public. Its call names the page and the state of the page that the snapshot on the card records, and the site refuses a page that changed since. The snapshot itself stands beside the arguments of the call, where the host does not read it." }
   ],
-  "withoutItem": [
-    { "pack": "@cinatra-ai/blog-linkedin-publish-agent", "file": "cinatra/oas.json", "step": "publish", "issue": "cinatra#7909", "reason": "To be changed: the step is handed the post and its revision, but its card shows the post as a text row." },
-    { "pack": "@cinatra-ai/blog-wordpress-publish-agent", "file": "cinatra/oas.json", "step": "create_draft", "issue": "cinatra#7909", "reason": "To be changed: the step sends the title and the HTML of the post, and its card has no rows." },
-    { "pack": "@cinatra-ai/blog-wordpress-publish-agent", "file": "cinatra/oas.json", "step": "publish", "issue": "cinatra#7909", "reason": "To be changed: the step is handed the post and its revision, but its card shows the id and the address of the draft on the site and a note as text rows." },
-    { "pack": "@cinatra-ai/drupal-agent", "file": "cinatra/oas.json", "step": "load_node", "issue": "cinatra#7909", "reason": "To be changed: the step is handed the filed page and its revision, but its card shows the new field values as a list row." }
-  ]
+  "withoutItem": []
 }

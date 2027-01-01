@@ -34,7 +34,16 @@ const actions = vi.hoisted(() => ({
   // an artifact package is never asked, and this suite is about the kind road.
   readSuppliedUploadConsentPromptAction: vi.fn(async () => null),
 }));
-vi.mock("../supplied-install-actions", () => actions);
+vi.mock("../supplied-install-server-actions", () => actions);
+
+// The File tab posts the ZIP to the upload route (cinatra#7230). This stands in
+// for it and hands the choices and the file of the request to the mock the tests read.
+vi.stubGlobal("fetch", async (_address: string, init: RequestInit) => {
+  const header = (init.headers as Record<string, string>)["x-extension-install"]!;
+  const upload = actions.installSuppliedArchiveAction as unknown as (choices: unknown) => Promise<unknown>;
+  const zipBase64 = Buffer.from(init.body as ArrayBuffer).toString("base64");
+  return Response.json(await upload({ ...JSON.parse(decodeURIComponent(header)), zipBase64 }));
+});
 
 const toastState = vi.hoisted(() => ({
   error: vi.fn(),
@@ -389,19 +398,22 @@ describe("another version of an installed extension", () => {
     for (const answer of answers) {
       actions.installSuppliedArchiveAction.mockResolvedValueOnce(answer as never);
     }
+    const file = agentZip();
     render(<ImportAgentForm installScope={INSTALL_SCOPE} />);
-    fireEvent.change(fileInput(), { target: { files: [agentZip()] } });
+    fireEvent.change(fileInput(), { target: { files: [file] } });
     await waitFor(() => expect(screen.getByTestId("extension-install-panel-submit")).toBeTruthy());
     fireEvent.click(screen.getByTestId("extension-install-panel-submit"));
     await waitFor(() => expect(actions.installSuppliedArchiveAction).toHaveBeenCalled());
+    return Buffer.from(await file.arrayBuffer()).toString("base64");
   }
   const asks = (title: string) =>
     waitFor(() => expect(screen.queryByRole("alertdialog")?.textContent ?? "").toContain(title));
 
   // red-first-expect: to contain 'Replace version 1.0.0 with 1.1.0?'
   it("asks, and replaces it with the version and the file the person was shown", async () => {
-    await uploadAnswered(ASK, REPLACED);
+    const chosen = await uploadAnswered(ASK, REPLACED);
     await asks("Replace version 1.0.0 with 1.1.0?");
+    expect(sent(0)).toHaveProperty("zipBase64", chosen);
     expect(toastState.error).not.toHaveBeenCalled();
     expect(sent(0)).not.toHaveProperty("replace");
 
@@ -443,6 +455,69 @@ describe("another version of an installed extension", () => {
     await asks("Replace version 1.0.0 with 1.1.0?");
     fireEvent.click(screen.getByRole("button", { name: "Replace" }));
     await asks("Replace version 1.0.5 with 1.1.0?");
+    expect(routerState.push).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// THE FILE AND ITS LIMIT (cinatra#7230). The ZIP goes to the upload route as it
+// is, and a file over 50 MB is refused when it is chosen.
+// ---------------------------------------------------------------------------
+describe("the chosen file and the limit", () => {
+  const LIMIT = 52_428_800;
+  const SENTENCE = "The file is larger than the 50 MB limit.";
+  const sized = (file: File, size: number) => Object.defineProperty(file, "size", { value: size });
+
+  it("refuses a larger file on the toast, without reading or sending it", async () => {
+    const file = sized(artifactZip(), LIMIT + 1);
+    const read = vi.spyOn(file, "arrayBuffer");
+    render(<ImportAgentForm installScope={INSTALL_SCOPE} />);
+    fireEvent.change(fileInput(), { target: { files: [file] } });
+
+    await waitFor(() => expect(toastState.error).toHaveBeenCalledWith(SENTENCE));
+    expect(read).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("upload-install-scope")).toBeNull();
+    expect(document.body.textContent ?? "").not.toContain(SENTENCE);
+  });
+
+  it("takes a file of exactly the limit", async () => {
+    render(<ImportAgentForm installScope={INSTALL_SCOPE} />);
+    fireEvent.change(fileInput(), { target: { files: [sized(artifactZip(), LIMIT)] } });
+    await waitFor(() => expect(screen.getByTestId("upload-install-scope")).toBeTruthy());
+    expect(toastState.error).not.toHaveBeenCalled();
+  });
+
+  async function install(answer: Response) {
+    const fetched = vi.fn(async (_address: string, _init: RequestInit) => answer);
+    const before = globalThis.fetch;
+    vi.stubGlobal("fetch", fetched);
+    try {
+      const file = artifactZip();
+      render(<ImportAgentForm installScope={INSTALL_SCOPE} />);
+      fireEvent.change(fileInput(), { target: { files: [file] } });
+      await waitFor(() => expect(screen.getByTestId("extension-install-panel-submit")).toBeTruthy());
+      fireEvent.click(screen.getByTestId("extension-install-panel-submit"));
+      await waitFor(() => expect(toastState.error).toHaveBeenCalled());
+      return { fetched, file };
+    } finally {
+      vi.stubGlobal("fetch", before);
+    }
+  }
+
+  it("posts the file's own bytes to the upload route, and toasts the route's 413", async () => {
+    const { fetched, file } = await install(Response.json({ ok: false, error: SENTENCE }, { status: 413 }));
+
+    expect(toastState.error.mock.calls).toEqual([[SENTENCE]]);
+    expect(fetched).toHaveBeenCalledTimes(1);
+    const [address, init] = fetched.mock.calls[0]!;
+    expect([address, init.method]).toEqual(["/api/extensions/upload", "POST"]);
+    expect(Object.keys(init.headers as object)).toEqual(["content-type", "x-extension-install"]);
+    expect(new Uint8Array(init.body as ArrayBuffer)).toEqual(new Uint8Array(await file.arrayBuffer()));
+  });
+
+  it("says the install did not happen for any other refusal of the route", async () => {
+    await install(Response.json({ ok: false, error: "Unauthorized" }, { status: 401 }));
+    expect(String(toastState.error.mock.calls[0]?.[0])).toMatch(/Couldn.t install/);
     expect(routerState.push).not.toHaveBeenCalled();
   });
 });

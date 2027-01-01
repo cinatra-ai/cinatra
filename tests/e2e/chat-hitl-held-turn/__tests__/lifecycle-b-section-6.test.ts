@@ -334,24 +334,21 @@ describe("§6 The runner — no screen re-derives a moment", () => {
     expect(
       sourcesMatching(/isSetupInterruptTaskId|SETUP_GATE_TASK_ID_PREFIX/),
     ).toEqual(allowed);
-    // The two server actions below spell the prefix as a LITERAL rather than
-    // importing the constant. They are allowed here — and named rather than
-    // pattern-matched away — because they ask `hitl-gate-submit.ts`'s question,
-    // not this clause's: a submit and a reject route by the gate's identity,
-    // which decides WHERE the write goes, and neither reads or reports what the
-    // run is waiting at. That they duplicate the prefix instead of importing
+    // The approve road below spells the prefix as a LITERAL rather than
+    // importing the constant. It is allowed here — and named rather than
+    // pattern-matched away — because it asks `hitl-gate-submit.ts`'s question,
+    // not this clause's: a submit routes by the gate's identity, which decides
+    // WHERE the write goes, and it neither reads nor reports what the run is
+    // waiting at. That it duplicates the prefix instead of importing
     // `SETUP_GATE_TASK_ID_PREFIX` is a hygiene finding recorded on cinatra#2936,
-    // not a screen re-deriving a moment; a THIRD module spelling any of the
+    // not a screen re-deriving a moment; a SECOND module spelling any of the
     // three scanned prefix tests reds this arm.
     expect(
       sourcesMatching(
         /startsWith\(\s*["'`]setup-["'`]\s*\)|\/\^setup-|indexOf\(\s*["'`]setup-["'`]\s*\)/,
       ),
       "a module spells the retired `setup-` prefix test inline",
-    ).toEqual([
-      "packages/agents/src/actions.ts",
-      "packages/agents/src/review-task-actions.ts",
-    ]);
+    ).toEqual(["packages/agents/src/review-task-actions.ts"]);
   });
 });
 

@@ -25,7 +25,7 @@ export const RECORDED_REL = "scripts/audit/core-declared-value-gate.recorded.jso
 export const GATE_REL = "scripts/audit/core-declared-value-gate.mjs";
 const REQUIRED_LOCK = "cinatra-required-extensions.lock.json";
 const TAG = "[core-declared-value]";
-const STAGE = 5;
+const STAGE = 6;
 const keyOf = ({ kind, file, value }) => `${kind} :: ${file} :: ${value}`;
 const nonempty = (s) => typeof s === "string" && s.length > 0;
 const nonblank = (s) => nonempty(s) && s.trim() !== "";
@@ -465,7 +465,7 @@ export async function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {})
     lines.push(
       `${TAG} ${ok ? "OK" : "FAILED"} — files read ${counts.filesRead}; packs read ${counts.packsRead}; ` +
       `model ids ${counts.modelIds}, skill names ${counts.skillNames}, prefixes ${counts.prefixes}, family words ${counts.familyWords}; ` +
-      `items ${counts.items}; recorded ${counts.recorded}. See ${GATE_REL} (cinatra#7327).`,
+      `items ${counts.items}; recorded ${counts.recorded}. See ${GATE_REL} (cinatra#7327, cinatra#8997).`,
     );
     return { ok, lines, counts, notRead: found.notRead };
   } catch (err) {
