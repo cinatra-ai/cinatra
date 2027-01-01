@@ -158,7 +158,6 @@ export type { AgentRunScopeStage, RunScopeRef } from "./agent-run-serde";
 
 import type {
   AgentForkRecord,
-  CreateAgentForkInput,
   CreateRegistryEntryInput,
   CreateShareBindingInput,
   RegistryEntryRecord,
@@ -2688,7 +2687,6 @@ export async function readAgentVersionsByTemplate(
 
 export type {
   AgentForkRecord,
-  CreateAgentForkInput,
   CreateRegistryEntryInput,
   CreateShareBindingInput,
   RegistryEntryRecord,
@@ -2839,24 +2837,6 @@ export async function updateShareBinding(
 // ---------------------------------------------------------------------------
 // CRUD — agent_forks
 // ---------------------------------------------------------------------------
-
-export async function createAgentFork(
-  input: CreateAgentForkInput,
-): Promise<AgentForkRecord> {
-  const id = randomUUID();
-  await db.insert(agentForks).values({
-    id,
-    registryEntryId: input.registryEntryId,
-    forkedTemplateId: input.forkedTemplateId,
-    forkedBy: input.forkedBy,
-  });
-  const rows = await db
-    .select()
-    .from(agentForks)
-    .where(eq(agentForks.id, id))
-    .limit(1);
-  return rows[0];
-}
 
 export async function readForksByEntry(
   registryEntryId: string,
