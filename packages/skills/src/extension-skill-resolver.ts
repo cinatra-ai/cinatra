@@ -108,6 +108,10 @@ const CHAT_NAMESPACE_VENDOR_SCOPE = "@cinatra-ai/";
  * generic branch would emit the privileged prefix verbatim. Such a package
  * is refused outright (throws); the fail-soft registration loop skips it.
  *
+ * The way back, from an id to its package, is not derivable: several packages
+ * share the chat namespace. So every row written under a derived id records the
+ * package it came from, and `readInstallations` in `run-skill.ts` reads that.
+ *
  * The storage path (separate from the skillId namespace) mirrors the on-disk
  * source package path; that mapping lives in `register-extension-skill.ts`.
  */
@@ -192,7 +196,7 @@ export async function registerColocatedWorkspaceSkills(input: {
       );
       // The install wrote the skills of an installed version, so a shared row that is there stays.
       if (!input.installed || !(await getInstalledSkillById(skillId, { snapshot: true }))) {
-        await registerExtensionSkill({ skillId, packageName, skillMdPath });
+        await registerExtensionSkill({ skillId, packageName, skillMdPath, extensionPackage: input.pkgName });
       }
       registered.push(skillId);
     } catch (err) {

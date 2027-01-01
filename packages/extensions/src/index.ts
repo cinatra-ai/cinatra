@@ -1475,6 +1475,7 @@ async function compensateHandlerFailureAfterFinalize(input: {
           detail: `re-install of the prior version ${input.capturedPriorVersion} did not finalize (${res.reason ?? "unknown"})`,
         };
       }
+      await input.registerReplaced?.();
       return { ok: true };
     } catch (err) {
       return {
@@ -2100,7 +2101,9 @@ class ExtensionRegistryImpl {
                     actor,
                     options,
                   )
-              : undefined,
+              : typeId === "skill" && capturedPriorVersion
+                ? () => handler.update({ ...ref, version: capturedPriorVersion! }, actor, { rowOwnership: rowAnchor })
+                : undefined,
           actor,
         });
         if (!comp.ok) {

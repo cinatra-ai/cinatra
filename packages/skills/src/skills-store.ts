@@ -222,6 +222,8 @@ export type PersistedSkill = {
   packageId: string;
   packageName: string;
   packageSlug: string;
+  /** The extension a start of the application registered this row for. */
+  extensionPackage?: string;
   sourceUrl?: string;
   sourcePath?: string;
   /**
@@ -847,6 +849,7 @@ export function normalizeStoredSkill(record: Record<string, unknown>): Persisted
     packageId: record.packageId,
     packageName: record.packageName,
     packageSlug: record.packageSlug,
+    extensionPackage: typeof record.extensionPackage === "string" ? record.extensionPackage : undefined,
     sourceUrl: typeof record.sourceUrl === "string" ? record.sourceUrl : undefined,
     sourcePath: typeof record.sourcePath === "string" ? record.sourcePath : undefined,
     source: isSkillSource(record.source) ? record.source : undefined,
@@ -1132,7 +1135,7 @@ export async function upsertSkill(input: {
   bundleFiles?: readonly UpsertBundleFile[];
   // EXTENSION REGISTRATION (cinatra#2398): an extension package's co-located
   // skill, not a user-authored one. Passed ONLY by register-extension-skill.ts.
-  extensionRegistered?: boolean; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
+  extensionRegistered?: boolean; extensionPackage?: string; ownerOnly?: boolean; guardWrite?: () => Promise<Array<{ text: string; values?: unknown[] }>>; // guardWrite: called last before the write, under whose lock its statements run
 }): Promise<PersistedSkill> {
   const [unmoved, existingCatalog] = input.guardWrite ? [await readSkillCatalogUnmovedGuard(), await readSkillsCatalogSnapshot()] : [[], await readSkillsCatalog()]; // guarded: snapshot read after its token
   const updatedAt = new Date().toISOString();
@@ -1300,7 +1303,7 @@ export async function upsertSkill(input: {
     content: input.content,
     packageId,
     packageName: packageRecord.name,
-    packageSlug: packageRecord.slug,
+    packageSlug: packageRecord.slug, extensionPackage: input.extensionPackage,
     sourcePath: skillFilePath,
     // Dual-write: populate the SkillSource descriptor on every
     // upsertSkill write. `revision` carries the sha256 of the current content

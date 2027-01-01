@@ -1,7 +1,9 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
+import path from "node:path";
 
 import {
   AnthropicSkillSyncEngine,
@@ -40,6 +42,7 @@ import {
   markStaleForRemovedCatalogSkills,
   withNamespaceSyncLock,
 } from "@/lib/anthropic-skill-sync-dao";
+import { resolveExtensionDataRoot } from "@/lib/extension-data-root";
 import { acquireSkillLease } from "@/lib/anthropic-skill-lease-dao";
 import { getLlmProviderSurface } from "@/lib/llm-provider-surfaces";
 import { deriveHostKeyedCredentialFingerprint } from "@/lib/llm-credential-fingerprint";
@@ -272,6 +275,8 @@ async function resolveSyncableCatalogSkills(): Promise<SyncableCatalogSkill[]> {
     // No on-disk body ⇒ not syncable (cannot upload a body that doesn't
     // exist). This is not an error — it's a non-syncable catalog entry.
     if (!sourcePath) continue;
+    // A version no installation uses any more can be cleaned out of the package store.
+    if (sourcePath.startsWith(path.join(resolveExtensionDataRoot(), "skill") + path.sep) && !existsSync(sourcePath)) continue;
 
     syncable.push({ id: skill.id, name: skill.name, sourcePath });
   }

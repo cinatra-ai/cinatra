@@ -107,7 +107,8 @@ async function readEntries(skills: SkillKey[], orgId: string | null) {
   return entries;
 }
 
-/** Every installation of each skill's package, with its entry for the skill. */
+/** Every installation of each skill's package, with its entry for the skill. The package is the
+ * one recorded with the id: some packages run under ids that do not carry their name. */
 export async function readInstallations(skills: SkillKey[]) {
   const rows = new Map<SkillKey, InstallRow[]>();
   const requested = skills.flatMap(skill => {
@@ -126,7 +127,12 @@ export async function readInstallations(skills: SkillKey[]) {
         EXISTS (SELECT FROM ${schema}.skill_installation_entries any_entry WHERE any_entry.install_id = i.id) AS has_entries,
         EXISTS (SELECT FROM ${schema}.skills s WHERE s.id = r.skill_id
           AND s.payload::jsonb->>'packageId' = 'verdaccio:' || r.package_name) AS shared_from_installation
-      FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS r(package_name, skill_id, idx)
+      FROM (SELECT idx, skill_id, COALESCE(
+          (SELECT s.payload::jsonb->>'extensionPackage' FROM ${schema}.skills s WHERE s.id = asked.skill_id),
+          (SELECT o.package_name FROM ${schema}.skill_installation_entries oe
+            JOIN ${schema}.installed_extension o ON o.id = oe.install_id WHERE oe.skill_id = asked.skill_id LIMIT 1),
+          asked.package_name) AS package_name
+        FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS asked(package_name, skill_id, idx)) AS r
       JOIN ${schema}.installed_extension i ON i.package_name = r.package_name
       LEFT JOIN ${schema}.skill_installation_entries e ON e.install_id = i.id AND e.skill_id = r.skill_id`,
       values: [requested.map(r => r.packageName), requested.map(r => r.skill.id)],

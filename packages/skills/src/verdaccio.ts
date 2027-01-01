@@ -34,6 +34,7 @@ import {
   type PersistedSkill,
   type PersistedSkillPackage,
 } from "./skills-store";
+import { deriveSkillRegistration } from "./extension-skill-resolver";
 import { removeEditedSkillFiles } from "./installed-skill-edit";
 import { verdaccioSkillPackageId as buildVerdaccioId } from "./skill-package-source";
 
@@ -134,10 +135,11 @@ export async function installSkillPackageFromVerdaccio(
   const installed = await upsertRepositoryBackedSkillPackage({
     packageId,
     // Keep the row identifier separate from the catalog skill ID prefix.
-    // Lifecycle dispatch uses `verdaccio:<packageName>`, while consumers
-    // reference `@anthropics/skills:skill-creator` instead of
-    // `verdaccio:@anthropics/skills:skill-creator`.
-    catalogSkillIdPrefix: input.packageName,
+    // Lifecycle dispatch uses `verdaccio:<packageName>`, while consumers use
+    // the id of the one derivation, which the start of the application uses too.
+    catalogSkillIdPrefix: deriveSkillRegistration(
+      input.packageName, input.packageName.split("/").pop()!, "",
+    ).packageName,
     name: input.packageName,
     slug: slugifyForCatalog(input.packageName),
     description: manifest.description ?? `${input.packageName}@${installedVersion}`,

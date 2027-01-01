@@ -38,10 +38,12 @@ vi.mock("@/lib/agents-store", () => ({ matchAgentsToSkills: async () => {} }));
 
 const url = process.env.SUPABASE_DB_URL;
 const enabled = url && !isPlaceholderDbUrl(url) && !url.endsWith("/build");
-const packageName = "@test/instructions";
-const packageId = `verdaccio:${packageName}`;
-const id = `${packageName}:main`;
-const extra = `${packageName}:extra`;
+const TEST = "@test/instructions";
+/** The package the helpers below work on. */
+let packageName = TEST;
+const packageId = `verdaccio:${TEST}`;
+const id = `${TEST}:main`;
+const extra = `${TEST}:extra`;
 
 describe.skipIf(!enabled)("installed skill versions", () => {
   const client = new Client({ connectionString: url });
@@ -59,6 +61,7 @@ describe.skipIf(!enabled)("installed skill versions", () => {
   }, 120_000);
 
   beforeEach(async () => {
+    packageName = TEST;
     finalized.clear();
     await client.query("DELETE FROM installed_extension");
     db.replaceSkillCatalogInDatabase({ skillPackages: [], skills: [] });
@@ -86,31 +89,39 @@ describe.skipIf(!enabled)("installed skill versions", () => {
     await client.query(`INSERT INTO installed_extension
       (id, package_name, organization_id, owner_level, owner_id, kind, status, source, version)
       VALUES ($1,$2,$3,$4,$5,'skill','active',$6,$7) ON CONFLICT (id) DO UPDATE SET status='active', version=$7`,
-    [installId, packageName, orgId, level, orgId ?? "__platform__",
+    [installId, packageName, orgId, level, level === "user" ? "person" : orgId ?? "__platform__",
       { type: level === "platform" ? "bundled" : "verdaccio" }, version]);
     return installId;
   }
 
   /** What the pipeline leaves before the handler runs. */
-  async function pipeline(orgId: string | null, version: string, slugs: string[]) {
+  async function pipeline(orgId: string | null, version: string, slugs: string[], level?: string) {
     const storeDir = join(root, "skill", ...packageName.split("/"), createHash("sha512").update(version).digest("hex"));
     await files(storeDir, version, slugs);
-    const installId = await record(orgId, version);
+    const installId = await record(orgId, version, level);
     finalized.set(orgId, { installId, storeDir, version });
     return installId;
   }
 
-  async function install(orgId: string | null, version: string, slugs: string[]) {
-    const installId = await pipeline(orgId, version, slugs);
+  async function install(orgId: string | null, version: string, slugs: string[], level?: string) {
+    const installId = await pipeline(orgId, version, slugs, level);
     await installSkillPackageFromVerdaccio({ packageName, packageVersion: version, orgId });
     return installId;
   }
 
   async function ship(version: string, slugs: string[]) {
-    const pkgDir = join(root, "image", "instructions");
+    const pkgDirName = packageName.split("/").pop()!;
+    const pkgDir = join(root, "image", pkgDirName);
     await files(pkgDir, version, slugs);
     await record(null, version, "platform");
-    await registerColocatedWorkspaceSkills({ pkgDir, pkgName: packageName, pkgDirName: "instructions" });
+    await registerColocatedWorkspaceSkills({ pkgDir, pkgName: packageName, pkgDirName });
+  }
+
+  /** What a start of the application does with the installed folders of the package. */
+  async function start() {
+    const installed = (await scanSkillExtensions()).filter(ext => ext.pkgName === packageName && ext.pkgDir.startsWith(root));
+    expect(installed).toHaveLength(1);
+    await registerColocatedWorkspaceSkills(installed[0]);
   }
 
   /** The text a run of the organization reads, from the file it is given. */
@@ -153,10 +164,7 @@ describe.skipIf(!enabled)("installed skill versions", () => {
     await install("A", "2.0.0", ["main", "extra"]);
     expect([await read("A"), await read("B"), await read(null)]).toEqual(["2.0.0", "1.0.0", "1.0.0"]);
     await refused("B", extra);
-    // What a start of the application does with both folders.
-    const installed = (await scanSkillExtensions()).filter(ext => ext.pkgName === packageName);
-    expect(installed).toHaveLength(1);
-    await registerColocatedWorkspaceSkills(installed[0]);
+    await start();
     expect([await read("A"), await read("B")]).toEqual(["2.0.0", "1.0.0"]);
   }, 120_000);
 
@@ -244,5 +252,45 @@ describe.skipIf(!enabled)("installed skill versions", () => {
     expect(await installs()).toEqual(["organization-B"]);
     expect(await uninstallSkillPackage(packageId)).toBe(true);
     expect(await installs()).toEqual([]);
+  }, 120_000);
+
+  // The ids of this package's skills carry another name than the package. The levels are all
+  // that an installation can belong to; a project has none of its own.
+  // red-first-expect: expected
+  it.each([
+    ["workspace", null], ["organization", "A"], ["team", "A"], ["user", "A"],
+  ])("gives a chat the version installed for the %s, after a restart too", async (level, orgId) => {
+    packageName = "@cinatra-ai/blog-content-skill";
+    const [guide, dropped] = ["@cinatra-ai/chat:guide", "@cinatra-ai/chat:dropped"];
+    await ship("0.1.0", ["guide", "dropped"]);
+    await install(orgId, "0.2.0", ["guide"], level);
+    const check = async () => {
+      expect([await read("A", guide), await read("B", guide)]).toEqual(["0.2.0", orgId ? "0.1.0" : "0.2.0"]);
+      await refused("A", dropped);
+      if (orgId) expect(await read("B", dropped)).toBe("0.1.0");
+      else await refused("B", dropped);
+    };
+    await check();
+    await ship("0.1.0", ["guide", "dropped"]);
+    await start();
+    await rebuildSkillsCatalog({ reason: "skill-installation-test" });
+    await check();
+    const edits = async (org: string) =>
+      (await installationToEdit({ id: guide }, { orgId: org, orgRole: "org_admin" })).administers;
+    expect([await edits("A"), await edits("B")]).toEqual([Boolean(orgId), false]);
+    const admin = await installationToEdit({ id: guide }, { orgId: "A", platformRole: "platform_admin" });
+    expect([admin.administers, admin.entry?.content]).toEqual([true, expect.stringContaining("Read 0.2.0")]);
+  }, 120_000);
+
+  // red-first-expect: expected
+  it("gives a package without a scope one id, from its installation and from a start", async () => {
+    packageName = "plain-instructions";
+    const plain = "@plain-instructions:main";
+    await ship("1.0.0", ["main"]);
+    await install("A", "2.0.0", ["main"]);
+    await start();
+    expect([await read("A", plain), await read("B", plain)]).toEqual(["2.0.0", "1.0.0"]);
+    const ids = (await readSkillsCatalogSnapshot()).skills.map(s => s.id).filter(s => s.includes("plain-instructions"));
+    expect(ids).toEqual([plain]);
   }, 120_000);
 });
