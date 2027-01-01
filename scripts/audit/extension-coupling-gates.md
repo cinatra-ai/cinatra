@@ -1962,7 +1962,9 @@ installation from that repository refuses it.
 
 A connector without a start file runs only from the image of the application. An uploaded
 package and a repository are refused without one, also with `"bundled-react"`; the check
-lets that form pass, because it is right for such a connector.
+lets that form pass, because it is right for such a connector. An installation from the
+registry refuses a connector whose `cinatra.uiSurface` is `"bundled-react"`, so a
+submission says `connector.setup-page-only-in-image`, a warning, for such a package.
 
 The check package names no connector whose scope is
 fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
@@ -1993,6 +1995,17 @@ install from the registry fails when the agent is built from its flow
 submission. The gate of an installation refuses nothing for it and writes it to the server
 log with its other warnings; the refusal stays where it was. The rule goes, or narrows,
 when the installation learns the form (cinatra#1876).
+
+**The context slots a composite agent fills for its parts** (cinatra#7704,
+`packages/extensions/check/src/context-slots.mjs`).
+`metadata.cinatra.parentSatisfiedContextSlots` of the published `cinatra/oas.json` says
+which slot of the agent satisfies a slot of an agent it embeds. An installation refuses a
+line that does not fit (`checkParentSatisfiedContextSlots`, called by
+`src/lib/extension-install-pipeline.ts`); the check calls the same function and says
+`manifest.context-slot-fit` for each conflict. The gate of an installation only warns of
+it, because the pipeline refuses it itself. The import of an agent file does not run this
+gate. The lines of a package with a wrong slot list are not judged: the list has its own
+finding.
 
 **Stated limits.**
 

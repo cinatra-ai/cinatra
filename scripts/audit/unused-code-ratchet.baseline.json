@@ -188,11 +188,6 @@
     [
       "exports",
       "packages/extensions/src/agent-context-slots-reader.ts",
-      "__test"
-    ],
-    [
-      "exports",
-      "packages/extensions/src/agent-context-slots-reader.ts",
       "readParentSatisfiedContextSlotsFromOas"
     ],
     [
@@ -749,11 +744,6 @@
       "exports",
       "src/lib/a2a-auth.ts",
       "forbidden"
-    ],
-    [
-      "exports",
-      "src/lib/agent-creation-requests-store.ts",
-      "countPendingAgentCreationRequests"
     ],
     [
       "exports",
