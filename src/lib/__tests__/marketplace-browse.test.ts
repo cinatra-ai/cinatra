@@ -606,3 +606,25 @@ describe("the vendor's terms and privacy addresses of the details window", () =>
     expect([res.detail.termsUrl, res.detail.privacyUrl]).toEqual([termsUrl, privacyUrl]);
   });
 });
+
+describe("the address of a vendor's own license text in the details window", () => {
+  it.each([
+    ["the address the answer gives", "https://vendor.example/license"],
+    ["no address where the answer gives none", null],
+  ])("gives %s", async (_case, licenseUrl) => {
+    publicDetailMock.mockResolvedValue({
+      packageName: "@vendor/weather-agent",
+      name: "@vendor/weather-agent",
+      kind: "agent",
+      currentVisibility: "public",
+      license: "Acme Commercial License",
+      licenseUrl,
+    });
+
+    const res = await loadPublicMarketplaceDetail("@vendor/weather-agent");
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.detail.licenseUrl).toBe(licenseUrl);
+  });
+});

@@ -107,6 +107,11 @@ export interface ExtensionDetail extends ExtensionCard {
   readmeMarkdown: string | null;
   marketplaceAssets: MarketplaceAsset[];
   license: string | null;
+  /**
+   * The public address of the license's own text: a full https address, or
+   * null, as it is for a listed SPDX identifier.
+   */
+  licenseUrl?: string | null;
   /** The vendor's terms of service: a full https address, or null. */
   termsUrl?: string | null;
   /** The vendor's privacy policy: a full https address, or null. */
@@ -275,6 +280,7 @@ export interface MarketplaceExtensionGetWire {
   marketplace_assets?: MarketplaceAsset[] | null;
   license?: string | null;
   /** The vendor's own texts; optional/null (older answers omit them). */
+  license_url?: string | null;
   terms_url?: string | null;
   privacy_url?: string | null;
   version_history?: Array<{

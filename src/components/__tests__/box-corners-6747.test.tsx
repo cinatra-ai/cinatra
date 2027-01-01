@@ -14,7 +14,6 @@ import { WebhooksTable } from "@/app/configuration/webhooks/_components/webhooks
 import { MarketplaceDetailModalFixtures } from "@/app/design-fixtures/marketplace-detail-modal/modal-fixtures";
 import { SidebarFixture } from "@/app/design-fixtures/sidebar-fixture";
 import { SetupAnthropicProviderStep } from "@/app/setup/model/anthropic-provider-step";
-import { MarketplaceDetailHeader } from "@/components/marketplace-detail-header";
 import { Alert } from "@/components/ui/alert";
 import { AgenticRunPanel } from "../../../packages/agents/src/agentic-run-panel";
 import { ImportAgentForm } from "../../../packages/agents/src/import-form";
@@ -200,16 +199,6 @@ describe("boxes keep their 14px and their retro mark", () => {
     expectBox(drawn(
       await SetupAnthropicProviderStep({}),
       'label:has([data-testid="setup-anthropic-consent"])',
-    ));
-  });
-
-  it("marketplace detail hero", () => {
-    expectBox(drawn(
-      <MarketplaceDetailHeader
-        packageName="@example/search" name="Search" kind="agent"
-        license={null} version={null} freshnessAt={null}
-      />,
-      '[data-slot="marketplace-detail-hero"]',
     ));
   });
 

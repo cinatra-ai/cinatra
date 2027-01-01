@@ -3332,16 +3332,6 @@
     ],
     [
       "files",
-      "src/components/extension-compat-badge.tsx",
-      "extension-compat-badge.tsx"
-    ],
-    [
-      "files",
-      "src/components/marketplace-detail-header.tsx",
-      "marketplace-detail-header.tsx"
-    ],
-    [
-      "files",
       "src/components/permissions-form-draft.tsx",
       "permissions-form-draft.tsx"
     ],

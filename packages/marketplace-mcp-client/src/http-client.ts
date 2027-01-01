@@ -956,6 +956,7 @@ function mapExtensionGetWire(
     readmeMarkdown: wire.readme_markdown ?? wire.readmeMarkdown ?? null,
     marketplaceAssets: wire.marketplace_assets ?? wire.marketplaceAssets ?? [],
     license: normDetailString(wire.license),
+    licenseUrl: safeDetailHttpsUrl(wire.license_url ?? wire.licenseUrl),
     termsUrl: safeDetailHttpsUrl(wire.terms_url ?? wire.termsUrl),
     privacyUrl: safeDetailHttpsUrl(wire.privacy_url ?? wire.privacyUrl),
     versionHistory,
