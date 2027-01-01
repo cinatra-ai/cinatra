@@ -372,6 +372,9 @@ function installScripts(bytes) {
   return { named: INSTALL_SCRIPTS.filter((script) => typeof scripts?.[script] === "string" && scripts[script].trim() !== "") };
 }
 
+/** Whether a text of a package holds a token or key, in either form the check reads. */
+export const holdsToken = async (text) => (await search(".npmrc", text, 1)).length > 0 || (await search("package.json", text, 1)).length > 0;
+
 // The paths that the finding of a key or a password shows. A path is a text of the package and can repeat what was found,
 // so any other one is not shown: the number of its entry stands for it.
 const SHOWN_PATHS = new Set(["package.json", "README.md", ".npmrc", ".env"]);
