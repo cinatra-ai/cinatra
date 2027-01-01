@@ -104,7 +104,7 @@ const PINNED_FIXES: Record<string, string> = {
   // its own request, so the list picker can read the CRM lists. It reads the
   // object and field ids of a list from the workspace it talks to, so lists
   // work after a change of the workspace without a restart.
-  "@cinatra-ai/twenty-connector": "8fee67b48ef8751e02223ed7b36719c69f3a9dae",
+  "@cinatra-ai/twenty-connector": "a01bc3519f4e23a18a277fee3add0a148b9f5566",
 };
 
 describe("dev-extensions clone-back lock (pinned fixes)", () => {

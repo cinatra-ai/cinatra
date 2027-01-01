@@ -252,13 +252,15 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
 
 it("an agent that needs Twenty starts only in an organization that is connected", async () => {
   await import("@/lib/connector-readiness.server");
+  const { getConnectorRegistryEntryBySlug } = await import("@/lib/connectors-registry.server");
+  const connector = getConnectorRegistryEntryBySlug("twenty-connector")!.packageId;
   const readInstalled = async () => [
     {
       kind: "agent" as ExtensionKind,
       packageName: "@example/some-agent",
       dependencies: [
         {
-          packageName: "@cinatra-ai/twenty-connector",
+          packageName: connector,
           kind: "connector",
           edgeType: "runtime",
           requirement: "required",
@@ -274,6 +276,6 @@ it("an agent that needs Twenty starts only in an organization that is connected"
     });
   expect(await start("org-1")).toBeNull();
   for (const organizationId of ["org-2", null]) {
-    expect((await start(organizationId))?.unconfiguredConnectors.map((one) => one.packageName)).toEqual(["@cinatra-ai/twenty-connector"]);
+    expect((await start(organizationId))?.unconfiguredConnectors.map((one) => one.packageName)).toEqual([connector]);
   }
 }, 60_000);
