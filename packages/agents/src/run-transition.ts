@@ -1441,15 +1441,15 @@ export async function resumeStoppedRun(
     return record;
   });
   if (!question) return false;
-  for (const [from, to] of edges) {
-    await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: false });
-  }
-
   settleRunLogExpiry(runId, false);
+  // Before the notice: who is told of the wait depends on the question that stands in the log.
   await announceReopened(runId, and(
     eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId),
     eq(agentRuns.a2aTaskId, gate.a2aTaskId), eq(agentRuns.executionAttemptId, attemptId),
   )!, question);
+  for (const [from, to] of edges) {
+    await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: false });
+  }
   return true;
 }
 

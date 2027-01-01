@@ -25,7 +25,7 @@
  *   CINATRA_TEST_DB_URL=postgres://user:pass@localhost:5432/db \
  *     pnpm --filter @cinatra-ai/agents test:integration resume-legs-run-source-3745
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -71,7 +71,7 @@ vi.mock("@cinatra-ai/a2a", async () => ({
   keepRunStream: (await import("../../../a2a/src/event-log")).keepRunStream,
   createInProcessA2AClient: vi.fn(),
   resolveWayflowGateNodeClaim: async () => null,
-  readRecentRunEventsReverse: async () => h.events.slice().reverse().map(event => ({ event })),
+  readRecentRunEventsReverse: async () => h.events.slice().reverse().map(event => ({ event: { channel: "ag-ui", ...event } })),
   createExternalA2AClient: vi.fn(async () => ({
     sendTask: vi.fn(async () => {
       h.sends++;
@@ -94,7 +94,8 @@ vi.mock("../execution", () => ({
 vi.mock("../wayflow-run-token-carrier", () => ({
   mintResumeRunTokenMetadata: vi.fn(async () => ({ cinatra_run_token: "token" })),
 }));
-vi.mock("../wayflow-url", () => ({
+vi.mock("../wayflow-url", async (orig) => ({
+  ...(await orig<typeof import("../wayflow-url")>()),
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
   WAYFLOW_A2A_TIMEOUT_MS: 86_400_000,
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
@@ -151,9 +152,9 @@ vi.mock("../auth-policy", async (orig) => ({
   ...(await orig<typeof import("../auth-policy")>()),
   enforceRunAccess: vi.fn(async () => undefined),
 }));
-vi.mock("../run-wait-notifier", async (orig) => {
-  const actual = await orig<typeof import("../run-wait-notifier")>();
-  return { ...actual, dispatchRunWaitTransition: vi.fn(actual.dispatchRunWaitTransition) };
+vi.mock("../run-log-expiry", async (orig) => {
+  const actual = await orig<typeof import("../run-log-expiry")>();
+  return { ...actual, settleRunLogExpiry: vi.fn(actual.settleRunLogExpiry) };
 });
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 vi.mock("@/lib/background-jobs", () => ({
@@ -837,6 +838,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     ["the artifact is being made again", true, false],
     ["its new version is decided", true, true],
     ["the change request ended the pause", false, false],
+    ["the change request ended the pause, another review is open", false, false],
   ] as const)("a review sent back for changes: %s", async (state, allowed, handedOver) => {
     await stoppedAtReview();
     try {
@@ -855,7 +857,12 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
          findings, continuation_mode, attempt, route, status, successor_gate_id, idempotency_key, paused_run_generation)
         VALUES ($1, $2, $2, $3, $4, 'post', 'r1', 'r1', '[]', 'checkpointed', 1, 'producer_repair', $5, $6, $7, $8)`,
         [randomUUID(), changed, ORG, h.runId, successor ? "repaired" : "requested", successor, randomUUID(),
-          state === "the change request ended the pause" ? 1 : null]);
+          state.startsWith("the change request ended the pause") ? 1 : null]);
+      if (state.endsWith("another review is open")) {
+        await pool(`INSERT INTO ${schema}.artifact_review_gates (id, run_id, org_id, review_task_id, pinned_targets)
+          VALUES ($1, $2, $3, $4, '[{"artifactId":"other","representationRevisionId":"r1"}]'::jsonb)`,
+          [randomUUID(), h.runId, ORG, `wayflow-${h.taskId}`]);
+      }
       expect(await reopen()).toEqual(allowed ? { ok: true } : { ok: false, error: "no-context" });
       expect((await rows()).status).toBe(allowed ? "pending_approval" : "stopped");
       if (allowed) expect(h.events).toMatchObject([start, { type: "INTERRUPT", reviewTaskId }]);
@@ -1013,6 +1020,59 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     }
   });
 
+  describe("who is told of a review that waits again", () => {
+    const coOwner = `${USER}-co-owner`;
+    const told = async () => (await pool(
+      `SELECT user_id FROM ${schema}.notifications WHERE dedupe_key = $1 ORDER BY user_id`, [`run-awaiting-human:${h.runId}`],
+    )).rows.map(row => row.user_id);
+
+    beforeEach(async () => {
+      for (const id of [USER, coOwner]) {
+        await pool(`INSERT INTO public."user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
+          VALUES ($1, $1, $2, true, now(), now()) ON CONFLICT DO NOTHING`, [id, `${id}@example.test`]);
+        await pool(`INSERT INTO public."member" (id, "organizationId", "userId", role, "createdAt")
+          VALUES ($1, $2, $3, 'member', now()) ON CONFLICT DO NOTHING`, [`m-${id}`, ORG, id]);
+      }
+      vi.stubEnv("BETTER_AUTH_SECRET", randomUUID());
+      const { runWaitNotifier } = await import("@/lib/agent-run-wait-notifications");
+      (await import("../run-wait-notifier")).setRunWaitNotifier(runWaitNotifier);
+      await prepare("flow review");
+      await pool(`INSERT INTO ${schema}.extension_co_owners (resource_kind, resource_id, user_id, granted_by)
+        VALUES ('agent_run', $1, $2, $3)`, [h.runId, coOwner, USER]);
+      await (await import("../store")).addRunCoOwner(h.runId, coOwner, USER);
+      expect(await stop()).toEqual({ ok: true });
+      expect(h.events).toMatchObject([{ type: "RUN_FINISHED", status: "stopped" }]);
+      expect(await told()).toEqual([]);
+    });
+    afterEach(async () => {
+      (await import("../run-wait-notifier")).setRunWaitNotifier(null);
+      vi.unstubAllEnvs();
+      await redis.del(stream());
+      await pool(`DELETE FROM public."member" WHERE "organizationId" = $1`, [ORG]);
+      await pool(`DELETE FROM public."user" WHERE id = ANY($1)`, [[USER, coOwner]]);
+    });
+
+    it("the starter and the co-owner are told after the Resume", async () => {
+      expect(await reopen()).toEqual({ ok: true });
+      expect(await told()).toEqual([USER, coOwner]);
+    });
+
+    it("a Resume that is rolled back tells nobody and writes nothing to the log", async () => {
+      await pool(`CREATE FUNCTION ${schema}.refuse_park() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'refused'; END; $$;
+        CREATE TRIGGER refuse_park BEFORE UPDATE ON ${schema}.agent_runs FOR EACH ROW
+        WHEN (NEW.status = 'pending_approval') EXECUTE FUNCTION ${schema}.refuse_park()`);
+      try {
+        expect(await reopen()).toMatchObject({ ok: false });
+      } finally {
+        await pool(`DROP TRIGGER refuse_park ON ${schema}.agent_runs; DROP FUNCTION ${schema}.refuse_park()`);
+      }
+      expect((await rows()).status).toBe("stopped");
+      expect(h.events).toMatchObject([{ type: "RUN_FINISHED", status: "stopped" }]);
+      expect(await told()).toEqual([]);
+    });
+  });
+
   // What happens to the reopened run before its question is announced, what the log gets
   it.each([
     ["nothing", null, [start, { type: "INTERRUPT" }]],
@@ -1020,9 +1080,15 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     ["a person stops it again", "stopped", []],
   ] as const)("announces the reopened run as it is then: %s", async (_what, status, announced) => {
     await seedDispatchedRun("stopped");
-    const { dispatchRunWaitTransition } = await import("../run-wait-notifier");
-    vi.mocked(dispatchRunWaitTransition).mockImplementationOnce(async () => {
-      if (status) await pool(`UPDATE ${schema}.agent_runs SET status = $2 WHERE id = $1`, [h.runId, status]);
+    // The reopened run is committed by then, and the announcement takes its connection next.
+    const { settleRunLogExpiry } = await import("../run-log-expiry");
+    vi.mocked(settleRunLogExpiry).mockImplementationOnce(() => {
+      const connections = (globalThis as unknown as { __cinatraAgentBuilderPool: { connect(): Promise<unknown> } }).__cinatraAgentBuilderPool;
+      const connect = connections.connect.bind(connections);
+      vi.spyOn(connections, "connect").mockImplementationOnce(async () => {
+        if (status) await admin(c => c.query(`UPDATE ${schema}.agent_runs SET status = $2 WHERE id = $1`, [h.runId, status]));
+        return connect();
+      });
     });
     expect(await reopen()).toEqual({ ok: true });
     expect(h.events).toHaveLength(announced.length);

@@ -281,14 +281,15 @@ async function checkStoppedResume(runId: string): Promise<
         g => baseReviewTaskId(g.reviewTaskId) === key && (g.runGeneration ?? 0) === (run.resetGeneration ?? 0),
       );
       if (legs.length === 0) return null;
+      // A change request that ended the pause leaves nothing to wait for, whatever its other reviews say.
+      const { readRegenerationWait, readReviewFamilyGateIds } = await import("./lifecycle-repair-store");
+      const regeneration = await readRegenerationWait(legs, tx);
+      if (regeneration === "ended") return null;
       let review = legs.find(g => g.status === "pending");
       let undelivered: string | null = null;
       if (!review) {
         // Decided, but the flow has no answer yet: the run waits there again
         // for the recorded decision, or for the artifact that is made again.
-        const { readRegenerationWait, readReviewFamilyGateIds } = await import("./lifecycle-repair-store");
-        const regeneration = await readRegenerationWait(legs, tx);
-        if (regeneration === "ended") return null;
         if (regeneration === "none") {
           undelivered = await store.readUndeliveredDecision(await readReviewFamilyGateIds(legs.map(g => g.id), tx), tx);
           if (!undelivered) return null;
