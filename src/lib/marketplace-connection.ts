@@ -5,7 +5,7 @@ import "server-only";
 // ahead, the issuer in the answer. Nothing here logs, and no result carries a
 // code, a verifier or a key.
 
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
 import {
   compareAndSwapMetadataValueFromDatabase,
@@ -102,6 +102,9 @@ export async function startMarketplaceConnection(
     instanceId: identity.instanceId,
     expiresAt: Date.now() + REQUEST_MS,
   };
+  // The record holds a connection from here on, empty at first: the key is
+  // stored only into it, and an end takes it away or changes it.
+  updateMarketplaceConnection((current) => (current ? undefined : { active: null, pending: null, replaced: [] }));
   writeMetadataValueToDatabase(REQUEST_KEY, encryptSecret(JSON.stringify(started), REQUEST_AAD));
   return { ok: true, address: `${marketplaceIssuer()}/connect/?request=${answer.data}` };
 }
@@ -166,8 +169,6 @@ export async function completeMarketplaceConnection(
 
 function storePendingKey({ connectionId, key }: { connectionId: string; key: string }, mark: string): boolean {
   try {
-    // Ended or started again while the code was exchanged: nothing is stored.
-    if (readRawMetadataStringFromDatabase(REQUEST_KEY) !== mark) return false;
     const sealed = encryptSecret(key, MARKETPLACE_CONNECTION_KEY_AAD);
     const pending: MarketplaceConnectionKey = {
       connectionId,
@@ -176,11 +177,16 @@ function storePendingKey({ connectionId, key }: { connectionId: string; key: str
       keyAlgo: "aes-256-gcm",
     };
     return (
-      updateMarketplaceConnection((current) => ({
-        active: current?.active ?? null,
-        pending,
-        replaced: [...(current?.replaced ?? []), ...(current?.pending ? [current.pending] : [])],
-      })) === "swapped"
+      updateMarketplaceConnection((current) => {
+        // Ended or started again while the code was exchanged: nothing is stored.
+        // Asked here, so that a write that lost to an end asks again.
+        if (!current || readRawMetadataStringFromDatabase(REQUEST_KEY) !== mark) return undefined;
+        return {
+          ...current,
+          pending,
+          replaced: [...current.replaced, ...(current.pending ? [current.pending] : [])],
+        };
+      }) === "swapped"
     );
   } catch {
     return false;
@@ -198,12 +204,16 @@ const onlyKey = ({ connectionId, keyCiphertext, keyIv, keyAlgo }: MarketplaceCon
   keyAlgo,
 });
 
+/** The answers that say a connection is over, each with its status. */
+const OVER: Record<string, number> = {
+  "cinatra.connection_ended": 401,
+  "cinatra.connection_invalid": 401,
+  "cinatra.account_ended": 403,
+};
+
 /** The connection is over on the marketplace, so its key may go. */
 function isOver(answer: MarketplaceAnswer<unknown>): boolean {
-  return (
-    answer.ok ||
-    ["cinatra.connection_ended", "cinatra.connection_invalid", "cinatra.account_ended"].includes(answer.code)
-  );
+  return answer.ok || OVER[answer.code] === answer.status;
 }
 
 async function tryEnd(stored: MarketplaceConnectionKey): Promise<boolean> {
@@ -249,7 +259,13 @@ async function activatePendingKey(): Promise<ConnectOutcome | null> {
   const answer = await activateConnection(openKey(pending));
   if (!answer.ok) {
     if (answer.code === "cinatra.staff_account") {
-      if (await tryEnd(pending)) removeKeys(new Set([connectionId]));
+      // Refused: it never waits for an activation again, ended or not.
+      updateMarketplaceConnection((current) =>
+        current?.pending?.connectionId === connectionId
+          ? { ...current, pending: null, replaced: [...current.replaced, current.pending] }
+          : undefined,
+      );
+      await endReplacedKeys();
       return "staff_account";
     }
     if (isOver(answer)) {
@@ -326,6 +342,7 @@ export async function refreshMarketplaceConnection(): Promise<MarketplaceConnect
 export async function endMarketplaceConnection(): Promise<{ ended: boolean; endedOnMarketplace: boolean }> {
   // A request still on its way must not connect again afterwards.
   writeMetadataValueToDatabase(REQUEST_KEY, null);
+  updateMarketplaceConnection((current) => (current ? { ...current, ended: randomUUID() } : undefined));
   const record = readMarketplaceConnection();
   const keys = record
     ? [record.active, record.pending, ...record.replaced].filter((stored) => stored !== null)

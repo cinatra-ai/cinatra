@@ -152,6 +152,8 @@ export type MarketplaceConnection = {
   pending: MarketplaceConnectionKey | null;
   /** Keys that are no longer used and still have to be ended. */
   replaced: MarketplaceConnectionKey[];
+  /** Changed by every end, so that a write that read the record before it fails. */
+  ended?: string;
 };
 
 // UUIDv4 — the version nibble is pinned to `4` because `randomUUID()` always
@@ -719,10 +721,26 @@ export function writeInstanceIdentity(
 
   // The connection has one writer. A caller's snapshot, also one that holds an
   // older connection, never replaces the stored one.
-  if (current) merged.marketplaceConnection = current.marketplaceConnection;
-
-  writeMetadataValueToDatabase(METADATA_KEY, merged);
+  if (current?.marketplaceConnection !== undefined) {
+    writeKeepingConnection(merged);
+  } else {
+    writeMetadataValueToDatabase(METADATA_KEY, merged);
+  }
   invalidateInstanceIdentityCache();
+}
+
+/**
+ * Writes the record with the connection as it stands at the write itself: a
+ * compare-and-swap, so that another process's connection change is not lost.
+ */
+function writeKeepingConnection(identity: InstanceIdentity): void {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const raw = readRawInstanceIdentitySnapshot();
+    if (raw === null) return writeMetadataValueToDatabase(METADATA_KEY, identity);
+    const { marketplaceConnection } = JSON.parse(raw) as InstanceIdentity;
+    if (compareAndSwapInstanceIdentity({ ...identity, marketplaceConnection }, raw)) return;
+  }
+  throw new Error("The instance identity changed on every attempt to write it.");
 }
 
 // -----------------------------------------------------------------------------

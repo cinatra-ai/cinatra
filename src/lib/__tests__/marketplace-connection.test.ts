@@ -12,6 +12,8 @@ const db = vi.hoisted(() => ({
   rows: new Map<string, string>(),
   refuseSwapOf: null as string | null,
   afterRawRead: null as ((key: string) => void) | null,
+  /** Runs once before the next write of the instance record lands. */
+  beforeRecordWrite: null as (() => void) | null,
 }));
 
 vi.mock("@/lib/database", () => ({
@@ -20,6 +22,11 @@ vi.mock("@/lib/database", () => ({
   readMetadataValueFromDatabase: (key: string, fallback: unknown) =>
     db.rows.has(key) ? JSON.parse(db.rows.get(key)!) : fallback,
   writeMetadataValueToDatabase: (key: string, value: unknown) => {
+    const first = key === "instance_identity" ? db.beforeRecordWrite : null;
+    if (first) {
+      db.beforeRecordWrite = null;
+      first();
+    }
     db.rows.set(key, JSON.stringify(value));
   },
   readRawMetadataStringFromDatabase: (key: string) => {
@@ -28,6 +35,11 @@ vi.mock("@/lib/database", () => ({
     return raw;
   },
   compareAndSwapMetadataValueFromDatabase: (key: string, value: unknown, expected: string) => {
+    const first = key === "instance_identity" ? db.beforeRecordWrite : null;
+    if (first) {
+      db.beforeRecordWrite = null;
+      first();
+    }
     if (db.refuseSwapOf === key || db.rows.get(key) !== expected) return false;
     db.rows.set(key, JSON.stringify(value));
     return true;
@@ -266,6 +278,11 @@ async function arrive(reference: string, query: Record<string, string | null> = 
 const connect = async () => arrive(await start());
 
 const stored = () => readInstanceIdentity()?.marketplaceConnection;
+/** No key is stored, in whatever empty form the record has. */
+const holdsNoKey = () => {
+  const record = stored();
+  return !record || (!record.active && !record.pending && record.replaced.length === 0);
+};
 const statuses = () => [...market.connections.values()].map((c) => c.status);
 const keys = () => [...market.connections.values()].map((c) => c.key);
 
@@ -284,6 +301,7 @@ beforeEach(() => {
   auth.current = structuredClone(ADMIN);
   db.refuseSwapOf = null;
   db.afterRawRead = null;
+  db.beforeRecordWrite = null;
   db.rows.clear();
   db.rows.set(
     IDENTITY_KEY,
@@ -322,7 +340,7 @@ describe("a connection from start to end", () => {
     expect(sent.code_challenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(db.rows.get(REQUEST_KEY)).not.toContain(sent.state);
     expect(db.rows.get(REQUEST_KEY)).not.toContain("session-1");
-    expect(stored()).toBeUndefined();
+    expect(holdsNoKey()).toBe(true);
   });
 
   it("exchanges, stores the key encrypted, activates and goes back to the settings", async () => {
@@ -400,7 +418,7 @@ describe("a connection from start to end", () => {
     expect((await connect()).outcome).toBe("not_stored");
     expect(market.count("activate")).toBe(0);
     expect(statuses()).toEqual(["ended"]);
-    expect(stored()).toBeUndefined();
+    expect(holdsNoKey()).toBe(true);
   });
 
   it("stores nothing when an end and a new start came during the exchange", async () => {
@@ -411,7 +429,53 @@ describe("a connection from start to end", () => {
     expect((await connect()).outcome).toBe("not_stored");
     expect(market.count("activate")).toBe(0);
     expect(statuses()).toEqual(["ended"]);
-    expect(stored() ?? null).toBeNull();
+    expect(holdsNoKey()).toBe(true);
+  });
+
+  it("stores nothing when another process ends between the check and the write of the key", async () => {
+    let ended: Promise<unknown> | undefined;
+    const { endMarketplaceConnection } = await import("@/lib/marketplace-connection");
+    market.duringToken = async () => {
+      db.beforeRecordWrite = () => {
+        ended = endMarketplaceConnection();
+      };
+    };
+    expect((await connect()).outcome).toBe("not_stored");
+    await ended;
+    expect(holdsNoKey()).toBe(true);
+    expect(statuses()).toEqual(["ended"]);
+  });
+
+  it("keeps a connection another process stored while the instance record was being saved", async () => {
+    await connect();
+    const withKey = stored()!;
+    const other = { ...withKey, active: { ...withKey.active!, accountName: "Stored meanwhile" } };
+    db.beforeRecordWrite = () => {
+      const row = JSON.parse(db.rows.get(IDENTITY_KEY)!);
+      db.rows.set(IDENTITY_KEY, JSON.stringify({ ...row, marketplaceConnection: other }));
+    };
+    writeInstanceIdentity({ ...readInstanceIdentity()!, instanceDisplayName: "Renamed" });
+    invalidateInstanceIdentityCache();
+    expect(stored()?.active?.accountName).toBe("Stored meanwhile");
+    expect(readInstanceIdentity()?.instanceDisplayName).toBe("Renamed");
+  });
+
+  it("keeps the key when a temporary failure carries the code of an ended connection", async () => {
+    await connect();
+    market.faults.show = [{ status: 503, code: "cinatra.connection_invalid" }];
+    expect((await read()).status).toBe("unreachable");
+    expect(stored()?.active).not.toBeNull();
+  });
+
+  it("never activates a key refused for a staff account, also when it could not be ended at once", async () => {
+    market.staff = true;
+    market.faults.end = ["lost-before"];
+    expect((await connect()).outcome).toBe("staff_account");
+    expect(stored()?.pending).toBeNull();
+    market.staff = false;
+    expect(await read()).toEqual({ status: "not_connected" });
+    expect(market.count("activate")).toBe(1);
+    expect(statuses()).toEqual(["ended"]);
   });
 
   it("does not say connected when the connection was ended during the activation", async () => {
