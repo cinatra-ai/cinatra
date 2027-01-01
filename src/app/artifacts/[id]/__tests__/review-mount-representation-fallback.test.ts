@@ -12,7 +12,7 @@
  * it now MOUNTS. Keyed purely on `(orgId, mime)` + the opaque generatedKey —
  * never on an extension package identity (coupling-ban G1).
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EffectiveIdentity } from "@cinatra-ai/objects/effective-identity";
 import {
@@ -26,11 +26,7 @@ import type { ArtifactSummary } from "@/lib/artifacts/artifact-service";
 import { runtimeAssetRegistry } from "@/lib/artifacts/runtime-renderer-registry";
 import { _resetFirstPartySeedForTests } from "../renderer-resolution";
 import { bindArtifactReviewPorts } from "../review-target-prepare";
-import {
-  activatableRendererPackages,
-  bindActivatedRepresentationProvidersForInstall,
-  _resetActivatedGenerationsForTests,
-} from "@/lib/artifacts/system-artifact-renderer-registrar";
+import { _resetActivatedGenerationsForTests } from "@/lib/artifacts/system-artifact-renderer-registrar";
 
 const ORG = "org_2044_s6_la";
 const RECORD_MIME = "application/vnd.acme.record+json";
@@ -39,6 +35,29 @@ const REP_PKG = "@acme/record-rep-artifact";
 const SEM_PKG = "@acme/record-sem-artifact";
 
 const actor = { actorType: "human", userId: "u" } as unknown as ActorContext;
+
+// The canonical install store, as a stand-in: with `everyDisplay` on, the
+// organisation has installed every pack the resolver asks about.
+const installs = vi.hoisted(() => ({ everyDisplay: false }));
+vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readInstalledExtensionsByPackageNames: async (names: string[]) =>
+    new Map(
+      (installs.everyDisplay ? names : []).map((packageName) => [
+        packageName,
+        [
+          {
+            id: `install-${packageName}`,
+            kind: "artifact",
+            status: "active",
+            version: "0.1.0",
+            organizationId: "org_2044_s6_la",
+            updatedAt: new Date("2027-01-01T00:00:00.000Z"),
+          },
+        ],
+      ]),
+    ),
+}));
 
 function tuple(over: Partial<AdmittedClientBundleTuple> = {}): AdmittedClientBundleTuple {
   return {
@@ -82,6 +101,7 @@ afterEach(() => {
   runtimeAssetRegistry._clearForTests();
   _resetFirstPartySeedForTests();
   _resetActivatedGenerationsForTests();
+  installs.everyDisplay = false;
 });
 
 describe("cinatra#2044 S6 L-A — resolveMount representation fallback", () => {
@@ -126,22 +146,10 @@ describe("cinatra#2044 S6 L-A — resolveMount representation fallback", () => {
     expect(mount).toEqual({ kind: "floor", slot: "detail", packageName: REP_PKG, reason: "requires-rebuild" });
   });
 
-  // Every display an organisation can have bound from this build is bound first,
-  // so the floor is what the build offers for the form, not an empty registry.
-  it("with every installable display bound, the retired page fields form reaches only the floor (#9088)", async () => {
-    for (const packageName of activatableRendererPackages()) {
-      bindActivatedRepresentationProvidersForInstall({
-        packageName,
-        row: {
-          id: `install-${packageName}`,
-          kind: "artifact",
-          status: "active",
-          version: "0.1.0",
-          organizationId: ORG,
-          updatedAt: new Date("2027-01-01T00:00:00.000Z"),
-        },
-      });
-    }
+  // Every display an organisation can install from this build is installed, so
+  // the floor is what the build offers for the form, not an empty registry.
+  it("with every installable display installed, the retired page fields form reaches only the floor (#9088)", async () => {
+    installs.everyDisplay = true;
     const mount = await mountFor(RECORD_TYPE, { kind: "no-primary" }, "application/vnd.cinatra.cms-fields+json");
     expect(mount).toEqual({ kind: "floor", slot: "detail", packageName: "@cinatra-ai/objects", reason: "no-semantic-renderer" });
   });
