@@ -228,6 +228,74 @@ export function deriveScopeOwnership(input: {
 }
 
 /**
+ * The places a run can start from or an agent can be installed for, from the
+ * widest to the narrowest. Inside one organization, each lies inside the ones
+ * before it.
+ */
+const RUN_PLACES = ["workspace", "organization", "team", "project", "user"] as const;
+type RunPlace = { level: (typeof RUN_PLACES)[number]; id: string | null };
+
+/** The stored owner of a run and its second limit (cinatra#7661). All null: the run has no stored owner. */
+export type RunOwner = {
+  ownerLevel: "organization" | "team" | "project" | "user" | null;
+  ownerId: string | null;
+  limitLevel: "workspace_admins" | "team" | null;
+  limitId: string | null;
+};
+
+export const NO_RUN_OWNER: RunOwner = { ownerLevel: null, ownerId: null, limitLevel: null, limitId: null };
+
+/** The stored start place of a run (`launch_scope_anchor`, minted by src/lib/launch-scope-anchor.ts), or null. */
+export function readRunStartPlace(raw: unknown): RunPlace | null {
+  const { v, kind, id } = (raw ?? {}) as Record<string, unknown>;
+  const level = RUN_PLACES.find((one) => one === kind);
+  if (v !== 1 || !level) return null;
+  if (level === "workspace") return { level, id: null };
+  return typeof id === "string" && id.trim() ? { level, id: id.trim() } : null;
+}
+
+/**
+ * Whom a run belongs to, decided once when it is created (cinatra#7661).
+ *
+ * The run belongs to the place it was started from when that place lies inside
+ * the one the agent is installed for, and to the place the agent is installed
+ * for otherwise. The second limit is the administrators of the workspace for an
+ * agent installed for "Workspace: Admins only", and the team for an agent of a
+ * team whose run belongs to a project: a project has members from outside it.
+ *
+ * A run without a start place gets no owner, and so does a run that would belong
+ * to the workspace. A place in another organization lies outside. Who may see or
+ * start the agent is a setting and no part of this.
+ */
+export function deriveRunOwner(input: {
+  /** The level `admin` is "Workspace: Admins only". */
+  installedFor: { level: string; id: string | null };
+  installedOrgId: string;
+  startPlace: RunPlace | null;
+  /** The organization the start place lies in; null when it is not known. */
+  startOrgId: string | null;
+}): RunOwner {
+  const { installedFor, startPlace: start } = input;
+  const adminsOnly = installedFor.level === "admin";
+  const level = adminsOnly ? "workspace" : RUN_PLACES.find((one) => one === installedFor.level);
+  if (!start || !level || (level !== "workspace" && !installedFor.id)) return NO_RUN_OWNER;
+
+  const startIsInside =
+    RUN_PLACES.indexOf(start.level) > RUN_PLACES.indexOf(level) &&
+    (level === "workspace" || input.startOrgId === input.installedOrgId);
+  const owner: RunPlace = startIsInside ? start : { level, id: installedFor.id };
+  if (owner.level === "workspace") return NO_RUN_OWNER;
+
+  const teamLimit = level === "team" && owner.level === "project";
+  return {
+    ownerLevel: owner.level,
+    ownerId: owner.id,
+    limitLevel: adminsOnly ? "workspace_admins" : teamLimit ? "team" : null,
+    limitId: teamLimit ? installedFor.id : null,
+  };
+}
+
+/**
  * Reduce a run's carried (composed, verified) OBO ceiling chain back to the
  * scope-derived row ownership tuple, for the objects_save write seam where the
  * anchor is not re-resolved but READ off the actor's `oboCeiling` (present ONLY
