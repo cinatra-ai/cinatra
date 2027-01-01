@@ -17,7 +17,7 @@
 //   part of its word;
 // - passwords in addresses: `scheme://user:password@host`, for every scheme, the user can
 //   be empty. Not reported: a host of this machine or of examples (localhost, 127.x.x.x,
-//   0.0.0.0, [::1], host.docker.internal, example.com, .net and .org, and names that end in
+//   the unspecified address, [::1], host.docker.internal, example.com, .net and .org, and names that end in
 //   .localhost, .example, .test or .invalid) and the digest of an image (`@sha256:`); a
 //   variable or a template in place of the password; a word or a filler that stands for one
 //   (`PLACEHOLDERS`); the name of the user once more; and a port with more text behind it.

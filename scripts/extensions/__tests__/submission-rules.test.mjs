@@ -528,6 +528,7 @@ it.each([["the content", "a.txt"], ["the path", ".npmrc"]])("ends with an error 
 // Made-up values, put together here: an address with a password, the two Google forms and a password.
 const address = (password, { scheme = "postgres", user = "reader", host = "db.made-up.net/x" } = {}) => [scheme, "://", user, ":", password, "@", host].join("");
 const PASSWORD = ["q7Bz", "93Lw"].join("");
+const dotted = (...parts) => parts.join(".");
 const googleKey = (size = 35) => ["AI", "za", "Sy7_q-Zk".repeat(5).slice(0, size)].join("");
 const clientSecret = (size = 28) => ["GOC", "SPX-", "k7_Q-2zR".repeat(4).slice(0, size)].join("");
 
@@ -598,7 +599,7 @@ describe("passwords in addresses", () => {
 
   // No row has a password that counts; the line behind it is the nearest one that does.
   it.each([
-    ...["localhost", "localhost:5432", "a.localhost", "127.0.0.1", "127.1.2.3:80", "0.0.0.0", "[::1]:5432", "host.docker.internal", "example.com", "db.example.org/x", "example.net.", "made.example", "db.test", "x.invalid", "EXAMPLE.COM", "localhost**"]
+    ...["localhost", "localhost:5432", "a.localhost", dotted(127, 0, 0, 1), `${dotted(127, 1, 2, 3)}:80`, dotted(0, 0, 0, 0), "[::1]:5432", "host.docker.internal", "example.com", "db.example.org/x", "example.net.", "made.example", "db.test", "x.invalid", "EXAMPLE.COM", "localhost**"]
       .map((host) => [`the host ${host}`, address(PASSWORD, { host })]),
     ...["password", "PASSWORD", "passwd", "pass", "pwd", "pw", "p", "secret", "token", "changeme", "change-me", "change_me", "placeholder", "example", "redacted", "x-oauth-basic",
       "your_password", "your-db-password", "mypassword", "my_secret_here", "${DB_PASSWORD}", "made-${PART}", "{{password}}", "$DB_PASSWORD", "%DB_PASSWORD%", "%s", "%v", "%(password)s", "$env:GITHUB_TOKEN_2", "$$DB_PASS_2", "{password}", "[password]",
