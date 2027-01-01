@@ -93,7 +93,8 @@ export const RULES_LEFT_OUT_AT_A_SUBMISSION = Object.freeze([
 ]);
 const NOT_AT_A_SUBMISSION = new Set(RULES_LEFT_OUT_AT_A_SUBMISSION.flatMap(({ rules }) => rules));
 
-const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+/** A JSON object: what the check takes for a readable package.json. */
+export const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isSourceFile = (rel) => SOURCE_EXTENSIONS.some((ending) => rel.endsWith(ending));
 const outside = (name) => (rel) => !rel.split("/").includes(name);
 

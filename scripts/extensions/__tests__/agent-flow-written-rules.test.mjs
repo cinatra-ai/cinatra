@@ -451,6 +451,46 @@ describe("a large flow", () => {
     return performance.now() - began;
   };
 
+  /** The places of a rule's warnings, and the sentence of one without a place. */
+  const report = (found, rule) => found.filter((f) => f.rule === rule).map((f) => f.item ?? f.detail);
+  const REFUSED = "The application refuses this flow when an agent is written or changed there";
+
+  it("has the first hundred faults of each rule in the report, and one line with the number of the others", () => {
+    const calls = Object.fromEntries(many(250, (i) => [`c${i}`, node("ApiNode", `c${i}`, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge" })]));
+    const asks = Object.fromEntries(many(103, (i) => [`a${i}`, node("InputMessageNode", `a${i}`, { outputs: [], metadata: { cinatra: { artifactReview: { targetsInput: "gone" } } } })]));
+    const found = fromList(flow({ steps: asks, components: calls }));
+    // red-first-expect: to deeply equal
+    expect(report(found, AGENT_ID)).toEqual([...many(100, (i) => `${COMPONENTS}.c${i}`), `${REFUSED} (llm_bridge_missing_agent_id): 150 more of these faults are not listed`]);
+    expect(report(found, INPUT_STEP)).toEqual([...many(100, (i) => `$.${COMPONENTS}.a${i}`), `${REFUSED} (OAS-RUNTIME-013): 3 more of these faults are not listed`]);
+    expect(report(found, REVIEW)).toEqual([...many(100, (i) => `$.${COMPONENTS}.a${i}`), "An installation refuses this flow (OAS-RUNTIME-013): 3 more of these faults are not listed"]);
+  });
+
+  it("has each fault in the report when there are a hundred, and every fault where an agent is written", () => {
+    const of = (count) => flow({ components: Object.fromEntries(many(count, (i) => [`c${i}`, node("MCPToolBox", `c${i}`, { url: "http://example.com/mcp" })])) });
+    const all = (count) => many(count, (i) => `${COMPONENTS}.c${i}.url`);
+    expect(report(fromList(of(100)), ADDRESS)).toEqual(all(100));
+    const written = validateOasAgentJson(of(101)).filter((sentence) => sentence.startsWith("untrusted_external_url at "));
+    expect(written.map((sentence) => sentence.split(" ")[2].slice(0, -1))).toEqual(all(101));
+    // red-first-expect: to deeply equal
+    expect(report(fromList(of(101)), ADDRESS)).toEqual([...all(100), `${REFUSED} (untrusted_external_url): 1 more of these faults are not listed`]);
+  });
+
+  it("has the first hundred steps in the report whose data is a text with the sign of a template", () => {
+    const steps = Object.fromEntries(many(102, (i) => [`c${i}`, node("ApiNode", `c${i}`, { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: "{{ all }}" })]));
+    // red-first-expect: to deeply equal
+    expect(report(fromList(flow({ steps })), "flow.model-step-data-as-text")).toEqual([...many(100, (i) => expect.stringMatching(new RegExp(`\\.c${i}\\.data$`))), "2 more places with data written as such a text are not listed"]);
+  });
+
+  it("has at most four thousand characters of a sentence in the report, and a thousand of a place", () => {
+    const LONG = "x".repeat(20_000);
+    const found = fromList(flow({ components: { [LONG]: node("ApiNode", "write", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge" }) } })).filter((f) => f.rule === AGENT_ID);
+    const sentence = `ApiNode ${LONG}`.slice(0, 4_000);
+    // red-first-expect: to deeply equal
+    expect(found.map((f) => [f.item, f.detail])).toEqual([[`${`${COMPONENTS}.${LONG}`.slice(0, 1_000)}…`, `${REFUSED} (llm_bridge_missing_agent_id): ${sentence}…`]]);
+    const [asText] = fromList(flow({ steps: { [LONG]: node("ApiNode", "write", { url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: "{{ all }}" }) } })).filter((f) => f.rule === "flow.model-step-data-as-text");
+    expect([asText.item.length, asText.detail.length < 2_000]).toEqual([1_001, true]);
+  });
+
   it("with many hidden inputs is read in a short time", () => {
     const inputs = many(40_000, (i) => text(`x${i}`));
     const oas = flow({ inputs, start: { inputs, metadata: { cinatra: { hidden: inputs.map((one) => one.title) } } } });
@@ -525,7 +565,7 @@ describe("a large flow", () => {
     const oas = flow({ inputs, start: { inputs, metadata: { cinatra: { hidden: inputs.map((one) => one.title) } } }, metadata: { cinatra: { packageName: LONG, type: "leaf" } } });
     const visible = fromList({ ...oas, id: LONG, start_node: "first", [COMPONENTS]: { ...oas[COMPONENTS], first: node("StartNode", "first", { inputs }) } }).filter((f) => f.rule === VISIBLE);
     const named = inputs.map(({ title }) => `inputs[] "${title}"`);
-    expect(visible.map((f) => f.item.split(" (")[0])).toEqual(named);
+    expect(visible.map((f) => f.item?.split(" (")[0])).toEqual([...named.slice(0, 100), undefined]);
     expect(Math.max(...visible.map((f) => JSON.stringify(f).length))).toBeLessThan(4_000);
     const hidden = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code === "OAS-RUNTIME-014");
     expect(hidden.map((f) => f.location.split(" (")[0])).toEqual(named);
