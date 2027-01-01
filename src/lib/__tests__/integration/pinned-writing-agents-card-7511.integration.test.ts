@@ -6,14 +6,18 @@
  *
  * Real Postgres, pinned flow binding, signed gate and decline, MCP runtime
  * boundary and passthrough route. createSemanticArtifact stores the revision.
- * We seed the approved review. Neither the flow runtime nor a model runs. Only
- * pinned versions.
+ * We seed the approved review. Neither the flow runtime nor a model runs. The
+ * flows and package files are read at the pinned commits; what a connector
+ * registers is read from its checkout, which CI sets to the pin and this test
+ * does not check.
  *
  * Read: the pinned writers; the publishing steps their flow declares; the tools
  * each publishing step lists; and of that step the inputs it declares, with their
  * types and defaults, and the rows of its card. Each input gets a made-up value
- * of its type, or its default where no row shows it; each items row gets a
- * reviewed item of its own; and the stop carries every one of these values. Then
+ * of its type, or its default where no row shows it; a list row and an items row
+ * hand a list, each items row with a reviewed item of its own, and fail on an
+ * input declared with another type; and the record of the stop carries every one
+ * of these values. Then
  * the card opens, read through the card's own reader as pending and open to
  * decide; Do not allow stops the run; and the step's call, made after that, is
  * refused with nothing delivered. Through the runtime boundary that call carries
@@ -57,6 +61,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { readOutwardStatement, readPrimitiveProvenance } from "@cinatra-ai/mcp-server/capability-plan";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 import { CONDITIONS } from "../helpers/served-connector-tool-statements";
+import { parseManifestDependencyEdges } from "../../../../packages/extensions/src/manifest-dependencies";
 import { endPublishDecisionSuite } from "../../../../packages/agents/src/__tests__/__fixtures__/publish-decision-suite-teardown";
 import type { PublishRowsMap } from "../../../../packages/agents/src/publish-decision-card";
 
@@ -148,10 +153,12 @@ function readServed(name: string, config: unknown, owner: string | undefined, co
   return { writes, served: writes || recorded.has(name) || (!!owner && connectors.has(owner)) };
 }
 
-/** Why the tools a flow names make its agent a writer. What a registration states wins; a recorded name counts only
- * for a tool whose registration states nothing. */
-const toolReasons = (named: { stepId: string; tool: string }[], recorded: Set<string>, known = { outward, stated }) =>
-  named.filter(({ tool }) => known.outward.has(tool) || (recorded.has(tool) && !known.stated.has(tool)))
+/** Why the tools a flow names make its agent a writer. A registration that states that the tool acts outward counts; a
+ * recorded name counts where a served registration of the tool states nothing, or none was seen. */
+const toolReasons = (named: { stepId: string; tool: string }[], recorded: Set<string>,
+  known = { outward, stated, unstated }) =>
+  named.filter(({ tool }) => known.outward.has(tool) ||
+    (recorded.has(tool) && (known.unstated.has(tool) || !known.stated.has(tool))))
     .map(({ stepId, tool }) => `${stepId} names outward tool ${tool}`);
 
 /** Takes one served registration into what the test knows about the tools. */
@@ -349,6 +356,13 @@ function inputs(t: Trial, items: Item[], config: unknown) {
     // Each number input gets its own, so two swapped rows are seen.
     if (type === "integer" || type === "number") values[input.title] = 7 + position;
   }
+  // A list row and an items row hand the step a list, so the input has to take one.
+  for (const row of t.rows[t.nodeId] ?? []) {
+    const type = declaredType(t.gate.inputs?.find(input => input.title === row.input)?.type);
+    if ((row.kind === "list" || row.kind === "artifacts") && type !== undefined && type !== "array") {
+      throw new Error(`${row.input}: a ${row.kind} row on an input declared ${String(type)}, which this test cannot read`);
+    }
+  }
   // The call is about the first item. Every other row gets its own, so a mix-up between rows is seen.
   const item = items[0]!;
   let next = 0;
@@ -446,9 +460,11 @@ async function exercise(t: Trial) {
   })).toBe(true);
   const status = async () => (await readAgentRunById(runId))?.status;
   expect(await status()).toBe("pending_approval");
-  const open = await admin.query(`SELECT id,node_id FROM "${schema}".agent_run_publish_decisions
+  const open = await admin.query(`SELECT id,node_id,surfaced_values FROM "${schema}".agent_run_publish_decisions
     WHERE run_id=$1 AND status='parked'`, [runId]);
-  expect(open.rows).toEqual([{ id: expect.any(String), node_id: t.nodeId }]);
+  expect(open.rows).toEqual([{ id: expect.any(String), node_id: t.nodeId, surfaced_values: expect.any(String) }]);
+  // The record of the stop carries the values the step surfaced, each one.
+  expect(JSON.parse(open.rows[0].surfaced_values)).toEqual(values);
   const decisionId: string = open.rows[0].id;
   // The card opens through its session entry, as the host calls it: a pending card the signed-in person may decide.
   const card = await import("../../../../packages/agents/src/publish-decision-card-actions");
@@ -484,7 +500,7 @@ async function exercise(t: Trial) {
   expect(await status()).toBe("stopped");
 }
 
-type Pack = { cinatra: { dependencies?: { kind: string; requirement: string; packageName: string }[] } };
+type Pack = { name?: string; cinatra: Record<string, unknown> };
 type Agent = {
   name: string;
   flow: Record<string, unknown> & {
@@ -497,7 +513,7 @@ type Agent = {
 /** Why an agent is taken for a writer, from its flow and its package: a declared publishing step, a named tool that
  * writes outside, or a review of its own with a required connector that states such a tool. No list names an agent. */
 function writerReasons(flow: Agent["flow"], pkg: Pack, named: Call[], recorded: Set<string>,
-  known = { outward, stated, writers }) {
+  known = { outward, stated, unstated, writers }) {
   const reasons = new Set<string>();
   invariants.forEachRunStep(flow, ({ node, id, path }) => {
     if ((node as Step).metadata?.cinatra?.publishes === true) reasons.add(`publishes at ${id ?? path}`);
@@ -507,8 +523,9 @@ function writerReasons(flow: Agent["flow"], pkg: Pack, named: Call[], recorded: 
     const step = partOf(flow as unknown as Flow, entry);
     return step.component_type === "InputMessageNode" && binding.readArtifactReviewTargetsInput(step) !== undefined;
   });
-  for (const dep of pkg.cinatra.dependencies ?? []) {
-    if (review && dep.kind === "connector" && dep.requirement === "required" && known.writers.has(dep.packageName)) {
+  // The product's reading of both ways a package names what it needs. Only a connector is ever among the writers.
+  for (const dep of parseManifestDependencyEdges(pkg).edges) {
+    if (review && dep.requirement === "required" && known.writers.has(dep.packageName)) {
       reasons.add(`reviews artifacts and requires outward connector ${dep.packageName}`);
     }
   }
@@ -557,6 +574,12 @@ it("gives each row of a publishing step its own item and value", () => {
   expect(args).toEqual({ item: "a", revision: "a-1" });
   expect(inputs(stepOf([{ input: "note" }, { input: "count" }, { input: "total" }]), items, { outward: {} }).values)
     .toEqual({ note: "row-1@example.test", count: 8, total: 9 });
+  // A list or an items row on an input that takes no list fails, and hands the step no list in its place.
+  for (const [kind, type] of [["list", "string"], ["artifacts", ["string", "null"]], ["artifacts", "object"]] as const) {
+    const odd = { nodeId: "publish", gate: { inputs: [{ title: "odd", type }] },
+      rows: { publish: [{ kind, input: "odd", columns: [] }] } } as unknown as Trial;
+    expect(() => inputs(odd, items, { outward: {} }), String(type)).toThrow(`odd: a ${kind} row on an input declared`);
+  }
 });
 
 /** What is wrong with the tools a publishing step lists: none of them acts outward, or one states nothing or is
@@ -605,8 +628,11 @@ async function tryEach(where: string, writes: Call[], attempt: (call: Call) => P
 /** What the steps inside one publishing step of a flow name, as the product's readers find them. */
 function insideStep(flow: Flow, nodeId: string, { tools: named, withoutList }: { tools: Call[]; withoutList: string[] },
   builtins: Set<string>) {
+  // The product's lookup, asked about this publishing step alone: a step that several top-level steps share is judged
+  // at each publishing step that holds it, where the lookup over the whole flow answers no single one.
+  const alone = { ...flow, nodes: [{ $component_ref: nodeId }] };
   return stepsInside(named, withoutList, stepId => {
-    const parent = invariants.findPublishingAncestor(flow, stepId);
+    const parent = invariants.findPublishingAncestor(alone, stepId);
     return parent.kind === "resolved" && parent.nodeId === nodeId;
   }, builtins);
 }
@@ -639,6 +665,15 @@ it("judges every step inside a publishing step, and no built-in tool of a model 
   expect(read.listed.map(c => `${c.stepId} ${c.tool}`)).toEqual(["write note_send", "pass shell"]);
   expect(read.unjudged).toEqual(["contains broken: its tool list cannot be read (the value is not a list)",
     "contains open, a model step without a tool list"]);
+  // A step that two publishing steps share is judged at each of them.
+  const within = () => ({ component_type: "FlowNode", metadata: { cinatra: { publishes: true } }, subflow: {
+    component_type: "Flow", nodes: [{ $component_ref: "common" }] } }) as unknown as Part;
+  const shared = madeUpFlow({ first: within(), second: within(), common: model("common") as unknown as Part });
+  shared.nodes = shared.nodes!.filter(node => (node as { $component_ref: string }).$component_ref !== "common");
+  for (const publishing of ["first", "second"]) {
+    expect(insideStep(shared, publishing, stepTools.namedTools(invariants, shared), new Set()).unjudged, publishing)
+      .toEqual(["contains common, a model step without a tool list"]);
+  }
 });
 
 it("takes a tool without a statement for an error of its own, never for a write", () => {
@@ -707,6 +742,10 @@ it("lets a registration's statement win over a recorded name", () => {
   const named = [...recorded, "made_up_other"].map(tool => ({ stepId: "work", tool }));
   expect(toolReasons(named, recorded, known))
     .toEqual(["work names outward tool made_up_send", "work names outward tool made_up_silent"]);
+  // A registration under another condition that states nothing leaves the recorded name standing.
+  noteServed("made_up_read", {}, undefined, new Set(), recorded, known);
+  expect(toolReasons(named, recorded, known)).toEqual(["work names outward tool made_up_read",
+    "work names outward tool made_up_send", "work names outward tool made_up_silent"]);
 });
 
 it("takes an agent for a writer by a declared step, by a named tool, or by its review and a required connector", () => {
@@ -714,10 +753,13 @@ it("takes an agent for a writer by a declared step, by a named tool, or by its r
   const known = { outward: new Set<string>(), stated: new Set<string>(), unstated: new Set<string>(),
     registered: new Set<string>(), writers: new Set<string>(), configs: new Map<string, unknown>() };
   noteServed("note_send", { outward: {} }, connector, new Set([connector]), new Set(), known);
-  const why = (parts: Record<string, Part>, requirement = "required") => {
+  // A dependency as a package writes it: the entry may name no kind, and the older map of names and ranges counts too.
+  const needing = (requirement: string, kind?: string) => ({ cinatra: { dependencies: [{ packageName: connector,
+    edgeType: "runtime", requirement, versionConstraint: { kind: "semver-range", range: "^1" },
+    ...(kind ? { kind } : {}) }] } });
+  const why = (parts: Record<string, Part>, pkg: Pack = needing("required", "connector")) => {
     const flow = madeUpFlow(parts);
-    return writerReasons(flow as unknown as Agent["flow"],
-      { cinatra: { dependencies: [{ kind: "connector", requirement, packageName: connector }] } },
+    return writerReasons(flow as unknown as Agent["flow"], pkg,
       stepTools.namedTools(invariants, flow).tools, new Set(), known);
   };
   const review = { component_type: "InputMessageNode",
@@ -726,7 +768,10 @@ it("takes an agent for a writer by a declared step, by a named tool, or by its r
   expect(why({ send: declared })).toEqual(["publishes at send"]);
   expect(why({ send: passing("note_send") })).toEqual(["send names outward tool note_send"]);
   expect(why({ review })).toEqual([`reviews artifacts and requires outward connector ${connector}`]);
-  expect(why({ review }, "optional")).toEqual([]);
+  for (const pkg of [needing("required"), { cinatra: { agentDependencies: { [connector]: "^1" } } }]) {
+    expect(why({ review }, pkg)).toEqual([`reviews artifacts and requires outward connector ${connector}`]);
+  }
+  expect(why({ review }, needing("optional", "connector"))).toEqual([]);
   expect(why({})).toEqual([]);
 });
 
