@@ -527,13 +527,14 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
   it("changes no row of another connector's key while a handler is called", async () => {
     /** The rows that the saves of a key change, and of these the ones that change while its handler is called. */
     const changed = flowKeys.map(({ key }) => ({ key, bySave: new Set<string>(), byHandler: new Set<string>() }));
-    // First from an empty table, and then again when the saves of all the other keys are there.
-    for (const round of [1, 2]) {
+    // First each save alone from an empty table. Then every key once to fill the table, and once more beside all the others.
+    for (const round of ["alone", "first", "beside"]) {
       for (const [at, { key, providerConfigKey }] of flowKeys.entries()) {
         for (const body of bodiesOf(screensOf(key), { connectorKey: key, providerConfigKey, connectionId })) {
           // A connection of the workspace is not saved as a personal one too, so each has an id of its own.
           connectionId = `connection-of-${key}-${body.scope ?? "app"}-${round}`;
           for (kind of kindsOf(key)) {
+            if (round === "alone") empty();
             const [rows, calls] = [table.changes.length, handlerCalls.length];
             const answer = await send({ ...body, connectionId }, providerConfigKey);
             if (savedToday[key]) expect(succeeded(answer), `${connectionId}: ${JSON.stringify(answer)}`).toBe(true);
@@ -554,7 +555,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
         if (other === key || (await declarersOf(other)).some((owner) => owners.includes(owner))) continue;
         foreign.push(`connector_config:${other}`, ...(changed.find((rows) => rows.key === other)?.bySave ?? []));
       }
-      // Each is shown: when a handler changes the row of another key, the handler of that key meets it here as well.
+      // Every key is judged. When a handler changes the row of another key, that key is reported too, though its own handler is fine.
       expect.soft([...byHandler].filter((row) => foreign.some((one) => meet(row, one))), `Rows of other connectors' keys, changed while the handler of ${key} is called`).toEqual([]);
     }
     // A handler of today stores what it is handed, so a row has to have been noted.
