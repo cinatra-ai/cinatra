@@ -34,8 +34,10 @@ import "server-only";
 // that denylist or an override entry, both of which would weaken the very
 // backstop that makes "the AI cannot arm a schedule" structural.
 //
-// GENERIC REFUSAL, ALWAYS. Every denial — no principal, a template out of
-// reach, a schedule the form could not have produced, a past date, a missing
+// GENERIC REFUSAL. One answer is not a denial: for an agent that still needs an
+// input, and only to a person who may start it, the tool names the open fields
+// and the start tool (cinatra#7454). Every denial — no principal, a template out
+// of reach, a schedule the form could not have produced, a past date, a missing
 // signing key — returns the ONE fixed `LIFECYCLE_REFUSAL_RESULT` sentence. The
 // result persists in `assistant_turns.content` and is re-fed to the model, so a
 // refusal that named what was refused would be a durable enumeration oracle.
@@ -248,7 +250,10 @@ export async function handleScheduleProposalRender(
         reason: proposed.reason,
         openInputs: proposed.open,
         scheduled: false,
-        start: { tool: widget ? "agent_named_start" : "agent_run", ...proposed.agent, alsoPass },
+        // `agent_named_start` takes a package name only.
+        ...(widget && !("packageName" in proposed.agent)
+          ? { canStartHere: false }
+          : { start: { tool: widget ? "agent_named_start" : "agent_run", ...proposed.agent, alsoPass } }),
       };
       console.warn(`${SCHEDULE_PROPOSAL_REFUSAL_LOG_PREFIX} stage=${proposed.reason}`);
       return { content: [{ type: "text", text: JSON.stringify(facts) }], structuredContent: facts };

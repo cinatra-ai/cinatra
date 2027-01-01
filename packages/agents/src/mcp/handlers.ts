@@ -32,7 +32,7 @@ import {
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
-import { readAgentRunInput, statedTimeRefusal, type AgentRunInput } from "../agent-run-input";
+import { readAgentRunInput, statedTimePastRefusal, statedTimeRefusal, type AgentRunInput } from "../agent-run-input";
 import { verifiedHumanPresence } from "../lifecycle-coordinator";
 import { startKeyFlow } from "../run-start-creation-preflight";
 import { answerLaterStart, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
@@ -551,7 +551,7 @@ async function handleAgentBuilderRun(
 
   // RUNTIME-LIFECYCLE + PROVISIONING GATE (cinatra#659, cinatra#2605): fail-CLOSED on a runtime-archived package, on a bundled opt-in package that was never installed, and on an unmet required-dependency closure (refusal texts + CG-1/fail-open semantics live in the shared gate). The version fences the catalog's dependency edges against an upgraded install.
   const actor = request.actor as PrimitiveActorContext;
-  const startRefusal = startAtPastRefusal(startAt) ?? await (async () => {
+  const startRefusal = startAtPastRefusal(startAt) ?? statedTimePastRefusal(schedule) ?? await (async () => {
     const notRunnable = await assertAgentPackageRunnable(template.packageName, identifierForError, { packageVersion: template.packageVersion ?? null });
     if (notRunnable) return { ...notRunnable, code: START_REFUSAL.notInstalled };
     // #1057(b) config-needs run gate: fail-closed until required connectors are configured (src/lib/agent-run-readiness).

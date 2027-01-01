@@ -14,8 +14,9 @@ import "server-only";
 // the recurrence-to-cron translation on all five, and the route-graph ratchet
 // measured it: +7 modules per route.
 //
-// None of that is reachable from a proposal. Proposing needs three things — a
-// template read, a wall-clock check, and a token mint — so those three live
+// None of that is reachable from a proposal. Proposing needs a template read, the
+// template's open inputs, the two checks of who may start the agent, a wall-clock
+// check, and a token mint (cinatra#7454 added the second and third) — so those live
 // here and the confirm/drain half stays where only a server action reaches it.
 // This is the same discipline S1 applied when it mirrored the lifecycle view
 // constants rather than importing the zod registry into the producer graph.

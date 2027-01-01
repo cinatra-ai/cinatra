@@ -213,6 +213,13 @@ it("names the open fields and the start tool of the conversation, and no words f
   }
 });
 
+it("tells the site widget that an agent without a package cannot be started there -7454", async () => {
+  const proposeResult = { ok: false, reason: "needs_inputs", agent: { templateId: "template" }, open: ["topic"] };
+  const { sentence } = await driveHandler({ store: GRANTED_WIDGET, toolInput: GOOD_INPUT, proposeResult });
+  expect(sentence).toContain('"canStartHere":false');
+  expect(JSON.parse(sentence)).toEqual({ reason: "needs_inputs", openInputs: ["topic"], scheduled: false, canStartHere: false });
+});
+
 describe("the agent argument the widget can actually name", () => {
   it("forwards a package name to the proposal service, untouched", async () => {
     vi.resetModules();

@@ -17,7 +17,11 @@ import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
 
 const h = vi.hoisted(() => ({
   /** What waits for the worker. */
-  queued: [] as { runId: string; resumedFromSetup?: boolean }[],
+  queued: [] as { runId: string; resumedFromSetup?: boolean; jobId?: string }[],
+  /** The ids the execution queue has seen. A finished job keeps its id, as in BullMQ. */
+  ids: new Map<string, "waiting" | "finished">(),
+  /** The next write of a schedule row fails. */
+  rowFails: false,
   /** The one-off jobs, each with the time it is due. */
   jobs: new Map<string, { runId: string; due: number }>(),
   /** The repeating jobs. */
@@ -34,8 +38,13 @@ vi.mock("@/lib/auth-session", async (importOriginal) => ({
 }));
 vi.mock("@/lib/agent-run-enqueue", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/agent-run-enqueue")>()),
-  enqueueAgentRun: vi.fn(async (data: { runId: string }) => {
-    h.queued.push(data);
+  enqueueAgentRun: vi.fn(async (data: { runId: string }, options?: { jobId?: string; overwriteIfStale?: boolean }) => {
+    const jobId = options?.jobId ?? randomUUID();
+    const seen = h.ids.get(jobId);
+    if (!seen || (seen === "finished" && options?.overwriteIfStale)) {
+      h.ids.set(jobId, "waiting");
+      h.queued.push({ ...data, jobId });
+    }
     return { runId: data.runId, jobId: data.runId, status: "queued" };
   }),
 }));
@@ -70,6 +79,16 @@ vi.mock("@/lib/nango-system", async (importOriginal) => ({
   listSavedNangoConnections: (kind: string) =>
     kind === "a2aServer" ? [{ providerConfigKey: "made-up", connectionId: "made-up", metadata: { baseUrl: "https://agent.example.com" } }] : [],
 }));
+vi.mock("../trigger-store", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../trigger-store")>();
+  return {
+    ...real,
+    createOrUpdateRunTrigger: vi.fn(async (...args: Parameters<typeof real.createOrUpdateRunTrigger>) => {
+      if (h.rowFails) throw new Error("the row could not be written");
+      return real.createOrUpdateRunTrigger(...args);
+    }),
+  };
+});
 const dbUrl = process.env.SUPABASE_DB_URL;
 const hasDb = typeof dbUrl === "string" && dbUrl.length > 0 && !isPlaceholderDbUrl(dbUrl);
 const SCHEMA = process.env.SUPABASE_SCHEMA ?? "cinatra";
@@ -137,6 +156,8 @@ beforeEach(async () => {
   h.asked.length = 0;
   h.events.length = 0;
   h.jobs.clear();
+  h.ids.clear();
+  h.rowFails = false;
   h.repeating.clear();
 });
 
@@ -164,7 +185,10 @@ async function start(input: { topic?: string; schedule?: object }): Promise<stri
 /** The worker takes everything that waits for it. */
 async function work() {
   const { runAgentBuilderExecutionJob } = await import("../execution");
-  for (const data of h.queued.splice(0)) await runAgentBuilderExecutionJob(data, `job-${randomUUID()}`);
+  for (const { jobId = `job-${randomUUID()}`, ...data } of h.queued.splice(0)) {
+    await runAgentBuilderExecutionJob(data, jobId);
+    h.ids.set(jobId, "finished");
+  }
 }
 
 async function readRun(runId: string) {
@@ -252,6 +276,25 @@ describe.skipIf(!hasDb)("a run with a stated time", () => {
       await expectNothingSet(runId);
     }
   });
+
+  it.each([["right after setup", { kind: "immediate" }], ["at a later time", ONE_OFF]] as const)(
+    "a start whose schedule could not be stored goes back to the schedule step, and a second Confirm starts the run %s",
+    async (_when, second) => {
+      const runId = await start({ topic: "made-up topic", schedule: ONE_OFF });
+      await work();
+      h.rowFails = true;
+      expect(await confirm(runId, { kind: "immediate" })).toMatchObject({ ok: false });
+      await work();
+      expect((await readRun(runId)).status).toBe("pending_trigger");
+      expect(h.asked).toEqual([]);
+
+      h.rowFails = false;
+      expect(await confirm(runId, second)).toMatchObject({ ok: true });
+      for (const jobId of h.jobs.keys()) await fire(runId, jobId);
+      await work();
+      expect(asked()).toEqual([{ topic: "made-up topic" }]);
+    },
+  );
 
   it("on a repeating schedule: each run has the inputs of the first and asks nothing", async () => {
     const runId = await start({ topic: "made-up topic", schedule: EVERY_MONDAY });

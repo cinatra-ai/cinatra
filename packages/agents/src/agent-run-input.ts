@@ -1,4 +1,5 @@
 import { startAtInputRefusal } from "./later-start";
+import { START_REFUSAL } from "./run-status";
 import { startKeyInputRefusal } from "./run-start-creation-preflight";
 import { statedTimeIsAhead } from "./trigger-schedule-propose";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "./wayflow-url";
@@ -35,11 +36,15 @@ export function statedTimeRefusal(
   if (!personPresent) {
     return { error: "`schedule` needs a person who confirms it, and none is present. A start without a person takes `startAt`. Nothing was started." };
   }
-  const read = proposedScheduleSchema.safeParse(schedule);
-  if (!read.success) return { error: "`schedule` is not a schedule the schedule form can show. Nothing was started." };
-  return statedTimeIsAhead(read.data)
+  return proposedScheduleSchema.safeParse(schedule).success
     ? null
-    : { error: "The time in `schedule` is over or does not exist in its timezone. Nothing was started." };
+    : { error: "`schedule` is not a schedule the schedule form can show. Nothing was started." };
+}
+
+/** The refusal of a stated time that is over, or null. A repeated start with a key still learns its first run. */
+export function statedTimePastRefusal(schedule: ProposedSchedule | undefined): { error: string; code: string } | null {
+  if (schedule === undefined || statedTimeIsAhead(schedule)) return null;
+  return { error: "The time in `schedule` is over or does not exist in its timezone. Nothing was started.", code: START_REFUSAL.past };
 }
 
 /**

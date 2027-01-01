@@ -363,6 +363,23 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
     expect(await run({}, { chat: true })).not.toHaveProperty("scheduleConfirmed");
   });
 
+  it("the same key after the stated time has passed still answers the first run, and a new start is refused -7454", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2098-12-31T10:00:00Z"));
+      const first = await run({ idempotencyKey: "stated", schedule: TIMED }, { chat: true });
+      rows[0]!.status = "pending_trigger";
+      vi.setSystemTime(new Date("2099-01-01T10:00:01Z"));
+      expect(await run({ idempotencyKey: "stated", schedule: TIMED }, { chat: true })).toMatchObject({
+        runId: first.runId, status: "pending_trigger", alreadyStarted: true,
+      });
+      expect((await run({ idempotencyKey: "another", schedule: TIMED }, { chat: true })).error).toMatch(/over or does not exist/);
+      expect(inserts).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the same key twice yields one run; the second answer is the first run", async () => {
     const first = await run({ idempotencyKey: "project-7/task-3" });
     rows[0]!.status = "running";
