@@ -460,7 +460,7 @@ describe("finished steps in the run frame", () => {
   });
 
   const none = { entries: [], activeOrdinal: null };
-  const review = buildRunStepRail({ templateSteps: [], gates: [{ id: "g", reviewTaskId: "task", status: "pending" }] });
+  const review = buildRunStepRail({ templateSteps: [], gates: [{ gateId: "g", reviewTaskId: "task", status: "pending", disposition: null, createdAt: 0 }] });
   const asking = buildRunStepRail({ templateSteps: [{ index: 1, stepNumber: 10, label: "Decide" }] });
 
   it.each([

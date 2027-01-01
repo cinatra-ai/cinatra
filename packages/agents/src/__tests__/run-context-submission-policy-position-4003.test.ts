@@ -53,6 +53,11 @@ it("names no text from an answer's own schema where no gate is stored", async ()
   expect(await read([first, reviewB])).toEqual([[3, first], [7, reviewB]]);
 });
 
+it("still shows the answers when the questions cannot be read", async () => {
+  ports.gates.mockRejectedValue(new Error("down"));
+  expect(await read([reviewA, reviewB])).toEqual([[3, reviewA], [7, reviewB]]);
+});
+
 it("replays a chat answer with its gate schema and only its read-only texts", async () => {
   const first = { ...reviewA, schemaSnapshot: null };
   const second = { ...reviewB, schemaSnapshot: null };

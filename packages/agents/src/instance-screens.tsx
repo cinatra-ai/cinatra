@@ -2555,7 +2555,6 @@ export async function SetupScreen({
     ...auditSelectionSteps,
     ...optionalStepFailureSelectionSteps,
     // The finished declared steps follow the same rule: the page's rail draws their rows.
-    ...declaredSelectionSteps,
   ];
 
   /**
@@ -3686,6 +3685,10 @@ export async function SetupScreen({
               // rows a reader can see would be numbered around an entry that
               // shows no number.
               railSteps.push(...reviewSelectionSteps);
+              // A finished step opens in a frame that stands anyway and never
+              // makes one: without a frame the step panel draws its own list,
+              // which follows the run and opens its finished steps itself.
+              if (railSteps.length > 0) railSteps.push(...declaredSelectionSteps);
               // THE TWO COLUMNS. With a gate step, the frame owns them: the
               // steps head the rail and they open ON THE RIGHT, in the run
               // detail, never under their own row (plan (A) §6.2 and §7.2 step 5,

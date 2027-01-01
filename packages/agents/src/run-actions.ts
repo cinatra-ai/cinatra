@@ -791,8 +791,9 @@ export async function buildSubmissionMapByStepIndex(
       .filter(([, field]) => field?.readOnly === true)
       .map(([name]) => name);
   };
+  // A failed read shows the answers without the questions' texts.
   const gates = prompts.length
-    ? await readReplayGates(runId, prompts.map((p) => `wayflow-${p.stepKey}`))
+    ? await readReplayGates(runId, prompts.map((p) => `wayflow-${p.stepKey}`)).catch(() => null)
     : null;
 
   // Align this filter with the canonical hitlSteps predicate in
