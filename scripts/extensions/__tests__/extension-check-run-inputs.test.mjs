@@ -270,8 +270,8 @@ describe("a value of a package file that is no text is read as empty", () => {
       (more) => files({ version: "0.1.0", cinatra: { kind: "agent" }, ...more }, { "cinatra/oas.json": flow }),
       /^flow\./,
       [
-        { rule: "flow.visible-input-not-asked", file: "cinatra/oas.json", item: `inputs[] "topic" (Flow "f")`, severity: "advisory", detail: refusedFlow("visible_input_setup_omission", `visible Flow input "topic" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`) },
-        { rule: "flow.environment-placeholder", file: "cinatra/oas.json", severity: "advisory", detail: refusedFlow("OAS-RUNTIME-017", "the flow carries {{BASE_URL}}; the only environment placeholder a flow may carry is {{CINATRA_BASE_URL}} (cinatra#5062). The flow service refuses to load it. Remove the placeholder, or pass the value as a flow input.") },
+        { rule: "flow.visible-input-not-asked", file: "cinatra/oas.json", item: `inputs[] "topic" (Flow "f")`, detail: refusedFlow("visible_input_setup_omission", `visible Flow input "topic" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`) },
+        { rule: "flow.environment-placeholder", file: "cinatra/oas.json", detail: refusedFlow("OAS-RUNTIME-017", "the flow carries {{BASE_URL}}; the only environment placeholder a flow may carry is {{CINATRA_BASE_URL}} (cinatra#5062). The flow service refuses to load it. Remove the placeholder, or pass the value as a flow input.") },
       ],
     ],
     [

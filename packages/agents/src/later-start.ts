@@ -15,7 +15,7 @@ import "server-only";
 
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import type { OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
+import { oboCeilingAsSet, type OboCeilingChain } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { deriveRunOboCeilingJson, starterRunCeiling } from "./agent-run-serde";
 import { advanceAgentRun } from "./lifecycle-coordinator";
 import { readAgentRunById } from "./store";
@@ -253,8 +253,7 @@ async function askedCeiling(asked: LaterStart): Promise<string> {
 }
 
 /** A scope limit is a set: its order does not count. */
-const ceilingText = (chain: OboCeilingChain | null) =>
-  JSON.stringify((chain ?? []).map(({ tier, id }) => JSON.stringify([tier, id])).sort());
+const ceilingText = (chain: OboCeilingChain | null) => JSON.stringify(oboCeilingAsSet(chain));
 
 /** Inputs as the store keeps them: written as JSON and read back, which turns -0 into 0 and a number too large into null. */
 const asStored = (inputs: unknown): unknown => JSON.parse(JSON.stringify(inputs));

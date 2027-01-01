@@ -30,7 +30,8 @@ const hintsOf = async (bytes) => submissionHints(await readPackageTarball(bytes)
 const rights = (asked, unused) => [{ code: "rights", asked, unused }];
 /** The ports of `asked` whose names stand in no code file, for a package with `files`. */
 async function unused(files, asked = ["nango"]) {
-  const hints = await hintsOf(packed(files, asked));
+  // The rights hint alone: a file that does not parse gets a code hint beside it.
+  const hints = (await hintsOf(packed(files, asked))).filter((hint) => hint.code === "rights");
   expect(hints).toEqual(rights(asked, expect.any(Array)));
   return hints[0].unused;
 }

@@ -881,6 +881,7 @@ export function __resetCapabilityRegistry(): void {
   loadedIdentities.latest.clear();
   loadedIdentities.bundled.clear();
   loadedIdentities.bundledClosed.clear();
+  loadedIdentities.bundledStarted.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -1165,6 +1166,8 @@ type LoadedIdentityRegistry = {
   bundled: Map<string, LoadedExtensionIdentity>;
   /** The packages whose image copy can have no identity any more in this process. */
   bundledClosed: Set<string>;
+  /** The packages whose image copy started in this process and is not closed (cinatra#4518). */
+  bundledStarted: Set<string>;
 };
 const loadedIdentityHolder = globalThis as unknown as {
   [LOADED_IDENTITIES_KEY]?: LoadedIdentityRegistry;
@@ -1176,11 +1179,13 @@ const loadedIdentities: LoadedIdentityRegistry = (loadedIdentityHolder[LOADED_ID
   minted: new WeakSet<LoadedExtensionIdentity>(),
   bundled: new Map<string, LoadedExtensionIdentity>(),
   bundledClosed: new Set<string>(),
+  bundledStarted: new Set<string>(),
 });
 // A registry from an older module copy on the same global lacks the later fields.
 loadedIdentities.latest ??= new Map<string, LoadedExtensionIdentity>();
 loadedIdentities.bundled ??= new Map<string, LoadedExtensionIdentity>();
 loadedIdentities.bundledClosed ??= new Set<string>();
+loadedIdentities.bundledStarted ??= new Set<string>();
 
 function loadedIdentityKey(packageName: string, version: string): string {
   return `${packageName}\u0000${version}`;
@@ -1258,6 +1263,28 @@ export function promoteBundledExtensionIdentity(identity: LoadedExtensionIdentit
 export function closeBundledExtensionIdentity(packageName: string): void {
   loadedIdentities.bundledClosed.add(packageName);
   loadedIdentities.bundled.delete(packageName);
+  loadedIdentities.bundledStarted.delete(packageName);
+}
+
+/**
+ * The image copy of a package registered and started without a failure in this
+ * process (cinatra#4518). Does nothing once the package is closed. Unlike the
+ * identity it needs no digest, so it holds in development too. It grants nothing:
+ * it says only whose registrations stand under the package.
+ */
+export function recordBundledCopyStarted(packageName: string): void {
+  if (!loadedIdentities.bundledClosed.has(packageName)) loadedIdentities.bundledStarted.add(packageName);
+}
+
+/**
+ * What a package's image copy registered under `connector-readiness`. Only while
+ * that copy is in service: it started in this process, and no load of an install
+ * was tried and nothing of the package was taken down. So what stands under the
+ * package here is the copy's own.
+ */
+export function readBundledReadiness(packageName: string): CapabilityProvider | undefined {
+  if (!loadedIdentities.bundledStarted.has(packageName)) return undefined;
+  return registry.get("connector-readiness")?.get(packageName);
 }
 
 /**

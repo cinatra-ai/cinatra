@@ -9,7 +9,6 @@
 export const OUTWARD_EFFECT_TOOL_NAMES = new Set([
   // Messages: a mail through a connected mailbox, an invitation.
   "email_send",
-  "gmail_email_send",
   "permissions_members_invite",
   // Publishing: posts and packages.
   "linkedin_post_publish",

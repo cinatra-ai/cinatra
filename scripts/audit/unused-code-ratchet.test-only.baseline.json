@@ -2073,11 +2073,6 @@
     [
       "exports",
       "src/lib/assistant-thread-store.ts",
-      "listPausedParticipants"
-    ],
-    [
-      "exports",
-      "src/lib/assistant-thread-store.ts",
       "readAssistantThreadBinding"
     ],
     [

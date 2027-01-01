@@ -263,6 +263,8 @@ function toEnvelope(
 // ---------------------------------------------------------------------------
 export async function handleAgentCreationRequestPropose(
   req: PrimitiveReq,
+  /** Host only (cinatra#6472): runs in the transaction that saves the proposal; when it throws, nothing is saved. */
+  beforeWrite?: Parameters<typeof createAgentCreationRequest>[1],
 ): Promise<unknown> {
   const input = ProposeInput.parse(req.input);
   const userId = actorUserIdOrThrow(req.actor);
@@ -388,7 +390,7 @@ export async function handleAgentCreationRequestPropose(
     packageVersion: input.packageVersion,
     proposalSnapshot: snapshot,
     reviewReport: withReviewId(reviewReport),
-  });
+  }, ...(beforeWrite ? [beforeWrite] as const : []));
   if ("code" in saved) return saved;
   // cinatra#6332 — the proposal is published to the local registry now, not
   // installed; a build error is answered here, before an admin decides. (The
