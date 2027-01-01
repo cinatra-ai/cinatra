@@ -484,6 +484,9 @@ describe("an answer and its end (cinatra#7964)", () => {
     const page = new AbortController();
     const response = await ask(async (send, _signal, identity) => { turn = identity; send("done", {}); }, page.signal);
     await vi.advanceTimersByTimeAsync(1);
+    // Two clocks of the response, for its keep-alive and its reading. The log took each event
+    // at once, so none runs on for an event.
+    expect(vi.getTimerCount()).toBe(2);
     page.abort();
     const runId = response.headers.get("X-Cinatra-Run-Id");
     expect(runId).toBe("r-1");
