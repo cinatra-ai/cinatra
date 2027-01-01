@@ -2,7 +2,7 @@
 // refuses, by the functions that import uses. Other kinds are judged as before.
 
 import { describe, expect, it } from "vitest";
-import { checkExtensionFiles, RULE_DAYS } from "../../../packages/extensions/check/src/index.mjs";
+import { checkExtensionFiles } from "../../../packages/extensions/check/src/index.mjs";
 import { FIXES } from "../../../packages/extensions/check/src/result.mjs";
 import { findingsOf } from "../../../packages/extensions/check/src/run-findings.mjs";
 import { LICENSE_CASES } from "./agent-license-cases.mjs";
@@ -25,6 +25,5 @@ describe("the license of an agent", () => {
       { rule: "manifest.license-entry-refused", file: "package.json", detail: expect.stringMatching(/^The import of an agent file refuses this package\. The "license" entry of package\.json is longer than 255 bytes\./) },
     ]);
     expect(FIXES["manifest.license-entry-refused"]).toContain("SPDX");
-    expect(Object.values(RULE_DAYS).flat()).toContain("manifest.license-entry-refused");
   });
 });

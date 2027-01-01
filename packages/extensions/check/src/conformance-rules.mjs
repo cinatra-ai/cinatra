@@ -423,7 +423,6 @@ export const RULE_DAYS = Object.freeze({
   ],
   "2027-01-01": [
     "manifest.context-slot-fit",
-    "manifest.license-entry-refused",
     "connector.setup-page-only-in-image",
   ],
 });
