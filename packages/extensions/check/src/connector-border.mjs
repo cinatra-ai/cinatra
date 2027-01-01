@@ -1,6 +1,6 @@
 // The rules on what a connector's source does with artifacts and objects (cinatra#3821,
-// cinatra#4529, moved here by cinatra#7012). Only the gate of the repositories asks them today;
-// an install does not. The rules on a connector's manifest are `checkConnectorManifestBorder`.
+// cinatra#4529, moved here by cinatra#7012). They refuse in the gate of the
+// repositories only; an installation does not run them (cinatra#7013). The rules on a connector's manifest are `checkConnectorManifestBorder`.
 
 import { CONNECTOR_SOURCE_RULES, OBJECTS_INTEGRATION_ROAD, episodeWriteLines, namesObjectsProvider, objectWriteLines } from "./conformance-rules.mjs";
 

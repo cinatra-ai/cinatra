@@ -20,18 +20,22 @@ const HEAP_LIMIT_MB = 512;
 // As the thread of the common check has: a file that it can walk, the step can walk too.
 const STACK_KB = 3800;
 
-// A service that ends while a step runs takes its folder along.
+// A service that ends while a step runs ends the step's process and takes its folder along.
+const children = new Set();
 const folders = new Set();
 const remove = (folder) => {
   rmSync(folder, { recursive: true, force: true });
   folders.delete(folder);
 };
-process.on("exit", () => folders.forEach(remove));
+process.on("exit", () => {
+  for (const child of children) child.kill("SIGKILL");
+  folders.forEach(remove);
+});
 
 const stopped = () => ({ state: "stopped-after-20-seconds", reason: `The check did not finish within ${RUN_TIME_LIMIT_MS / 1000} seconds.` });
 const couldNotRun = (reason) => ({ state: "could-not-run", reason });
 
-/** `{ state: "checked", findings }` of the import step over a package tarball, in the form of the rules, or a state without findings. */
+/** `{ state: "checked", findings, notRead?, notReadLeftOut? }` of the import step over a package tarball, in the form of the rules, or a state without findings. */
 export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.execPath }) {
   return new Promise((resolve) => {
     let folder;
@@ -62,6 +66,7 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
         // What it says of a failure can quote the package.
         stdio: ["pipe", "pipe", "ignore"],
       });
+      children.add(child);
       const out = [];
       timer = setTimeout(() => {
         late = true;
@@ -72,10 +77,11 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
       child.stdin.on("error", () => {});
       child.stdout.on("data", (part) => out.push(part));
       child.on("close", (code) => {
+        children.delete(child);
         if (late) return answer(stopped());
         if (code !== 0) return failed();
         try {
-          answer({ state: "checked", findings: JSON.parse(Buffer.concat(out).toString("utf8")) });
+          answer({ state: "checked", ...JSON.parse(Buffer.concat(out).toString("utf8")) });
         } catch {
           failed();
         }
@@ -87,17 +93,24 @@ export function importFindings(bytes, { timeMs, temp = tmpdir(), node = process.
   });
 }
 
-// Where the common check cannot read the package, no search for keys has run over it: nothing more of it is quoted.
-const unread = (finding) => finding.rule === "check.package-unreadable" || finding.rule.startsWith("archive.");
+// Where the common check cannot read the package, no search for keys has run over it, and where it found a key or a
+// password, a name that the step would quote can repeat it: nothing more of the package is quoted.
+const quotesNoMore = ({ rule }) => rule === "check.package-unreadable" || rule === "secrets.key-in-package" || rule.startsWith("archive.");
 
 /** As `runExtensionCheck` for a tarball, with the findings of the import step beside those of the common check. */
 export async function checkPackage({ bytes }, { run = runExtensionCheck, timeLimitMs = RUN_TIME_LIMIT_MS, temp, node } = {}) {
   const began = performance.now();
   const result = await run({ bytes });
-  if (result.state !== "checked" || result.findings.some(unread)) return result;
+  if (result.state !== "checked") return result;
+  if (result.findings.some(quotesNoMore)) {
+    // The step does not run: a file that the common check cannot parse is listed as not read. Where a key was found,
+    // no finding but that of the key names a file, so nothing is listed.
+    const notRead = result.findings.filter(({ rule, file }) => rule === "check.package-unreadable" && file).map(({ file, line = 1 }) => ({ file, line }));
+    return notRead.length ? { ...result, notRead } : result;
+  }
   const step = await importFindings(bytes, { timeMs: timeLimitMs - (performance.now() - began), temp, node });
   if (step.state !== "checked") return step;
   // Formatted once more, so that all stand in one order. One rule reads its file from `sourceFile`.
   const common = result.findings.map(({ message, ...finding }) => ({ ...finding, detail: message, sourceFile: finding.file }));
-  return { state: "checked", findings: formatFindings([...common, ...step.findings]) };
+  return { ...step, findings: formatFindings([...common, ...step.findings]) };
 }

@@ -651,6 +651,90 @@ afterAll(async () => {
     expect(await gateStore.readGateDispositions(emit.gateId)).toHaveLength(0);
   });
 
+  it("NOTE: the audit entry of a Continue and of a Comment carries the reviewer's words (cinatra#7513)", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const targets: Target[] = [{ artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" }];
+    const emit = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
+    const decide = (disposition: "comment" | "approve", comment: string | null) =>
+      submitReviewDecisionCore(mkDecision({ runId, reviewTaskId, disposition, targets, comment }), makeDecidePorts());
+
+    expect((await decide("comment", "looks off")).ok).toBe(true);
+    expect((await decide("approve", "  Good.\nShip it with the short title. ")).ok).toBe(true);
+    // The retry of a decision whose answer was lost adds no entry and changes no note.
+    expect(await decide("approve", "  Good.\nShip it with the short title. ")).toMatchObject({ ok: true, idempotent: true });
+
+    const entries = (await gateStore.readGateAuditRows(emit.gateId)).map((r) => [r.disposition, r.note]);
+    expect(entries.sort()).toEqual([["approve", "Good.\nShip it with the short title."], ["comment", "looks off"]]);
+  });
+
+  it.each([
+    ["approve", null],
+    ["approve", "   "],
+    ["comment", null],
+    ["comment", "   "],
+  ] as const)("NOTE: a decision %s with no words (%j) leaves no note on its audit entry", async (disposition, comment) => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const targets: Target[] = [{ artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" }];
+    const emit = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
+    await submitReviewDecisionCore(mkDecision({ runId, reviewTaskId, disposition, targets, comment }), makeDecidePorts());
+    expect((await gateStore.readGateAuditRows(emit.gateId)).map((r) => r.note)).toEqual([null]);
+  });
+
+  it("NOTE: a Continue that keeps ticked rows stores the note on the same audit entry (cinatra#7513)", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const list: Target = { artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-2" };
+    const { gateId } = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets: [list] });
+    const decided = await submitReviewDecisionCore(
+      {
+        ...mkDecision({ runId, reviewTaskId, disposition: "approve", targets: [list], comment: "Without the second one." }),
+        tickedRows: { representationRevisionId: "rev-2", rows: ["row-1"] },
+      },
+      { ...makeDecidePorts(), readItemRowKeys: async () => ["row-1", "row-2"] },
+    );
+    expect(decided.ok).toBe(true);
+    expect(await gateStore.readGateAuditRows(gateId)).toMatchObject([{ tickedRows: ["row-1"], note: "Without the second one." }]);
+  });
+
+  it("NOTE: a Continue whose note has a U+0000, which a text column cannot store, still commits (cinatra#7513)", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const targets: Target[] = [{ artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" }];
+    const emit = await gateStore.emitArtifactReviewGate({ runId, orgId: ORG, reviewTaskId, targets });
+    const decided = await submitReviewDecisionCore(
+      mkDecision({ runId, reviewTaskId, disposition: "approve", targets, comment: "before\u0000after" }),
+      makeDecidePorts(),
+    );
+    expect(decided).toMatchObject({ ok: true });
+    expect((await gateStore.readGateAuditRows(emit.gateId)).map((r) => r.note)).toEqual(["beforeafter"]);
+  });
+
+  it("NOTE: the upgrade adds the column beside existing entries, which read null; a replay changes nothing", async () => {
+    const { runId, reviewTaskId } = freshGateIds();
+    const target: Target = { artifactId: `art-${randomUUID()}`, representationRevisionId: "rev-1" };
+    const migration = (await import("../../../../migrations/core/core__0171_review-audit-note.mjs")) as unknown as Record<
+      "up" | "down",
+      (pgm: { sql: (s: string) => void; noTransaction: () => void }) => void
+    >;
+    const run = async (step: "up" | "down") => {
+      const statements: string[] = [];
+      migration[step]({ sql: (s) => statements.push(s), noTransaction: () => {} });
+      await client.query(`SET search_path TO "${q(TEST_SCHEMA)}"`);
+      try {
+        for (const statement of statements) await client.query(statement);
+      } finally {
+        await client.query("RESET search_path");
+      }
+    };
+    await run("down");
+    let gateId: string;
+    try {
+      ({ gateId } = await seedHistoricalReject({ runId, reviewTaskId, target, actor: "user-decider" }));
+    } finally {
+      await run("up");
+    }
+    await run("up");
+    expect(await gateStore.readGateAuditRows(gateId)).toMatchObject([{ disposition: "reject", note: null }]);
+  });
+
   it("COMMENT: a non-terminal comment annotates WITHOUT resolving the gate; a terminal approve then resolves it", async () => {
     const { runId, reviewTaskId } = freshGateIds();
     const art = `art-${randomUUID()}`;

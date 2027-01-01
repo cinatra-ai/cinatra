@@ -562,9 +562,6 @@ export interface HoldRunInput {
   /** cinatra#5983: the park handles a sender's reply; its edge lands only while the run still holds that sender's
    *  token (`sendFence`, in the CAS). */
   sendFence?: import("./run-status").SendFence;
-  /** cinatra#6469: the attempt this park belongs to; its edge carries it in the CAS. A late answer may not park a run
-   *  that was stopped and resumed again. */
-  runningAttempt?: string;
 }
 
 export type HoldRunOutcome =
@@ -871,7 +868,6 @@ async function parkRun(
           ...(input.resumeLeg ? { resumeLeg: input.resumeLeg } : {}),
           ...(input.attemptGeneration !== undefined ? { attemptGeneration: input.attemptGeneration } : {}),
           ...(input.sendFence ? { sendFence: input.sendFence } : {}),
-          ...(input.runningAttempt !== undefined ? { runningAttempt: input.runningAttempt } : {}),
         },
         authority,
       ),

@@ -89,6 +89,46 @@ describe("a run that was able to check", () => {
     expect(await rulesOf(entered("export default 1;", { "made-up.txt": block }))).toContain("secrets.key-in-package");
   });
 
+  // A made-up password, put together here, and what other rules would say of it in another letter case and in base64.
+  const PASSWORD = ["q7Bz", "93Lw"].join("");
+  const CAPITALS = PASSWORD.toUpperCase();
+  const ENCODED = Buffer.from(PASSWORD).toString("base64");
+  const DETAILS = "Details are left out because the package holds a key or a password. Correct that first and run the check again.";
+  const repeating = (text) => fileList({
+    "package.json": manifest({ kind: "connector", serverEntry: `./${ENCODED}.mjs` }, { files: ["a.txt"], dependencies: { [CAPITALS]: "1.0.0" }, scripts: { postinstall: "node made-up.js" } }),
+    "a.txt": text,
+  });
+  const ADDRESS = ["postgres", "://reader:", PASSWORD, "@db.made-up.net/x"].join("");
+  const pairs = (findings) => findings.map(({ rule, severity }) => `${severity} ${rule}`).sort();
+
+  // A tarball is read in the order of its paths, a list as it is given.
+  it.each([
+    ["a list of files", (files) => ({ files }), 2],
+    ["a tarball", (files) => ({ bytes: packed(files) }), 1],
+  ])("says of the other rules only their rule and severity where it found a password: %s", async (_what, input, entry) => {
+    const without = (await runExtensionCheck(input(repeating("made up\n")))).findings;
+    expect(without.map((finding) => finding.message).join()).toContain(CAPITALS);
+    expect(without.map((finding) => finding.severity)).toContain("warning");
+    const { findings } = await runExtensionCheck(input(repeating(`made up\n${ADDRESS}\n`)));
+    const key = findings.filter((finding) => finding.rule === "secrets.key-in-package");
+    expect(key).toEqual([expect.objectContaining({ file: `(entry ${entry} of the file list)`, line: 2, severity: "error" })]);
+    const others = findings.filter((finding) => finding.rule !== "secrets.key-in-package");
+    // The same rules with the same severities, and of each no more than that.
+    expect(pairs(others)).toEqual(pairs(without));
+    expect(others).toEqual(others.map(({ rule, severity }) => ({ rule, severity, message: DETAILS, fix: FIXES[rule] })));
+    for (const value of [PASSWORD, CAPITALS, ENCODED]) expect(JSON.stringify(findings)).not.toContain(value);
+  });
+
+  it("says no more of a package that cannot be read where it had found a password", async () => {
+    // A nested package.json that does not parse is found by the rules for a submission, behind their search.
+    const broken = (text) => fileList({ "package.json": manifest({ kind: "connector" }, { files: ["vendor"] }), [`${CAPITALS}.txt`]: text, "vendor/package.json": "{" });
+    const { findings } = await runExtensionCheck({ files: broken(`${ADDRESS}\n`) });
+    expect(findings.map(({ rule }) => rule)).toContain("check.package-unreadable");
+    expect(findings).toEqual(findings.map(({ rule, severity }) => ({ rule, severity, message: DETAILS, fix: FIXES[rule] })));
+    const clean = (await runExtensionCheck({ files: broken("made up\n") })).findings;
+    expect(clean.map((finding) => finding.message).join()).not.toContain(DETAILS);
+  });
+
   it("finds an import that names a file in other capitals", async () => {
     expect(await rulesOf(entered('import "./Helper.mjs";', { "helper.mjs": "export default 1;" }))).toContain("manifest.file-name-case");
   });

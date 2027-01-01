@@ -12,6 +12,7 @@ import {
   resolveVerifiedWidgetFrameOrigin,
 } from "@/lib/embed/frame-ancestors.server";
 import { CURRENT_PATH_HEADER, buildSignInPath } from "@/lib/auth-redirect-target";
+import { MARKETPLACE_CALLBACK_PATH } from "@cinatra-ai/errors";
 
 const PUBLIC_PATH_PREFIXES = [
   "/permissions",
@@ -618,7 +619,10 @@ async function guardProtectedRoute(request: NextRequest) {
   const sessionCookie = getSessionCookie(request);
   // `?? ""` guards test doubles that stub only `nextUrl.pathname` (a real
   // NextRequest's `nextUrl.search` is always a string, "" when absent).
-  const currentPath = `${pathname}${request.nextUrl.search ?? ""}`;
+  // The marketplace's answer carries a one-time code in its query. It is never
+  // copied into the sign-in address or the forwarded header.
+  const search = pathname === MARKETPLACE_CALLBACK_PATH ? "" : (request.nextUrl.search ?? "");
+  const currentPath = `${pathname}${search}`;
   if (!sessionCookie) {
     // cinatra#2359 — capture the destination the caller was actually headed
     // to so a post-auth redirect can return them there instead of always
