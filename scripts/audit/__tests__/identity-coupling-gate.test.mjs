@@ -17,7 +17,6 @@ describe("identity-coupling-gate — SDK capability authority", () => {
     expect(values.get("email-send")).toBe("EMAIL_SEND_CAPABILITY");
     expect(values.get("llm-toolbox")).toBe("LLM_TOOLBOX_CAPABILITY");
     expect(values.get("appointment-schedules")).toBe("APPOINTMENT_SCHEDULES_CAPABILITY_ID");
-    expect(values.get("email-sender-identities")).toBe("EMAIL_SENDER_IDENTITIES_CAPABILITY_ID");
     // nango-system lives in a SEPARATE contract file — the scan must be tree-wide.
     expect(values.get("nango-system")).toBe("NANGO_SYSTEM_CAPABILITY");
     expect(values.size).toBeGreaterThanOrEqual(15);
@@ -25,6 +24,10 @@ describe("identity-coupling-gate — SDK capability authority", () => {
 
   it("no longer discovers the CRM list reader as an SDK capability", () => {
     expect(discoverSdkCapabilityValues().has("crm-list-reader")).toBe(false);
+  });
+
+  it("no longer discovers the sender identity id as an SDK capability", () => {
+    expect(discoverSdkCapabilityValues().has("email-sender-identities")).toBe(false);
   });
 });
 

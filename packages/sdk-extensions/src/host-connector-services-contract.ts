@@ -1057,7 +1057,7 @@ export type HostExternalMcpRegistryService = {
    * shared and none is their own. `userId` is the person who saved it.
    * `resolveBearer` gives the key of such a server only to this connector, and
    * only when the call may use the connection. OPTIONAL + pure-additive
-   * (ABI 2.34.0, cinatra#7174). */
+   * (ABI 2.33.0, cinatra#7174). */
   getServerForCall?(): Promise<ExternalMcpServerRowShape | null>;
   /** Upstream bearer mint for a row via its Nango binding (null when Nango
    * is unconfigured, the row has no connection, or resolution fails —
@@ -1596,6 +1596,25 @@ export type LlmProviderSurface = {
     organizationId?: string;
     replace?: boolean;
   }): Promise<"stored" | "replaced" | "kept">;
+
+  /**
+   * STORED SETTINGS (ABI 2.31.0, cinatra#5114). OPTIONAL: what the connector
+   * has stored for its connection, for a page that shows it. The answer never
+   * carries the key, and the key need not be readable for it.
+   *
+   * `keyStored` says whether a key is stored. A key that cannot be read counts,
+   * and so does one that the connector holds elsewhere for its calls. A setting
+   * that is not stored is left out, or given with the connector's default.
+   */
+  readStoredSettings?(): Promise<{
+    keyStored: boolean;
+    projectId?: string;
+    organizationId?: string;
+    defaultModel?: string;
+    serviceTier?: string;
+    availableModels?: string[];
+    lastValidatedAt?: string;
+  }>;
 };
 
 /**

@@ -125,11 +125,15 @@ import type { ExtensionHostContext } from "./host-context";
  *   connector stores a key that the environment supplies, if none is stored yet.
  *   The host does not call it yet (cinatra#5114).
  *
- * 2.34.0: added the optional `getServerForCall` on the host service of the
+ * 2.31.0: added the optional `readStoredSettings` on `LlmProviderSurface`: the
+ *   stored settings of a connection and whether a key is stored, never the key.
+ *   The host does not call it yet (cinatra#5114).
+ *
+ * 2.33.0: added the optional `getServerForCall` on the host service of the
  *   outside MCP servers: the server of the calling connector whose connection
  *   the call takes (cinatra#7174).
  */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.34.0" as const;
+export const SDK_EXTENSIONS_ABI_VERSION = "2.33.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

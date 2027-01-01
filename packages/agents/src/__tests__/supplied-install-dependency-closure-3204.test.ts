@@ -1,4 +1,3 @@
-// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * AN UPLOADED PACKAGE'S PACK DEPENDENCIES COME FROM THE CONNECTED REGISTRY
  * (cinatra#3204 criterion 24, the maintainer's decision recorded on the issue).
@@ -140,12 +139,10 @@ vi.mock("@/lib/supplied-package-install", () => road);
 const canonical = vi.hoisted(() => ({
   readInstalledExtensionByIdentity: vi.fn(async () => null as Record<string, unknown> | null),
   listInstalledExtensions: vi.fn(async () => [] as Record<string, unknown>[]),
-  readInstalledExtensionsByPackageNames: vi.fn(async (_names: string[]) => new Map<string, unknown[]>()),
   readInstalledExtensionsByPackageName: vi.fn(async () => [] as Record<string, unknown>[]),
 }));
 vi.mock("@cinatra-ai/extensions/canonical-store", () => ({
   readInstalledExtensionsByPackageName: () => canonical.readInstalledExtensionsByPackageName(),
-  readInstalledExtensionsByPackageNames: (names: string[]) => canonical.readInstalledExtensionsByPackageNames(names),
   readInstalledExtensionByIdentity: (...a: unknown[]) =>
     canonical.readInstalledExtensionByIdentity(...(a as [])),
   listInstalledExtensions: (...a: unknown[]) => canonical.listInstalledExtensions(...(a as [])),
@@ -208,7 +205,6 @@ const batch = vi.hoisted(() => ({
       updated: [],
       installedSideBySide: [],
       alreadyInstalled: [],
-      checks: [],
       batchId: null,
     };
   }),
@@ -331,11 +327,7 @@ describe.each(ROADS)("criterion 24 on $name", ({ install }) => {
       await step();
       return [];
     });
-    const dependencyInstall = async () => {
-      await step();
-      return { checks: [] };
-    };
-    batch.installExtensionWithDependencies.mockImplementationOnce(dependencyInstall).mockImplementationOnce(dependencyInstall);
+    batch.installExtensionWithDependencies.mockImplementationOnce(step).mockImplementationOnce(step);
     road.installSuppliedCandidate.mockImplementationOnce(async () => {
       await step();
       return undefined;
@@ -368,7 +360,6 @@ describe.each(ROADS)("criterion 24 on $name", ({ install }) => {
     canonical.readInstalledExtensionsByPackageName.mockResolvedValue([INSTALLED]);
     batch.installExtensionWithDependencies.mockImplementationOnce(async () => {
       runs.unfinished = started;
-      return { checks: [] };
     });
 
     const result = await install({ installedVersion: "1.1.0", contentDigest: PIN.contentDigest });
@@ -521,27 +512,21 @@ describe.each(ROADS)("the road stays as it was on $name (green before and after)
   });
 });
 
-describe.each(ROADS)("the dependencies that were not installed (cinatra#7014) on $name", ({ install }) => {
-  it("are named in the answer, and none of them is installed", async () => {
-    const HERE_DEP = "@example/here-artifact";
+describe.each(ROADS)("optional and peer dependencies that are not installed, on $name", ({ install }) => {
+  // red-first-expect: to not have property "checkWarnings"
+  it("are neither installed nor named in the answer", async () => {
     fixture.packageJson = manifestText([
       edge(PEER_DEP, "artifact", "^1.0.0", { edgeType: "peer" }),
       edge(ARTIFACT_DEP, "artifact", "^2.0.0", { requirement: "optional" }),
-      edge(HERE_DEP, "artifact", "^3.0.0", { edgeType: "peer" }),
     ]);
-    // The registry carries what is missing, so nothing but the road itself keeps it out.
+    // The registry carries them, so nothing but the road itself keeps them out.
     REGISTRY_CARRIES.set(PEER_DEP, "1.0.0");
     REGISTRY_CARRIES.set(ARTIFACT_DEP, "2.1.0");
-    const here = { id: "iext-2", packageName: HERE_DEP, status: "active", isDefault: true, ownerLevel: "workspace", organizationId: null };
-    canonical.readInstalledExtensionsByPackageNames.mockImplementationOnce(async (names) =>
-      new Map(names.map((name) => [name, name === HERE_DEP ? [here] : []])));
 
     const result = await install();
 
-    expect(result.ok && result.notInstalledDependencies).toEqual([
-      { packageName: PEER_DEP, kind: "artifact", edgeType: "peer", requirement: "required", version: "^1.0.0" },
-      { packageName: ARTIFACT_DEP, kind: "artifact", edgeType: "runtime", requirement: "optional", version: "^2.0.0" },
-    ]);
+    expect(result).toMatchObject({ ok: true });
+    for (const field of ["checkWarnings", "dependencyCheckWarnings", "notInstalledDependencies", "dependenciesNotRead"]) expect(result).not.toHaveProperty(field);
     expect(batch.installExtensionWithDependencies).not.toHaveBeenCalled();
     expect(road.installSuppliedCandidate).toHaveBeenCalledTimes(1);
   });

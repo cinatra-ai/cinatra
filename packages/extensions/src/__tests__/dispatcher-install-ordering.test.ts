@@ -1,3 +1,4 @@
+// red-first-expect: to be undefined
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // The host installer OWNS the install/update sequence (NOT a per-handler
@@ -579,9 +580,9 @@ describe("dispatcher host-install ordering + rollback", () => {
 
     // The workflow handler still ran (its saga owns the pipeline); the dispatcher
     // did NOT throw and did NOT create a placeholder row or fire the activate hook.
-    expect(
-      await extensionRegistry.install("workflow", makeRef("@v/wf-store-down"), orgActor),
-    ).toEqual({ state: "not-checked", sentence: expect.any(String) });
+    await expect(
+      extensionRegistry.install("workflow", makeRef("@v/wf-store-down"), orgActor),
+    ).resolves.toBeUndefined();
     expect(handler.install).toHaveBeenCalledTimes(1);
     expect(installExtensionManifest).not.toHaveBeenCalled();
     expect(fireExtensionActivate).not.toHaveBeenCalled();
@@ -684,11 +685,10 @@ describe("dispatcher host-install ordering + rollback", () => {
     // RETRY: a second install must RE-FIRE the activate hook (idempotent
     // re-materialize + replace-in-place re-register), NOT short-circuit as
     // "already installed". This time activation succeeds.
-    const checkWarnings = { state: "checked", total: 1, warnings: [{ rule: "manifest.license-missing", file: "package.json", sentence: "Set license in package.json to the package’s license and include its matching text in LICENSE." }], note: "a note" };
-    fireExtensionActivate.mockResolvedValueOnce({ finalized: true, activated: true, checkWarnings });
-    expect(
-      await extensionRegistry.install("connector", makeRef("@v/retry-connector"), orgActor),
-    ).toEqual(checkWarnings);
+    fireExtensionActivate.mockResolvedValueOnce({ finalized: true, activated: true });
+    await expect(
+      extensionRegistry.install("connector", makeRef("@v/retry-connector"), orgActor),
+    ).resolves.toBeUndefined();
 
     // The hook fired again on the retry (so the package hot-activated without a
     // restart), no SECOND row was created (still exactly one create from step 1),

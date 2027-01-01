@@ -976,6 +976,16 @@ export async function approveReviewTaskInternal(
         message: `WayFlow approval rejected: run ${run.id} is not pending_approval (status: ${run.status})`,
       });
     }
+    // A run that waits for the review of its output still names the task of its last question. That question is answered,
+    // and only the review lets the run go on. A run parked after this read has another pause generation: the claim refuses it.
+    const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
+    if (isParkedOnProducedReview(run)) {
+      throw new GateNotPendingError({
+        runId: run.id,
+        currentStatus: run.status,
+        message: `WayFlow approval rejected: gate ${taskId} on run ${run.id} is no longer the pause the run waits at`,
+      });
+    }
     // cinatra#2485 C — same install-scope gate as the setup- branch above, and
     // needed for the same reason: clearing this gate resumes the paused flow via
     // a DIRECT WayFlow `sendTask`, so it touches neither layer-2 chokepoint.

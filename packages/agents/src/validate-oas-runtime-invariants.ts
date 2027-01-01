@@ -194,6 +194,7 @@ import {
   inputGateMountFindings,
 } from "../../extensions/check/src/agent-flow-runtime.mjs";
 import { walkComponentObjects } from "../../extensions/check/src/agent-flow-graph.mjs";
+import { scanForInternalA2aAgentMisuse } from "../../extensions/check/src/agent-flow-structure.mjs";
 import { OPTIONAL_FAILURE_KINDS, OPTIONAL_REASON_MAX, readOptionalStepShape } from "../../extensions/check/src/agent-flow-optional.mjs";
 
 export { CATCH_NODE_KINDS, forEachRunStep, isModelBridgeApiNode, OPTIONAL_RESERVED_PREFIX, readStepToolDeclaration };
@@ -409,128 +410,6 @@ export function findOptionalDeclarationOnPath(document: unknown, stepId: string)
     }
   }
   return { kind: "none" };
-}
-
-// ---------------------------------------------------------------------------
-// Invariant 8 — Internal A2AAgent misuse (OAS-RUNTIME-008).
-//
-// A2A is the cross-instance / external agent protocol. Using `A2AAgent` for
-// INTERNAL sub-agent composition inside the same WayFlow process is wrong
-// for two reasons:
-//   1. wayflowcore's AgentExecutionStep explicitly rejects typed `outputs`
-//      on AgentNodes wrapping A2AAgent ("Only Agent, ManagerWorkers and
-//      Swarm in AgentExecutionStep supports setting outputs ... A2AAgent ...
-//      set the outputs to None"). The topology cannot return typed findings
-//      to a parent flow.
-//   2. It's wasted indirection — HTTP round-trip + serialization + another
-//      deserialization for components already loaded in the same process.
-//
-// Canonical replacement patterns (use one):
-//   - `FlowNode` with a subflow that vendors the child's Flow content with
-//     prefixed node IDs (email-outreach-agent has working examples).
-//   - A deterministic MCP primitive that orchestrates the call (TypeScript
-//     handler that invokes child agents in-process and returns a structured
-//     result). Best when the parent is a thin orchestrator with no HITL
-//     surface of its own.
-//
-// Scope: blocker fires only when the A2AAgent's `agent_url` points back into
-// the same Cinatra instance (internal composition). External / cross-
-// instance A2A is the legitimate use case and is left untouched — the
-// scanner does NOT globally ban A2AAgent.
-//
-// Internal-URL signals (any one triggers the blocker):
-//   - `{{CINATRA_BASE_URL}}` template placeholder
-//   - `localhost`, `127.0.0.1`, `0.0.0.0`, `::1` host (IPv4 + IPv6 loopback)
-//   - `host.docker.internal` (docker-compose self-call)
-//   - the `/api/a2a/agents/...` route prefix (ANY host) — this is Cinatra's
-//     own internal A2A proxy route gated by CINATRA_BRIDGE_TOKEN; external
-//     A2A traffic NEVER reaches it (per https://docs.cinatra.ai/references/platform/cross-instance-collaboration/).
-//     A tunnel/public hostname pointing at this prefix
-//     is still same-instance internal composition.
-//   - relative URLs starting with `/api/a2a/agents/` (no scheme)
-//
-// External cross-instance A2A uses different route shapes (typically
-// `/api/a2a` at the root, not `/api/a2a/agents/<vendor>/<slug>`) — the
-// scanner does NOT touch those.
-// ---------------------------------------------------------------------------
-
-const INTERNAL_A2A_HOST_PATTERNS: RegExp[] = [
-  /\{\{\s*CINATRA_BASE_URL\s*\}\}/,
-  /https?:\/\/localhost(?::\d+)?(?:\/|$)/i,
-  /https?:\/\/127\.0\.0\.1(?::\d+)?(?:\/|$)/i,
-  /https?:\/\/0\.0\.0\.0(?::\d+)?(?:\/|$)/i,
-  /https?:\/\/\[::1\](?::\d+)?(?:\/|$)/i,
-  /https?:\/\/host\.docker\.internal(?::\d+)?(?:\/|$)/i,
-];
-
-const CINATRA_A2A_ROUTE_PREFIX = "/api/a2a/agents/";
-
-function isInternalA2aUrl(agentUrl: string): "internal" | "external" {
-  for (const pattern of INTERNAL_A2A_HOST_PATTERNS) {
-    if (pattern.test(agentUrl)) return "internal";
-  }
-  // The Cinatra A2A route prefix is internal-composition plumbing regardless
-  // of host. Per https://docs.cinatra.ai/references/platform/cross-instance-collaboration/, external A2A
-  // traffic uses `/api/a2a` (no `/agents/` segment) and `/api/a2a/agents/`
-  // is gated by CINATRA_BRIDGE_TOKEN — it's an internal WayFlow proxy.
-  // A tunnel/public-host URL targeting this prefix is the realistic
-  // failure mode the scanner is meant to stop. Treat as blocker.
-  if (agentUrl.includes(CINATRA_A2A_ROUTE_PREFIX)) return "internal";
-  return "external";
-}
-
-function scanForInternalA2aAgentMisuse(
-  parsed: Record<string, unknown>,
-): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-
-  // Walk every object/array position so inline A2AAgent declarations under
-  // AgentNode.agent, nodes[], subflow refs, etc. are caught — not just the
-  // canonical $referenced_components keying. The OAS author can place an
-  // A2AAgent anywhere in the tree; the scanner must follow.
-  function visit(node: unknown, path: string): void {
-    if (Array.isArray(node)) {
-      node.forEach((item, idx) => visit(item, `${path}[${idx}]`));
-      return;
-    }
-    if (!isPlainObject(node)) return;
-    const o = node as Record<string, unknown>;
-
-    if (o.component_type === "A2AAgent") {
-      const agentUrl = typeof o.agent_url === "string" ? o.agent_url : "";
-      const classification = isInternalA2aUrl(agentUrl);
-      const id =
-        typeof o.id === "string" ? o.id : (o.name as string) ?? "<unknown>";
-
-      if (classification === "internal") {
-        findings.push({
-          code: "OAS-RUNTIME-008",
-          severity: "blocker",
-          message:
-            `A2AAgent "${id}" at ${path} targets an internal URL in its ` +
-            `agent_url. A2A is the cross-instance/` +
-            `external protocol; internal sub-agent composition must use ` +
-            `FlowNode subflow inlining (the email-outreach-agent pattern) ` +
-            `or a deterministic MCP primitive. wayflowcore's ` +
-            `AgentExecutionStep explicitly rejects typed outputs on AgentNodes ` +
-            `wrapping A2AAgent, so this topology cannot return findings to a ` +
-            `parent flow. See packages/agents/src/validate-oas-runtime-invariants.ts ` +
-            `OAS-RUNTIME-008 ` +
-            `for the architectural rule.`,
-          location: path,
-          source: "deterministic",
-        });
-      }
-    }
-
-    // Recurse into every key/value (not just $referenced_components).
-    for (const [k, v] of Object.entries(o)) {
-      visit(v, `${path}.${k}`);
-    }
-  }
-
-  visit(parsed, "$");
-  return findings;
 }
 
 // ===========================================================================
@@ -1528,6 +1407,9 @@ export function checkOptionalSteps(
  */
 export const OPTIONAL_COULD_NOT_RUN_EXCEPTION = "OptionalStepCouldNotRun";
 export const OPTIONAL_REPORTED_FAILURE_EXCEPTION = "StepDeclaredFailureError";
+/** cinatra#6469: the id prefix of the waiting step the loader puts behind each AI step. MUST equal
+ *  WAITING_STEP_ID_PREFIX in docker/wayflow/waiting_calls.py; an authored id with it never mounts. */
+export const WAITING_STEP_ID_PREFIX = "cinatra_waiting_calls__";
 const EXCEPTION_OF_KIND: Readonly<Record<OptionalFailureKind, string>> = {
   could_not_run: OPTIONAL_COULD_NOT_RUN_EXCEPTION,
   reported_failure: OPTIONAL_REPORTED_FAILURE_EXCEPTION,
@@ -1582,10 +1464,12 @@ function innermostOptionalStepOfFailure(
       const flow = value.flow;
       const flowRefs = isObj(flow.$referenced_components) ? flow.$referenced_components : null;
       const flowScopes = flowRefs ? [flowRefs, ...inner] : inner;
-      // The wrapped step: the one node of the wrapper's flow that is not its own start or end.
+      // The wrapped step: the one node of the wrapper's flow that is not its own start or end, nor the waiting step
+      // the loader puts behind a wrapped AI step (cinatra#6469).
       const wrapped = (Array.isArray(flow.nodes) ? flow.nodes : [])
         .map((entry) => ({ key: componentRefId(entry), node: resolveHeldComponent(entry, flowScopes) }))
-        .filter((e) => e.node && e.node.component_type !== "StartNode" && e.node.component_type !== "EndNode");
+        .filter((e) => e.node && e.node.component_type !== "StartNode" && e.node.component_type !== "EndNode" &&
+          !(typeof e.node.id === "string" && e.node.id.startsWith(WAITING_STEP_ID_PREFIX)));
       const only = wrapped.length === 1 ? wrapped[0]! : null;
       const declared = only?.node ? readOptionalStepShape(cinatraOf(only.node)?.optional) : null;
       if (only && only.key !== null && declared?.ok && declared.value.tolerates.includes(kind)) {

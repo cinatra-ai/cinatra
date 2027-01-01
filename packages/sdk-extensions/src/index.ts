@@ -774,14 +774,10 @@ export type {
 } from "./chat-user-context-contract";
 
 // Structured per-connector contribution surfaces (cinatra#151 Stage 4): the
-// packages/agents consumers resolve these capability ids instead of
-// value-importing Gmail and Google Calendar connector packages by name. The
-// capability-id CONSTANTS are host-only (`@cinatra-ai/sdk-extensions/internal`);
-// only the provider types and their data types are public.
-export type {
-  EmailSenderIdentity,
-  EmailSenderIdentitiesProvider,
-} from "./email-sender-identities-contract";
+// host resolves these capability ids instead of value-importing a connector
+// package by name. The capability-id CONSTANTS are host-only
+// (`@cinatra-ai/sdk-extensions/internal`); only the provider types and their
+// data types are public.
 export type {
   AppointmentScheduleEntry,
   AppointmentSchedulesProvider,

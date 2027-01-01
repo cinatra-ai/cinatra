@@ -629,9 +629,9 @@ async function runInstallPipelineCore(
 
   // KIND ROLE RULES (cinatra#5304) — the role rules CI runs for every extension
   // repository, over this package; same inert window and GC contract.
-  const checkWarnings = await enforceKindRoleRulesInertly(deps, {
+  await enforceKindRoleRulesInertly(deps, {
     storeDir: mat.storeDir,
-    packageName: input.packageName, packageVersion: resolvedVersion, contentHash: mat.contentHash, orgId: input.orgId,
+    packageName: input.packageName, contentHash: mat.contentHash, orgId: input.orgId,
     isLiveDigest: materializedDirIsLive,
     // cinatra#3828: judged by the kind the product treats the package as.
     ...(input.expectedKind ? { expectedKind: input.expectedKind } : {}),
@@ -1503,7 +1503,7 @@ async function runInstallPipelineCore(
     assistantDeclaration,
     requestedPorts,
     grantStatus,
-    installed: true, checkWarnings,
+    installed: true,
     activated,
     ...(rolledBack ? { rolledBack: true, rollbackComplete } : {}),
     ...(activationReason ? { reason: activationReason } : {}),
