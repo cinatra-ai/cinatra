@@ -14,7 +14,7 @@
 // package names are made up and occur nowhere in core.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installAgentFromPackage } from "../install-from-package";
@@ -457,5 +457,20 @@ describe("an agent archive holds only plain files and folders under names of the
   ])("imports an archive with the entries as %s stores them", async (_writer, folder, file) => {
     const listed = archive(PKG, ["cinatra/", ""], ["skills/", ""], ["skills/a.md", "notes"]);
     await expectRowUnder(withAttributes(withAttributes(withAttributes(listed, 3, folder), 4, folder), 5, file), PKG);
+  });
+
+  // The rule lets the name through; a file system takes no name part of 256 characters.
+  it("leaves no temporary directory when a staging write fails", async () => {
+    const usual = process.env.TMPDIR;
+    const own = await mkdtemp(join(tmpdir(), "staging-6311-"));
+    process.env.TMPDIR = own;
+    try {
+      await expectRefusal(archive(PKG, ["a".repeat(256), "notes"]), /ENAMETOOLONG/);
+      expect(await readdir(own)).toEqual([]);
+    } finally {
+      if (usual === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = usual;
+      await rm(own, { recursive: true, force: true });
+    }
   });
 });

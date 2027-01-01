@@ -317,35 +317,42 @@ export async function importAgentTemplateCore(
   const slug = siblingPkgName ? siblingPkgName.split("/").pop() ?? "imported" : "imported";
   const tmpRoot = join(tmpdir(), `oas-import-${randomUUID()}`);
   const cinatraDir = join(tmpRoot, "agents", slug, "cinatra");
-  await mkdir(cinatraDir, { recursive: true });
-  // cinatra#3493 — the staged document is `cinatra/oas.json`, THE one name the
-  // runtime mount is keyed by: `materializeAgentPackageToDisk` refuses a source
-  // directory that lacks it, and the compiler is handed this path explicitly, so
-  // this very staging directory can be materialized into the mount below.
   const tmpOasJson = join(cinatraDir, "oas.json");
-  await writeFile(tmpOasJson, agentRaw, "utf8");
-  if (siblingPkgRaw) {
-    await writeFile(join(tmpRoot, "agents", slug, "package.json"), siblingPkgRaw, "utf8");
-  }
-  // cinatra#3493 (convergence round 1) — stage the archive's REMAINING members
-  // at their own relative paths. The materializer copies an allowlist out of
-  // this directory (`cinatra/` whole, `skills/`, README, NOTICE, the declared
-  // logo — materialize-agent-package.ts `_copyRuntimeFiles`) and atomically
-  // REPLACES the mounted directory with the result, so anything the archive
-  // carried that was never staged here would simply be absent from the mount.
-  // Staging only the definition + `package.json` would have materialized a
-  // reduction of the uploaded package. Every name of `members` is a plain path
-  // below the package directory, and no two are one file (`agentArchiveFiles`).
-  // A root `agent.json` is not staged: it is not part of the package any more
-  // (cinatra#4920).
-  const stagedAgentRoot = join(tmpRoot, "agents", slug);
-  for (const [name, content] of members) {
-    if (name === "agent.json" || name === OAS_ARCHIVE_ENTRY || name === "package.json") {
-      continue; // the definition and package.json are staged above
+  // A staging write that fails (a name too long for the file system, a full
+  // disk) leaves no temporary directory behind.
+  try {
+    await mkdir(cinatraDir, { recursive: true });
+    // cinatra#3493 — the staged document is `cinatra/oas.json`, THE one name the
+    // runtime mount is keyed by: `materializeAgentPackageToDisk` refuses a source
+    // directory that lacks it, and the compiler is handed this path explicitly, so
+    // this very staging directory can be materialized into the mount below.
+    await writeFile(tmpOasJson, agentRaw, "utf8");
+    if (siblingPkgRaw) {
+      await writeFile(join(tmpRoot, "agents", slug, "package.json"), siblingPkgRaw, "utf8");
     }
-    const stagedPath = join(stagedAgentRoot, name);
-    await mkdir(dirname(stagedPath), { recursive: true });
-    await writeFile(stagedPath, content);
+    // cinatra#3493 (convergence round 1) — stage the archive's REMAINING members
+    // at their own relative paths. The materializer copies an allowlist out of
+    // this directory (`cinatra/` whole, `skills/`, README, NOTICE, the declared
+    // logo — materialize-agent-package.ts `_copyRuntimeFiles`) and atomically
+    // REPLACES the mounted directory with the result, so anything the archive
+    // carried that was never staged here would simply be absent from the mount.
+    // Staging only the definition + `package.json` would have materialized a
+    // reduction of the uploaded package. Every name of `members` is a plain path
+    // below the package directory, and no two are one file (`agentArchiveFiles`).
+    // A root `agent.json` is not staged: it is not part of the package any more
+    // (cinatra#4920).
+    const stagedAgentRoot = join(tmpRoot, "agents", slug);
+    for (const [name, content] of members) {
+      if (name === "agent.json" || name === OAS_ARCHIVE_ENTRY || name === "package.json") {
+        continue; // the definition and package.json are staged above
+      }
+      const stagedPath = join(stagedAgentRoot, name);
+      await mkdir(dirname(stagedPath), { recursive: true });
+      await writeFile(stagedPath, content);
+    }
+  } catch (error) {
+    await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+    throw error;
   }
 
   // SPDX license detection gate.
