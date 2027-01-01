@@ -752,7 +752,7 @@ export async function readRunReviewSlot(
   // the marker, so the reading and the writing cannot drift into two ideas of
   // what a park is.
   const [run] = await db
-    .select({ status: agentRuns.status, stepResults: agentRuns.stepResults })
+    .select({ status: agentRuns.status, stepResults: agentRuns.stepResults, producedReviewPark: agentRuns.producedReviewPark })
     .from(agentRuns)
     .where(eq(agentRuns.id, runId))
     .limit(1);
