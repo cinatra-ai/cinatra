@@ -1016,6 +1016,14 @@ textarea:focus::placeholder {
   max-height: calc(100% - var(--app-header-edge) - 2rem);
   overflow-y: auto;
 }
+/* The command dialog starts one third down (`top-1/3`), and never nearer than
+   1rem to the app header. In a low window it ends 1rem above the lower edge and
+   scrolls inside. */
+[data-slot="dialog-content"][class~="top-1/3"] {
+  top: max(100% / 3, var(--app-header-edge) + 1rem);
+  max-height: calc(100% - max(100% / 3, var(--app-header-edge) + 1rem) - 1rem);
+  overflow-y: auto;
+}
 @media (width >= 48rem) {
   :root:has([data-slot="sidebar"][data-state] + [data-slot="sidebar-inset"])
     :is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) {
@@ -1025,12 +1033,17 @@ textarea:focus::placeholder {
 /* The stock dialog is a grid, and a grid is not narrower than the widest word
    in it. Its direct content may be, so a long word breaks there too and pushes
    nothing out of the dialog. In a row that wraps, no part is wider than the
-   row. In the base layer: a class at the call site wins. */
+   row. The header of an alert dialog is a grid too, in which a word counts with
+   its whole width unless it may break anywhere. In the base layer: a class at
+   the call site wins. */
 @layer base {
   :where([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) > * {
     min-width: 0;
   }
   :where([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) :where(.flex-wrap) > * {
     max-width: 100%;
+  }
+  :where([data-slot="alert-dialog-title"], [data-slot="alert-dialog-description"]) {
+    overflow-wrap: anywhere;
   }
 }

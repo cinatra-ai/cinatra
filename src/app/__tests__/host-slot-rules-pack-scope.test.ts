@@ -108,6 +108,8 @@ const DIALOGS = '[data-slot="dialog-content"], [data-slot="alert-dialog-content"
 const DIALOGS_CENTRED = ["dialog", "alert-dialog"]
   .map((name) => `[data-slot="${name}-content"]:is([class~="top-1/2"], [class~="top-[50%]"])`)
   .join(", ");
+/** The command dialog (`top-1/3` in the stock file) keeps its own top edge, below the header. */
+const DIALOG_COMMAND = '[data-slot="dialog-content"][class~="top-1/3"]';
 /**
  * The same dialogs without a height limit of their own: they get the limit of
  * the ground. A box that scrolls cuts what a child draws outside it, so a
@@ -232,7 +234,7 @@ describe("a host rule outside a layer on a component slot", () => {
       if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
       if (part === BANNER || part === HEADER_EDGE) continue;
       if (part.includes(PLACED)) continue;
-      if (parts(DIALOGS_CENTRED).includes(part) || parts(DIALOGS_LIMITED).includes(part)) continue;
+      if (part === DIALOG_COMMAND || parts(DIALOGS_CENTRED).includes(part) || parts(DIALOGS_LIMITED).includes(part)) continue;
       if (LAYERS.includes(part) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
       for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
         // A ui file that the registry does not hold is a Cinatra file in
@@ -340,6 +342,10 @@ describe("a host rule outside a layer on a component slot", () => {
     for (const [rule, body] of [
       [DIALOGS, "left: calc(50% + var(--app-sidebar-edge, 0px) / 2); transition: left 200ms linear, width 200ms linear; overflow-wrap: break-word;"],
       [DIALOGS_CENTRED, "top: calc(50% + var(--app-header-edge) / 2);"],
+      [
+        DIALOG_COMMAND,
+        "top: max(100% / 3, var(--app-header-edge) + 1rem); max-height: calc(100% - max(100% / 3, var(--app-header-edge) + 1rem) - 1rem); overflow-y: auto;",
+      ],
       [DIALOGS_LIMITED, "max-height: calc(100% - var(--app-header-edge) - 2rem); overflow-y: auto;"],
       [
         `@media (width >= 48rem) { :root:has([data-slot="sidebar"][data-state] + [data-slot="sidebar-inset"]) :is(${DIALOGS})`,
@@ -352,6 +358,7 @@ describe("a host rule outside a layer on a component slot", () => {
     for (const file of ["dialog", "alert-dialog"]) {
       expect(read(`${UI}/${file}.tsx`)).toMatch(/fixed top-1\/2 left-1\/2 [^"]*-translate-x-1\/2 -translate-y-1\/2/);
     }
+    expect(read(`${UI}/command.tsx`)).toContain('"top-1/3 translate-y-0 overflow-hidden');
     // The one dialog that is left out for its padding scrolls inside by itself.
     const upload = read("src/components/artifacts/library-upload.tsx");
     expect(upload).toMatch(/<DialogContent className="flex max-h-\[calc\(100%-var\(--app-header-edge,0px\)-2rem\)\] max-w-xl flex-col gap-0 p-0">\s*\{dialog === "marketplace" \? <MarketplaceTabPanel \/>/);

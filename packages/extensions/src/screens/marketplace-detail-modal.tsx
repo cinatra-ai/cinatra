@@ -267,7 +267,7 @@ export function MarketplaceDetailModal({
       )}
       {/* Backdrop comes from DialogContent's default overlay (portalled to
           body, so it escapes any transformed card ancestor and dims the whole
-          viewport below the top-16 navbar). */}
+          viewport below the navbar). */}
       <DialogContent
         // The drawn §II panel's stable conformance id (cinatra#2736): the
         // drawing marks this dialog with the extension-detail anchor written
@@ -280,12 +280,13 @@ export function MarketplaceDetailModal({
         // The hero renders the visible title; a screen-reader title is always
         // present for the dialog label. No description → suppress the Radix
         // missing-description warning explicitly. The className reshapes the
-        // centered dialog into a below-navbar, internally-scrolling panel.
+        // centered dialog into a below-navbar, internally-scrolling panel: 1rem
+        // below the lower edge of the app header (src/app/globals.css).
         aria-describedby={undefined}
         className={cn(
           // §V chrome: 720px wide, radius 12, on the page surface
           // (`--paper`/background), not the white `surface-strong` card level.
-          "top-20 flex max-h-[calc(100vh-6rem)] w-[calc(100%-2rem)] max-w-[720px] translate-y-0 flex-col gap-0 overflow-hidden rounded-[12px] p-0 sm:max-w-[720px]",
+          "top-[calc(var(--app-header-edge,0px)+1rem)] flex max-h-[calc(100%-var(--app-header-edge,0px)-2rem)] w-[calc(100%-2rem)] max-w-[720px] translate-y-0 flex-col gap-0 overflow-hidden rounded-[12px] p-0 sm:max-w-[720px]",
           "bg-background",
         )}
       >

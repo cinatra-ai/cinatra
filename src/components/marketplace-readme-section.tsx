@@ -66,7 +66,7 @@ export const MARKETPLACE_README_BODY_CLASS = [
   "[&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground",
   "[&_hr]:my-6 [&_hr]:border-line",
   "[&_img]:my-4 [&_img]:max-w-full [&_img]:rounded-md",
-  "[&_table]:my-4 [&_table]:w-full [&_table]:text-left",
+  "[&_table]:w-full [&_table]:text-left",
   "[&_th]:border-b [&_th]:border-line [&_th]:px-2 [&_th]:py-1.5 [&_th]:font-semibold",
   "[&_td]:border-b [&_td]:border-line [&_td]:px-2 [&_td]:py-1.5",
 ].join(" ");
@@ -84,6 +84,18 @@ export function hasRenderableReadmeMarkdown(
   markdown: string | null | undefined,
 ): boolean {
   return renderReadmeMarkdown(markdown, { demoteHeadings: true }).trim() !== "";
+}
+
+/**
+ * The sanitized README body. A table that is wider than the text scrolls
+ * sideways in a box of its own, so the surface around it cuts nothing of it
+ * (cinatra#7866). The tags are the sanitizer's own: it strips the HTML of the
+ * README and escapes the text, so no vendor text matches them.
+ */
+function renderReadmeBody(markdown: string | null | undefined): string {
+  return renderReadmeMarkdown(markdown, { demoteHeadings: true })
+    .replaceAll("<table>", '<div class="my-4 overflow-x-auto"><table>')
+    .replaceAll("</table>", "</table></div>");
 }
 
 /**
@@ -109,7 +121,7 @@ export function MarketplaceReadmeMarkdownSection({
 }: {
   markdown: string | null | undefined;
 }) {
-  const html = renderReadmeMarkdown(markdown, { demoteHeadings: true });
+  const html = renderReadmeBody(markdown);
   if (html.trim() === "") {
     return null;
   }
@@ -118,7 +130,7 @@ export function MarketplaceReadmeMarkdownSection({
       <div
         data-slot="extension-readme"
         className={MARKETPLACE_README_BODY_CLASS}
-        // Sanitized by renderReadmeMarkdown above — see the component doc.
+        // Sanitized by renderReadmeBody above — see the component doc.
         dangerouslySetInnerHTML={{ __html: html }}
       />
     </MarketplaceReadmeSection>
@@ -167,7 +179,7 @@ export const MARKETPLACE_MODAL_README_BODY_CLASS = [
   "[&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground",
   "[&_hr]:my-6 [&_hr]:border-line",
   "[&_img]:my-4 [&_img]:max-w-full [&_img]:rounded-md",
-  "[&_table]:my-4 [&_table]:w-full [&_table]:text-left",
+  "[&_table]:w-full [&_table]:text-left",
   "[&_th]:border-b [&_th]:border-line [&_th]:px-2 [&_th]:py-1.5 [&_th]:font-semibold",
   "[&_td]:border-b [&_td]:border-line [&_td]:px-2 [&_td]:py-1.5",
 ].join(" ");
@@ -186,7 +198,7 @@ export function MarketplaceReadmeMarkdownBody({
 }: {
   markdown: string | null | undefined;
 }) {
-  const html = renderReadmeMarkdown(markdown, { demoteHeadings: true });
+  const html = renderReadmeBody(markdown);
   if (html.trim() === "") {
     return null;
   }
@@ -194,7 +206,7 @@ export function MarketplaceReadmeMarkdownBody({
     <div
       data-slot="extension-readme"
       className={MARKETPLACE_MODAL_README_BODY_CLASS}
-      // Sanitized by renderReadmeMarkdown above — see the component doc.
+      // Sanitized by renderReadmeBody above — see the component doc.
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );

@@ -608,21 +608,41 @@ test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)",
     }).toPass({ timeout: 5_000 });
   });
 
-  for (const { file, limit } of OWN_LIMITS) {
-    const name = path.basename(file, ".tsx");
+  // The marketplace detail opens on a fixture page of its own, so it is read as it is.
+  const DETAIL = "packages/extensions/src/screens/marketplace-detail-modal.tsx";
+  async function openFor(page: Page, file: string): Promise<Locator> {
+    await shell(page, file === DETAIL ? "/design-fixtures/marketplace-detail-modal" : "/design-fixtures/conformance");
+    return openDialog(page, "dialog", () =>
+      (file === DETAIL
+        ? page.getByTestId("modal-fixture-populated").getByRole("button", { name: "More details" })
+        : page.locator('[data-wave-open="dialog"]')
+      ).click(),
+    );
+  }
+  /** Content that is higher than the window, in the dialog of `file`. */
+  async function fill(dialog: Locator, file: string): Promise<void> {
+    if (file !== DETAIL) return dressAs(dialog, file, 2_000);
+    await dialog.locator('[data-slot="extension-readme"]').evaluate((el) => {
+      el.style.height = "2000px";
+    });
+  }
 
-    test(`${name}: with the banner on in a low window it stands 16px inside the area`, async ({ page }) => {
+  for (const file of [...OWN_LIMITS.map((entry) => entry.file), DETAIL]) {
+    test(`${path.basename(file, ".tsx")}: with the banner on in a low window it stands 16px inside the area`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 600 });
-      await shell(page, "/design-fixtures/conformance");
-      const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+      const dialog = await openFor(page, file);
       await page.evaluate(() => document.documentElement.style.setProperty("--banner-height", "40px"));
-      await dressAs(dialog, file, 2_000);
+      await fill(dialog, file);
       const ground = await edges(page.locator('[data-slot="dialog-overlay"]'));
       const box = await edges(dialog);
       expect(ground.top).toBeCloseTo(104, 0);
       expect(ground.bottom - box.bottom, "below the dialog").toBeCloseTo(16, 0);
       expect(box.top - ground.top, "above the dialog").toBeCloseTo(16, 0);
     });
+  }
+
+  for (const { file, limit } of OWN_LIMITS) {
+    const name = path.basename(file, ".tsx");
 
     // red-first-pin: where it fits it keeps its size
     test(`${name}: where it fits it keeps its size`, async ({ page }) => {
@@ -964,16 +984,15 @@ test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)",
   // On a phone whose browser shows its bars, `vh` counts the height without the
   // bars, and a fixed box stands in the visible part. The body stands in for that
   // part here: with a transform it is the box that a fixed box is placed in.
-  for (const file of [...OWN_LIMITS.map((entry) => entry.file), UPLOAD]) {
+  for (const file of [...OWN_LIMITS.map((entry) => entry.file), DETAIL, UPLOAD]) {
     test(`${path.basename(file, ".tsx")}: on a phone with its browser bars on it ends in the visible part`, async ({ page }) => {
       await page.setViewportSize({ width: 360, height: 656 });
-      await shell(page, "/design-fixtures/conformance");
-      const dialog = await openDialog(page, "dialog", () => page.locator('[data-wave-open="dialog"]').click());
+      const dialog = await openFor(page, file);
       await page.addStyleTag({
         content: "html { --banner-height: 24px } body { transform: translateZ(0); height: 600px !important; min-height: 0 !important; overflow: hidden !important }",
       });
       if (file === UPLOAD) await dressAsUpload(dialog, `${"abcdefghijklmnopqrstuv ".repeat(16)}data.csv`);
-      else await dressAs(dialog, file, 2_000);
+      else await fill(dialog, file);
       const [part, ground, box] = [
         await edges(page.locator("body")),
         await edges(page.locator('[data-slot="dialog-overlay"]')),
@@ -1012,6 +1031,64 @@ test.describe("a dialog stands in the middle of the dimmed area (cinatra#7866)",
     await expectCentred(page, "dialog", false);
     // One third of the window, as before the centre rule.
     expect((await edges(menu)).top).toBeCloseTo(page.viewportSize()!.height / 3, 0);
+  });
+
+  test("the command menu ends 16px inside a low window, and its last line is in reach", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await shell(page, "/design-fixtures/conformance");
+    const menu = await openDialog(page, "dialog", () => page.keyboard.press("Control+k"));
+    await expect(async () => {
+      const box = await edges(menu);
+      expect(box.top).toBeCloseTo(140, 0);
+      expect(box.bottom).toBeCloseTo(404, 0);
+    }).toPass({ timeout: 5_000 });
+    const list = menu.locator('[data-slot="command-list"]');
+    await menu.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    expect((await edges(list)).bottom).toBeLessThanOrEqual(404.5);
+  });
+
+  for (const width of [360, 768]) {
+    test(`a long word in the title and the text of an alert dialog breaks, at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await shell(page, "/design-fixtures/conformance");
+      const dialog = await openDialog(page, "alert-dialog", () => page.locator('[data-wave-open="alert-dialog"]').click());
+      const read = await dialog.evaluate((el) => {
+        const right = el.getBoundingClientRect().right;
+        return ["title", "description"].map((part) => {
+          const target = el.querySelector(`[data-slot="alert-dialog-${part}"]`)!;
+          target.textContent = `Delete ${"a".repeat(90)}.csv`;
+          const text = document.createRange();
+          text.selectNodeContents(target);
+          const box = text.getBoundingClientRect();
+          return { left: box.left - el.getBoundingClientRect().left, right: right - box.right };
+        });
+      });
+      for (const { left, right } of read) {
+        expect(left).toBeGreaterThanOrEqual(16);
+        expect(right).toBeGreaterThanOrEqual(16);
+      }
+    });
+  }
+
+  test("a wide table in the README of the marketplace detail scrolls sideways in its own box", async ({ page }) => {
+    // The box is the one of the README renderer (marketplace-readme-section.test.tsx holds its output).
+    const source = readFileSync(path.join(__dirname, "../../..", "src/components/marketplace-readme-section.tsx"), "utf8");
+    const box = source.match(/<div class="([^"]*)"><table>/)?.[1] ?? "";
+    await page.setViewportSize({ width: 800, height: 900 });
+    const dialog = await openFor(page, DETAIL);
+    await sidebarState(page, "expanded");
+    await edges(dialog);
+    const read = await dialog.locator('[data-slot="extension-readme"]').evaluate((el, className) => {
+      const cells = (tag: string, text: string) => `<tr>${`<${tag}>${text}</${tag}>`.repeat(6)}</tr>`;
+      el.innerHTML = `<div class="${className}"><table><thead>${cells("th", "Configuration")}</thead><tbody>${cells("td", "RESEARCH_ASSISTANT_KEY")}</tbody></table></div>`;
+      const wrap = el.firstElementChild!;
+      wrap.scrollLeft = wrap.scrollWidth;
+      const last = el.querySelector("td:last-child")!.getBoundingClientRect();
+      const frame = el.closest('[data-slot="dialog-content"]')!.getBoundingClientRect();
+      return { scrolled: wrap.scrollLeft, last: last.right, frame: frame.right };
+    }, box);
+    expect(read.scrolled, "the table is wider than the dialog").toBeGreaterThan(0);
+    expect(read.last, "the last column is in reach").toBeLessThanOrEqual(read.frame);
   });
 
   test("the marketplace detail is centred beside the sidebar, keeps its own top edge, and is not wider than the area", async ({
