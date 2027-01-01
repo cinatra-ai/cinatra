@@ -14,10 +14,11 @@
  * Read: the pinned writers; the publishing steps their flow declares; the tools
  * each publishing step lists; and of that step the inputs it declares, with their
  * types and defaults, and the rows of its card. Each input gets a made-up value
- * of its type, or its default where no row shows it; a list row and an items row
- * hand a list, each items row with a reviewed item of its own, and fail on an
- * input declared with another type; and the record of the stop carries every one
- * of these values. Then
+ * of its declared type and of its own (a boolean is true), or its default where
+ * no row shows it; a list row and an items row hand a list, each items row with
+ * a reviewed item of its own, and such a row on an input declared with another
+ * type is a failure of its step; and the record of the stop carries every one of
+ * these values. A call that a step only carries as data is not a named tool. Then
  * the card opens, read through the card's own reader as pending and open to
  * decide; Do not allow stops the run; and the step's call, made after that, is
  * refused with nothing delivered. Through the runtime boundary that call carries
@@ -352,16 +353,10 @@ function inputs(t: Trial, items: Item[], config: unknown) {
   const values: Values = {};
   for (const [position, input] of (t.gate.inputs ?? []).entries()) {
     const type = declaredType(input.type);
-    values[input.title] = type === "array" ? [] : type === "object" ? {} : type === "boolean" ? true : "7";
-    // Each number input gets its own, so two swapped rows are seen.
+    // Each input gets a value of its own, so a swapped or copied one is seen; a boolean has only the one.
+    const own = `value-${position + 1}`;
+    values[input.title] = type === "array" ? [own] : type === "object" ? { made: own } : type === "boolean" ? true : own;
     if (type === "integer" || type === "number") values[input.title] = 7 + position;
-  }
-  // A list row and an items row hand the step a list, so the input has to take one.
-  for (const row of t.rows[t.nodeId] ?? []) {
-    const type = declaredType(t.gate.inputs?.find(input => input.title === row.input)?.type);
-    if ((row.kind === "list" || row.kind === "artifacts") && type !== undefined && type !== "array") {
-      throw new Error(`${row.input}: a ${row.kind} row on an input declared ${String(type)}, which this test cannot read`);
-    }
   }
   // The call is about the first item. Every other row gets its own, so a mix-up between rows is seen.
   const item = items[0]!;
@@ -375,7 +370,7 @@ function inputs(t: Trial, items: Item[], config: unknown) {
         if (source.input === row.input && source.key) record[source.key] = item.artifactId;
       }
       values[row.input] = [record];
-    } else if (values[row.input] === undefined || values[row.input] === "7") values[row.input] = own;
+    } else if (values[row.input] === undefined || typeof values[row.input] === "string") values[row.input] = own;
   }
   // An input no row shows keeps what its declaration gives it.
   const rowed = new Set((t.rows[t.nodeId] ?? []).map(row => row.input));
@@ -510,6 +505,14 @@ type Agent = {
   pkg: Pack;
 };
 
+/** The tools the steps of a flow name. The shared reading walks the whole document, so it gets the flow without what a
+ * call of a step only carries: a flow stored as data is never run. */
+function namedIn(flow: unknown): ReturnType<typeof stepTools.namedTools> {
+  return stepTools.namedTools(invariants, JSON.parse(JSON.stringify(flow, (_, value) =>
+    value?.component_type === "ApiNode" && value.data && typeof value.data === "object"
+      ? { ...value, data: { ...value.data, input: undefined } } : value)));
+}
+
 /** Why an agent is taken for a writer, from its flow and its package: a declared publishing step, a named tool that
  * writes outside, or a review of its own with a required connector that states such a tool. No list names an agent. */
 function writerReasons(flow: Agent["flow"], pkg: Pack, named: Call[], recorded: Set<string>,
@@ -574,12 +577,6 @@ it("gives each row of a publishing step its own item and value", () => {
   expect(args).toEqual({ item: "a", revision: "a-1" });
   expect(inputs(stepOf([{ input: "note" }, { input: "count" }, { input: "total" }]), items, { outward: {} }).values)
     .toEqual({ note: "row-1@example.test", count: 8, total: 9 });
-  // A list or an items row on an input that takes no list fails, and hands the step no list in its place.
-  for (const [kind, type] of [["list", "string"], ["artifacts", ["string", "null"]], ["artifacts", "object"]] as const) {
-    const odd = { nodeId: "publish", gate: { inputs: [{ title: "odd", type }] },
-      rows: { publish: [{ kind, input: "odd", columns: [] }] } } as unknown as Trial;
-    expect(() => inputs(odd, items, { outward: {} }), String(type)).toThrow(`odd: a ${kind} row on an input declared`);
-  }
 });
 
 /** What is wrong with the tools a publishing step lists: none of them acts outward, or one states nothing or is
@@ -603,11 +600,21 @@ function stepsInside(named: Call[], withoutList: string[], inside: (stepId: stri
   };
 }
 
-/** What is judged at one publishing step before a card is opened: what the steps inside it name. Gives the problems,
- * as the words after the pack and the step, and the calls that write. */
-function judgedStep({ listed, unjudged }: ReturnType<typeof stepsInside>,
+/** The list and items rows of a step whose input takes no list: such a row hands the step a list. */
+function rowProblems(gate: Step, rows: PublishRowsMap[string]) {
+  return rows.flatMap(row => {
+    const type = declaredType(gate.inputs?.find(input => input.title === row.input)?.type);
+    if ((row.kind !== "list" && row.kind !== "artifacts") || type === undefined || type === "array") return [];
+    return [`has a ${row.kind} row on ${row.input}, an input declared ${String(type)}, which this test cannot read`];
+  });
+}
+
+/** What is judged at one publishing step, whether or not a call of it is tried: its rows against the inputs it
+ * declares, and what the steps inside it name. Gives the problems, as the words after the pack and the step, and the
+ * calls that write. */
+function judgedStep({ listed, unjudged }: ReturnType<typeof stepsInside>, gate: Step, rows: PublishRowsMap[string],
   known = { outward, stated, registered, unstated }) {
-  const problems = [...unjudged,
+  const problems = [...rowProblems(gate, rows), ...unjudged,
     ...listedProblems(listed.map(call => call.tool), known.outward, known.stated, known.registered, known.unstated)];
   return { problems, writes: listed.filter(call => known.outward.has(call.tool)) };
 }
@@ -642,7 +649,7 @@ it("tries every listed tool that writes, each on its own, after one that passes 
     registered: new Set(["note_send", "note_post", "note_move", "note_read"]), unstated: new Set<string>() };
   const listed = ["note_send", "note_read", "note_post", "note_move"]
     .map(tool => ({ stepId: "publish", kind: "passthrough" as const, tool }));
-  const { writes } = judgedStep({ listed, unjudged: [] }, known);
+  const { writes } = judgedStep({ listed, unjudged: [] }, {}, [], known);
   const tried: string[] = [];
   expect(await tryEach("pack publish", writes, async ({ tool }) => {
     tried.push(tool);
@@ -760,7 +767,7 @@ it("takes an agent for a writer by a declared step, by a named tool, or by its r
   const why = (parts: Record<string, Part>, pkg: Pack = needing("required", "connector")) => {
     const flow = madeUpFlow(parts);
     return writerReasons(flow as unknown as Agent["flow"], pkg,
-      stepTools.namedTools(invariants, flow).tools, new Set(), known);
+      namedIn(flow).tools, new Set(), known);
   };
   const review = { component_type: "InputMessageNode",
     metadata: { cinatra: { artifactReview: { targetsInput: "items" } } } } as Part;
@@ -773,6 +780,10 @@ it("takes an agent for a writer by a declared step, by a named tool, or by its r
   }
   expect(why({ review }, needing("optional", "connector"))).toEqual([]);
   expect(why({})).toEqual([]);
+  // A flow a step only stores is not run: its call makes no writer of the agent.
+  const stored = { ...passing("objects_save"),
+    data: { tool: "objects_save", input: { flow: { nodes: [{ ...passing("note_send"), id: "kept" }] } } } } as Part;
+  expect(why({ save: stored })).toEqual([]);
 });
 
 it("reports what cannot be judged at a publishing step and what its tools state, and gives every writing call", () => {
@@ -780,10 +791,20 @@ it("reports what cannot be judged at a publishing step and what its tools state,
     registered: new Set(["note_send", "note_post", "note_read"]), unstated: new Set<string>() };
   const call = (tool: string): Call => ({ stepId: "publish", kind: "passthrough", tool });
   const unjudged = "contains open, a model step without a tool list";
-  const read = judgedStep({ listed: ["note_send", "note_read", "note_post"].map(call), unjudged: [unjudged] }, known);
+  const read = judgedStep({ listed: ["note_send", "note_read", "note_post"].map(call), unjudged: [unjudged] }, {}, [],
+    known);
   expect(read.problems).toEqual([unjudged, "lists note_read, which states nothing about acting outward"]);
   // Every listed tool that acts outward is tried, not only the first.
   expect(read.writes).toEqual([call("note_send"), call("note_post")]);
+  // A list or an items row on an input that takes no list is a failure, also at a step where no call is tried.
+  for (const [kind, type] of [["list", "string"], ["artifacts", ["string", "null"]], ["artifacts", "object"]] as const) {
+    const rows = [{ kind, input: "odd", columns: [] }] as unknown as PublishRowsMap[string];
+    expect(judgedStep({ listed: [call("note_send")], unjudged: [] }, { inputs: [{ title: "odd", type: [...[type].flat()] }] },
+      rows, known).problems, String(type))
+      .toEqual([`has a ${kind} row on odd, an input declared ${[type].flat()[0]}, which this test cannot read`]);
+    expect(judgedStep({ listed: [], unjudged: [] }, { inputs: [{ title: "odd", type: ["array", "null"] }] }, rows, known)
+      .problems).toEqual(["names no outward tool"]);
+  }
 });
 
 it("follows the declared type and default of each input of a step", () => {
@@ -793,10 +814,10 @@ it("follows the declared type and default of each input of a step", () => {
   const gate = { inputs: [{ title: "title", default: "Draft" }, { title: "status", default: "draft" },
     { title: "count", type: "integer", default: 0 }, { title: "note" }, { title: "tags", type: "array" },
     { title: "meta", type: "object" }, { title: "open", type: "boolean" },
-    { title: "limit", type: ["integer", "null"] }, { title: "size", type: "number" }] };
+    { title: "limit", type: ["integer", "null"] }, { title: "size", type: "number" }, { title: "body", type: "string" }] };
   const trial = { nodeId: "publish", gate, rows } as unknown as Trial;
   expect(inputs(trial, items, { outward: {} }).values).toEqual({ title: "row-1@example.test", status: "draft", count: 0,
-    note: "7", tags: [], meta: {}, open: true, limit: 14, size: 15 });
+    note: "value-4", tags: ["value-5"], meta: { made: "value-6" }, open: true, limit: 14, size: 15, body: "value-10" });
 });
 
 type KnownGap = { pack: string; fails: string; reason: string; issue: string };
@@ -886,8 +907,7 @@ it("refuses a list of known gaps that writes one gap twice", () => {
 it.skipIf(!enabled)("each pinned writer opens its card and stops without delivery on Do not allow", async () => {
   const { forEachPinnedAgentFlow, readOutwardSet, REPO_ROOT } =
     await import("../../../../scripts/audit/outward-tool-publishing-step-gate.mjs");
-  const { namedTools, readBuiltinToolKinds } = await import("../../../../scripts/audit/step-tools-provided-gate.mjs");
-  const product = await import("../../../../packages/agents/src/validate-oas-runtime-invariants");
+  const { readBuiltinToolKinds } = await import("../../../../scripts/audit/step-tools-provided-gate.mjs");
   const { collectPublishingSteps, collectPublishRows } = await import("../../../../packages/agents/src/oas-compiler");
   const agents: Agent[] = [];
   const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (name: string, flow: Agent["flow"], pkg: Pack) => {
@@ -904,7 +924,7 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
   const failures: string[] = [];
   let found = 0;
   for (const { name, flow, pkg } of agents) {
-    const { tools: named, withoutList }: { tools: Call[]; withoutList: string[] } = namedTools(product, flow);
+    const { tools: named, withoutList }: { tools: Call[]; withoutList: string[] } = namedIn(flow);
     const reasons = writerReasons(flow, pkg, named, recorded);
     if (!reasons.length) continue;
     found++;
@@ -928,11 +948,13 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
         [randomUUID(), name, orgId, JSON.stringify(publishing.steps), JSON.stringify(compiled.rows)]);
       const templateId: string = template.rows[0].id;
       for (const nodeId of publishing.steps) {
+        const gate = partOf(flow as unknown as Flow, nodeId) as Step;
         const { problems, writes } = judgedStep(
-          insideStep(flow as unknown as Flow, nodeId, { tools: named, withoutList }, builtins));
+          insideStep(flow as unknown as Flow, nodeId, { tools: named, withoutList }, builtins), gate,
+          compiled.rows[nodeId] ?? []);
         failures.push(...problems.map(problem => `${name} ${nodeId} ${problem}`));
         failures.push(...await tryEach(`${name} ${nodeId}`, writes, call => exercise({ ...call, nodeId,
-          gate: partOf(flow as unknown as Flow, nodeId) as Step, templateId, flow, rows: compiled.rows })));
+          gate, templateId, flow, rows: compiled.rows })));
       }
     } catch (error) {
       failures.push(`${name} — ${String(error)}`);
