@@ -13,7 +13,7 @@ const sources = readdirSync(src, { recursive: true, withFileTypes: true })
 
 // These functions serve other callers. Assert below that no code here calls them, their own bodies included.
 const outside = new Set([
-  "checkPacklist", "checkHygiene", "applyConnectorKnownFindingsFloor",
+  "applyConnectorKnownFindingsFloor",
   "staleKnownFinding", "partitionAgainstBaseline",
 ]);
 
@@ -284,16 +284,16 @@ it("lists as serving other callers only functions that stand in the package", ()
 });
 
 it.each([
-  ["another listed one", "checkHygiene(document);", "", true],
-  ["code that is not listed", "", "export const read = (document) => checkHygiene(document);", true],
-  ["none but itself", "checkPacklist(document);", "", false],
+  ["another listed one", "partitionAgainstBaseline(document);", "", true],
+  ["code that is not listed", "", "export const read = (document) => partitionAgainstBaseline(document);", true],
+  ["none but itself", "staleKnownFinding(document);", "", false],
 ])("sees a call of a listed function from %s", (_name, inListed, elsewhere, refused) => {
   const collect = () => collectExample({ "example.mjs": `
-    export function checkPacklist(document) { ${inListed} return []; }
-    export function checkHygiene(document) { return []; }
+    export function staleKnownFinding(document) { ${inListed} return []; }
+    export function partitionAgainstBaseline(document) { return []; }
     ${elsewhere}
   ` });
-  if (refused) expect(collect).toThrow("checkHygiene");
+  if (refused) expect(collect).toThrow("partitionAgainstBaseline");
   else expect(collect()).toEqual(new Set());
 });
 
