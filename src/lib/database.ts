@@ -1,4 +1,3 @@
-import { installationQueries, pruneCatalog, type InstallationChange } from "@/lib/skill-lifecycle-schema";
 import { isAppDevelopmentMode } from "@/lib/runtime-mode";
 import {
   runPostgresQueriesSync,
@@ -66,6 +65,7 @@ import {
   writeMetadataValueIfGuardTokenHeldInternal,
   writeMetadataValueInternal,
   systemGlobalSkillIdsFromCatalog,
+  installationQueries, pruneCatalog, type InstallationChange,
 } from "@/lib/database-metadata";
 
 // Connection/schema primitives + schema init moved to SYNC LEAF modules
@@ -434,6 +434,7 @@ export function replaceSkillCatalogInDatabase(input: {
     // pre-other snapshot and the later commit wins with a stale answer.
     buildSkillUploadConsentLockQuery(postgresSchema), ...(input.rowGuard ?? []),
     ...installationQueries(postgresSchema, input.installation),
+    // Bump the cross-process generation token IN THIS transaction (#1364).
     buildBumpSkillCatalogGenerationQuery(postgresSchema),
     // UPSERT skill_packages with full identity columns set. The legacy
     // `buildUpsertJsonRowQuery` wrote only {id, payload}, which left the typed
