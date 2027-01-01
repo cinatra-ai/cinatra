@@ -39,6 +39,7 @@ import type { InstallRowOwnership } from "./canonical-types";
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
 import { assertNobodyOnlySignsInThrough } from "./sign-in-use";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
+import { installCheckAnswer, type InstallCheckAnswer } from "./manifest-dependencies";
 
 // ---------------------------------------------------------------------------
 // ActiveDependentError: thrown when an active dependent
@@ -1037,9 +1038,12 @@ async function syncCanonicalManifestInstall(
               reason: "dispatcher re-install",
             });
             reactivatedArchivedRow = { id: row.id, source: row.source };
-          } catch {
-            /* locked / race — ignore */
+          } catch (err) {
             await takeBack?.();
+            // Only a refused transition (a lock, a race) is passed over. Any other failure, a
+            // category refusal (cinatra#7137) among them, is the answer: the record is not live.
+            const { LifecycleTransitionError } = await import("./lifecycle-primitive");
+            if (!(err instanceof LifecycleTransitionError)) throw err;
           }
         }
       }
@@ -1167,6 +1171,7 @@ async function syncCanonicalManifestInstall(
     );
     return { needsPipeline: true, rowId: id, ownsRollback: true };
   } catch (err) {
+    if ((err as { code?: unknown }).code === "EXTENSION_CATEGORY_REFUSED") throw err;
     // A failure ROW-CREATING / RE-ACTIVATING the canonical row (e.g.
     // installExtensionManifest provenance validation throws, transition throws).
     // For every store-pipeline-routed kind (connector + the cinatra#793
@@ -1598,8 +1603,8 @@ class ExtensionRegistryImpl {
        *  (cinatra#5567). Absent, another version over a live row is refused. */
       replaceInstalledRowId?: string;
     },
-  ): Promise<void> {
-    await this.runHostInstall(typeId, ref, actor, "install", options);
+  ): Promise<InstallCheckAnswer> {
+    return this.runHostInstall(typeId, ref, actor, "install", options);
   }
 
   /**
@@ -1625,8 +1630,8 @@ class ExtensionRegistryImpl {
        *  never re-anchoring the install to the actor's scope. */
       rowSelector?: LifecycleRowSelector | null;
     },
-  ): Promise<void> {
-    await this.runHostInstall(typeId, ref, actor, "update", options);
+  ): Promise<InstallCheckAnswer> {
+    return this.runHostInstall(typeId, ref, actor, "update", options);
   }
 
   // ---------------------------------------------------------------------------
@@ -1677,7 +1682,7 @@ class ExtensionRegistryImpl {
       rowSelector?: LifecycleRowSelector | null;
       replaceInstalledRowId?: string;
     },
-  ): Promise<void> {
+  ): Promise<InstallCheckAnswer> {
     // Serialize the WHOLE direct-install path (ensure-row → native handler →
     // real-integrity pipeline finalize → rollback) under the per-package install
     // lock — the SAME lock the workflow saga + extension-handler hold. Without it
@@ -1689,7 +1694,7 @@ class ExtensionRegistryImpl {
     // Dynamic import: @cinatra-ai/agents → @cinatra-ai/extensions is a static cycle.
     const { withInstallLock } = await import("@cinatra-ai/agents");
     return withInstallLock(ref.packageName, async () => {
-      const declared = await this.runHostInstallLocked(typeId, ref, actor, op, options);
+      const { declared, checkWarnings } = await this.runHostInstallLocked(typeId, ref, actor, op, options);
       // cinatra#2698 (S4, change 2) — SUPERSESSION ON INSTALL. A "Workspace:
       // All" / "Workspace: Admins only" install has now FINALIZED, so the
       // package's organization rows are redundant: archive them IN PLACE. It
@@ -1715,6 +1720,7 @@ class ExtensionRegistryImpl {
       // THE LAST STEP (cinatra#1927): what the installed files declare about the
       // assistant. Nothing in the dispatcher can fail after it, so none of its undo code knows it.
       if (declared) await recordInstalledAssistant(ref.packageName, op, declared, actor);
+      return checkWarnings ?? installCheckAnswer(ref.packageName);
     });
   }
 
@@ -1730,7 +1736,7 @@ class ExtensionRegistryImpl {
       rowSelector?: LifecycleRowSelector | null;
       replaceInstalledRowId?: string;
     },
-  ): Promise<InstalledAssistant | undefined> {
+  ): Promise<{ declared?: InstalledAssistant; checkWarnings?: InstallCheckAnswer }> {
     const handler = this.resolve(typeId);
 
     // 0. REQUIRED-PIN GATE (the host → extension half of the compatibility
@@ -1897,6 +1903,7 @@ class ExtensionRegistryImpl {
     //    BEFORE anything materializes.
     let pipelineFinalizedBeforeHandler = false;
     let declared: InstalledAssistant | undefined;
+    let checkWarnings: InstallCheckAnswer | undefined;
     let capturedPriorVersion: string | null = null;
     if (ensure.needsPipeline && KINDS_WITH_STORE_PIPELINE_BEFORE_HANDLER.has(typeId)) {
       // Capture the HEALTHY prior install's version BEFORE the pipeline rewrites
@@ -1978,6 +1985,7 @@ class ExtensionRegistryImpl {
           );
         }
         pipelineFinalizedBeforeHandler = true;
+        checkWarnings = result.checkWarnings;
         if (result.assistant && ensure.rowId) declared = { ...result.assistant, rowId: ensure.rowId };
       }
     }
@@ -2080,7 +2088,7 @@ class ExtensionRegistryImpl {
     //    pipeline via the host activate hook and gate success on its `finalized`.
     //    Workflow/agent/skill/artifact do NOT use this path (workflow's saga
     //    already finalized in step 2; the others ship no runtime module).
-    if (!ensure.needsPipeline || !KINDS_USING_ACTIVATE_HOOK.has(typeId)) return declared;
+    if (!ensure.needsPipeline || !KINDS_USING_ACTIVATE_HOOK.has(typeId)) return { declared, checkWarnings };
 
     const { fireExtensionActivate } = await import("./activate-hook");
     // Pass `ref.version` as the REQUESTED install/target version. On an UPDATE the
@@ -2209,6 +2217,7 @@ class ExtensionRegistryImpl {
           `(${result.reason ?? "unknown"}). ${compensation}`,
       );
     }
+    return { declared, checkWarnings: result.checkWarnings };
   }
 
   // Uninstall (P5, cinatra#1130 — ROW-SCOPED + standing-gated):

@@ -7,7 +7,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { redirect } from "next/navigation";
 import {
@@ -34,11 +34,13 @@ import {
   readManifestLifecycle,
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
-import { readZipBytes, readZipFiles } from "./zip-helpers";
+import { isPlainPath, PATH_PARTS_LIMIT } from "../../extensions/check/src/list-limits.mjs";
+import { readZipEntries } from "./zip-helpers";
 import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
 import { scanOasForInstallFindings } from "./validate-oas-runtime-invariants";
 import { serializeArtifactBindingDeclaration } from "./artifact-binding";
+import { STRICT_PACKAGE_NAME_RE } from "./package-name-alias";
 import {
   detectSpdxLicense,
   LicenseDetectionRejectedError,
@@ -74,6 +76,52 @@ type AgentOasDocument = {
 
 /** The one definition file of an agent archive (cinatra#4920). */
 const OAS_ARCHIVE_ENTRY = "cinatra/oas.json";
+
+/**
+ * What an entry of an agent archive may be (cinatra#6311), said once: a plain
+ * file or folder by its stored type, under a name of printable ASCII in at most
+ * 64 plain parts, none ending in a dot or a space. Each path, the folders of a
+ * name included, is taken once in any capitals: by one file, or by folders
+ * written alike. Every other entry refuses the archive, so a name means the same
+ * file to every reader and every file system. Returns the files by name.
+ */
+function agentArchiveFiles(zipBuf: Buffer): Map<string, Buffer> {
+  const files = new Map<string, Buffer>();
+  // Every path an entry takes, by its name in small letters.
+  const taken = new Map<string, { path: string; file: boolean }>();
+  for (const { name, attributes, content } of readZipEntries(zipBuf)) {
+    const folder = name.endsWith("/");
+    const path = folder ? name.slice(0, -1) : name;
+    const parts = path.split("/");
+    // The file type of a Unix mode, none from a system without one, and the
+    // attributes of such a system: read-only, hidden, system, archive, normal
+    // and, on a folder only, the folder mark.
+    const type = (attributes >>> 16) & 0o170000;
+    const stored =
+      (type === 0 || type === (folder ? 0o040000 : 0o100000)) &&
+      (attributes & 0xff & ~(folder ? 0xb7 : 0xa7)) === 0 &&
+      !(folder && content.length > 0);
+    const plain =
+      isPlainPath(path) &&
+      /^[ -~]+$/.test(path) &&
+      parts.length <= PATH_PARTS_LIMIT &&
+      !parts.some((part) => /[. ]$/.test(part));
+    const take = (_part: string, at: number) => {
+      const claim = { path: parts.slice(0, at + 1).join("/"), file: !folder && at === parts.length - 1 };
+      const held = taken.get(claim.path.toLowerCase());
+      if (!held) taken.set(claim.path.toLowerCase(), claim);
+      return !held || (!held.file && !claim.file && held.path === claim.path);
+    };
+    if (!stored || !plain || !parts.every(take)) {
+      throw new Error(
+        `Invalid archive: entry ${JSON.stringify(name)} is not allowed. An agent archive holds only plain files ` +
+          "and folders, each under a plain ASCII name that no other entry takes in any capitals.",
+      );
+    }
+    if (!folder) files.set(name, content);
+  }
+  return files;
+}
 
 export async function importAgentTemplateCore(
   zipBase64: string,
@@ -176,21 +224,25 @@ export async function importAgentTemplateCore(
   const effectiveOrgId =
     options?.orgId ?? agentTemplateIdentityClaimOrgToRecord(claim, options?.orgId);
   const zipBuf = Buffer.from(zipBase64, "base64");
-  const files = readZipFiles(zipBuf);
+  // cinatra#6311: every entry is judged before anything is read or staged, so
+  // the `package.json` whose name is checked is the `package.json` that is
+  // staged, and no file system takes two names of the archive for one file.
+  const members = agentArchiveFiles(zipBuf);
+  const textOf = (name: string) => members.get(name)?.toString("utf8");
 
   // cinatra#4920: `cinatra/oas.json` is the one definition file of an agent. A
   // root `agent.json` is not read; an archive that has only that old file is
   // refused with the name of the file to ship.
-  const agentRaw = files.get(OAS_ARCHIVE_ENTRY);
+  const agentRaw = textOf(OAS_ARCHIVE_ENTRY);
   if (!agentRaw) {
     throw new Error(
-      files.has("agent.json")
+      members.has("agent.json")
         ? `Invalid archive: this archive has only a root agent.json, which is no longer read. Put the agent definition in ${OAS_ARCHIVE_ENTRY}.`
         : `Invalid archive: ${OAS_ARCHIVE_ENTRY} not found.`,
     );
   }
 
-  const manifestRaw = files.get("manifest.json");
+  const manifestRaw = textOf("manifest.json");
   if (manifestRaw) {
     const m = JSON.parse(manifestRaw) as { version?: number };
     if (m.version !== 1) throw new Error(`Unsupported manifest version: ${m.version}`);
@@ -206,7 +258,7 @@ export async function importAgentTemplateCore(
   // cinatra/oas.json.
   // The ZIP payload does NOT carry the sibling package.json; we need to derive
   // packageName/packageVersion some other way. Search the ZIP for a package.json.
-  const siblingPkgRaw = files.get("package.json");
+  const siblingPkgRaw = textOf("package.json");
   let siblingPkgName: string | null = null;
   let siblingPkgVersion: string | null = null;
   let siblingAgentDependencies: Record<string, string> | undefined;
@@ -265,45 +317,42 @@ export async function importAgentTemplateCore(
   const slug = siblingPkgName ? siblingPkgName.split("/").pop() ?? "imported" : "imported";
   const tmpRoot = join(tmpdir(), `oas-import-${randomUUID()}`);
   const cinatraDir = join(tmpRoot, "agents", slug, "cinatra");
-  await mkdir(cinatraDir, { recursive: true });
-  // cinatra#3493 — the staged document is `cinatra/oas.json`, THE one name the
-  // runtime mount is keyed by: `materializeAgentPackageToDisk` refuses a source
-  // directory that lacks it, and the compiler is handed this path explicitly, so
-  // this very staging directory can be materialized into the mount below.
   const tmpOasJson = join(cinatraDir, "oas.json");
-  await writeFile(tmpOasJson, agentRaw, "utf8");
-  if (siblingPkgRaw) {
-    await writeFile(join(tmpRoot, "agents", slug, "package.json"), siblingPkgRaw, "utf8");
-  }
-  // cinatra#3493 (convergence round 1) — stage the archive's REMAINING members
-  // at their own relative paths. The materializer copies an allowlist out of
-  // this directory (`cinatra/` whole, `skills/`, README, NOTICE, the declared
-  // logo — materialize-agent-package.ts `_copyRuntimeFiles`) and atomically
-  // REPLACES the mounted directory with the result, so anything the archive
-  // carried that was never staged here would simply be absent from the mount.
-  // Staging only the definition + `package.json` would have materialized a
-  // reduction of the uploaded package. Entries whose path escapes the package
-  // directory are refused rather than written. A root `agent.json` is not
-  // staged: it is not part of the package any more (cinatra#4920).
-  const stagedAgentRoot = join(tmpRoot, "agents", slug);
-  for (const [entryName, entryContent] of readZipBytes(zipBuf)) {
-    if (
-      entryName === "agent.json" ||
-      entryName === OAS_ARCHIVE_ENTRY ||
-      entryName === "package.json"
-    ) {
-      continue; // the definition and package.json are staged above
+  // A staging write that fails (a name too long for the file system, a full
+  // disk) leaves no temporary directory behind.
+  try {
+    await mkdir(cinatraDir, { recursive: true });
+    // cinatra#3493 — the staged document is `cinatra/oas.json`, THE one name the
+    // runtime mount is keyed by: `materializeAgentPackageToDisk` refuses a source
+    // directory that lacks it, and the compiler is handed this path explicitly, so
+    // this very staging directory can be materialized into the mount below.
+    await writeFile(tmpOasJson, agentRaw, "utf8");
+    if (siblingPkgRaw) {
+      await writeFile(join(tmpRoot, "agents", slug, "package.json"), siblingPkgRaw, "utf8");
     }
-    if (entryName.endsWith("/")) continue;
-    const stagedPath = join(stagedAgentRoot, entryName);
-    if (isAbsolute(entryName) || !stagedPath.startsWith(stagedAgentRoot + sep)) {
-      await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
-      throw new Error(
-        `Invalid archive: entry ${JSON.stringify(entryName)} escapes the package directory.`,
-      );
+    // cinatra#3493 (convergence round 1) — stage the archive's REMAINING members
+    // at their own relative paths. The materializer copies an allowlist out of
+    // this directory (`cinatra/` whole, `skills/`, README, NOTICE, the declared
+    // logo — materialize-agent-package.ts `_copyRuntimeFiles`) and atomically
+    // REPLACES the mounted directory with the result, so anything the archive
+    // carried that was never staged here would simply be absent from the mount.
+    // Staging only the definition + `package.json` would have materialized a
+    // reduction of the uploaded package. Every name of `members` is a plain path
+    // below the package directory, and no two are one file (`agentArchiveFiles`).
+    // A root `agent.json` is not staged: it is not part of the package any more
+    // (cinatra#4920).
+    const stagedAgentRoot = join(tmpRoot, "agents", slug);
+    for (const [name, content] of members) {
+      if (name === "agent.json" || name === OAS_ARCHIVE_ENTRY || name === "package.json") {
+        continue; // the definition and package.json are staged above
+      }
+      const stagedPath = join(stagedAgentRoot, name);
+      await mkdir(dirname(stagedPath), { recursive: true });
+      await writeFile(stagedPath, content);
     }
-    await mkdir(dirname(stagedPath), { recursive: true });
-    await writeFile(stagedPath, entryContent);
+  } catch (error) {
+    await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+    throw error;
   }
 
   // SPDX license detection gate.
@@ -327,8 +376,7 @@ export async function importAgentTemplateCore(
     // the one identity. An archive that declares no name gets NO invented
     // scope: the compile and the install-findings scan are keyed by the
     // scope-less staging slug, which names no real package (so it matches no
-    // per-package entry), and the row itself carries no package name
-    // (`effectivePackageName` below stays null).
+    // per-package entry). Such an archive is refused below, before any write.
     const installPackageName = siblingPkgName ?? slug;
     // cinatra#4897: the one source of the install. The archive's
     // `cinatra/oas.json` is staged above, so the bytes are read from the staged
@@ -375,7 +423,9 @@ export async function importAgentTemplateCore(
   // taskSpec DB shape is `taskSpec: string | null` (store.ts:58). We narrow
   // compiled.prompt (string | null) into the same shape.
   const effectivePrompt: string | null = compiled.prompt;
-  const effectivePackageName = compiled.packageName ?? siblingPkgName;
+  // cinatra#6311: the package name is that of the archive's own `package.json`,
+  // never one the compile states.
+  const effectivePackageName = siblingPkgName;
   const effectivePackageVersion = compiled.packageVersion ?? siblingPkgVersion;
   const effectiveAgentDeps = {
     ...(siblingAgentDependencies ?? {}),
@@ -479,13 +529,17 @@ export async function importAgentTemplateCore(
     // down still calls the resolver and still degrades to a warning — that is
     // best-effort package-coordinate METADATA, and nothing about the install
     // reads through it.
-    if (requireRuntimeMount && !effectivePackageName) {
-      // Inert refusal: nothing has been written yet, and a package with no
-      // `@vendor/slug` name has no mount path the runtime could ever read.
+    if (!effectivePackageName || !STRICT_PACKAGE_NAME_RE.test(effectivePackageName)) {
+      // Inert refusal: nothing has been written yet. cinatra#6311 — no agent
+      // row is written without a package, on every caller: only an
+      // `@vendor/slug` name is a package identity the runtime can mount (an
+      // empty, blank or unscoped name is not one). The boot loaders take the
+      // name from the agent's own package; a supplied archive must carry it.
       throw new Error(
-        "[importAgentTemplateCore] this archive declares no package name, so it could not be " +
-          "materialized under the agent runtime mount and the runtime could never mount it. Add a " +
-          "`package.json` carrying a scoped `@vendor/slug` name to the archive and upload it again.",
+        "[importAgentTemplateCore] this archive declares no package name of the form " +
+          "`@vendor/slug`, so no agent is written: an agent is always a package. Add a " +
+          "`package.json` carrying such a name (lower case letters, digits and hyphens) to the " +
+          "archive and upload it again.",
       );
     }
 
@@ -502,7 +556,7 @@ export async function importAgentTemplateCore(
           live
             ? `"${effectivePackageName}" is already installed. Nothing was changed.`
             : "This package is archived in the installed-extensions store — restore it from the " +
-                "Archived tab on /configuration/extensions to relist it. Nothing was changed.",
+                "Archived tab on /configuration/extensions/installations to relist it. Nothing was changed.",
         );
       }
     }
@@ -625,7 +679,6 @@ export async function importAgentTemplateCore(
         });
 
         // Persist origin coordinates after successful upsert.
-        // Skips if no packageName (startup ensureAgentPackage paths may omit it).
         if (effectivePackageName && options?.destination) {
           try {
             const zipIdentity = readInstanceIdentity();
@@ -687,7 +740,7 @@ export async function importAgentTemplateCore(
       outputSchema: (compiled.outputSchema ?? undefined) as CreateAgentTemplateInput["outputSchema"] | undefined,
       approvalPolicy: compiled.approvalPolicy as CreateAgentTemplateInput["approvalPolicy"],
       taskSpec: effectivePrompt ?? undefined,
-      packageName: effectivePackageName ?? undefined,
+      packageName: effectivePackageName,
       packageVersion: effectivePackageVersion ?? undefined,
       hitlScreens: compiled.hitlScreens,
       // Thread the import actor's userId so the new
@@ -738,7 +791,6 @@ export async function importAgentTemplateCore(
     });
 
     // Persist origin coordinates after successful create.
-    // Skips if no packageName (startup ensureAgentPackage paths may omit it).
     if (effectivePackageName && options?.destination) {
       try {
         const createIdentity = readInstanceIdentity();

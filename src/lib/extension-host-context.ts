@@ -464,6 +464,12 @@ export type ExtensionRecordIdentityInput = {
    */
   llmProviderDeclaration?: unknown;
   /**
+   * cinatra#4859: the RAW `cinatra.dependencies` of the manifest of the code that
+   * gets this context, handed over by a loader that read it (the runtime package
+   * store). A tool's records are stored only where it names the type's package.
+   */
+  declaredDependencies?: unknown;
+  /**
    * cinatra#6790: `true` = the code that gets this context is compiled into the
    * host image. Only the caller that runs that code states it, and it is what
    * makes an extension first-party. Omitted = not first-party.
@@ -985,6 +991,10 @@ function makeMcp(
     registerTool: (tool) =>
       registerExtensionMcpTool(packageName, tool, {
         resolvedVersion: identity?.version ?? null,
+        // cinatra#4859: what the right to store records is bound to: the record that registered.
+        installId: identity?.installId ?? null,
+        imageCode: identity?.imageCode === true,
+        declaredDependencies: identity?.declaredDependencies,
         // cinatra#3745: the loaded identity of this load attempt, beside the handler.
         loadedIdentity: identity?.loadedIdentity ?? null,
       }),
@@ -2837,7 +2847,8 @@ export async function consumeOutwardRunAction(checked: CheckedOutwardRunAction):
 /**
  * cinatra#6459: an outward call made by a package job that was queued from an agent run is admitted only on the
  * person's decision the job carries: the decision of the run's visit when the job was queued, still of the run's
- * current attempt, of the job's organisation, and released by a person. Throws `job_decision_missing` when the job
+ * current attempt, of the job's organisation, and released by a person; the decision of a stop for held calls
+ * (cinatra#6469) is no such decision. Throws `job_decision_missing` when the job
  * carries none, `job_decision_not_released` when the decision is not such a decision, and
  * `action_person_decision_unavailable` when it cannot be read.
  */
@@ -2851,7 +2862,7 @@ export async function assertJobCarriedDecision(agentRun: {
   } catch {
     throw new OutwardActionRefusal("action_person_decision_unavailable");
   }
-  if (!row || row.status !== "released" || row.orgId !== agentRun.orgId || !row.decidedBy) {
+  if (!row || row.status !== "released" || row.orgId !== agentRun.orgId || !row.decidedBy || row.heldCallsLeg !== undefined) {
     throw new OutwardActionRefusal("job_decision_not_released");
   }
 }

@@ -155,29 +155,15 @@ async function resolveCurrentUserId(): Promise<string | undefined> {
 export async function listNotifications(): Promise<AppNotification[]> {
   const userId = await resolveCurrentUserId();
   if (!userId) return [];
-  const records = listNotificationsForUser(userId);
+  const records = await listNotificationsForUser(userId);
   return records.map(toAppNotification);
-}
-
-/**
- * Session-free variant for callers that have ALREADY resolved the session
- * (e.g. a page that called `requireAuthSession()`). Avoids a redundant
- * second `getAuthSession()` better-auth round-trip + enrichment pass on the
- * same request.
- *
- * Synchronous: `listNotificationsForUser` (from `@cinatra-ai/notifications/server`)
- * runs a single sync pg query.
- */
-export function listNotificationsForUserId(userId: string): AppNotification[] {
-  if (!userId) return [];
-  return listNotificationsForUser(userId).map(toAppNotification);
 }
 
 /**
  * Keyset-paginated, session-free notifications read for the unified
  * `/notifications` feed (cinatra#1555). Walks the FULL history newest-first
  * (`created_at DESC, id DESC`) a page at a time via a stable seek boundary —
- * unlike {@link listNotificationsForUserId}, which returns the fixed 200-newest
+ * unlike {@link listNotifications}, which returns the fixed 200-newest
  * window. `before` resumes from a prior page; `limit` is clamped server-side to
  * `[1, 200]`. Consumed by the notifications+approvals union merge, which
  * translates its `(createdAt, sourceKey, id)` union cursor into the notification

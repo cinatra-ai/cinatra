@@ -196,6 +196,8 @@ describe("the outside system a connector declares", () => {
     ["docker lock file", "vendor-name-in-docker-lock-file", (n) => ({ "docker/build/pins.lock": JSON.stringify({ [`${n}-x`]: "1" }) })],
     ["argument of a call", "vendor-name-in-call-argument", (n) => code(`open("${n}");`)],
     ["object of a call", "vendor-name-in-call-object", (n) => code(`open({ to: "${n}" });`)],
+    ["list of a call", "vendor-name-in-call-list", (n) => code(`open({ to: ["${n}"] });`)],
+    ["attribute of a component", "vendor-name-in-jsx-attribute", (n) => ({ "src/lib/open.tsx": `export const view = <Open to="${n}" />;` })],
     ["table in raw SQL", "vendor-name-in-raw-sql-table", (n) => code(`run('CREATE TABLE "${n}-notes" (id int)');`)],
     ["address", "connector-short-name-in-core-address", (n) => code(`open("/connectors/${n}");`)],
   ];

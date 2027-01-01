@@ -23,9 +23,8 @@
  * new (the gate has no such state because it has nothing to gate on).
  *
  * This module is intentionally NOT `server-only`: it imports only the SDK's
- * pure ABI checker + version constant (no IO, no DB), so the presentational
- * badge can render in the marketplace screen and the detail header without
- * dragging a server boundary into the shared UI.
+ * pure ABI checker + version constant (no IO, no DB), so the screens can use it
+ * without dragging a server boundary into the shared UI.
  */
 
 import {
@@ -61,6 +60,3 @@ export function deriveExtensionCompatState(
     ? "compatible"
     : "incompatible";
 }
-
-/** The host's frozen SDK-extensions ABI version (for badge tooltips/copy). */
-export const HOST_SDK_ABI_VERSION = SDK_EXTENSIONS_ABI_VERSION;

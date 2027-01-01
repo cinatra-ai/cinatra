@@ -56,6 +56,12 @@ vi.mock("@/lib/chat-thread-store", () => ({
   isActorTeamMemberForChat: () => false,
   readChatThreadOwnershipById: () => null,
 }));
+const readAssistantRegistryForActor = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/assistant-registry-reader", () => ({
+  readNamedAssistantsForActor: async (caller: unknown, named: ReadonlySet<unknown>) => ({
+    assistants: (await readAssistantRegistryForActor(caller)).filter((entry: { assistantUserId: unknown }) => named.has(entry.assistantUserId)), stands: { text: "true", values: [] },
+  }),
+}));
 vi.mock("@/lib/database", () => ({
   upsertChatThreadInDatabase: (...a: unknown[]) => upsertChatThreadInDatabase(...a),
 }));
@@ -216,7 +222,8 @@ describe("the widget thread write — what it accepts", () => {
     );
     const [thread] = upsertChatThreadInDatabase.mock.calls[0];
     expect(thread.projectId).toBe("proj-real");
-    expect(thread.taggedAssistantUserIds).toEqual(["assistant-7"]);
+    // Who takes part is kept by the upsert (outside-answer-audience.integration.test.ts).
+    expect(thread).not.toHaveProperty("taggedAssistantUserIds");
     expect(thread.slackMode).toBe(true);
   });
 
@@ -522,6 +529,20 @@ describe("the reconstruct assembles widget-written turns", () => {
     // The two prefixes are the same string on both sides of the seam — the
     // writer's namespace and the reader's filter cannot drift apart.
     expect(LEGACY_MIRROR_TURN_ID_PREFIX).toBe(RESERVED_LEGACY_MIRROR_TURN_ID_PREFIX);
+  });
+
+  it("the marks are the server's: for whom a message names, this person may see, and is told outside", async () => {
+    // red-first-expect: to deeply equal
+    const { handleSaveAssistantThreadForWidget } = await import("@/lib/assistant-thread-http");
+    getAssistantThread.mockReturnValue(OWN_ROW);
+    readAssistantRegistryForActor.mockResolvedValue([{ assistantUserId: "seen", delivery: "mcp-poll" }]);
+    const says = (id: string, mentionState: object, ...names: string[]) =>
+      ({ id, role: "user", content: "hi", mentions: names.map((assistantUserId) => ({ assistantUserId })), askedBy: Object.fromEntries(names.map((name) => [name, PRINCIPAL.userId])), mentionState });
+    const messages = [says("m1", { seen: "pending", hidden: "pending" }), says("m2", { hidden: "pending" }, "seen", "hidden"), says("m3", { seen: "handled" }, "seen")];
+    expect((await handleSaveAssistantThreadForWidget(post({ ...TRANSCRIPT, messages }), PRINCIPAL)).status).toBe(200);
+    expect(readAssistantRegistryForActor.mock.calls).toEqual([[{ userId: PRINCIPAL.userId, activeOrgId: PRINCIPAL.orgId, isPlatformAdmin: false }]]);
+    expect(upsertChatThreadInDatabase.mock.calls.map(([thread]) => (thread.messages as { mentionState?: unknown }[]).map((m) => m.mentionState)))
+      .toEqual([[undefined, { seen: "pending" }, { seen: "handled" }]]);
   });
 
   it("NEGATIVE CONTROL: a thread with no reconstructable turns still 404s", async () => {

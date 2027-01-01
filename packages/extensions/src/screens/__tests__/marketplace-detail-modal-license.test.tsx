@@ -169,3 +169,67 @@ describe("the License row of the extension details window", () => {
     expect(column(null).labels).toEqual(["Version", "Last updated", "Compatible up to", "Installations"]);
   });
 });
+
+describe("a vendor's own license with the address of its text", () => {
+  const TEXT = "https://vendor.example/license";
+
+  /** The value of the License row, as text and links, for a license and its address. */
+  function own(license: string | null, licenseUrl: string | null) {
+    const html = renderToStaticMarkup(
+      <MarketplaceDetailModal
+        card={CARD}
+        defaultOpen
+        initialLoad={{ status: "loaded", detail: { ...DETAIL, license, licenseUrl } }}
+      />,
+    );
+    const doc: Document = new JSDOM(html).window.document;
+    const label = Array.from(doc.querySelectorAll('[data-tab="details"] dl dt')).find((dt) => dt.textContent === "License");
+    const value = label?.nextElementSibling;
+    if (!value) return null;
+    return {
+      text: value.textContent,
+      elements: value.querySelectorAll("*").length,
+      links: Array.from(value.querySelectorAll("a"), (a) => [
+        a.textContent,
+        a.getAttribute("href"),
+        a.getAttribute("target"),
+        a.getAttribute("rel"),
+        a.getAttribute("aria-label"),
+        a.getAttribute("class"),
+      ]),
+    };
+  }
+
+  const link = (text: string, href: string) => [
+    text,
+    href,
+    "_blank",
+    "noopener noreferrer",
+    null,
+    "text-primary underline-offset-4 hover:underline",
+  ];
+
+  it.each([
+    "Acme Commercial License",
+    "SEE LICENSE IN LICENSE.txt",
+    "Acme-1.0",
+    "MIT WITH Acme-exception",
+    "UNLICENSED",
+    LONG,
+  ])("links the whole of %s to the address, and shows it plain without one", (license) => {
+    expect(own(license, TEXT)).toEqual({ text: license, elements: 1, links: [link(license, TEXT)] });
+    expect(own(license, null)).toEqual({ text: license, elements: 0, links: [] });
+  });
+
+  // red-first-pin: keeps the SPDX link of a listed identifier
+  it("keeps the SPDX link of a listed identifier and adds nothing beside a stray address", () => {
+    for (const [license, links] of [
+      ["MIT", [link("MIT", at("MIT"))]],
+      ["(MIT OR Apache-2.0)", [link("MIT", at("MIT")), link("Apache-2.0", at("Apache-2.0"))]],
+      ["MIT AND Acme-1.0", [link("MIT", at("MIT"))]],
+    ] as const) {
+      expect(own(license, TEXT)).toEqual({ text: license, elements: links.length, links });
+    }
+    expect(own(null, TEXT)).toBeNull();
+  });
+});

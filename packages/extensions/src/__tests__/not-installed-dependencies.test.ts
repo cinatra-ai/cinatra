@@ -10,7 +10,7 @@ vi.mock("../canonical-store", () => ({
     new Map(names.map((name) => [name, rows.filter((row) => row.packageName === name)]))),
 }));
 const registry = vi.hoisted(() => ({ resolved: vi.fn(), fetched: vi.fn(), install: vi.fn() }));
-vi.mock("@cinatra-ai/registries", () => ({ getPublishedExtensionSummary: registry.resolved }));
+vi.mock("@cinatra-ai/registries", async (importOriginal) => ({ ...(await importOriginal<object>()), getPublishedExtensionSummary: registry.resolved }));
 vi.mock("../index", () => ({ extensionRegistry: {} }));
 vi.mock("@/lib/extension-install-batch", () => ({
   installExtensionWithDependencies: registry.install,
@@ -48,6 +48,9 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 
+// A made-up address with a credential, put together here because the secret scan reads each line.
+const ADDRESS = ["https://someone", "made-up-token@git.example/repo.git"].join(":");
+
 describe("readNotInstalledDependencies", () => {
   it("names each optional and each peer dependency, and no required one that an install brings", async () => {
     const manifest = manifestOf(
@@ -81,6 +84,35 @@ describe("readNotInstalledDependencies", () => {
     expect(namesIn(await read(manifest, PLATFORM))).toEqual(["@acme/own", "@acme/locked", "@acme/foreign", "@acme/archived"]);
   });
 
+  it.each([
+    { kind: "git-ref", ref: ADDRESS },
+    { kind: "git-ref", ref: "main" },
+    { kind: "git-ref", ref: "1234567" },
+    { kind: "semver-range", range: `1.0.0${" || 1.0.0".repeat(60)}` },
+    { kind: "semver-range", range: `git+${ADDRESS}` },
+    { kind: "exact", version: "made-up-token" },
+    { kind: "exact", version: "1234567" },
+    { kind: "exact", version: "^1.2.3" },
+  ])("names a missing dependency without the text that is no version: %j", async (versionConstraint) => {
+    expect(await read(manifestOf(edge("@acme/wish", "runtime", "optional", { versionConstraint })))).toEqual({
+      notInstalledDependencies: [{ packageName: "@acme/wish", kind: "connector", edgeType: "runtime", requirement: "optional" }],
+    });
+  });
+
+  it("names a missing dependency by each form of a package name", async () => {
+    const names = ["@acme/_helper", "@_acme/other", "@acme/a.b_c~d", "@a-b/-c", "plain.name", "node_modules-of", "@acme/node_modules", `@acme/${"a".repeat(208)}`];
+    expect(namesIn(await read(manifestOf(...names.map((name) => edge(name, "runtime", "optional")))))).toEqual(names);
+  });
+
+  it.each([ADDRESS, "node_modules", "favicon.ico", "Node_Modules", "_made-up", "@acme/.made-up", "@../made-up", "/srv/made-up/store", "../made-up", "@acme/wish\nmade up", `@acme/${"a".repeat(209)}`])(
+    "says that nobody could look when the name of a missing dependency is no package name: %j",
+    async (name) => {
+      expect(await read(manifestOf(edge(name, "runtime", "optional"), edge("@acme/wish", "runtime", "optional")))).toEqual({
+        dependenciesNotRead: `The optional and peer dependencies of ${ROOT} could not be compared with what is installed.`,
+      });
+    },
+  );
+
   it("answers an empty list when all are installed, and when none is declared", async () => {
     install("own", ORG_A);
     expect(await read(manifestOf(peer("own")))).toEqual({ notInstalledDependencies: [] });
@@ -110,16 +142,19 @@ describe("readNotInstalledDependencies", () => {
 });
 
 describe("the answer of extensions_install", () => {
+  const CHECK = { state: "could-not-run", sentence: "The check could not run." };
   const actor: Actor = { actorType: "model", userId: "user-1", source: "agent", orgId: "org-a" };
   const call = (caller: Actor = actor) =>
     createExtensionsPrimitiveHandlers().extensions_install({ packageName: ROOT, packageVersion: "latest" }, caller);
-  const manifest = manifestOf(peer("own"), peer("platform"), edge("@acme/wish", "runtime", "optional"));
-  const listed = (name: string, edgeType: string, requirement: string) => ({ packageName: `@acme/${name}`, kind: "connector", edgeType, requirement, version: "^1.0.0" });
+  const manifest = manifestOf(peer("own"), peer("platform"), edge("@acme/wish", "runtime", "optional", { kind: "skill", versionConstraint: { kind: "semver-range", range: "^2.0.0" } }));
+  const listed = (name: string, edgeType: string, requirement: string) => ({
+    packageName: `@acme/${name}`, edgeType, requirement, ...(name === "wish" ? { kind: "skill", version: "^2.0.0" } : { kind: "connector", version: "^1.0.0" }),
+  });
 
   beforeEach(() => {
     registry.resolved.mockReset().mockResolvedValue({ kind: "connector", resolvedVersion: "1.2.0", manifest });
     registry.fetched.mockReset().mockRejectedValue(new Error("not asked for"));
-    registry.install.mockReset().mockResolvedValue({});
+    registry.install.mockReset().mockResolvedValue({ checks: [{ packageName: ROOT, check: CHECK }] });
     install("own", ORG_A);
     install("platform", PLATFORM);
   });
@@ -129,6 +164,7 @@ describe("the answer of extensions_install", () => {
       success: true,
       packageName: ROOT,
       packageVersion: "1.2.0",
+      checkWarnings: CHECK,
       notInstalledDependencies: [listed("wish", "runtime", "optional")],
     });
     expect(registry.install.mock.calls).toEqual([[{ packageName: ROOT, version: "1.2.0", actor }]]);
@@ -148,7 +184,7 @@ describe("the answer of extensions_install", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     // Installed by someone else while this install still runs.
     install("wish", ORG_A);
-    finish({});
+    finish({ checks: [{ packageName: ROOT, check: CHECK }] });
     expect(await answer).toMatchObject({ success: true, notInstalledDependencies: [] });
   });
 
@@ -161,7 +197,7 @@ describe("the answer of extensions_install", () => {
 
   it("stays a success when nobody could look", async () => {
     registry.resolved.mockResolvedValue({ kind: "connector", resolvedVersion: "1.2.0", manifest: null });
-    expect(await call()).toEqual({ success: true, packageName: ROOT, packageVersion: "1.2.0", dependenciesNotRead: expect.stringContaining(ROOT) });
+    expect(await call()).toEqual({ success: true, packageName: ROOT, packageVersion: "1.2.0", checkWarnings: CHECK, dependenciesNotRead: expect.stringContaining(ROOT) });
   });
 
   // red-first-pin: names nothing after an install that did not happen

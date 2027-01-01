@@ -1,11 +1,13 @@
-"use server";
-
 // ---------------------------------------------------------------------------
 // supplied-install-actions.ts — the Upload screen's SERVER boundary
 // (cinatra#3204 leg 3, criteria 9-15, 17-22).
 //
 // Both tabs submit here, and everything that decides anything happens on this
-// side of the wire:
+// side of the wire. The File tab sends its ZIP to the route
+// /api/extensions/upload (cinatra#7230); the other calls are the server actions
+// of supplied-install-server-actions.ts. This module is not itself a module of
+// server actions, so nothing here is reachable from a browser except through
+// those two:
 //
 //   - the archive is RE-READ from the bytes (the browser's parse is a preview,
 //     never evidence): the kind, the identity and the digest are resolved again —
@@ -31,6 +33,8 @@
 // store road calls. There is no second installer on this road.
 // ---------------------------------------------------------------------------
 
+import "server-only";
+
 import { requireAdminSession } from "@/lib/auth-session";
 import { agentInstallPlace } from "./auth-policy-types";
 import {
@@ -48,7 +52,7 @@ import type {
   SuppliedReplacementQuestion,
 } from "./supplied-install-replacement";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
-import type { NotInstalledDependencies } from "@cinatra-ai/extensions/manifest-dependencies";
+import type { InstallCheckAnswer, InstallChecks, NotInstalledDependencies, PackageCheck } from "@cinatra-ai/extensions/manifest-dependencies";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
 import { runtimeMountFailureReason } from "./wayflow-preflight";
@@ -109,7 +113,7 @@ export type SuppliedPackagePreview = {
 };
 
 export type SuppliedInstallResult =
-  | NotInstalledDependencies & {
+  | NotInstalledDependencies & InstallChecks & {
       ok: true;
       kind: SuppliedPackageKind;
       packageName: string;
@@ -119,7 +123,8 @@ export type SuppliedInstallResult =
       replacedVersion?: string;
       /** Skill installs only: what the upload-consent contract decided. */
       uploadConsent?: SuppliedUploadConsentOutcome;
-      /** Non-fatal notices; the install itself succeeded. */
+      /** Non-fatal notices, which the screen shows; the install itself succeeded. What the
+       *  extension check found is not among them: no screen shows it yet (cinatra#7014). */
       warnings?: string[];
     }
   | {
@@ -146,7 +151,7 @@ export type SuppliedPreviewResult =
 const KIND_OBSERVABLE: Record<SuppliedPackageKind, SuppliedInstallObservable> = {
   agent: { label: "See it in the agents list", href: "/agents" },
   skill: { label: "See it in the skills catalog", href: "/skills" },
-  artifact: { label: "See it in installed extensions", href: "/configuration/extensions" },
+  artifact: { label: "See it in installed extensions", href: "/configuration/extensions/installations" },
   connector: { label: "Open its configuration", href: "/connectors" },
 };
 
@@ -155,7 +160,7 @@ const KIND_OBSERVABLE: Record<SuppliedPackageKind, SuppliedInstallObservable> = 
  *  picker does not carry. */
 const INSTALLED_EXTENSIONS_OBSERVABLE: SuppliedInstallObservable = {
   label: "See it in installed extensions",
-  href: "/configuration/extensions",
+  href: "/configuration/extensions/installations",
 };
 
 /**
@@ -496,14 +501,14 @@ type SuppliedInstallActor = {
  * A dependency installed here is an ordinary registry install: it stays
  * installed if the uploaded package's own install is refused afterwards.
  *
- * Answers a refusal to return, or null to go on with the install.
+ * Answers a refusal to return, or the checks of what it installed to go on with the install.
  */
 async function installMissingPackDependencies(
   scope: ResolvedScope,
   candidate: Candidate,
   actor: SuppliedInstallActor,
-): Promise<{ ok: false; error: string } | null> {
-  if (typeof candidate.packageJson !== "string") return null;
+): Promise<{ ok: false; error: string } | PackageCheck[]> {
+  if (typeof candidate.packageJson !== "string") return [];
   const { parseManifestDependencyEdges, versionConstraintToRange } = await import(
     "@cinatra-ai/extensions/manifest-dependencies"
   );
@@ -513,7 +518,7 @@ async function installMissingPackDependencies(
   const declared = parseManifestDependencyEdges(JSON.parse(candidate.packageJson) as unknown, {
     packageName: candidate.packageName,
   }).edges.filter((edge) => isAutoInstallableEdge(edge));
-  if (declared.length === 0) return null;
+  if (declared.length === 0) return [];
 
   const { listInstalledExtensions } = await import("@cinatra-ai/extensions/canonical-store");
   const { defaultOrgPlatformChain, resolveMemberRowOwnership } = await import(
@@ -547,7 +552,7 @@ async function installMissingPackDependencies(
         !liveAt(edge.packageName, anchorFor(edge.kind ?? null).organizationId ?? null),
     )
     .sort((a, b) => (a.packageName < b.packageName ? -1 : a.packageName > b.packageName ? 1 : 0));
-  if (missing.length === 0) return null;
+  if (missing.length === 0) return [];
 
   const { fetchRegistryExtensionSummary, installExtensionWithDependencies } = await import(
     "@/lib/extension-install-batch"
@@ -587,7 +592,7 @@ async function installMissingPackDependencies(
         `does not carry: ${unresolvable.join(", ")}. Nothing was installed.`,
     };
   }
-  if (resolved.length === 0) return null;
+  if (resolved.length === 0) return [];
 
   // The saga dispatches through the extension registry, so the handler set is
   // registered in THIS worker first — the same precondition the uploaded
@@ -596,15 +601,17 @@ async function installMissingPackDependencies(
 
   // Each saga throws in its own words; the road's refusal path answers with
   // them, and the uploaded package is not installed.
+  const checks: PackageCheck[] = [];
   for (const dependency of resolved) {
-    await installExtensionWithDependencies({
+    const installed = await installExtensionWithDependencies({
       packageName: dependency.packageName,
       version: dependency.version,
       actor,
       rowOwnership: dependency.rowOwnership,
     });
+    checks.push(...installed.checks);
   }
-  return null;
+  return checks;
 }
 
 async function installAtScope(
@@ -676,8 +683,8 @@ async function installAtScope(
     // does not carry refuses the upload here, and the missing ones the registry
     // does carry are installed through the store's own road first. They share the
     // package's turn, so no other install can change one before the package has it.
-    const dependencyRefusal = await installMissingPackDependencies(scope, candidate, actor);
-    if (dependencyRefusal) return dependencyRefusal;
+    const dependencyChecks = await installMissingPackDependencies(scope, candidate, actor);
+    if (!Array.isArray(dependencyChecks)) return dependencyChecks;
 
     // And once more: a run of the agent can start while its dependencies are installed,
     // because a run takes no turn. Replacing the agent would lose it.
@@ -725,8 +732,9 @@ async function installAtScope(
       catalogBefore = snapshotSkillPackageIds();
     }
 
+    let check: InstallCheckAnswer;
     try {
-      await installSuppliedCandidate({
+      check = await installSuppliedCandidate({
         candidate: candidate as never,
         actor,
         rowOwnership: scope.rowOwnership,
@@ -972,7 +980,7 @@ async function installAtScope(
       }
     }
 
-    const { readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
+    const { installChecks, readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
     return {
       ok: true,
       kind: candidate.kind,
@@ -981,6 +989,7 @@ async function installAtScope(
       observable: await resolveInstallObservable(candidate.kind, candidate.packageName),
       ...(replacedVersion ? { replacedVersion } : {}),
       ...(uploadConsent ? { uploadConsent } : {}),
+      ...installChecks(candidate.packageName, [...dependencyChecks, { packageName: candidate.packageName, check }]),
       ...(warnings.length > 0 ? { warnings } : {}),
       ...(await readNotInstalledDependencies(
         candidate.packageName,
@@ -1172,40 +1181,9 @@ function failure(err: unknown): { ok: false; error: string } {
 // THE FILE ROAD
 // ---------------------------------------------------------------------------
 
-function decodeBase64(text: string): Uint8Array {
-  return new Uint8Array(Buffer.from(text, "base64"));
-}
-
-/** Read a supplied archive server-side and report what it is. Writes nothing. */
-export async function previewSuppliedArchiveAction(
-  zipBase64: string,
-): Promise<SuppliedPreviewResult> {
-  await requireAdminSession();
-  try {
-    const { previewSuppliedArchive } = await import("@/lib/archive-supplied-install");
-    const preview = await previewSuppliedArchive(decodeBase64(zipBase64));
-    const consentPrompt = await buildSuppliedConsentPrompt({
-      kind: preview.kind,
-      packageName: preview.packageName,
-      provenanceType: "local",
-    });
-    return {
-      ok: true,
-      preview: {
-        kind: preview.kind,
-        packageName: preview.packageName,
-        version: preview.version,
-        contentDigest: preview.contentDigest,
-        ...(consentPrompt ? { consentPrompt } : {}),
-      },
-    };
-  } catch (err) {
-    return failure(err);
-  }
-}
-
-export async function installSuppliedArchiveAction(input: {
-  zipBase64: string;
+export async function installSuppliedArchive(input: {
+  /** The packed file, as it was uploaded. */
+  archive: Uint8Array;
   expectedContentDigest?: string;
   accessTarget?: { level: string; id: string };
   /** The operator's explicit upload consent, when they were asked and ticked it. */
@@ -1225,7 +1203,7 @@ export async function installSuppliedArchiveAction(input: {
       "@/lib/supplied-package-install"
     );
     const prepared = await prepareSuppliedArchiveSnapshot({
-      archive: decodeBase64(input.zipBase64),
+      archive: input.archive,
       ...(input.expectedContentDigest
         ? { expectedContentDigest: input.expectedContentDigest }
         : {}),

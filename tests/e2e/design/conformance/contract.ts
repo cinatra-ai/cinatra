@@ -1217,14 +1217,20 @@ export function scheduleCardDriver(fixture: LifecycleScheduleCardFixture): Surfa
             expect(overlayDrawing).toEqual({ top: "64px", background: expectedOverlay });
             await expect(card.locator('[data-conformance-id="schedule-cancel-confirm"]')).toHaveCount(0);
             await expect(page.locator('[data-slot="alert-dialog-overlay"]')).toBeVisible();
-            await dialog.getByRole("button", { name: "Keep schedule" }).click();
+            await clickUntil(dialog.getByRole("button", { name: "Keep schedule" }), async () => {
+              await expect(dialog).toHaveCount(0, { timeout: 5_000 });
+            });
             await expect(dialog).toHaveCount(0);
             await expect(decisionRoads(root)).toHaveCount(0);
             await expect(cancel).toBeEnabled();
-            await cancel.click();
-            await expect(dialog).toBeVisible();
+            // The dialog is gone, so a press that has no effect is made again.
+            await clickUntil(cancel, async () => {
+              await expect(dialog).toBeVisible({ timeout: 5_000 });
+            });
             const confirm = dialog.getByRole("button", { name: "Cancel schedule" });
             await expect(confirm).toHaveClass(/bg-destructive/);
+            // A second press would cancel again, so wait and press once.
+            await waitForControlHydration(confirm);
             await confirm.click();
             await expect(decisionRoads(root)).toHaveCount(1);
             await expect(decisionRoads(root)).toHaveAttribute("data-harness-road", "cancel");
@@ -1654,6 +1660,10 @@ function namesMarketplaceConnectorTab(url: URL): boolean {
 async function assertInstallMoreNavigates(page: Page, cta: Locator): Promise<void> {
   await expect(cta).toHaveRole("link");
   await expect(cta).toHaveAttribute("href", "/configuration/marketplace?tab=connector");
+  // A link is followed once: the page is not there yet, so wait for the link and
+  // never retry the navigation.
+  expect(namesMarketplaceConnectorTab(new URL(page.url()))).toBe(false);
+  await waitForControlHydration(cta);
   await cta.click();
   await page.waitForURL((url) => namesMarketplaceConnectorTab(url), { timeout: 15_000 });
 }
@@ -1828,7 +1838,10 @@ const CONNECTOR_GRID_DRIVER: SurfaceDriver = {
       const errorCard = root.locator(
         `${CONNECTOR_CARD_SELECTOR}[data-connector-slug="${SEEDED_CONNECTOR_ERROR_SLUG}"]`,
       );
+      // The error card shows under All too, so the sign that the filter took is
+      // that no connected card is left.
       await clickUntil(disconnectedToggle, async () => {
+        await expect(root.locator(`${CONNECTOR_CARD_SELECTOR}[data-connected]`)).toHaveCount(0, { timeout: 5_000 });
         await expect(errorCard).toBeVisible({ timeout: 5_000 });
       });
       await expect(errorCard).not.toHaveAttribute("data-connected", "");
@@ -4155,7 +4168,10 @@ const NOTIFICATIONS_LIST_DRIVER: SurfaceDriver = {
         await clickUntil(root.locator('[data-action="page-next -> paged"]'), async () => {
           await expect(prev).toBeEnabled({ timeout: 5_000 });
         });
+        // "Next" already set "paged", so the sign that "Prev" took is that page
+        // 1 is back and "Prev" is disabled again.
         await clickUntil(prev, async () => {
+          await expect(prev).toBeDisabled({ timeout: 5_000 });
           await expect(root).toHaveAttribute("data-outcome", "paged", { timeout: 2_000 });
         });
       },
@@ -5510,10 +5526,12 @@ const CONNECTOR_SHARING_DRIVER: SurfaceDriver = {
             page.getByRole("option", { name: /All/ }).first(),
           ).toBeVisible({ timeout: 5_000 });
         });
-        await page
+        const option = page
           .getByRole("option", { name: typeNamePairPattern(CONNECTOR_SHARING_SELECTED_SCOPE_LABEL) })
-          .first()
-          .click();
+          .first();
+        // A pick toggles the scope, so a second click would take it back.
+        await waitForControlHydration(option);
+        await option.click();
         await page.keyboard.press("Escape");
         await expect(trigger).toHaveText(
           typeNamePairPattern(CONNECTOR_SHARING_SELECTED_SCOPE_LABEL),
@@ -5764,7 +5782,9 @@ const INSTALL_PANEL_DRIVER: SurfaceDriver = {
       outcome: "card-restored",
       run: async (_page, root) => {
         const face = await openInstallPanel(root);
-        await face.locator('[data-testid="extension-install-panel-close"]').click();
+        await clickUntil(face.locator('[data-testid="extension-install-panel-close"]'), async () => {
+          await expect(root.locator(INSTALL_PANEL_FACE)).toHaveCount(0, { timeout: 5_000 });
+        });
         await expectCardRestored(root);
       },
     },
@@ -5780,14 +5800,27 @@ const INSTALL_PANEL_DRIVER: SurfaceDriver = {
         // carries no separating space and the pair must be matched.
         const trigger = picker.getByRole("combobox");
         await expect(trigger).toContainText(typeNamePairPattern(CONFORMANCE_INSTALL_PANEL_DEFAULT_LABEL));
-        await trigger.click();
+        const options = page.getByRole("option");
+        // A press on the open trigger closes the list, so it is pressed again
+        // only while it reads closed. The first try always presses, so the step
+        // cannot pass without a press.
+        await expect(trigger).toHaveAttribute("aria-expanded", "false");
+        let pressed = false;
+        await expect(async () => {
+          if (!pressed || (await trigger.getAttribute("aria-expanded")) === "false") {
+            await trigger.click({ timeout: 5_000 });
+            pressed = true;
+          }
+          // The harness page has options of its own, so the sign that the list
+          // opened is a row of this picker.
+          await expect(options.filter({ hasText: /Workspace:\s*All/ })).toBeVisible({ timeout: 5_000 });
+        }).toPass({ timeout: 30_000 });
         // Outcome "options-listed": the server-offered rows are listed. The
         // popover is PORTALLED, so it is searched on the page, not in the card
         // — which is also the proof it escapes the panel's overflow.
         //
         // A ROW renders its `<Type>:` prefix and its name as two elements with
         // a CSS gap, so its text carries no separating space; match the pair.
-        const options = page.getByRole("option");
         await expect(options.filter({ hasText: /Workspace:\s*All/ })).toBeVisible();
         await expect(options.filter({ hasText: /Workspace:\s*Admins only/ })).toBeVisible();
         await expect(options.filter({ hasText: /Team:\s*Finance/ })).toBeVisible();
@@ -5797,7 +5830,9 @@ const INSTALL_PANEL_DRIVER: SurfaceDriver = {
       outcome: "card-restored",
       run: async (_page, root) => {
         const face = await openInstallPanel(root);
-        await face.locator('[data-testid="extension-install-panel-cancel"]').click();
+        await clickUntil(face.locator('[data-testid="extension-install-panel-cancel"]'), async () => {
+          await expect(root.locator(INSTALL_PANEL_FACE)).toHaveCount(0, { timeout: 5_000 });
+        });
         await expectCardRestored(root);
       },
     },
@@ -5805,7 +5840,10 @@ const INSTALL_PANEL_DRIVER: SurfaceDriver = {
       outcome: "installed",
       run: async (_page, root) => {
         const face = await openInstallPanel(root);
-        await face.locator('[data-testid="extension-install-panel-submit"]').click();
+        const submit = face.locator('[data-testid="extension-install-panel-submit"]');
+        // A second press would submit again, so wait and press once.
+        await waitForControlHydration(submit);
+        await submit.click();
         // Outcome "installed": the REAL resolveMarketplaceCardCta re-derives
         // the CTA from the mutated install state, so the card comes back in
         // the §I Installed presentation — and the panel is gone with it.
@@ -7654,6 +7692,10 @@ function ratifiedFloorActions(): SurfaceDriver["actions"] {
     "comment-review": {
       outcome: "annotated",
       run: async (_page, root) => {
+        // Each floor press is a decision: from a floor with no outcome yet, wait
+        // for the control and press once.
+        await expect(root.locator("[data-review-outcome]")).toBeHidden();
+        await waitForControlHydration(floorControl(root, "comment-review", "annotated"));
         await floorControl(root, "comment-review", "annotated").click();
         await expect(root.locator('[data-review-outcome="annotated"]')).toBeVisible();
         await expect(root.locator('[data-conformance-id="review-decision-bar"]')).toBeVisible();
@@ -7671,6 +7713,8 @@ function ratifiedFloorActions(): SurfaceDriver["actions"] {
     "regenerate-review": {
       outcome: "successor-gate-opened",
       run: async (_page, root) => {
+        await expect(root.locator("[data-review-outcome]")).toBeHidden();
+        await waitForControlHydration(floorControl(root, "regenerate-review", "successor-gate-opened"));
         await floorControl(root, "regenerate-review", "successor-gate-opened").click();
         const notice = root.locator('[data-review-outcome="changes-requested"]');
         await expect(notice).toBeVisible();
@@ -7683,6 +7727,8 @@ function ratifiedFloorActions(): SurfaceDriver["actions"] {
     "continue-review": {
       outcome: "resolved",
       run: async (_page, root) => {
+        await expect(root.locator("[data-review-outcome]")).toBeHidden();
+        await waitForControlHydration(floorControl(root, "continue-review", "resolved"));
         await floorControl(root, "continue-review", "resolved").click();
         const decided = root.locator('[data-review-outcome="decided"]');
         await expect(decided).toBeVisible();

@@ -451,7 +451,10 @@ record is refused as before (`OBJECTS_COLLISION_ROW_DELETED`).
 
 | Code | Raised when |
 |---|---|
+| `OBJECTS_EXACT_TYPE_NOT_HELD` | A save under `withAdmittedDefinition` (the host's own call, never an input) on data with neither an external id nor an identity of the type, data the type's schema does not accept, or the type's registration changed or ended before the write |
 | `OBJECTS_IF_ABSENT_NO_IDENTITY` | `ifAbsent: true` on data the type gives no identity, so there is no record it could be absent by |
+
+Such a save of a record that exists keeps its run, agent, source, versions and creator, and the parent where the call names none.
 
 `objectIdForIdentity(type, data, orgId)` (from `@cinatra-ai/objects/mcp-handlers`)
 gives the id the save mints for an identity in an organisation. The flow-step read

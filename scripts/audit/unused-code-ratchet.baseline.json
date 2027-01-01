@@ -188,11 +188,6 @@
     [
       "exports",
       "packages/extensions/src/agent-context-slots-reader.ts",
-      "__test"
-    ],
-    [
-      "exports",
-      "packages/extensions/src/agent-context-slots-reader.ts",
       "readParentSatisfiedContextSlotsFromOas"
     ],
     [
@@ -752,11 +747,6 @@
     ],
     [
       "exports",
-      "src/lib/agent-creation-requests-store.ts",
-      "countPendingAgentCreationRequests"
-    ],
-    [
-      "exports",
       "src/lib/agent-package-eligibility.ts",
       "readCanonicalPackageKind"
     ],
@@ -852,16 +842,6 @@
     ],
     [
       "exports",
-      "src/lib/assistant-profiles.ts",
-      "deleteAssistantProfile"
-    ],
-    [
-      "exports",
-      "src/lib/assistant-profiles.ts",
-      "upsertAssistantProfile"
-    ],
-    [
-      "exports",
       "src/lib/authz/__tests__/fixtures.ts",
       "FIXT_MEMBER_B"
     ],
@@ -874,11 +854,6 @@
       "exports",
       "src/lib/authz/registry.ts",
       "listRegisteredTuples"
-    ],
-    [
-      "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "LEGACY_ASSET_BLOG_TYPES"
     ],
     [
       "exports",
@@ -1549,16 +1524,6 @@
       "types",
       "packages/trigger/src/mcp/schemas.ts",
       "TriggerConfigSetInput"
-    ],
-    [
-      "types",
-      "packages/webhooks/src/schema.ts",
-      "WebhookIdempotencyRow"
-    ],
-    [
-      "types",
-      "packages/webhooks/src/schema.ts",
-      "WebhookSecretBindingRow"
     ],
     [
       "types",

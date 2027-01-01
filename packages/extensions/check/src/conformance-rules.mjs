@@ -38,11 +38,14 @@ import {
   hasConnectorExecutorBlock,
   validateAssistantConfig,
 } from "./assistant-declaration.mjs";
-import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
+import { checkParentSatisfiedContextSlots, contextSlotProblemsInFlow, readContextSlotComposition, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
-import { visibleInputFindings } from "./agent-flow-inputs.mjs";
+import { agentLabelOf, packageNameOf, unsatisfiableHiddenInputFindings, visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
-import { listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
+import { iterFlowComponents } from "./agent-flow-graph.mjs";
+import { inputGateMountFindings, scanAgentRunIdPropagation, scanApiNodePlaceholderInputsParity, scanEndNodeOutputSources, scanForFloatPropertyIntegerDefault, scanForJsTernaryPlaceholders } from "./agent-flow-runtime.mjs";
+import { flowStructureFindings, scanOasForLlmBridgeWiring, scanOasForUntrustedUrls } from "./agent-flow-structure.mjs";
+import { itemRowFaults, listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
 import { UnreadableNeed, llmRequirementsFromFlow, sameNeeds, templateTextDataPlaces } from "./llm-requirements.mjs";
@@ -404,10 +407,34 @@ export const RULE_DAYS = Object.freeze({
     "secrets.key-in-package",
   ],
   "2026-12-31": [
+    "flow.agent-step-field-invalid",
+    "flow.end-step-not-one",
     "flow.model-step-without-model",
     "flow.model-step-without-toolboxes",
+    "flow.node-listed-twice",
+    "flow.number-default-whole",
+    "flow.old-field",
+    "flow.placeholder-condition-form",
+    "flow.publish-item-not-filled",
+    "flow.publish-item-not-sent",
+    "flow.reference-without-target",
+    "flow.start-step-not-one",
+    "flow.step-inputs-not-as-used",
     "flow.step-tools-invalid",
+    "manifest.agent-assistant-without-oas",
+    "manifest.skill-file-at-another-place",
+    "manifest.skill-more-than-one",
     "manifest.skill-not-in-package",
+  ],
+  "2027-01-01": [
+    "connector.setup-page-only-in-image",
+    "flow.address-outside",
+    "flow.hidden-input-not-supplied",
+    "flow.input-step-form",
+    "flow.model-step-without-agent-id",
+    "flow.output-without-source",
+    "flow.run-id-not-supplied",
+    "manifest.context-slot-fit",
   ],
 });
 
@@ -416,6 +443,7 @@ export const SUBMISSION_RULES = Object.freeze({
   installScript: "install.lifecycle-script",
   machineCode: "install.machine-code",
   secret: "secrets.key-in-package",
+  imageOnlySetupPage: "connector.setup-page-only-in-image",
 });
 
 // ---------------------------------------------------------------------------
@@ -523,7 +551,12 @@ export function connectorConnectionProblems(declaration, ownName) {
 // A category's name is an opaque key: a lower-case letter first, then lower-case
 // letters and digits in groups joined by one hyphen. No list of names stands anywhere in core.
 const CATEGORY_NAME_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
-const CATEGORY_KEYS = Object.freeze(["is", "label", "needsProvider", "provides"]);
+const CATEGORY_KEYS = Object.freeze(["is", "label", "needsProvider", "providers", "provides"]);
+const PROVIDER_KEYS = Object.freeze(["capability", "functions"]);
+// A provider's function is a method of the object the connector registers, so its
+// name is what JavaScript accepts as a method name: a letter of any alphabet, and
+// also a reserved word such as `delete`.
+const PROVIDER_FUNCTION_RE = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
 const CATEGORY_NAME_FORM = "a lower-case letter first, then lower-case letters and digits, with single hyphens between them";
 
 /**
@@ -534,7 +567,7 @@ const CATEGORY_NAME_FORM = "a lower-case letter first, then lower-case letters a
  */
 function connectorCategoryProblems(category) {
   if (category === null || typeof category !== "object" || Array.isArray(category)) {
-    return [`cinatra.category must be an object, such as { "is": "example", "label": "Example" } or { "provides": ["example"] }; it is ${JSON.stringify(category)}.`];
+    return [`cinatra.category must be an object, such as { "is": "example", "label": "Example", "needsProvider": false } or { "provides": ["example"] }; it is ${JSON.stringify(category)}.`];
   }
   const block = /** @type {Record<string, unknown>} */ (category);
   /** @param {string} key */
@@ -560,8 +593,13 @@ function connectorCategoryProblems(category) {
     if (has("needsProvider") && typeof block.needsProvider !== "boolean") {
       problems.push(`cinatra.category.needsProvider must be true or false; it is ${JSON.stringify(block.needsProvider)}.`);
     }
+    if (block.needsProvider === false) {
+      if (has("providers")) problems.push('Leave out cinatra.category.providers when "needsProvider" is false.');
+    } else {
+      problems.push(...categoryProvidersProblems(block.providers));
+    }
   } else {
-    for (const key of ["label", "needsProvider"]) {
+    for (const key of ["label", "needsProvider", "providers"]) {
       if (has(key)) problems.push(`cinatra.category.${key} belongs to a category connector; write it only beside "is".`);
     }
   }
@@ -577,6 +615,28 @@ function connectorCategoryProblems(category) {
         problems.push(`A connector cannot be the category connector and a provider of the same category; take ${JSON.stringify(block.is)} out of cinatra.category.is or out of cinatra.category.provides.`);
       }
     }
+  }
+  return problems;
+}
+
+/** @param {unknown} providers */
+function categoryProvidersProblems(providers) {
+  if (providers === null || typeof providers !== "object" || Array.isArray(providers)) {
+    return [`cinatra.category.providers must be an object, such as { "capability": "example-provider", "functions": ["findItem"] }; it is ${JSON.stringify(providers)}.`];
+  }
+  const { capability, functions } = /** @type {Record<string, unknown>} */ (providers);
+  const problems = [];
+  const unknown = Object.keys(providers).filter((key) => !PROVIDER_KEYS.includes(key));
+  if (unknown.length > 0) {
+    problems.push(`cinatra.category.providers may only declare ${PROVIDER_KEYS.join(", ")}; unexpected: ${unknown.join(", ")}.`);
+  }
+  if (typeof capability !== "string" || !/^\S+$/.test(capability)) {
+    problems.push(`cinatra.category.providers.capability must be a non-empty string without whitespace, such as "example-provider"; it is ${JSON.stringify(capability)}.`);
+  }
+  if (!Array.isArray(functions) || functions.length === 0 || !functions.every((name) => typeof name === "string" && PROVIDER_FUNCTION_RE.test(name))) {
+    problems.push(`cinatra.category.providers.functions must be a list of at least one plain JavaScript function name, such as ["findItem", "saveItem"]; it is ${JSON.stringify(functions)}.`);
+  } else if (new Set(functions).size !== functions.length) {
+    problems.push(`cinatra.category.providers.functions must name each function once; it is ${JSON.stringify(functions)}.`);
   }
   return problems;
 }
@@ -1269,6 +1329,8 @@ export const MANIFEST_VALUE_RULES = Object.freeze({
   startFile: "manifest.connector-start-file-missing",
   visibility: "manifest.connector-visibility",
   skill: "manifest.skill-not-in-package",
+  moreSkills: "manifest.skill-more-than-one",
+  straySkillFile: "manifest.skill-file-at-another-place",
 });
 
 /** The rules of ./finished-package.mjs. */
@@ -1278,12 +1340,13 @@ export const FINISHED_PACKAGE_RULES = Object.freeze({
   pathTooLong: "files.path-too-long",
 });
 
-/** The rules of ./agent-manifest.mjs. */
+/** What an installation asks of the manifest of an agent (./agent-manifest.mjs), and of its flow file beside an assistant declaration (`checkAgentManifest`). */
 export const AGENT_MANIFEST_RULES = Object.freeze({
   field: "manifest.agent-field-invalid",
   libraries: "manifest.agent-top-level-dependencies",
   entrypoint: "manifest.agent-entrypoint",
   graph: "manifest.agent-graph-not-in-package",
+  assistantWithoutOas: "manifest.agent-assistant-without-oas",
 });
 
 /** Does one of `entries` (`{ rel }`) lie at, or below, the path `p`? */
@@ -1403,9 +1466,15 @@ function scriptKindOf(ts, rel) {
   return ts.ScriptKind.TS;
 }
 
-/** `text` parsed as the code file `rel`; a file that does not parse is a ScannerError naming `label`. */
+/** `text` parsed as the code file `rel`; a file that does not parse is a ScannerError naming `label`. A failure of the parser itself names it too. */
 function parseCodeFile(ts, rel, text, label) {
-  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(ts, rel));
+  let sf;
+  try {
+    sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, scriptKindOf(ts, rel));
+  } catch (err) {
+    // A file that is nested too deep runs the parser out of stack.
+    throw Object.assign(err, { file: label });
+  }
   const diag = sf.parseDiagnostics ?? [];
   if (diag.length) {
     const d = diag[0];
@@ -1747,7 +1816,7 @@ export const AGENT_HOST_READ_DIRS = Object.freeze(["cinatra", "src", "skills"]);
 // whole repository (an install from a repository or an uploaded archive), so
 // this reads the manifest's `files` itself. It errs to one side only: what it
 // cannot read counts as shipped. A file outside AGENT_HOST_READ_DIRS counts when
-//   - `files` lists it or a folder above it. No `files`, or an entry with a
+//   - `files` lists it or a folder above it (an empty list lists nothing). No `files`, or an entry with a
 //     pattern other than a trailing `/*`, `/**` or `/**/*`, ships every file; an entry
 //     with a leading `!` and an ignore file take nothing out. Names npm never
 //     publishes (NEVER_PUBLISHED) do not count;
@@ -1775,10 +1844,10 @@ const isBlank = (char) => char !== undefined && /\s/.test(char);
 /** A line terminator: a heading or a bullet text holds none. */
 const LINE_END = /[\n\r\u2028\u2029]/;
 
-/** Does the manifest's `files` publish `rel`? Compared without case, as npm does. */
+/** Does the manifest's `files` publish `rel`? Compared without case, as npm does. An empty list publishes nothing, as for npm; no list publishes everything. */
 function filesFieldReader(pkg) {
   const field = pkg?.files;
-  if (!Array.isArray(field) || field.length === 0 || field.some((e) => typeof e !== "string")) return () => true;
+  if (!Array.isArray(field) || field.some((e) => typeof e !== "string")) return () => true;
   const entries = field
     .filter((e) => !e.startsWith("!"))
     .map((e) => withoutTrailingSlashes(e.replace(/\/{2,}/g, "/").replace(/^\.?\/+/, "").replace(/\/(?:\*|\*\*|\*\*\/\*)$/, "")).toLowerCase());
@@ -1870,18 +1939,62 @@ export function programFileInAgentFindings(pkg, shipped) {
 /**
  * The rules of a flow document, by the code the app shows: those it refuses at an installation
  * (./agent-flow.mjs, ./agent-flow-inputs.mjs, ./agent-flow-review.mjs) and those it refuses only
- * where an agent is written (./agent-flow-model-steps.mjs).
+ * where an agent is written (./agent-flow-structure.mjs, some of whose faults the compile at an
+ * installation refuses too, ./agent-flow-model-steps.mjs and ./agent-flow-runtime.mjs).
  */
 export const AGENT_FLOW_RULES = Object.freeze({
+  "legacy_field": "flow.old-field",
+  "agent_node_field_invalid": "flow.agent-step-field-invalid",
+  "component_ref_unresolved": "flow.reference-without-target",
+  "duplicate_node_reference": "flow.node-listed-twice",
+  "start_node_count": "flow.start-step-not-one",
+  "end_node_count": "flow.end-step-not-one",
+  "untrusted_external_url": "flow.address-outside",
+  "llm_bridge_missing_agent_id": "flow.model-step-without-agent-id",
   "visible_input_setup_omission": "flow.visible-input-not-asked",
+  "OAS-RUNTIME-001": "flow.step-inputs-not-as-used",
+  "OAS-RUNTIME-002": "flow.placeholder-condition-form",
+  "OAS-RUNTIME-003": "flow.number-default-whole",
+  "OAS-RUNTIME-004": "flow.run-id-not-supplied",
+  "OAS-RUNTIME-005": "flow.output-without-source",
   "OAS-RUNTIME-006": "flow.model-step-without-model",
   "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
   "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
+  "OAS-RUNTIME-014": "flow.hidden-input-not-supplied",
   "OAS-RUNTIME-015": "flow.step-tools-invalid",
   "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
 });
+/** The input steps that the flow service does not load. The app shows them by the code of the review targets (OAS-RUNTIME-013). */
+export const INPUT_STEP_RULES = Object.freeze({ form: "flow.input-step-form" });
+
+/** So many faults of one kind in a flow are listed, and so many characters of a place and of a text on its build. */
+const LISTED_FLOW_FAULTS = 100;
+const LISTED_FLOW_TEXT = 1_000;
+/** A sentence of the other rules says what to write instead, and a document can put long names into it. */
+const LISTED_FLOW_SENTENCE = 4_000;
+/** @param {string} text */
+const cutText = (text, most = LISTED_FLOW_TEXT) => (text.length > most ? `${text.slice(0, most)}…` : text);
+
+const cutPlace = (/** @type {string} */ place) => cutText(place);
+
+/**
+ * The first hundred findings of each code, and for the others of it one finding with their number.
+ * @param {any[]} findings
+ */
+function firstOfEach(findings) {
+  const counts = new Map();
+  const listed = findings.filter((f) => {
+    const count = (counts.get(f.code)?.count ?? 0) + 1;
+    counts.set(f.code, { count, one: f });
+    return count <= LISTED_FLOW_FAULTS;
+  }).map((f) => ({ ...f, message: cutText(f.message, LISTED_FLOW_SENTENCE), location: cutText(f.location) }));
+  for (const { count, one } of counts.values()) {
+    if (count > LISTED_FLOW_FAULTS) listed.push({ ...one, message: `${count - LISTED_FLOW_FAULTS} more of these faults are not listed`, location: "$" });
+  }
+  return listed;
+}
 
 /**
  * What the app refuses in the flow document of an agent package, as warnings: at an
@@ -1892,7 +2005,9 @@ export const AGENT_FLOW_RULES = Object.freeze({
  * @param {any} pkg
  * @param {readonly string[]} files
  * @param {(rel: string) => string} readText
- * @param {any} [rules] the values the rules compare with; the written ones by default
+ * @param {any} [rules] the values the rules compare with; the written ones by default.
+ *   `hiddenInputsFilledByCallers`, the hidden inputs that a known caller gives an agent, by the
+ *   package name that its document states, is not written in: a caller that has core's list adds it.
  */
 export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) {
   if (kindOf(pkg) !== "agent") return [];
@@ -1908,26 +2023,50 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
     if (document === null || typeof document !== "object" || Array.isArray(document)) return [];
     // The placeholders of the file's text and of the parsed document, as the compile reads both: a
     // repeated key leaves its first value in the text only, a JSON escape shows its name when parsed.
-    const atInstall = [
+    const atInstall = firstOfEach([
       ...visibleInputFindings(document, textOrEmpty(pkg.name)),
       ...reviewTargetFindings(document),
       ...modelStepPlaceFindings(document),
       ...environmentPlaceholderFindings([text, document], textOrEmpty(pkg.name)),
       ...authoredCatchFindings(document),
-    ];
+    ]);
+    const flows = [...iterFlowComponents(document)];
+    const filled = rules.hiddenInputsFilledByCallers ?? {};
+    // The name that the document states, as where an agent is written.
+    const name = packageNameOf(document);
+    const filledHere = Object.hasOwn(filled, name) ? filled[name] : [];
     const whereWritten = [
-      ...scanForCinatraLlmInSource(document),
-      ...scanForToolboxIdsInSource(document),
-      ...scanForStepToolDeclarations(document),
+      ...flowStructureFindings(document, LISTED_FLOW_FAULTS, LISTED_FLOW_TEXT).map((f) => ({ ...f, message: cutText(f.message), location: cutText(f.location) })),
+      ...firstOfEach([
+        ...scanOasForUntrustedUrls(document),
+        ...scanOasForLlmBridgeWiring(document),
+        ...scanForJsTernaryPlaceholders(document),
+        ...scanForFloatPropertyIntegerDefault(document),
+        ...scanForCinatraLlmInSource(document),
+        ...scanForToolboxIdsInSource(document),
+        ...scanForStepToolDeclarations(document),
+        ...inputGateMountFindings(document).map((f) => ({ ...f, inputStep: true })),
+        // These three read one flow at a time: the root flow and each flow inside it.
+        ...flows.flatMap((flow) => [
+          ...scanApiNodePlaceholderInputsParity(flow),
+          ...scanAgentRunIdPropagation(flow),
+          ...scanEndNodeOutputSources(flow),
+        ]),
+        // A start message goes to the root flow only, which is the first of them.
+        ...(document.component_type === "Flow" ? flows.slice(0, 1) : []).flatMap((flow) =>
+          unsatisfiableHiddenInputFindings(flow, agentLabelOf(document), (title) => filledHere.includes(title)),
+        ),
+      ]),
     ];
     const refused = [
       ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),
       ...whereWritten.map((f) => ({ ...f, by: "The application refuses this flow when an agent is written or changed there" })),
     ].map((f) => ({
-      ...finding(AGENT_FLOW_RULES[f.code], rel, `${f.by} (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
+      ...finding(f.inputStep ? INPUT_STEP_RULES.form : AGENT_FLOW_RULES[f.code], rel, `${f.by} (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
-    const unread = templateTextDataPlaces(document).map((place) => ({
+    const texts = templateTextDataPlaces(document);
+    const unread = texts.slice(0, LISTED_FLOW_FAULTS).map(cutPlace).map((place) => ({
       ...finding(
         LLM_NEED_RULES.dataAsText,
         rel,
@@ -1937,6 +2076,9 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ),
       severity: "advisory",
     }));
+    if (texts.length > LISTED_FLOW_FAULTS) {
+      unread.push({ ...finding(LLM_NEED_RULES.dataAsText, rel, `${texts.length - LISTED_FLOW_FAULTS} more places with data written as such a text are not listed`), severity: "advisory" });
+    }
     return [...refused, ...unread, ...needFindings(pkg.cinatra.llmRequirements, document, rules)];
   });
 }
@@ -1948,6 +2090,8 @@ export const FLOW_STEP_RULES = Object.freeze({
   returns: "flow.step-reached-again",
   pairs: "flow.two-steps-of-one-kind",
   withoutItem: "flow.publish-step-without-item",
+  notFilled: "flow.publish-item-not-filled",
+  notSent: "flow.publish-item-not-sent",
 });
 /** Core's file with what is recorded for a package, each step with its reason. A caller hands its content over. */
 export const FLOW_RECORDED_REL = "scripts/audit/lifecycle-content-gate.recorded.json";
@@ -1956,7 +2100,7 @@ export { readRecorded } from "./agent-flow-recorded.mjs";
 /**
  * What the review and publish steps of a package's flow files break and `recorded`, the list of
  * FLOW_RECORDED_REL as `readRecorded` gives it without a problem, does not hold for this package and file. Without `recorded` nothing is known to be
- * recorded, so the findings are warnings, except a name with two definitions, which cannot be recorded. A file that is no JSON, or whose root is
+ * recorded, so the findings are warnings, except a name with two definitions and an item row that nothing fills, which cannot be recorded. A file that is no JSON, or whose root is
  * no Flow, gives nothing here. An entry that matches nothing is no finding: the package may be ahead
  * of core's pin of it, and core's own check fails such an entry.
  */
@@ -1990,10 +2134,18 @@ export function flowStepFindings(pkg, files, readText, recorded = null) {
       if (listed("withoutItem").some((e) => e.step === step)) continue;
       out.push(finding(FLOW_STEP_RULES.withoutItem, rel, `the publish step ${step} shows no item. File the item and give the step a publish row of kind "artifacts" with it. When the step releases no item, the change of core that pins this commit records it, with an issue and the reason, under "withoutItem" in ${FLOW_RECORDED_REL}.`, `withoutItem[${step}]`));
     }
+    const { notFilled, notSent } = itemRowFaults(flow);
+    for (const { step, input, why } of notFilled) {
+      out.push(finding(FLOW_STEP_RULES.notFilled, rel, `the publish card of ${step} shows no item in its row over the input ${input}: ${why}. Declare the input as a list of items, each with its artifactId and representationRevisionId, and lead a data edge into it.`, `notFilled[${step}, ${input}]`));
+    }
+    for (const { step, input } of notSent) {
+      if (listed("notSent").some((e) => e.step === step && e.input === input)) continue;
+      out.push(finding(FLOW_STEP_RULES.notSent, rel, `the publish step ${step} shows the item in its input ${input}, but its call does not hand that input on. Use the input in the call: in data.input of a passthrough call, in data.user or data.system of a call of the model. When the call names the item in another way, the change of core that pins this commit records it, with an issue and the reason, under "notSent" in ${FLOW_RECORDED_REL}.`, `notSent[${step}, ${input}]`));
+    }
     return out;
   });
   if (recorded !== null) return found;
-  return found.map((f) => f.rule === FLOW_STEP_RULES.definedTwice ? f : ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
+  return found.map((f) => [FLOW_STEP_RULES.definedTwice, FLOW_STEP_RULES.notFilled].includes(f.rule) ? f : ({ ...f, detail: `${f.detail} This is a warning, because core's recorded exceptions are not at hand here. Core refuses it when it pins this commit, unless it is recorded.`, severity: "advisory" }));
 }
 
 /** The rules that compare `cinatra.llmRequirements` with the flow, and the one for step data that is not read for it (cinatra#7022). */
@@ -2511,19 +2663,24 @@ export function connectorSkillFindings(pkg, files) {
 //   - its HOSTS: the host of every address in its code.
 // The host's own two services that reach a model are MODEL_SERVICES.
 //
-// WHERE: the services are read wherever this check runs. The libraries and hosts
-// need the providers' packages, so they are read only where all connectors stand
-// together: core's tests over the pinned extensions
+// WHERE: wherever this check runs: on the command line, for a submitted package
+// and at an installation. The libraries and hosts are those of the providers that
+// core pins, and ship with the check (`model-provider-facts.mjs`, a plain committed
+// list that the callers hand in). A test compares the list with the pinned commits
 // (scripts/extensions/__tests__/connector-model-rule.test.mjs).
 //
 // WHICH FILES: package.json, and every code file under `src/` or that the
 // manifest's `files` publishes (`filesFieldReader`: `dist/*`, `dist/**` and
 // `dist/**/*` are the folder `dist`, as npm packs them; an entry with any other
-// pattern, or no `files`, counts as everything; a `!` entry takes nothing out).
+// pattern, or no `files`, counts as everything, an empty list as nothing; an entry that starts with `!` is
+// dropped before that is asked, also one that npm reads as a pattern, `!(...)`).
 // Not read: declaration files, `node_modules`, and tests (`*.test.*`,
-// `*.spec.*`, `__tests__/`, `tests/`, `test/`). Where all connectors
-// stand together every one of these files is parsed; in one package alone only a
-// file that spells a service. One of them that does not parse is an error.
+// `*.spec.*`, `__tests__/`, `tests/`, `test/`). With the TypeScript parser every
+// one of these files is parsed, also a declared provider's, and one that does not
+// parse is an error. Without
+// it (the product and both workflows have it) only a file that writes a service id
+// is parsed, and that run fails closed; libraries and hosts in code are not read
+// there, and a library is refused as a dependency.
 // WHAT IT REFUSES, compared exactly:
 //   - a library as a key of `dependencies`, `optionalDependencies` or
 //     `peerDependencies`;
@@ -2543,17 +2700,20 @@ export function connectorSkillFindings(pkg, files) {
 // method or constructor without a body (an overload). So do the name of a class
 // field without a value, in quotes or in brackets, and the plain quoted value of
 // an attribute of a page element (a link).
-// `require(...)` is not read by this rule; extension packages are ES modules.
-// NEXT STAGE: a library or host that no pinned provider names; libraries and hosts in an
-// extension's own repository and at the installation; an alias in the
-// dependencies; a host with a blank in it, or put together from parts, or
-// without its scheme in other letters or with more text beside it; an address in JSON or
-// another field of the manifest; code of a bundled package, of an unpublished file
-// outside `src/` that other code loads, or of a file that `main`, `bin`, `browser`
-// or `serverEntry` names and `files` leaves out; a service id taken from a constant of the SDK.
+// NEXT STAGE: a load by `require`, `module.require`, what `createRequire` answers
+// or `import x = require()`; an address with a blank anywhere, without its `//`,
+// after a control character or with a dot after the host; a name or a host put
+// together from parts, or a host without its scheme in other letters or with more
+// text beside it; an address in JSON or another field of the manifest; a `files`
+// entry that starts with `!` and npm reads as a pattern; a library or host that no
+// pinned provider names; an alias in the dependencies; code of a bundled package, of
+// an unpublished file outside `src/` that other code loads, or of a file that
+// `main`, `bin`, `browser` or `serverEntry` names and `files` leaves out; a
+// service id taken from a constant of the SDK.
 // LIMITS: an address that no provider writes in its own code cannot be learned (one
-// pinned provider has its address only inside its library); `import()` of a name that stands in a constant or is put together from
-// parts; in one package alone, a service spelled with an escape in its string;
+// pinned provider has its address only inside its library); `import()` of a name that stands in a constant;
+// without the parser, a library or host that only the code names, and a service id
+// written with an escape;
 // every address in a provider's code counts as its host, also one that
 // is no model's; an address that is a setting; the model of a connected MCP
 // client; instruction text in code, which the review judges; a connector that
@@ -2646,25 +2806,41 @@ export function modelFactsOf(pkg, files, readText) {
   return { libraries, hosts: [...new Set(hosts)].sort() };
 }
 
-/** RULE: a connector that declares no model provider asks no model. `facts` are given, also empty ones, when all connectors stand together; without them one package is read alone, and only for the host's services. */
-export function connectorModelFindings(pkg, files, readText, facts) {
-  if (kindOf(pkg) !== CONNECTOR_KIND || declaresModelProvider(pkg)) return [];
+function hasTypeScriptParser() {
+  try {
+    loadTypeScriptParser();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** RULE: every file of a connector that this rule reads parses, and a connector that declares no model provider asks no model. `facts` are what the model providers name; the host's services are looked for without them too. */
+export function connectorModelFindings(pkg, files, readText, facts = NO_MODEL_FACTS) {
+  if (kindOf(pkg) !== CONNECTOR_KIND) return [];
+  const isProvider = declaresModelProvider(pkg);
+  // First every file is parsed, also a provider's and also one that nothing imports: a string can write an address in more than one form, and a
+  // file that does not parse is an error, never a pass. A connector's own run may have no TypeScript parser. No text search tells a load or an
+  // address from a comment or a string, so then only a file that writes the id of a model service is parsed, and only where the id is refused.
+  const canParse = hasTypeScriptParser();
+  const mustParse = (text) => canParse || (!isProvider && MODEL_SERVICES.some((id) => text.includes(id)));
+  const parsed = [];
+  for (const rel of modelRuleFiles(pkg, files)) {
+    const text = readText(rel);
+    if (mustParse(text)) parsed.push([rel, modelUses(rel, text)]);
+  }
+  // Only then the question who asks a model, from which a declared provider is exempt.
+  if (isProvider) return [];
   const refused = (file, what, item, line) =>
     finding(MORE_ROLE_RULES.connectorModel, file, `this connector ${what}, with which a model is asked. Work that needs a model is done by an agent with a skill; only a connector that declares cinatra.llmProvider is the connection to one.`, item, line);
-  const together = facts !== undefined;
-  const { libraries, hosts } = facts ?? NO_MODEL_FACTS;
+  const { libraries, hosts } = facts;
   const found = [];
   for (const field of MODEL_DEPENDENCY_FIELDS) {
     for (const name of isPlainObject(pkg[field]) ? Object.keys(pkg[field]) : []) {
       if (libraries.includes(name)) found.push(refused("package.json", `declares the library ${name} in ${field}`, `${field} ${name}`));
     }
   }
-  // Beside the others every file is parsed, as a provider's are: a string can write an address in more than one form, and a file that does not parse is an error, never a pass.
-  const mayUse = (text) => together || MODEL_SERVICES.some((id) => text.includes(id));
-  for (const rel of modelRuleFiles(pkg, files)) {
-    const text = readText(rel);
-    if (!mayUse(text)) continue;
-    const uses = modelUses(rel, text);
+  for (const [rel, uses] of parsed) {
     // The first line that writes the host, in an address or as a string of its own.
     const hostLine = (host) => Math.min(uses.hosts.get(host) ?? Infinity, (host.includes(".") && !/^[\d.]+$/.test(host) && uses.texts.get(host)) || Infinity);
     // The first line that loads the library or one of its subpaths.
@@ -2717,8 +2893,8 @@ export function screenFileFindings(pkg, files) {
 }
 
 /** The five rules, the two connector rules and the assistant rule over one package: its manifest, its regular files and their text. */
-export function checkMoreRoleRules(pkg, files, readText, stepReading) {
-  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
+export function checkMoreRoleRules(pkg, files, readText, stepReading, modelFacts) {
+  return [...connectorSkillFindings(pkg, files), ...connectorModelFindings(pkg, files, readText, modelFacts), ...extensionToolStepFindings(pkg, files, readText, stepReading), ...uiDependencyFindings(pkg, files), ...hitlDeclarationFindings(pkg, files), ...primitiveCopyFindings(pkg, files), ...screenFileFindings(pkg, files), ...assistantChatFindings(pkg, files, readText)];
 }
 
 // ---------------------------------------------------------------------------
@@ -5521,7 +5697,7 @@ function checkWebhooksDeclaration(pkg) {
 //   - A published cinatra/oas.json must parse (the materializer refuses a
 //     tarball without it: packages/agents/src/materialize-agent-package.ts; the
 //     install compiles it). One in the checkout that is not published is
-//     reported as such unless the package is a valid published assistant.
+//     reported as such; beside an assistant declaration, by the warning below.
 //   - A published old cinatra/agent.json or root agent.json without a published
 //     cinatra/oas.json fails with the file to move. An old file that is not
 //     published is ignored: the product never sees it.
@@ -5537,6 +5713,15 @@ function checkWebhooksDeclaration(pkg) {
 //     with one exception: when it parses and declares an assistant block, it
 //     fails as unpublished, because its author meant an assistant the product
 //     would never see. An unpublished config that does not parse is ignored.
+//   - No install road makes an agent of such a package today: an upload and a
+//     repository refuse it (`resolveSuppliedPackageTree`,
+//     packages/extension-types/src/index.ts), and an install from the registry
+//     compiles cinatra/oas.json (`buildAgentTemplateInstallSeed`,
+//     packages/agents/src/build-agent-template-seed.ts). So an assistant with no
+//     published cinatra/oas.json gets a warning here and an error in a
+//     submission (./run-findings.mjs). The gate of an installation lists the
+//     warning and refuses nothing for it. The rule goes, or narrows, when the
+//     installation learns the form (cinatra#1876).
 // Not checked here: the platform-scope rule (an assistant installs only at
 // platform scope) is a property of the install request, not of the package; the
 // install gate (assertAssistantInstallConstraints) enforces it.
@@ -5624,7 +5809,13 @@ function checkContextSlots(tree, pkg) {
     if (!isNoJson(err, tree, file)) throw err;
     return [];
   }
-  return contextSlotProblemsInFlow(oas).map((detail) => ({ rule: "manifest.context-slots-invalid", file, detail }));
+  const wrongLists = contextSlotProblemsInFlow(oas);
+  if (wrongLists.length > 0) return wrongLists.map((detail) => ({ rule: "manifest.context-slots-invalid", file, detail }));
+  // The lines of a composite agent against the agents it embeds (cinatra#3032), by the installation's own functions.
+  // The lists are read first: a line is not judged against a list that could not be read.
+  const verdict = checkParentSatisfiedContextSlots(readContextSlotComposition(oas));
+  if (verdict.compatible) return [];
+  return verdict.conflicts.map((conflict) => ({ rule: "manifest.context-slot-fit", file, detail: `An installation refuses this agent. ${conflict}` }));
 }
 
 function checkAgentManifest(tree, pkg) {
@@ -5658,9 +5849,10 @@ function checkAgentManifest(tree, pkg) {
       ...config.findings,
     ];
   }
-  // A config-only assistant (clean when valid and published), or a config that
-  // does not parse: its own findings.
-  if (config.assistant || config.findings.length > 0) return config.findings;
+  // An assistant with no flow file: the findings of its config, and what an
+  // installation does with it. A config that does not parse: its own findings.
+  if (config.assistant) return [...config.findings, assistantWithoutOas(tree, published)];
+  if (config.findings.length > 0) return config.findings;
   if (tree.exists(oasRel)) {
     return [
       {
@@ -5676,9 +5868,24 @@ function checkAgentManifest(tree, pkg) {
     {
       rule: "manifest.agent-missing-oas",
       file: oasRel,
-      detail: "agent extensions must ship cinatra/oas.json, the agent's one definition file, or declare an assistant in cinatra/config.json.",
+      detail: "agent extensions must ship cinatra/oas.json, the agent's one definition file: no installation takes an agent without it.",
     },
   ];
+}
+
+// A warning, so the repository of an assistant stays green until the installation
+// takes the form; a submission refuses it (REFUSED_IN_A_RUN, ./run-findings.mjs).
+function assistantWithoutOas(tree, published) {
+  const file = "cinatra/oas.json";
+  const unpublished = tree.exists(file)
+    ? ` The file is there but is not published${notPublishedHow(published.viaDryRun, published.shippedBy)}; add "cinatra" to package.json "files" and make sure no .npmignore excludes it.`
+    : "";
+  return {
+    rule: AGENT_MANIFEST_RULES.assistantWithoutOas,
+    file,
+    severity: "advisory",
+    detail: `cannot be installed: the package holds no cinatra/oas.json. An installation reads the flow of each agent from that file.${unpublished}`,
+  };
 }
 
 // Returns { assistant: whether cinatra/config.json declares an assistant block,
@@ -5995,8 +6202,9 @@ export function findingKey(f) {
 }
 
 export function partitionAgainstBaseline(pkgName, findings, baseline, strict, BASELINE_REL) {
-  const advisory = findings.filter((f) => f.severity === "advisory" || f.severity === "info");
-  const hard = findings.filter((f) => !advisory.includes(f));
+  const warns = (f) => f.severity === "advisory" || f.severity === "info";
+  const advisory = findings.filter(warns);
+  const hard = findings.filter((f) => !warns(f));
   const name = textOrEmpty(pkgName);
   const recorded = hasOwn(baseline, name) ? baseline[name] : {};
   const blocking = [];

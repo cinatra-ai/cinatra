@@ -40,7 +40,7 @@ import {
 import type { ReviewActorContext } from "@/app/artifacts/[id]/review-gate-ports";
 
 const PERSON = { userId: "usr_1", orgId: "org_1" };
-const AGENT = "@cinatra-ai/contact-discovery-agent";
+const AGENT = "@cinatra-ai/contact-finder-agent";
 
 /** The person's OWN credential, as the bound-turn actor resolves it LIVE — the
  *  team and project axes present, which is exactly what a delegated token
@@ -168,7 +168,7 @@ describe("GATE 2 — the person's own credential, resolved live at the call", ()
 
 describe("GATE 3 — a named agent, and only that", () => {
   it.each([
-    ["a bare slug", "contact-discovery-agent"],
+    ["a bare slug", "contact-finder-agent"],
     ["a template uuid", "0f6a1b2c-3d4e-5f60-8712-9a0b1c2d3e4f"],
     ["a path", "@cinatra-ai/x/../../etc"],
     ["empty-ish", "@/"],
@@ -198,7 +198,7 @@ describe("GATE 3 — a named agent, and only that", () => {
   it("the canonical scoped form is accepted, case-folded to the canonical name", async () => {
     const invoke = vi.fn(async () => ({ runId: "run_1", status: "queued" }));
     await handleNamedAgentStart(
-      { packageName: "@Cinatra-AI/Contact-Discovery-Agent" },
+      { packageName: "@Cinatra-AI/Contact-Finder-Agent" },
       { ...ok(), ...withActor(), invoke },
     );
     const [, args] = invoke.mock.calls[0] as unknown as [unknown, { packageName: string }];
@@ -208,7 +208,7 @@ describe("GATE 3 — a named agent, and only that", () => {
   it("an operator-vendor scope is accepted — the SHAPE is what is pinned", async () => {
     const invoke = vi.fn(async () => ({ runId: "run_1", status: "queued" }));
     const res = await handleNamedAgentStart(
-      { packageName: "@acme-instance/contact-discovery-agent" },
+      { packageName: "@acme-instance/contact-finder-agent" },
       { ...ok(), ...withActor(), invoke },
     );
     expect(text(res).ok).toBe(true);
@@ -221,7 +221,7 @@ describe("GATES 4 AND 5 — the agent the person may start, on the one road", ()
     // string the run page gives, and it is relayed word for word: the plan's
     // "A refusal is the platform's own, relayed. … It never decides in place of
     // a refusal and never re-writes one."
-    const PLATFORM_REFUSAL = "Template not found: @cinatra-ai/contact-discovery-agent";
+    const PLATFORM_REFUSAL = "Template not found: @cinatra-ai/contact-finder-agent";
     const invoke = vi.fn(async () => ({ error: PLATFORM_REFUSAL }));
     const res = await handleNamedAgentStart(
       { packageName: AGENT },
@@ -234,7 +234,7 @@ describe("GATES 4 AND 5 — the agent the person may start, on the one road", ()
 
   it("a structured rejection keeps its code beside the platform's sentence", async () => {
     const invoke = vi.fn(async () => ({
-      error: "Agent is not installed: @cinatra-ai/contact-discovery-agent",
+      error: "Agent is not installed: @cinatra-ai/contact-finder-agent",
       code: "WAYFLOW_AGENT_NOT_REGISTERED",
     }));
     const res = await handleNamedAgentStart(
@@ -244,7 +244,7 @@ describe("GATES 4 AND 5 — the agent the person may start, on the one road", ()
     expect(text(res)).toMatchObject({
       ok: false,
       code: "WAYFLOW_AGENT_NOT_REGISTERED",
-      message: "Agent is not installed: @cinatra-ai/contact-discovery-agent",
+      message: "Agent is not installed: @cinatra-ai/contact-finder-agent",
     });
   });
 

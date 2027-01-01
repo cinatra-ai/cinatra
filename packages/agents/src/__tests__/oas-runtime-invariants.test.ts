@@ -23,7 +23,7 @@ import { dirname } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 
 import { scanOasForRuntimeInvariantFindings, scanOasForVisibleInputContractFindings } from "../validate-oas-runtime-invariants";
-import type { ReviewFinding } from "../validate-agent-json";
+import { validateOasAgentJson, type ReviewFinding } from "../validate-agent-json";
 import { compileOasAgentJson } from "../oas-compiler";
 import { KNOWN_BROKEN_AGENTS } from "./__fixtures__/known-broken-agents";
 import {
@@ -948,6 +948,18 @@ describe("OAS-RUNTIME-008 — internal A2AAgent composition forbidden (use FlowN
     expect(code008[0]?.severity).toBe("blocker");
     expect(code008[0]?.message).toMatch(/internal sub-agent composition/i);
     expect(code008[0]?.message).toMatch(/FlowNode/);
+  });
+
+  it("names the agent and its place, and says the same for each internal URL", () => {
+    const said = (url: string) => {
+      const oas = flowWithA2a(url);
+      const found = scanOasForRuntimeInvariantFindings(oas).filter((f) => f.code === "OAS-RUNTIME-008");
+      expect(validateOasAgentJson(oas).filter((text) => text.startsWith("OAS-RUNTIME-008 "))).toEqual(found.map((f) => `OAS-RUNTIME-008 at ${f.location}: ${f.message}`));
+      return found.map((f) => [f.location, f.message]);
+    };
+    const first = said("{{CINATRA_BASE_URL}}/api/a2a/agents/example/one");
+    expect(first).toEqual([["$.$referenced_components.external_a2a", expect.stringMatching(/^A2AAgent "external_a2a" at \$\.\$referenced_components\.external_a2a targets an internal URL in its agent_url\. /)]]);
+    for (const url of ["http://localhost:3000/a2a", "https://example.com/api/a2a/agents/example/two?view=full"]) expect(said(url)).toEqual(first);
   });
 
   it("flags A2AAgent targeting localhost as blocker", () => {

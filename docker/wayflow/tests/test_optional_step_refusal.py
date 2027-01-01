@@ -38,6 +38,7 @@ import json
 import pytest
 
 import agent_loader  # type: ignore[import-not-found]
+import waiting_calls  # type: ignore[import-not-found]
 
 DECL = {"tolerates": ["could_not_run"], "defaults": {"cues": ""}}
 BRIDGE = "{{CINATRA_BASE_URL}}/api/llm-bridge"
@@ -433,11 +434,14 @@ def test_the_text_names_node_ids_only():
 def test_the_wrapped_fixture_the_host_reads_is_the_loaders_own_output():
     """tests/__fixtures__/optional-step-wrapped-6415.json holds a made-up flow (a declared root
     model step, and a declared FlowNode around a child agent that declares its own model
-    step) and what this pass makes of it. The host reads the wrapped document
+    step) and what the loader makes of it: this pass, then the waiting step behind each AI
+    step (cinatra#6469). The host reads the wrapped document
     (packages/agents/src/__tests__/optional-step-stage2-6415.test.ts), so the two cannot drift."""
     from pathlib import Path
 
     fixture = json.loads((Path(__file__).parent / "__fixtures__" / "optional-step-wrapped-6415.json").read_text())
     doc = copy.deepcopy(fixture["authored"])
     _wrapped(doc)
+    steps = waiting_calls.insert_waiting_steps(doc, "made-up", agent_loader._signed_ai_steps(doc))
+    assert steps == ["read_site", "child_read"]
     assert doc == fixture["wrapped"]

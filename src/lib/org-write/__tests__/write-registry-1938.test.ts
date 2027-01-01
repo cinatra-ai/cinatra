@@ -236,6 +236,7 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
   });
 
   it("the exception ledger is EXACTLY the workflows-extension + Stage-D-deferred + edge-family-sweep rows (#1940 P3 flipped the new-run rows out)", () => {
+    // red-first-expect: to deeply equal
     // COMBINED truth after the #2201 merge:
     // - cinatra#1940 P3 (Decision 2): the two new-run creation rows
     //   (createAgentRun / createAgentRunPendingInput) were the #1940-linked
@@ -276,6 +277,8 @@ describe("R4 import-ban ratchet (#1939 wave 3, Decision 4)", () => {
       // exemption as the rows around it; its own authority is the thread's
       // `owner_user_id` (the statement is self-harm-only).
       "buildSupersedeRunBoundTurnsQuery#1939",
+      // cinatra#7877: the same bind as a statement for the save of a chat.
+      "buildThreadHomeQuery#1939",
       "consumeAuthorizationCode#1939",
       "consumeUserWidgetToken#1939",
       "createAssistantThread#1939",

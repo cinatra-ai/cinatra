@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * AN UPLOADED PACKAGE'S PACK DEPENDENCIES COME FROM THE CONNECTED REGISTRY
  * (cinatra#3204 criterion 24, the maintainer's decision recorded on the issue).
@@ -33,6 +34,8 @@ const session = vi.hoisted(() => ({
 }));
 const authState = vi.hoisted(() => ({
   requireAdminSession: vi.fn(async () => session),
+  getAuthSession: vi.fn(async () => session),
+  isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
 vi.mock("@/lib/auth-session", () => authState);
@@ -205,6 +208,7 @@ const batch = vi.hoisted(() => ({
       updated: [],
       installedSideBySide: [],
       alreadyInstalled: [],
+      checks: [],
       batchId: null,
     };
   }),
@@ -222,9 +226,9 @@ const batch = vi.hoisted(() => ({
 vi.mock("@/lib/extension-install-batch", () => batch);
 
 import {
-  installSuppliedArchiveAction,
   installSuppliedRepositoryAction,
 } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 
 const ZIP = Buffer.from("zip").toString("base64");
 const TARGET = { level: "workspace", id: "org-1" } as const;
@@ -241,7 +245,7 @@ const INSTALLED = {
 const ROADS = [
   {
     name: "the FILE road",
-    install: (replace?: Replace) => installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET, replace }),
+    install: (replace?: Replace) => installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET, replace }),
   },
   {
     name: "the REPOSITORY road",
@@ -327,7 +331,11 @@ describe.each(ROADS)("criterion 24 on $name", ({ install }) => {
       await step();
       return [];
     });
-    batch.installExtensionWithDependencies.mockImplementationOnce(step).mockImplementationOnce(step);
+    const dependencyInstall = async () => {
+      await step();
+      return { checks: [] };
+    };
+    batch.installExtensionWithDependencies.mockImplementationOnce(dependencyInstall).mockImplementationOnce(dependencyInstall);
     road.installSuppliedCandidate.mockImplementationOnce(async () => {
       await step();
       return undefined;
@@ -360,6 +368,7 @@ describe.each(ROADS)("criterion 24 on $name", ({ install }) => {
     canonical.readInstalledExtensionsByPackageName.mockResolvedValue([INSTALLED]);
     batch.installExtensionWithDependencies.mockImplementationOnce(async () => {
       runs.unfinished = started;
+      return { checks: [] };
     });
 
     const result = await install({ installedVersion: "1.1.0", contentDigest: PIN.contentDigest });

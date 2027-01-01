@@ -35,22 +35,20 @@ would lose the contract.
 
 Where the code holds it today:
 
-- The chooser is `chooseCapabilityProvider` in `src/lib/pm-work-store-selection.ts`. The blog
-  system (`src/lib/blog-system-provider.ts`), the social media system
-  (`src/lib/social-media-system-provider.ts`), the email system facade
-  (`src/lib/email-transport-provider.ts`) and the CRM pointer writer
+- The chooser is `chooseCapabilityProvider` in `src/lib/pm-work-store-selection.ts`. The social
+  media system (`src/lib/social-media-system-provider.ts`; its resolver has no caller outside
+  tests) and the CRM pointer writer
   (`src/lib/crm-integration-providers.ts`) resolve their provider through it. Platform mail
   chooses per purpose in `src/lib/email-system.ts`: the assigned provider if it is connected and
   can send system mail; with no assignment, the only such provider. An assignment that is not
   eligible gives no provider; it does not fall back. The choice is stored in the connector
   config store under `capability_provider_choice:<capability id>`, one key per capability.
-- The blog publish step in `src/lib/blog/generation.ts` passes no connector id to the social media
-  system, so the facade routes.
 - An extension asks the host for the choice with `ctx.capabilities.resolveChosenProvider(capability)`
   (optional port method, SDK ABI 2.6.0, implemented in `src/lib/extension-host-context.ts`). The
   CRM connector's facade uses it and holds no vendor id at the commit the lock pins.
-- `src/lib/__tests__/made-up-extension-border-proof.test.ts` tests the blog, social media and
-  email systems with a made-up second provider each. None is on its expected-failure list.
+- `src/lib/__tests__/made-up-extension-border-proof.test.ts` has one point for the social
+  media system and one for the email system, each with a made-up second provider. Neither
+  point is on its expected-failure list.
 - No check of the core/extension border enumerates families: the word list that found family
   modules was removed (cinatra#5060), and the application border floor no longer holds them. The
   check of the SDK's public surface (`scripts/audit/sdk-public-surface-ban.mjs`) still lists
@@ -1056,9 +1054,8 @@ a `cinatra.fieldRenderers[].kind` string in a package manifest pinned by either 
 or development lock. The gate reads both sets of manifests from `extensions/` and fails closed
 if a pinned manifest is unreadable. Direct registrations, bare aliases, flow references and
 runtime installations do not count. The ledger tracks each occurrence by file and kind.
-It has three entries (cinatra#5849): `wayflow-setup-form`, which agents installed at runtime
-declare to identify setup forms, and `final-list-review` and `scrape-schema-review`, which no
-pinned agent declares any more and a later change removes.
+It has one entry (cinatra#5849): `wayflow-setup-form`, which agents installed at runtime
+declare to identify setup forms.
 
 ### `single-family-step-kind-in-core` (cinatra#5364, stage 1)
 
@@ -2265,8 +2262,8 @@ comparison and the same limits:
 - file, folder, route, table, job and export names, and the imports of modules so named, carry the name
   as whole word parts
 - so do the positions of the next sections: SDK members, host service ids, package folders, module
-  imports, module constants, local functions, permitted values, call arguments, objects of a call, type
-  unions, tables in raw SQL and stack files
+  imports, module constants, local functions, permitted values, call arguments, objects and lists of a
+  call, type unions, tables in raw SQL and stack files
 - an address in core names it as a segment
 
 Stated limit: a plain name that is also an English word, such as `twenty`, is reported in these places
@@ -2294,7 +2291,7 @@ reads it only as a whole string literal:
 | An object key without quotes | `{ plane: 1 }` | none |
 | The word inside a longer name or text | `execution-plane.ts`, `planeParts` | none |
 | Stack files and addresses | `services.plane` | none |
-| A string in another place, such as a call argument | `open("plane")` | not read |
+| A string in another place, such as a call argument or an attribute of a component | `open("plane")` | not read |
 
 A type or kind belongs to a connector or a connection when the compared expression or the picked type says
 so: `connectorKind`, `connection.kind`, `ConnectorRow["kind"]`. Stated limit: a name around it does not count.
@@ -2320,7 +2317,8 @@ module import rule leaves out the names on the importer's own path first: `plume
 for `quill`. For a name that
 is itself a host-derived name, the rule adds only the tags of connectors and connections, and addresses. The findings of
 all positions carry this rule id, also where the position has a rule of its own; the key ends with the
-reading that found it, in brackets.
+reading that found it, in brackets. The record gains such a place only in the pull request that adds the rule
+of that position.
 
 Next stage (cinatra#7328): declared names that are not one lower-case word; an ordinary word that core
 declares as a kind of its own; an ordinary word as the whole name of a service, a volume, a network or a
@@ -2577,7 +2575,7 @@ In the same product code roots, the gate reads the plain strings that core hands
 | ``getSurface(`quill`)`` without a substitution | yes |
 | `text("quill_id")` and other names of tables, columns and indexes in the query builder | yes |
 | A string in an object that is handed over | no, `vendor-name-in-call-object` reads it |
-| A string in a list that is handed over | no |
+| A string in a list that is handed over | no, `vendor-name-in-call-list` reads it |
 | A template with a substitution, a joined string, or a name in place of the string | no |
 | A text with whitespace or a web link | no |
 | The address, the first argument, of `import("…")`, `require("…")` and `require.resolve("…")`, also written `module.require` | no, that is an import |
@@ -2585,7 +2583,8 @@ In the same product code roots, the gate reads the plain strings that core hands
 | The first argument of `literal` and `default` on a schema that starts with `z.` | no, the permitted value rule reads it |
 | The first argument of `describe` on such a schema | no, that is a text |
 | Any other call on such a schema, such as `z.string().startsWith("quill")` | yes |
-| A tagged template and an attribute of a component | no |
+| An attribute of a component | no, `vendor-name-in-jsx-attribute` reads it |
+| A tagged template | no |
 
 Parentheses, `as`, `satisfies`, `<T>` and `!` around a value or any part of the call change nothing.
 Each value gives one place per called name and file, with the whole word and ledger rules above.
@@ -2611,9 +2610,9 @@ string counts.
 | The name of a property | `connect({ quill: 1 })` | none |
 | An object that is not written in the call | `const a = { provider: "quill" }; connect(a)` | none |
 | A string in a function inside the object | `connect({ run() { return "quill"; } })` | none |
-| A string in a list, also in a list inside the object | `connect({ providers: ["quill"] })` | not read |
-| An object in a list | `connect([{ provider: "quill" }])` | not read |
-| An attribute of a component | `<Connect provider="quill" />` | not read |
+| A string in a list, also in a list inside the object | `connect({ providers: ["quill"] })` | none, `vendor-name-in-call-list` reads it |
+| An object in a list | `connect([{ provider: "quill" }])` | none, `vendor-name-in-call-list` reads it |
+| An attribute of a component | `<Connect provider="quill" />` | none, `vendor-name-in-jsx-attribute` reads it |
 | A spread, a condition, a joined string or a template with a substitution as the value | `connect({ provider: on ? "quill" : "" })` | not read |
 
 Parentheses, `as`, `satisfies`, `<T>` and `!` around a value, an object or any part of the call change
@@ -2694,10 +2693,90 @@ expression or a list, or the compiler makes them itself.
 This rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
 both when it is removed. Two recorded places name the origin of an imported agent and stay in core.
 
-The next stage covers lists, attributes of a component, a single string type outside a union, and the
-names of indexes, constraints and columns in raw SQL. Spreads, conditions, joined strings and templates
+The next stage covers a single string type outside a union, and the names of indexes, constraints and columns in raw SQL. Spreads, conditions, joined strings and templates
 with a substitution are stated limits, and so is an object behind a condition or a fallback, such as
 `connect(on ? { provider: "quill" } : {})`.
+
+### `vendor-name-in-call-list` (cinatra#7326)
+
+In the same product code roots, the gate reads the values in a list that is written in an argument of a call
+or of `new`: directly as the argument, or inside an object or another list there. An object in such a list
+counts with its property values. Only a value that is a plain string counts.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| A value of the list | `connect(["quill"])` | finding |
+| The list in any position of the arguments, at any depth of the file | `connect(1, ["quill"])` | finding |
+| A call of a member, also in a chain | `port?.connect?.(["quill"])` | finding |
+| A list handed to `new` | `new connect(["quill"])` | finding |
+| A list in a list | `connect([["quill", 1]])` | finding |
+| A list in an object | `connect({ providers: ["quill"] })` | finding |
+| An object in a list | `connect([{ provider: "quill" }])` | finding |
+| A template without a substitution | ``connect([`quill`])`` | finding |
+| The name as whole word parts, in any writing | `connect(["quill-not-ready"])` | finding |
+| A longer word that only holds the letters | `connect(["quilling"])` | none |
+| A text with whitespace or a web link | `connect(["Use quill"])` | none |
+| The name of a property, or a name in place of the string | `connect([{ quill: 1 }, quill])` | none |
+| A list that is not written in the call | `const a = ["quill"]; connect(a)` | none |
+| A list that is itself asked | `["quill"].includes(kind)` | none |
+| A string in a function inside the list | `connect([() => "quill"])` | none |
+| A value of an object outside every list | `connect({ provider: "quill" })` | none, `vendor-name-in-call-object` reads it |
+| An attribute of a component | `<Connect providers={["quill"]} />` | none, `vendor-name-in-jsx-attribute` reads it |
+| A spread, a condition, a joined string or a template with a substitution in the list | `connect([on ? "quill" : ""])` | not read |
+| A list behind a spread, a condition, a fallback or a method | `connect(on ? ["quill"] : [])` | not read |
+
+Parentheses, `as`, `satisfies`, `<T>` and `!` around a value, a list, an object or any part of the call change
+nothing. A call inside the list is read as a call of its own. Each value gives one place per called name and
+file, with the whole word and ledger rules above. The called name is the one of `vendor-name-in-call-object`,
+with its table and its limits: two calls of `new Set` in one file share the place of a value.
+
+This rule looks at no other rule. A list that `vendor-name-in-permitted-value` or
+`pack-short-name-set-in-core` also records, such as `const KINDS = new Set(["quill"])` or
+`z.enum(["quill"])`, stands in both lists, and goes from both when it is removed. Seven recorded places stay in
+core: folders that core skips when it reads a repository, the host of public archives and two color themes of a
+library.
+
+The two rows with a spread or a condition are stated limits, and so is a list with a method called on it,
+such as `connect(["quill"].filter(Boolean))`.
+
+### `vendor-name-in-jsx-attribute` (cinatra#7326)
+
+In the same product code roots, the gate reads the attributes that core gives to a component or to an element
+of the page. It reads the value of the attribute, bare or in braces, and the values in an object or a list that
+is written there, at any depth. Only a value that is a plain string counts.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| The value of an attribute | `<Connect provider="quill" />` | finding |
+| The value in braces, also as a template without a substitution | `<Connect provider={"quill"} />` | finding |
+| A component with content, or at any depth of the file | `<Connect provider="quill">Local</Connect>` | finding |
+| A component that is a member | `<ui.Connect provider="quill" />` | finding |
+| A property value of an object | `<Connect provider={{ from: "quill" }} />` | finding |
+| A value of a list | `<Connect provider={["quill"]} />` | finding |
+| The name as whole word parts, in any writing | `<Connect provider="quill-not-ready" />` | finding |
+| The name beside any other character, as in an address or a reference | `<Connect provider="/run?kind=quill" />` | finding |
+| A longer word that only holds the letters | `<Connect provider="quilling" />` | none |
+| A text with whitespace or a web link | `<Connect provider="Use quill" />` | none |
+| A name in place of the string, or the name of a property | `<Connect provider={quill} />` | none |
+| A string in a function | `<Connect provider={() => "quill"} />` | none |
+| A string that is handed to a call | `<Connect provider={pick("quill")} />` | none, the rules for calls read it |
+| The content of a component | `<Connect>quill</Connect>` | not read |
+| The name of an attribute or of a component | `<Connect quillReady />` | not read |
+| A spread, a condition, a fallback, a joined string or a template with a substitution | `<Connect provider={on ? "quill" : ""} />` | not read |
+| A character reference | `<Connect provider="&#113;uill" />` | not read |
+
+Parentheses, `as`, `satisfies` and `!` around a value, an object or a list change nothing. A component inside
+an attribute is read as a component of its own. A place is the name of the attribute, the value and the name of
+the component, once per file, with the whole word and ledger rules above. Two buttons with the same attribute
+and value in one file share a place, which leaves the record when both are gone. The name of the component is
+the one that `vendor-name-in-call-object` gives to what is called: the last part of a chain.
+
+This rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
+both when it is removed. Eight recorded places stay in core. They belong to the form that takes an extension
+from a repository that a person chooses, which is core's own function.
+
+The next stage covers the names of attributes, such as `quillReady`. The other rows that are not read are
+stated limits, and so is a name declared as an ordinary word.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 
@@ -2835,7 +2914,7 @@ arguments, exported and local capability constants) matched names against a list
 They are removed: an extension may have any name, so a list of words cannot be the border. Their
 ledger entries are gone and the rule ids stand in `RETIRED_RULES` of the gate, so a base ledger that
 still ratchets them does not fail; a head ledger cannot name them. The vendor and domain modules
-those words found in core (for example `src/lib/blog`) are tracked by their clean-up issues
+those words found in core are tracked by their clean-up issues
 (cinatra#4513 to cinatra#4530), not by a check.
 
 ### The tool-name check (cinatra#4531, cinatra#5355)

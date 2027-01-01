@@ -53,7 +53,6 @@ vi.mock("@/lib/auth-session", () => ({
   resolveOrgRoleForUser: read("resolveOrgRoleForUser", async () => "member"),
   isPlatformAdmin: read("isPlatformAdmin", () => false),
 }));
-vi.mock("@/lib/authz/enforce", () => ({ canDo: read("canDo", () => false) }));
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: { execute: read("execute", (q: unknown) => execute(q)) } }));
 // The access rule and its membership query are the real ones; the rows are above.
 vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: read("query", (q: unknown) => query(q)) }));
@@ -64,8 +63,12 @@ vi.mock("@/lib/assistant-thread-store", () => ({
   getAssistantThreadByTeamId: read("getAssistantThreadByTeamId", (id: string) => teamChat(id)),
   setAssistantThreadPauseParticipant: writes.pause,
   renameAssistantThread: writes.rename,
-  listAssistantThreadSummariesForOwnerInOrg: read("listAssistantThreadSummariesForOwnerInOrg", (...args: unknown[]) => listOf(...args)),
+  // The synchronous store lists nothing: the list is an awaited read (cinatra#9008).
+  listAssistantThreadSummariesForOwnerInOrg: () => [],
   reconstructThreadPayload: read("reconstructThreadPayload", (id: string) => (stored(id) ? { id, title: "before", messages: [] } : null)),
+}));
+vi.mock("@/lib/assistant-thread-snapshot", () => ({
+  listAssistantThreadSummariesForOwnerInOrg: read("listAssistantThreadSummariesForOwnerInOrg", async (...args: unknown[]) => listOf(...args)),
 }));
 vi.mock("../../../packages/chat/src/server-audience-resolver", () => ({
   buildAudienceRoutingContext: read("buildAudienceRoutingContext", async () => ({
@@ -149,7 +152,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   session.mockReturnValue({ user: { id: "user-1" }, session: { activeOrganizationId: ORG } });
   reads.isPlatformAdmin.mockReturnValue(false);
-  reads.canDo.mockReturnValue(false);
   reads.resolveOrgRoleForSession.mockResolvedValue("member");
   // The role in one organization: none without a membership there.
   reads.resolveOrgRoleForUser.mockImplementation(async (org: string, user: string) =>
@@ -199,7 +201,8 @@ describe("a chat that this person may not use", () => {
   it.each(cases)("%s leaves %s as it is", async (_title, id, name, args) => {
     // red-first-expect: expected false to be true
     const absent = await run(name, args(ABSENT));
-    if (name === "deleteChatThread") await expect(run(name, args(id))).rejects.toThrow("Forbidden");
+    // A delete of a team's chat says that it is refused; a personal chat is answered like an absent one.
+    if (name === "deleteChatThread" && id === OF_ANOTHER_TEAM) await expect(run(name, args(id))).rejects.toThrow("Forbidden");
     else expect(await run(name, args(id))).toEqual(absent);
     expect(nothingWritten()).toBe(true);
   });
@@ -209,17 +212,19 @@ describe("a chat that this person may not use", () => {
     Object.keys(CHANGES).flatMap((title) => [OF_ANOTHER, OF_A_COLLEAGUE, OF_ANOTHER_TEAM].map((id) => [role, title, id] as const)));
   it.each(refused)("the role %s in an organization does not allow %s of %s", async (role, title, id) => {
     // red-first-expect: expected false to be true
-    reads.canDo.mockReturnValue(true);
     reads.resolveOrgRoleForSession.mockResolvedValue(role);
     reads.resolveOrgRoleForUser.mockResolvedValue(role);
     await run(CHANGES[title].name, CHANGES[title].args(id));
     expect(nothingWritten()).toBe(true);
   });
 
-  it.each([[OF_ANOTHER, "org-2"], [OF_A_COLLEAGUE, ORG]])("deleteChatThread asks for the right to delete %s in its organization", async (id, org) => {
-    await expect(run("deleteChatThread", [id])).rejects.toThrow("Forbidden");
-    const chatAsked = { resourceType: "object", resourceId: id, organizationId: org };
-    expect(reads.canDo).toHaveBeenCalledExactlyOnceWith(session(), "object.delete", chatAsked, { orgRole: "member" });
+  const roles = ["org_owner", "org_admin", "platform_admin"].flatMap((role) => [OF_ANOTHER, OF_A_COLLEAGUE].map((id) => [role, id] as const));
+  it.each(roles)("the role %s does not allow a delete of the personal chat %s", async (role, id) => {
+    // red-first-expect: expected false to be true
+    reads.isPlatformAdmin.mockReturnValue(role === "platform_admin");
+    reads.resolveOrgRoleForSession.mockResolvedValue(role);
+    reads.resolveOrgRoleForUser.mockResolvedValue(role);
+    expect(await run("deleteChatThread", [id])).toEqual(await run("deleteChatThread", [ABSENT]));
     expect(nothingWritten()).toBe(true);
   });
 
@@ -273,9 +278,24 @@ describe("a chat that this person may use", () => {
     expectOneWrite(write, id, ...values, checked);
   });
 
+  // The delete names the owner and the team that were checked.
   it("deleteChatThread deletes exactly the person's own chat", async () => {
+    // red-first-expect: to be called once with arguments
     await run("deleteChatThread", [MINE]);
-    expectOneWrite("delete", MINE, { orgId: ORG });
+    expectOneWrite("delete", MINE, { ownerUserId: "user-1", teamId: null });
+  });
+
+  it("deleteChatThread leaves a chat of the person that is a team's when the rule is asked", async () => {
+    stored.mockReturnValueOnce(CHATS.get(MINE)).mockReturnValue(chat(MINE, { teamId: "team-1" }));
+    await run("deleteChatThread", [MINE]);
+    expect(nothingWritten()).toBe(true);
+  });
+
+  it.each(["org_admin", "org_owner"])("deleteChatThread deletes the chat of a team for the role %s in its organization", async (role) => {
+    // red-first-expect: to be called once with arguments
+    reads.resolveOrgRoleForUser.mockResolvedValue(role);
+    await run("deleteChatThread", [OF_MY_TEAM]);
+    expectOneWrite("delete", OF_MY_TEAM, { ownerUserId: null, teamId: "team-1" });
   });
 });
 
@@ -291,6 +311,11 @@ describe("the actions without the id of a chat", () => {
   it("deletes the chats of the signed-in person only", async () => {
     await run("deleteAllChatThreads", ["user-2"]);
     expectOneWrite("deleteAll", "user-1");
+  });
+
+  it("names the signed-in person as the one who asks", async () => {
+    // red-first-expect: to match object
+    expect(await run("resolveMessageRouting", ["hi", MINE])).toMatchObject({ shouldCallLlm: true, askedBy: "user-1" });
   });
 
   it("lists the teams of the signed-in person", async () => {

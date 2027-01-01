@@ -39,6 +39,11 @@ vi.mock("../step-snapshots", async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   readSnapshotNodesMetadataForRun: async () => ({}),
 }));
+// The run filed nothing that waits for a review (the other case: resume-ends-after-review-6469.integration.test.ts).
+vi.mock("../run-produced-review-hold", async (orig) => ({
+  ...(await orig<Record<string, unknown>>()),
+  holdRunForProducedReview: async () => ({ held: false, reason: "no-produced-output" }),
+}));
 vi.mock("../wayflow-url", () => ({
   WAYFLOW_A2A_TIMEOUT_MS: 86_400_000,
   createWayflowFetch: vi.fn(() => globalThis.fetch),
