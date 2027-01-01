@@ -254,6 +254,8 @@ async function completeAlone(lease: Lease, admin: ConnectingAdmin, answer: Callb
   let outcome = await activatePendingKey(lease);
   // A lost answer is asked for once more; an activation gives the same answer twice.
   if (outcome === "activation_pending") outcome = await activatePendingKey(lease);
+  // A key this one displaced is ended also when the new one did not take over.
+  if (outcome !== "connected" && outcome !== "connected_old_not_ended") await endListedKeys(lease);
   return outcome ?? "failed";
 }
 
@@ -318,6 +320,14 @@ async function keysLeft(lease: Lease, keys: ConnectionKey[]): Promise<Connection
   return left;
 }
 
+/** Ends what is listed to be ended, and keeps listed what could not be. */
+async function endListedKeys(lease: Lease): Promise<void> {
+  const record = readStored();
+  if (!record?.replaced.length) return;
+  const replaced = await keysLeft(lease, record.replaced);
+  if (replaced.length < record.replaced.length) lease.write(CONNECTION_KEY, { ...record, replaced });
+}
+
 /** Activates the stored key, if one waits. The new one then replaces the old. */
 async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> {
   const record = readStored();
@@ -377,11 +387,7 @@ export const refreshMarketplaceConnection = (): Promise<MarketplaceConnectionSta
 
 async function refreshAlone(lease: Lease): Promise<MarketplaceConnectionStatus> {
   await activatePendingKey(lease);
-  const before = readStored();
-  if (before?.replaced.length) {
-    const replaced = await keysLeft(lease, before.replaced);
-    if (replaced.length < before.replaced.length) lease.write(CONNECTION_KEY, { ...before, replaced });
-  }
+  await endListedKeys(lease);
   const record = readStored();
   if (!record?.active) return statusOf(record);
   const answer = await readConnection(openKey(record.active));

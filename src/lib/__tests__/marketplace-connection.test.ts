@@ -139,7 +139,8 @@ const market = {
   },
 
   async fetch(url: string, init: RequestInit): Promise<Response> {
-    const path = url.slice(`${ISSUER}/wp-json/cinatra/v1`.length);
+    const api = `${ISSUER}/wp-json/cinatra/v1`;
+    const path = url.startsWith(`${api}/`) ? url.slice(api.length) : url;
     const method = init.method!;
     // Exactly the five routes: any other method or path is one the marketplace lacks.
     const route = ROUTES[`${method} ${path}`];
@@ -258,6 +259,7 @@ async function start(): Promise<string> {
   const response = await connect.POST(request("POST", { origin: OWN }));
   expect(response.status).toBe(200);
   const address = new URL(((await response.json()) as { address: string }).address);
+  expect(`${address.origin}${address.pathname}`).toBe(`${ISSUER}/connect/`);
   return address.searchParams.get("request")!;
 }
 
@@ -1000,6 +1002,31 @@ describe("a key is opened only for the marketplace that issued it", () => {
     expect(market.calls.length).toBe(calls);
     expect(db.rows.get(CONNECTION_KEY)).toBe("null");
   });
+});
+
+it("ends a displaced waiting key also when its replacement is refused", async () => {
+  market.faults.activate = ["lost-after", "lost-after"];
+  expect((await connect()).outcome).toBe("activation_pending");
+  market.account = "account-2";
+  const reference = await start();
+  market.faults.activate = [{ status: 401, code: "cinatra.connection_ended" }];
+  expect((await arrive(reference)).outcome).toBe("not_activated");
+  expect(statuses()[0]).toBe("ended");
+  expect(holdsNoKey()).toBe(true);
+});
+
+it("a HEAD request to the callback uses nothing up", async () => {
+  const reference = await start();
+  const { callback } = await routes();
+  const url = new URL(`${OWN}/configuration/marketplace/connect/callback`);
+  url.searchParams.set("code", market.confirm(reference));
+  url.searchParams.set("state", market.requests.get(reference)!.state);
+  url.searchParams.set("iss", ISSUER);
+  const handler = (callback as { HEAD?: (request: Request) => Response }).HEAD ?? callback.GET;
+  const response = await handler(new Request(url, { method: "HEAD" }));
+  expect(response.status).toBe(405);
+  expect(market.count("token")).toBe(0);
+  expect((await arrive(reference)).outcome).toBe("connected");
 });
 
 describe("refreshing a connection", () => {

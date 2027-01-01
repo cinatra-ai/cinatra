@@ -22,6 +22,11 @@ function goTo(path: string) {
   return response;
 }
 
+/** The framework would answer HEAD with GET, which uses the request up. */
+export function HEAD() {
+  return new NextResponse(null, { status: 405, headers: { Allow: "GET", "Cache-Control": "no-store" } });
+}
+
 export async function GET(request: Request) {
   // Nothing is thrown out of here: an error report would hold the address.
   try {
