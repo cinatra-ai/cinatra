@@ -516,6 +516,38 @@ describe("a connection from start to end", () => {
     expect(stored()?.pending).not.toBeNull();
   });
 
+  it("keeps the mark of the newest start when a key is removed or activated", async () => {
+    await connect();
+    const reference = await start();
+    const marked = stored()!.changed;
+    expect(marked).toBeDefined();
+    [...market.connections.values()][0].status = "ended";
+    await read();
+    expect(stored()!.changed).toBe(marked);
+    await arrive(reference);
+    expect(stored()!.changed).toBe(marked);
+  });
+
+  it("keeps a request that was started while an end was still on its way", async () => {
+    await connect();
+    let reference = "";
+    market.duringEnd = async () => {
+      reference = await start();
+    };
+    expect(await disconnect()).toEqual({ ended: true, endedOnMarketplace: true });
+    expect((await arrive(reference)).outcome).toBe("connected");
+  });
+
+  it("says connected when a read ended the old key while the callback's own answer was lost", async () => {
+    await connect();
+    market.account = "account-2";
+    const reference = await start();
+    market.faults.end = ["lost-after"];
+    market.duringEnd = read;
+    expect((await arrive(reference)).outcome).toBe("connected");
+    expect(stored()?.replaced).toEqual([]);
+  });
+
   it("does not say connected when the connection was ended during the activation", async () => {
     market.duringActivate = disconnect;
     expect((await connect()).outcome).toBe("not_activated");

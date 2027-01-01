@@ -113,12 +113,17 @@ export async function startMarketplaceConnection(
   return { ok: true, address: `${marketplaceIssuer()}/connect/?request=${answer.data}` };
 }
 
-/** Changes the record, so that a write derived from an earlier read of it fails. */
-function markChanged(ifNone?: MarketplaceConnection): void {
+/**
+ * Changes the record, so that a write derived from an earlier read of it fails.
+ * Every other write keeps the mark: a record never returns to earlier bytes.
+ */
+function markChanged(ifNone?: MarketplaceConnection): string {
+  const changed = randomUUID();
   updateMarketplaceConnection((current) => {
     const connection = current ?? ifNone;
-    return connection ? { ...connection, changed: randomUUID() } : undefined;
+    return connection ? { ...connection, changed } : undefined;
   });
+  return changed;
 }
 
 function parseStarted(raw: string | null): StartedRequest | null {
@@ -238,19 +243,22 @@ async function tryEnd(stored: MarketplaceConnectionKey): Promise<boolean> {
 
 /**
  * Takes these connections out of the record. An empty record stays, for a
- * request that is still on its way; an end writes `null` instead.
+ * request that is still on its way. An end, which passes its mark, writes
+ * `null` instead unless something was started after it.
  */
-function removeKeys(ids: ReadonlySet<string>, ending = false): boolean {
+function removeKeys(ids: ReadonlySet<string>, endMark?: string): boolean {
   const keep = <T extends MarketplaceConnectionKey>(stored: T | null): T | null =>
     stored && !ids.has(stored.connectionId) ? stored : null;
   const outcome = updateMarketplaceConnection((current) => {
     if (!current) return undefined;
     const next: MarketplaceConnection = {
+      ...current,
       active: keep(current.active),
       pending: keep(current.pending),
       replaced: current.replaced.filter((stored) => !ids.has(stored.connectionId)),
     };
-    return ending && !next.active && !next.pending && next.replaced.length === 0 ? null : next;
+    const empty = !next.active && !next.pending && next.replaced.length === 0;
+    return empty && endMark !== undefined && current.changed === endMark ? null : next;
   });
   return outcome === "swapped" || outcome === "aborted";
 }
@@ -262,8 +270,9 @@ async function endReplacedKeys(): Promise<boolean> {
   for (const stored of replaced) {
     if (await tryEnd(stored)) over.add(stored.connectionId);
   }
-  if (over.size > 0 && !removeKeys(over)) return false;
-  return over.size === replaced.length;
+  if (over.size > 0) removeKeys(over);
+  // Said from what is stored: another run may have ended what this one could not.
+  return (readMarketplaceConnection()?.replaced.length ?? 0) === 0;
 }
 
 /** Activates the stored key, if one waits. The new one then replaces the old. */
@@ -297,6 +306,7 @@ async function activatePendingKey(): Promise<ConnectOutcome | null> {
     updateMarketplaceConnection((current) => {
       if (current?.pending?.connectionId !== connectionId) return undefined;
       return {
+        ...current,
         active: { ...onlyKey(current.pending), ...answer.data },
         pending: null,
         replaced: [...current.replaced, ...(current.active ? [onlyKey(current.active)] : [])],
@@ -363,7 +373,7 @@ export async function refreshMarketplaceConnection(): Promise<MarketplaceConnect
 export async function endMarketplaceConnection(): Promise<{ ended: boolean; endedOnMarketplace: boolean }> {
   // A request still on its way must not connect again afterwards.
   writeMetadataValueToDatabase(REQUEST_KEY, null);
-  markChanged();
+  const mark = markChanged();
   const record = readMarketplaceConnection();
   const keys = record
     ? [record.active, record.pending, ...record.replaced].filter((stored) => stored !== null)
@@ -372,6 +382,6 @@ export async function endMarketplaceConnection(): Promise<{ ended: boolean; ende
   for (const stored of keys) {
     if (!(await tryEnd(stored))) endedOnMarketplace = false;
   }
-  const ended = keys.length === 0 || removeKeys(new Set(keys.map((stored) => stored.connectionId)), true);
+  const ended = keys.length === 0 || removeKeys(new Set(keys.map((stored) => stored.connectionId)), mark);
   return { ended, endedOnMarketplace };
 }
