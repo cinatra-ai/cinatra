@@ -5,8 +5,8 @@
 // The first tests read the .ts, .tsx and .css files under src and packages,
 // without tests, declaration files, build output and retro.css. They read type
 // only where it is written:
-//   - in a class list: className and class, the arguments of cn() and cva(),
-//     class="..." in HTML text, and @apply;
+//   - in a class list: className and class, the arguments of cn(), cva() and
+//     classList.add(), class="..." in HTML text, and @apply;
 //   - in a style property: fontStyle, fontWeight, font, fontFamily,
 //     fontStretch and fontVariationSettings, and a declaration of a stylesheet.
 // A constant of the same file counts where it is used. No other string is read.
@@ -60,9 +60,9 @@ function findsOfClasses(list: string): string[] {
   });
 }
 
-/** The finds of a stylesheet: `property: value`, or the class of an @apply. */
+/** The finds of a stylesheet: `property: value`, or the class of an @apply. A @font-face names a file, no type. */
 function findsOfCss(css: string): string[] {
-  return css.replace(/\/\*[\s\S]*?\*\//g, "").split(/[{};]/).flatMap((part) => {
+  return css.replace(/\/\*[\s\S]*?\*\/|@font-face\s*\{[^}]*\}/g, "").split(/[{};]/).flatMap((part) => {
     const [, name, value] = /^\s*(@apply|font[a-z-]*)\s*:?\s*([\s\S]+?)\s*$/.exec(part) ?? [];
     if (!name || !value) return [];
     if (name === "@apply") return findsOfClasses(value);
@@ -70,7 +70,7 @@ function findsOfCss(css: string): string[] {
   });
 }
 
-const CLASS_CALL = /^(?:cn|cx|clsx|cva|tv|twMerge|twJoin)$/;
+const CLASS_CALL = /^(?:cn|cx|clsx|cva|tv|twMerge|twJoin)$|\.classList\.(?:add|toggle|replace)$/;
 
 /** All nodes of a source text, and a function that gives the strings that a value can be. */
 function parse(source: string, fileName: string) {
@@ -142,7 +142,8 @@ function findsOf(source: string, fileName: string): string[] {
     }
     const assigns = ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left);
     const [name, value] =
-      ts.isJsxAttribute(node) || ts.isPropertyAssignment(node) ? [nameOf(node.name), node.initializer]
+      ts.isJsxAttribute(node) || ts.isPropertyAssignment(node) || ts.isParameter(node) ? [nameOf(node.name), node.initializer]
+      : ts.isBindingElement(node) ? [nameOf(node.propertyName ?? node.name), node.initializer]
       : ts.isShorthandPropertyAssignment(node) ? [nameOf(node.name), node.name]
       : assigns ? [(node.left as ts.PropertyAccessExpression).name.text, node.right]
       : [""];
@@ -190,6 +191,8 @@ describe("the source files and stylesheets of src and packages", () => {
     ["cn({ italic: open })", ["italic"]],
     ['<Link className={({ isActive }) => (isActive ? "italic" : "")} />', ["italic"]],
     ['<h1 className={["text-lg", "italic"].join(" ")} />', ["italic"]],
+    ['const Title = ({ className = "font-black", titleClassName: title = "italic" }) => <h1 className={cn(className, title)} />;', ["font-black", "italic"]],
+    ['title.classList.add("text-lg", "italic");', ["italic"]],
     ['<h1 className={`text-lg italic ${open ? "font-black" : ""}`} />', ["italic", "font-black"]],
     ['const LIST = "italic"; const a = `<h1 class="${LIST} font-black">`;', ["font-black", "italic"]],
     ['cn("md:italic [&>h1]:font-black data-[state=active]:font-extrabold aria-[sort=\'up\']:oblique")', ["italic", "font-black", "font-extrabold", "oblique"]],
@@ -223,6 +226,7 @@ describe("the source files and stylesheets of src and packages", () => {
     ["h1 { font-weight: var(--font-weight-extrabold); &:hover { font-weight: var(--font-weight-black) } }", ["font-weight: var(--font-weight-extrabold)", "font-weight: var(--font-weight-black)"]],
     ["@media (width > 1px) { h2 { font: oblique 1rem serif; font-weight: bolder } }", ["font: oblique 1rem serif", "font-weight: bolder"]],
     ["h3 { font-family: var(--font-display, serif); font-stretch: 110%; @apply text-lg md:italic; }", ["font-family: var(--font-display, serif)", "font-stretch: 110%", "italic"]],
+    ["@font-face { font-family: Geist; font-style: italic; font-weight: 100 900 } h4 { font-weight: 900 }", ["font-weight: 900"]],
     ["/* font-style: italic */ h4 { font-style: normal; font-weight: 600; font-family: var(--font-sans); --font-display: serif }", []],
   ])("%s", (css, finds) => {
     expect(findsOfCss(css)).toEqual(finds);
