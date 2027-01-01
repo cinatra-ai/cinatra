@@ -10,7 +10,7 @@ import { loadTypeScriptParser } from "./conformance-rules.mjs";
 const RUNNER_NAMES = new Set(["eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "Worker", "SharedWorker", "Blob", "constructor", "Bun", "Deno"]);
 // (as a name or as a text of its own) or calls one of these,
 const RUNNER_CALLS = new Set(["runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile", "getBuiltinModule"]);
-// or gives one of these a text, also through `call` and `apply`,
+// or gives one of these a text as the function to run, also through `call`, `apply` and `bind`,
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 // or writes the name of a module that runs code or writes files that can then be loaded, or of a path
 // below it,
@@ -105,10 +105,19 @@ function blanked(code, spans) {
   return out + code.slice(at);
 }
 
-/** The names that `import … from "./…"` binds, without those of types, each with its module name. */
+/** The module name of `import a = require("…")`, without one of a type. */
+function requiredName(ts, node) {
+  if (!ts.isImportEqualsDeclaration(node) || node.isTypeOnly || !ts.isExternalModuleReference(node.moduleReference)) return null;
+  const name = node.moduleReference.expression;
+  return name && ts.isStringLiteralLike(name) ? name.text : null;
+}
+
+/** The names that `import … from "./…"` and `import … = require("./…")` bind, without those of types, each with its module name. */
 function relativeImports(ts, sf) {
   const bound = new Map();
   for (const statement of sf.statements) {
+    const required = requiredName(ts, statement);
+    if (required !== null && RELATIVE_RE.test(required)) bound.set(statement.name.text, required);
     if (!ts.isImportDeclaration(statement) || !RELATIVE_RE.test(statement.moduleSpecifier.text ?? "")) continue;
     const clause = statement.importClause;
     if (!clause || clause.isTypeOnly) continue;
@@ -140,7 +149,11 @@ function readTree(ts, sf, code) {
 
   walk(ts, [sf], (node) => {
     if (ts.isImportDeclaration(node)) moduleName(node.moduleSpecifier);
-    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) moduleName(node.moduleReference.expression);
+    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      moduleName(node.moduleReference.expression);
+      // `export import a = require("./…")`
+      if ((ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) reexport(requiredName(ts, node) ?? undefined);
+    }
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) moduleName(node.argument.literal);
     else if (ts.isExportDeclaration(node)) {
       moduleName(node.moduleSpecifier);
@@ -160,10 +173,13 @@ function readTree(ts, sf, code) {
         if (args[0] && !ts.isStringLiteralLike(unwrapped(ts, args[0]))) runsText = true;
       }
       const called = unwrapped(ts, node.expression);
-      const through = (name === "call" || name === "apply") && ts.isPropertyAccessExpression(called) ? lastName(ts, called.expression) : null;
+      const through = (name === "call" || name === "apply" || name === "bind") && ts.isPropertyAccessExpression(called) ? lastName(ts, called.expression) : null;
       if (RUNNER_CALLS.has(name)) runsText = true;
-      if (TIMERS.has(name) && args[0] && holdsText(ts, args[0])) runsText = true;
-      if (TIMERS.has(through) && args.some((arg) => holdsText(ts, arg))) runsText = true;
+      // What a timer runs is its first argument; through `call` and `bind` the second, through
+      // `apply` the first of the list that stands there.
+      let handler = through === null ? args[0] : args[1];
+      if (name === "apply" && handler && ts.isArrayLiteralExpression(handler)) handler = handler.elements[0];
+      if (TIMERS.has(through ?? name) && handler && holdsText(ts, handler)) runsText = true;
     } else if (ts.isIdentifier(node)) {
       if (RUNNER_NAMES.has(node.text)) runsText = true;
     } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {

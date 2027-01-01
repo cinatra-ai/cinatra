@@ -2108,8 +2108,8 @@ the run cannot be told from the syntax tree. A file can run a text when it
 - calls `runInContext`, `runInNewContext`, `runInThisContext`,
   `compileFunction`, `Script`, `SourceTextModule`, `_compile` or
   `getBuiltinModule`;
-- gives `setTimeout` or `setInterval` a text, also as one of two choices or
-  through `call` and `apply`;
+- gives `setTimeout` or `setInterval` a text as the function to run, also as one
+  of two choices or through `call`, `apply` and `bind`;
 - loads a module whose name is not written out;
 - writes the name of `child_process`, `vm`, `worker_threads`, `module`,
   `cluster`, `inspector`, `repl` or `fs` (with or without `node:`), or of
@@ -2138,8 +2138,8 @@ the run cannot be told from the syntax tree. A file can run a text when it
   from, one step.
 - **What the start file exports from:** `export * from "./…"`,
   `export * as name from "./…"` and `export { … } from "./…"`, and an import of a
-  relative file that the start file then exports (`export { a }`,
-  `export default a`). A re-export of types only is not followed. In a start file
+  relative file, also `import a = require("./…")`, that the start file then
+  exports (`export { a }`, `export default a`, `export = a`, `export import`). A re-export of types only is not followed. In a start file
   that can run a text the pattern `LOCAL_REEXPORT_RE` reads too, as before.
 - **The start file:** the file that the loader takes (`declaredServerEntry`):
   the target of the `exports` key that `cinatra.serverEntry` names, from a map of
@@ -2187,8 +2187,10 @@ the run cannot be told from the syntax tree. A file can run a text when it
   declaration (`export const register = a`).
 - A text that is built up elsewhere and run later: written in one file and handed
   to another file or to a package that runs it and is not named above, or to a
-  page (a script element, a browser's `evaluate`); or kept in a name and given to
-  a timer.
+  page (a script element, markup, a `javascript:` address, a browser's
+  `evaluate`); or kept in a name and given to a timer, or run by a timer under
+  another name.
+- A start file that exports through CommonJS (`module.exports`, `exports.name`).
 - A re-exported folder whose own `package.json` names another file in `main`:
   the release build takes that file, the rule reads the index file.
 - A name without ending that has a `.json` or `.css` file beside a `.mjs` or

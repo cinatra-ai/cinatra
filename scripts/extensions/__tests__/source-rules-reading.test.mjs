@@ -44,6 +44,8 @@ describe("a text that is only shown is no use", () => {
     ["a pattern", "export const a = /process.env|ctx.seed/;"],
     ["a type that is a text", 'export type A = "process.env";'],
     ["a key in quotes", 'export const a = { "process.env.A": "x" };'],
+    ["a text that a timer passes on to its function", 'setTimeout.call(window, console.log, 100, "process.env.A");'],
+    ["a text that a timer passes on through apply", 'setTimeout.apply(window, [console.log, 100, "process.env.A"]);'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
   });
@@ -120,6 +122,9 @@ describe("what the start file exports from", () => {
     ["an import exported under another name", 'import { a } from "./boot";\nexport { a as register };'],
     ["an import exported as the default", 'import a from "./boot";\nexport default a;'],
     ["all of a file imported and then exported", 'import * as life from "./boot";\nexport { life };'],
+    ["an import by require that the file then exports", 'import register = require("./boot");\nexport { register };'],
+    ["an import by require that is exported at once", 'export import boot = require("./boot");'],
+    ["an import by require given out as the whole module", 'import boot = require("./boot");\nexport = boot;'],
     ["a re-export that a running file writes", 'await writeFile(target, \'export { register } from "./boot";\');\nawait import(target);'],
     ["a re-export of all under a name in a running file", 'export * as life from "./boot";\neval(source);'],
   ])("is read: %s", (_, entry) => {
@@ -136,6 +141,7 @@ describe("what the start file exports from", () => {
   it.each([
     ["an import that is not exported", 'import { a } from "./boot";\na();'],
     ["a type that is imported and then exported", 'import type { T } from "./boot";\nexport type { T };'],
+    ["a type imported by require and then exported", 'import type T = require("./boot");\nexport type { T };'],
   ])("stays unread: %s", (_, entry) => {
     expect(filesRead(entry)).toEqual([]);
   });
@@ -195,6 +201,8 @@ describe("a text that is run is not only shown", () => {
     ["a file written by Bun and loaded by its path", 'await Bun.write("./generated.mjs", "export default process.env.A");\nawait import("./generated.mjs");', ENV],
     ["a timer that chooses between two texts", 'window.setTimeout(debug ? "process.env.A" : "start()", 0);', ENV],
     ["a timer called through call", 'setTimeout.call(window, "process.env.A", 1);', ENV],
+    ["a timer bound to its text", 'window.setTimeout.bind(window, "process.env.A", 1)();', ENV],
+    ["a timer given its text through apply", 'setTimeout.apply(window, ["process.env.A", 1]);', ENV],
     ["a constructor kept under a name", 'const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;\nawait new AsyncFn("return process.env.A")();', ENV],
     ["a constructor taken out of a value", 'const { constructor: Make } = async () => {};\nMake("return process.env.A")();', ENV],
     ["a constructor called through call", '(() => {}).constructor.call(null, "return process.env.A")();', ENV],
