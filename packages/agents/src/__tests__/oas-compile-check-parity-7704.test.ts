@@ -61,6 +61,10 @@ describe("the shape of a flow", () => {
     expect(validateOasFlowStructural(document as Record<string, unknown>)).toEqual(messages);
   });
 
+  it("has its refusals from the function of the check", () => {
+    expect(compileShapeRefusals).toBeTypeOf("function");
+  });
+
   it("is what the compile refuses and what the check reports", async () => {
     const document = flow({}, { inputs: [{ title: "a" }] });
     expect(await compiled(document)).toEqual({ ok: false, error: `OAS structural validation failed for ${NAME}:\n${compileShapeRefusals(document, NAME).join("\n")}` });
