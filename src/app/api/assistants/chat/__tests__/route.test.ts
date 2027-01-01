@@ -28,6 +28,8 @@ const appendAssistantTurn = vi.fn();
 const endAnswer = vi.fn();
 const touchAssistantThread = vi.fn();
 const xaddRunEvent = vi.fn();
+/** The runs whose log was read, in their order. */
+const logReadOf = vi.fn();
 const expireRunStream = vi.fn();
 const resolveAssistantHandles = vi.fn();
 const resolveAssistantRuntimeConfigByPrincipal = vi.fn();
@@ -90,6 +92,12 @@ vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
   ownAssistantPackageOfChat: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).ownAssistantPackageOfChat,
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
+  // The route of the log finds a run only by the turn that POST stored, and whose chat it is by the row of the chat.
+  readRunChatAccess: (runId: string) => {
+    const turn = appendAssistantTurn.mock.calls.map(([stored]) => stored).find((stored) => stored.runId === runId);
+    const chat = turn && getAssistantThread(turn.threadId);
+    return chat ? { ownerUserId: chat.ownerUserId, teamId: null, isActorTeamMember: false } : null;
+  },
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
   // The response wrote the end with this before its run did (cinatra#7964).
   updateAssistantTurn: () => null,
@@ -106,6 +114,7 @@ vi.mock("@cinatra-ai/a2a", () => ({
 // mocked xaddRunEvent captured, with synthetic monotonic entry ids.
 vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   subscribeToAgUiEventsWithId: async function* (runId: string) {
+    logReadOf(runId);
     // Wait until a terminal event has been appended, then replay everything —
     // an adequate model of the durable log for a completed-turn test.
     for (let i = 0; i < 200; i++) {
@@ -127,6 +136,8 @@ vi.mock("@cinatra-ai/agent-ui-protocol/server", () => ({
   },
 }));
 
+import { streamAssistantTurn } from "@cinatra-ai/chat/ag-ui-chat-client";
+import { GET as readLog } from "@/app/api/assistants/runs/[runId]/stream/route";
 import { POST } from "../route";
 
 function sessionFor(userId: string, orgId: string | null) {
@@ -464,6 +475,26 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
       content: expect.objectContaining({ format: "assistant-turn-v1", role: "assistant", content: "Hi there" }),
     });
     expect(expireRunStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("names its run in a header, and the page reads the log of that run when no event reached it", async () => {
+    getAssistantThread.mockReturnValue({ id: "th1", ownerUserId: "user-1" });
+    const asks: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      asks.push(url);
+      const [, runId] = /^\/api\/assistants\/runs\/(.+)\/stream$/.exec(url) ?? [];
+      if (runId) return await readLog(new Request(`https://app.test${url}`, init), { params: Promise.resolve({ runId }) });
+      const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
+      await readSse(res);
+      return new Response("", { status: res.status, headers: res.headers }); // Its body is lost on the way.
+    });
+    const { message, status } = await streamAssistantTurn({
+      threadId: "th1", messages: [], signal: new AbortController().signal, onState: () => {},
+    }).finally(() => vi.unstubAllGlobals());
+    const { runId } = appendAssistantTurn.mock.calls[0][0];
+    expect(asks).toEqual(["/api/assistants/chat", `/api/assistants/runs/${runId}/stream`]);
+    expect(logReadOf.mock.calls).toEqual([[runId], [runId]]); // The response of POST, and then the page.
+    expect([message.content, status]).toEqual(["Hi there", "finished"]);
   });
 
   it("a done-less runtime return still terminates with exactly one RUN_FINISHED", async () => {
