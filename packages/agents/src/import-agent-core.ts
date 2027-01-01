@@ -7,7 +7,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { tmpdir } from "node:os";
 import { redirect } from "next/navigation";
 import {
@@ -34,7 +34,7 @@ import {
   readManifestLifecycle,
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
-import { readZipBytes, readZipFiles } from "./zip-helpers";
+import { readZipBytes } from "./zip-helpers";
 import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
 import { scanOasForInstallFindings } from "./validate-oas-runtime-invariants";
@@ -177,21 +177,41 @@ export async function importAgentTemplateCore(
   const effectiveOrgId =
     options?.orgId ?? agentTemplateIdentityClaimOrgToRecord(claim, options?.orgId);
   const zipBuf = Buffer.from(zipBase64, "base64");
-  const files = readZipFiles(zipBuf);
+  // cinatra#6311: an archive has one entry per file. Every entry name is brought
+  // to its normal form here, before anything is read or staged, and all that
+  // follows reads this one map: the `package.json` whose name is checked is the
+  // `package.json` that is staged. A second entry for the same file refuses the
+  // archive, also one in another letter case, which the file system of a
+  // developer's machine does not tell apart.
+  const members = new Map<string, Buffer>();
+  const filesSeen = new Set<string>();
+  for (const [entryName, content] of readZipBytes(zipBuf)) {
+    if (entryName.endsWith("/")) continue;
+    const name = posix.normalize(entryName);
+    if (posix.isAbsolute(name) || name === "." || name === ".." || name.startsWith("../")) {
+      throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} escapes the package directory.`);
+    }
+    if (filesSeen.has(name.toLowerCase())) {
+      throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} names a file the archive already carries.`);
+    }
+    filesSeen.add(name.toLowerCase());
+    members.set(name, content);
+  }
+  const textOf = (name: string) => members.get(name)?.toString("utf8");
 
   // cinatra#4920: `cinatra/oas.json` is the one definition file of an agent. A
   // root `agent.json` is not read; an archive that has only that old file is
   // refused with the name of the file to ship.
-  const agentRaw = files.get(OAS_ARCHIVE_ENTRY);
+  const agentRaw = textOf(OAS_ARCHIVE_ENTRY);
   if (!agentRaw) {
     throw new Error(
-      files.has("agent.json")
+      members.has("agent.json")
         ? `Invalid archive: this archive has only a root agent.json, which is no longer read. Put the agent definition in ${OAS_ARCHIVE_ENTRY}.`
         : `Invalid archive: ${OAS_ARCHIVE_ENTRY} not found.`,
     );
   }
 
-  const manifestRaw = files.get("manifest.json");
+  const manifestRaw = textOf("manifest.json");
   if (manifestRaw) {
     const m = JSON.parse(manifestRaw) as { version?: number };
     if (m.version !== 1) throw new Error(`Unsupported manifest version: ${m.version}`);
@@ -207,7 +227,7 @@ export async function importAgentTemplateCore(
   // cinatra/oas.json.
   // The ZIP payload does NOT carry the sibling package.json; we need to derive
   // packageName/packageVersion some other way. Search the ZIP for a package.json.
-  const siblingPkgRaw = files.get("package.json");
+  const siblingPkgRaw = textOf("package.json");
   let siblingPkgName: string | null = null;
   let siblingPkgVersion: string | null = null;
   let siblingAgentDependencies: Record<string, string> | undefined;
@@ -283,28 +303,17 @@ export async function importAgentTemplateCore(
   // REPLACES the mounted directory with the result, so anything the archive
   // carried that was never staged here would simply be absent from the mount.
   // Staging only the definition + `package.json` would have materialized a
-  // reduction of the uploaded package. Entries whose path escapes the package
-  // directory are refused rather than written. A root `agent.json` is not
-  // staged: it is not part of the package any more (cinatra#4920).
+  // reduction of the uploaded package. No name of `members` leaves the package
+  // directory. A root `agent.json` is not staged: it is not part of the package
+  // any more (cinatra#4920).
   const stagedAgentRoot = join(tmpRoot, "agents", slug);
-  for (const [entryName, entryContent] of readZipBytes(zipBuf)) {
-    if (
-      entryName === "agent.json" ||
-      entryName === OAS_ARCHIVE_ENTRY ||
-      entryName === "package.json"
-    ) {
+  for (const [name, content] of members) {
+    if (name === "agent.json" || name === OAS_ARCHIVE_ENTRY || name === "package.json") {
       continue; // the definition and package.json are staged above
     }
-    if (entryName.endsWith("/")) continue;
-    const stagedPath = join(stagedAgentRoot, entryName);
-    if (isAbsolute(entryName) || !stagedPath.startsWith(stagedAgentRoot + sep)) {
-      await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
-      throw new Error(
-        `Invalid archive: entry ${JSON.stringify(entryName)} escapes the package directory.`,
-      );
-    }
+    const stagedPath = join(stagedAgentRoot, name);
     await mkdir(dirname(stagedPath), { recursive: true });
-    await writeFile(stagedPath, entryContent);
+    await writeFile(stagedPath, content);
   }
 
   // SPDX license detection gate.
@@ -375,7 +384,9 @@ export async function importAgentTemplateCore(
   // taskSpec DB shape is `taskSpec: string | null` (store.ts:58). We narrow
   // compiled.prompt (string | null) into the same shape.
   const effectivePrompt: string | null = compiled.prompt;
-  const effectivePackageName = compiled.packageName ?? siblingPkgName;
+  // cinatra#6311: the package name is that of the archive's own `package.json`,
+  // never one the compile states.
+  const effectivePackageName = siblingPkgName;
   const effectivePackageVersion = compiled.packageVersion ?? siblingPkgVersion;
   const effectiveAgentDeps = {
     ...(siblingAgentDependencies ?? {}),

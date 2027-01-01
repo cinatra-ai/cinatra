@@ -70,6 +70,7 @@ export function readZipFiles(buf: Buffer): Map<string, string> {
  * The members of an archive byte for byte. Nothing is unpacked here, so a compressed
  * member refuses the whole archive instead of passing on its packed bytes.
  * A symlink member is left out: its content is a path, not the file.
+ * Two members of one name refuse the archive: the map would keep only the last.
  */
 export function readZipBytes(buf: Buffer): Map<string, Buffer> {
   const result = new Map<string, Buffer>();
@@ -100,7 +101,12 @@ export function readZipBytes(buf: Buffer): Map<string, Buffer> {
       );
     }
     const isSymlink = ((buf.readUInt32LE(pos + 38) >>> 16) & 0o170000) === 0o120000;
-    if (!isSymlink) result.set(filename, buf.subarray(dataOffset, dataOffset + compressedSize));
+    if (!isSymlink) {
+      if (result.has(filename)) {
+        throw new Error(`Invalid archive: entry ${JSON.stringify(filename)} names a file the archive already carries.`);
+      }
+      result.set(filename, buf.subarray(dataOffset, dataOffset + compressedSize));
+    }
     pos += 46 + filenameLen + extraLen + commentLen;
   }
   return result;

@@ -954,7 +954,8 @@ describe("agent_import reports what the common check finds", () => {
       createZipBuffer([
         { name: "cinatra/oas.json", content: JSON.stringify(buildOasFlow()) },
         ...(pkg === null ? [] : [{ name: "package.json", content: typeof pkg === "string" ? pkg : JSON.stringify(pkg) }]),
-        { name: "LICENSE", content: "MIT License\n" },
+        // The archive carries each file once: a LICENSE of the test takes the place of this one.
+        ...(files.some((file) => file.name === "LICENSE") ? [] : [{ name: "LICENSE", content: "MIT License\n" }]),
         ...files,
       ]).toString("base64"),
     );
