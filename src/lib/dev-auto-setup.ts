@@ -696,7 +696,7 @@ async function autoSeedConnectorPolicyFixture(): Promise<Status> {
       const { readConnectorConnectionDeclarationFromStore } = await import(
         "@/lib/extension-install-canonical-row-deps"
       );
-      const connection = await readConnectorConnectionDeclarationFromStore(storeDir);
+      const connection = await readConnectorConnectionDeclarationFromStore(storeDir, "connector");
       if (connection !== undefined) {
         const { recordExtensionConnectorConnectionDeclaration } = await import(
           "@cinatra-ai/extensions/lifecycle-primitive"

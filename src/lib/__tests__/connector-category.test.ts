@@ -5,7 +5,7 @@
 // (static-bundle-lifecycle-connection-declaration.test.ts). Every package and
 // every category here is made up.
 //
-// The tests that hold without the change too. The first guards the clearing of a
+// The tests that pass without the change too. The first guards the clearing of a
 // stale category; the others say what the one-connector rule must not refuse:
 // red-first-pin: an update to a version without the field clears it on the record
 // red-first-pin: beside one that is installed only for another organization it is installed
@@ -15,6 +15,7 @@
 // red-first-pin: beside a connector of no category it is installed
 // red-first-pin: beside an earlier version of the same connector it is installed
 // red-first-pin: a provider is installed beside the category connector
+// red-first-pin: beside a built-in one whose image states no category any more it is installed
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -42,6 +43,13 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
   listInstalledExtensions: async (filter: { kind?: string } = {}) => db.rows.filter((r) => !filter.kind || r.kind === filter.kind),
 }));
 
+// What the connectors built into the image declare.
+const builtIn = vi.hoisted(() => ({}) as Record<string, Record<string, unknown>>);
+vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: builtIn,
+}));
+
 import * as generator from "../../../scripts/extensions/generate-extension-manifest.mjs";
 import { installExtensionFromRegistry, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { sriForBytes } from "@/lib/extension-package-store-core";
@@ -61,6 +69,7 @@ afterAll(() => {
 beforeEach(() => {
   inventory.extensions = [];
   db.rows = [];
+  for (const name of Object.keys(builtIn)) delete builtIn[name];
 });
 
 const manifest = (category: unknown) =>
@@ -86,9 +95,22 @@ async function generate(category: unknown): Promise<unknown> {
   return own[0].connectorConnectionDeclaration;
 }
 
-/** Install the made-up connector: the refusal, or null, and what its record was given. */
-async function install(category: unknown, held?: { category: unknown }, orgId: string | null = null) {
+/**
+ * Install the made-up connector: the refusal, or null, and what its record was given.
+ * `as` installs it under another name, or as a connector whose package.json states no kind.
+ */
+async function install(
+  category: unknown,
+  held?: { category: unknown },
+  orgId: string | null = null,
+  as: { packageName?: string; withoutKind?: boolean; recorded?: (declaration: unknown) => void } = {},
+) {
+  const packageName = as.packageName ?? NAME;
   const storeDir = madeUpConnector(category);
+  if (as.withoutKind || as.packageName) {
+    const cinatra = { ...(as.withoutKind ? {} : { kind: "connector" }), category };
+    writeFileSync(path.join(storeDir, "package.json"), JSON.stringify({ name: packageName, version: "1.0.0", cinatra }));
+  }
   const integrity = sriForBytes(Buffer.from("made-up-tarball"));
   const recorded: unknown[] = [];
   // An installation that is already there and finished: its record holds `held`.
@@ -102,13 +124,14 @@ async function install(category: unknown, held?: { category: unknown }, orgId: s
   let refusal: string | null = null;
   try {
     await installExtensionFromRegistry(
-      { packageName: NAME, version: "1.0.0", orgId },
+      { packageName, version: "1.0.0", orgId, ...(as.withoutKind ? { expectedKind: "connector" as const } : {}) },
       {
         ...makeTestInstallPipelineDeps(),
         resolveIntegrity: async () => ({ integrity, registryUrl: "https://registry.cinatra.ai" }),
         materialize: async () => ({ storeDir, digest: "dgst", integrity, contentHash: "ch" }),
         persistConnectorConnectionDeclaration: async (p: { declaration: unknown }) => {
           recorded.push(p.declaration);
+          as.recorded?.(p.declaration);
         },
         ...before,
       } as Parameters<typeof installExtensionFromRegistry>[1],
@@ -184,12 +207,14 @@ describe("a category of the wrong form", () => {
 
 describe("a category has one category connector", () => {
   const OTHER = "@other-maker/parcel-connector";
+  // Complete without providers.
+  const ONE_OF_PARCEL = { is: "parcel", label: "Parcel", needsProvider: false };
   const held = (over: Record<string, unknown> = {}) => ({
     packageName: OTHER,
     kind: "connector",
     status: "active",
     organizationId: null,
-    connectorConnectionDeclaration: { category: { ...CATEGORY_CONNECTOR, label: "Parcels" } },
+    connectorConnectionDeclaration: { category: { ...ONE_OF_PARCEL, label: "Parcels" } },
     ...over,
   });
   const REFUSAL =
@@ -206,21 +231,21 @@ describe("a category has one category connector", () => {
   ] as const) {
     it(`a second one is refused at installation, the first one ${what}`, async () => {
       db.rows = [row];
-      expect(await install(CATEGORY_CONNECTOR, undefined, orgId)).toEqual({ refusal: REFUSAL, recorded: [] });
+      expect(await install(ONE_OF_PARCEL, undefined, orgId)).toEqual({ refusal: REFUSAL, recorded: [] });
     });
   }
 
   for (const [what, row, orgId] of [
     ["one that is installed only for another organization", held({ organizationId: "org-2" }), "org-1"],
     ["an archived one", held({ status: "archived" }), null],
-    ["the category connector of another category", held({ connectorConnectionDeclaration: { category: { ...CATEGORY_CONNECTOR, is: "night-mail" } } }), null],
+    ["the category connector of another category", held({ connectorConnectionDeclaration: { category: { ...ONE_OF_PARCEL, is: "night-mail" } } }), null],
     ["a provider for the category", held({ connectorConnectionDeclaration: { category: PROVIDER } }), null],
     ["a connector of no category", held({ connectorConnectionDeclaration: null }), null],
     ["an earlier version of the same connector", held({ packageName: NAME }), null],
   ] as const) {
     it(`beside ${what} it is installed`, async () => {
       db.rows = [row];
-      expect(await install(CATEGORY_CONNECTOR, undefined, orgId)).toEqual({ refusal: null, recorded: [{ category: CATEGORY_CONNECTOR }] });
+      expect(await install(ONE_OF_PARCEL, undefined, orgId)).toEqual({ refusal: null, recorded: [{ category: ONE_OF_PARCEL }] });
     });
   }
 
@@ -229,9 +254,56 @@ describe("a category has one category connector", () => {
     expect(await install(PROVIDER)).toEqual({ refusal: null, recorded: [{ category: PROVIDER }] });
   });
 
+  // A built-in connector runs what this image ships, whatever its record still says.
+  const builtInRow = (declaration: unknown) => held({ source: { type: "bundled" }, connectorConnectionDeclaration: declaration });
+
+  it("a second one is refused beside a built-in one whose record does not say the category", async () => {
+    builtIn[OTHER] = { category: { ...ONE_OF_PARCEL, label: "Parcels" } };
+    db.rows = [builtInRow(null)];
+    expect(await install(ONE_OF_PARCEL)).toEqual({ refusal: REFUSAL, recorded: [] });
+  });
+
+  it("beside a built-in one whose image states no category any more it is installed", async () => {
+    db.rows = [builtInRow({ category: ONE_OF_PARCEL })];
+    expect(await install(ONE_OF_PARCEL)).toEqual({ refusal: null, recorded: [{ category: ONE_OF_PARCEL }] });
+  });
+
+  // The built-in one comes back when the installed version that replaces it goes.
+  it("a built-in one counts also while an installed version without the category replaces it", async () => {
+    builtIn[OTHER] = { category: { ...ONE_OF_PARCEL, label: "Parcels" } };
+    const installedVersion = held({ source: { type: "verdaccio" }, connectorConnectionDeclaration: null });
+    db.rows = [builtInRow(null), installedVersion];
+    expect(await install(ONE_OF_PARCEL)).toEqual({ refusal: REFUSAL, recorded: [] });
+  });
+
+  it("a connector whose package.json states no kind is judged by the kind it is installed as", async () => {
+    db.rows = [held()];
+    expect(await install(ONE_OF_PARCEL, undefined, null, { withoutKind: true })).toEqual({ refusal: REFUSAL, recorded: [] });
+  });
+
+  it("a connector whose package.json states no kind keeps its category on its record", async () => {
+    expect(await install(ONE_OF_PARCEL, undefined, null, { withoutKind: true })).toEqual({ refusal: null, recorded: [{ category: ONE_OF_PARCEL }] });
+  });
+
+  it("of two installed at the same moment, the second waits its turn and is refused", async () => {
+    // Every road that installs takes this turn: the dispatcher, a supplied package, a side-by-side version.
+    const { withInstallLock } = await import("@cinatra-ai/agents/materialize-agent-package");
+    const both = await Promise.all(
+      [NAME, "@made-up/second-connector"].map((packageName) =>
+        withInstallLock(packageName, () =>
+          install(ONE_OF_PARCEL, undefined, null, {
+            packageName,
+            recorded: (declaration) => db.rows.push(held({ packageName, connectorConnectionDeclaration: declaration })),
+          }),
+        ),
+      ),
+    );
+    expect(both.map((one) => one.refusal?.includes("[category.one-connector]") ?? false)).toEqual([false, true]);
+  });
+
   it("two built-in ones stop the manifest generator", async () => {
     inventory.extensions = [NAME, "@made-up/second-connector"].map((name) => ({
-      name, scope: "made-up", kind: "connector", version: "1.0.0", dir: path.relative(REPO_ROOT, madeUpConnector(CATEGORY_CONNECTOR)),
+      name, scope: "made-up", kind: "connector", version: "1.0.0", dir: path.relative(REPO_ROOT, madeUpConnector(ONE_OF_PARCEL)),
     }));
     await expect(generator.buildManifest()).rejects.toThrow(
       `[extension-manifest] ${NAME} and @made-up/second-connector both say that they are the category connector for "parcel" (cinatra.category.is), and a category has only one. Take the field out of one of them.`,

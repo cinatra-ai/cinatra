@@ -1130,7 +1130,7 @@ describe("dispatcher REQUIRED-PIN GATE (versioned cinatra.extensions)", () => {
 });
 
 // cinatra#7137: a category has one category connector, also after a restore. The
-// packages and the category are made up. The test that holds without the rule too:
+// packages and the category are made up. The test that passes without the rule too:
 // red-first-pin: beside a connector of another category it is restored
 describe("an archived category connector comes back only while its category is free", () => {
   const ARCHIVED = "@v/parcel-connector";

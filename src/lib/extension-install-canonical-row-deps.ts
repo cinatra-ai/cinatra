@@ -390,10 +390,12 @@ export async function restorePriorWidgetAuthTokenKeys(
  * The declared connection fields of the package materialized at `storeDir`:
  * `undefined` when it is no connector (or has no readable manifest), `null` for
  * a connector that declares none of the fields, else the fields as written.
- * The kind is the manifest's own `cinatra.kind`.
+ * The kind is the one the installation accepted the package as (`expectedKind`),
+ * else the manifest's own `cinatra.kind`.
  */
 export async function readConnectorConnectionDeclarationFromStore(
   storeDir: string,
+  expectedKind?: string,
 ): Promise<Record<string, unknown> | null | undefined> {
   let manifest: { cinatra?: { kind?: unknown } } | null;
   try {
@@ -402,14 +404,14 @@ export async function readConnectorConnectionDeclarationFromStore(
     return undefined;
   }
   const cinatra = manifest?.cinatra;
-  if (!cinatra || cinatra.kind !== "connector") return undefined;
+  if ((expectedKind ?? cinatra?.kind) !== "connector") return undefined;
   return connectorConnectionDeclarationOf("connector", cinatra) ?? null;
 }
 
 /** The install pipeline deps of the declared connection fields (all optional: a no-op when unwired). */
 export type ConnectorConnectionDeclarationInstallDeps = {
   /** Read the declared fields of the materialized package (see readConnectorConnectionDeclarationFromStore). */
-  readConnectorConnectionDeclaration?: (storeDir: string) => Promise<Record<string, unknown> | null | undefined>;
+  readConnectorConnectionDeclaration?: (storeDir: string, expectedKind?: string) => Promise<Record<string, unknown> | null | undefined>;
   /** Stamp the fields on the SAME (package, org) row the provenance write binds. */
   persistConnectorConnectionDeclaration?: (input: {
     packageName: string;
@@ -438,11 +440,11 @@ export type ConnectorConnectionDeclarationAtInstall = {
  */
 export async function captureConnectorConnectionDeclaration(
   deps: object,
-  input: { packageName: string; orgId: string | null; storeDir: string; isUpdate: boolean },
+  input: { packageName: string; orgId: string | null; storeDir: string; isUpdate: boolean; expectedKind?: string },
 ): Promise<ConnectorConnectionDeclarationAtInstall> {
   const d = deps as ConnectorConnectionDeclarationInstallDeps;
   const read = d.readConnectorConnectionDeclaration ?? readConnectorConnectionDeclarationFromStore;
-  const declaration = d.persistConnectorConnectionDeclaration ? await read(input.storeDir) : undefined;
+  const declaration = d.persistConnectorConnectionDeclaration ? await read(input.storeDir, input.expectedKind) : undefined;
   const prior =
     declaration !== undefined && input.isUpdate
       ? ((await d.readCurrentConnectorConnectionDeclaration?.(input.packageName, input.orgId)) ?? null)

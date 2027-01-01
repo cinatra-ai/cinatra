@@ -487,7 +487,7 @@ export async function enforceKindRoleRulesInertly(
       const detail = await categoryTakenProblem({
         packageName: input.packageName,
         organizationId: input.orgId ?? null,
-        declaration: await readConnectorConnectionDeclarationFromStore(input.storeDir),
+        declaration: await readConnectorConnectionDeclarationFromStore(input.storeDir, input.expectedKind),
       });
       if (detail) findings = [{ rule: "category.one-connector", file: "package.json", detail }];
     }

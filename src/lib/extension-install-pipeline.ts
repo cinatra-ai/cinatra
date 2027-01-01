@@ -989,7 +989,7 @@ async function runInstallPipelineCore(
   const priorWidgetAuthTokenKeys = isUpdate
     ? (await deps.readCurrentWidgetAuthTokenKeys?.(input.packageName, input.orgId)) ?? null
     : null;
-  const connectionDeclaration = await captureConnectorConnectionDeclaration(deps, { packageName: input.packageName, orgId: input.orgId, storeDir: mat.storeDir, isUpdate }); // (g) cinatra#5317: the declared connection fields + their prior, restored on BOTH unwind paths
+  const connectionDeclaration = await captureConnectorConnectionDeclaration(deps, { packageName: input.packageName, orgId: input.orgId, storeDir: mat.storeDir, isUpdate, expectedKind: input.expectedKind }); // (g) cinatra#5317: the declared connection fields + their prior, restored on BOTH unwind paths
 
   let grantStatus: "approved" | "pending" = "pending";
   try {

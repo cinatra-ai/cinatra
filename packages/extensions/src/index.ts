@@ -1022,7 +1022,7 @@ async function syncCanonicalManifestInstall(
       let takeBack: (() => Promise<void>) | undefined;
       for (const row of existing) {
         if (row.status === "archived") {
-          // cinatra#7137: this brings back what the record holds. A supplied install
+          // cinatra#7137: this brings back what the record says. A supplied install
           // brings its own bytes; the pipeline judges those.
           if (!suppliedSource) {
             const { assertRestoredCategoryIsFree } = await import("./connector-category");
