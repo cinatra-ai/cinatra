@@ -174,9 +174,10 @@ async function mintProposal(
   return { ok: true, token: minted.token, expiresAt: minted.expiresAt };
 }
 
-/** Is a stated one-off time still to come? A day or an hour that does not exist is not. Other kinds have no single time. */
+/** Can a schedule still be set for the stated time? Not for a one-off that has passed, nor for a day, an hour or a timezone that does not exist. */
 export function statedTimeIsAhead(schedule: ProposalSchedule): boolean {
-  if (schedule.kind !== "scheduled") return true;
+  if (schedule.kind === "immediate") return true;
+  if (schedule.kind === "recurring") return !Number.isNaN(naiveDatetimeToUtcMs("2000-01-01T00:00", schedule.timezone));
   const { runAt, timezone } = schedule;
   const ms = naiveDatetimeToUtcMs(runAt, timezone);
   return !Number.isNaN(ms) && !runAt.endsWith("Z") && ms > Date.now();

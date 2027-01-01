@@ -344,6 +344,12 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
     expect((await run({ schedule: TIMED })).error).toMatch(/none is present/);
     expect((await run({ schedule: { ...TIMED, runAt: "2001-01-01T10:00" } }, { chat: true })).error).toMatch(/over or does not exist/);
     expect((await run({ schedule: { ...TIMED, runAt: "2099-02-30T10:00" } }, { chat: true })).error).toMatch(/over or does not exist/);
+    const selection = {
+      frequency: "weekly", interval: 1, weekdays: [1], dayOfMonth: 1, monthlyMode: "date", nthWeek: 1,
+      monthlyWeekday: 1, quarterAnchor: "start", yearlyMonth: 1, hour: 9, minute: 0,
+    };
+    const weekly = { kind: "recurring", timezone: "Nowhere/None", selection };
+    expect((await run({ schedule: weekly }, { chat: true })).error).toMatch(/over or does not exist/);
     expect((await run({ schedule: { kind: "scheduled" } }, { chat: true })).error).toMatch(/cannot|not a schedule/);
     expect(inserts).toBe(0);
     const { START_AT_INVALID } = await import("../later-start");

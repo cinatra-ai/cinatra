@@ -240,12 +240,15 @@ export async function handleScheduleProposalRender(
     });
     if (!proposed.ok && proposed.reason === "needs_inputs") {
       // Facts for the assistant, no words for the person (cinatra#7454).
-      const widget = mcpRequestContextStorage.getStore()?.delegatedActor?.delegation === "public_site_widget";
+      // A caller outside a conversation has nobody to confirm, so its start takes no `schedule`.
+      const place = mcpRequestContextStorage.getStore()?.delegatedActor?.delegation;
+      const widget = place === "public_site_widget";
+      const alsoPass = widget || place === "chat" ? ["inputParams", "schedule"] : ["inputParams"];
       const facts = {
         reason: proposed.reason,
         openInputs: proposed.open,
         scheduled: false,
-        start: { tool: widget ? "agent_named_start" : "agent_run", ...proposed.agent, alsoPass: ["inputParams", "schedule"] },
+        start: { tool: widget ? "agent_named_start" : "agent_run", ...proposed.agent, alsoPass },
       };
       console.warn(`${SCHEDULE_PROPOSAL_REFUSAL_LOG_PREFIX} stage=${proposed.reason}`);
       return { content: [{ type: "text", text: JSON.stringify(facts) }], structuredContent: facts };
