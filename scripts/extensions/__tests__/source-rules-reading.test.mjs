@@ -51,6 +51,15 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a timer whose function has a type that holds a text", 'setTimeout(done as Handlers["done"], 1);\nexport const a = "process.env";'],
     ["a text beside a socket's time limit written as a number", 'socket.setTimeout(5000);\nexport const a = "process.env";'],
     ["a text beside a socket's time limit that is counted", 'socket.setTimeout(seconds * 1000);\nexport const a = "process.env";'],
+    ["a text beside a timer called after a comma, as compiled code calls it", '(0, node_timers_1.setTimeout)(done, 100);\nexport const a = "process.env";'],
+    ["a text beside a timer read under a key with a type", 'timers["setTimeout" as const](done, 1);\nexport const a = "process.env";'],
+    ["a text beside a time limit made a number", 'socket.setTimeout(+limit);\nexport const a = "process.env";'],
+    ["a text beside a timer given a member of the class above", 'class A extends B { m() { setTimeout(super.tick, 1); } }\nexport const a = "process.env";'],
+    ["a text beside a timer given a bound function", 'setTimeout(this.tick.bind(this), 1);\nexport const a = "process.env";'],
+    ["a text beside a timer that chooses between two functions", 'setTimeout(ready ? done : fail, 1);\nexport const a = "process.env";'],
+    ["a text beside a timer given one of two functions", 'setTimeout(onDone ?? noop, 1);\nexport const a = "process.env";'],
+    ["a text beside a timer given a function that it keeps", 'setTimeout((pending = resolve), 1);\nexport const a = "process.env";'],
+    ["a text beside a timer given nothing", 'setTimeout(null);\nsetTimeout(void 0);\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
   });
@@ -75,6 +84,7 @@ describe("a use that is written another way is found", () => {
     ["a blank before the bracket of require", 'const a = require ("@/a");'],
     ["a module name in a template without a value", "const a = await import(`@/a`);"],
     ["a module name with a type", 'const a = require("@/a" as const);'],
+    ["a loader read under a key with a type", 'module["require" as const]("@/a");'],
     ["a second argument", 'const a = await import("@/a", { with: {} });'],
     ["brackets around the module name", 'const a = require(("@/a"));'],
   ])("the module of %s", (_, code) => {
@@ -133,6 +143,11 @@ describe("what the start file exports from", () => {
     ["an import by require that the file then exports", 'import register = require("./boot");\nexport { register };'],
     ["an import by require that is exported at once", 'export import boot = require("./boot");'],
     ["an import by require given out as the whole module", 'import boot = require("./boot");\nexport = boot;'],
+    ["a member of an import exported as the default", 'import * as boot from "./boot";\nexport default boot.default;'],
+    ["a member of an import under a key", 'import * as boot from "./boot";\nexport = boot["register"];'],
+    ["an import given a name that is exported", 'import boot from "./boot";\nexport const register = boot;'],
+    ["a member of an import given a name first", 'import * as boot from "./boot";\nconst register = boot.register;\nexport { register };'],
+    ["a member taken out of an import", 'import * as boot from "./boot";\nexport const { register } = boot;'],
     ["a re-export that a running file writes", 'await writeFile(target, \'export { register } from "./boot";\');\nawait import(target);'],
     ["a re-export of all under a name in a running file", 'export * as life from "./boot";\neval(source);'],
   ])("is read: %s", (_, entry) => {
@@ -148,6 +163,7 @@ describe("what the start file exports from", () => {
 
   it.each([
     ["an import that is not exported", 'import { a } from "./boot";\na();'],
+    ["what a call of an import returns", 'import { a } from "./boot";\nexport const value = a();'],
     ["a type that is imported and then exported", 'import type { T } from "./boot";\nexport type { T };'],
     ["a type imported by require and then exported", 'import type T = require("./boot");\nexport type { T };'],
   ])("stays unread: %s", (_, entry) => {
@@ -211,6 +227,9 @@ describe("a text that is run is not only shown", () => {
     ["a timer given texts that a function builds", 'window.setTimeout(keys.map((key) => `process.env[${key}]`).join(), 0);', ENV],
     ["a timer given what a call builds", 'setTimeout(build(), 1);\nexport const a = "process.env";', ENV],
     ["a timer given a text that is joined", 'setTimeout("run(" + name, 1);\nexport const a = "process.env";', ENV],
+    ["a timer that chooses between a function and a text", 'setTimeout(ready ? done : "process.env.A", 1);', ENV],
+    ["a timer given a function or else a text", 'setTimeout(done ?? "process.env.A", 1);', ENV],
+    ["a timer given what is made of a name", 'setTimeout(script.trim(), 1);\nexport const a = "process.env";', ENV],
     ["a timer called through call", 'setTimeout.call(window, "process.env.A", 1);', ENV],
     ["a timer bound to its text", 'window.setTimeout.bind(window, "process.env.A", 1)();', ENV],
     ["a timer given its text through apply", 'setTimeout.apply(window, ["process.env.A", 1]);', ENV],

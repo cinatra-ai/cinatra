@@ -53,8 +53,8 @@ function lastName(ts, node) {
   const inner = unwrapped(ts, node);
   if (ts.isIdentifier(inner)) return inner.text;
   if (ts.isPropertyAccessExpression(inner)) return inner.name.text.replace(/^#/, "");
-  if (ts.isElementAccessExpression(inner) && ts.isStringLiteralLike(inner.argumentExpression)) return inner.argumentExpression.text;
-  return null;
+  const key = ts.isElementAccessExpression(inner) ? unwrapped(ts, inner.argumentExpression) : null;
+  return key && ts.isStringLiteralLike(key) ? key.text : null;
 }
 
 /** A text of the code: a string, a piece of a template, a pattern, or the text between tags. */
@@ -73,26 +73,37 @@ function walk(ts, roots, visit) {
   }
 }
 
-/** Operators whose result is a number. */
-const countedBy = (ts) => [ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken, ts.SyntaxKind.MinusToken];
-
-/** What by its look is no text to run: a function, a number, or a name or member (`done`, `this.tick`). */
+/** What by its look is no text to run: a function, a number, a name or member (`done`, `this.tick`), a `bind` of one, or a choice between these. */
 function isNoText(ts, node) {
-  let at = unwrapped(ts, node);
-  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isNumericLiteral(at)) return true;
-  if (ts.isBinaryExpression(at)) return countedBy(ts).includes(at.operatorToken.kind);
-  while (ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at)) at = unwrapped(ts, at.expression);
-  return ts.isIdentifier(at) || at.kind === ts.SyntaxKind.ThisKeyword;
+  const at = unwrapped(ts, node);
+  const kind = ts.SyntaxKind;
+  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isNumericLiteral(at) || ts.isIdentifier(at)) return true;
+  if (ts.isPrefixUnaryExpression(at) || ts.isPostfixUnaryExpression(at) || ts.isVoidExpression(at) || ts.isMetaProperty(at)) return true;
+  if ([kind.ThisKeyword, kind.SuperKeyword, kind.NullKeyword, kind.TrueKeyword, kind.FalseKeyword].includes(at.kind)) return true;
+  if (ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at)) return isNoText(ts, at.expression);
+  if (ts.isConditionalExpression(at)) return isNoText(ts, at.whenTrue) && isNoText(ts, at.whenFalse);
+  if (ts.isCallExpression(at)) return lastName(ts, at.expression) === "bind" && isNoText(ts, at.expression);
+  if (!ts.isBinaryExpression(at)) return false;
+  const operator = at.operatorToken.kind;
+  if (operator === kind.EqualsToken) return isNoText(ts, at.right);
+  if ([kind.QuestionQuestionToken, kind.BarBarToken, kind.AmpersandAmpersandToken].includes(operator)) return isNoText(ts, at.left) && isNoText(ts, at.right);
+  // These give a number; `+` may join texts.
+  return [kind.AsteriskToken, kind.AsteriskAsteriskToken, kind.SlashToken, kind.PercentToken, kind.MinusToken].includes(operator);
 }
 
-/** Whether `node`, the name of a timer, is what is called right there (`f(…)`, `a.f(…)`, `a["f"](…)`), or stands in a type. */
+/** Whether `node`, the name of a timer, is what is called right there (`f(…)`, `a.f(…)`, `(0, a["f"])(…)`), or stands in a type. */
 function calledOrTyped(ts, node) {
   let at = node;
+  const isLastAfterComma = () => ts.isBinaryExpression(at.parent) && at.parent.operatorToken.kind === ts.SyntaxKind.CommaToken && at.parent.right === at;
+  const outward = () => {
+    while (isWrapper(ts, at.parent) || isLastAfterComma()) at = at.parent;
+  };
+  outward();
   const owner = at.parent;
   if ((ts.isPropertyAccessExpression(owner) && owner.name === at) || (ts.isElementAccessExpression(owner) && owner.argumentExpression === at)) at = owner;
   while (ts.isQualifiedName(at.parent)) at = at.parent;
   if (ts.isTypeQueryNode(at.parent)) return true;
-  while (isWrapper(ts, at.parent)) at = at.parent;
+  outward();
   return ts.isCallExpression(at.parent) && at.parent.expression === at;
 }
 
@@ -129,10 +140,27 @@ function requiredName(ts, node) {
   return name && ts.isStringLiteralLike(name) ? name.text : null;
 }
 
-/** The names that `import … from "./…"` and `import … = require("./…")` bind, without those of types, each with its module name. */
+/** The module of the import that `node` is, or reads a member of: `a`, `a.b`, `a["b"]`. */
+function importOf(ts, bound, node) {
+  let at = unwrapped(ts, node);
+  while (ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at)) at = unwrapped(ts, at.expression);
+  return ts.isIdentifier(at) ? bound.get(at.text) : undefined;
+}
+
+/** The names that a declaration of variables binds: `a`, or those taken out of it (`{ a, b }`). */
+const namesOf = (ts, name) => (ts.isIdentifier(name) ? [name.text] : name.elements.filter((e) => ts.isBindingElement(e) && ts.isIdentifier(e.name)).map((e) => e.name.text));
+
+/**
+ * The names that `import … from "./…"` and `import … = require("./…")` bind, without those of types,
+ * each with its module name, and the names given at the top of the file to one of these or to a member.
+ */
 function relativeImports(ts, sf) {
   const bound = new Map();
   for (const statement of sf.statements) {
+    for (const declaration of ts.isVariableStatement(statement) ? statement.declarationList.declarations : []) {
+      const from = declaration.initializer && importOf(ts, bound, declaration.initializer);
+      if (from !== undefined) for (const name of namesOf(ts, declaration.name)) bound.set(name, from);
+    }
     const required = requiredName(ts, statement);
     if (required !== null && RELATIVE_RE.test(required)) bound.set(statement.name.text, required);
     if (!ts.isImportDeclaration(statement) || !RELATIVE_RE.test(statement.moduleSpecifier.text ?? "")) continue;
@@ -164,12 +192,18 @@ function readTree(ts, sf, code) {
     if (from !== undefined && RELATIVE_RE.test(from)) reexports.push(from);
   };
 
+  const isExported = (node) => (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+
   walk(ts, [sf], (node) => {
     if (ts.isImportDeclaration(node)) moduleName(node.moduleSpecifier);
     else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
       moduleName(node.moduleReference.expression);
       // `export import a = require("./…")`
-      if ((ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) reexport(requiredName(ts, node) ?? undefined);
+      if (isExported(node)) reexport(requiredName(ts, node) ?? undefined);
+    }
+    // `export const a = b` of an import.
+    else if (ts.isVariableStatement(node) && isExported(node)) {
+      for (const declaration of node.declarationList.declarations) for (const name of namesOf(ts, declaration.name)) reexport(imported.get(name));
     }
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) moduleName(node.argument.literal);
     else if (ts.isExportDeclaration(node)) {
@@ -180,7 +214,7 @@ function readTree(ts, sf, code) {
         if (node.moduleSpecifier) reexport(node.moduleSpecifier.text);
         else for (const e of named ?? []) if (!e.isTypeOnly) reexport(imported.get((e.propertyName ?? e.name).text));
       }
-    } else if (ts.isExportAssignment(node) && ts.isIdentifier(unwrapped(ts, node.expression))) reexport(imported.get(unwrapped(ts, node.expression).text));
+    } else if (ts.isExportAssignment(node)) reexport(importOf(ts, imported, node.expression));
     else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const args = node.arguments ?? [];
       const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
