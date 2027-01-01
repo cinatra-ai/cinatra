@@ -344,6 +344,11 @@ export async function authorArtifact(
     }
   }
 
+  // Inside a run, the result belongs to whom the run belongs (cinatra#7632).
+  const ofRun = input.runId
+    ? await (await import("./run-artifact-materializer")).resolveRunScopeOwnership({ runId: input.runId, orgId: input.orgId })
+    : null;
+
   // Open a recursion-ledger step. Cycle / depth-cap-exceeded ⇒ refuse
   // before any artifact write.
   const ledger: RecordAuthoringInvocationResult = recordAuthoringInvocation({
@@ -375,8 +380,9 @@ export async function authorArtifact(
       // installed artifact type the lookup found in `listArtifacts()`).
       objectType: def.type,
       createdBy: input.actor.principalId ?? null,
-      ownerLevel: "organization",
-      ownerId: input.orgId,
+      ownerLevel: ofRun?.ownerLevel ?? "organization",
+      ownerId: ofRun?.ownerId ?? input.orgId,
+      ...(ofRun ? { visibility: ofRun.visibility, runScopeProjectId: ofRun.projectId } : {}),
       title: input.title,
       declaredMime: input.declaredMime,
       originKind: "agent_generated",

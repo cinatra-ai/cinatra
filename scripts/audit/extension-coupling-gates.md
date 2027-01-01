@@ -631,12 +631,15 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `flow.compile-refused` (cinatra#7704) names what the compile of an
      installation refuses about the shape and the steps of the flow: the shape of
      the document (`flowShapeErrors`), another form of the passthrough path, no end
-     step, a wait for a trigger and an `InputMessageNode` without outputs. The
+     step, a wait for a trigger and an `InputMessageNode` without outputs; and
+     what it refuses about the steps that file an artifact or save a list
+     (`artifactStepRefusals`: `artifact_materialize`, `list_bind`, the list form of
+     `objects_save_many`, and a passthrough `data.tool` that is no literal text). The
      compiler calls these functions (`compileOasAgentJson`,
      `packages/agents/src/oas-compiler.ts`); it asks them one after another, and the
      check lists every one once the shape passes. A submission and the check of a
-     repository refuse by this rule, by the five above and by every rule named below
-     (cinatra#7019). No installation refuses by them; it does not run them and refuses
+     repository refuse by this rule, by the five above and by the rules named below
+     (cinatra#7019), except where the text of a rule says that it warns. No installation refuses by them; it does not run them and refuses
      by itself. The other refusals of the compile are
      not read. The same
      reading compares `cinatra.llmRequirements` with the flow (cinatra#7022):

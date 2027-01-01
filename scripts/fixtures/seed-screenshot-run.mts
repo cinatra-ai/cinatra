@@ -22,9 +22,10 @@ try {
   await queue.waitUntilReady();
   const runId = randomUUID();
   await db.query(`INSERT INTO "${schema}".agent_runs
-    (id, template_id, run_by, status, input_params, source_type, package_version, ag_ui_enabled, org_id)
-    VALUES ($1,$2,$3,'queued',$4,'agent_builder',$5,true,$6)`,
-  [runId, template[0].id, values.user, JSON.stringify({ capture_url: values.url }), template[0].package_version, values.org]);
+    (id, template_id, run_by, status, input_params, source_type, package_version, ag_ui_enabled, org_id, obo_ceiling)
+    VALUES ($1,$2,$3,'queued',$4,'agent_builder',$5,true,$6,$7)`,
+  [runId, template[0].id, values.user, JSON.stringify({ capture_url: values.url }), template[0].package_version, values.org,
+    JSON.stringify([{ tier: "organization", id: values.org }])]);
   await queue.add("agent-builder-execution", {
     runId, __actorContext: {
       principalType: "HumanUser", principalId: values.user, organizationId: values.org,
