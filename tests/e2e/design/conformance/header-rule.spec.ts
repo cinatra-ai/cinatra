@@ -408,3 +408,112 @@ test("the computed dark section-rule contrast matches the light reading", async 
   expect(parseCssColor(readings[1].ink)).not.toEqual(parseCssColor(readings[0].ink));
   expect(readings[1].ratio, JSON.stringify(readings)).toBeGreaterThanOrEqual(readings[0].ratio - PARITY_TOLERANCE);
 });
+
+test.describe("scope and Agents tabs", () => {
+  async function openRows(page: Page, width: number) {
+    await page.setViewportSize({ width, height: 900 });
+    await visitInTheme(page, "light");
+    const agentsTab = page.getByTestId("fixture-scope-agents-tab");
+    const settingsTab = page.getByTestId("fixture-scope-settings-tab");
+    const scope = settingsTab.getByRole("tablist");
+    const scroller = settingsTab.locator(".overflow-x-auto");
+    const settings = scope.getByRole("tab", { name: "Settings", selected: true });
+    const inside = async (tab: typeof settings) => {
+      const bounds = await scroller.boundingBox();
+      const rect = await tab.boundingBox();
+      return !!bounds && !!rect && rect.x >= bounds.x - 1 &&
+        rect.x + rect.width <= bounds.x + bounds.width + 1;
+    };
+    const leftOf = (list: import("@playwright/test").Locator) => list.evaluate(el => el.getBoundingClientRect().left);
+    const aligned = async () =>
+      (await leftOf(agentsTab.getByRole("tablist").first())) ===
+      (await leftOf(agentsTab.locator('[data-slot="agents-tab-nav"]').getByRole("tablist")));
+    return { scope, scroller, settings, inside, aligned };
+  }
+
+  const pageOverflow = (page: Page) =>
+    page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+  test("at 360px the row contains the selection and follows keyboard focus", async ({ page }) => {
+    const { scope, settings, inside, aligned } = await openRows(page, 360);
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
+
+    const first = scope.getByRole("tab", { name: "Dashboards" });
+    await expect.poll(() => inside(settings)).toBe(true);
+    await settings.press("Home");
+    await expect(first).toBeFocused();
+    await expect.poll(() => inside(first)).toBe(true);
+    await expect.poll(aligned).toBe(true);
+  });
+
+  test("in the retro look the row leaves room for the focus ring at both ends", async ({ page }) => {
+    const { scope, scroller } = await openRows(page, 360);
+    // The retro look takes the padding off the list; its ring is 2px wide.
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "retro"));
+    for (const name of ["Dashboards", "Settings"]) {
+      const tab = scope.getByRole("tab", { name });
+      await tab.focus();
+      await expect
+        .poll(async () => {
+          const area = (await scroller.boundingBox())!;
+          const box = (await tab.boundingBox())!;
+          return Math.min(box.x - area.x, area.x + area.width - (box.x + box.width));
+        })
+        .toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  test("a window that narrows keeps the chosen tab inside the row", async ({ page }) => {
+    const { scroller, settings, inside } = await openRows(page, 1280);
+    await page.setViewportSize({ width: 360, height: 900 });
+    await expect.poll(() => scroller.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+    await expect.poll(() => inside(settings)).toBe(true);
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
+  });
+
+  test("a row that narrows step by step keeps the chosen tab inside it", async ({ page }) => {
+    const { scroller, settings, inside } = await openRows(page, 1280);
+    const stepsLeft = await scroller.evaluate(el => new Promise<number>(done => {
+      const section = el.closest<HTMLElement>("[data-testid]")!;
+      const widths = [340, 320, 300, 280, 260, 240, 220];
+      // Each next width comes after a report of the size and before the next
+      // frame, as while a window edge is dragged. This observer is newer than
+      // the row's own, so the row has placed its tab when the width changes.
+      const observer = new ResizeObserver(() => {
+        const next = widths.shift();
+        if (next) setTimeout(() => { section.style.width = `${next}px`; }, 0);
+        else {
+          observer.disconnect();
+          requestAnimationFrame(() => requestAnimationFrame(() => done(widths.length)));
+        }
+      });
+      observer.observe(el);
+    }));
+    // Every step of the width was taken.
+    expect(stepsLeft).toBe(0);
+    await expect.poll(() => inside(settings)).toBe(true);
+  });
+
+  test("a row moved away from the chosen tab stays there when the window narrows again", async ({ page }) => {
+    const { scroller } = await openRows(page, 360);
+    await expect.poll(() => scroller.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+    // The scroll event is what tells the row that it was moved, so wait for it.
+    await scroller.evaluate(el => new Promise<void>(done => {
+      el.addEventListener("scroll", () => done(), { once: true });
+      el.scrollLeft = 0;
+    }));
+    await page.setViewportSize({ width: 340, height: 900 });
+    // Two frames: the new size is reported after layout and before paint.
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    expect(await scroller.evaluate(el => el.scrollLeft)).toBe(0);
+  });
+
+  test("at 1280px the lists align without horizontal scrolling", async ({ page }) => {
+    const { scroller, aligned } = await openRows(page, 1280);
+    // The area that scrolls reaches no further right than the place of the row,
+    // so a page with no side room stays as wide as the window.
+    expect(await scroller.evaluate(el => el.getBoundingClientRect().right - el.parentElement!.getBoundingClientRect().right)).toBeLessThanOrEqual(0);
+    expect(await aligned()).toBe(true);
+    expect(await scroller.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  });
+});

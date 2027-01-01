@@ -15,7 +15,7 @@ import { readInstalledExtensionsByPackageNames } from "@cinatra-ai/extensions/ca
 import { makeScopedManifestLookup } from "@cinatra-ai/extensions/dependency-closure";
 import { parseManifestDependencyEdges, versionConstraintToRange } from "@cinatra-ai/extensions/manifest-dependencies";
 import { isSdkAbiRangeSatisfied, SDK_EXTENSIONS_ABI_VERSION } from "@cinatra-ai/sdk-extensions";
-import { builtInRules, checkExtensionFiles, loadTypeScriptParser } from "../../extensions/check/src/index.mjs";
+import { builtInRules, checkExtensionFiles, loadTypeScriptParser, RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION } from "../../extensions/check/src/index.mjs";
 import { OAS_RUNTIME_014_EXEMPTIONS } from "../../../scripts/extensions/platform-supplied-flow-inputs.mjs";
 import { LLM_PROVIDERS } from "./llm-provider-policy";
 import { readZipBytes } from "./zip-helpers";
@@ -41,6 +41,8 @@ type Manifest = { cinatra?: { kind?: unknown; sdkAbiRange?: unknown } | null };
 type Finding = { rule: string; severity?: string; file: string; detail: string };
 
 const WARNINGS = new Set(["warning", "advisory", "info"]);
+// The import refuses nothing by these, so its answer does not call them errors (cinatra#7019).
+const ONLY_BEFORE_AN_INSTALLATION = new Set<string>(RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION);
 const textOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export async function checkImportedArchive(zipBase64: string): Promise<ImportCheck> {
@@ -84,7 +86,7 @@ function checkFiles(files: Map<string, Buffer>, kind: unknown): ImportCheck {
       ...(answer.endedEarly ? { state: "incomplete" } : { state: "checked", checkedAs: typeof kind === "string" ? kind : kind == null ? "agent" : JSON.stringify(kind) }),
       findings: answer.findings.map(({ rule, severity, file, detail }) => ({
         rule,
-        severity: WARNINGS.has(severity ?? "") ? "warning" : "error",
+        severity: WARNINGS.has(severity ?? "") || ONLY_BEFORE_AN_INSTALLATION.has(rule) ? "warning" : "error",
         file,
         message: detail,
       })),

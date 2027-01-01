@@ -83,6 +83,18 @@ export const RULES_BY_PART = Object.freeze({
 });
 
 /**
+ * The rules that refuse only in the check of a repository and at a submission (cinatra#7019). An installation
+ * does not run them, and the answer of an import of an agent file gives them as warnings, since it refuses
+ * nothing by them.
+ */
+export const RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION = Object.freeze([
+  ...RULES_BY_PART.agentFlow,
+  "manifest.kind-retired",
+  "manifest.dependency-kind-retired",
+  "manifest.agent-llm-requirements-malformed",
+]);
+
+/**
  * The rules that a submission does not report, each group with its reason. This is the one list of
  * them: `checkExtensionFiles` reports what every other rule finds.
  */
