@@ -305,6 +305,7 @@ export function MarketplaceListingCardInstallFace({
       // (cinatra#985 testid-contract.json). The idle face keeps
       // `extension-listing-card` — exactly one face is ever mounted, so the two
       // roots never coexist for one extension.
+      data-conformance-id="extension-install-panel"
       data-testid="extension-install-panel"
       data-kind={card.kindSlug}
       data-accent={accentColor}
