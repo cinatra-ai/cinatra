@@ -9,15 +9,20 @@
 //     run + template deserializers).
 //   - deserializeRun: agent_runs row -> AgentRunRecord mapper.
 //   - deriveRunOboCeilingJson: persist-at-dispatch OBO scope-ceiling derivation.
+//   - decideRunOwner: whom a new run belongs to, and its second limit.
 // The only edge back to store.ts is the TYPE-ONLY `AgentRunRecord` import
 // (fully erased at runtime — no runtime import cycle; store.ts imports the three
 // values one-directionally).
 // ---------------------------------------------------------------------------
 import { restoreGateSchema, storeGateSchema } from "./gate-keys-not-from-run-inputs";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { McpRequestContext } from "@cinatra-ai/mcp-server";
 import {
   deriveOboCeilingChain,
+  deriveRunOwner,
+  readRunStartPlace,
+  NO_RUN_OWNER,
+  type RunOwner,
   parseOboCeilingChain,
   composeOboCeilingChain,
   OboCeilingCompositionError,
@@ -372,6 +377,72 @@ export async function deriveRunOboCeilingJson(input: {
     return JSON.stringify(composed.chain);
   }
   return JSON.stringify(childChain);
+}
+
+/**
+ * Whom a new run belongs to, and its second limit (cinatra#7661). Both run
+ * creators in ./store write the answer with the run; the database refuses a
+ * later change.
+ *
+ * A run that another run starts takes the four values of that run as they are,
+ * empty ones too. Every other run gets them from its start place and the place
+ * the agent is installed for: the one its install kept, else the owner of its
+ * template.
+ */
+export async function decideRunOwner(input: {
+  templateId: string;
+  orgId: string;
+  launchScopeAnchor?: unknown;
+  startedByRunId?: string | null;
+  parentRunId?: string | null;
+}): Promise<RunOwner> {
+  const startPlace = readRunStartPlace(input.launchScopeAnchor);
+  if (!startPlace) return NO_RUN_OWNER;
+  const starterRunId = input.startedByRunId ?? input.parentRunId ?? null;
+  if (starterRunId !== null) {
+    const [starter] = await db
+      .select({
+        ownerLevel: agentRuns.ownerLevel,
+        ownerId: agentRuns.ownerId,
+        limitLevel: agentRuns.limitLevel,
+        limitId: agentRuns.limitId,
+      })
+      .from(agentRuns)
+      .where(and(eq(agentRuns.id, starterRunId), eq(agentRuns.orgId, input.orgId)))
+      .limit(1);
+    return (starter as RunOwner | undefined) ?? NO_RUN_OWNER;
+  }
+  // A team and a project name their own organization; a personal area counts in the organization of the run.
+  const schemaName = process.env.SUPABASE_SCHEMA?.trim() || "cinatra";
+  const startOrgId =
+    startPlace.level === "team"
+      ? sql<string | null>`(SELECT "organizationId" FROM public."team" WHERE id = ${startPlace.id})`
+      : startPlace.level === "project"
+        ? sql<string | null>`(SELECT organization_id FROM ${sql.identifier(schemaName)}."projects" WHERE id = ${startPlace.id})`
+        : sql<string | null>`${startPlace.level === "organization" ? startPlace.id : input.orgId}::text`;
+  const [template] = await db
+    .select({
+      installedFor: agentTemplates.installedFor,
+      ownerLevel: agentTemplates.ownerLevel,
+      ownerId: agentTemplates.ownerId,
+      orgId: agentTemplates.orgId,
+      startOrgId,
+    })
+    .from(agentTemplates)
+    .where(eq(agentTemplates.id, input.templateId))
+    .limit(1);
+  if (!template) return NO_RUN_OWNER;
+  const installedOrgId = template.orgId ?? input.orgId;
+  const ownerLevel = template.ownerLevel ?? "organization";
+  return deriveRunOwner({
+    installedFor: template.installedFor ?? {
+      level: ownerLevel,
+      id: template.ownerId || (ownerLevel === "organization" ? installedOrgId : null),
+    },
+    installedOrgId,
+    startPlace,
+    startOrgId: template.startOrgId,
+  });
 }
 
 const OWNER_AXIS_TIERS: ReadonlySet<OboCeiling["tier"]> = new Set([

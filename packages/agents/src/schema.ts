@@ -494,6 +494,14 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // assignmentScopeSnapshot above (which scopes assignments, not addresses).
   // Migration: src/lib/drizzle-store.ts entry + core__0102.
   launchScopeAnchor: jsonb("launch_scope_anchor"),
+  // Whom the run belongs to, and its second limit (cinatra#7661), decided once
+  // when the run is created (decideRunOwner); a trigger refuses a change. All four
+  // NULL: no stored owner. limit_level is `workspace_admins` (no id) or `team`.
+  // DDL: agentRunOwnerSchemaQueries + core__0172.
+  ownerLevel: text("owner_level"),
+  ownerId: text("owner_id"),
+  limitLevel: text("limit_level"),
+  limitId: text("limit_id"),
   // WHAT STARTED THIS RUN (cinatra#3450, epic #3248): the producer key the
   // launch fence received, from the inventory `RUN_PRODUCERS` records. Written
   // ONCE at creation by the one creation entry every product road goes

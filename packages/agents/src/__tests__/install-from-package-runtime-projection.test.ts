@@ -49,6 +49,13 @@ const EDGES = [
     requirement: "optional",
   },
   {
+    packageName: "@example/host-given-connector",
+    kind: "connector",
+    edgeType: "peer",
+    versionConstraint: { kind: "semver-range", range: "^1.0.0" },
+    requirement: "required",
+  },
+  {
     packageName: "@cinatra-ai/sub-agent",
     kind: "agent",
     edgeType: "runtime",
@@ -67,6 +74,8 @@ const EDGES = [
 const EXPECTED_CONNECTOR = {
   "@example/site-connector": { range: "^1.0.0", requirement: "required" },
   "@example/contact-source-connector": { range: "^2.0.0", requirement: "optional" },
+  // A peer edge is never a presence requirement, so the start does not require it.
+  "@example/host-given-connector": { range: "^1.0.0", requirement: "optional" },
 };
 // cinatra#1058: REQUIRED agent edges project as a bare range string; OPTIONAL
 // agent edges now project as `{ range, requirement: "optional" }` so the
