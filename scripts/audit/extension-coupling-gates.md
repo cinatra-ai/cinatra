@@ -2120,8 +2120,9 @@ the run cannot be told from the syntax tree. A file can run a text when it
   `node-pty`, `vm2` or `isolated-vm`, also of a path below one of them (a file
   that a package writes can then be loaded);
 - writes a text with a flag by which node runs a text (`-e`, `-p`, `-pe`,
-  `--eval`, `--print`), or with the address of a script (`data:` with a text or
-  application type, or with the type in a value).
+  `--eval`, `--print`), or with the address of a script: `data:` before a text or
+  application type; or `data:` at the start of a text or after a flag, with the
+  type put in behind it by a value or a `+`, followed by `,`, `;` or nothing.
 
 **What they read**
 
@@ -2142,9 +2143,10 @@ the run cannot be told from the syntax tree. A file can run a text when it
 - **What the start file exports from:** `export * from "./…"`,
   `export * as name from "./…"` and `export { … } from "./…"`, and an import of a
   relative file, also `import a = require("./…")`, `require("./…")` and
-  `await import("./…")`, that the start file then exports at its top, whole or a member of it (`export { a }`, `export default a.b`,
-  `export = a`, `export const c = a`, `export import c = a.b`), also after giving
-  it another name at the top of the file. A re-export of types only is not followed. In a start file
+  `await import("./…")`, that the start file then exports at its top, whole or a
+  member of it (`export { a }`, `export default a.b`, `export = a`,
+  `export const c = a`, `export import c = a.b`), also after giving it another
+  name at the top of the file. A re-export of types only is not followed. In a start file
   that can run a text the pattern `LOCAL_REEXPORT_RE` reads too, as before.
 - **The start file:** the file that the loader takes (`declaredServerEntry`):
   the target of the `exports` key that `cinatra.serverEntry` names, from a map of

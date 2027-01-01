@@ -78,6 +78,11 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a time limit multiplied in place and then added", 'socket.setTimeout((ms *= 2) + 10);\nexport const a = "process.env";'],
     ["a text beside a time limit set in place and then added", 'socket.setTimeout((ms = 500) + 10);\nexport const a = "process.env";'],
     ["a text beside a time limit added to a truth value", 'socket.setTimeout(true + 500);\nexport const a = "process.env";'],
+    ["a text beside a prefix that a line is checked for", 'export const parse = (line) => line.startsWith("data:");\nexport const a = "process.env";'],
+    ["a text beside a line of an event stream written with a template", 'res.write(`data: ${JSON.stringify(x)}\\n\\n`);\nexport const a = "process.env";'],
+    ["a text beside a line of an event stream joined from texts", 'res.write("data: " + JSON.stringify(x) + "\\n\\n");\nexport const a = "process.env";'],
+    ["a text beside a label for data that is joined", 'export const label = "Input data: " + value + ", done";\nexport const a = "process.env";'],
+    ["a text beside a time limit chosen by a comparison", 'socket.setTimeout(((retry > 0 && 1000) || 500) + 10);\nexport const a = "process.env";'],
     ["a text beside a timer given the function that stays or is set", 'setTimeout((handler ??= fallback), 0);\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
@@ -299,6 +304,10 @@ describe("a text that is run is not only shown", () => {
     ["a script address with a blank before its type", "await import(`data: text/javascript,export default process.env.A`);", ENV],
     ["a script address after the sign of a flag", 'register("--import=data:" + rest);\nexport const a = "process.env";', ENV],
     ["a script address that a text starts with", 'register(" data:" + rest);\nexport const a = "process.env";', ENV],
+    ["a script address after a flag and a blank", "execSync(`node --import data:${mime},process.env.A app.js`);", ENV],
+    ["a script address joined behind a flag and a blank", 'execSync("node --import data:" + mime + ",1");\nexport const a = "process.env";', ENV],
+    ["a script address whose type is joined, before its parameter", 'register("data:" + mime + ";base64," + body);\nexport const a = "process.env";', ENV],
+    ["a script address put in behind a value of a template", "register(`${flag} --import=data:${mime},1`);\nexport const a = 'process.env';", ENV],
   ])("%s", (_, code, read) => {
     expect(found(code)).toEqual(read);
   });

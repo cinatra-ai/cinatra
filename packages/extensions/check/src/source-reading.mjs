@@ -19,8 +19,9 @@ const RUNNER_MODULE_RE = /^(?:(?:node:)?(?:child_process|vm|worker_threads|modul
 // or writes a text with a flag by which node runs a text, or with the address of a script. It also can
 // when it loads a module whose name is not written out.
 const RUN_FLAG_RE = /(?:^|[\s"'])(?:-e|-p|-pe|--eval|--print)(?=$|[\s="'])/;
-// The second form is an address whose type is put in behind it.
-const SCRIPT_ADDRESS_RE = /(?<![a-z0-9+.-])data:\s*(?:text\/|application\/)|(?:^\s*|[="'])data:\s*$/i;
+const SCRIPT_ADDRESS_RE = /(?<![a-z0-9+.-])data:\s*(?:text\/|application\/)/i;
+// The start of an address whose type is put in behind it: at the start of a text, or after a flag.
+const ADDRESS_START_RE = /(?:^\s*|[="']|--[a-z-]+\s+)data:\s*$/i;
 
 // A pattern can end in a text in quotes only right after one of these.
 const MODULE_ANCHOR_RE = /(?:from|import|(?:require|import)\()$/;
@@ -61,6 +62,34 @@ function lastName(ts, node) {
 /** A text of the code: a string, a piece of a template, a pattern, or the text between tags. */
 const isText = (ts, node) =>
   ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) || ts.isRegularExpressionLiteral(node) || ts.isJsxText(node);
+
+/**
+ * Whether the text `node` starts a script address whose type is put in behind it, as a value of a
+ * template or joined with `+`: the text written next is the `,` or `;` of an address, or nothing.
+ */
+function startsAddress(ts, node) {
+  if (!ADDRESS_START_RE.test(node.text)) return false;
+  let behind;
+  if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node)) {
+    const spans = ts.isTemplateHead(node) ? node.parent.templateSpans : node.parent.parent.templateSpans;
+    behind = spans[ts.isTemplateHead(node) ? 0 : spans.indexOf(node.parent) + 1].literal.text;
+  } else {
+    const joins = (n) => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken;
+    if (!joins(node.parent)) return false;
+    let top = node.parent;
+    while (joins(top.parent)) top = top.parent;
+    const open = [top];
+    const parts = [];
+    while (open.length > 0) {
+      const part = open.pop();
+      if (joins(part)) open.push(part.right, part.left);
+      else parts.push(part);
+    }
+    const next = parts.slice(parts.indexOf(node) + 1).find((n) => ts.isStringLiteralLike(n) || ts.isTemplateExpression(n));
+    behind = !next ? "" : ts.isTemplateExpression(next) ? next.head.text : next.text;
+  }
+  return behind === "" || /^[,;]/.test(behind);
+}
 
 /** Visits `roots` and every node below them. It keeps a stack of its own: a long chain of calls is deeper than the call stack. */
 function walk(ts, roots, visit) {
@@ -106,6 +135,9 @@ function isNumber(ts, node) {
     kind.AsteriskEqualsToken, kind.AsteriskAsteriskEqualsToken, kind.SlashEqualsToken, kind.PercentEqualsToken, kind.MinusEqualsToken,
     kind.AmpersandEqualsToken, kind.BarEqualsToken, kind.CaretEqualsToken, kind.LessThanLessThanEqualsToken,
     kind.GreaterThanGreaterThanEqualsToken, kind.GreaterThanGreaterThanGreaterThanEqualsToken,
+    // These give a truth value.
+    kind.EqualsEqualsToken, kind.EqualsEqualsEqualsToken, kind.ExclamationEqualsToken, kind.ExclamationEqualsEqualsToken,
+    kind.LessThanToken, kind.GreaterThanToken, kind.LessThanEqualsToken, kind.GreaterThanEqualsToken, kind.InstanceOfKeyword, kind.InKeyword,
   ].includes(operator);
 }
 
@@ -301,7 +333,7 @@ function readTree(ts, sf, code) {
       // A name is a whole text; a flag or an address may stand in a piece of a template.
       const whole = ts.isStringLiteralLike(node);
       if (whole && (RUNNER_NAMES.has(node.text) || RUNNER_MODULE_RE.test(node.text) || (TIMERS.has(node.text) && !calledOrTyped(ts, node)))) runsText = true;
-      if (written && (RUN_FLAG_RE.test(node.text) || SCRIPT_ADDRESS_RE.test(node.text))) runsText = true;
+      if (written && (RUN_FLAG_RE.test(node.text) || SCRIPT_ADDRESS_RE.test(node.text) || startsAddress(ts, node))) runsText = true;
       if (!(ts.isStringLiteral(node) && followsModuleWord(code, start - 1))) shown.push([start, end]);
     }
     return true;
