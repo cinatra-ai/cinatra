@@ -417,7 +417,7 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
         project,
       },
       "packages/extensions/check": {
-        entry: [],
+        entry: ["test-packages/*/register.mjs!"],
         project,
       },
       "packages/agents": {

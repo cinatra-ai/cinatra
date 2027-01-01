@@ -37,3 +37,15 @@ export function builtInRules() {
     Object.entries(VALUES).map(([name, value]) => [name, SETS.includes(name) ? new Set(value) : Array.isArray(value) ? [...value] : value]),
   );
 }
+
+/**
+ * The setup surface a manifest declares (`cinatra.uiSurface`), or null. A
+ * "bundled-react" page is built with the application: a connector that declares
+ * it is refused at an installation from the registry (cinatra#7704).
+ * @param {unknown} manifest
+ * @returns {"schema-config" | "bundled-react" | null}
+ */
+export function declaredUiSurface(manifest) {
+  const surface = /** @type {any} */ (manifest)?.cinatra?.uiSurface;
+  return surface === "schema-config" || surface === "bundled-react" ? surface : null;
+}
