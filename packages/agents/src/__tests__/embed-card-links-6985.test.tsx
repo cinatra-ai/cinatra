@@ -106,6 +106,9 @@ function expectInPlace(link: HTMLElement, href: string) {
   expect(link.getAttribute("rel")).toBeNull();
 }
 
+/** The review slot of a run with no review of an output, as the run API answers it. */
+const NO_REVIEW = { ref: null, awaiting: false, producedReviewPark: false, reviewTaskId: null };
+
 function failedRun(error: string) {
   return (
     <ViewerAdminProvider value>
@@ -116,12 +119,13 @@ function failedRun(error: string) {
         initialMessages={[]}
         agUiEnabled={false}
         surface="chat"
+        initialReviewGate={NO_REVIEW}
       />
     </ViewerAdminProvider>
   );
 }
 
-const readSlot = vi.fn(async () => ({ ref: null, awaiting: false }));
+const readSlot = vi.fn(async () => NO_REVIEW);
 
 /** "Review approval" as it stands once the review slot has answered. */
 async function reviewApprovalLink() {
@@ -180,6 +184,18 @@ const TABLE = {
 function pressStartNewRun() {
   fireEvent.click(screen.getByRole("button", { name: "Start new run" }));
 }
+
+/** Every way a press can leave something for later, intervals and frames included. */
+const TIMERS = [
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "Date",
+  "performance",
+] as const;
 
 /** Lets time pass on the fake clock, and runs what was left for later in it. */
 async function pass(ms: number) {
@@ -264,7 +280,7 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
   });
 
   it("asks for the launcher in a new tab in the press itself, and creates no run here", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: [...TIMERS] });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(inEmbed(<StartNewRunButton agentId={AGENT} />));
     await pass(60_000);
@@ -281,7 +297,7 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
   });
 
   it("asks for no second tab 999 ms after the press that opened one, and for one at 1000 ms", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    vi.useFakeTimers({ toFake: [...TIMERS] });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const tab = newTabOn(`/agents/${AGENT}/new`);
     render(inEmbed(<StartNewRunButton agentId={AGENT} />));
@@ -305,7 +321,7 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
   });
 
   it("asks for no tab later on behalf of the press it ignored", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    vi.useFakeTimers({ toFake: [...TIMERS] });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const tab = newTabOn(`/agents/${AGENT}/new`);
     render(inEmbed(<StartNewRunButton agentId={AGENT} />));
@@ -320,7 +336,7 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
   });
 
   it("/chat opens the new run in place", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: [...TIMERS] });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(onChat(<StartNewRunButton agentId={AGENT} />));
     await pass(60_000);
@@ -331,7 +347,7 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
   });
 
   it("asks for the launcher of a scoped run in a new tab in the embedded conversation", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: [...TIMERS] });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(inEmbed(<StartNewRunButton agentId={AGENT} launchBase="/teams/t-1" />));
     await pass(60_000);
@@ -343,7 +359,7 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
   });
 
   it("/chat opens the launcher of a scoped run in place", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: [...TIMERS] });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(onChat(<StartNewRunButton agentId={AGENT} launchBase="/teams/t-1" />));
     await pass(60_000);

@@ -86,6 +86,12 @@ const SEED = {
   traceId: null,
   messages: [],
   hitlContext: null,
+  startedAt: "2027-01-01T00:00:00.000Z",
+  completedAt: "2027-01-01T00:01:00.000Z",
+  lifecycleMoment: null,
+  lifecycleCard: null,
+  // The run API always states the review slot: here, no review of an output.
+  reviewGate: { ref: null, awaiting: false, producedReviewPark: false, reviewTaskId: null },
 };
 
 let services: ReturnType<typeof installWidgetServiceStub>;
@@ -134,6 +140,18 @@ async function runCard(surface: SurfaceName) {
   return { link: find()!, button: button! };
 }
 
+/** Every way a press can leave something for later, intervals and frames included. */
+const TIMERS = [
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "Date",
+  "performance",
+] as const;
+
 /** Lets a minute pass on the fake clock, and runs what was left for later in it. */
 async function passAMinute() {
   await act(async () => {
@@ -145,7 +163,7 @@ describe("the run card in the conversation column (cinatra#6985)", () => {
   it("the run card in the embedded conversation gives its result a new-tab target and asks for the launcher in a new tab", async () => {
     // The clock is faked before the card mounts, so that what the card leaves
     // for later at the mount runs in the minute below.
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: [...TIMERS] });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const { link, button } = await runCard("widget");
     expect(link.getAttribute("target")).toBe("_blank");
@@ -166,7 +184,7 @@ describe("the run card in the conversation column (cinatra#6985)", () => {
   });
 
   it("the run card on /chat has no new-tab target and starts its new run in place", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: [...TIMERS] });
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const { link, button } = await runCard("chat");
     expect(link.getAttribute("target")).toBeNull();
