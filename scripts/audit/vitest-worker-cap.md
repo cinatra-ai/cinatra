@@ -219,11 +219,11 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | build-image.yml | steps-browser | name%3AStep%20tests%20with%20E2E_STEPS_UNIT_BROWSER%3D1 | 3216 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | e2e-rbac | id%3Ae2e | 3539 | CI_RUNNER_E2E | playwright | playwright | 3 |
 | build-image.yml | chat-hitl-held-turn-e2e | id%3Ae2e | 4046 | ubuntu-latest | playwright | playwright | 3 |
-| build-image.yml | chat-hitl-db-tiers-moment | name%3ALifecycle-moment%20triple%20%E2%80%94%20real-DB%20tier%20(cinatra%232928%2C%20W2a) | 4336 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-db-tiers-moment | name%3AExtension%20tables%2C%20data%20tool%20and%20artifact%20reads%20%E2%80%94%20real-DB%20tier%20(cinatra%233031%2C%20W7) | 4350 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-db-tiers-object | name%3ALent-action%20grant%20ledger%20%E2%80%94%20real-DB%20tier%20(cinatra%232932%2C%20W5a) | 4515 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-db-tiers-object | name%3ANamed-agent%20start%20%E2%80%94%20real-DB%20tier%20(cinatra%232935%2C%20W5d) | 4520 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-db-tiers-object | name%3ARun-window%20conversation%20%E2%80%94%20real-DB%20tier%20(cinatra%232933%2C%20W5b) | 4525 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-moment | name%3ALifecycle-moment%20triple%20%E2%80%94%20real-DB%20tier%20(cinatra%232928%2C%20W2a) | 4337 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-moment | name%3AExtension%20tables%2C%20data%20tool%20and%20artifact%20reads%20%E2%80%94%20real-DB%20tier%20(cinatra%233031%2C%20W7) | 4351 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3ALent-action%20grant%20ledger%20%E2%80%94%20real-DB%20tier%20(cinatra%232932%2C%20W5a) | 4516 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3ANamed-agent%20start%20%E2%80%94%20real-DB%20tier%20(cinatra%232935%2C%20W5d) | 4521 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3ARun-window%20conversation%20%E2%80%94%20real-DB%20tier%20(cinatra%232933%2C%20W5b) | 4526 | ubuntu-latest | vitest | hosted-pinned | 1 |
 | build-image.yml | chat-hitl-db-tiers-object | name%3ABound-screen%20fill%20%E2%80%94%20real-DB%20tier%20(cinatra%232934%2C%20W5c) | 4537 | ubuntu-latest | vitest | hosted-pinned | 1 |
 | build-image.yml | chat-hitl-db-tiers-object | name%3AServer-owned%20answer%2C%20real-DB%20tier%20(cinatra%237964) | 4545 | ubuntu-latest | vitest | hosted-pinned | 1 |
 | build-image.yml | chat-hitl-db-tiers-object | name%3ANon-file%20revision%20reader%20%E2%80%94%20real-DB%20tier%20(cinatra%233027%2C%20lifecycle-c%20W3) | 4556 | ubuntu-latest | vitest | hosted-pinned | 1 |
