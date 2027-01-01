@@ -178,6 +178,17 @@ describe("a text that is run is not only shown", () => {
     ["node -e in a command", "execSync(\"node -e \\\"require('fs')\\\"\");", FS],
     ["node -p joined from texts", 'execSync("node -p " + "process.env.A");', ENV],
     ["node -e in a template", "execSync(`node -e \"process.env.A\" ${file}`);", ENV],
+    ["node with a value before its flag", "execSync(`node --max-old-space-size=${mb} -e \"require('fs')\"`);", FS],
+    ["node started by its own path", "execSync(`${process.execPath} -e \"require('fs')\"`);", FS],
+    ["the path of node joined with its flag", 'execSync(process.execPath + " -p \\"process.env.A\\"");', ENV],
+    ["--eval= in a template with a value", "spawn(process.execPath, [`--eval=require('fs').readFileSync('${file}')`]);", FS],
+    ["a module written into its address", "await import(`data:text/javascript,import fs from 'node:fs'; export default fs`);", FS],
+    ["code given on the standard input", 'import { execFileSync } from "node:child_process";\nexecFileSync("node", { input: "require(\'fs\')" });', FS],
+    ["a runner that a bundle loads", '__require("child_process").execSync(binary, { input: "process.env.A" });', ENV],
+    ["a module registered from its address", 'register("data:text/javascript,import fs from \'node:fs\'");', FS],
+    ["the constructor of a function", '(async () => {}).constructor("return require(\'fs\')")();', FS],
+    ["a text kept and run later in the same file", 'const source = "process.env.A";\neval(source);', ENV],
+    ["eval read by its name in quotes", 'globalThis["eval"]("process.env.A");', ENV],
   ])("%s", (_, code, read) => {
     expect(found(code)).toEqual(read);
   });

@@ -5,17 +5,18 @@
 
 import { loadTypeScriptParser } from "./conformance-rules.mjs";
 
-// Calls that run a text they are given: `eval`, the function constructors, a timer that is given a
-// text, the calls of the module `vm` that take code, and what makes a worker from a text.
-const TEXT_RUNNERS = [
-  "eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "setTimeout", "setInterval",
-  "runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile",
-  "Worker", "SharedWorker", "Blob",
-];
-
-// A command in which node runs a text, and the word of a list of arguments that does it.
-const NODE_RUNS_TEXT_RE = /(?:^|[\s/\\"'])node(?:js)?(?:\.exe)?["']?\s(?:[^\n]*\s)?(?:-e|-p|-pe|--eval|--print)(?![\w-])/;
-const RUN_WORD_RE = /^(?:-e|-p|-pe|--eval|--print)$|^--(?:eval|print)=/;
+// In a file that can run a text every text is read: which of them reaches the run cannot be told
+// from the tree. Such a file names one of these,
+const RUNNER_NAMES = new Set(["eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "Worker", "SharedWorker", "Blob"]);
+// or calls one of these,
+const RUNNER_CALLS = new Set(["runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile", "constructor", "getBuiltinModule"]);
+// or gives one of these a text,
+const TIMERS = new Set(["setTimeout", "setInterval"]);
+// or writes the name of a module that runs code,
+const RUNNER_MODULE_RE = /^(?:node:)?(?:child_process|vm|worker_threads|module|cluster)$|^(?:execa|zx|cross-spawn|shelljs|tinyexec|node-pty)$/;
+// or writes a text with a flag by which node runs a text, or with the address of a script.
+const RUN_FLAG_RE = /(?:^|[\s"'])(?:-e|-p|-pe|--eval|--print)(?=$|[\s="'])/;
+const SCRIPT_ADDRESS_RE = /data:[^,\s]*javascript/i;
 
 // A pattern can end in a text in quotes only right after one of these.
 const MODULE_ANCHOR_RE = /(?:from|import|(?:require|import)\()$/;
@@ -68,17 +69,6 @@ function walk(ts, roots, visit) {
   }
 }
 
-/** Every text below `roots`, without going into a function or a class: what stands there is code of its own. */
-function textsBelow(ts, roots) {
-  const texts = [];
-  walk(ts, roots, (node) => {
-    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
-    if (isText(ts, node)) texts.push(node);
-    return true;
-  });
-  return texts;
-}
-
 /** The place of what stands inside the delimiters of a text. */
 function inside(ts, sf, node) {
   if (ts.isJsxText(node)) return [node.pos, node.end];
@@ -119,37 +109,20 @@ function relativeImports(ts, sf) {
   return bound;
 }
 
-/** The names that run a text in this file: the list, and another name an import of `vm` gives one of them. */
-function textRunners(ts, sf) {
-  const runners = new Set(TEXT_RUNNERS);
-  for (const statement of sf.statements) {
-    if (!ts.isImportDeclaration(statement) || !/^(?:node:)?vm$/.test(statement.moduleSpecifier.text ?? "")) continue;
-    const named = statement.importClause?.namedBindings;
-    if (!named || ts.isNamespaceImport(named)) continue;
-    for (const element of named.elements) if (runners.has(element.propertyName?.text)) runners.add(element.name.text);
-  }
-  return runners;
-}
-
 function readTree(ts, sf, code) {
   const modules = [];
   const ports = [];
   const reexports = [];
   const shown = [];
-  const run = new Set();
-  const runners = textRunners(ts, sf);
   const imported = relativeImports(ts, sf);
   let env = false;
+  let runsText = false;
 
   const moduleName = (node) => {
     if (!node) return;
     const inner = unwrapped(ts, node);
     if (ts.isStringLiteralLike(inner)) modules.push(inner.text);
   };
-  const keepRun = (roots) => {
-    for (const text of textsBelow(ts, roots)) run.add(text);
-  };
-  const isRunWord = (node) => ts.isStringLiteralLike(node) && RUN_WORD_RE.test(node.text);
   // `export … from "./…"`, and `export` of a name that an import of a relative file bound.
   const reexport = (from) => {
     if (from !== undefined && RELATIVE_RE.test(from)) reexports.push(from);
@@ -173,30 +146,27 @@ function readTree(ts, sf, code) {
       const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
       const name = isImport ? "import" : lastName(ts, node.expression);
       if (ts.isCallExpression(node) && (name === "require" || name === "import")) moduleName(args[0]);
-      // `eval.call(…)` and `Function.apply(…)` run a text too.
-      const called = unwrapped(ts, node.expression);
-      const runner = (name === "call" || name === "apply") && ts.isPropertyAccessExpression(called) ? lastName(ts, called.expression) : name;
-      if (runners.has(runner) || args.some(isRunWord)) keepRun(args);
-    } else if (ts.isArrayLiteralExpression(node)) {
-      if (node.elements.some(isRunWord)) keepRun(node.elements);
+      const first = args[0] && unwrapped(ts, args[0]);
+      if (RUNNER_CALLS.has(name) || (TIMERS.has(name) && first && (isText(ts, first) || isJoined(ts, first)))) runsText = true;
+    } else if (ts.isElementAccessExpression(node)) {
+      if (ts.isStringLiteralLike(node.argumentExpression) && RUNNER_NAMES.has(node.argumentExpression.text)) runsText = true;
+    } else if (ts.isIdentifier(node)) {
+      if (RUNNER_NAMES.has(node.text)) runsText = true;
     } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
       const of = lastName(ts, node.expression);
       if (of === "ctx") ports.push(node.name.text);
       if (of === "process" && node.name.text === "env") env = true;
     }
-    if (isJoined(ts, node) && !isJoined(ts, node.parent) && textsBelow(ts, [node]).some((t) => NODE_RUNS_TEXT_RE.test(t.text))) keepRun([node]);
     if (isText(ts, node)) {
       const [start, end] = inside(ts, sf, node);
-      const stays =
-        run.has(node) ||
-        (ts.isStringLiteralLike(node) && NODE_RUNS_TEXT_RE.test(node.text)) ||
-        (ts.isStringLiteral(node) && followsModuleWord(code, start - 1));
-      if (!stays) shown.push([start, end]);
+      const written = !ts.isJsxText(node) && !ts.isRegularExpressionLiteral(node);
+      if (written && (RUNNER_MODULE_RE.test(node.text) || RUN_FLAG_RE.test(node.text) || SCRIPT_ADDRESS_RE.test(node.text))) runsText = true;
+      if (!(ts.isStringLiteral(node) && followsModuleWord(code, start - 1))) shown.push([start, end]);
     }
     return true;
   });
 
-  return { text: blanked(code, shown), modules, ports, env, reexports };
+  return { text: runsText ? code : blanked(code, shown), modules, ports, env, reexports };
 }
 
 /**

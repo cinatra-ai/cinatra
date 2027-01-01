@@ -2094,22 +2094,25 @@ install the package.
 
 **A text that is only shown**
 
-The inside of a string, of a template, of a pattern and the text between tags is
-not read. These stay read:
+In a file that cannot run a text, the inside of a string, of a template, of a
+pattern and the text between tags is not read. A module name in quotes after
+`from`, `import`, `require(` or `import(` stays read, and so does what stands in
+`${…}` of a template and in `{…}` between tags: that is code.
 
-- a module name in quotes after `from`, `import`, `require(` or `import(`;
-- a text that is run: every string and template among the arguments of `eval`,
-  `Function` and its async and generator forms, `setTimeout` and `setInterval`,
-  the calls of `vm` that take code (`runInContext`, `runInNewContext`,
-  `runInThisContext`, `compileFunction`, `Script`, `SourceTextModule`, also under
-  another name that an import of `vm` gives), `_compile`, and `Worker`,
-  `SharedWorker` and `Blob`; also through `call` and `apply`. A function among
-  the arguments is code of its own;
-- a command in which `node` runs a text (`-e`, `-p`, `-pe`, `--eval`,
-  `--print`), written as one text, as a template or joined with `+`; and the
-  texts of a list, or of a call, that holds one of these flags as a word of its
-  own;
-- what stands in `${…}` of a template and in `{…}` between tags: that is code.
+In a file that can run a text every text is read, as before: which text reaches
+the run cannot be told from the syntax tree. A file can run a text when it
+
+- names `eval`, `Function` or one of its async and generator forms, `Worker`,
+  `SharedWorker` or `Blob`;
+- calls `runInContext`, `runInNewContext`, `runInThisContext`,
+  `compileFunction`, `Script`, `SourceTextModule`, `_compile`, a `constructor` or
+  `getBuiltinModule`;
+- gives `setTimeout` or `setInterval` a text;
+- writes the name of `child_process`, `vm`, `worker_threads`, `module` or
+  `cluster` (with or without `node:`), or of `execa`, `zx`, `cross-spawn`,
+  `shelljs`, `tinyexec` or `node-pty`;
+- writes a text with a flag by which node runs a text (`-e`, `-p`, `-pe`,
+  `--eval`, `--print`), or with the address of a script (`data:…javascript`).
 
 **What they read**
 
@@ -2175,10 +2178,9 @@ not read. These stay read:
   another name, and a function of another file that is called with it.
 - A second step of re-exports, and an import that is exported under a new
   declaration (`export const register = a`).
-- A text that is built up or kept elsewhere and run later
-  (`const code = "…"; eval(code)`), a run under another name (`const run = eval`,
-  or a name from `require("vm")`), and a text that a page runs, such as one in a
-  script element.
+- A text that is built up elsewhere and run later: written in one file and handed
+  to another file or to a package that runs it and is not named above, or to a
+  page (a script element, a browser's `evaluate`).
 - A re-exported folder whose own `package.json` names another file in `main`:
   the release build takes that file, the rule reads the index file.
 - A name without ending that has a `.json` or `.css` file beside a `.mjs` or
@@ -2197,9 +2199,9 @@ the start file or in a file it exports from, such as the second parameter of a
 callback; `env` of another object that is named `process`; a type that names
 `process.env` or the file system; a subpath with `dist/` that a package declares;
 `process.env` in a library that is bundled into a published file; a parameter named
-`require` that is no loader; and a text that is only shown in a file that the parser
-cannot read, also one that the removal of comments leaves unreadable (`//` in the
-text between tags).
+`require` that is no loader; and a text that is only shown in a file that can run a
+text, or in a file that the parser cannot read, also one that the removal of
+comments leaves unreadable (`//` in the text between tags).
 
 ## An agent asks a person through a surface of catalogue components (cinatra#5850)
 
