@@ -103,6 +103,8 @@ describe("§VIII routing — library rows render as dashboard pointers, dual-aut
     expect(code).not.toMatch(/dashboard-pointer-detail/);
     expect(code).not.toMatch(/DashboardPointerDetail/);
     expect(code).not.toMatch(/typeGate\.dashboardPointer/);
+    // cinatra#8061: the page asks the record kind the type declares and names no dashboard.
+    expect(code).not.toMatch(/dashboard/i);
     expect(code).not.toContain('"dashboard-pointer"');
   });
 
@@ -145,10 +147,10 @@ describe("§VIII single-gate — object.read is the sole list authorization", ()
   });
 
   it("the object-type constant is the single §VIII type id", () => {
-    // cinatra#4849: the one constant takes the type from the claimant of the
-    // `artifact-dashboard-twin` role; the surface spells no quoted type id.
+    // cinatra#4849: the one constant takes the type from the type's own
+    // declaration (cinatra#8061); the surface spells no quoted type id.
     expect(SURFACE).toContain(
-      'DASHBOARD_ARTIFACT_OBJECT_TYPE: string =\n  resolveExtensionRoleArtifactType("artifact-dashboard-twin")',
+      'DASHBOARD_ARTIFACT_OBJECT_TYPE: string =\n  artifactTypeOfCoreRecord("dashboard")',
     );
     expect(SURFACE).not.toMatch(/"@[a-z0-9-]+\/[a-z0-9-]+:[a-z0-9-]+"/);
   });

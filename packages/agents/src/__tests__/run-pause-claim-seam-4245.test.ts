@@ -464,14 +464,19 @@ describe("the setup resume (a direct status writer)", () => {
         };
       },
     });
-    const tx = wrapTxWithOrgWriteKernel({ update, execute: async () => ({ rows: [] }) }, answers);
+    // The locked read of the run, and the read of its publish decisions, of which it has none (cinatra#6469).
+    const select = () => ({ from: () => ({ where: () => ({
+      for: async () => [{ id: RUN, status: "pending_approval", a2aTaskId: null, pauseGeneration: 1 }],
+      orderBy: () => ({ limit: async () => [] }),
+    }) }) });
+    const tx = wrapTxWithOrgWriteKernel({ select, update, execute: async () => ({ rows: [] }) }, answers);
     const db = { transaction: async <R,>(fn: (t: typeof tx) => Promise<R>) => fn(tx) } as unknown as OrgWriteDb<OrgWriteTx>;
     return { db, rec };
   }
 
   it("clears the claim and lands only on a free pause", async () => {
     const { db, rec } = setupDb({ organization: { archivedAt: null, archiveEpoch: 0 } });
-    await resumeRunFromSetupApproval(RUN, null, SESSION, { db });
+    await resumeRunFromSetupApproval(RUN, null, SESSION, { db, readAt: { pauseGeneration: 1 } });
     expect(rec.set[0]).toMatchObject({
       status: "queued",
       pauseClaimToken: null,
@@ -614,17 +619,20 @@ describe("cinatra#5961: the execution leg and the record that it ended", () => {
 
   it("the end record lands only on the leg it names, and a write that fails answers false", async () => {
     const { recordExecutionLegEnded } = await import("../run-transition");
-    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, SESSION as never)).toBe(true);
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3, attemptGeneration: 5 }, SESSION as never)).toBe(true);
     const set = shared.setPayloads.at(-1)!;
     // The statement's own clock, not the start of the guarded transaction.
     expect(setValue(set, "executionLegEndedAt")).toBe("clock_timestamp()");
     const where = render(shared.whereConds.at(-1));
     expect(where.sql).toContain(`${RUNS}."execution_leg" = $`);
     expect(where.params).toContain(3);
+    // A retry sets the run back without a new leg.
+    expect(where.sql).toContain(`${RUNS}."reset_generation" = $`);
+    expect(where.params).toContain(5);
     // No row at that leg (a newer leg started): nothing is recorded.
     shared.returningRows = [[]];
-    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, SESSION as never)).toBe(false);
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3, attemptGeneration: 5 }, SESSION as never)).toBe(false);
     // No authority: refused before any write, answered, never thrown.
-    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3 }, undefined)).toBe(false);
+    expect(await recordExecutionLegEnded({ runId: RUN, orgId: ORG, leg: 3, attemptGeneration: 5 }, undefined)).toBe(false);
   });
 });

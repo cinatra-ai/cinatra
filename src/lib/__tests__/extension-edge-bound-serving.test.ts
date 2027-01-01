@@ -14,6 +14,8 @@ import {
   resolveEdgeBoundObjectType,
   planEdgeBoundObjectTypeListing,
   getPublishedObjectTypeServePort,
+  readableTexts,
+  wrapExtensionToolResult,
   type ResolveEdgeBoundExtensionDeps,
   type RunRowForEdgeBoundServing,
 } from "@/lib/extension-edge-bound-serving";
@@ -21,7 +23,10 @@ import { TOMBSTONED_OBJECT_TYPE_ID_PREFIXES } from "@cinatra-ai/objects/namespac
 import {
   _resetExtensionMcpForTests,
   getEffectiveExtensionMcpTool,
+  listExtensionMcpTools,
   markEffectiveExtensionMcpTools,
+  registerExtensionMcpTool,
+  removeExtensionMcpToolsForPackage,
   unmarkEffectiveExtensionMcpToolCollisions,
 } from "@/lib/extension-mcp-registry";
 import {
@@ -41,6 +46,14 @@ const TARGET = "@x/target";
 const V = "0.1.4";
 
 type Row = Partial<InstalledExtension> & { id: string };
+
+type DefaultTool = { packageName: string; name: string; handler: (input: unknown) => unknown };
+
+/** A default tool as the registry lists it: a dispatch carries that object. */
+function registeredDefault({ packageName, name, handler }: DefaultTool): DefaultTool {
+  registerExtensionMcpTool(packageName, { name, handler } as unknown as Parameters<typeof registerExtensionMcpTool>[1]);
+  return listExtensionMcpTools().find((t) => t.name === name)!;
+}
 
 /** A fully-shaped resolved dependency edge (the canonical row type is strict). */
 function edgeTo(packageName: string, resolvedInstallId: string) {
@@ -425,9 +438,11 @@ describe("deriveDependentInstallIdForRun — top-level bootstrap", () => {
 describe("dispatchExtensionMcpToolEdgeBound — the serve chokepoint", () => {
   const globalHandler = vi.fn(async () => "GLOBAL");
   const versionedHandler = vi.fn(async () => "VERSIONED");
-  const tool = { packageName: TARGET, name: "do_thing", handler: globalHandler };
+  let tool: DefaultTool;
 
   beforeEach(() => {
+    _resetExtensionMcpForTests();
+    tool = registeredDefault({ packageName: TARGET, name: "do_thing", handler: globalHandler });
     globalHandler.mockClear();
     versionedHandler.mockClear();
   });
@@ -790,12 +805,13 @@ describe("extension-ctx identity with an EXACT installId (codex round-0 #1)", ()
 describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-0 #3)", () => {
   const globalHandler = vi.fn(async () => ({ served: "global" }));
   const versionedHandler = vi.fn(async () => ({ served: "versioned" }));
+  let defaultTool: DefaultTool;
   beforeEach(() => {
+    _resetExtensionMcpForTests();
+    defaultTool = registeredDefault({ packageName: TARGET, name: "the_tool", handler: globalHandler });
     globalHandler.mockClear();
     versionedHandler.mockClear();
   });
-
-  const defaultTool = { packageName: TARGET, name: "the_tool", handler: globalHandler };
 
   function depsWith(decisionRows: { edges?: boolean; sib?: InstalledExtension }) {
     const dependent = row({
@@ -807,6 +823,125 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     return makeDeps({ dependentInstallId: DEP_ID, rows: { [DEP_ID]: dependent, "install-sib": sib } });
   }
 
+  // The code before cinatra#7272 does not have the observer these tests use.
+  // red-first-expect: observeOutwardCall is not a function
+  it.each(["default", "retained", "versioned only", "planned default", "planned versioned"])(
+    "keeps the outer item used when the %s handler passes on a nested registration refusal",
+    async (path) => {
+      const { observeOutwardCall } = await import("@/lib/extension-mcp-registry");
+      const write = vi.fn();
+      const handler = vi.fn(() =>
+        dispatchPlannedExtensionMcpTool({ expected: "default", tool: defaultTool }, {}, depsWith({})));
+      const tool = registeredDefault({ ...defaultTool, handler });
+      const sink = beginVersionKeyedRegistration(TARGET, V);
+      sink.retainMcpTool(tool);
+      sink.commit();
+      const unpinned = depsWith({ edges: false });
+      const pinned = depsWith({});
+      const dispatch = () => {
+        switch (path) {
+          case "default": return dispatchExtensionMcpToolEdgeBound(tool, {}, unpinned);
+          case "retained": return dispatchExtensionMcpToolEdgeBound(tool, {}, pinned);
+          case "versioned only": return dispatchVersionedOnlyExtensionMcpTool(tool, {}, pinned);
+          case "planned default": return dispatchPlannedExtensionMcpTool({ expected: "default", tool }, {}, unpinned);
+          default: return dispatchPlannedExtensionMcpTool(
+            { expected: "versioned", packageName: TARGET, name: tool.name, version: V }, {}, pinned);
+        }
+      };
+      await expect(observeOutwardCall(write)(dispatch)).rejects.toMatchObject({ code: "EDGE_BOUND_PLAN_DRIFT" });
+      expect(handler).toHaveBeenCalledOnce();
+      expect(write).not.toHaveBeenCalled();
+    },
+  );
+
+  it("records a call that stopped because the version to serve could not be read, before any handler ran", async () => {
+    const { observeOutwardCall } = await import("@/lib/extension-mcp-registry");
+    const write = vi.fn();
+    const handler = vi.fn();
+    const deps = { ...depsWith({}), readInstalledExtensionById: async () => { throw new Error("connection lost"); } };
+    await expect(observeOutwardCall(write)(() => dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: { ...defaultTool, handler } }, {}, deps))).rejects.toThrow("connection lost");
+    expect(handler).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  // red-first-expect: observeOutwardCall is not a function
+  it.each<[string, string, () => Promise<unknown>]>([
+    ["the version to serve is refused", "EDGE_BOUND_DEPENDENT_MISSING", () => dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: defaultTool }, {}, makeDeps({ dependentInstallId: DEP_ID, rows: {} }))],
+    ["a version is pinned now", "EDGE_BOUND_PLAN_DRIFT", () => dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: defaultTool }, {}, depsWith({}))],
+    ["the version is pinned no more", "EDGE_BOUND_PLAN_DRIFT", () => dispatchPlannedExtensionMcpTool(
+      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V }, {}, depsWith({ edges: false }))],
+    ["the version is not loaded", "UNKNOWN_VERSION", () => dispatchPlannedExtensionMcpTool(
+      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V }, {}, depsWith({}))],
+    ["the version was registered anew", "EDGE_BOUND_PLAN_DRIFT", () => {
+      const sink = beginVersionKeyedRegistration(TARGET, V);
+      sink.retainMcpTool({ ...defaultTool, handler: versionedHandler });
+      sink.commit();
+      return dispatchPlannedExtensionMcpTool({ expected: "versioned", packageName: TARGET, name: "the_tool", version: V,
+        registration: { ...defaultTool } as never }, {}, depsWith({}));
+    }],
+  ])("records the refusal before the handler when %s", async (_when, code, dispatch) => {
+    const { observeOutwardCall } = await import("@/lib/extension-mcp-registry");
+    const write = vi.fn();
+    await expect(observeOutwardCall(write)(dispatch)).rejects.toMatchObject({ code });
+    expect(globalHandler).not.toHaveBeenCalled();
+    expect(versionedHandler).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  const dispatches = {
+    "live default": (tool: DefaultTool, deps: ResolveEdgeBoundExtensionDeps) =>
+      dispatchPlannedExtensionMcpTool({ expected: "default", tool }, {}, deps),
+    "in-process default": (tool: DefaultTool, deps: ResolveEdgeBoundExtensionDeps) =>
+      dispatchExtensionMcpToolEdgeBound(tool, {}, deps),
+  };
+  const changes = {
+    "taken out": () => void removeExtensionMcpToolsForPackage(TARGET),
+    "registered anew": () => void registeredDefault({ ...defaultTool, handler: versionedHandler }),
+  };
+  const lookedUpAgain = Object.keys(dispatches).flatMap((road) => Object.keys(changes).map((change) =>
+    [road, change] as [keyof typeof dispatches, keyof typeof changes]));
+
+  /** The lookup of an unpinned call whose tool changes while the lookup reads. */
+  function changedInTheLookup(change: keyof typeof changes): ResolveEdgeBoundExtensionDeps {
+    const deps = depsWith({ edges: false });
+    return { ...deps, readInstalledExtensionById: async (id: string) => {
+      const found = await deps.readInstalledExtensionById!(id);
+      changes[change]();
+      return found;
+    } };
+  }
+
+  it.each(lookedUpAgain)("the %s dispatch looks at the registration again right before the call (%s)", async (road, change) => {
+    const outcome = await dispatches[road](defaultTool, changedInTheLookup(change)).catch((err: unknown) => err);
+    expect(globalHandler).not.toHaveBeenCalled();
+    expect(versionedHandler).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ name: "EdgeBoundMcpServeRefusal", code: "EDGE_BOUND_NOT_REGISTERED" });
+  });
+
+  // red-first-expect: observeOutwardCall is not a function
+  it.each(lookedUpAgain)("the %s dispatch records that refusal as one before the handler (%s)", async (road, change) => {
+    const { observeOutwardCall } = await import("@/lib/extension-mcp-registry");
+    const write = vi.fn();
+    await expect(observeOutwardCall(write)(() => dispatches[road](defaultTool, changedInTheLookup(change))))
+      .rejects.toMatchObject({ code: "EDGE_BOUND_NOT_REGISTERED" });
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  /** The tool may run until the last read of the lookup, and not after it. */
+  function goneAtTheLastRead(deps: ResolveEdgeBoundExtensionDeps, last: string) {
+    let gone = false;
+    const beforeHandler = vi.fn(() => { if (gone) throw new Error("gone"); });
+    const readInstalledExtensionById = async (id: string) => {
+      const found = await deps.readInstalledExtensionById!(id);
+      if (id === last) gone = true;
+      return found;
+    };
+    return { beforeHandler, deps: { ...deps, readInstalledExtensionById } };
+  }
+
   it("planned DEFAULT + decision none/default → the global handler", async () => {
     const out = await dispatchPlannedExtensionMcpTool(
       { expected: "default", tool: defaultTool },
@@ -814,6 +949,31 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
       depsWith({ edges: false }),
     );
     expect(out).toEqual({ served: "global" });
+  });
+
+  it("planned DEFAULT that may not run any more after the lookup: its handler does not run", async () => {
+    const { beforeHandler, deps } = goneAtTheLastRead(depsWith({ edges: false }), DEP_ID);
+    const outcome = await dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: defaultTool, beforeHandler },
+      {},
+      deps,
+    ).catch((err: Error) => err.message);
+    expect(outcome).toBe("gone");
+    expect(globalHandler).not.toHaveBeenCalled();
+  });
+
+  it("planned VERSIONED that may not run any more after the lookup: its handler does not run", async () => {
+    const sink = beginVersionKeyedRegistration(TARGET, V);
+    sink.retainMcpTool({ name: "the_tool", handler: versionedHandler, packageName: TARGET });
+    sink.commit();
+    const { beforeHandler, deps } = goneAtTheLastRead(depsWith({}), "install-sib");
+    const outcome = await dispatchPlannedExtensionMcpTool(
+      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V, beforeHandler },
+      {},
+      deps,
+    ).catch((err: Error) => err.message);
+    expect(outcome).toBe("gone");
+    expect(versionedHandler).not.toHaveBeenCalled();
   });
 
   it("planned DEFAULT + decision flips to versioned → EDGE_BOUND_PLAN_DRIFT (never crosses schemas)", async () => {
@@ -847,7 +1007,6 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     const second = beginVersionKeyedRegistration(TARGET, V);
     second.retainMcpTool({ name: "the_tool", handler: versionedHandler, packageName: TARGET, outward: {} });
     second.commit();
-    // red-first-expect: promise resolved "{ served: 'versioned' }" instead of rejecting
     await expect(
       dispatchPlannedExtensionMcpTool(
         { expected: "versioned", packageName: TARGET, name: "the_tool", version: V, registration: planned.value },
@@ -1213,5 +1372,49 @@ describe("object-type serve port — globalThis publish", () => {
     // un-namespaced type is `none`, and the listing carries no substitutions.
     await expect(port!.resolveObjectType("plain-type")).resolves.toEqual({ kind: "none" });
     await expect(port!.planListing()).resolves.toMatchObject({ substitutions: [] });
+  });
+});
+
+describe("wrapExtensionToolResult", () => {
+  const content = [{ type: "text", text: "The mail service refused the message." }];
+
+  it("keeps the mark and the words of a tool error", () => {
+    expect(wrapExtensionToolResult({ isError: true, content })).toEqual({ isError: true, content });
+  });
+
+  it("passes on nothing of a tool error but its mark and its words", () => {
+    const answer = { isError: true, content, structuredContent: { code: "refused" }, _meta: { note: 1 }, other: 1 };
+    expect(wrapExtensionToolResult(answer)).toStrictEqual({ isError: true, content });
+  });
+
+  it("reads the readable texts of an answer, trimmed", () => {
+    expect(readableTexts({ content: [
+      { type: "text", text: " Delivery refused\n" }, { type: "text", text: "  " }, null,
+      { type: "image", data: "AA==", mimeType: "image/png" }, { type: "text", text: "Recipient blocked" },
+    ] })).toEqual(["Delivery refused", "Recipient blocked"]);
+    for (const answer of [undefined, null, "x", {}, { content: "x" }]) expect(readableTexts(answer)).toEqual([]);
+  });
+
+  it.each([
+    ["an object", { sent: true }, { sent: true }],
+    ["a list", [1, 2], { items: [1, 2] }],
+    ["a word", "sent", { result: "sent" }],
+    ["nothing", undefined, { result: null }],
+    ["an answer without the mark", { content }, { content }],
+    ["a mark that is not true", { isError: "true", content }, { isError: "true", content }],
+    ["a mark without words", { isError: true }, { isError: true }],
+    ["a mark with an empty list", { isError: true, content: [] }, { isError: true, content: [] }],
+    ["a mark with an empty text", { isError: true, content: [{ type: "text", text: "" }] },
+      { isError: true, content: [{ type: "text", text: "" }] }],
+    ["a mark with a blank text", { isError: true, content: [{ type: "text", text: " \n" }] },
+      { isError: true, content: [{ type: "text", text: " \n" }] }],
+    ["a mark with an image alone", { isError: true, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] },
+      { isError: true, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] }],
+    ["a mark with unreadable words", { isError: true, content: [null] }, { isError: true, content: [null] }],
+  ])("wraps %s as data, as before", (_name, raw, structuredContent) => {
+    expect(wrapExtensionToolResult(raw)).toEqual({
+      content: [{ type: "text", text: JSON.stringify(raw ?? null) }],
+      structuredContent,
+    });
   });
 });

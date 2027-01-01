@@ -281,7 +281,7 @@ describe("cinatra#3007 — an unrecordable hold inside the resume primitive", ()
     });
     sendTaskSpy.mockResolvedValue(completedTask());
     materializeSpy.mockResolvedValue([
-      { ok: true, outputId: "draft", nodeId: "end", extension: "@cinatra-ai/blog-post-artifact" },
+      { ok: true, outputId: "draft", nodeId: "end", extension: "@example/field-note-artifact" },
     ]);
     holdSpy.mockResolvedValue({ held: true, reason: "hold-unpersisted" });
   });

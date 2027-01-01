@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const store = vi.hoisted(() => ({
+  readArtifactRepresentationText: vi.fn(),
   readReviewGate: vi.fn(),
   listReviewGatesForRun: vi.fn(),
   listReviewLineageForRun: vi.fn(),
@@ -12,6 +13,10 @@ const store = vi.hoisted(() => ({
 
 // Isolate the database ports, not the seam under test. The real binder below
 // installs the implementation that the run executor reads from globalThis.
+vi.mock("@/lib/artifacts/artifact-representation-text", () => ({
+  readArtifactRepresentationText: store.readArtifactRepresentationText,
+  isExtensionArtifactTextMime: (mime: string) => mime === "text/plain",
+}));
 vi.mock("../artifact-review-gate-store", () => ({
   readReviewGate: store.readReviewGate,
   listReviewGatesForRun: store.listReviewGatesForRun,
@@ -69,6 +74,23 @@ function boundSeam(): ArtifactReviewGateSeam {
 }
 
 describe("the actual artifact-review gate seam", () => {
+  it("reads only complete text for the requested item and revision", async () => {
+    const input = { orgId, ...firstTarget };
+    const result = { ...firstTarget, text: "draft", truncated: false, mime: "text/plain" };
+    const seam = boundSeam();
+    store.readArtifactRepresentationText.mockResolvedValueOnce(result);
+    // red-first-expect: the seam returns the pinned revision text
+    expect(await seam.readRevisionText?.(input), "the seam returns the pinned revision text").toEqual({ text: "draft" });
+    expect(store.readArtifactRepresentationText).toHaveBeenCalledExactlyOnceWith({ ...input, wholeAsRecorded: true });
+    for (const change of [{ truncated: true }, { representationRevisionId: "other" }, { artifactId: "other" },
+      { mime: "application/octet-stream" }]) {
+      store.readArtifactRepresentationText.mockResolvedValueOnce({ ...result, ...change });
+      expect(await seam.readRevisionText(input)).toBeNull();
+    }
+    store.readArtifactRepresentationText.mockRejectedValueOnce(new Error("unavailable"));
+    expect(await seam.readRevisionText(input)).toBeNull();
+  });
+
   it.each(readings)("projects complete pinned identity for a $label gate", async ({ reviewTaskId, status, pinnedTargets }) => {
     store.readReviewGate.mockResolvedValue({
       runId, orgId, reviewTaskId, status, pinnedTargets,

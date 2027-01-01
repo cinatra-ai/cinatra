@@ -225,3 +225,45 @@ describe("nothing an unauthorised caller could learn has moved", () => {
     expect(approveScreen).not.toHaveBeenCalled();
   });
 });
+
+describe("what the message would send is read before its one press is spent (cinatra#7570)", () => {
+  const FILE = { artifactId: "a", representationRevisionId: "r", digest: "sha256:x", mime: "text/plain", originKind: "upload" };
+  const failing = () => vi.fn(async () => { throw new Error("no connection"); });
+  /** A payload that shows the words and the files it was built from. */
+  const buildPayload = (input: { value: unknown; pendingAttachments: unknown }) => ({
+    payload: { words: input.value, files: input.pendingAttachments },
+  });
+  const press = async (over: Record<string, unknown> = {}) => said(await handleLentAction({ ref: REF }, deps({ buildPayload, ...over })));
+  /** What the screen's own submit was given, one entry for each send. */
+  const sent = () => approveScreen.mock.calls.map((call) => call[2]);
+  const answerWith = (files: unknown[]) => ({ words: THIS_MESSAGE_FILLED[0]!.values, files });
+
+  it.each(["readAttachments", "readFills"])("%s fails: nothing is sent, the reason is said, and the same message can send once afterwards", async (reader) => {
+    setFrame(grantFor());
+    expect(await press({ [reader]: failing() })).toEqual({
+      ok: false,
+      outcome: { kind: "error" },
+      message: "What this message would send could not be read, so nothing was submitted. Please try again.",
+    });
+    expect(sent()).toEqual([]);
+    expect(spent.size).toBe(0);
+
+    const readAttachments = vi.fn(async () => [FILE]);
+    expect(await press({ readAttachments })).toMatchObject({ ok: true, outcome: { kind: "submitted" } });
+    expect(sent()).toEqual([answerWith([FILE])]);
+    expect(await press({ readAttachments })).toEqual({ ok: false, message: LENT_ACTION_NO_AUTHORITY });
+    expect(sent()).toEqual([answerWith([FILE])]);
+  });
+
+  it.each([["an empty list", []], ["no row", null]])("a read that finds no file (%s) is no failure: the answer goes, without a file", async (_name, none) => {
+    setFrame(grantFor());
+    expect(await press({ readAttachments: vi.fn(async () => none) })).toMatchObject({ ok: true });
+    expect(sent()).toEqual([answerWith([])]);
+  });
+
+  it("the file that was read goes with the answer", async () => {
+    setFrame(grantFor());
+    expect(await press({ readAttachments: vi.fn(async () => [FILE]) })).toMatchObject({ ok: true });
+    expect(sent()).toEqual([answerWith([FILE])]);
+  });
+});

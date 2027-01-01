@@ -24,6 +24,9 @@ import { expect } from "vitest";
 import { useMemo, type ReactElement } from "react";
 
 import type { ChatViewComponents } from "../chat-messages-view";
+// The column loads its message list lazily. Loaded with the harness, that first load is inside no wait and in no
+// test's time limit (cinatra#8802).
+import "../chat-messages-view";
 import {
   CHAT_THREAD_HOST,
   ConversationColumn,

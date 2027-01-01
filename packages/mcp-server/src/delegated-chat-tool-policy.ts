@@ -370,7 +370,7 @@ const CHAT_ELIGIBLE_DECLARED_CLASSES: ReadonlySet<string> = new Set([
 const NON_WRITING_DELEGATED_CHAT_CLASSES: ReadonlySet<string> = new Set(["read", "discovery"]);
 
 /** Whether a registration is marked read-only (`annotations.readOnlyHint === true`). Total: never throws. */
-function isMarkedReadOnly(registration: unknown): boolean {
+export function isMarkedReadOnly(registration: unknown): boolean {
   try {
     if (registration === null || typeof registration !== "object") return false;
     const annotations = (registration as { annotations?: unknown }).annotations;

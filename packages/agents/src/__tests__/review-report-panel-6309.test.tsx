@@ -15,10 +15,10 @@ afterEach(cleanup);
 const storedReport = {
   ok: true,
   blockers: [],
-  warnings: [{ code: "W1", severity: "warning", message: "The system prompt is long.", source: "agent-lint-policy" }],
+  warnings: [{ code: "W1", severity: "warning", message: "The system prompt is long.", source: "rule-check" }],
   suggestions: [{ code: "S1", severity: "suggestion", message: "Name the second step.", source: "agent-code-reviewer" }],
   findings: [
-    { code: "W1", severity: "warning", message: "The system prompt is long.", source: "agent-lint-policy" },
+    { code: "W1", severity: "warning", message: "The system prompt is long.", source: "rule-check" },
     { code: "S1", severity: "suggestion", message: "Name the second step.", source: "agent-code-reviewer" },
   ],
   ranAdvisoryAgents: ["agent-code-reviewer"],
@@ -26,6 +26,7 @@ const storedReport = {
 };
 
 describe("ReviewReportPanel", () => {
+  // red-first-expect: Unable to find an element with the text: Fixed rule check
   it("shows a warning and a suggestion from two lanes by severity and lane, with no raw report", () => {
     const { container } = render(
       <ReviewReportPanel view={readReviewReportView(storedReport, { packageName: "@acme/x" })} />,

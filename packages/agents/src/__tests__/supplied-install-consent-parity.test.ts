@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * CONSENT PARITY FOR SKILLS, ON BOTH SUPPLIED ROADS
  * (cinatra#3204 leg 3 — the issue's recorded decision).
@@ -31,6 +32,8 @@ const session = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(async () => session),
+  getAuthSession: vi.fn(async () => session),
+  isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
 
@@ -138,19 +141,10 @@ vi.mock("@/lib/anthropic-skill-config-service", () => ({
   },
 }));
 
-vi.mock("@/lib/archive-supplied-install", () => ({
-  previewSuppliedArchive: vi.fn(async () => ({
-    kind: supplied.kind,
-    packageName: supplied.packageName,
-    version: "1.0.0",
-    contentDigest: "a".repeat(64),
-  })),
-}));
-
 import {
-  installSuppliedArchiveAction,
-  previewSuppliedArchiveAction,
+  readSuppliedUploadConsentPromptAction,
 } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 
 const ZIP = Buffer.from("zip").toString("base64");
 const TARGET = { level: "workspace", id: "org-1" };
@@ -175,7 +169,7 @@ beforeEach(() => {
 
 describe("a skill install honours the upload-consent contract (recorded decision)", () => {
   it("records the FAIL-CLOSED decision through the sanctioned recorder when no consent was given", async () => {
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
     });
@@ -202,7 +196,7 @@ describe("a skill install honours the upload-consent contract (recorded decision
       granted: ["local:@acme/thing-skill"],
     } as never);
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
       anthropicUploadConsent: { granted: true, confirmedClosureDigest: "d".repeat(64) },
@@ -222,7 +216,7 @@ describe("a skill install honours the upload-consent contract (recorded decision
   });
 
   it("snapshots the catalog BEFORE the install, so the closure is what this install added", async () => {
-    await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
     expect(calls.order).toEqual(["snapshot", "install", "record"]);
     const closureArg = (consent.resolveInstalledClosure.mock.calls as unknown as unknown[][])[0]![0] as {
       before: Set<string>;
@@ -235,7 +229,7 @@ describe("a skill install honours the upload-consent contract (recorded decision
       throw new Error("consent store unavailable");
     });
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
     });
@@ -249,7 +243,7 @@ describe("a skill install honours the upload-consent contract (recorded decision
     supplied.kind = "artifact";
     supplied.packageName = "@acme/thing-artifact";
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
     });
@@ -260,23 +254,42 @@ describe("a skill install honours the upload-consent contract (recorded decision
   });
 });
 
-describe("the preview carries the consent prompt so the screen can ask FIRST", () => {
+describe("the screen's consent lookup, so the screen can ask FIRST", () => {
+  it("is the only way to the prompt: no server-side archive preview is offered", async () => {
+    const actions = await import("../supplied-install-actions");
+    expect(actions).not.toHaveProperty("previewSuppliedArchiveAction");
+  });
+
   it("returns the closure, the advisory and the digest for a skill package", async () => {
-    const result = await previewSuppliedArchiveAction(ZIP);
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.preview.consentPrompt).toMatchObject({
+    const prompt = await readSuppliedUploadConsentPromptAction({
+      kind: "skill",
+      packageName: "@acme/thing-skill",
+    });
+    expect(prompt).toMatchObject({
       consentApplies: true,
+      headline: "Allow uploading these skills",
+      closureLines: ["@acme/thing-skill (root)"],
+      advisory: "The skill files leave this instance.",
       closureDigest: "d".repeat(64),
     });
     expect(consent.buildInstallConsentPrompt).toHaveBeenCalledTimes(1);
+    // An uploaded file is a local package, and the prompt is for it alone.
+    const { resolveSkillPackageSource } = await import("@cinatra-ai/skills/skill-package-source");
+    expect(resolveSkillPackageSource).toHaveBeenLastCalledWith(
+      expect.objectContaining({ packageName: "@acme/thing-skill", provenance: { type: "local" } }),
+    );
+    expect(consent.buildInstallConsentPrompt).toHaveBeenCalledWith({
+      rootPackageName: "@acme/thing-skill",
+      closure: [{ packageId: "local:@acme/thing-skill", packageName: "@acme/thing-skill", isRoot: true }],
+    });
   });
 
   it("carries no consent prompt for a kind that cannot be uploaded to the skills API", async () => {
-    supplied.kind = "connector";
-    supplied.packageName = "@acme/thing-connector";
-    const result = await previewSuppliedArchiveAction(ZIP);
-    expect(result.ok).toBe(true);
-    expect(result.ok && result.preview.consentPrompt).toBeUndefined();
+    const prompt = await readSuppliedUploadConsentPromptAction({
+      kind: "connector",
+      packageName: "@acme/thing-connector",
+    });
+    expect(prompt).toBeNull();
     expect(consent.buildInstallConsentPrompt).not.toHaveBeenCalled();
   });
 });

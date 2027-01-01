@@ -24,7 +24,7 @@ import type { PackageStoreRecord } from "@cinatra-ai/sdk-extensions";
 import type { InstallTrustAnchor } from "@/lib/extension-package-store";
 
 const PKG = "@cinatra-ai/schema-config-fixture-connector";
-const STATIC_BUNDLED = "@cinatra-ai/anthropic-connector";
+const STATIC_BUNDLED = "@example/second-model-connector";
 
 const actor: ActorContext = {
   principalType: "HumanUser",

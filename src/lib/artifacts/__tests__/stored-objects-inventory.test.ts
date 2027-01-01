@@ -49,8 +49,8 @@ function rec(over: Partial<Parameters<typeof projectStoredObjectRows>[0][number]
 
 describe("loadStoredArtifactObjects — type-driven fan-out (epic #1785 A4)", () => {
   const GENERIC = "@cinatra-ai/artifact:object";
-  const PACK_TYPE = "@cinatra-ai/pdf-artifact:document";
-  const PACK_EXT = "@cinatra-ai/pdf-artifact";
+  const PACK_TYPE = "@example/paged-file-artifact:document";
+  const PACK_EXT = "@example/paged-file-artifact";
 
   afterEach(() => {
     listObjectsByFilter.mockReset();

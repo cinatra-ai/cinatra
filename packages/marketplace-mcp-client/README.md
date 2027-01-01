@@ -63,7 +63,6 @@ Vendor self-service (backed by live extender abilities):
 
 Other:
 - `vendorApply` — invite/commercial application (`cinatra/vendor-apply`)
-- `packageSyncFromRegistry` — sync worker (`cinatra/registry-sync-package`)
 - `extensionGet` / `vendorGet` — NOT yet served (no backing ability; reject with
   a 501 `MarketplaceMcpError` until the catalog/submission phases land)
 
@@ -86,6 +85,5 @@ import { createMockMarketplaceMcpClient } from "@cinatra-ai/marketplace-mcp-clie
 
 const client = createMockMarketplaceMcpClient({
   self: { vendor_id: 1, namespace: "@acme", state: "active" },
-  onSync: (input) => console.log("sync called", input.metadata.packageName),
 });
 ```

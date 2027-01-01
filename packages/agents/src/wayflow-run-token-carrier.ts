@@ -6,7 +6,6 @@ import {
   CINATRA_PUBLISH_DECISION_MESSAGE_KEY,
 } from "@/lib/agent-run-token";
 import { setAgentRunTokenHash } from "./store";
-import { buildWayflowInitialMessagePayload } from "./wayflow-dispatch-payload";
 import { readSnapshotNodesMetadataForRun } from "./step-snapshots";
 import { refuseRegenerateSegmentResume } from "./regenerate-segment";
 
@@ -184,31 +183,4 @@ async function readExecutionAttemptMetadataForRun(runId: string): Promise<Record
     console.warn(`[wayflow-run-token-carrier] run=${runId} attempt unreadable on resume: ${err instanceof Error ? err.name : "error"}`);
     return {};
   }
-}
-
-/**
- * Mint a fresh per-run token, persist ONLY its hash, and build the INITIAL
- * WayFlow A2A message payload carrying the RAW token under the reserved key.
- *
- * The worker dispatch in `execution.ts` inlines this sequence; this wrapper
- * exists for the OTHER first-party initial dispatcher — the host content-editor
- * A2A dispatch — which creates a real carrier `agent_run` that the WayFlow agent
- * calls back against (llm-bridge / context routes). Before #1193's resume
- * carrier, that dispatcher shipped only `cinatra_run_id`, so once the legacy
- * channels are retired it would have had NO run identity at all.
- *
- * MUST be awaited BEFORE the blocking `sendTask` so the hash is durable before
- * the container can call back.
- */
-export async function buildInitialMessagePayloadWithRunToken(
-  inputParams: Record<string, unknown> | null | undefined,
-  runId: string,
-): Promise<Record<string, unknown>> {
-  const runToken = mintRunToken();
-  await setAgentRunTokenHash(runId, runToken.tokenHash);
-  return buildWayflowInitialMessagePayload({
-    inputParams,
-    runId,
-    runToken: runToken.token,
-  });
 }

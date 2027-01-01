@@ -82,8 +82,8 @@ function ports(over: Partial<PrepareReviewPorts> = {}): PrepareReviewPorts {
     revisionMember: () => ({ mime: "text/markdown", form: "file" }),
     resolveMount: (): ResolvedRendererMount => ({
       kind: "build-map",
-      packageName: "@cinatra-ai/markdown-artifact",
-      generatedKey: "@cinatra-ai/markdown-artifact::detail",
+      packageName: "@example/plain-note-artifact",
+      generatedKey: "@example/plain-note-artifact::detail",
     }),
     buildProps: () => propsWith({ kind: "none", channelVersion: 1, representationRevisionId: "rev-1", reason: "absent" }),
     ...over,

@@ -22,8 +22,9 @@
  *     endpoint ({@link HOST_RUNTIME_ENDPOINT}); the turn is attributed to the
  *     assistant's own principal.
  *   - `webhook` / `mcp-poll` → the mention is persisted `pending`; the connector
- *     delivers OUT of band (a signed outbound webhook push, or the assistant's
- *     own `chat_mentions_poll`). The planner emits NO endpoint for these.
+ *     delivers OUT of band (for example by the assistant's own
+ *     `chat_mentions_poll`). Core sends no webhook itself, and the planner emits
+ *     NO endpoint for these.
  *
  * PURE given the classification + a delivery lookup (built server-side from the
  * W1 reader entries) — unit-testable without a DB or the network.

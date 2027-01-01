@@ -8,8 +8,8 @@ import { xaddRunEvent, readRecentRunEventsReverse, expireRunStream } from "@cina
 import { resolveAssistantHandles, lookupAssistantHandlesByIds } from "@/lib/better-auth-db";
 import {
   createAssistantThread,
+  freezeAssistantThreadAssignmentScopeIfAbsent,
   getAssistantThread,
-  listAssistantThreadsForOrg,
   listAssistantThreadsForOrgVisibleTo,
   appendAssistantTurn,
   updateAssistantTurn,
@@ -18,22 +18,9 @@ import {
   type AssistantThread,
   type AssistantTurn,
 } from "@/lib/assistant-thread-store";
-import { evaluateAssistantThreadAccess } from "@/lib/assistant-thread-access";
-import {
-  resolveAssistantMcpPolicy,
-  safeParseAssistantConfig,
-  type AssistantConfig,
-  type AssistantMcpPolicy,
-} from "@/lib/assistant-config";
-import { readAssistantConfigByPrincipalId } from "@cinatra-ai/agents";
-import {
-  buildAssistantRuntimeConfig,
-  type AssistantRuntimeConfig,
-} from "@/lib/assistant-runtime/ports";
-import {
-  cinatraAssistantConfig,
-  getCinatraAssistantRuntimeConfig,
-} from "@/lib/assistant-runtime/cinatra-assistant-config";
+import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
+import type { AssistantRuntimeConfig } from "@/lib/assistant-runtime/ports";
+import { resolveAssistantRuntimeConfigByPrincipal } from "@/lib/assistant-runtime/resolve-runtime-config";
 import { runAssistantTurn } from "@/lib/assistant-runtime/runtime";
 import { resolveUserContextForUserId } from "@/lib/auth-session";
 import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
@@ -56,7 +43,7 @@ import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
 //     stream contract owns), which `streamRef` names.
 //   assistant_thread_list  — policy-filtered list over assistant_threads.
 //   assistant_thread_get   — policy-filtered single-thread read (turns + the
-//     recoverable per-turn text from the durable event log).
+//     text of each answer, from its row or else from the durable event log).
 //
 // AUTH — authorizeAssistantMcpTurn generalizes the G2 seam
 // (evaluateChatThreadAccess) against the structured store; four components:
@@ -66,9 +53,9 @@ import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
 //   2. target access policy — the assistant-level `mcp.enabled/restriction`
 //      sidecar block (src/lib/assistant-config.ts, new P5.5 ground). A
 //      disabled/restricted target 404-hides.
-//   3. thread/grant — evaluateAssistantThreadAccess (owner / bound-assistant
-//      participant / platform-admin allow; cross-org + cross-user +
-//      legacy-ownerless deny-to-non-admin; EVERY deny 404-hides).
+//   3. thread/grant — mayUseThread: the chat's own table over the row, behind
+//      the caller's organization. A personal thread is its owner's and its
+//      assistant's; EVERY deny 404-hides.
 //   4. NO self-asserted identity: the caller is resolved EXCLUSIVELY from
 //      mcpRequestContextStorage (the transport-verified frame). There is no
 //      assistantClientId analog — the legacy self-assertion path is NOT
@@ -77,7 +64,7 @@ import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
 //
 // RUNTIME BINDING is handle-generic: handle -> assistantUserId -> the
 // template-linked config (P1.3 LANDED — the 1:1 agent_templates.assistant_user_id
-// link, resolveTemplateLinkedAssistantConfig) -> else the built-in Cinatra
+// link, resolveAssistantRuntimeConfigByPrincipal) -> else the built-in Cinatra
 // reference config for the built-in principal when no link is resolvable yet ->
 // otherwise fail CLOSED as the sealed-room NOT_FOUND (a config-less principal is
 // not an addressable target, and a distinguishable code would make assistant_send
@@ -87,8 +74,8 @@ import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
 // principal with a valid linked assistant template resolves.
 //
 // AGENT-RUN OBO CEILING: assistant threads carry ORG scoping only, a sent turn
-// runs with the target user's FULL server-resolved context, the platform-admin
-// thread-access allow fires BEFORE the org seal, and driveTurn drives a NESTED
+// runs with the target user's FULL server-resolved context, a platform admin
+// reaches a thread without an owner in ANY org, and driveTurn drives a NESTED
 // turn under a fresh ceiling-less delegation token (the runtime mints
 // `delegation:"chat"`). So this surface can honor NEITHER a sub-organization
 // bound NOR the org floor itself, and it cannot propagate the ceiling into the
@@ -110,10 +97,6 @@ import { isAssistantInCallerAudience } from "@/lib/assistant-audience-closure";
 // envelope (guarded() backstop), and no raw exception text reaches the model.
 // ---------------------------------------------------------------------------
 
-/** The built-in reference assistant's registry handle (packages/chat/src/
- *  mentions.ts resolves the same literal for the default-mention path). */
-const CINATRA_BUILTIN_HANDLE = "cinatra";
-
 /** Bounded-wait window for assistant_send. The DEFAULT keeps a normal tool
  *  round-trip synchronous; the MAX keeps the MCP call bounded no matter what
  *  the caller asks for (the turn itself continues server-side after timeout). */
@@ -122,7 +105,8 @@ export const ASSISTANT_SEND_MIN_WAIT_MS = 1_000;
 export const ASSISTANT_SEND_MAX_WAIT_MS = 120_000;
 
 /** How many of a thread's most recent turns get their text recovered from the
- *  durable event log on a get/history read (bounded Redis fan-out). */
+ *  durable event log on a get/history read (bounded Redis fan-out). A turn whose
+ *  row has its text needs no such read and does not count (cinatra#7964). */
 const TURN_TEXT_RECOVERY_LIMIT = 10;
 
 /** The ONE 404-hide envelope. An unresolvable handle, a registered handle with
@@ -140,7 +124,7 @@ const NOT_FOUND_MESSAGE = "assistant thread or handle not found";
 const sendSchema = z
   .object({
     handle: z.string().min(1).max(120),
-    threadId: z.string().min(1).optional(),
+    threadId: z.string().regex(/\S/).optional(),
     message: z.string().min(1).max(64_000),
     waitMs: z
       .number()
@@ -159,7 +143,7 @@ const listSchema = z
 
 const getSchema = z
   .object({
-    threadId: z.string().min(1),
+    threadId: z.string().regex(/\S/),
   })
   .strict();
 
@@ -172,13 +156,13 @@ const TOOL_META = {
   },
   assistant_thread_list: {
     description:
-      "List the assistant threads visible to you in your active organization (owner, bound-assistant participant, or platform admin), most recently updated first. You supply { limit? }; the host derives your identity and organization. Returns { status: 'ok', threads: [{ threadId, title, assistantHandle, createdAt, updatedAt }] }. Read-only.",
+      "List the assistant threads visible to you in your active organization (your own, those you are the assistant of, and, for a platform admin, those without an owner), most recently updated first. You supply { limit? }; the host derives your identity and organization. Returns { status: 'ok', threads: [{ threadId, title, assistantHandle, createdAt, updatedAt }] }. Read-only.",
     inputSchema: listSchema,
     annotations: { title: "List assistant threads", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
   },
   assistant_thread_get: {
     description:
-      "Read one assistant thread you can access: its metadata and its turns (one turn per assistant run: { turnId, runId, role, status: 'running'|'completed'|'error', createdAt, text? }). text is recovered from the durable per-run event log for recent turns when still retained. Use this to poll a turn started by assistant_send. An inaccessible or unknown thread returns NOT_FOUND. Read-only.",
+      "Read one assistant thread you can access: its metadata and its turns (one turn per assistant run: { turnId, runId, role, status: 'running'|'completed'|'error', createdAt, text? }). text is the stored text of the answer; a turn without a stored text gets it from the durable per-run event log, for recent turns when still retained. Use this to poll a turn started by assistant_send. An inaccessible or unknown thread returns NOT_FOUND. Read-only.",
     inputSchema: getSchema,
     // Not a read: a turn still marked running gets its missed end status stored (handleThreadGet).
     annotations: { title: "Read an assistant thread", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } satisfies McpToolMarkings,
@@ -296,95 +280,30 @@ function resolveCaller(): CallerResolution {
   };
 }
 
-// ── handle-generic runtime-config resolution ─────────────────────────────────
-
-type ResolvedAssistantTarget = {
-  handle: string;
-  assistantUserId: string;
-  /** The parsed sidecar backing the policy decision (built-in reference config
-   *  for the built-in principal; template-linked once P1.3 lands). */
-  config: AssistantConfig | null;
-};
+// ── who may use a thread ─────────────────────────────────────────────────────
 
 /**
- * The P1.3 template-linked config lookup (cinatra#1037 P1.3 — LANDED). Resolves a
- * persisted assistant sidecar from a principal id through the 1:1
- * `agent_templates.assistant_user_id` link (readAssistantConfigByPrincipalId).
- * Three outcomes drive the handle-generic binding below:
- *   - `ok`      — a linked assistant template with a VALID sidecar; the surface
- *                 binds it (this is now the forward path for the built-in Cinatra
- *                 principal once its registration link is live);
- *   - `invalid` — a linked row exists but its persisted sidecar is MALFORMED;
- *                 the send fails CLOSED (never silently falls back to the
- *                 hardcoded reference config — that would hide the corruption);
- *   - `none`    — no linked assistant template for this principal (a store fault
- *                 degrades to this too, never a throw / oracle); the built-in
- *                 handle keeps its reference-config fallback, any other principal
- *                 fails closed.
+ * The chat's own table decides (`evaluateChatThreadAccess`), with the assistant the
+ * thread is held with as its participant (cinatra#8051). In front of it stands the
+ * organization: a credential bound to one organization reaches the threads of that
+ * organization. Only a thread without an owner is open to a platform admin beyond it.
+ * The members of a team use its thread in the chat, not through these tools.
  */
-type LinkedConfigResolution =
-  | { kind: "ok"; config: AssistantConfig }
-  | { kind: "invalid" }
-  | { kind: "none" };
-
-async function resolveTemplateLinkedAssistantConfig(
-  assistantUserId: string,
-): Promise<LinkedConfigResolution> {
-  let raw: string | null;
-  try {
-    raw = await readAssistantConfigByPrincipalId(assistantUserId);
-  } catch (err) {
-    sanitize(`readAssistantConfigByPrincipalId(${assistantUserId})`, err, "");
-    return { kind: "none" };
-  }
-  if (raw == null) return { kind: "none" };
-  const parsed = safeParseAssistantConfig(raw);
-  if (!parsed.ok) {
-    sanitize(`assistant_config parse(${assistantUserId})`, parsed.error, "");
-    return { kind: "invalid" };
-  }
-  return { kind: "ok", config: parsed.config };
-}
-
-/** Resolve the effective MCP target policy for a resolved principal. An
- *  unresolvable config falls back to the built-in default policy ONLY for the
- *  built-in principal; other principals keep their (future) linked config's
- *  policy — today they fail closed at config resolution before policy matters
- *  for send, and list/get do not consult the target policy at all (it gates
- *  ADDRESSABILITY, not a caller's access to their own threads). */
-function policyFor(target: ResolvedAssistantTarget): AssistantMcpPolicy {
-  return resolveAssistantMcpPolicy(target.config ?? {});
-}
-
-type RuntimeConfigResolution =
-  | { ok: true; runtimeConfig: AssistantRuntimeConfig }
-  | { ok: false; code: "ASSISTANT_CONFIG_UNAVAILABLE" };
-
-/**
- * handle-generic config resolution: attempt the template-linked config first,
- * fall back to the built-in Cinatra reference config for the built-in
- * principal, otherwise fail closed (structured — never a raw exception).
- */
-async function resolveRuntimeConfigForTarget(
-  target: ResolvedAssistantTarget,
-): Promise<RuntimeConfigResolution> {
-  const linked = await resolveTemplateLinkedAssistantConfig(target.assistantUserId);
-  if (linked.kind === "ok") {
-    // P1.3 forward path: build from the persisted sidecar with defaults.
-    return { ok: true, runtimeConfig: buildAssistantRuntimeConfig(linked.config) };
-  }
-  if (linked.kind === "invalid") {
-    // A corrupt linked sidecar fails CLOSED — never fall back to the reference
-    // config (that would mask corruption). 404-hidden at the call site.
-    return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
-  }
-  // kind === "none": no linked template. The built-in Cinatra principal keeps the
-  // reference config (transitional until its registration link is resolvable);
-  // any other principal fails closed.
-  if (target.handle === CINATRA_BUILTIN_HANDLE) {
-    return { ok: true, runtimeConfig: await getCinatraAssistantRuntimeConfig() };
-  }
-  return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
+function mayUseThread(thread: AssistantThread, caller: ResolvedCaller): boolean {
+  const isPlatformAdmin = caller.platformRole === "platform_admin";
+  const inOrganization = thread.orgId === caller.orgId || (isPlatformAdmin && !thread.ownerUserId);
+  return (
+    inOrganization &&
+    evaluateChatThreadAccess({
+      ownerUserId: thread.ownerUserId,
+      teamId: thread.teamId,
+      actorUserId: caller.userId,
+      isPlatformAdmin,
+      isActorTeamMember: false,
+      taggedAssistantUserIds: thread.assistantUserId ? [thread.assistantUserId] : [],
+      legacyOwnerlessPolicy: "deny-non-admin",
+    })
+  );
 }
 
 // ── authorizeAssistantMcpTurn (the generalized G2 seam) ──────────────────────
@@ -392,7 +311,7 @@ async function resolveRuntimeConfigForTarget(
 type TurnAuthorization =
   | {
       ok: true;
-      target: ResolvedAssistantTarget;
+      target: { assistantUserId: string; runtimeConfig: AssistantRuntimeConfig };
       /** The existing thread when threadId was supplied; null = create new. */
       thread: AssistantThread | null;
     }
@@ -428,19 +347,14 @@ export async function authorizeAssistantMcpTurn(
   const inAudience = await isAssistantInCallerAudience(assistantUserId, caller);
   if (!inAudience) return { ok: false, miss: notFound() };
 
-  // (3) target access policy (mcp.enabled/restriction). The config source is
-  // the same resolution ladder the runtime binding uses; a principal with no
-  // resolvable config carries the platform-default policy at this step (its
-  // send still fails closed later at config resolution).
-  const linked = await resolveTemplateLinkedAssistantConfig(assistantUserId);
-  const config =
-    linked.kind === "ok"
-      ? linked.config
-      : linked.kind === "none" && normalized === CINATRA_BUILTIN_HANDLE
-        ? cinatraAssistantConfig
-        : null;
-  const target: ResolvedAssistantTarget = { handle: normalized, assistantUserId, config };
-  const policy = policyFor(target);
+  // Check the policy from the same record that supplies the turn's package.
+  const resolved = await resolveAssistantRuntimeConfigByPrincipal({ assistantUserId, handle: normalized });
+  if (!resolved.ok) {
+    sanitize(`config resolution(${normalized})`, resolved.code, "");
+    return { ok: false, miss: notFound() };
+  }
+  const target = { assistantUserId, runtimeConfig: resolved.runtimeConfig };
+  const policy = resolved.mcpPolicy;
   if (!policy.enabled) return { ok: false, miss: notFound() };
   if (policy.restriction === "platform-admins" && caller.platformRole !== "platform_admin") {
     return { ok: false, miss: notFound() };
@@ -449,16 +363,7 @@ export async function authorizeAssistantMcpTurn(
   // (4) thread/grant — the generalized G2 decision over the structured store.
   if (!threadId) return { ok: true, target, thread: null };
   const thread = getAssistantThread(threadId);
-  if (!thread) return { ok: false, miss: notFound() };
-  const allowed = evaluateAssistantThreadAccess({
-    threadAssistantUserId: thread.assistantUserId,
-    threadOwnerUserId: thread.ownerUserId,
-    threadOrgId: thread.orgId,
-    actorUserId: caller.userId,
-    actorOrgId: caller.orgId,
-    isPlatformAdmin: caller.platformRole === "platform_admin",
-  });
-  if (!allowed) return { ok: false, miss: notFound() };
+  if (!thread || !mayUseThread(thread, caller)) return { ok: false, miss: notFound() };
   // A thread bound to a DIFFERENT assistant principal does not exist "for this
   // handle" — 404-hide rather than cross-bind. An unbound thread (null — e.g.
   // a legacy-mirror row) is targetable; the turn rows carry attribution.
@@ -470,13 +375,13 @@ export async function authorizeAssistantMcpTurn(
 
 // ── durable per-turn event trail ─────────────────────────────────────────────
 //
-// The structured store persists turn METADATA + the run pointer only (P2.3
-// contract — no double persistence); the text rides the durable per-run
+// The structured store persists turn metadata, the run pointer and the text of the
+// answer (cinatra#7964). The user's message rides only the durable per-run
 // Redis-Streams log the stream contract owns (cinatra:a2a:events:{runId}).
 // assistant_send XADDs the user message and the terminal frame under the
 // minted runId so a poller (assistant_thread_get) and a future AG-UI
 // subscriber read one trail. Recovery is BEST-EFFORT: streams are trimmed +
-// TTL'd after terminal, so old turns legitimately return text: null.
+// TTL'd after terminal. A turn without a text in its row then has none.
 
 const EVENT_CHANNEL = "assistant-mcp";
 
@@ -560,30 +465,32 @@ async function handleSend(input: unknown) {
   if (!auth.ok) return auth.miss;
   const { target } = auth;
 
-  // Handle-generic runtime binding (fail-closed for a config-less principal).
-  const configRes = await resolveRuntimeConfigForTarget(target);
-  if (!configRes.ok) {
-    // A registered handle with NO runnable config is not an ADDRESSABLE
-    // target — 404-hide it, byte-identical with an unresolvable handle. A
-    // distinguishable code here would make assistant_send a platform-global
-    // handle-existence oracle (the registry is global; the caller may have no
-    // relationship to the owning principal). The real reason is logged
-    // server-side for operators.
-    sanitize(`config resolution(${target.handle})`, configRes.code, "");
-    return notFound();
-  }
+  // The caller's FULL actor context (teams, project grants), resolved
+  // server-side from the verified identity. It is read BEFORE the thread is
+  // created: a new conversation freezes its person and teams once, at creation,
+  // so a caller whose teams cannot be read creates none.
+  const userCtx = await resolveUserContextForUserId(caller.userId, {
+    activeOrganizationId: caller.orgId,
+    platformRole: caller.platformRole,
+  });
 
   // Resolve or create the structured thread (owner = the verified caller).
   let thread = auth.thread;
   let priorTurns: AssistantTurn[] = [];
   if (thread) {
     priorTurns = listAssistantTurns(thread.id);
+    // A row without frozen scopes records them from its own columns before the
+    // turn reads them, as the HTTP chat road does.
+    freezeAssistantThreadAssignmentScopeIfAbsent(thread.id);
   } else {
     thread = createAssistantThread({
       assistantUserId: target.assistantUserId,
       ownerUserId: caller.userId,
       orgId: caller.orgId,
       title: message.slice(0, 60),
+      // The scopes this conversation is created under, as the HTTP chat road
+      // hands them in: the person and their teams.
+      scopeActor: userCtx.actorContext,
     });
   }
 
@@ -621,8 +528,10 @@ async function handleSend(input: unknown) {
     turnPromise = driveTurn({
       runId,
       turnId: assistantTurn.id,
-      runtimeConfig: configRes.runtimeConfig,
+      threadId: thread.id,
+      runtimeConfig: target.runtimeConfig,
       caller,
+      userCtx,
       messages: [...history, { role: "user", content: message }],
     });
   } catch (err) {
@@ -684,22 +593,17 @@ type TurnOutcome =
 async function driveTurn(args: {
   runId: string;
   turnId: string;
+  threadId: string;
   runtimeConfig: AssistantRuntimeConfig;
   caller: ResolvedCaller;
+  userCtx: Awaited<ReturnType<typeof resolveUserContextForUserId>>;
   messages: Array<{ role: "user" | "assistant"; content: string }>;
 }): Promise<TurnOutcome> {
-  const { runId, turnId, runtimeConfig, caller, messages } = args;
+  const { runId, turnId, threadId, runtimeConfig, caller, userCtx, messages } = args;
   let text = "";
   let runtimeError: string | null = null;
   const toolResults: Array<{ name: string; resultLabel: string }> = [];
   try {
-    // The caller's FULL actor context (teams, project grants) — resolved
-    // server-side from the verified identity, exactly like the legacy MCP
-    // send path (packages/chat/src/mcp/handlers.ts step 5).
-    const userCtx = await resolveUserContextForUserId(caller.userId, {
-      activeOrganizationId: caller.orgId,
-      platformRole: caller.platformRole,
-    });
     await runAssistantTurn(runtimeConfig, {
       messages,
       actorContext: userCtx.actorContext,
@@ -711,6 +615,9 @@ async function driveTurn(args: {
       // skill-delivery record so an MCP-driven chat turn is as auditable as a
       // browser one.
       turnIdentity: { turnId, runId },
+      // The durable thread, so the assigned skills are read in this
+      // conversation's own scopes, as the HTTP chat road does.
+      sessionId: threadId,
       send: (event, data) => {
         const d = (data ?? {}) as Record<string, unknown>;
         if (event === "text") {
@@ -758,7 +665,27 @@ async function driveTurn(args: {
   return { ok: true, text };
 }
 
-/** Terminal persistence for one turn: the turn row's status, the terminal
+/** The text of an answer in its row (cinatra#7964). The log keeps it for a limited time
+ *  only. The format is not the one of a page's answer, so no page shows it. The content
+ *  alone proves nothing: a page saves its messages as they are, into rows without a run.
+ *  Only the server gives a row its run. */
+const TEXT_FORMAT = "assistant-send-v1";
+const storedText = ({ role, runId, content }: AssistantTurn): string | null =>
+  role === "assistant" && runId && content?.format === TEXT_FORMAT && typeof content.text === "string" ? content.text : null;
+
+/** Store the end of a turn, with the text of its answer. The database can refuse a text (a
+ *  zero character), and that must not leave the turn `running`: the ONE retry stores the
+ *  status alone. */
+function storeTurnEnd(turnId: string, status: "completed" | "error", text: string): void {
+  try {
+    updateAssistantTurn(turnId, { status, ...(text ? { content: { format: TEXT_FORMAT, text } } : {}) });
+  } catch (err) {
+    sanitize(`storeTurnEnd(${turnId})`, err, "");
+    updateAssistantTurn(turnId, { status });
+  }
+}
+
+/** Terminal persistence for one turn: the turn row's status and text, the terminal
  *  event frame, and the stream TTL. Best-effort on the stream side; the row
  *  update gets ONE retry (a transiently-failed update would otherwise leave a
  *  timed-out caller polling `running` forever — codex round-0 #2b; a doubly
@@ -771,17 +698,12 @@ async function finalizeTurn(
   const isError = "error" in terminal;
   const status = isError ? ("error" as const) : ("completed" as const);
   try {
-    updateAssistantTurn(turnId, { status });
-  } catch (err) {
-    sanitize(`finalizeTurn(${turnId}) status`, err, "");
-    try {
-      updateAssistantTurn(turnId, { status });
-    } catch (retryErr) {
-      console.error(
-        `[assistant-mcp] finalizeTurn(${turnId}): turn row could not be terminalized (status=${status}) — a poller may see 'running' until manual reconciliation:`,
-        retryErr instanceof Error ? retryErr.message : retryErr,
-      );
-    }
+    storeTurnEnd(turnId, status, isError ? "" : terminal.text);
+  } catch (retryErr) {
+    console.error(
+      `[assistant-mcp] finalizeTurn(${turnId}): turn row could not be terminalized (status=${status}) — a poller may see 'running' until manual reconciliation:`,
+      retryErr instanceof Error ? retryErr.message : retryErr,
+    );
   }
   try {
     await xaddRunEvent(
@@ -813,25 +735,13 @@ async function handleThreadList(input: unknown) {
   const { caller } = resolution;
   const limit = parsed.data.limit ?? 50;
 
-  const isAdmin = caller.platformRole === "platform_admin";
-  // Non-admins read through the store-side VISIBILITY predicate (owner OR
-  // bound-assistant participant, org-sealed) so the page can never be crowded
-  // out by newer rows the caller may not see (codex round-1 #1); admins read
-  // the org-wide window. The pure decision is re-applied per row as
-  // defense-in-depth against predicate drift — never the sole gate.
-  const rows = isAdmin
-    ? listAssistantThreadsForOrg(caller.orgId, limit)
-    : listAssistantThreadsForOrgVisibleTo(caller.orgId, caller.userId, limit);
-  const threads = rows.filter((t) =>
-    evaluateAssistantThreadAccess({
-      threadAssistantUserId: t.assistantUserId,
-      threadOwnerUserId: t.ownerUserId,
-      threadOrgId: t.orgId,
-      actorUserId: caller.userId,
-      actorOrgId: caller.orgId,
-      isPlatformAdmin: isAdmin,
-    }),
-  );
+  // The query holds only threads the caller may use, so newer threads of others
+  // take no place in the page. The table is asked again about each row.
+  const threads = listAssistantThreadsForOrgVisibleTo(
+    caller.orgId,
+    { userId: caller.userId, isPlatformAdmin: caller.platformRole === "platform_admin" },
+    limit,
+  ).filter((t) => mayUseThread(t, caller));
 
   // Reverse handle lookup for display (registry-driven, no per-row query).
   const principalIds = [...new Set(threads.map((t) => t.assistantUserId).filter((v): v is string => !!v))];
@@ -860,20 +770,16 @@ async function handleThreadGet(input: unknown) {
   const { caller } = resolution;
 
   const thread = getAssistantThread(parsed.data.threadId);
-  if (!thread) return notFound();
-  const allowed = evaluateAssistantThreadAccess({
-    threadAssistantUserId: thread.assistantUserId,
-    threadOwnerUserId: thread.ownerUserId,
-    threadOrgId: thread.orgId,
-    actorUserId: caller.userId,
-    actorOrgId: caller.orgId,
-    isPlatformAdmin: caller.platformRole === "platform_admin",
-  });
-  if (!allowed) return notFound();
+  if (!thread || !mayUseThread(thread, caller)) return notFound();
 
   const turns = listAssistantTurns(thread.id);
-  // Bounded terminal-frame recovery for the most recent assistant turns —
-  // BOTH already-terminal rows (text recovery) AND rows still marked
+  const texts = new Map<string, string>();
+  for (const t of turns) {
+    const text = storedText(t);
+    if (text !== null) texts.set(t.id, text);
+  }
+  // Bounded terminal-frame recovery for the most recent assistant turns whose row has
+  // no text — BOTH already-terminal rows (text recovery) AND rows still marked
   // 'running' (read-time reconciliation, codex round-1 #2: when the stream
   // carries a terminal frame that the row's status update missed, the frame
   // is authoritative — the poller sees the terminal status and the row is
@@ -881,11 +787,10 @@ async function handleThreadGet(input: unknown) {
   // strand a poller on 'running').
   const recoverable = new Set(
     turns
-      .filter((t) => t.role === "assistant" && t.runId)
+      .filter((t) => t.role === "assistant" && t.runId && !texts.has(t.id))
       .slice(-TURN_TEXT_RECOVERY_LIMIT)
       .map((t) => t.id),
   );
-  const texts = new Map<string, string | null>();
   const reconciledStatus = new Map<string, "completed" | "error">();
   for (const t of turns) {
     if (!recoverable.has(t.id)) continue;
@@ -896,7 +801,7 @@ async function handleThreadGet(input: unknown) {
       const repaired = terminal.kind === "final" ? ("completed" as const) : ("error" as const);
       reconciledStatus.set(t.id, repaired);
       try {
-        updateAssistantTurn(t.id, { status: repaired });
+        storeTurnEnd(t.id, repaired, terminal.kind === "final" ? terminal.text : "");
       } catch (err) {
         sanitize(`reconcile(${t.id})`, err, "");
       }

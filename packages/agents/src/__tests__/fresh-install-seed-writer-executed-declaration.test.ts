@@ -74,7 +74,7 @@ describe("cinatra#3208 — createLocalAgentTemplateVersion carries the executed 
     await createLocalAgentTemplateVersion({
       seed: {
         name: "Blog Idea Generator",
-        packageName: "@cinatra-ai/blog-idea-generator-agent",
+        packageName: "@example/topic-finder-agent",
         packageVersion: "0.1.0",
         hasArtifactBindings: true,
         artifactBindings: DECLARATION,
@@ -86,7 +86,7 @@ describe("cinatra#3208 — createLocalAgentTemplateVersion carries the executed 
   it("FRESH install: artifactBindings and packageVersion land in the SAME create input (one write, so the version pin can trust the pair)", async () => {
     await createLocalAgentTemplateVersion({
       seed: {
-        packageName: "@cinatra-ai/blog-idea-generator-agent",
+        packageName: "@example/topic-finder-agent",
         packageVersion: "0.1.0",
         hasArtifactBindings: true,
         artifactBindings: DECLARATION,

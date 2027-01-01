@@ -88,7 +88,7 @@ const PICTURE: { header: LifecycleTargetHeader; display: string } = {
   header: {
     title: "Featured image",
     typeLabel: "Image",
-    objectType: "@cinatra-ai/image-artifact:image",
+    objectType: "@example/picture-artifact:image",
     revisionId: "rev-picture-3033",
     facts: ["organization", "image/png", "updated 1 min ago"],
   },
@@ -194,7 +194,7 @@ describe("the run page's review step carries the reading its target draws", () =
   it("a target that is neither a post nor a picture claims no reading", async () => {
     mockResolve({
       state: PENDING,
-      headers: [{ ...POST.header, typeLabel: "Document", objectType: "@cinatra-ai/pdf-artifact:document" }],
+      headers: [{ ...POST.header, typeLabel: "Document", objectType: "@example/paged-file-artifact:document" }],
       display: "other",
     });
     const { container } = render(runPage());
@@ -214,7 +214,7 @@ describe("the run page's review step carries the reading its target draws", () =
     // renderer, not the markdown display, although the target is markdown.
     mockResolve({
       state: PENDING,
-      headers: [{ ...POST.header, typeLabel: "Web Page", objectType: "@cinatra-ai/website-artifacts:page" }],
+      headers: [{ ...POST.header, typeLabel: "Web Page", objectType: "@example/web-page-artifacts:page" }],
       display: "other",
     });
     const { container } = render(runPage());
@@ -225,7 +225,7 @@ describe("the run page's review step carries the reading its target draws", () =
   it("an image drawn by a pack's own renderer claims no reading, even with a prompt", async () => {
     mockResolve({
       state: PENDING,
-      headers: [{ ...PICTURE.header, typeLabel: "Screenshot", objectType: "@cinatra-ai/screenshot-artifact:screenshot" }],
+      headers: [{ ...PICTURE.header, typeLabel: "Screenshot", objectType: "@example/page-capture-artifact:screenshot" }],
       display: "other",
       recordedPrompt: PROMPT,
     });

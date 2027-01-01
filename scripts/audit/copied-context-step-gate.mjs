@@ -13,9 +13,7 @@
  * the start of its flow is exactly the step core adds itself: a pinned flow
  * carries none. The message: declare the context slot; core adds the context step.
  *
- * WHAT A COPY IS. Core's own reading, `readContextMarkers`
- * (src/lib/artifacts/context-attestation.ts), the function the server's context
- * verifier uses for its legacy rule: a node whose `metadata.cinatra.purpose` is
+ * `readContextMarkers` finds copies by `metadata.cinatra.purpose` matching
  * `author-placed-context-resolution-for-<slotId>` or
  * `loader-injected-context-resolution-for-<slotId>`. Both families follow the
  * same rule (a flow FILE that holds the loader-injected marker carries a stored

@@ -29,8 +29,8 @@ const hasDb =
 // widening). The `requirement` is the field a plain-string legacy column could
 // not carry — asserting it survives the round-trip is the point.
 const CONNECTOR_MAP = {
-  "@cinatra-ai/wordpress-mcp-connector": { range: "^1.0.0", requirement: "required" as const },
-  "@cinatra-ai/apollo-connector": { range: "^2.0.0", requirement: "optional" as const },
+  "@example/site-connector": { range: "^1.0.0", requirement: "required" as const },
+  "@example/contact-source-connector": { range: "^2.0.0", requirement: "optional" as const },
 };
 const AGENT_MAP = { "@cinatra-ai/sub-agent": "2.3.4" };
 

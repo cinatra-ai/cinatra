@@ -14,6 +14,8 @@ const SERVER_ENTRY_PKG = "@cinatra-ai/bundled-with-entry";
 const METADATA_ONLY_PKG = "@cinatra-ai/bundled-metadata-only";
 
 vi.mock("@/lib/generated/extensions.server", () => ({
+  // No built-in connector here states a category (cinatra#7137).
+  GENERATED_CONNECTOR_CONNECTION_DECLARATIONS: {},
   STATIC_EXTENSION_RECORDS: [
     {
       packageName: SERVER_ENTRY_PKG,
