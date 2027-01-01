@@ -1,7 +1,7 @@
 // red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * AN UPLOAD OF ANOTHER VERSION OF AN INSTALLED EXTENSION (cinatra#5567), at the
- * upload screen's upload route: what is asked, what is refused, what the answer
+ * upload screen's server action: what is asked, what is refused, what the answer
  * is bound to, and what the person is told when the new version fails.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";

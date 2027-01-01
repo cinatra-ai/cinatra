@@ -156,6 +156,11 @@ beforeEach(() => {
 });
 
 describe("a connector is taken at the door and refused where the reason is known", () => {
+  it("offers no server-side archive preview: the screen reads the chosen file itself", async () => {
+    const actions = await import("../supplied-install-actions");
+    expect(actions).not.toHaveProperty("previewSuppliedArchiveAction");
+  });
+
   it("surfaces the TYPED requires-rebuild state by name, not as a generic failure", async () => {
     road.installSuppliedCandidate.mockRejectedValue(
       Object.assign(new Error("ships a bundled React setup page"), {

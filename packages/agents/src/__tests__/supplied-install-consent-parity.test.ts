@@ -255,6 +255,11 @@ describe("a skill install honours the upload-consent contract (recorded decision
 });
 
 describe("the screen's consent lookup, so the screen can ask FIRST", () => {
+  it("is the only way to the prompt: no server-side archive preview is offered", async () => {
+    const actions = await import("../supplied-install-actions");
+    expect(actions).not.toHaveProperty("previewSuppliedArchiveAction");
+  });
+
   it("returns the closure, the advisory and the digest for a skill package", async () => {
     const prompt = await readSuppliedUploadConsentPromptAction({
       kind: "skill",
@@ -262,9 +267,21 @@ describe("the screen's consent lookup, so the screen can ask FIRST", () => {
     });
     expect(prompt).toMatchObject({
       consentApplies: true,
+      headline: "Allow uploading these skills",
+      closureLines: ["@acme/thing-skill (root)"],
+      advisory: "The skill files leave this instance.",
       closureDigest: "d".repeat(64),
     });
     expect(consent.buildInstallConsentPrompt).toHaveBeenCalledTimes(1);
+    // An uploaded file is a local package, and the prompt is for it alone.
+    const { resolveSkillPackageSource } = await import("@cinatra-ai/skills/skill-package-source");
+    expect(resolveSkillPackageSource).toHaveBeenLastCalledWith(
+      expect.objectContaining({ packageName: "@acme/thing-skill", provenance: { type: "local" } }),
+    );
+    expect(consent.buildInstallConsentPrompt).toHaveBeenCalledWith({
+      rootPackageName: "@acme/thing-skill",
+      closure: [{ packageId: "local:@acme/thing-skill", packageName: "@acme/thing-skill", isRoot: true }],
+    });
   });
 
   it("carries no consent prompt for a kind that cannot be uploaded to the skills API", async () => {
