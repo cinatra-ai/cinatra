@@ -465,8 +465,8 @@ The type takes any text there; an entry with another id is badly formed.
 The flow (`cinatra/oas.json`) stays the source of truth. A package that the
 application publishes gets the entry from its flow; a flow that states no need
 gets none. The conformance check reports a missing, different or badly formed
-entry: as an advisory in CI, and as an error that refuses the package when it
-judges a submission. An installation says nothing of it. When a need in the flow cannot be read,
+entry: as an advisory at an installation and in CI, and as an error that refuses
+the package when it judges a submission. When a need in the flow cannot be read,
 no missing or different entry is reported; a badly formed one still is.
 The entry is no dependency on a connector, and no host chooses a model by it.
 
