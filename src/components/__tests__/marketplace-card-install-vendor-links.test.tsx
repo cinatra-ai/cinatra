@@ -136,6 +136,37 @@ describe("the vendor line of the install window", () => {
     expect(body.firstElementChild?.textContent).toBe("Install for");
   });
 
+  it("reads once for an open window, whatever reader a new render of the screen hands it", async () => {
+    const first = loaded(TERMS, PRIVACY);
+    const next = loaded(null, null);
+    const action = vi.fn(async () => undefined);
+    const [node] = buildMarketplaceCardNodes({
+      cards: [CARD],
+      installedVersionByName: new Map(),
+      registryConnected: true,
+      installAction: action as never,
+      updateAction: action,
+      restoreAction: action,
+    });
+    const screenWith = (loadDetail: Loader) => (
+      <InstallPanelScopeProvider value={{ ...SCOPE, installAction: action, loadDetail }}>
+        {node.node}
+      </InstallPanelScopeProvider>
+    );
+    const view = render(screenWith(first));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("extension-install-panel-open"));
+    });
+
+    await act(async () => {
+      view.rerender(screenWith(next));
+    });
+
+    expect(first).toHaveBeenCalledExactlyOnceWith(CARD.packageName);
+    expect(next).not.toHaveBeenCalled();
+    expect(screen.getByTestId("extension-install-panel-vendor-links").textContent).toBe("Terms of service · Privacy policy");
+  });
+
   it("reads nothing before the window is opened", () => {
     const loadDetail = loaded(TERMS, PRIVACY);
     const action = vi.fn(async () => undefined);

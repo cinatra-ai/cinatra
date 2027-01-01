@@ -14,17 +14,20 @@ import { VendorTextLink } from "./vendor-text-link";
  */
 export function InstallVendorLinks({ packageName }: { packageName: string }) {
   const { loadDetail } = useInstallPanelScope();
+  // The reader of the moment the window opened. A new render of the screen (a
+  // search, another tab) hands the window a new one, which must not read again.
+  const [read] = useState(() => loadDetail);
   const [detail, setDetail] = useState<MarketplaceDetailView | null>(null);
 
   useEffect(() => {
-    void loadDetail?.(packageName).then(
+    void read?.(packageName).then(
       (result) => {
         if (result.ok) setDetail(result.detail);
       },
       // A failed read leaves the window as it is, without the line.
       () => {},
     );
-  }, [loadDetail, packageName]);
+  }, [read, packageName]);
 
   const termsUrl = detail?.termsUrl;
   const privacyUrl = detail?.privacyUrl;
