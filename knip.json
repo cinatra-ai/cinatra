@@ -19,6 +19,8 @@
         "scripts/**/*.{ts,mjs,mts,js}!",
         "docker/extension-check/follow-imports.mjs!",
         "docker/extension-check/hints-worker.mjs!",
+        "docker/extension-check/known-bad.mjs!",
+        "docker/extension-check/list-form.mjs!",
         "!**/__tests__/**!",
         "!**/*.{test,spec}.*!",
         "!**/tests/**!",
