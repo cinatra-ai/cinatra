@@ -65,6 +65,7 @@ const REVIEW_PROMPT_WINDOW = readRepo("packages/agents/src/review-gate-card.tsx"
 // route-local files are now re-export shims, so this suite follows the source to
 // its new home rather than asserting against a two-line re-export.
 const REVIEW_GATE_CARD = readRepo("packages/agents/src/review-gate-card.tsx");
+const REVIEW_TARGET_HEADER = readRepo("packages/agents/src/review-target-header.tsx");
 /** The artifact-side binder that builds the card's display props. */
 const PREPARE = read(path.join(SRC_ROOT, "app", "artifacts", "[id]", "review-target-prepare.ts"));
 const DECISION_BAR = readRepo("packages/agents/src/review-decision-bar.tsx");
@@ -80,6 +81,7 @@ const CHROME_SOURCES = [
   DECISION_BAR,
   GATE_STATES,
   REVIEW_GATE_CARD,
+  REVIEW_TARGET_HEADER,
   TARGET_ISLAND,
 ];
 

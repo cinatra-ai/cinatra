@@ -41,6 +41,7 @@ const GLOBALS_CSS = [
 
 const REVIEW_GATE_SOURCES = [
   "packages/agents/src/review-gate-card.tsx",
+  "packages/agents/src/review-target-header.tsx",
   "src/app/agents/[vendor]/[packageName]/[instanceId]/review/[reviewTaskId]/review-target-panel.tsx",
 ] as const;
 
