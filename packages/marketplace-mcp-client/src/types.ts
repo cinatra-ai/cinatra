@@ -805,8 +805,11 @@ export interface MarketplaceExtensionSubmissionListSelfOutput {
    * the same second are in no fixed order.
    */
   submissions: MarketplaceOwnSubmission[];
-  /** Newest first, one per extension; absent when the marketplace cannot read them. */
-  attempts?: MarketplaceRefusedAttempt[];
+  /**
+   * Newest first, one per extension; absent when the marketplace cannot read
+   * them, `null` when what it sent is not a list.
+   */
+  attempts?: MarketplaceRefusedAttempt[] | null;
 }
 
 /**

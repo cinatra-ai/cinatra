@@ -1,11 +1,11 @@
-// `agent_update`: the decision whether the caller may change the agent, the
-// change and its version row are one transaction. Either all of it is stored or
-// the agent stays as it was.
+// `agent_update` and `agent_version_rollback`: the decision whether the caller
+// may change the agent, the change and its version row are one transaction.
+// Either all of it is stored or the agent stays as it was.
 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { changeAgentAsCaller } from "./agent-version-access";
 import {
-  _runAgentTemplateUpdate, mirrorUpdatedAgentTemplate, templateWriteCreatesDependentEdge,
+  _rollbackAgentTemplateToVersion, _runAgentTemplateUpdate, mirrorUpdatedAgentTemplate, templateWriteCreatesDependentEdge,
   type AgentTemplateRecord, type CreateAgentTemplateInput,
 } from "./store";
 import { _createAgentTemplateVersionIfChanged } from "./store-template-versions";
@@ -31,5 +31,18 @@ export async function updateAgentAsCaller(
   const outcome = await (templateWriteCreatesDependentEdge(patch) ? withGlobalExtensionLifecycleLock(change) : change());
   if ("error" in outcome) return outcome;
   if (outcome.done.updated) mirrorUpdatedAgentTemplate(outcome.done.updated);
+  return outcome.done;
+}
+
+/** Going back to an earlier version is a change of the agent and follows the same setting. */
+export async function rollbackAgentAsCaller(
+  actor: PrimitiveActorContext | undefined, templateId: string, targetVersionId: string,
+): Promise<{ template: AgentTemplateRecord; restoredVersionId: string } | { error: string }> {
+  // A version holds the plan and the approval policy, so it always takes the lock of `updateAgentTemplate`.
+  const { withGlobalExtensionLifecycleLock } = await import("./materialize-agent-package");
+  const outcome = await withGlobalExtensionLifecycleLock(() => changeAgentAsCaller(
+    actor, templateId, "rollback", tx => _rollbackAgentTemplateToVersion(tx, templateId, targetVersionId)));
+  if ("error" in outcome) return outcome;
+  mirrorUpdatedAgentTemplate(outcome.done.template);
   return outcome.done;
 }

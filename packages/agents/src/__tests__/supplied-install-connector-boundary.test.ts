@@ -1,3 +1,4 @@
+// red-first-expect: Cannot find package '@/app/api/extensions/upload/route'
 /**
  * WHAT THE SUPPLIED ROAD PROMISES FOR A CONNECTOR, AND WHAT IT DOES NOT
  * (cinatra#3204 leg 3 — criteria 21, 22, 27).
@@ -36,6 +37,8 @@ const session = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/auth-session", () => ({
   requireAdminSession: vi.fn(async () => session),
+  getAuthSession: vi.fn(async () => session),
+  isPlatformAdmin: vi.fn(() => true),
   buildCanDoOptsFromSession: vi.fn(async () => ({ orgRole: "org_admin" })),
 }));
 vi.mock("../install-target-authz", () => ({
@@ -104,9 +107,9 @@ vi.mock("@/lib/archive-supplied-install", () => ({
 }));
 
 import {
-  installSuppliedArchiveAction,
   previewSuppliedArchiveAction,
 } from "../supplied-install-actions";
+import { installThroughRoute } from "./upload-route-harness";
 
 const ZIP = Buffer.from("zip").toString("base64");
 const TARGET = { level: "workspace", id: "org-1" };
@@ -178,7 +181,7 @@ describe("a connector is taken at the door and refused where the reason is known
       }) as never,
     );
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
     });
@@ -205,7 +208,7 @@ describe("a connector is taken at the door and refused where the reason is known
     const serverLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
     road.installSuppliedCandidate.mockRejectedValue(new Error(TRUST_REFUSAL) as never);
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
     });
@@ -251,7 +254,7 @@ describe("a connector is taken at the door and refused where the reason is known
       new Error(ACCESS_CONFIG_CHAIN_REFUSAL) as never,
     );
 
-    const result = await installSuppliedArchiveAction({
+    const result = await installThroughRoute({
       zipBase64: ZIP,
       accessTarget: TARGET,
     });
@@ -293,7 +296,7 @@ describe("the compensation addresses the CHOSEN row and nothing else (criterion 
       return { id: "chosen", kind: "connector", status: "active" };
     });
 
-    await installSuppliedArchiveAction({ zipBase64: ZIP, accessTarget: TARGET });
+    await installThroughRoute({ zipBase64: ZIP, accessTarget: TARGET });
 
     const levels = (
       store.readInstalledExtensionByIdentity.mock.calls as unknown as unknown[][]

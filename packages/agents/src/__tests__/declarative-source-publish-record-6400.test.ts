@@ -144,7 +144,11 @@ vi.mock("../verdaccio/package-files", async (importOriginal) => {
   };
 });
 vi.mock("../compiler", () => ({ compileWorkflow: vi.fn() }));
-vi.mock("../wayflow-url", () => ({ resolveWayflowUrl: vi.fn(), WAYFLOW_UNDICI_TIMEOUT_MS: 60_000 }));
+vi.mock("../wayflow-url", () => ({
+  resolveWayflowUrl: vi.fn(),
+  WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
+  AGENT_RUN_TIMEOUT_MAX_SECONDS: 86_400,
+}));
 vi.mock("../verdaccio/publish-metadata", () => ({
   derivePublishMetadataFromSnapshot: vi.fn(() => ({ riskLevel: "low", toolAccess: [], hasApprovalGates: false })),
 }));
@@ -204,6 +208,8 @@ vi.mock("@cinatra-ai/mcp-client", () => ({
 }));
 
 import { createAgentBuilderPrimitiveHandlers } from "../mcp/handlers";
+import { AGENT_BUILDER_TOOL_META } from "../mcp/schemas";
+import { resolveDevExtensionSourceRoot } from "../agent-runtime-mount";
 import { isMarketplaceRegistryHost, localRegistryVersionAdmission } from "@/lib/extension-trust-config";
 import { markFirstPublishedIfCurrentScope } from "@/lib/instance-identity-store";
 import { updateAgentTemplateOrigin } from "../store";
@@ -678,6 +684,43 @@ describe("cinatra#8339: agent_registry_publish publishes no agent with a key in 
     expect(answer.out).toEqual(refusal(found));
     expectNothingPublished(answer);
   });
+
+  it.each([
+    ["GPL-3.0-only", {}, "LICENSE_ACKNOWLEDGEMENT_REQUIRED", /requires explicit acknowledgement/],
+    ["UNLICENSED", {}, "LICENSE_DETECTION_REJECTED", /holds no license text/],
+  ])("agent_registry_publish answers a refusal of the license %s as the other publish tools do", async (license, input, code, reason) => {
+    const root = await writeLicenseSource(license);
+    vi.mocked(resolveDevExtensionSourceRoot).mockReturnValueOnce(root);
+
+    const { out, sent } = await publishReal({}, input).catch((thrown: Error) => ({ out: { thrown: thrown.message }, sent: 0 }));
+
+    expect(out).toEqual({ error: expect.stringMatching(reason), code });
+    expect(sent).toBe(0);
+    expect(updateAgentTemplateOrigin).not.toHaveBeenCalled();
+  });
+
+  it("agent_registry_publish publishes and records a copyleft package once it is acknowledged", async () => {
+    vi.mocked(resolveDevExtensionSourceRoot).mockReturnValueOnce(await writeLicenseSource("GPL-3.0-only"));
+    const input = AGENT_BUILDER_TOOL_META.agent_registry_publish.inputSchema.parse({
+      templateId: "tpl-lantern-courier", semver: "1.2.0", licenseAcknowledged: true,
+    }) as Record<string, unknown>;
+
+    const { out, sent } = await publishReal({}, input);
+
+    expect(out.published).toBe(true);
+    expect(out.notRecorded).toBeUndefined();
+    expect(sent).toBe(1);
+    const recorded = state.metadata.get(`instance_local_publish:${COURIER}@1.2.0`) as { integrity: string };
+    expect(await judge(COURIER, "1.2.0", recorded.integrity)).toBe("listed");
+  });
+
+  async function writeLicenseSource(license: string) {
+    const root = path.join(tmpRoot, "license-source");
+    const dir = path.join(root, "lantern-ns", "lantern-courier-agent");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "package.json"), JSON.stringify({ name: COURIER, version: "0.9.0", license }));
+    return root;
+  }
 
   it("agent_registry_publish: a flow the deterministic review blocks is published but not recorded, and stays hidden", async () => {
     state.packedFlow = courierFlow({ note: "lantern" }, { preferredModel: "lantern-model" });

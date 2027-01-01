@@ -31,7 +31,7 @@ type Question = Replace & { uploadedVersion: string; accessTarget: AccessTarget 
 export function useSuppliedInstall(input: {
   kind: string;
   packageName: string;
-  /** Calls the tab's own server action; null when there is nothing to install. */
+  /** Runs the tab's own install call; null when there is nothing to install. */
   install: (
     accessTarget: AccessTarget,
     replace: Replace | undefined,
