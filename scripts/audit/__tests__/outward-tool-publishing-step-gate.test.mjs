@@ -183,6 +183,7 @@ describe("a model step without a tool list names the outward tools of its writte
   it("only the exact name counts, only in the prompt, and a step with a tool list is judged by its list", async () => {
     const steps = [
       unlisted("exact", { system: `Use ${OUTWARD}.` }),
+      unlisted("beside_a_sign", { system: `Call ${OUTWARD}\u2469.` }),
       unlisted("longer_name", { system: `Never mind ${OUTWARD}_status and my_${OUTWARD} here.` }),
       unlisted("wider_name", { system: `Read ${OUTWARD}\uFF12 and \u00E9${OUTWARD} here.` }),
       unlisted("no_name", { system: "Send the post to the site." }),
@@ -191,8 +192,9 @@ describe("a model step without a tool list names the outward tools of its writte
     ];
     steps.at(-1).data.system = `Do not call ${OUTWARD}.`;
     const r = await check(makeRoot({ packs: { "post-agent": agent(flow(steps)) } }));
-    expect([...r.found.keys()]).toEqual([line("exact")]);
-    expect(r.counts.outwardSteps).toBe(1);
+    // A circled number is a numeric sign, no letter and no digit, so the name beside it is the whole name.
+    expect([...r.found.keys()].sort()).toEqual([line("beside_a_sign"), line("exact")]);
+    expect(r.counts.outwardSteps).toBe(2);
   }, 120_000);
 });
 
