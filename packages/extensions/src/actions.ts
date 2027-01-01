@@ -1,6 +1,7 @@
 "use server";
 
 import "./handler-bootstrap";
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { getAgentPackage as _getAgentPackage } from "@cinatra-ai/registries";
 // getAgentPackage import retained for deprecated agent-only call sites that
@@ -1323,6 +1324,8 @@ export async function installExtensionPackageFormAction(input: {
 export async function updateExtensionPackageFormAction(input: {
   packageName: string;
   packageVersion: string;
+  /** Where a success ends: the list of installed extensions, or the settings page the person is on. */
+  returnTo?: "settings";
 }): Promise<MarketplaceInstallActionResult | void> {
   "use server";
   const session = await requireAdminSession();
@@ -1336,6 +1339,11 @@ export async function updateExtensionPackageFormAction(input: {
     logMarketplaceFailureForOperator("update", input.packageName, category, result.error);
     // #1539: carry the chokepoint diagnostic reference to the client toast.
     return { ok: false, category, reference: result.reference };
+  }
+  if (input.returnTo === "settings") {
+    // The page is read again in place, so it keeps its scroll position (cinatra#9267).
+    revalidatePath("/configuration/extensions/settings/[kind]/[...pkg]", "page");
+    return;
   }
   redirect("/configuration/extensions/installations");
 }

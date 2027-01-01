@@ -56,6 +56,7 @@ import {
 } from "@cinatra-ai/extensions/screens/extension-settings-view";
 
 const ACTIONS: ExtensionSettingsActions = {
+  update: vi.fn(),
   archive: vi.fn(),
   activate: vi.fn(),
   retryActivation: vi.fn(),

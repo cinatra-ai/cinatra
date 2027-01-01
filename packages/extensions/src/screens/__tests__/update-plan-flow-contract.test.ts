@@ -166,29 +166,25 @@ describe("cinatra#2406 — the modal footer (and the update-plan flow it carried
     // The card's actions panel stays exactly Settings + More details.
     expect(CATALOG).toContain("renderDetailModal(row, isArchived)");
   });
-  it("the settings deep link still opens the matching row's (now footer-less) modal (`?update=<pkg>`)", () => {
-    expect(CATALOG).toContain('resolvedSearchParams?.update === "string"');
-    expect(CATALOG).toContain("defaultOpen={openUpdateFor === row.packageName}");
+  it("no link opens a row's dialog for an update (cinatra#9267)", () => {
+    expect(CATALOG).not.toMatch(/searchParams\?\.update/i);
+    expect(CATALOG).not.toContain("defaultOpen");
   });
 });
 
-describe("§V settings-side no-direct-write invariants — SURVIVE the footer removal", () => {
-  // These four assertions predate cinatra#2406 and are INDEPENDENT of the
-  // modal footer: the §V settings row must never perform a direct update
-  // write, and the catalog card must never grow an inline "Update now"
-  // button. With the footer (the old modal-side update UI) gone, these
-  // guards are MORE load-bearing, not moot — the settings row's link is now
-  // a known dead-end pending the replacement update affordance (flagged on
-  // cinatra#2406), and the ONLY acceptable regression path is a reviewed
-  // re-design, never a quiet direct-write escape hatch.
+describe("§V: the settings update right there, on the road of the Marketplace card (cinatra#9267)", () => {
+  // Until cinatra#9267 these arms held the opposite: the row was a link to the
+  // list of installed extensions, because the update ran in the dialog of §II.
+  // That dialog lost its footer in cinatra#2406, so the link led nowhere. The
+  // design owner decided on 2027-01-01 that "Update" updates right there. What
+  // the row shows and does is rendered and pressed in the root suite's
+  // extension-settings-update-row.test.tsx; here stays what the source must not do.
   const CATALOG = read("../registry-catalog-screen.tsx");
   const SETTINGS_VIEW = read("../extension-settings-view.tsx");
-  const SETTINGS_SCREEN = read("../extension-settings-screen.tsx");
 
-  it("the §V settings row's Update affordance stays a LINK to the catalog, never a direct write", () => {
-    expect(SETTINGS_VIEW).toContain("href={`/configuration/extensions/installations?update=${encodeURIComponent(packageName)}`}");
+  it("the row has no link to the list and no form of its own", () => {
+    expect(SETTINGS_VIEW).not.toContain("?update=");
     expect(SETTINGS_VIEW).not.toContain("<form action={actions.update}>");
-    expect(SETTINGS_SCREEN).not.toContain("updateExtensionPackageFormAction");
   });
   it("the catalog card never renders an inline direct-update button", () => {
     expect(CATALOG).not.toContain("Update now</Button>");

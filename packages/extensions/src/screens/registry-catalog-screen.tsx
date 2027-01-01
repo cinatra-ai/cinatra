@@ -103,12 +103,6 @@ export async function RegistryCatalogScreen({
   // are disjoint by status; All is their union) — no row dropped or duplicated
   // across views (AC5).
   const tab = resolveInstalledTab(resolvedSearchParams?.tab);
-  // §V settings-row deep link (cinatra#1041): `?update=<packageName>` opens the
-  // matching row's detail modal directly. cinatra#2406 (owner ruling) removed
-  // the modal footer, so this deep link now always lands on the same
-  // details-only modal every other trigger opens.
-  const openUpdateFor =
-    typeof resolvedSearchParams?.update === "string" ? resolvedSearchParams.update : null;
   const queryValue = resolvedSearchParams?.q;
   const query =
     typeof queryValue === "string"
@@ -300,10 +294,6 @@ export async function RegistryCatalogScreen({
           variant: isArchived ? "ghost" : "link",
           href: modalCard.detailHref,
         }}
-        // §V settings-row deep link: `?update=<pkg>` opens this row's modal on
-        // mount (details-only — cinatra#2406 removed the footer that used to
-        // carry the update flow from here).
-        defaultOpen={openUpdateFor === row.packageName}
       />
     );
   };

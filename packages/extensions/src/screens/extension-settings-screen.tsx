@@ -49,6 +49,7 @@ import {
   retryExtensionActivationFormAction,
   rollBackExtensionToBundledFormAction,
   restoreExtensionPackageFormAction,
+  updateExtensionPackageFormAction,
 } from "../actions";
 // cinatra#2416 — the per-affordance capability comes from the module that
 // ENFORCES it, evaluated against the actor built by the SAME builder the form
@@ -207,6 +208,7 @@ export async function ExtensionSettingsScreen({
   const updateRow = resolveUpdateRow({
     ...updateRowInput,
     servingVersion: servingState.named ? servingState.servingVersion : null,
+    isArchived: lifecycleIsArchived,
   });
 
   // Locked / system disabled-action reasons (#1036 mechanism) → the capability
@@ -232,9 +234,6 @@ export async function ExtensionSettingsScreen({
   // Server actions — identity baked into the closure, each returning void so
   // they satisfy the native `<form action>` / confirm-dialog contract (the
   // underlying form-actions redirect on success and throw on failure).
-  // NOTE (cinatra#1041): no update action — the §V Maintenance · Update row's
-  // live button is a LINK opening the §II detail-modal update flow on the
-  // Installed page; the update runs only there (dry-run plan → admin confirm).
   // cinatra#2762: which recovery affordances this package can offer.
   //
   // Retry activation only means something for a PRODUCT install: the copy that
@@ -256,6 +255,16 @@ export async function ExtensionSettingsScreen({
     showRollBackToBundled: isProductInstall && !lifecycleIsArchived && bundledFallbackAvailable,
   };
 
+  // cinatra#9267: the version is the one that the Update row names. It is read
+  // and checked against this Cinatra above, on the server.
+  async function updateAction() {
+    "use server";
+    return updateExtensionPackageFormAction({
+      packageName,
+      packageVersion: latestVersion ?? "",
+      returnTo: "settings",
+    });
+  }
   async function archiveAction() {
     "use server";
     // cinatra#1061: RETURN (not await-and-drop) so the classified removal
@@ -480,6 +489,7 @@ export async function ExtensionSettingsScreen({
       permissions={permissions}
       execution={execution}
       actions={{
+        update: updateAction,
         archive: archiveAction,
         activate: activateAction,
         retryActivation: retryActivationAction,

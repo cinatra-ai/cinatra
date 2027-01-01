@@ -140,6 +140,7 @@ import { resolveInstalledRowVisibility } from "@cinatra-ai/extensions/screens/in
 import { declaredVendorNameForScope, resolveInstalledVendorName } from "@cinatra-ai/registries";
 
 const ACTIONS: ExtensionSettingsActions = {
+  update: vi.fn(),
   archive: vi.fn(),
   activate: vi.fn(),
   retryActivation: vi.fn(),

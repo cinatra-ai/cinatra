@@ -33,16 +33,16 @@ import type {
 } from "./extension-settings-model";
 import type { RemovalActionResult } from "../removal-failure";
 import type { MarketplaceInstallActionResult } from "./marketplace-failure-copy";
+import { MarketplaceInstallForm, MarketplaceInstallSubmit } from "./marketplace-install-form";
 
 const REGISTRIES_HREF = "/configuration/environment?tab=registries";
 const MARKETPLACE_UNAVAILABLE_REASON =
   "Marketplace publishing isn't available for this extension yet.";
 
 export type ExtensionSettingsActions = {
-  // NOTE (cinatra#1041): there is deliberately NO update action here — the §V
-  // Maintenance · Update row's live button OPENS the §II detail-modal update
-  // flow (a link to the Installed page with `?update=<pkg>`); the update
-  // itself runs only from that modal footer (dry-run plan → admin confirm).
+  // cinatra#9267: the update of the Marketplace card's "Update now", bound to
+  // the version that the row names. A returned value always means failure.
+  update: () => Promise<MarketplaceInstallActionResult | void>;
   // cinatra#1061: archive RETURNS the classified removal refusal (dependents /
   // system) on failure so the client can surface it; it still redirects on
   // success (a returned value always means failure).
@@ -302,25 +302,25 @@ export function ExtensionSettingsView({
 
           {/* §V Maintenance · Update — the update status as the row's
               description (the §III card states spelled out in words); the
-              button greys out whenever there is nothing to run. The LIVE
-              button opens the §II detail-modal update flow on the Installed
-              page (`?update=<pkg>` auto-opens this extension's modal) — the
-              update itself runs ONLY there (dry-run plan → admin confirm),
-              never directly from this row (cinatra#1041). */}
+              button greys out whenever there is nothing to run. One press
+              updates right here, by the form and the action of the Marketplace
+              card's "Update now" (cinatra#9267). */}
           <SettingsRow
             title="Update"
             description={updateRow.description}
             action={
               updateRow.enabled ? (
-                <Button asChild className="flex-none">
-                  <Link
-                    data-slot="settings-update-link"
-                    href={`/configuration/extensions/installations?update=${encodeURIComponent(packageName)}`}
-                  >
+                <MarketplaceInstallForm
+                  action={actions.update}
+                  operation="update"
+                  displayName={displayName}
+                  className="flex-none"
+                >
+                  <MarketplaceInstallSubmit size="default" pendingLabel="Updating…">
                     <RefreshCw data-icon="inline-start" />
                     Update
-                  </Link>
-                </Button>
+                  </MarketplaceInstallSubmit>
+                </MarketplaceInstallForm>
               ) : (
                 <DisabledActionButton
                   label="Update"
