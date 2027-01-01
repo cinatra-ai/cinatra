@@ -1871,6 +1871,26 @@ function FailedCard({
   );
 }
 
+/**
+ * A Pause or Resume that was sent, until it is answered or the run starts again, whichever the page sees first
+ * (cinatra#7462). `isCurrent` says whether an answer still speaks of the run as it is: not after a new start. No
+ * transition: React ends all transitions under way together, so a Pause would look sent until a later Resume is answered.
+ */
+function useSentUntilNextStart(starts: number) {
+  const [sent, setSent] = useState<{ starts: number } | null>(null);
+  const latestStarts = useRef(starts);
+  useEffect(() => {
+    latestStarts.current = starts;
+  }, [starts]);
+  const send = async (action: (isCurrent: () => boolean) => Promise<void>) => {
+    const mine = { starts };
+    setSent(mine);
+    await action(() => latestStarts.current === mine.starts);
+    setSent((now) => (now === mine ? null : now));
+  };
+  return [sent !== null && sent.starts === starts, send] as const;
+}
+
 // ---------------------------------------------------------------------------
 // CancelledCard — Stopped state (hard cancel, not user-paused)
 // ---------------------------------------------------------------------------
@@ -3018,16 +3038,17 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     if (status === "running") setIsPaused(false);
   }, [status]);
 
-  const [isPausing, startPause] = useTransition();
-  const [isResuming, startResume] = useTransition();
+  const [isPauseSent, startPause] = useSentUntilNextStart(stream.starts);
+  const [isResuming, startResume] = useSentUntilNextStart(stream.starts);
+  const isPausing = isPauseSent && status !== "stopped";
 
   const handlePause = () => {
-    startPause(async () => {
+    void startPause(async (isCurrent) => {
       try {
         const r = await cancelOrchestratorAction(runId);
         if (!r.ok) {
           toast.error("Could not pause this run. Try again.");
-        } else {
+        } else if (isCurrent()) {
           setIsPaused(true);
         }
       } catch {
@@ -3037,7 +3058,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
   };
 
   const handleResume = () => {
-    startResume(async () => {
+    void startResume(async (isCurrent) => {
       try {
         const r = await followRunAfterItsEnd(runId, () => resumeStoppedOrchestratorAction(runId));
         if (!r.ok) {
@@ -3046,7 +3067,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
           } else {
             toast.error(resumeErrorMessage(r.error));
           }
-        } else {
+        } else if (isCurrent()) {
           setIsPaused(false);
         }
       } catch {

@@ -36,7 +36,7 @@ vi.mock("../use-runtime-field-renderer-bindings", () => ({ useRuntimeFieldRender
 vi.mock("../review-gate-card", () => ({ LIFECYCLE_VIEW_SCHEMA_VERSION: 1, ReviewGateCard: () => null }));
 
 import { toast } from "@/lib/cinatra-toast";
-import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
+import { cancelOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 import { followRunAfterItsEnd, useAgUiRunStream } from "../use-ag-ui-run-stream";
 
@@ -87,6 +87,74 @@ describe("the open page of a stopped run", () => {
     expect(screen.queryByText("Agent paused at current step.")).toBeNull();
     await act(async () => answer({ ok: true }));
     expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("a Pause or a Resume whose answer comes after the run has started again", () => {
+  const press = async (name: string) => fireEvent.click(await screen.findByRole("button", { name }));
+  const answerLater = (action: typeof cancelOrchestratorAction | typeof resumeStoppedOrchestratorAction) => {
+    let answer!: (result: { ok: true }) => void;
+    vi.mocked(action).mockReturnValueOnce(new Promise((done) => (answer = done)));
+    return () => act(async () => answer({ ok: true }));
+  };
+  const open = () => {
+    render(<OrchestratorStepperPanel {...panel} initialStatus="running" lgThreadId={null} />);
+    Source.all[0].says("1-0", { type: "RUN_STARTED" });
+  };
+  const expectWorking = () => {
+    expect(screen.queryByRole("button", { name: "Pause" })?.hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    for (const text of ["Stopping the agent…", "Resuming the agent…", "Agent paused at current step.", "Run stopped"]) expect(screen.queryByText(text)).toBeNull();
+  };
+
+  const expectPaused = () => waitFor(() => expect(screen.queryByText("Agent paused at current step.")).not.toBeNull());
+
+  it("draws the run as working when the Pause is answered last", async () => {
+    const pauseAnswers = answerLater(cancelOrchestratorAction);
+    const resumeAnswers = answerLater(resumeStoppedOrchestratorAction);
+    open();
+    await press("Pause");
+    Source.all[0].says("2-0", stopped);
+    await press("Resume");
+    await waitFor(() => expect(Source.all).toHaveLength(2));
+    Source.all[1].says("3-0", { type: "RUN_STARTED" });
+    expectWorking();
+    await pauseAnswers();
+    expectWorking();
+    await resumeAnswers();
+    expectWorking();
+  });
+
+  it("draws the run as working when the Pause is answered while the Resume is under way", async () => {
+    const pauseAnswers = answerLater(cancelOrchestratorAction);
+    const resumeAnswers = answerLater(resumeStoppedOrchestratorAction);
+    open();
+    await press("Pause");
+    Source.all[0].says("2-0", stopped);
+    await press("Resume");
+    await pauseAnswers();
+    await waitFor(() => expect(Source.all).toHaveLength(2));
+    Source.all[1].says("3-0", { type: "RUN_STARTED" });
+    expectWorking();
+    await resumeAnswers();
+    expectWorking();
+  });
+
+  it("draws the run as paused after a second Pause when the Resume is answered last", async () => {
+    const resumeAnswers = answerLater(resumeStoppedOrchestratorAction);
+    open();
+    await press("Pause");
+    Source.all[0].says("2-0", stopped);
+    await expectPaused();
+    await press("Resume");
+    await waitFor(() => expect(Source.all).toHaveLength(2));
+    Source.all[1].says("3-0", { type: "RUN_STARTED" });
+    expectWorking();
+    await press("Pause");
+    await expectPaused();
+    await resumeAnswers();
+    await expectPaused();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
   });
 });
 
