@@ -535,11 +535,14 @@ describe("POST /api/assistants/chat — the SSE turn lifecycle", () => {
           ? await readLog(new Request(`https://app.test${url}`, init), { params: Promise.resolve({ runId }) })
           : await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
       });
-      const turn = streamAssistantTurn({ threadId: "th1", messages: [], signal: new AbortController().signal, onState: () => {} });
+      let gets: unknown = "nothing in eleven seconds";
+      void streamAssistantTurn({ threadId: "th1", messages: [], signal: new AbortController().signal, onState: () => {} })
+        .then(({ message, status }) => { gets = [message.content, status]; }, (err: unknown) => { gets = err; });
       await vi.advanceTimersByTimeAsync(11_000);
-      const { message, status } = await turn.finally(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
       expect(asks).toEqual(["0 s: turn", "10 s: log"]);
-      expect([message.content, status]).toEqual(["Hi there", "finished"]);
+      expect(gets).toEqual(["Hi there", "finished"]);
       expect(endAnswer.mock.calls.map(([end]) => [end.status, end.content.content])).toEqual([["completed", "Hi there"]]);
     },
   );
