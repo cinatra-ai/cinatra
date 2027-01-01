@@ -66,29 +66,15 @@ export function readZipFiles(buf: Buffer): Map<string, string> {
   return new Map([...readZipBytes(buf)].map(([name, data]) => [name, data.toString("utf8")]));
 }
 
-/** One entry of an archive's directory. */
-export type ZipEntry = { name: string; kind: "file" | "folder" | "link" | "other"; content: Buffer };
-
-/**
- * What an entry is. The file type of its Unix mode (the upper half of the
- * attributes, none from a system without one) and its name have to agree.
- */
-function entryKind(name: string, attributes: number, size: number): ZipEntry["kind"] {
-  const type = (attributes >>> 16) & 0o170000;
-  if (type === 0o120000) return "link";
-  if (name.endsWith("/")) return (type === 0 || type === 0o040000) && size === 0 ? "folder" : "other";
-  // 0x10 is the folder attribute of a system without Unix modes.
-  return (type === 0 || type === 0o100000) && (attributes & 0x10) === 0 ? "file" : "other";
-}
+/** One entry of an archive's directory, with its external attributes as they are stored. */
+type ZipEntry = { name: string; attributes: number; content: Buffer };
 
 /**
  * Every entry of an archive's directory, byte for byte. Nothing is unpacked here, so a compressed
  * member refuses the whole archive instead of passing on its packed bytes.
- * One name that stands twice refuses the archive, whatever the two entries are.
  */
 export function readZipEntries(buf: Buffer): ZipEntry[] {
   const entries: ZipEntry[] = [];
-  const names = new Set<string>();
   let eocdOffset = -1;
   for (let i = buf.length - 22; i >= 0; i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) { eocdOffset = i; break; }
@@ -115,12 +101,8 @@ export function readZipEntries(buf: Buffer): ZipEntry[] {
           "Only files that are stored without compression can be read. Create the archive again without compression.",
       );
     }
-    if (names.has(filename)) {
-      throw new Error(`Invalid archive: entry ${JSON.stringify(filename)} names a file the archive already carries.`);
-    }
-    names.add(filename);
     const content = buf.subarray(dataOffset, dataOffset + compressedSize);
-    entries.push({ name: filename, kind: entryKind(filename, buf.readUInt32LE(pos + 38), content.length), content });
+    entries.push({ name: filename, attributes: buf.readUInt32LE(pos + 38), content });
     pos += 46 + filenameLen + extraLen + commentLen;
   }
   return entries;
@@ -133,7 +115,7 @@ export function readZipEntries(buf: Buffer): ZipEntry[] {
 export function readZipBytes(buf: Buffer): Map<string, Buffer> {
   return new Map(
     readZipEntries(buf)
-      .filter((entry) => entry.kind !== "link")
+      .filter((entry) => ((entry.attributes >>> 16) & 0o170000) !== 0o120000)
       .map((entry) => [entry.name, entry.content]),
   );
 }

@@ -959,7 +959,7 @@ describe("the license entry at import and at publishing", () => {
     // The last central directory entry is LICENSE; its external attributes carry the file type.
     zip.writeUInt32LE((0o120777 << 16) >>> 0, zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 38);
     const outcome = await runImport(zip.toString("base64")).then((r) => String(r.error ?? "accepted"), (e: Error) => e.message);
-    expect(outcome).toMatch(/entry "LICENSE" is a symlink, which is not allowed/);
+    expect(outcome).toMatch(/entry "LICENSE" is not allowed/);
   });
 });
 
@@ -1150,7 +1150,12 @@ describe("agent_import reports what the common check finds", () => {
   });
 
   it("says that the check is not complete when it ended before the rules, and keeps its findings", async () => {
-    const check = await checkOf(manifest({ dependencies: [dependency("@acme/absent-connector")] }), [{ name: "./README.md", content: "# Notes\n" }]);
+    // The import refuses this name; the check says beside the reason how far it got.
+    const answer = await importArchive(manifest({ dependencies: [dependency("@acme/absent-connector")] }), [
+      { name: "./README.md", content: "# Notes\n" },
+    ]);
+    expect(answer.error).toContain("./README.md");
+    const check = answer.check as ImportCheck;
     expect(check).toMatchObject({ state: "incomplete", findings: [{ rule: "files.unsafe-path", severity: "error", file: "./README.md" }] });
     expect(check.findings).toHaveLength(1);
     expect(check).not.toHaveProperty("checkedAs");

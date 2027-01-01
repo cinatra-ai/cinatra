@@ -385,7 +385,7 @@ describe("cinatra#3493 — the supplied-install road materializes and mounts wha
         undefined,
         { redirect: false, destination: "private", requireRuntimeMount: true },
       ),
-    ).rejects.toThrow(/traverses out of the archive root/);
+    ).rejects.toThrow(/is not allowed/);
     expect(reload).not.toHaveBeenCalled();
   });
 

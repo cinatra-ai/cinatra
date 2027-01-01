@@ -23,21 +23,6 @@ import { createZipBuffer } from "../zip-helpers";
 const PKG = "@quillbrook-labs/tally-sketch-agent";
 const OTHER_PKG = "@quillbrook-labs/ledger-sketch-agent";
 
-// A test can have a name standing in the staging directory before the import writes it.
-const { staging } = vi.hoisted(() => ({ staging: { already: undefined as string | undefined } }));
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
-  const mkdir = (async (...args: Parameters<typeof actual.mkdir>) => {
-    const made = await actual.mkdir(...args);
-    const directory = String(args[0]);
-    if (staging.already && directory.endsWith("cinatra")) {
-      await actual.writeFile(`${directory}/../${staging.already}`, "");
-    }
-    return made;
-  }) as typeof actual.mkdir;
-  return { ...actual, default: { ...actual, mkdir }, mkdir };
-});
-
 vi.mock("server-only", () => ({}));
 // The registry's other registrations (a run tool per published agent, the
 // discovery surfaces) read the database; the tool maps are what is checked.
@@ -327,10 +312,7 @@ function withAttributes(zipBase64: string, at: number, attributes: number): stri
   return bytes.toString("base64");
 }
 // The file type of an entry stands in the upper half of its attributes.
-const withMode = (zipBase64: string, at: number, mode: number) => withAttributes(zipBase64, at, mode << 16);
-const asLink = (zipBase64: string, at: number) => withMode(zipBase64, at, 0o120777);
-// DEFINITION and package.json are entries 0 to 2, so the first further entry is 3.
-const TWICE_UNDER_ONE_NAME = archive(PKG, ["skills/a.md", "one"], ["skills/a.md", "two"]);
+const asLink = (zipBase64: string, at: number) => withAttributes(zipBase64, at, 0o120777 << 16);
 
 const actor = {
   actorType: "user" as const,
@@ -446,99 +428,34 @@ describe("agent_source_publish writes no agent row without a package (cinatra#63
   });
 });
 
-describe("every file of an archive has one entry (cinatra#6311)", () => {
+// DEFINITION and package.json are entries 0 to 2, so the first further entry is 3.
+describe("an agent archive holds only plain files and folders under names of their own (cinatra#6311)", () => {
   it.each<[string, string]>([
-    ["two entries named package.json", archive(undefined, ["package.json", manifest(PKG)])],
-    ["a file and a link of one name", asLink(TWICE_UNDER_ONE_NAME, 4)],
-    ["a link and a file of one name", asLink(TWICE_UNDER_ONE_NAME, 3)],
-    ["package.json beside a folder of that name", archive(PKG, ["package.json/", ""])],
-    ["the definition beside a folder of its name", archive(PKG, ["cinatra/oas.json/", ""])],
+    ["a link", asLink(archive(PKG, ["skills/link.md", "a.md"]), 3)],
+    ["a stored type that is no file and no folder", withAttributes(archive(PKG), 2, 0x08)],
+    ["a folder that holds content", archive(PKG, ["skills/", "x"])],
+    ["a folder entry that leads out of the archive", archive(PKG, ["../outside/", ""])],
+    ["a second way of writing package.json", archive(undefined, ["./package.json", manifest(PKG)])],
+    ["a name outside printable ASCII", archive(PKG, ["skills/caf\u00e9.md", "x"])],
+    ["a part that ends in a dot", archive(PKG, ["LICENSE.", "x"])],
+    ["a name of more than 64 parts", archive(PKG, [`${"a/".repeat(64)}b`, "x"])],
+    ["a file twice", archive(PKG, ["skills/a.md", "one"], ["skills/a.md", "two"])],
+    ["a folder written in other capitals", archive(PKG, ["skills/a.md", "one"], ["Skills/b.md", "two"])],
+    ["a file that is the folder of another", archive(PKG, ["skills/a.md/b.md", "x"], ["skills/a.md", "y"])],
   ])("refuses %s and writes nothing", async (_form, zipBase64) => {
-    await expectRefusal(zipBase64, /names a file the archive already carries/);
+    await expectRefusal(zipBase64, /is not allowed\. An agent archive holds only plain files and folders/);
   });
 
-  it.each<[string, string]>([
-    ["a file under the name of the folder of the definition", archive(PKG, ["cinatra", "x"])],
-    ["a file and a folder of one name", archive(PKG, ["skills", "x"], ["skills/a.md", "y"])],
-    ["package.json with a folder entry below it", archive(PKG, ["package.json/child/", ""])],
-    ["the definition with a folder entry below it", archive(PKG, ["cinatra/oas.json/child/", ""])],
-    ["a root agent.json with a file below it", archive(PKG, ["agent.json", OAS], ["agent.json/extra.txt", "x"])],
-  ])("refuses %s and writes nothing", async (_form, zipBase64) => {
-    await expectRefusal(zipBase64, /stands below .* which is a file/);
-  });
-
-  it.each<[string, string]>([
-    ["a nameless package.json beside ./package.json with a name", archive(undefined, ["./package.json", manifest(PKG)])],
-    ["package.json beside ./package.json with another name", archive(PKG, ["./package.json", manifest(OTHER_PKG)])],
-    ["package.json written as ./package.json", zip([["cinatra/oas.json", OAS], ["./package.json", manifest(PKG)]])],
-    ["the definition written as ./cinatra/oas.json", zip([["./cinatra/oas.json", OAS], ["package.json", manifest(PKG)]])],
-    ["the definition beside cinatra//oas.json", archive(PKG, ["cinatra//oas.json", OAS])],
-    ["manifest.json written as .//manifest.json", zip([["cinatra/oas.json", OAS], [".//manifest.json", "{}"], ["package.json", manifest(PKG)]])],
-    ["agent.json written as ./agent.json", zip([["cinatra/oas.json", OAS], ["./agent.json", OAS], ["package.json", manifest(PKG)]])],
-  ])("refuses %s and writes nothing", async (_form, zipBase64) => {
-    await expectRefusal(zipBase64, /must be written as/);
-  });
-
-  it("refuses another file beside a second way of writing it and writes nothing", async () => {
-    await expectRefusal(archive(PKG, ["skills/a.md", "one"], ["./skills/a.md", "two"]), /names a file the archive already carries/);
-  });
-
-  it.each<[string, string, RegExp]>([
-    ["the parent directory", "../package.json", /traverses out of the archive root/],
-    ["a way up out of a directory", "a/../../package.json", /traverses out of the archive root/],
-    ["a way back into the package", "a/../package.json", /traverses out of the archive root/],
-    ["an absolute path", "/package.json", /is an absolute path/],
-    ["a drive letter behind ./", "./C:/outside.txt", /is an absolute path/],
-    ["no file", ".", /names no file/],
-    ["a backslash", "skills\\a.md", /contains a backslash/],
-    ["the parent directory as a folder", "../outside/", /traverses out of the archive root/],
-    ["an absolute path as a folder", "/absolute/", /is an absolute path/],
-  ])("refuses an entry that names %s and writes nothing", async (_form, entry, message) => {
-    await expectRefusal(archive(PKG, [entry, ""]), message);
-  });
-
-  it.each<[string, string, RegExp]>([
-    ["the parent directory", "../outside", /traverses out of the archive root/],
-    ["an absolute path", "/absolute", /is an absolute path/],
-  ])("refuses a link entry that names %s and writes nothing", async (_form, entry, message) => {
-    await expectRefusal(asLink(archive(PKG, [entry, "x"]), 3), message);
-  });
-
-  it.each<[string, string]>([
-    ["of a good name", asLink(archive(PKG, ["skills/link.md", "a.md"]), 3)],
-    ["of the name of a folder", asLink(archive(PKG, ["skills/", ""], ["skills", "x"]), 4)],
-    ["under the name of the folder of the definition", asLink(archive(PKG, ["cinatra", "x"]), 3)],
-    ["that claims the root of the archive", asLink(archive(PKG, ["./", ""]), 3)],
-  ])("refuses a link entry %s and writes nothing", async (_form, zipBase64) => {
-    await expectRefusal(zipBase64, /is a symlink, which is not allowed/);
-  });
-
-  it.each<[string, string]>([
-    ["a folder's mode on a name without a slash", withMode(archive(PKG), 2, 0o040755)],
-    ["a folder's DOS attribute on a name without a slash", withAttributes(archive(PKG), 2, 0x10)],
-    ["a file's mode on a folder name", withMode(archive(PKG, ["skills/", ""]), 3, 0o100644)],
-    ["a folder entry that holds content", archive(PKG, ["skills/", "x"])],
-    ["a device", withMode(archive(PKG, ["skills/a.md", "x"]), 3, 0o020644)],
-  ])("refuses %s and writes nothing", async (_form, zipBase64) => {
-    await expectRefusal(zipBase64, /is neither a file nor a folder/);
-  });
-
-  it.each<[string, string, Entry]>([
-    ["a staged file", "README.md", ["README.md", "notes"]],
-    ["a folder", "skills", ["skills/", ""]],
-  ])("writes nothing over what stands there already: %s", async (_what, taken, entry) => {
-    // The name is there already when the entry is staged, as where the file
-    // system reads two names as one.
-    staging.already = taken;
-    try {
-      await expectRefusal(archive(PKG, entry), /names a file the archive already carries/);
-    } finally {
-      staging.already = undefined;
-    }
-  });
-
-  it("imports an archive that lists its folders, with the modes a Unix archive gives them", async () => {
-    const listed = archive(PKG, ["cinatra/", ""], ["skills/", ""], ["skills/a.md", "notes"], ["./", ""], ["./README.md", "x"]);
-    await expectRowUnder(withAttributes(withMode(listed, 3, 0o040755), 5, (0o100644 << 16) | 0x20), PKG);
+  // The attributes are those the writer stores for a folder and for a file. What
+  // the export of an agent writes is imported in agent-export-import-roundtrip.
+  it.each<[string, number, number]>([
+    ["our own writer", 0, 0],
+    ["zip -0 and Python's zipfile", 0x41fd0010, 0x81b40000],
+    ["7-Zip", 0x41fd8010, 0x81b48020],
+    ["Python's zipfile from bytes", 0x41fd0010, 0o600 << 16],
+    ["a system without Unix modes", 0x10, 0x20],
+  ])("imports an archive with the entries as %s stores them", async (_writer, folder, file) => {
+    const listed = archive(PKG, ["cinatra/", ""], ["skills/", ""], ["skills/a.md", "notes"]);
+    await expectRowUnder(withAttributes(withAttributes(withAttributes(listed, 3, folder), 4, folder), 5, file), PKG);
   });
 });
