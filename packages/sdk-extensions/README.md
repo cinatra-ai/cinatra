@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.30.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.31.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -237,6 +237,9 @@ section below says "NOT part of the ABI".
   `LlmProviderSurface`: the connector stores a key that the environment supplies,
   if none is stored yet. A stored key stays, also one that cannot be read, unless
   the host passes `replace`. The host does not call it yet (cinatra#5114).
+- **`2.31.0`** — added the optional `readStoredSettings` on
+  `LlmProviderSurface`: the stored settings of the connection and whether a key
+  is stored, never the key. The host does not call it yet (cinatra#5114).
 
 ### ABI-evolution policy
 
