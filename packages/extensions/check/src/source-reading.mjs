@@ -19,7 +19,7 @@ const RUNNER_MODULE_RE = /^(?:(?:node:)?(?:child_process|vm|worker_threads|modul
 // or writes a text with a flag by which node runs a text, or with the address of a script. It also can
 // when it loads a module whose name is not written out.
 const RUN_FLAG_RE = /(?:^|[\s"'])(?:-e|-p|-pe|--eval|--print)(?=$|[\s="'])/;
-const SCRIPT_ADDRESS_RE = /data:(?:$|text\/|application\/)/i;
+const SCRIPT_ADDRESS_RE = /(?<![a-z0-9+.-])data:(?:$|text\/|application\/)/i;
 
 // A pattern can end in a text in quotes only right after one of these.
 const MODULE_ANCHOR_RE = /(?:from|import|(?:require|import)\()$/;
@@ -92,7 +92,8 @@ function isNumber(ts, node) {
   }
   if (!ts.isBinaryExpression(at)) return false;
   const operator = at.operatorToken.kind;
-  if (operator === kind.PlusToken) return isNumber(ts, at.left) && isNumber(ts, at.right);
+  const either = [kind.QuestionQuestionToken, kind.BarBarToken, kind.AmpersandAmpersandToken];
+  if (operator === kind.PlusToken || either.includes(operator)) return isNumber(ts, at.left) && isNumber(ts, at.right);
   return [
     kind.AsteriskToken, kind.AsteriskAsteriskToken, kind.SlashToken, kind.PercentToken, kind.MinusToken, kind.AmpersandToken, kind.BarToken,
     kind.CaretToken, kind.LessThanLessThanToken, kind.GreaterThanGreaterThanToken, kind.GreaterThanGreaterThanGreaterThanToken,
@@ -288,8 +289,10 @@ function readTree(ts, sf, code) {
     if (isText(ts, node)) {
       const [start, end] = inside(ts, sf, node);
       const written = !ts.isJsxText(node) && !ts.isRegularExpressionLiteral(node);
-      if (written && (RUNNER_NAMES.has(node.text) || RUNNER_MODULE_RE.test(node.text) || RUN_FLAG_RE.test(node.text) || SCRIPT_ADDRESS_RE.test(node.text))) runsText = true;
-      if (written && TIMERS.has(node.text) && !calledOrTyped(ts, node)) runsText = true;
+      // A name is a whole text; a flag or an address may stand in a piece of a template.
+      const whole = ts.isStringLiteralLike(node);
+      if (whole && (RUNNER_NAMES.has(node.text) || RUNNER_MODULE_RE.test(node.text) || (TIMERS.has(node.text) && !calledOrTyped(ts, node)))) runsText = true;
+      if (written && (RUN_FLAG_RE.test(node.text) || SCRIPT_ADDRESS_RE.test(node.text))) runsText = true;
       if (!(ts.isStringLiteral(node) && followsModuleWord(code, start - 1))) shown.push([start, end]);
     }
     return true;

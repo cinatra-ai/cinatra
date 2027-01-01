@@ -69,6 +69,11 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a time limit added from two numbers", 'socket.setTimeout(1_000 + 500);\nexport const a = "process.env";'],
     ["a text beside a time limit counted and then added", 'socket.setTimeout(30 * 1000 + 500);\nexport const a = "process.env";'],
     ["a text beside a time limit chosen between two numbers and then added", 'socket.setTimeout((retry ? 1000 : 5000) + 100);\nexport const a = "process.env";'],
+    ["a text beside a time limit that is a number or else a number, and then added", 'socket.setTimeout((parseInt(raw, 10) || 500) + 5);\nexport const a = "process.env";'],
+    ["a text beside a key that only ends like a script address", 'export const key = `metadata:${id}`;\nexport const a = "process.env";'],
+    ["a text beside a label that only starts like a worker", 'export const label = `Worker${n}`;\nexport const a = "process.env";'],
+    ["a text beside a path that only starts like the file system", 'export const path = `fs/${id}`;\nexport const a = "process.env";'],
+    ["a text beside a label that only starts like a timer", 'export const late = `setTimeout${n}`;\nexport const a = "process.env";'],
     ["a text beside a timer given the function that stays or is set", 'setTimeout((handler ??= fallback), 0);\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
