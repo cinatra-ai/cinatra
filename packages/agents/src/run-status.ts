@@ -364,8 +364,8 @@ export const LEGAL_TRANSITIONS = new Set<`${AgentRunStatus}->${AgentRunStatus}`>
   "pending_approval->completed",  // execution.ts: handleWayflowTaskState (resume terminal-success path)
 
   // Failures from paused states
-  "pending_approval->failed",     // langgraph-resume-handler.ts + actions.ts rejectReviewTask setup-path
-  "pending_input->failed",        // actions.ts rejectReviewTask setup-path
+  "pending_approval->failed",     // execution.ts, publish-decision-actions.ts, artifact-review-resume-delivery.ts, run-produced-review-hold.ts, run-transition.ts (finalizeExpiredLeaseRun)
+  "pending_input->failed",        // run-transition.ts: finalizeExpiredLeaseRun
 
   // User-driven resets / resumes
   "failed->pending_input",        // run-actions.ts: resetAgentRun
@@ -1835,6 +1835,11 @@ export const START_AT_PAST =
 /** The one sentence a refused run tool call is answered with. */
 export const RUN_ACTION_REFUSED = "The run's tool call was refused.";
 
+// The refusal of an item used before a retry of the failed run (cinatra#7272), and its sentence. The MCP boundary and the
+// passthrough both answer it; they live here because this module imports nothing.
+export const EARLIER_RELEASE = "action_already_used_in_run";
+export const SETTLED_ITEM = "This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run.";
+
 /** The sentences of a refused call that a flow step makes without a model of a tool declared `passthroughStep`
  * (cinatra#3745), by the refusal's code. Fixed texts: no tool, step or stored value is named. */
 export const PASSTHROUGH_STEP_REFUSALS: Readonly<Record<string, string>> = {
@@ -1851,6 +1856,7 @@ export const PASSTHROUGH_STEP_REFUSALS: Readonly<Record<string, string>> = {
   action_run_source_stale: "The run has stopped, or it no longer runs the flow this step belongs to.",
   action_person_decision_already_consumed: "This release was already used for one call. A person must release the step again.",
   action_release_on_earlier_reviews: "This release rests on a review of an earlier run, so a flow step cannot write with it.",
+  [EARLIER_RELEASE]: SETTLED_ITEM,
 };
 
 /** The sentence that answers a refused call of that road; the general one for a code without its own. */

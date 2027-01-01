@@ -73,7 +73,7 @@ const RUN_ID = "b6c2b0f4-52a3-4d7e-9c31-7a2b1f0e5d84";
 const SECOND_RUN_ID = "0f4c9a71-3e58-46b2-8d0a-91c7b2e46f3d";
 const CARD_REF = "sched-live-ref-3053";
 const SECOND_CARD_REF = "sched-live-ref-3053-second";
-const PACKAGE = "@cinatra-ai/blog-draft-writer-agent";
+const PACKAGE = "@example/draft-writer-agent";
 
 // The transcript's §V card answers "nothing to draw", so this file measures the
 // schedule moment and the run's own next screen alone.
@@ -173,7 +173,7 @@ function streamedTurn(runId: string, id: string): UiMessage {
 
 function liveThread(runIds: readonly string[]): UiMessage[] {
   const turns: UiMessage[] = [
-    { id: "u1", role: "user", content: "run the blog draft writer for me once, tonight at nine" },
+    { id: "u1", role: "user", content: "run the draft writer for me once, tonight at nine" },
   ];
   runIds.forEach((runId, i) => {
     turns.push(streamedTurn(runId, `a${i + 1}`));
@@ -235,7 +235,7 @@ const RUN_PAST_SCHEDULE = {
 const PENDING_BODY = {
   phase: "proposal",
   version: 1,
-  agentName: "Blog Draft Writer",
+  agentName: "Draft Writer",
   schedule: { kind: "immediate" },
   durationCopy: null,
   canConfirm: true,
@@ -257,7 +257,7 @@ function firedBody(runId: string) {
   return {
     phase: "settled",
     version: 1,
-    agentName: "Blog Draft Writer",
+    agentName: "Draft Writer",
     runId,
     triggerType: "immediate",
     schedule: { kind: "immediate" },
@@ -300,7 +300,7 @@ const HITL_SCREEN = {
   screenRef: "hitl-live-3053",
   gate: {
     reviewTaskId: "review-live-3053",
-    xRenderer: "@cinatra-ai/blog-draft-writer-agent:idea-context",
+    xRenderer: "@example/draft-writer-agent:idea-context",
     inputSchema: {
       type: "object",
       properties: { idea: { type: "string", title: "Idea" } },

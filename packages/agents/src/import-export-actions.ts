@@ -293,7 +293,7 @@ export async function importAgentTemplate(
 ): Promise<{ templateId: string; upserted: boolean; warnings: string[] }> {
   const session = await requireAdminSession();
   // Capture the import actor as the agent template's creator. This attributes
-  // the template so /configuration/extensions list views can show "installed by"
+  // the template so /configuration/extensions/installations list views can show "installed by"
   // and supports per-template access-policy gates.
   const creatorId = session.user?.id ?? undefined;
   const { permissions, publishAndBind, requireRuntimeMount, ...coreOptions } = options ?? {};
@@ -396,7 +396,7 @@ export async function importAgentTemplate(
   //
   //   1. REGISTER the upload in the canonical installed-extensions store
   //      through the sanctioned lifecycle primitive, so the EXISTING
-  //      installed list on /configuration/extensions shows it (the ZIP
+  //      installed list on /configuration/extensions/installations shows it (the ZIP
   //      upload previously wrote no installed_extension row, so the list
   //      could never surface it). Probe first: the store insert is not an
   //      upsert, and a re-upload of an already-registered package is a
@@ -456,7 +456,7 @@ export async function importAgentTemplate(
           !existingRows.some((r) => r.status === "active" || r.status === "locked")
         ) {
           warnings.push(
-            "This package is archived in the installed-extensions store — restore it from the Archived tab on /configuration/extensions to relist it.",
+            "This package is archived in the installed-extensions store — restore it from the Archived tab on /configuration/extensions/installations to relist it.",
           );
         }
       }

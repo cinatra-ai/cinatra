@@ -823,6 +823,74 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     return makeDeps({ dependentInstallId: DEP_ID, rows: { [DEP_ID]: dependent, "install-sib": sib } });
   }
 
+  // The code before cinatra#7272 does not have the observer these tests use.
+  // red-first-expect: observeOutwardCall is not a function
+  it.each(["default", "retained", "versioned only", "planned default", "planned versioned"])(
+    "keeps the outer item used when the %s handler passes on a nested registration refusal",
+    async (path) => {
+      const { observeOutwardCall } = await import("@/lib/extension-mcp-registry");
+      const write = vi.fn();
+      const handler = vi.fn(() =>
+        dispatchPlannedExtensionMcpTool({ expected: "default", tool: defaultTool }, {}, depsWith({})));
+      const tool = registeredDefault({ ...defaultTool, handler });
+      const sink = beginVersionKeyedRegistration(TARGET, V);
+      sink.retainMcpTool(tool);
+      sink.commit();
+      const unpinned = depsWith({ edges: false });
+      const pinned = depsWith({});
+      const dispatch = () => {
+        switch (path) {
+          case "default": return dispatchExtensionMcpToolEdgeBound(tool, {}, unpinned);
+          case "retained": return dispatchExtensionMcpToolEdgeBound(tool, {}, pinned);
+          case "versioned only": return dispatchVersionedOnlyExtensionMcpTool(tool, {}, pinned);
+          case "planned default": return dispatchPlannedExtensionMcpTool({ expected: "default", tool }, {}, unpinned);
+          default: return dispatchPlannedExtensionMcpTool(
+            { expected: "versioned", packageName: TARGET, name: tool.name, version: V }, {}, pinned);
+        }
+      };
+      await expect(observeOutwardCall(write)(dispatch)).rejects.toMatchObject({ code: "EDGE_BOUND_PLAN_DRIFT" });
+      expect(handler).toHaveBeenCalledOnce();
+      expect(write).not.toHaveBeenCalled();
+    },
+  );
+
+  it("records a call that stopped because the version to serve could not be read, before any handler ran", async () => {
+    const { observeOutwardCall } = await import("@/lib/extension-mcp-registry");
+    const write = vi.fn();
+    const handler = vi.fn();
+    const deps = { ...depsWith({}), readInstalledExtensionById: async () => { throw new Error("connection lost"); } };
+    await expect(observeOutwardCall(write)(() => dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: { ...defaultTool, handler } }, {}, deps))).rejects.toThrow("connection lost");
+    expect(handler).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  // red-first-expect: observeOutwardCall is not a function
+  it.each<[string, string, () => Promise<unknown>]>([
+    ["the version to serve is refused", "EDGE_BOUND_DEPENDENT_MISSING", () => dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: defaultTool }, {}, makeDeps({ dependentInstallId: DEP_ID, rows: {} }))],
+    ["a version is pinned now", "EDGE_BOUND_PLAN_DRIFT", () => dispatchPlannedExtensionMcpTool(
+      { expected: "default", tool: defaultTool }, {}, depsWith({}))],
+    ["the version is pinned no more", "EDGE_BOUND_PLAN_DRIFT", () => dispatchPlannedExtensionMcpTool(
+      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V }, {}, depsWith({ edges: false }))],
+    ["the version is not loaded", "UNKNOWN_VERSION", () => dispatchPlannedExtensionMcpTool(
+      { expected: "versioned", packageName: TARGET, name: "the_tool", version: V }, {}, depsWith({}))],
+    ["the version was registered anew", "EDGE_BOUND_PLAN_DRIFT", () => {
+      const sink = beginVersionKeyedRegistration(TARGET, V);
+      sink.retainMcpTool({ ...defaultTool, handler: versionedHandler });
+      sink.commit();
+      return dispatchPlannedExtensionMcpTool({ expected: "versioned", packageName: TARGET, name: "the_tool", version: V,
+        registration: { ...defaultTool } as never }, {}, depsWith({}));
+    }],
+  ])("records the refusal before the handler when %s", async (_when, code, dispatch) => {
+    const { observeOutwardCall } = await import("@/lib/extension-mcp-registry");
+    const write = vi.fn();
+    await expect(observeOutwardCall(write)(dispatch)).rejects.toMatchObject({ code });
+    expect(globalHandler).not.toHaveBeenCalled();
+    expect(versionedHandler).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   const dispatches = {
     "live default": (tool: DefaultTool, deps: ResolveEdgeBoundExtensionDeps) =>
       dispatchPlannedExtensionMcpTool({ expected: "default", tool }, {}, deps),
@@ -851,6 +919,15 @@ describe("dispatchPlannedExtensionMcpTool — plan-pinned dispatch (codex round-
     expect(globalHandler).not.toHaveBeenCalled();
     expect(versionedHandler).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({ name: "EdgeBoundMcpServeRefusal", code: "EDGE_BOUND_NOT_REGISTERED" });
+  });
+
+  // red-first-expect: observeOutwardCall is not a function
+  it.each(lookedUpAgain)("the %s dispatch records that refusal as one before the handler (%s)", async (road, change) => {
+    const { observeOutwardCall } = await import("@/lib/extension-mcp-registry");
+    const write = vi.fn();
+    await expect(observeOutwardCall(write)(() => dispatches[road](defaultTool, changedInTheLookup(change))))
+      .rejects.toMatchObject({ code: "EDGE_BOUND_NOT_REGISTERED" });
+    expect(write).toHaveBeenCalledOnce();
   });
 
   /** The tool may run until the last read of the lookup, and not after it. */

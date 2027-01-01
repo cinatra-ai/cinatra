@@ -966,6 +966,11 @@ export function useConversationColumnTurns({
         ...(original.attachments && original.attachments.length > 0
           ? { attachments: original.attachments }
           : {}),
+        // The names were written for the old text: with another one, only those that have a
+        // mark go on asking (cinatra#7877).
+        ...(newContent !== original.content && original.askedBy
+          ? { askedBy: Object.fromEntries(Object.entries(original.askedBy).filter(([id]) => original.mentionState?.[id])) }
+          : {}),
       };
       const history = [...current.slice(0, idx), edited];
       // Everything from the edit point down is deliberately gone, and the host's

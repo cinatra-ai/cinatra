@@ -1,11 +1,13 @@
-"use server";
-
 // ---------------------------------------------------------------------------
 // supplied-install-actions.ts — the Upload screen's SERVER boundary
 // (cinatra#3204 leg 3, criteria 9-15, 17-22).
 //
 // Both tabs submit here, and everything that decides anything happens on this
-// side of the wire:
+// side of the wire. The File tab sends its ZIP to the route
+// /api/extensions/upload (cinatra#7230); the other calls are the server actions
+// of supplied-install-server-actions.ts. This module is not itself a module of
+// server actions, so nothing here is reachable from a browser except through
+// those two:
 //
 //   - the archive is RE-READ from the bytes (the browser's parse is a preview,
 //     never evidence): the kind, the identity and the digest are resolved again —
@@ -30,6 +32,8 @@
 // The install itself is `extensionRegistry.install` — the same dispatcher the
 // store road calls. There is no second installer on this road.
 // ---------------------------------------------------------------------------
+
+import "server-only";
 
 import { requireAdminSession } from "@/lib/auth-session";
 import { agentInstallPlace } from "./auth-policy-types";
@@ -146,7 +150,7 @@ export type SuppliedPreviewResult =
 const KIND_OBSERVABLE: Record<SuppliedPackageKind, SuppliedInstallObservable> = {
   agent: { label: "See it in the agents list", href: "/agents" },
   skill: { label: "See it in the skills catalog", href: "/skills" },
-  artifact: { label: "See it in installed extensions", href: "/configuration/extensions" },
+  artifact: { label: "See it in installed extensions", href: "/configuration/extensions/installations" },
   connector: { label: "Open its configuration", href: "/connectors" },
 };
 
@@ -155,7 +159,7 @@ const KIND_OBSERVABLE: Record<SuppliedPackageKind, SuppliedInstallObservable> = 
  *  picker does not carry. */
 const INSTALLED_EXTENSIONS_OBSERVABLE: SuppliedInstallObservable = {
   label: "See it in installed extensions",
-  href: "/configuration/extensions",
+  href: "/configuration/extensions/installations",
 };
 
 /**
@@ -1204,8 +1208,9 @@ export async function previewSuppliedArchiveAction(
   }
 }
 
-export async function installSuppliedArchiveAction(input: {
-  zipBase64: string;
+export async function installSuppliedArchive(input: {
+  /** The packed file, as it was uploaded. */
+  archive: Uint8Array;
   expectedContentDigest?: string;
   accessTarget?: { level: string; id: string };
   /** The operator's explicit upload consent, when they were asked and ticked it. */
@@ -1225,7 +1230,7 @@ export async function installSuppliedArchiveAction(input: {
       "@/lib/supplied-package-install"
     );
     const prepared = await prepareSuppliedArchiveSnapshot({
-      archive: decodeBase64(input.zipBase64),
+      archive: input.archive,
       ...(input.expectedContentDigest
         ? { expectedContentDigest: input.expectedContentDigest }
         : {}),

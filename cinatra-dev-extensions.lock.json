@@ -75,7 +75,7 @@
     {
       "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
       "repo": "cinatra-ai/blog-linkedin-publish-agent",
-      "resolvedSha": "a41b72030f7cec366b65ca508b54aad7edd7e954"
+      "resolvedSha": "2236fe0a0acbcefca8f02332620df9571789d563"
     },
     {
       "packageName": "@cinatra-ai/blog-linkedin-writer-agent",
@@ -105,7 +105,7 @@
     {
       "packageName": "@cinatra-ai/blog-wordpress-publish-agent",
       "repo": "cinatra-ai/blog-wordpress-publish-agent",
-      "resolvedSha": "c069e512796508aa1c41f23fd170dc78cb5f8141"
+      "resolvedSha": "957a13edc3d774d493688f72e7f97e2a7027a425"
     },
     {
       "packageName": "@cinatra-ai/blog-writing-skill",
@@ -215,7 +215,7 @@
     {
       "packageName": "@cinatra-ai/email-drafting-agent",
       "repo": "cinatra-ai/email-drafting-agent",
-      "resolvedSha": "e129b4c78340ae55c3451aee139956feff8682f6"
+      "resolvedSha": "ea8db8046739bddf77464ee94e070b615f6bc1b8"
     },
     {
       "packageName": "@cinatra-ai/email-follow-up-agent",

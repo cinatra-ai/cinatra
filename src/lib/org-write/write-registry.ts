@@ -326,7 +326,6 @@ export const ORG_WRITE_REGISTRY: readonly OrgWriteRegistryEntry[] = [
       // cinatra#2928 — the coordinator releases a parked run through its
       // advance entry, and states the moment before the run moves.
       "packages/agents/src/lifecycle-coordinator.ts",
-      "packages/agents/src/actions.ts",
       "packages/agents/src/execution.ts",
       "packages/agents/src/index.ts",
       "packages/agents/src/run-resume-under-claim.ts",

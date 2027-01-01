@@ -43,8 +43,8 @@
 // in NODE_OPTIONS or on the command line, replaces it.
 
 import { superviseRun } from "./run-supervisor.mjs";
+import { HEAP_LIMIT_MB, RUN_TIME_LIMIT_MS } from "./supervise.mjs";
 
-export const RUN_TIME_LIMIT_MS = 20_000;
-const HEAP_LIMIT_MB = 512;
+export { RUN_TIME_LIMIT_MS };
 
 export const runExtensionCheck = (input) => superviseRun(input, { timeoutMs: RUN_TIME_LIMIT_MS, heapMb: HEAP_LIMIT_MB });
