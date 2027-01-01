@@ -412,6 +412,23 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("agent_export canonical path", () => {
+  it.each<[string, string | null]>([
+    ["has no package.json", null],
+    ["has a package.json without a name", JSON.stringify({ version: "1.2.3", license: "MIT" })],
+    ["has a package.json with an unscoped name", JSON.stringify({ name: "roundtrip", license: "MIT" })],
+  ])("refuses a source package that %s, which agent_import would refuse", async (_what, manifest) => {
+    stageCanonicalPackage();
+    seedTemplate();
+    const file = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG, "package.json");
+    if (manifest === null) rmSync(file);
+    else writeFileSync(file, manifest);
+
+    const result = await runExport("tpl-1");
+
+    expect(result.error).toContain("has no package.json with a name");
+    expect(result.zipBase64).toBeUndefined();
+  });
+
   it("ships cinatra/oas.json byte-for-byte plus manifest + real on-disk sidecars", async () => {
     stageCanonicalPackage();
     seedTemplate();

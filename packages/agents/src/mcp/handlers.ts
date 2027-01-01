@@ -78,6 +78,7 @@ import {
   type AgentSourceCandidate,
 } from "../agent-source-dirs";
 import { createZipBuffer } from "../zip-helpers";
+import { STRICT_PACKAGE_NAME_RE } from "../package-name-alias";
 import { AGENT_TEMPLATE_TYPE_ID } from "../agent-builder-ids";
 // read the chat-side projectContext frame
 // from the MCP request context (set at the transport boundary by the chat
@@ -2011,13 +2012,22 @@ async function handleAgentBuilderExport(
       { name: "cinatra/oas.json", content: agentJson },
       { name: "manifest.json", content: manifestJson },
     ];
-    const { listPackageLicenseFiles, readLicenseFile } = await import("@cinatra-ai/extensions/license-files");
-    const licenseFiles = await listPackageLicenseFiles(resolved.rootDir);
-    try {
-      zipEntries.push({ name: "package.json", content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, "package.json")) });
-    } catch {
-      // Absent on disk — skip it. One that cannot be read is refused above.
+    const { listPackageLicenseFiles, readLicenseFile, readPackageManifest } = await import(
+      "@cinatra-ai/extensions/license-files"
+    );
+    // cinatra#6311: agent_import refuses an archive without a package name, so
+    // no such archive is exported. A package.json that cannot be read is refused
+    // by the reader.
+    const packageName = (await readPackageManifest(resolved.rootDir))?.name;
+    if (typeof packageName !== "string" || !STRICT_PACKAGE_NAME_RE.test(packageName)) {
+      return {
+        error:
+          `Export unavailable: the source package of ${template.packageName} has no package.json with a ` +
+          "name of the form @vendor/slug, so agent_import would refuse the archive.",
+      };
     }
+    const licenseFiles = await listPackageLicenseFiles(resolved.rootDir);
+    zipEntries.push({ name: "package.json", content: await readFile(join(/* turbopackIgnore: true */ resolved.rootDir, "package.json")) });
     for (const name of licenseFiles) zipEntries.push({ name, content: await readLicenseFile(resolved.rootDir, name) });
 
     const zipBuf = createZipBuffer(zipEntries);

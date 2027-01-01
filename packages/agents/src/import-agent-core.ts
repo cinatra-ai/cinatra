@@ -34,6 +34,7 @@ import {
   readManifestLifecycle,
   serializeLifecycleConfig,
 } from "@/lib/lifecycle/lifecycle-policy";
+import { suppliedEntryNameRefusal } from "@cinatra-ai/extension-types";
 import { readZipBytes } from "./zip-helpers";
 import { compileOasAgentJson } from "./oas-compiler";
 import { assertStoredRegenerateHonoured } from "./retained-regenerate";
@@ -182,17 +183,25 @@ export async function importAgentTemplateCore(
   // follows reads this one map: the `package.json` whose name is checked is the
   // `package.json` that is staged. A second entry for the same file refuses the
   // archive, also one in another letter case, which the file system of a
-  // developer's machine does not tell apart.
+  // developer's machine does not tell apart. A name that could leave the package
+  // directory is refused by the rule of the other supplied roads. The files read
+  // by name stand under exactly that name, so every reader of the archive, the
+  // import check too, sees the same ones.
+  const readByName = [OAS_ARCHIVE_ENTRY, "package.json", "manifest.json", "agent.json"];
   const members = new Map<string, Buffer>();
   const filesSeen = new Set<string>();
   for (const [entryName, content] of readZipBytes(zipBuf)) {
     if (entryName.endsWith("/")) continue;
     const name = posix.normalize(entryName);
-    if (posix.isAbsolute(name) || name === "." || name === ".." || name.startsWith("../")) {
-      throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} escapes the package directory.`);
-    }
+    const refusal =
+      suppliedEntryNameRefusal(entryName) ??
+      (name === "." ? `entry ${JSON.stringify(entryName)} names no file` : null);
+    if (refusal) throw new Error(`Invalid archive: ${refusal}.`);
     if (filesSeen.has(name.toLowerCase())) {
       throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} names a file the archive already carries.`);
+    }
+    if (name !== entryName && readByName.includes(name)) {
+      throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} must be written as ${JSON.stringify(name)}.`);
     }
     filesSeen.add(name.toLowerCase());
     members.set(name, content);

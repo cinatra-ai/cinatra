@@ -421,7 +421,6 @@ describe("every file of an archive has one entry (cinatra#6311)", () => {
     ["a nameless package.json beside ./package.json with a name", archive(undefined, ["./package.json", manifest(PKG)])],
     ["package.json beside ./package.json with another name", archive(PKG, ["./package.json", manifest(OTHER_PKG)])],
     ["two entries named package.json", archive(undefined, ["package.json", manifest(PKG)])],
-    ["package.json beside a/../package.json", archive(undefined, ["a/../package.json", manifest(PKG)])],
     ["package.json beside Package.json", archive(PKG, ["Package.json", manifest(OTHER_PKG)])],
     ["the definition beside ./cinatra/oas.json", archive(PKG, ["./cinatra/oas.json", OAS])],
     ["the definition beside cinatra//oas.json", archive(PKG, ["cinatra//oas.json", OAS])],
@@ -430,26 +429,27 @@ describe("every file of an archive has one entry (cinatra#6311)", () => {
     await expectRefusal(zipBase64, /names a file the archive already carries/);
   });
 
-  it.each<[string, string]>([
-    ["the parent directory", "../package.json"],
-    ["a way up out of a directory", "a/../../package.json"],
-    ["an absolute path", "/package.json"],
-    ["the package directory itself", "."],
-  ])("refuses an entry that names %s and writes nothing", async (_form, entry) => {
-    await expectRefusal(archive(PKG, [entry, "x"]), /escapes the package directory/);
+  it.each<[string, string, RegExp]>([
+    ["the parent directory", "../package.json", /traverses out of the archive root/],
+    ["a way up out of a directory", "a/../../package.json", /traverses out of the archive root/],
+    ["a way back into the package", "a/../package.json", /traverses out of the archive root/],
+    ["an absolute path", "/package.json", /is an absolute path/],
+    ["a backslash", "skills\\a.md", /contains a backslash/],
+    ["no file", ".", /names no file/],
+  ])("refuses an entry that names %s and writes nothing", async (_form, entry, message) => {
+    await expectRefusal(archive(PKG, [entry, "x"]), message);
   });
 
-  it("reads an entry under its normal name", async () => {
-    await expectRowUnder(
-      zip([
-        ["./cinatra/oas.json", OAS],
-        ["./package.json", manifest(PKG)],
-      ]),
-      PKG,
-    );
+  it.each<[string, string, Entry[]]>([
+    ["package.json", "./package.json", [["cinatra/oas.json", OAS], ["./package.json", manifest(PKG)]]],
+    ["the definition", "./cinatra/oas.json", [["./cinatra/oas.json", OAS], ["package.json", manifest(PKG)]]],
+    ["manifest.json", ".//manifest.json", [["cinatra/oas.json", OAS], [".//manifest.json", "{}"], ["package.json", manifest(PKG)]]],
+    ["agent.json", "./agent.json", [["cinatra/oas.json", OAS], ["./agent.json", OAS], ["package.json", manifest(PKG)]]],
+  ])("refuses %s written as %s and writes nothing", async (_what, _spelling, entries) => {
+    await expectRefusal(zip(entries), /must be written as/);
   });
 
-  it("imports an archive that lists its directories", async () => {
-    await expectRowUnder(archive(PKG, ["cinatra/", ""], ["skills/", ""]), PKG);
+  it("imports an archive that lists its directories and writes another file with ./", async () => {
+    await expectRowUnder(archive(PKG, ["cinatra/", ""], ["skills/", ""], ["./README.md", "notes"]), PKG);
   });
 });
