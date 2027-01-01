@@ -569,6 +569,9 @@ export function RunSurfaceRail({
   if (initialSelection !== lastInitial) {
     setLastInitial(initialSelection);
     setSelected(resolveRunSurfaceSelection(effectiveSteps, selectionDetail, initialSelection));
+  } else if (selected.startsWith("step:") && !effectiveSteps.some((step) => step.key === selected)) {
+    // A finished step the page no longer offers closes: the run went on (cinatra#7474).
+    setSelected("detail");
   }
   const open = effectiveSteps.find((step) => step.key === selected) ?? null;
   // The rows that HEAD the rail, and the one that CLOSES it — see

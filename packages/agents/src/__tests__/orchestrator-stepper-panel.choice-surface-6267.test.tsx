@@ -269,6 +269,14 @@ describe("completed questions", () => {
     expect(view.getByRole("radio", { name: "Send now", checked: true })).toBeTruthy();
   });
 
+  it("shows again a text that was shown for reading and not sent back", async () => {
+    const { ReadOnlyHitlReplay } = await import("../orchestrator-stepper-panel");
+    const schema = { type: "object", properties: { draft: { type: "string", title: "Draft", readOnly: true }, note: { type: "string", title: "Note" } } };
+    const view = render(<ReadOnlyHitlReplay {...props} schema={schema} submittedValues={{ note: "Fine" }} replayFacts={{ draft: "Hello team" }} />);
+    expect(view.getByDisplayValue("Hello team").closest("fieldset")?.disabled).toBe(true);
+    expect(view.getByDisplayValue("Fine")).toBeTruthy();
+  });
+
   it("keeps the existing field view without a decision", async () => {
     const { ReadOnlyHitlReplay } = await import("../orchestrator-stepper-panel");
     const schema = { type: "object", properties: { note: { type: "string", title: "Note" } } };

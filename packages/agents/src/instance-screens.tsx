@@ -612,18 +612,18 @@ function stepOutput(result: unknown): Record<string, unknown> | null {
   return { output, ...fields };
 }
 
-/** Whether the rail leads back from an opened step: by the record entry of a run
- *  that is finished or held at its review, or by the row where a waiting or
- *  working run stands. A run that works past its last question has no such row. */
+/** Whether the rail leads back from an opened step: by the run's record row once
+ *  it is reached, by the row of a pending review, or by the row where a waiting
+ *  or working run stands. A run that works past its last question has none. */
 export function stepRailLeadsBack(
   runStatus: string,
-  heldAtReview: boolean,
+  recordReached: boolean,
   rail: { entries: readonly RunStepRailEntry[]; activeOrdinal: number | null },
 ): boolean {
-  if (isTerminalRunStatus(runStatus) || heldAtReview) return true;
+  if (recordReached) return true;
+  if (rail.entries.some((entry) => entry.kind === "gate" && entry.status === "pending" && entry.gate != null)) return true;
   if (runStatus !== "pending_approval" && runStatus !== "running") return false;
-  const standsAt = rail.entries.find((entry) => entry.ordinal === rail.activeOrdinal);
-  return standsAt?.kind === "step" || (standsAt?.kind === "gate" && standsAt.status === "pending" && standsAt.gate != null);
+  return rail.entries.find((entry) => entry.ordinal === rail.activeOrdinal)?.kind === "step";
 }
 
 export function buildDeclaredStepReplays(
@@ -2532,6 +2532,14 @@ export async function SetupScreen({
   });
   const hasRecommendationStep = recommendationEntry !== "none";
 
+  // The run's record row is reached once the run is past its work and no review
+  // holds it (cinatra#3046).
+  const recordReached =
+    run != null &&
+    (isTerminalRunStatus(run.status) || initialReviewGate?.producedReviewPark === true) &&
+    !railGates.some((g) => g.status === "pending") &&
+    initialReviewGate?.awaiting !== true;
+
   // THE FINISHED DECLARED STEPS (cinatra#7474). Only the step panel can draw
   // their stored answer, so no other panel gets a row that opens.
   const {
@@ -2540,7 +2548,7 @@ export async function SetupScreen({
     replays: stepReplays,
   } = run && runDetailPanel === "stepper"
     ? buildDeclaredStepReplays(rail.entries, stepperSteps, submissionMap, railStepResults,
-        stepRailLeadsBack(run.status, isParkedOnProducedReview(run), rail))
+        stepRailLeadsBack(run.status, recordReached, rail))
     : { rows: rail.entries, selections: [], replays: {} };
   const reviewSelectionSteps: RunSurfaceRailStep[] = [
     ...settledGateSelectionSteps,
@@ -3563,10 +3571,7 @@ export async function SetupScreen({
               // the withheld terminal status, and once no gate holds it any more it has
               // reached its record.
               const runHeldByProducedReviewPark = initialReviewGate?.producedReviewPark === true;
-              const runReachedItsRecord =
-                run != null &&
-                (isTerminalRunStatus(run.status) || runHeldByProducedReviewPark) &&
-                !runParkedAtReviewGate;
+              const runReachedItsRecord = recordReached;
               const railCarriesMadeStep =
                 run != null &&
                 (isTerminalRunStatus(run.status) ||

@@ -72,7 +72,7 @@ import { LoadingSpinner } from "@cinatra-ai/sdk-ui";
 
 import { classifyMidRunHitl, hasMidRunOutputBinding } from "./orchestrator-mid-run-hitl";
 import { useRuntimeFieldRendererBindings } from "./use-runtime-field-renderer-bindings";
-import { useRunWindowScreen } from "./run-window-screen-context";
+import { RunWindowWithheldContext, useRunWindowScreen } from "./run-window-screen-context";
 import { useRunWindowConversation } from "./use-run-window-conversation";
 import { followRunAfterItsEnd, useAgUiRunStream } from "./use-ag-ui-run-stream";
 import {
@@ -2341,7 +2341,8 @@ export function ReadOnlyHitlReplay(props: {
                 // snapshot's schema title, then to a neutral label.
                 fieldName={HITL_PLACEHOLDER_FIELD_NAME}
                 schema={renderSchema}
-                value={props.submittedValues}
+                // A text shown for reading was not sent back, so it comes from the question.
+                value={{ ...props.replayFacts, ...props.submittedValues }}
                 disabled={true}
                 mode="view"
                 // Nothing is sent from an answered question, so no renderer
@@ -3476,8 +3477,7 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
     const isFirstHitlStep = currentStepNumber === 0;
     stageCard = (
       <HitlApprovalCard
-        // Under an opened step the window would act on the question that is not shown.
-        canRespondInWindow={openedStep ? false : canRespondInWindow}
+        canRespondInWindow={canRespondInWindow}
         interruptContext={effectiveInterruptContext}
         runId={runId}
         surfaces={stream.a2uiSurfaces}
@@ -3804,7 +3804,10 @@ export function OrchestratorStepperPanel(props: OrchestratorStepperPanelProps) {
           />
         ) : null}
         {/* The live question stays mounted, so an answer not yet sent is kept. */}
-        <div className={openedStep ? "hidden" : "contents"}>{rightColumn}</div>
+        {/* Nothing under an opened step may act through the window. */}
+        <RunWindowWithheldContext.Provider value={Boolean(openedStep)}>
+          <div className={openedStep ? "hidden" : "contents"}>{rightColumn}</div>
+        </RunWindowWithheldContext.Provider>
       </div>
     );
   }
