@@ -287,7 +287,7 @@ export function materializeListMemberOutputId(nodeId, index) {
  * OAS document (top-level components AND FlowNode subflows — the tool fires
  * mid-flow, so unlike EndNode bindings there is no top-level-only scoping).
  *
- * Fail-closed statics (codex round 0 of the #925 lane):
+ * Fail-closed statics (cinatra#925):
  *   - `data.tool` on ANY passthrough-route ApiNode must be a LITERAL string —
  *     a templated/dynamic tool selection cannot be compile-validated and
  *     could resolve to `artifact_materialize` at run time unvalidated;
@@ -338,7 +338,7 @@ export function collectArtifactMaterializeNodesFromOasDocument(
       }
       if (typeof data === "string") {
         // FAIL CLOSED on ANY string data block that does not parse to an
-        // object (codex round 1): a fully-templated block (e.g.
+        // object: a fully-templated block (e.g.
         // "{{ passthrough_payload }}") could resolve to an
         // artifact_materialize call at run time with every static check
         // skipped. The fleet authors object-shaped blocks, so nothing
