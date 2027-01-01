@@ -699,23 +699,58 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `agent_run_id` has to declare it and to get it by a DataFlowEdge from the start
      step, or to give it a default. Each edge into it has to come from the output
      `cinatra_run_id` or `agent_run_id` of the start step, also beside a sound one or a
-     default. `flow.output-without-source` (OAS-RUNTIME-005) reads the
-     first end step in the order of the `nodes`, else the first of the flow's own. Each
-     of its inputs and outputs needs an edge, a default, or an input of the flow with
+     default. `flow.output-without-source` (OAS-RUNTIME-005) reads each
+     end step that the flow lists in its `nodes`, else all of its own, since the flow
+     service needs the sources of each, whichever way a run takes. Each of its inputs and outputs needs an edge, a default, or an input of the flow with
      the same name that the start step takes. Each edge into it has to name a step that
      the flow lists, no end step, and an output that this step has: one that it
      declares, or, without `outputs`, the inputs of a start step or the one that the
      flow service gives an ApiNode, InputMessageNode or LlmNode. An edge from a step of
      another type without `outputs`, and one from a step written in place, is taken as
      good. A start step gives a value only when the flow lists it and it has that
-     output. Limits: a second end step is not
-     read, nor an edge into a name that the end step does not have. When the end step
-     stands with a flow around it, only the first output without a source is named. Not judged is whether the source of
-     an edge runs before the step that takes the value, whether the types at both ends
-     fit, and whether a list has a title twice. They warn for some flows that the flow
-     service may take: a value from a start step that is written in place, a flow
-     without any data edge, which the flow service connects by the names, and a step
+     output. Limits: an edge into a name that the end step does not have is not read.
+     When the end step stands with a flow around it, only the first output without a
+     source is named, and of such end steps a flow's first 20 are read. An end step
+     or a call that is written in place in `nodes` is not read, and is not taken for a
+     component of the same id. A name in
+     `$referenced_components` that holds only a reference to another one is not followed,
+     by this rule, by OAS-RUNTIME-004 or by OAS-RUNTIME-010: a step that is listed under
+     such a second name is not judged, and an edge to it counts for no step. A step that
+     is written out whole under two names counts as two: an edge to one gives nothing to
+     the other. Not judged is
+     whether the source of an edge runs before the step that takes the value, whether
+     the types at both ends fit, and whether a list has a title twice. They warn for
+     some flows that the flow service may take: a value from a start step that is written in place, a flow
+     without any data edge, which the flow service connects by the names, an edge from
+     one end step to another, and a step
      whose `agent_run_id` has no edge and stands under that name in the start step.
+     Four more (cinatra#7021) follow rules by which only the roads on which an agent is
+     written refuse. `flow.address-outside`
+     (`agent-flow-structure.mjs`) reads the `agent_url` of each A2AAgent and the `url`
+     of each MCPToolBox in the `$referenced_components` at the top: a text that is not
+     empty and starts neither with `{{CINATRA_BASE_URL}}` nor with `/` is named.
+     `flow.model-step-without-agent-id` (the same file) reads each ApiNode there whose
+     `url` ends with `/api/llm-bridge`: one of `data`, `body` and `config` has to be an
+     object with a text `agent_id` that is not empty. `flow.input-step-form`
+     (OAS-RUNTIME-013, its input step part, `agent-flow-runtime.mjs`) reads each object
+     of the document with the `component_type` InputMessageNode or
+     PluginInputMessageNode, at any depth. An InputMessageNode has one output, an
+     object of the type `string` where it says a type; with inputs it has no `message_template`, and
+     each input has its own title, a plain name. The form PluginInputMessageNode, which
+     only the loader writes, is named too. `flow.hidden-input-not-supplied`
+     (OAS-RUNTIME-014, `agent-flow-inputs.mjs`) reads the inputs of the root flow that
+     `metadata.cinatra.hidden` of its start step names: each needs a `default` in the
+     `inputs` of the flow, or is `cinatra_run_id` or `agent_run_id`, or is recorded for
+     the package in `OAS_RUNTIME_014_EXEMPTIONS`, by the package name that the document
+     states. The gate, the installation and the
+     import of an archive give that record to the check; a run of the package by itself
+     does not have it and warns. Not read: an address or a model step in a flow below the
+     root or written in place, an address in another field, as in the transport of a
+     toolbox, and a model step whose `url` has something behind the path; an
+     InputMessageNode without a list of outputs; a start step written in place; outside
+     an input step, an entry of a list of inputs or outputs that is no object. They warn
+     for some flows that the flow service may take: a component that no step uses, and an
+     object in the data of a step that has the form of an input step.
    - The rules on review and publish steps (cinatra#7909, `flowStepFindings`):
      `flow.publish-list-row`, `flow.step-reached-again`, `flow.two-steps-of-one-kind`,
      `flow.publish-step-without-item`, `flow.publish-item-not-sent`,
@@ -1111,9 +1146,8 @@ that is removed (cinatra#5060, epic cinatra#5056): an extension may have any
 name, so a list of words cannot be the border, and a pin advance needs no
 declaration from an extension.
 
-The vendor and domain modules the word lists found in core (for example
-`src/lib/blog`) are tracked by their clean-up issues (cinatra#4513 to
-cinatra#4530), not by a check. The entry `node scripts/audit/vendor-token-core-gate.mjs`,
+The vendor and domain modules the word lists found in core are tracked by
+their clean-up issues (cinatra#4513 to cinatra#4530), not by a check. The entry `node scripts/audit/vendor-token-core-gate.mjs`,
 which the "Vendor-token core gate" step of `build-image.yml` and the closeout
 suite still call, prints that its word rules are retired and exits 0 until a
 workflow change removes the step.
@@ -2753,7 +2787,15 @@ agents' declarations of a key that the hold reads. It keeps no word list.
   All are recorded under cinatra#6472, which removes the declared publishing
   steps and core's code that exists only for them. The list only shrinks: an
   item not on it fails, a listed item that is gone fails until its entry is
-  removed, and against the base a new entry fails. A hold read is compared
+  removed, and against the base a new entry fails. One entry is admitted
+  against the base, and the check names it (`ADMITTED_AFTER_LANDING`):
+  `@cinatra-ai/wordpress-agent`, `cinatra/oas.json`, `publishes`, under
+  cinatra#6472. The corrected WordPress agent declares its publishing step
+  since cinatra#7458, after the check landed, so that the publish card stands
+  in front of its write until the hold of cinatra#6468 to cinatra#6470 replaces
+  the declared steps. The declaration switches the confirmation on. The
+  admitted agent still passes only with its entry on the list, and when the
+  declaration goes the entry has to go. Every other new entry fails. A hold read is compared
   with the base together with the agent key it stands for, so a changed
   meaning is a removal plus a new entry. A `cinatra.<key>` read stands for
   its own key, and a read is recorded once.

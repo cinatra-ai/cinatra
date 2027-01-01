@@ -13,7 +13,6 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -24,6 +23,7 @@ import {
 } from "@/components/ui/card";
 import { toast } from "@/lib/cinatra-toast";
 import { buildAgentWorkspacePath } from "@/lib/agent-url";
+import { AppRouteLink } from "./lifecycle-card-runtime";
 import { createAndTriggerRun, readRunOutputEvidence } from "./run-actions";
 import {
   resolveRunTerminalOutcome,
@@ -330,13 +330,13 @@ export function RunCompletionCard({
           <ul className="flex flex-col gap-2" data-run-outputs="">
             {linkedOutputs.map((output) => (
               <li key={output.id}>
-                <Link
+                <AppRouteLink
                   href={`/artifacts/${encodeURIComponent(output.id)}`}
                   className="text-sm font-medium text-primary underline-offset-4 hover:underline"
                   data-run-output-link={output.id}
                 >
                   {output.title}
-                </Link>
+                </AppRouteLink>
               </li>
             ))}
           </ul>

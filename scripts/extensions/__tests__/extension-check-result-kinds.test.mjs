@@ -124,7 +124,7 @@ rows.push(["flow.environment-placeholder", "flow.environment-placeholder", input
 rows.push(["flow.environment-placeholder", "flow.environment-placeholder", input, "{{NAME}}", /inputs such as (\{\{\w+\}\})\./]);
 
 // Where a step stands: the wrong value is the old place, the other comes from the text.
-const step = { component_type: "ApiNode", id: "ask", url: "{{CINATRA_BASE_URL}}/api/llm-bridge" };
+const step = { component_type: "ApiNode", id: "ask", url: "{{CINATRA_BASE_URL}}/api/llm-bridge", data: { agent_id: "made-up-agent" } };
 const modelStep = (place) => {
   const held = { [place === "nested" ? "$referenced_components" : place]: { ask: step } };
   const inner = { component_type: "Flow", nodes: [{ $component_ref: "ask" }], ...(place === "nested" ? held : {}) };

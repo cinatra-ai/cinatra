@@ -19,6 +19,7 @@ import {
   ScannerError,
 } from "../../packages/extensions/check/src/index.mjs";
 import { formatFindings } from "../../packages/extensions/check/src/result.mjs";
+import { OAS_RUNTIME_014_EXEMPTIONS } from "../../scripts/extensions/platform-supplied-flow-inputs.mjs";
 
 // The second reading parses what the refusing one only searches, so very large files could use up
 // the time and the memory. It opens files of at most this size together.
@@ -205,7 +206,7 @@ function warningsOf(store, data) {
     const tree = treeOf(store, count);
     const found = packageFindings(tree, store.judged, {
       ...inputsOf(store, tree, data),
-      rules: data.allRules,
+      rules: { ...data.allRules, hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS },
       finished: !data.wholeTree,
       // Only the refusing reading runs the step rule, with the walk of the compiler. A package that comes to
       // this one has no finding of it, and the walk that the rule has without a compiler finds others.

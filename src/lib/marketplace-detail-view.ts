@@ -76,6 +76,8 @@ export interface MarketplaceDetailView {
   cost: string | null;
   /** The licence as the publisher declared it, or null. */
   license: string | null;
+  /** The address of the vendor's own license text (https), or null. */
+  licenseUrl?: string | null;
   /** The vendor's terms of service (https), or null. */
   termsUrl?: string | null;
   /** The vendor's privacy policy (https), or null. */

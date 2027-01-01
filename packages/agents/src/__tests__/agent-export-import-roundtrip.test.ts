@@ -29,7 +29,7 @@ import { identityClaimMockFrom } from "./helpers/identity-claim-mock";
  * Run: cd packages/agents && pnpm exec vitest run src/__tests__/agent-export-import-roundtrip.test.ts
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, mkdirSync, promises, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, promises, renameSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -45,6 +45,7 @@ const state = vi.hoisted(() => ({
   updateCalls: [] as Array<{ id: string; patch: Record<string, unknown> }>,
   versionCalls: [] as Array<Record<string, unknown>>,
   installedRows: [] as Array<Record<string, unknown>>,
+  afterRead: undefined as ((file: string) => void) | undefined,
 }));
 
 // ---------------------------------------------------------------------------
@@ -53,6 +54,17 @@ const state = vi.hoisted(() => ({
 // (oas-compiler, zip-helpers, license-detection, import-agent-core,
 // import-export-actions) stays REAL.
 // ---------------------------------------------------------------------------
+
+// A test can act right after a file was read, as another writer would.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const readFile = (async (...args: Parameters<typeof actual.readFile>) => {
+    const read = await actual.readFile(...args);
+    state.afterRead?.(String(args[0]));
+    return read;
+  }) as typeof actual.readFile;
+  return { ...actual, default: { ...actual, readFile }, readFile };
+});
 
 vi.mock("../agent-runtime-mount", () => ({
   resolveAgentRuntimeMountDir: () => state.installDir,
@@ -412,6 +424,63 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("agent_export canonical path", () => {
+  it.each<[string, string | null]>([
+    ["has no package.json", null],
+    ["has a package.json without a name", JSON.stringify({ version: "1.2.3", license: "MIT" })],
+    ["names another package", JSON.stringify({ name: "@cinatra/another-agent", version: "1.2.3", license: "MIT" })],
+  ])("refuses a source package that %s, since its archive would not restore the agent", async (_what, manifest) => {
+    stageCanonicalPackage();
+    seedTemplate();
+    const file = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG, "package.json");
+    if (manifest === null) rmSync(file);
+    else writeFileSync(file, manifest);
+
+    const result = await runExport("tpl-1");
+
+    expect(result.error).toContain("has no package.json with that name");
+    expect(result.zipBase64).toBeUndefined();
+  });
+
+  it("refuses a package name that is not of the form, also when the agent and its package.json agree on it", async () => {
+    const name = "@cinatra-ai/Roundtrip-Agent";
+    stageCanonicalPackage();
+    seedTemplate({ packageName: name });
+    const directory = path.join(state.installDir, "cinatra-ai", "Roundtrip-Agent");
+    renameSync(path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG), directory);
+    writeFileSync(path.join(directory, "package.json"), JSON.stringify({ name, version: "1.2.3", license: "MIT" }));
+
+    const result = await runExport("tpl-1");
+
+    expect(result.error).toContain("has no package.json with that name in the form @vendor/slug");
+    expect(result.zipBase64).toBeUndefined();
+  });
+
+  it("archives the package.json it checked, also when the file changes during the export", async () => {
+    stageCanonicalPackage();
+    seedTemplate();
+    const file = path.join(state.installDir, "cinatra-ai", PACKAGE_SLUG, "package.json");
+    const other = JSON.stringify({ name: "@cinatra/another-agent", version: "1.2.3", license: "MIT" });
+    // Another writer replaces package.json right after it was read, through either reader.
+    const change = (read: string) => {
+      if (read.endsWith(path.join(PACKAGE_SLUG, "package.json"))) writeFileSync(file, other);
+    };
+    state.afterRead = change;
+    const original = promises.readFile;
+    const spy = vi.spyOn(promises, "readFile").mockImplementation((async (...args: Parameters<typeof original>) => {
+      const read = await original(...args);
+      change(String(args[0]));
+      return read;
+    }) as never);
+
+    const result = await runExport("tpl-1").finally(() => {
+      spy.mockRestore();
+      state.afterRead = undefined;
+    });
+
+    const files = readZipFiles(Buffer.from(result.zipBase64 as string, "base64"));
+    expect(JSON.parse(files.get("package.json")!)).toMatchObject({ name: PACKAGE_NAME });
+  });
+
   it("ships cinatra/oas.json byte-for-byte plus manifest + real on-disk sidecars", async () => {
     stageCanonicalPackage();
     seedTemplate();
@@ -890,7 +959,7 @@ describe("the license entry at import and at publishing", () => {
     // The last central directory entry is LICENSE; its external attributes carry the file type.
     zip.writeUInt32LE((0o120777 << 16) >>> 0, zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 38);
     const outcome = await runImport(zip.toString("base64")).then((r) => String(r.error ?? "accepted"), (e: Error) => e.message);
-    expect(outcome).toMatch(/holds no license text/);
+    expect(outcome).toMatch(/entry "LICENSE" is not allowed/);
   });
 });
 
@@ -954,7 +1023,8 @@ describe("agent_import reports what the common check finds", () => {
       createZipBuffer([
         { name: "cinatra/oas.json", content: JSON.stringify(buildOasFlow()) },
         ...(pkg === null ? [] : [{ name: "package.json", content: typeof pkg === "string" ? pkg : JSON.stringify(pkg) }]),
-        { name: "LICENSE", content: "MIT License\n" },
+        // The archive carries each file once: a LICENSE of the test takes the place of this one.
+        ...(files.some((file) => file.name === "LICENSE") ? [] : [{ name: "LICENSE", content: "MIT License\n" }]),
         ...files,
       ]).toString("base64"),
     );
@@ -1060,10 +1130,13 @@ describe("agent_import reports what the common check finds", () => {
     expect(check.sdkVersion).toEqual({ declared: sdkAbiRange ?? null, host: SDK_EXTENSIONS_ABI_VERSION, admitsHost });
   });
 
-  it("says that an archive without a package.json was not checked when the import takes it", async () => {
-    // A license file that names its license by identifier is enough for the import.
-    const check = await checkOf(null, [{ name: "LICENSE", content: "SPDX-License-Identifier: MIT\n" }]);
-    expect(check).toEqual({ state: "could-not-run", reason: expect.stringContaining("package.json") });
+  it("says that an archive without a package.json was not checked when only its name is missing", async () => {
+    // The license file names its license by identifier, so the import refuses
+    // the archive for the missing package name alone (cinatra#6311).
+    const answer = await importArchive(null, [{ name: "LICENSE", content: "SPDX-License-Identifier: MIT\n" }]);
+    expect(answer.error).toContain("declares no package name");
+    expect(state.createCalls).toHaveLength(0);
+    expect(answer.check).toEqual({ state: "could-not-run", reason: expect.stringContaining("package.json") });
   });
 
   it.each<[string, Manifest]>([
@@ -1077,7 +1150,12 @@ describe("agent_import reports what the common check finds", () => {
   });
 
   it("says that the check is not complete when it ended before the rules, and keeps its findings", async () => {
-    const check = await checkOf(manifest({ dependencies: [dependency("@acme/absent-connector")] }), [{ name: "./README.md", content: "# Notes\n" }]);
+    // The import refuses this name; the check says beside the reason how far it got.
+    const answer = await importArchive(manifest({ dependencies: [dependency("@acme/absent-connector")] }), [
+      { name: "./README.md", content: "# Notes\n" },
+    ]);
+    expect(answer.error).toContain("./README.md");
+    const check = answer.check as ImportCheck;
     expect(check).toMatchObject({ state: "incomplete", findings: [{ rule: "files.unsafe-path", severity: "error", file: "./README.md" }] });
     expect(check.findings).toHaveLength(1);
     expect(check).not.toHaveProperty("checkedAs");
