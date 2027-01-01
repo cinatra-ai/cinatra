@@ -1908,12 +1908,12 @@ export function ComposerFocusRow({ binding }: { binding: ComposerFocusBinding })
       data-conformance-id="review-composer-focus"
       data-composer-bound={binding.bound ? "true" : "false"}
       data-composer-ambiguous={binding.ambiguous ? "true" : "false"}
-      className="flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface-strong px-4 py-3"
+      className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-line bg-surface-strong px-3.5 py-2.5"
     >
       <Button
         type="button"
         variant={binding.bound ? "secondary" : "ghost"}
-        size="sm"
+        className={binding.bound ? undefined : "text-muted-foreground"}
         // §I NAMES THE CONTROL BY THE READING IT IS DRAWN IN, and the name is
         // read by the functional-acceptance driver, so it carries the outcome as
         // well as the act. One control, two names — the same shape §VIII gives a
@@ -1926,7 +1926,7 @@ export function ComposerFocusRow({ binding }: { binding: ComposerFocusBinding })
         aria-pressed={binding.bound}
         onClick={binding.toggleFocus}
       >
-        <MessageSquare aria-hidden="true" className="size-3.5" />
+        <MessageSquare aria-hidden="true" data-icon="inline-start" />
         {binding.bound ? "Replying to this review" : "Reply from the chat box"}
       </Button>
       {binding.bound ? (

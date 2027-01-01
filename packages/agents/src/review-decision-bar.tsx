@@ -244,10 +244,11 @@ export function ReviewDecisionBar({
           <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 pb-3 pt-3">
             {/* COMMENT — the note that decides nothing, and the only one of the
                 three that leaves the gate pending. The drawing's ghost: muted
-                ink and no glyph. */}
+                ink and no glyph, in the normal button size. */}
             <Button
               type="button"
               variant="ghost"
+              className="text-muted-foreground"
               data-action="comment-review -> annotated"
               disabled={!permissions.canComment || pending}
               onClick={() => submit("comment")}
@@ -258,14 +259,8 @@ export function ReviewDecisionBar({
               {/* REGENERATE — the words go back to the step that produced the
                   work, which opens the review again on the next revision. It
                   settles this gate (as superseded), so it needs decision access.
-                  Not destructive: nothing is thrown away. The drawing's
-                  `btn outline` — a `--surface` fill inside the control stroke.
-                  The fill is named under `dark:` as well because the shared
-                  outline variant carries its own dark ground
-                  (`dark:bg-input-fill/30`) and tailwind-merge drops it only
-                  against a class under the same variant. The stroke needs no
-                  twin: `border-input` resolves per mode and the variant's own
-                  `dark:border-input` names the same token (cinatra#4727). */}
+                  Not destructive: nothing is thrown away. The shared outline
+                  button, with no colour of its own. */}
               <Button
                 type="button"
                 variant="outline"
@@ -274,11 +269,11 @@ export function ReviewDecisionBar({
                 aria-disabled={!permissions.canDecide || regenerateRefused}
                 onClick={() => submit("regenerate")}
               >
-                <RotateCcw aria-hidden="true" />
+                <RotateCcw aria-hidden="true" data-icon="inline-start" />
                 {REVIEW_FLOOR_LABELS.regenerate}
               </Button>
               {/* CONTINUE — the run goes on with the frozen revision. Primary,
-                  stroked in its own colour, the arrow AFTER the word. */}
+                  the arrow AFTER the word. */}
               <Button
                 type="button"
                 variant="default"
@@ -288,7 +283,7 @@ export function ReviewDecisionBar({
                 onClick={() => submit("continue")}
               >
                 {REVIEW_FLOOR_LABELS.continue}
-                <ArrowRight aria-hidden="true" />
+                <ArrowRight aria-hidden="true" data-icon="inline-end" />
               </Button>
             </div>
           </div>

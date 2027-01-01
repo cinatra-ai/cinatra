@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Button } from "@/components/ui/button";
 import { FieldLabel } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -54,6 +55,28 @@ describe("§I — the note field uses the shared Textarea (#2865)", () => {
     const sizes = ["Comment", "Regenerate", "Continue"].map((name) => screen.getByRole("button", { name }).dataset.size);
     // red-first-expect: normal-size review buttons
     expect(sizes, "normal-size review buttons").toEqual(["default", "default", "default"]);
+  });
+
+  // red-first-pin: draws Comment in the muted ink, live and disabled
+  it("draws Comment in the muted ink, live and disabled", () => {
+    for (const canComment of [true, false]) {
+      renderBar({ kind: "annotated" }, { canDecide: true, canComment });
+      const comment = screen.getByRole("button", { name: "Comment" }) as HTMLButtonElement;
+      expect(comment.disabled).toBe(!canComment);
+      expect(comment.classList.contains("text-muted-foreground")).toBe(true);
+      cleanup();
+    }
+  });
+
+  it("draws Regenerate and Continue as the shared buttons, each icon on its drawn side", () => {
+    renderBar();
+    for (const [name, variant, side] of [["Regenerate", "outline", "inline-start"], ["Continue", "default", "inline-end"]] as const) {
+      const button = screen.getByRole("button", { name });
+      const shared = render(<Button variant={variant} />, { container: document.createElement("div") }).container.querySelector("button")!;
+      // red-first-expect: the shared button
+      expect(button.className, "the shared button").toBe(shared.className);
+      expect(button.querySelector("svg")!.getAttribute("data-icon")).toBe(side);
+    }
   });
 
   it("has the drawn corner of a card", () => {
