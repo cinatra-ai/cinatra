@@ -88,7 +88,7 @@ const FIT = [
   ["no line at all", flow({ lines: "none", children: { writer: child([slot("source", { readableOnly: true })]) } })],
   ["an empty list of lines", flow({ lines: [] })],
   ["null for the lines", flow({ lines: null })],
-  ["a line with a key __proto__, which no reading counts", flow({ lines: [line({ ["__proto__"]: 1 })] })],
+  ["a line with a key __proto__, which the installation's gate does not count", flow({ lines: [line({ ["__proto__"]: 1 })] })],
   ["a slot with more bounds than asked", flow({ parent: [slot("brief", { minItems: 1, maxItems: 1 })], children: { writer: child([slot("source", { maxItems: 2 })]) } })],
   ["the same bounds on both sides", flow({ parent: [slot("brief", { minItems: 1, maxItems: 1 })], children: { writer: child([slot("source", { minItems: 1, maxItems: 1 })]) } })],
   ["one slot of the agent for two slots of an embedded agent", flow({ lines: [line(), line({ childSlotId: "second" })], children: { writer: child([slot("source"), slot("second")]) } })],
