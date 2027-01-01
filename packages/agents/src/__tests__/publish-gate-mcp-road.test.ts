@@ -83,6 +83,7 @@ const holdSpy = vi.hoisted(() =>
 );
 vi.mock("../run-produced-review-hold", () => ({
   holdRunForProducedReview: holdSpy,
+  isParkedOnProducedReview: vi.fn(() => false),
   releaseHeldRun: vi.fn(async () => ({ released: false, reason: "not-parked" })),
   readGateRunOwner: vi.fn(async () => null),
   listReleasableHeldRuns: vi.fn(async () => []),
@@ -276,6 +277,8 @@ describe("agent_run_resume and a publish decision", () => {
     decisions.readLatestDecisionForRun.mockResolvedValue({ id: "d1", runId: "run-1", status: "released" });
     await resume().catch(() => undefined);
     expect(sendTaskSpy).toHaveBeenCalledTimes(2);
+    const { isParkedOnProducedReview } = await import("../run-produced-review-hold");
+    expect(isParkedOnProducedReview).toHaveBeenCalled();
   });
 });
 
