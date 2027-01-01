@@ -73,22 +73,36 @@ function walk(ts, roots, visit) {
   }
 }
 
-// Functions whose result is a number.
+// Functions whose result is a number, and the objects whose methods give one.
 const NUMBER_CALLS = new Set(["Number", "parseInt", "parseFloat"]);
+const NUMBER_OBJECTS = new Set(["Math", "Number"]);
+
+const isMember = (ts, node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+
+/** A number by its look: written as one, or added from two such. */
+function isWrittenNumber(ts, node) {
+  const at = unwrapped(ts, node);
+  if (ts.isNumericLiteral(at)) return true;
+  return ts.isBinaryExpression(at) && at.operatorToken.kind === ts.SyntaxKind.PlusToken && isWrittenNumber(ts, at.left) && isWrittenNumber(ts, at.right);
+}
 
 /** What by its look is no text to run: a function, a bound one too, a number or truth value, a name or member (`done`, `this.tick`), or a choice between these. */
 function isNoText(ts, node) {
   const at = unwrapped(ts, node);
   const kind = ts.SyntaxKind;
-  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isNumericLiteral(at) || ts.isIdentifier(at)) return true;
+  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isIdentifier(at) || isWrittenNumber(ts, at)) return true;
   if (ts.isPrefixUnaryExpression(at) || ts.isPostfixUnaryExpression(at) || ts.isVoidExpression(at) || ts.isMetaProperty(at)) return true;
   if ([kind.ThisKeyword, kind.SuperKeyword, kind.NullKeyword, kind.TrueKeyword, kind.FalseKeyword].includes(at.kind)) return true;
-  if (ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at)) return isNoText(ts, at.expression);
+  // A member of a list or an object written there may be a text that stands in it.
+  if (isMember(ts, at)) {
+    const of = unwrapped(ts, at.expression);
+    return !ts.isArrayLiteralExpression(of) && !ts.isObjectLiteralExpression(of);
+  }
   if (ts.isConditionalExpression(at)) return isNoText(ts, at.whenTrue) && isNoText(ts, at.whenFalse);
   if (ts.isCallExpression(at)) {
     const of = unwrapped(ts, at.expression);
     if (ts.isIdentifier(of)) return NUMBER_CALLS.has(of.text);
-    return lastName(ts, of) === "bind" || (ts.isPropertyAccessExpression(of) && lastName(ts, of.expression) === "Math");
+    return lastName(ts, of) === "bind" || (isMember(ts, of) && NUMBER_OBJECTS.has(lastName(ts, of.expression)));
   }
   if (!ts.isBinaryExpression(at)) return false;
   const operator = at.operatorToken.kind;
@@ -147,11 +161,17 @@ function requiredName(ts, node) {
   return name && ts.isStringLiteralLike(name) ? name.text : null;
 }
 
-/** The module of the import that `node` is, or reads a member of: `a`, `a.b`, `a["b"]`. */
+/**
+ * The relative module that `node` is, or reads a member of: a name that an import bound (`a`,
+ * `a.b`, `a["b"]`), or a file loaded right there (`require("./a")`, `await import("./a")`).
+ */
 function importOf(ts, bound, node) {
   let at = unwrapped(ts, node);
-  while (ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at)) at = unwrapped(ts, at.expression);
-  return ts.isIdentifier(at) ? bound.get(at.text) : undefined;
+  while (isMember(ts, at) || ts.isAwaitExpression(at)) at = unwrapped(ts, at.expression);
+  if (ts.isIdentifier(at)) return bound.get(at.text);
+  if (!ts.isCallExpression(at) || !(at.expression.kind === ts.SyntaxKind.ImportKeyword || lastName(ts, at.expression) === "require")) return undefined;
+  const name = at.arguments[0] && unwrapped(ts, at.arguments[0]);
+  return name && ts.isStringLiteralLike(name) && RELATIVE_RE.test(name.text) ? name.text : undefined;
 }
 
 /** The names that a declaration of variables binds: `a`, or those taken out of it (`{ a, b: { c } }`). */
@@ -214,12 +234,12 @@ function readTree(ts, sf, code) {
     if (ts.isImportDeclaration(node)) moduleName(node.moduleSpecifier);
     else if (ts.isImportEqualsDeclaration(node)) {
       if (ts.isExternalModuleReference(node.moduleReference)) moduleName(node.moduleReference.expression);
-      // `export import a = require("./…")`, `export import a = b.c`.
-      if (isExported(node)) reexport(imported.get(node.name.text));
+      // `export import a = require("./…")`, `export import a = b.c`, at the top of the file.
+      if (isExported(node) && ts.isSourceFile(node.parent)) reexport(imported.get(node.name.text));
     }
-    // `export const a = b` of an import.
-    else if (ts.isVariableStatement(node) && isExported(node)) {
-      for (const declaration of node.declarationList.declarations) for (const name of namesOf(ts, declaration.name)) reexport(imported.get(name));
+    // `export const a = b`, of an import, at the top of the file.
+    else if (ts.isVariableStatement(node) && isExported(node) && ts.isSourceFile(node.parent)) {
+      for (const declaration of node.declarationList.declarations) if (declaration.initializer) reexport(importOf(ts, imported, declaration.initializer));
     }
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) moduleName(node.argument.literal);
     else if (ts.isExportDeclaration(node)) {

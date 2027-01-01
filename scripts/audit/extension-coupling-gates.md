@@ -2139,8 +2139,8 @@ the run cannot be told from the syntax tree. A file can run a text when it
   from, one step.
 - **What the start file exports from:** `export * from "./…"`,
   `export * as name from "./…"` and `export { … } from "./…"`, and an import of a
-  relative file, also `import a = require("./…")`, that the start file then
-  exports, whole or a member of it (`export { a }`, `export default a.b`,
+  relative file, also `import a = require("./…")`, `require("./…")` and
+  `await import("./…")`, that the start file then exports at its top, whole or a member of it (`export { a }`, `export default a.b`,
   `export = a`, `export const c = a`, `export import c = a.b`), also after giving
   it another name at the top of the file. A re-export of types only is not followed. In a start file
   that can run a text the pattern `LOCAL_REEXPORT_RE` reads too, as before.
@@ -2193,7 +2193,8 @@ the run cannot be told from the syntax tree. A file can run a text when it
   `evaluate`); or kept in a name and given to a timer.
 - A start file that exports through CommonJS (`module.exports`, `exports.name`),
   or that wraps, calls or chooses between what it imports before it exports it,
-  or hands it on by a later assignment.
+  or hands it on by a later assignment. An export inside a namespace is not
+  followed.
 - A re-exported folder whose own `package.json` names another file in `main`:
   the release build takes that file, the rule reads the index file.
 - A name without ending that has a `.json` or `.css` file beside a `.mjs` or

@@ -65,6 +65,9 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a timer given a function bound on what a call returns", 'setTimeout(getHandlers().tick.bind(null), 1);\nexport const a = "process.env";'],
     ["a text beside a time limit worked out by Math", 'socket.setTimeout(Math.min(30000, ms));\nexport const a = "process.env";'],
     ["a text beside a time limit turned into a number", 'socket.setTimeout(Number(limit));\nexport const a = "process.env";'],
+    ["a text beside a timer given a member of what a call returns", 'setTimeout(getHandlers().tick, 1);\nexport const a = "process.env";'],
+    ["a text beside a time limit read by a method of Number", 'socket.setTimeout(Number.parseInt(limit, 10));\nexport const a = "process.env";'],
+    ["a text beside a time limit added from two numbers", 'socket.setTimeout(1_000 + 500);\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
   });
@@ -157,6 +160,10 @@ describe("what the start file exports from", () => {
     ["a name given above its import", 'export const register = boot.register;\nimport * as boot from "./boot";'],
     ["a member of an import named with import", 'import * as boot from "./boot";\nexport import register = boot.register;'],
     ["a member named with import and then exported", 'import * as boot from "./boot";\nimport register = boot.hooks.register;\nexport { register };'],
+    ["what is taken out of a file loaded by import", 'export const { register } = await import("./boot");'],
+    ["what is taken out of a file loaded by require", 'export const { register } = require("./boot");'],
+    ["a member of a file loaded for the default", 'export default (await import("./boot")).default;'],
+    ["a member of a file loaded under a name", 'const boot = require("./boot");\nexport default boot.register;'],
     ["a re-export that a running file writes", 'await writeFile(target, \'export { register } from "./boot";\');\nawait import(target);'],
     ["a re-export of all under a name in a running file", 'export * as life from "./boot";\neval(source);'],
   ])("is read: %s", (_, entry) => {
@@ -173,6 +180,10 @@ describe("what the start file exports from", () => {
   it.each([
     ["an import that is not exported", 'import { a } from "./boot";\na();'],
     ["what a call of an import returns", 'import { a } from "./boot";\nexport const value = a();'],
+    ["what another call returns", 'export default load("./boot");'],
+    ["a name inside a namespace that an import has too", 'import { a } from "./boot";\na();\nnamespace Demo {\n  export const a = 1;\n}'],
+    ["an alias inside a namespace under a name that an import has too", 'import { a } from "./boot";\na();\nnamespace Demo {\n  export import a = Other.b;\n}'],
+    ["what a namespace exports", 'import { a } from "./boot";\nnamespace Demo {\n  export const b = a;\n  export import c = a.d;\n}'],
     ["a type that is imported and then exported", 'import type { T } from "./boot";\nexport type { T };'],
     ["a type imported by require and then exported", 'import type T = require("./boot");\nexport type { T };'],
   ])("stays unread: %s", (_, entry) => {
@@ -241,6 +252,9 @@ describe("a text that is run is not only shown", () => {
     ["a timer given what is made of a name", 'setTimeout(script.trim(), 1);\nexport const a = "process.env";', ENV],
     ["a timer given a text that it keeps if it has none", 'setTimeout((code ||= "process.env.A"), 1);', ENV],
     ["a timer given what a function named bind returns", 'setTimeout(bind(script), 1);\nexport const a = "process.env";', ENV],
+    ["a timer given an item of a list written there", 'setTimeout(["process.env.A"][0], 1);', ENV],
+    ["a timer given a member of an object written there", 'setTimeout({ run: "process.env.A" }.run, 1);', ENV],
+    ["a timer given a text joined with a number", 'setTimeout("wait(" + 500, 1);\nexport const a = "process.env";', ENV],
     ["a timer called through call", 'setTimeout.call(window, "process.env.A", 1);', ENV],
     ["a timer bound to its text", 'window.setTimeout.bind(window, "process.env.A", 1)();', ENV],
     ["a timer given its text through apply", 'setTimeout.apply(window, ["process.env.A", 1]);', ENV],
