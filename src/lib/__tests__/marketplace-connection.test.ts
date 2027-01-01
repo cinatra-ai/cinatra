@@ -101,6 +101,8 @@ const market = {
   calls: [] as { route: Route; url: string; authorization?: string; redirect?: string }[],
   account: "account-1",
   vendorState: "approved",
+  /** A view that names this connection, whatever key asked. */
+  viewId: null as string | null,
   staff: false,
   accountEnded: false,
   /** Runs once while the next start is on its way. */
@@ -131,6 +133,7 @@ const market = {
     this.calls = [];
     this.account = "account-1";
     this.vendorState = "approved";
+    this.viewId = null;
     this.staff = false;
     this.accountEnded = false;
   },
@@ -228,7 +231,7 @@ const market = {
       connection.status = "active";
     }
     return json({
-      connection_id: id,
+      connection_id: this.viewId ?? id,
       account_name: `Name of ${connection.account}`,
       vendor_state: this.vendorState,
       vendor_namespace: "@acme",
@@ -1143,6 +1146,63 @@ describe("the answer about the connection says everything the row still has open
     // The marketplace takes neither the activation nor the end: the row stays as it is.
     market.faults = { activate: ["lost-before"], end: ["lost-before"] };
     expect(await refresh()).toEqual(whole);
+  });
+});
+
+describe("an answer that names another connection than the key's own", () => {
+  it("does not activate: the old connection stays and the new key waits", async () => {
+    await connect();
+    const before = stored()!.active;
+    market.account = "account-2";
+    const reference = await start();
+    market.viewId = randomUUID();
+    expect((await arrive(reference)).outcome).toBe("activation_pending");
+    expect(stored()!.active).toEqual(before);
+    expect(stored()!.pending).not.toBeNull();
+    expect(market.count("end")).toBe(0);
+  });
+
+  it("is not taken by a refresh either", async () => {
+    await connect();
+    const before = stored();
+    market.viewId = randomUUID();
+    market.account = "account-2";
+    expect(await refresh()).toMatchObject({ status: "unreachable", connection: { accountName: "Name of account-1" } });
+    expect(stored()).toEqual(before);
+  });
+});
+
+describe("the two old links that now reach these routes", () => {
+  type Handler = (request: Request) => Promise<unknown>;
+
+  /** Where the redirect that is thrown goes; anything else that happens is told as it is. */
+  const thrown = (run: () => Promise<unknown>) =>
+    run().then(
+      () => "answered",
+      (error: { digest?: string; message: string }) => error.digest ?? error.message,
+    );
+
+  /** What main answers for /configuration/marketplace/connect/<name>: the retired detail page. */
+  async function asBefore() {
+    const path = "@/app/configuration/marketplace/[scope]/[name]/page";
+    const { default: page } = (await import(/* @vite-ignore */ path)) as { default: () => Promise<unknown> };
+    return thrown(page);
+  }
+
+  const links: [string, () => Promise<Handler>, string][] = [
+    ["refresh", async () => (await refreshRoute() as unknown as { GET: Handler }).GET, ""],
+    ["callback", async () => (await routes()).callback.GET as Handler, "?utm=1"],
+  ];
+
+  it.each(links)("%s answers a GET as before", async (name, handler, query) => {
+    const GET = await handler();
+    const request = new Request(`${OWN}/configuration/marketplace/connect/${name}${query}`);
+    const expected = await asBefore();
+    expect(expected).toContain(";/configuration/marketplace;");
+    expect(await thrown(() => GET(request))).toBe(expected);
+    auth.current = null;
+    expect(await thrown(() => GET(request))).toBe(await asBefore());
+    expect(market.calls).toEqual([]);
   });
 });
 

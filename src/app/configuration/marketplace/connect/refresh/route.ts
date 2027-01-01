@@ -9,14 +9,21 @@
  * The check against other sites needs NEXT_PUBLIC_APP_URL set to the
  * application's address, like the other routes with this check.
  */
+import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 
 import { rejectCrossOrigin } from "@/lib/admin-origin-guard";
-import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
+import { getAuthSession, isPlatformAdmin, requireAdminSession } from "@/lib/auth-session";
 import { refreshMarketplaceConnection } from "@/lib/marketplace-connection";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+/** An old in-app detail link (scope "connect") has this address: it goes where it went. */
+export async function GET() {
+  await requireAdminSession();
+  redirect("/configuration/marketplace");
+}
 
 export async function POST(request: Request) {
   const refused = rejectCrossOrigin(request);

@@ -10,6 +10,9 @@ import { resolveMarketplaceBaseUrl } from "@cinatra-ai/marketplace-mcp-client/ht
 
 const TIMEOUT_MS = 15_000;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const KEY_FORM = new RegExp(`^cmk_(${UUID})_[0-9a-f]{64}$`);
+/** A key carries the identifier of its connection. */
+const connectionOf = (key: string): string | undefined => KEY_FORM.exec(key)?.[1];
 const VENDOR_STATES = ["none", "applied", "approved", "suspended", "rejected"] as const;
 
 export type MarketplaceAnswer<T> =
@@ -114,17 +117,20 @@ export function exchangeConnectionCode(input: {
   return call("POST", "/connection-token", { body: input }, (body) => {
     const { connection_id: connectionId, key } = body;
     if (typeof connectionId !== "string" || typeof key !== "string") return null;
-    const form = new RegExp(`^cmk_(${UUID})_[0-9a-f]{64}$`).exec(key);
-    return form?.[1] === connectionId ? { connectionId, key } : null;
+    return connectionOf(key) === connectionId ? { connectionId, key } : null;
   });
 }
 
+/** A view of another connection than the key's own is an unreadable answer. */
+const readViewOf = (key: string) => (body: Record<string, unknown>) =>
+  typeof body.connection_id === "string" && body.connection_id === connectionOf(key) ? readView(body) : null;
+
 export function activateConnection(key: string) {
-  return call("POST", "/connection/activate", { key }, readView);
+  return call("POST", "/connection/activate", { key }, readViewOf(key));
 }
 
 export function readConnection(key: string) {
-  return call("GET", "/connection", { key }, readView);
+  return call("GET", "/connection", { key }, readViewOf(key));
 }
 
 export function endConnection(key: string) {

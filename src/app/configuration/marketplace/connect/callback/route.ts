@@ -4,10 +4,11 @@
  * The answer is a redirect with a fixed word; the code and the key are in no
  * address, log or error.
  */
+import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 
 import { buildSignInPath } from "@/lib/auth-redirect-target";
-import { getAuthSession, isPlatformAdmin } from "@/lib/auth-session";
+import { getAuthSession, isPlatformAdmin, requireAdminSession } from "@/lib/auth-session";
 import { completeMarketplaceConnection, ownOrigin } from "@/lib/marketplace-connection";
 
 export const runtime = "nodejs";
@@ -28,6 +29,12 @@ export function HEAD() {
 }
 
 export async function GET(request: Request) {
+  const query = new URL(request.url).searchParams;
+  // No code, state or error: not a return from the marketplace but an old in-app detail link (scope "connect").
+  if (!["code", "state", "error"].some((name) => query.has(name))) {
+    await requireAdminSession();
+    redirect("/configuration/marketplace");
+  }
   // Nothing is thrown out of here: an error report would hold the address.
   try {
     // Read here and not through requireAdminSession: its sign-in redirect keeps
@@ -37,7 +44,6 @@ export async function GET(request: Request) {
     if (!isPlatformAdmin(session)) return goTo("/not-authorized");
     const sessionId = session.session?.id;
     if (!sessionId) return goTo(`${SETTINGS_PATH}?marketplaceConnection=other_session`);
-    const query = new URL(request.url).searchParams;
     const outcome = await completeMarketplaceConnection(
       { userId: session.user.id, sessionId },
       {
