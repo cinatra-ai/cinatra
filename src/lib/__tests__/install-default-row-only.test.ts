@@ -40,6 +40,8 @@ const { store, write, pipeline, snapshot, agent, accidents, accident, strict } =
     // Every write that was asked for, also a refused one; `refuse` names those by their number.
     asked: [] as Write[],
     refuse: (() => false) as (number: number) => boolean,
+    // What a refused write throws.
+    refusal: (() => new Error("the store refused a write")) as () => Error,
   };
   return {
     accidents,
@@ -53,7 +55,7 @@ const { store, write, pipeline, snapshot, agent, accidents, accident, strict } =
     store,
     write: (id: string, wrote: Write["wrote"]) => {
       store.asked.push({ id, wrote: structuredClone(wrote) });
-      if (store.refuse(store.asked.length)) throw new Error("the store refused a write");
+      if (store.refuse(store.asked.length)) throw store.refusal();
       store.writes.push({ id, wrote: structuredClone(wrote) });
     },
     pipeline: vi.fn(),
@@ -129,6 +131,19 @@ vi.mock("@cinatra-ai/agents", () => strict("agents", {
   countRunsForTemplate: async () => agent.runs,
   removeReferencingRunRows: vi.fn(),
 }));
+// The turns for changes: no other change waits here.
+vi.mock("@cinatra-ai/agents/materialize-agent-package", () => strict("materialize-agent-package", {
+  withInstallLock: async (_name: string, fn: () => Promise<unknown>) => fn(),
+  withGlobalExtensionLifecycleLock: async (fn: () => Promise<unknown>) => fn(),
+}));
+// The read of the new package before a reinstall, and the category of a connector: neither refuses here.
+vi.mock("@/lib/extension-reinstall-check", () => strict("extension-reinstall-check", {
+  withPackageReadBeforeReinstall: async (_input: unknown, reinstall: () => Promise<unknown>) => reinstall(),
+}));
+vi.mock("../../../packages/extensions/src/dependency-closure", async (original) => ({
+  ...(await original<object>()),
+  recordCategoryProblem: async () => null,
+}));
 vi.mock("../../../packages/extensions/src/sign-in-use", () => strict("sign-in-use", { assertNobodyOnlySignsInThrough: async () => undefined }));
 vi.mock("../../../packages/extensions/src/audit-log", () => strict("audit-log", {
   computeDanglingReferences: async () => ({}),
@@ -157,6 +172,7 @@ import { setExtensionArtifactClaimArchivalHook } from "../../../packages/extensi
 import { setExtensionCapabilityTeardownHook } from "../../../packages/extensions/src/capability-teardown-hook";
 import { setExtensionInstallOpPhaseReader } from "../../../packages/extensions/src/install-op-phase-hook";
 import { setExtensionDataTeardownHook } from "../../../packages/extensions/src/data-teardown-hook";
+import { LifecycleTransitionError } from "../../../packages/extensions/src/lifecycle-primitive";
 import { pickSingleActiveRow, pickSingleWorkspaceAnchoredActiveRow } from "@/lib/extension-install-anchor";
 import { runHostExtensionInstallAndActivate } from "@/lib/extension-runtime-activate";
 
@@ -220,6 +236,7 @@ beforeEach(() => {
   store.writes = [];
   store.asked = [];
   store.refuse = () => false;
+  store.refusal = () => new Error("the store refused a write");
   snapshot.mockRejectedValue(new Error("the uploaded file is not there"));
   agent.runs = 0;
   agent.kind = "";
@@ -610,7 +627,7 @@ describe("a run with a refused write never ends as a success, and names a reason
       pipeline.mockImplementation(async (input) => ({ ...(await works(input)), activated: false }));
     },
   };
-  const STORE = "the store refused a write|its main version is archived and could not be brought back";
+  const STORE = "the store refused a write";
   /** What a run names when a write is refused: that, or the step that failed before it. */
   const NAMED: Record<string, RegExp> = {
     "nothing else fails": new RegExp(STORE),
@@ -689,24 +706,41 @@ describe("a run with a refused write never ends as a success, and names a reason
     ...(copy === "missing" ? [] : [row("copy", "0.9.0", kind, copy)]),
     row("default", "1.0.0", kind, "archived"),
   ];
-  it.each(KINDS.flatMap((kind) => (["missing", ...COPIES] as const).map((copy) => ({ kind, copy }))))(
-    "an archived default of a $kind that cannot be brought back, copy $copy: the install fails, and no row and no copy is changed",
-    async ({ kind, copy }) => {
+  // A refused transition (a lock, a race) is passed over, and then nothing is live. Any other
+  // failure of the same write is the answer of the install itself.
+  const REFUSALS = [
+    {
+      by: "the transition is refused",
+      refusal: () => new LifecycleTransitionError("ILLEGAL_TRANSITION", "the transition is refused"),
+      named: /could not ensure its canonical install row \(its main version is archived and could not be brought back\)/,
+    },
+    {
+      by: "the store fails",
+      refusal: () => new Error("the store refused a write"),
+      named: /could not ensure its canonical install row \(the store refused a write\)/,
+    },
+  ];
+  const ARCHIVED = KINDS.flatMap((kind) => (["missing", ...COPIES] as const).flatMap((copy) => REFUSALS.map((how) => ({ kind, copy, ...how }))));
+  it.each(ARCHIVED)(
+    "an archived default of a $kind, copy $copy, stays archived because $by: the install fails, and no row and no copy is changed",
+    async ({ kind, copy, refusal, named }) => {
       store.rows = beside(kind, copy);
       registerKind(kind);
       store.refuse = (n) => n === 1;
-      await expect(install(kind, "3.0.0")).rejects.toThrow(/could not ensure its canonical install row \(its main version is archived and could not be brought back\)/);
+      store.refusal = refusal;
+      await expect(install(kind, "3.0.0")).rejects.toThrow(named);
       expect(store.asked).toEqual([{ id: "default", wrote: { status: "active" } }]);
       expect(store.rows).toEqual(beside(kind, copy));
       expectNothingBegan();
     },
   );
 
-  it("an upload over an archived default that cannot be brought back: its source is put back, and the install fails", async () => {
+  it.each(REFUSALS)("an upload over an archived default that stays archived because $by: its source is put back, and the install fails", async ({ refusal, named }) => {
     store.rows = beside("agent", "live");
     registerKind("agent");
     store.refuse = (n) => n === 2;
-    await expect(extensionRegistry.install("agent", upload as never, actor)).rejects.toThrow(/its main version is archived and could not be brought back/);
+    store.refusal = refusal;
+    await expect(extensionRegistry.install("agent", upload as never, actor)).rejects.toThrow(named);
     expect(store.rows).toEqual(beside("agent", "live"));
     expect(writesOn("copy")).toEqual([]);
     expect(pipeline).not.toHaveBeenCalled();
