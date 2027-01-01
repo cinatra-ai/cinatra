@@ -505,10 +505,15 @@ const SAMPLE_READS: Record<string, (words: string) => Values> = {
 /** The tools whose input the route gives back as it is written; another tool's may be shaped on the way. */
 const GIVEN_BACK_AS_WRITTEN = new Set(["artifacts_get", "objects_save"]);
 
+/** The fields every save answers, and all a save's answer may carry: some of them only for a save that asks for the
+ * stored object where there is one, or where an older version of the type governs it. */
+const SAVED = ["objectId", "type", "isNew", "wasMerged", "confidence", "changeSetId"];
+const SAVE_ANSWER = [...SAVED, "version", "data", "objectTypeServedVersion"];
+
 /** The fields the route answers for each of these tools. */
 const ANSWERED: Record<string, (input: Record<string, unknown>) => string[]> = {
   artifacts_get: () => ["artifact"],
-  objects_save: () => ["objectId", "type", "isNew", "wasMerged", "confidence", "changeSetId", "objectTypeServedVersion"],
+  objects_save: input => input.ifAbsent === undefined ? SAVED : [...SAVED, "version", "data"],
   artifact_materialize: input => readArtifactMaterializeForm(input).form === "list" ? ["artifacts", "reviewTargets"]
     : ["artifactId", "representationRevisionId", "deduped",
       ...(input.artifactId !== undefined && input.baseRepresentationRevisionId !== undefined ? ["revision"] : [])],
@@ -527,8 +532,14 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
     const values = handed(flow, part, words);
     if (typeof values.text !== "string") throw unread("a check step without a text to read");
     const run = spawnSync("jq", ["-c", program], { input: values.text, encoding: "utf8" });
-    if (run.status !== 0) throw new Error(`${nameOf(part)}.${output}: ${run.error ?? run.stderr}`);
-    return JSON.parse(run.stdout);
+    // As the flow runtime: a program that gives nothing or null, or fails on its text, leaves the declared default. A
+    // program that does not compile (jq's exit status 3) is not read.
+    const answered = run.status === 0 && run.stdout.trim() !== "";
+    const answer: unknown = answered ? JSON.parse(run.stdout) : null;
+    const fallback = portOf(flow, part, output)?.default;
+    if (answer === null && fallback !== undefined && !run.error && run.status !== 3) return fallback;
+    if (!answered) throw new Error(`${nameOf(part)}.${output}: ${run.error ?? (run.stderr || "the program gives nothing")}`);
+    return answer;
   }
   if (part.component_type === "PluginTemplateNode") {
     if (typeof part.template !== "string") throw unread("a template step without a template");
@@ -551,7 +562,7 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
       // answers only `artifact`, so any other field is given nothing.
       if (output === writtenOver(saved)) {
         if (call.tool === "artifacts_get" && output !== "artifact") return null;
-        if (call.tool === "objects_save" && output !== "objectId" && ANSWERED.objects_save!({}).includes(output)) {
+        if (call.tool === "objects_save" && output !== "objectId" && SAVE_ANSWER.includes(output)) {
           throw unread("a field of the save that the route answers where the id goes");
         }
       } else {
@@ -700,6 +711,13 @@ function gateValues(t: Trial, items: Item[], pages: (Page | undefined)[], config
   return { values, args };
 }
 
+/** The part of a step's values its stop shows: the host's stop takes the inputs a data edge feeds, and no other. */
+function surfaced(t: Pick<Trial, "flow" | "nodeId">, values: Values): Values {
+  const flow = t.flow as Flow;
+  const fed = new Set(edgesInto(flow, partOf(flow, t.nodeId)).map(edge => edge.input));
+  return Object.fromEntries(Object.entries(values).filter(([input]) => fed.has(input)));
+}
+
 async function exercise(t: Trial) {
   calls.length = 0;
   const runId = randomUUID(), executionAttemptId = randomUUID(), contextId = randomUUID();
@@ -728,7 +746,7 @@ async function exercise(t: Trial) {
   expect(await actions.holdRunAtPublishGate({
     run, authority, fromStatus: "running",
     claim: { node, attestation: `g1:${mac(`g1\n${contextId}\n${taskId}\n${node}`)}` },
-    task: { id: taskId, contextId, history: [{ role: "agent", parts: [{ kind: "text", text: JSON.stringify(values) }] }] },
+    task: { id: taskId, contextId, history: [{ role: "agent", parts: [{ kind: "text", text: JSON.stringify(surfaced(t, values)) }] }] },
   })).toBe(true);
   const status = async () => (await readAgentRunById(runId))?.status;
   expect(await status()).toBe("pending_approval");
@@ -962,7 +980,8 @@ it("samples an answer by the type its output declares", () => {
 it("gives an output the route does not answer its declared default, whatever the step declares", () => {
   const ports: Port[] = [{ title: "artifact", type: "object", json_schema: { properties: { objectType: {} } } },
     ...["artifactId", "representationRevisionId", "revision", "deduped", "artifacts", "objectId", "type", "error",
-      "title"].map(title => ({ title, type: "string" })), { title: "reviewTargets", type: "string", default: "[]" }];
+      "title", "version"].map(title => ({ title, type: "string" })), { title: "reviewTargets", type: "string", default: "[]" },
+    { title: "objectTypeServedVersion", type: "string", default: "current" }];
   const list = { memberContentField: "body", memberTitleField: "title" };
   const at = (tool: string, input: Record<string, unknown>) => {
     const flow = madeUpFlow({ call: { ...passing(tool, input), outputs: ports } });
@@ -974,13 +993,34 @@ it("gives an output the route does not answer its declared default, whatever the
   expect(["artifactId", "deduped", "reviewTargets"].map(output => filing(output))).toEqual(["42", "42", "[]"]);
   expect(at("artifact_materialize", { artifactId: "a", baseRepresentationRevisionId: "r" })("revision")).toBe("42");
   expect(["artifacts", "reviewTargets"].map(output => at("artifact_materialize", list)(output))).toEqual(["42", "42"]);
-  expect(["objectId", "type"].map(output => at("objects_save", {})(output))).toEqual(["42", "42"]);
+  expect(["objectId", "type", "objectTypeServedVersion"].map(output => at("objects_save", {})(output)))
+    .toEqual(["42", "42", "current"]);
+  expect(at("objects_save", { ifAbsent: true })("version")).toBe("42");
   // Another tool's answer is a sample for every output.
   expect(at("note_read", {})("title")).toBe("42");
   for (const [answered, output] of [[read, "title"], [filing, "revision"], [filing, "artifacts"],
-    [at("artifact_materialize", list), "artifactId"], [at("objects_save", {}), "title"]] as const) {
+    [at("artifact_materialize", list), "artifactId"], [at("objects_save", {}), "title"],
+    [at("objects_save", {}), "version"]] as const) {
     expect(() => answered(output), output).toThrow("an output the call does not answer");
   }
+});
+
+it("leaves a check program's output at its default where the program gives nothing, null or fails", () => {
+  const defaulted = ["found", "missing", "nothing", "failing", "broken"];
+  const flow = madeUpFlow({ check: { component_type: "PluginExtractNode", inputs: [{ title: "text", default: "{}" }],
+    outputs: [...defaulted.map(title => ({ title, type: "string", default: "Untitled" })), { title: "bare", type: "string" }],
+    output_values: { found: '"x"', missing: ".title", nothing: "empty", failing: 'error("none")', broken: ".[",
+      bare: 'error("none")' } } });
+  const at = (output: string) => made(flow, flow.$referenced_components.check!, output, "w");
+  expect(["found", "missing", "nothing", "failing"].map(output => at(output)))
+    .toEqual(["x", "Untitled", "Untitled", "Untitled"]);
+  for (const output of ["broken", "bare"]) expect(() => at(output), output).toThrow(`check.${output}`);
+});
+
+it("gives the stop only the inputs a data edge feeds", () => {
+  const flow = madeUpFlow({ form: template("{{ x | tojson }}", "a"), publish: passing("note_send") },
+    [["form", "output", "publish", "words"]]);
+  expect(surfaced({ flow, nodeId: "publish" }, { words: "a", unfed: "only for the call" })).toEqual({ words: "a" });
 });
 
 it("gives an output named error the empty value of its type", () => {
@@ -1029,6 +1069,7 @@ it("takes a field the route gives back from the step's own input, not from a sam
       [{ title: "artifact", type: "object", json_schema: { properties: { objectType: {} } } }]),
     shaped: echo("objects_update", { data: "{{ id }}" }, {}, text("data")),
     typed: echo("objects_save", { rawData: {} }, { result_id_field: "type" }, text("type")),
+    versioned: echo("objects_save", { rawData: {}, ifAbsent: true }, { result_id_field: "version" }, text("version")),
     plain: { ...passing("note_read", { mode: "{{ mode }}" }), inputs: [{ title: "mode" }], outputs: text("mode") },
   }, [["form", "output", "gather", "mode"], ["form", "output", "saved", "mode"]]);
   const read = (step: string, output: string) => made(flow, flow.$referenced_components[step]!, output, "w");
@@ -1039,7 +1080,9 @@ it("takes a field the route gives back from the step's own input, not from a sam
   expect([read("named", "id"), read("plain", "mode")]).toEqual([null, "42"]);
   expect(read("whole", "artifact")).toEqual({ objectType: "w" });
   expect(() => read("shaped", "data")).toThrow("an input the route may shape before it gives it back");
-  expect(() => read("typed", "type")).toThrow("a field of the save that the route answers where the id goes");
+  for (const [step, output] of [["typed", "type"], ["versioned", "version"]] as const) {
+    expect(() => read(step, output), step).toThrow("a field of the save that the route answers where the id goes");
+  }
 });
 
 it("fails on an edge that reads an output its step does not declare, whatever the step's kind", () => {
