@@ -81,6 +81,9 @@ vi.mock("@cinatra-ai/skills", async () => {
   const skillSource = await vi.importActual<
     typeof import("../../../packages/skills/src/skill-source")
   >("../../../packages/skills/src/skill-source");
+  // A check of a choice reads the stored catalog, every other caller the
+  // rebuilt one. One double answers both.
+  const catalogRead = vi.fn(async () => ({ skills: [], skillPackages: [] }));
   return {
     filterMatchRowsByVisibility: visibility.filterMatchRowsByVisibility,
     isRuntimeDeliverableLifecycleState: skillSource.isRuntimeDeliverableLifecycleState,
@@ -95,7 +98,8 @@ vi.mock("@cinatra-ai/skills", async () => {
       )?.accessPolicy ??
       null,
     // Empty catalog: custom assignments are the ONLY delivery source here.
-    readSkillsCatalog: vi.fn(async () => ({ skills: [], skillPackages: [] })),
+    readSkillsCatalog: catalogRead,
+    readSkillsCatalogSnapshot: catalogRead,
     skillMatchesStore: {
       readAllMatched: vi.fn(async () => []),
       readSkillMatchesByAgent: vi.fn(async () => []),

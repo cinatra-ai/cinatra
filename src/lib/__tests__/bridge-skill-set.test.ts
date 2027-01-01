@@ -166,6 +166,7 @@ vi.mock("@cinatra-ai/skills", async () => {
     registerExtensionSkill: async (input: { skillId: string; skillMdPath: string }) => ({ id: input.skillId, sourcePath: input.skillMdPath }),
     resolveEffectiveSkillAccessPolicy: () => null,
     readSkillsCatalog: async () => ({ skills: catalog(), skillPackages: [] }),
+    readSkillsCatalogSnapshot: async () => ({ skills: catalog(), skillPackages: [] }),
     skillMatchesStore: { readSkillMatchesByAgent: async (pkg: string) =>
       (pkg === bridge.installed[0] ? bridge.matched.map((row) => ({ ...row, agentId: pkg, matched: true, status: "ok" })) : []) },
   };

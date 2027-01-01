@@ -163,6 +163,7 @@ vi.mock("@cinatra-ai/skills", async () => {
     resolveEffectiveSkillAccessPolicy: (skill: { accessPolicy?: unknown } | undefined) =>
       skill?.accessPolicy ?? null,
     readSkillsCatalog: async () => ({ skills: catalogSkills, skillPackages: [] }),
+    readSkillsCatalogSnapshot: async () => ({ skills: catalogSkills, skillPackages: [] }),
     skillMatchesStore: {
       readSkillMatchesByAgent: async () => matchRows,
       readAllMatched: async () => [],

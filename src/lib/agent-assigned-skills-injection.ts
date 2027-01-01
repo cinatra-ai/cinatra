@@ -123,6 +123,7 @@ export type AssignedSkillTierDeps = {
    */
   resolveAssignability?: (
     skillIds: readonly string[],
+    strictScan?: boolean,
   ) => Promise<Map<string, SkillAssignability>>;
   /**
    * I/O agent resolution, used ONLY when the caller has no population to hand
@@ -152,8 +153,8 @@ export type AssignedSkillTierDeps = {
    */
   cap?: number;
   /**
-   * The default revalidation scans the extensions strict, for a caller that
-   * checks a choice. A replaced `resolveAssignability` does not see it.
+   * The revalidation is asked to scan the extensions strict, for a caller that
+   * checks a choice.
    */
   strictScan?: boolean;
   /**
@@ -253,7 +254,8 @@ function degraded(
  * needed a rebuild to be correct would be asserting that the catalog is stale
  * at rest — which is the rebuild's problem, not this tier's.
  *
- * NOTHING ELSE MOVES: the other two leaf reads keep the predicate's defaults,
+ * NOTHING ELSE MOVES: the other two leaf reads keep the predicate's defaults
+ * (the scan runs strict when a caller that checks a choice asks for it),
  * the conjuncts are untouched, and the predicate stays fail-closed end to end —
  * a snapshot read that THROWS still refuses every id rather than approving one.
  */
@@ -433,8 +435,8 @@ export async function resolveAssignedSkillTier(
   // ---- (3) resolution-time REVALIDATION --------------------------------
   let verdicts: Map<string, SkillAssignability>;
   try {
-    verdicts = await (deps.resolveAssignability
-      ?? ((ids) => revalidateAgainstCatalogSnapshot(ids, deps.strictScan)))(orderedIds);
+    const revalidate = deps.resolveAssignability ?? revalidateAgainstCatalogSnapshot;
+    verdicts = await (deps.strictScan ? revalidate(orderedIds, true) : revalidate(orderedIds));
   } catch (err) {
     // The predicate is itself fail-closed, so a throw here means the seam broke
     // rather than a conjunct refusing. Either way: withhold everything, proceed.
