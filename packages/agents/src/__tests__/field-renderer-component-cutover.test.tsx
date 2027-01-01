@@ -28,9 +28,9 @@ import {
 } from "../field-renderer-components";
 import type { GeneratedFieldRendererComponentEntry } from "@/lib/generated/field-renderer-components";
 
-const BINDING_ID = "@cinatra-ai/email-drafting-agent:email-drafts-review";
+const BINDING_ID = "@example/letter-draft-agent:email-drafts-review";
 const BINDING_KIND = "email-drafts-review";
-const PKG = "@cinatra-ai/email-drafting-agent";
+const PKG = "@example/letter-draft-agent";
 const FLOOR_TITLE = "FieldTitleForFloor";
 
 function Entry(

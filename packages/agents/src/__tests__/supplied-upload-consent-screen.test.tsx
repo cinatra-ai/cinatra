@@ -1,3 +1,5 @@
+// red-first-expect: Unable to find an element by: [data-testid="supplied-upload-consent"]
+// red-first-expect: Element type is invalid
 // @vitest-environment jsdom
 /**
  * THE CONSENT QUESTION ON THE SCREEN, ON BOTH SUPPLIED ROADS
@@ -42,13 +44,22 @@ const actions = vi.hoisted(() => ({
   installSuppliedRepositoryAction: vi.fn(),
   previewSuppliedRepositoryAction: vi.fn(),
 }));
-vi.mock("../supplied-install-actions", () => actions);
+vi.mock("../supplied-install-server-actions", () => actions);
+
+// The File tab posts the ZIP to the upload route (cinatra#7230). This stands in
+// for it and hands the choices and the file of the request to the mock the tests read.
+vi.stubGlobal("fetch", async (_address: string, init: RequestInit) => {
+  const header = (init.headers as Record<string, string>)["x-extension-install"]!;
+  const upload = actions.installSuppliedArchiveAction as unknown as (choices: unknown) => Promise<unknown>;
+  const zipBase64 = Buffer.from(init.body as ArrayBuffer).toString("base64");
+  return Response.json(await upload({ ...JSON.parse(decodeURIComponent(header)), zipBase64 }));
+});
 
 const toastState = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), warning: vi.fn() }));
 vi.mock("@/lib/cinatra-toast", () => ({ toast: toastState }));
 
 import { ImportAgentForm } from "../import-form";
-import { ImportPackageFromGitHubForm } from "../upload-repository-link-form";
+import { ImportPackageFromRepositoryForm } from "../upload-repository-link-form";
 
 const INSTALL_SCOPE = {
   installTargets: [
@@ -173,7 +184,7 @@ describe("the GitHub tab asks the same question the same way", () => {
     } as never);
 
     render(
-      <ImportPackageFromGitHubForm installScope={INSTALL_SCOPE} />,
+      <ImportPackageFromRepositoryForm installScope={INSTALL_SCOPE} />,
     );
     fireEvent.change(screen.getByLabelText(/repository url/i), {
       target: { value: "https://github.com/acme/thing" },

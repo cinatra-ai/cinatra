@@ -19,13 +19,13 @@ import {
 import type { SkillAssignability } from "@cinatra-ai/skills/agent-skill-assignability";
 import { buildAssignmentScopeSnapshot } from "../../../packages/agents/src/assignment-scope-snapshot";
 
-const AGENT_PKG = "@cinatra-ai/web-scrape-agent";
+const AGENT_PKG = "@example/page-scrape-agent";
 const POPULATION = [
   {
     packageId: AGENT_PKG,
-    id: "web-scrape-agent",
-    identifier: "web-scrape-agent",
-    packageSlug: "web-scrape-agent",
+    id: "page-scrape-agent",
+    identifier: "page-scrape-agent",
+    packageSlug: "page-scrape-agent",
   },
 ];
 
@@ -66,7 +66,7 @@ beforeEach(() => {
 
 describe("the tier walks the chain from the RUN's frozen snapshot", () => {
   it("delivers project -> user -> team -> organization -> workspace, capped at five", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => ROWS,
       resolveAssignability: approveAll,
       runScope: { snapshot: SNAPSHOT, durableOrgId: ORG },
@@ -84,7 +84,7 @@ describe("the tier walks the chain from the RUN's frozen snapshot", () => {
   });
 
   it("a SIXTH distinct assignment is refused by the per-run cap and REPORTED", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => [
         ...[1, 2, 3, 4, 5].map((n) => row(`p${n}`, "project", PROJECT, n)),
         row("s-workspace", "workspace", "__workspace__"),
@@ -98,7 +98,7 @@ describe("the tier walks the chain from the RUN's frozen snapshot", () => {
 
   it("the chain runs BEFORE revalidation — only deliverable candidates are evaluated", async () => {
     const asked: string[][] = [];
-    await resolveAssignedSkillTierIds("web-scrape-agent", POPULATION, {
+    await resolveAssignedSkillTierIds("page-scrape-agent", POPULATION, {
       readAssignments: async () => [
         ...ROWS,
         row("s-other-project", "project", "proj_elsewhere"),
@@ -115,7 +115,7 @@ describe("the tier walks the chain from the RUN's frozen snapshot", () => {
   });
 
   it("a scope the snapshot does not name is NOT delivered, however many rows exist", async () => {
-    const out = await resolveAssignedSkillTierIds("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTierIds("page-scrape-agent", POPULATION, {
       readAssignments: async () => [
         row("foreign-project", "project", "proj_elsewhere"),
         row("foreign-team", "team", "team_elsewhere"),
@@ -137,7 +137,7 @@ describe("the SOLE legacy fallback, at the tier", () => {
 
   for (const [label, snapshot] of unusable) {
     it(`${label} delivers workspace + organization ONLY — project/user/team never`, async () => {
-      const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+      const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
         readAssignments: async () => ROWS,
         resolveAssignability: approveAll,
         runScope: { snapshot, durableOrgId: ORG },
@@ -151,7 +151,7 @@ describe("the SOLE legacy fallback, at the tier", () => {
   }
 
   it("no snapshot AND no durable organization narrows to the WORKSPACE layer alone", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => ROWS,
       resolveAssignability: approveAll,
       runScope: {},
@@ -161,7 +161,7 @@ describe("the SOLE legacy fallback, at the tier", () => {
   });
 
   it("a caller that supplies NO scope at all gets the same narrow answer, never the package-wide set", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => ROWS,
       resolveAssignability: approveAll,
     });
@@ -172,7 +172,7 @@ describe("the SOLE legacy fallback, at the tier", () => {
 
 describe("the fail-closed arms still report the scope decision", () => {
   it("an assignment-read failure yields the empty set and a degradation reason", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => {
         throw new Error("table unreadable");
       },
@@ -185,7 +185,7 @@ describe("the fail-closed arms still report the scope decision", () => {
   });
 
   it("a revalidation that refuses a chain winner withholds it, chain order preserved", async () => {
-    const out = await resolveAssignedSkillTier("web-scrape-agent", POPULATION, {
+    const out = await resolveAssignedSkillTier("page-scrape-agent", POPULATION, {
       readAssignments: async () => ROWS,
       resolveAssignability: async (ids) =>
         new Map(

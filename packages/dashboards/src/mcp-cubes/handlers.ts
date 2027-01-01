@@ -18,9 +18,7 @@
  * Auth: read from `mcpRequestContextStorage` populated by the MCP
  * transport. Strict A2A precedence — if `a2aActorContext` is present, BOTH
  * userId AND orgId must come from it. Identity flows into drizzle-cube's
- * `getSecurityContext`; the cube's SQL `where` clause enforces tenant
- * isolation at the predicate layer (`org_id IN (...ctx.accessibleOrgIds) OR
- * run_by = ctx.userId`) with multi-org membership coverage.
+ * `getSecurityContext` so agent runs follow the caller's run access across organizations.
  *
  * The handler-shape mirrors `packages/lists/src/mcp/handlers.ts` so the
  * static tool-count scanner in
@@ -38,7 +36,8 @@ import {
   listAccessibleOrgIdsForUser,
   readUserIsPlatformAdmin,
 } from "@/lib/better-auth-db";
-import { resolveAndValidateCubeId, type CubeJsWireQuery } from "@cinatra-ai/sdk-dashboard";
+import { resolveAndValidateCubeId, type CubeJsWireQuery, type SecurityContext } from "@cinatra-ai/sdk-dashboard";
+import { readRunIdsForDashboard } from "@/lib/dashboards/readable-run-ids";
 import {
   assertMcpRuntimeCubeServeable,
   filterMcpCubeIdsForActor,
@@ -176,6 +175,40 @@ function findCubeKeyedMaps(
 }
 
 // ─── Handler factory ─────────────────────────────────────────────────────
+/** The runs the caller of this MCP request may read, for the agent runs data set. */
+export async function getReadableRunIds(sc: SecurityContext): Promise<string[]> {
+  const frame = mcpRequestContextStorage.getStore();
+  if (!frame) return [];
+  const a2a = frame.a2aActorContext;
+  const tokenScopes = a2a ? a2a.tokenScopes : (frame as { tokenScopes?: string[] }).tokenScopes;
+  const platformRole =
+    frame.platformRole ?? (frame.userId && frame.userIsCaller === false ? "member" : undefined);
+  const shared = {
+    tokenScopes,
+    oboCeiling: frame.oboCeiling,
+    ...(platformRole ? { platformRole } : {}),
+  };
+  return readRunIdsForDashboard({
+    actor: a2a ? {
+      ...shared,
+      actorType: "a2a",
+      source: "a2a",
+      userId: a2a.userId,
+      orgId: a2a.orgId,
+      teamIds: a2a.teamIds,
+      projectGrants: a2a.projectGrants,
+    } : {
+      ...shared,
+      actorType: "model",
+      source: "agent",
+      userId: frame.userId ?? undefined,
+      orgId: frame.orgId,
+      orgRole: frame.orgRole,
+    },
+    organizationIds: sc.accessibleOrgIds,
+  });
+}
+
 /**
  * Build the dashboard-cube MCP handlers. The exported map keys MUST be the
  * snake_case tool names the static tool-count scanner expects.
@@ -222,7 +255,7 @@ export function createDashboardCubeMcpHandlers() {
         identity,
         listAccessibleOrgIdsForUser,
         readUserIsPlatformAdmin,
-        { agentRunObo },
+        { agentRunObo, getReadableRunIds },
       );
       if (!sc) {
         throw new Error(

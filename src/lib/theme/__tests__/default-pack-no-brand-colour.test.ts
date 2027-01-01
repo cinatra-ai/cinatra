@@ -84,7 +84,7 @@ describe("the default pack: shadcn neutral, one action colour, no brand colour",
       expect(b["--cinatra-red"]).toBe("var(--destructive)");
       expect(b["--indigo-ink"]).toBe("var(--primary)");
       expect(b["--indigo-ink-foreground"]).toBe("var(--primary-foreground)");
-      expect(b["--rating-star"]).toBe("var(--foreground)");
+      expect(b["--rating-star"]).toBe("var(--muted-foreground)");
       expect(b["--attention-foreground"]).toBe("var(--surface-strong)");
       // The ink on the white logo tile and the tile itself do not change with the mode.
       expect(b["--brand-navy"]).toBe("oklch(0.145 0 0)");

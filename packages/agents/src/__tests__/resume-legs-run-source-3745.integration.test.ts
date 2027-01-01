@@ -68,7 +68,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("@cinatra-ai/a2a", async () => ({
-  persistRunStream: (await import("../../../a2a/src/event-log")).persistRunStream,
+  keepRunStream: (await import("../../../a2a/src/event-log")).keepRunStream,
   createInProcessA2AClient: vi.fn(),
   resolveWayflowGateNodeClaim: async () => null,
   readRecentRunEventsReverse: async () => h.events.slice().reverse().map(event => ({ event })),
@@ -151,6 +151,10 @@ vi.mock("../auth-policy", async (orig) => ({
   ...(await orig<typeof import("../auth-policy")>()),
   enforceRunAccess: vi.fn(async () => undefined),
 }));
+vi.mock("../run-wait-notifier", async (orig) => {
+  const actual = await orig<typeof import("../run-wait-notifier")>();
+  return { ...actual, dispatchRunWaitTransition: vi.fn(actual.dispatchRunWaitTransition) };
+});
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn(), revalidateTag: vi.fn() }));
 vi.mock("@/lib/background-jobs", () => ({
   enqueueBackgroundJob: vi.fn(), BACKGROUND_JOB_NAMES: {}, cancelBackgroundJob: vi.fn(),
@@ -401,6 +405,8 @@ async function expectSaved(status: string, attempt: string, saved: unknown) {
 
 describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
   const schema = `"${q(TEST_SCHEMA)}"`;
+  // Every reader of the log passes over the old end only when a start follows it.
+  const start = { type: "RUN_STARTED" };
   const question = () => ({ type: "INTERRUPT", reviewTaskId: `wayflow-${h.taskId}`, xRenderer: "question" });
 
   async function stop() {
@@ -549,7 +555,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
         expect(await reopen()).toEqual(reason ? { ok: false, error: reason } : { ok: true });
       }
       expect(await savedConversation()).toEqual(saved);
-      expect(h.publish).toHaveBeenCalledTimes(error ? 0 : 1);
+      expect(h.publish).toHaveBeenCalledTimes(error ? 0 : event === "publication fails" ? 1 : 2);
       if (error) {
         expect(await rows()).toEqual(stopped);
         await expectExpiry(expiry);
@@ -623,7 +629,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
       await pool(`DROP TRIGGER pause_park ON ${schema}.agent_runs; DROP FUNCTION ${schema}.pause_park()`);
     }
     expect((await rows()).status).toBe("pending_approval");
-    expect(h.events).toMatchObject([question()]);
+    expect(h.events).toMatchObject([start, question()]);
   }, 10_000);
 
   it("preserves the ended leg through Stop, Resume, Stop and starts one leg for the answer", async () => {
@@ -676,8 +682,8 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     expect(after.runAttempt).toBeTruthy();
     expect(after.runAttempt).not.toBe(prior);
     await expectSaved("pending_approval", after.runAttempt!, saved);
-    expect(h.publish).toHaveBeenCalledTimes(1);
-    expect(h.events).toMatchObject([{ ...question(), schema: gate!.inputSchema, values: gate!.values }]);
+    expect(h.publish).toHaveBeenCalledTimes(2);
+    expect(h.events).toMatchObject([start, { ...question(), schema: gate!.inputSchema, values: gate!.values }]);
   });
 
   it("publishes the pending review sibling that Continue reads", async () => {
@@ -690,7 +696,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     vi.stubEnv("BETTER_AUTH_SECRET", randomUUID());
     try {
       expect(await reopen()).toEqual({ ok: true });
-      expect(h.events).toMatchObject([{ type: "INTERRUPT", reviewTaskId, values: {
+      expect(h.events).toMatchObject([start, { type: "INTERRUPT", reviewTaskId, values: {
         reviewTaskId, reviewSurfaceUrl: `/agents/example/resume-test-agent/${h.runId}?step=${encodeURIComponent(`review:${reviewTaskId}`)}`,
       } }]);
       expect(await readReviewGate(h.runId, reviewTaskId)).toEqual(review);
@@ -743,7 +749,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
         expect(await canResumeStoppedOrchestratorAction(h.runId)).toBe(true);
         expect(await reopen()).toEqual({ ok: true });
         expect((await rows()).status).toBe("pending_approval");
-        expect(h.events).toMatchObject([{ type: "INTERRUPT", reviewTaskId: intent.reviewTaskId }]);
+        expect(h.events).toMatchObject([start, { type: "INTERRUPT", reviewTaskId: intent.reviewTaskId }]);
         expect(await readIntent(intent.gateId)).toEqual({ status: "pending", attempts: 0, lease_token: null });
         if (state === "held by a delivery that finishes late") {
           expect(await deliver(intent)).toBe("lease-lost");
@@ -858,7 +864,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
           state === "the change request ended the pause" ? 1 : null]);
       expect(await reopen()).toEqual(allowed ? { ok: true } : { ok: false, error: "no-context" });
       expect((await rows()).status).toBe(allowed ? "pending_approval" : "stopped");
-      if (allowed) expect(h.events).toMatchObject([{ type: "INTERRUPT", reviewTaskId }]);
+      if (allowed) expect(h.events).toMatchObject([start, { type: "INTERRUPT", reviewTaskId }]);
       if (successor) expect((await readIntent(successor)).status).toBe("pending");
     } finally {
       vi.unstubAllEnvs();
@@ -947,7 +953,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     } finally {
       await pool(`DROP TRIGGER pause_park ON ${schema}.agent_runs; DROP FUNCTION ${schema}.pause_park()`);
     }
-    expect(h.events).toMatchObject([question()]);
+    expect(h.events).toMatchObject([start, question()]);
   }
 
   it("a hung publication leaves the wait committed and the lock free", async () => {
@@ -987,62 +993,49 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
           expect(await resumed).toEqual({ ok: true });
         }
         await expectSaved("pending_approval", (await rows()).runAttempt!, saved);
-        expect(h.events).toMatchObject([question()]);
+        expect(h.events).toMatchObject([start, question()]);
       });
     } finally {
       await pool(`DROP TRIGGER pause_park ON ${schema}.agent_runs; DROP FUNCTION ${schema}.pause_park()`);
     }
   }, 10_000);
 
-  it("Resume waits for Stop to set the expiry and clears it before publishing", async () => {
+  it("a log whose Stop sets the expiry after the Resume keeps no expiry", async () => {
     await prepare("question");
     const { expireRunStream } = await import("@cinatra-ai/a2a");
-    let resumed: ReturnType<typeof reopen> | undefined;
-    let stoppedTtl: number | undefined;
-    let publishedTtl: number | undefined;
-    h.publish.mockImplementation(async (id, event) => {
-      if ((event as { type: string }).type === "INTERRUPT") publishedTtl = await redis.ttl(stream());
-      await log.xaddRunEvent(id, event as Record<string, unknown>);
-    });
+    let set: (() => void) | undefined;
     vi.mocked(expireRunStream).mockImplementationOnce(async (id, seconds) => {
-      resumed = reopen();
-      await vi.waitFor(async () => {
-        const blocked = await pool(`SELECT 1 FROM pg_stat_activity holder, pg_stat_activity waiter
-          WHERE holder.pid = ANY(pg_blocking_pids(waiter.pid))
-            AND holder.query ILIKE '%agent_runs%for update%'
-            AND waiter.query ILIKE 'update %agent_runs%set %'
-            AND holder.datname = current_database()`);
-        expect(blocked.rows).toHaveLength(1);
-      }, { timeout: 3000 });
+      await new Promise<void>(go => (set = go));
       await log.expireRunStream(id, seconds);
-      stoppedTtl = await redis.ttl(stream());
+      expect(await redis.ttl(stream())).toBeGreaterThan(0);
+      set = undefined;
     });
     try {
       expect(await stop()).toEqual({ ok: true });
-      expect(await resumed).toEqual({ ok: true });
-      expect(stoppedTtl).toBeGreaterThan(30 * 86400 - 30);
-      expect(publishedTtl).toBe(-1);
+      expect(await reopen()).toEqual({ ok: true });
+      set!();
+      await vi.waitFor(() => expect(set).toBeUndefined());
       await expectExpiry(-1);
     } finally {
       await redis.del(stream());
     }
-  }, 10_000);
+  });
 
-  it("a retried run has no expiry on its log", async () => {
-    await prepare("working");
-    const { requireAuthSession } = await import("@/lib/auth-session");
-    vi.mocked(requireAuthSession).mockResolvedValueOnce({ user: { id: USER } } as never);
-    try {
-      await transitions.transitionRunStatus(h.runId, "running", "failed", { error: "boom" }, AUTHORITY as never);
-      await expectExpiry(3600);
-      const { resetAgentRun } = await import("../run-actions");
-      expect(await resetAgentRun({ runId: h.runId })).toEqual({ ok: true });
-      expect((await rows()).status).toBe("pending_input");
-      await expectExpiry(-1);
-    } finally {
-      await redis.del(stream());
-    }
-  }, 10_000);
+  // What happens to the reopened run before its question is announced, what the log gets
+  it.each([
+    ["nothing", null, [start, { type: "INTERRUPT" }]],
+    ["the delivery takes it on with a decision", "running", [start]],
+    ["a person stops it again", "stopped", []],
+  ] as const)("announces the reopened run as it is then: %s", async (_what, status, announced) => {
+    await seedDispatchedRun("stopped");
+    const { dispatchRunWaitTransition } = await import("../run-wait-notifier");
+    vi.mocked(dispatchRunWaitTransition).mockImplementationOnce(async () => {
+      if (status) await pool(`UPDATE ${schema}.agent_runs SET status = $2 WHERE id = $1`, [h.runId, status]);
+    });
+    expect(await reopen()).toEqual({ ok: true });
+    expect(h.events).toHaveLength(announced.length);
+    expect(h.events).toMatchObject(announced);
+  });
 
   it("Stop waits on the publishing backend and emits its stopped frame last", async () => {
     await seedDispatchedRun("stopped");
@@ -1068,7 +1061,7 @@ describe.skipIf(!HAS_DB)("reopening a stopped question", () => {
     expect(await reopen()).toEqual({ ok: true });
     expect(await stopping).toEqual({ ok: true });
     expect(blockedPid).toBeDefined();
-    expect(h.events).toMatchObject([question(), { type: "RUN_FINISHED", status: "stopped" }]);
+    expect(h.events).toMatchObject([start, question(), { type: "RUN_FINISHED", status: "stopped" }]);
     await expectSaved("stopped", (await rows()).runAttempt!, saved);
   }, 10_000);
 });

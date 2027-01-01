@@ -18,12 +18,15 @@ import type { PrimitiveActorContext, PrimitiveInvocationRequest } from "@cinatra
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { projects, projectsDb } from "@/lib/projects-store";
 import { readProjectById, updateProject } from "@/lib/projects-store-dao";
-import { readProjectCoOwners } from "@/lib/project-co-owners-store";
+import { readCoOwnerIdsForCall } from "@/lib/project-co-ownership";
 import {
   enforceResourceAccess,
   type ResourceForAccessCheck,
 } from "@/lib/authz/enforce-resource-access";
 import { AuthzError } from "@/lib/authz/errors";
+import { actorHoldsProjectGrant } from "@/lib/authz/project-read-gate";
+import { callerRightsReadFailed, hasBorrowedUserId, ownRolesCountIn } from "@cinatra-ai/agents/frame-role-hints";
+import { readProjectGrantsForUserInOrg, readTeamsForUser } from "@/lib/better-auth-db";
 import { normalizeOwnerLevel } from "@/lib/authz/resource-ref";
 import type { ProjectGrant, ProjectRole, ProjectAccessSource } from "@/lib/authz/actor-context";
 // Agent-run OBO scope-ceiling enforcement (W2/#1051) for the NON-kernel project
@@ -58,14 +61,8 @@ import { assertProjectWritable } from "@/lib/project-writable";
 // ---------------------------------------------------------------------------
 // @cinatra-ai/projects MCP handlers.
 //
-// Mirrors @cinatra-ai/objects handlers shape:
-//   - every primitive routes through `enforceResourceAccess`
-//   - `projects_list` post-filters via the kernel (drop denied rows
-//     silently — never throw mid-list)
-//   - cross-tenant `projects_get` returns 404-hidden via the gate
-//
-// Auth boundary: actor.userId / actor.orgId arrive via the request
-// context (populated by the MCP transport from the Better Auth session).
+// The registry reads the caller's grants in the organization the request states.
+// projects_list limits rows to those grants and any run ceiling.
 // ---------------------------------------------------------------------------
 
 type ActorExt = {
@@ -108,8 +105,7 @@ function assertAuthenticatedActor(actor: PrimitiveActorContext): void {
 // because the kernel doesn't read `actor.projectGrants`.
 //
 // Replace the legacy gate with this explicit role-rank check against the
-// caller's canonical project grant (set by `actorContextFromMcpRequest`
-// / `resolveActorRoleExtensionFromSession`).
+// caller's project grant from the registry.
 //
 //   - `read`  permits list / check
 //   - `write` permits binding create / update / delete
@@ -170,6 +166,19 @@ function assertProjectGrantRole(
       message: `Requires ${required}; have ${grant.effectiveRole}`,
     });
   }
+}
+
+/**
+ * Making or changing a binding follows the access setting of the agent as well as
+ * the role in the project. Refused, it reads as for an agent that does not exist.
+ */
+async function assertCallerMayBindAgent(
+  actor: PrimitiveActorContext,
+  agentTemplateId: string,
+  projectOrgId: string | null,
+): Promise<void> {
+  const { assertMayBindAgent } = await import("@cinatra-ai/agents/agent-start-access");
+  await assertMayBindAgent(actor, agentTemplateId, projectOrgId);
 }
 
 /**
@@ -249,19 +258,66 @@ function buildProjectResourceCheck(row: {
   };
 }
 
+/**
+ * `projects_get` shows the project that its page shows to the same person, read
+ * with the caller's own rights in the project's organization: the grant of the
+ * page (`actorHoldsProjectGrant`), for a run the grant of its person. A person's
+ * own project and the project that the limit of a run names need none. A caller
+ * that is not the person it is recorded under is shown what belongs to the
+ * organization itself. Grants that could not be read count as none, for a
+ * person's own project too.
+ */
+async function assertShownOnProjectPage(
+  row: { id: string; ownerLevel: string; ownerId: string; organizationId: string | null },
+  actor: PrimitiveActorContext,
+): Promise<void> {
+  const { userId, orgId } = getActorExt(actor);
+  if (!row.organizationId || row.organizationId === orgId) {
+    if (actor.oboCeiling?.some((limit) => limit.tier === "project" && limit.id === row.id)) return;
+    if (hasBorrowedUserId(actor)) {
+      if (row.ownerLevel === "organization" && row.ownerId === orgId) return;
+    } else if (userId) {
+      const projectGrants = orgId ? await grantsOfCall(actor, userId, orgId) : [];
+      if (projectGrants && row.ownerLevel === "user" && row.ownerId === userId) return;
+      if (actorHoldsProjectGrant({ projectGrants }, row.id)) return;
+    }
+  }
+  throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
+}
+
+/**
+ * The project grants of the person of the call: a personal call states them
+ * (./registry), a run does not. Grants that could not be read are `undefined`.
+ */
+async function grantsOfCall(
+  actor: PrimitiveActorContext,
+  userId: string,
+  orgId: string,
+): Promise<ProjectGrant[] | undefined> {
+  if (callerRightsReadFailed in actor) return undefined;
+  const { projectGrants } = actor as { projectGrants?: ProjectGrant[] };
+  if (projectGrants || ownRolesCountIn(orgId, actor)) return projectGrants;
+  try {
+    const teamIds = (await readTeamsForUser(userId, orgId)).map((team) => team.id);
+    return await readProjectGrantsForUserInOrg(userId, orgId, { teamIds });
+  } catch {
+    return undefined;
+  }
+}
+
 export function createProjectsPrimitiveHandlers() {
   return {
     "projects_get": async (request: PrimitiveInvocationRequest<unknown>) => {
       const input = schemas.projectsGetSchema.parse(request.input);
       assertAuthenticatedActor(request.actor);
-      const { orgId } = getActorExt(request.actor);
+      const caller = getActorExt(request.actor);
       const row = await readProjectById(input.projectId);
-      const coOwners = row ? await readProjectCoOwners(row.id) : [];
       await enforceResourceAccess(
-        row ? buildProjectResourceCheck(row, orgId, coOwners.map((c) => c.userId)) : null,
+        row ? buildProjectResourceCheck(row, caller.orgId, await readCoOwnerIdsForCall(row, caller)) : null,
         request.actor,
         "project.read",
       );
+      if (row) await assertShownOnProjectPage(row, request.actor);
       return { project: row };
     },
 
@@ -276,10 +332,7 @@ export function createProjectsPrimitiveHandlers() {
       // grant. Default `archived=false`: filter `archived_at IS NULL`
       // unless `includeArchived` is true.
       //
-      // The resolver already runs in `actorContextFromMcpRequest` /
-      // `resolveActorRoleExtensionFromSession`; if a caller appears here
-      // without grants (legacy sync path), treat as "no visibility" and
-      // return an empty list (defence-in-depth — never throw mid-list).
+      // The registry resolves the caller's grants. Missing grants give no visibility.
       const grants: ProjectGrant[] = Array.isArray(
         (request.actor as unknown as { projectGrants?: ProjectGrant[] }).projectGrants,
       )
@@ -542,14 +595,13 @@ export function createProjectsPrimitiveHandlers() {
     "projects_update": async (request: PrimitiveInvocationRequest<unknown>) => {
       const input = schemas.projectsUpdateSchema.parse(request.input);
       assertAuthenticatedActor(request.actor);
-      const { orgId } = getActorExt(request.actor);
+      const caller = getActorExt(request.actor);
 
       const existing = await readProjectById(input.projectId);
-      const coOwners = existing ? await readProjectCoOwners(existing.id) : [];
 
       await enforceResourceAccess(
         existing
-          ? buildProjectResourceCheck(existing, orgId, coOwners.map((c) => c.userId))
+          ? buildProjectResourceCheck(existing, caller.orgId, await readCoOwnerIdsForCall(existing, caller))
           : null,
         request.actor,
         "project.update",
@@ -972,6 +1024,9 @@ export function createProjectsPrimitiveHandlers() {
         "write",
       );
 
+      // The access setting of the agent itself, read for the caller.
+      await assertCallerMayBindAgent(request.actor, input.agentTemplateId, existing.organizationId);
+
       const schema = (process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra").replaceAll('"', '""');
       const createdBy = userId ?? "system";
       const overridesJson =
@@ -1019,6 +1074,9 @@ export function createProjectsPrimitiveHandlers() {
         existing.id,
         "write",
       );
+
+      // The access setting of the agent itself, read for the caller.
+      await assertCallerMayBindAgent(request.actor, input.agentTemplateId, existing.organizationId);
 
       // Build a sparse UPDATE — only mutate the fields the caller provided.
       const setClauses: ReturnType<typeof sql>[] = [];

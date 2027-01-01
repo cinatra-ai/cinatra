@@ -3,6 +3,10 @@ import type { McpRuntimeToolServer } from "@cinatra-ai/mcp-server";
 import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server";
 import { createAgentBuilderPrimitiveHandlers, createAgentsPrimitiveHandlers } from "./handlers";
 import { AGENT_BUILDER_TOOL_META, AGENTS_TOOL_META, type ToolMeta } from "./schemas";
+import {
+  createExtensionCreationRequestHandlers,
+  EXTENSION_CREATION_REQUEST_TOOL_META,
+} from "./extension-creation-request-handlers";
 import { registerPublishedAgentTools } from "./agent-tools-registry";
 import { registerAgentBuilderDiscovery } from "./discovery";
 
@@ -70,8 +74,9 @@ function buildActorFromMcpContext(): Record<string, unknown> {
       ...(platformRole ? { platformRole } : {}),
       // Forward the agent-run OBO scope-ceiling chain (W1 stamps it onto the
       // request frame for agent-run-OBO delegations only). `enforceRunAccess`
-      // and `authorizeAgentTemplateRead` consult `actor.oboCeiling` to confine
-      // the delegated run to its anchored scope (W2/#1051). Undefined for
+      // and the reads of an agent (`agent_get`, `agent_version_*`) consult
+      // `actor.oboCeiling` to confine the delegated run to its anchored scope
+      // (W2/#1051). Undefined for
       // ordinary external-A2A calls — a no-op spread.
       ...(requestCtx?.oboCeiling ? { oboCeiling: requestCtx.oboCeiling } : {}),
       // Host-minted org-write authority (cinatra#1939) forwarded OPAQUELY from
@@ -97,7 +102,7 @@ function buildActorFromMcpContext(): Record<string, unknown> {
     // Forward the agent-run OBO scope-ceiling chain from the request frame.
     // This MODEL branch is the agent-run-OBO carrier path: `enforceRunAccess`
     // (runs), `enforceResourceAccess` (agent-owned objects/projects the agent
-    // touches) and `authorizeAgentTemplateRead` (agent_get/agent_list) consult
+    // touches) and the reads of an agent (agent_get/agent_list) consult
     // `actor.oboCeiling` to confine the delegated run (W2/#1051). Undefined for
     // non-OBO model calls — a no-op spread.
     ...(requestCtx?.oboCeiling ? { oboCeiling: requestCtx.oboCeiling } : {}),
@@ -127,13 +132,19 @@ export async function registerAgentBuilderPrimitives(server: McpRuntimeToolServe
   // (they appear in createAgentBuilderPrimitiveHandlers()):
   //   - agent_run_trigger_set     — configure side-effects gate
   //   - agent_run_trigger_get     — read trigger configuration
+  //   - agent_run_trigger_list    — list the schedules of the readable runs
   //   - agent_run_trigger_delete  — remove trigger + cancel BullMQ job
   // No explicit server.registerTool() call is needed here — the existing
   // for-of pattern picks up every handler-map key and looks up its
   // schema/description in AGENT_BUILDER_TOOL_META.
   const agentsHandlers = createAgentsPrimitiveHandlers();
-  const allToolMeta = { ...AGENTS_TOOL_META, ...AGENT_BUILDER_TOOL_META };
-  const handlers = { ...agentsHandlers, ...createAgentBuilderPrimitiveHandlers() };
+  // cinatra#6304: the proposal tools of artifact types and skill packages.
+  const allToolMeta = { ...AGENTS_TOOL_META, ...AGENT_BUILDER_TOOL_META, ...EXTENSION_CREATION_REQUEST_TOOL_META };
+  const handlers = {
+    ...agentsHandlers,
+    ...createAgentBuilderPrimitiveHandlers(),
+    ...createExtensionCreationRequestHandlers(),
+  };
 
   for (const [name, handler] of Object.entries(handlers)) {
     const meta: ToolMeta = allToolMeta[name] ?? {

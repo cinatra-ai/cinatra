@@ -16,10 +16,10 @@
 // erased at build) — there is no runtime import of ./store, so no module-init
 // cycle. Every other dependency is imported from its SOURCE module.
 // ---------------------------------------------------------------------------
+import { expireRunStream } from "@cinatra-ai/a2a";
 import type { InterruptEvent } from "@cinatra-ai/agent-ui-protocol";
 import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
-import { expireRunStream, persistRunStream } from "@cinatra-ai/a2a";
 import type { OrgWriteAuthority, OrgWriteCapability, OrgWriteDb, OrgWriteTx } from "@cinatra-ai/org-write-kernel";
 // cinatra#1940 P1 (Decision 4): the per-run, epoch-agnostic lease-settle shape,
 // folded into the terminal transaction so status + lease settlement commit as
@@ -42,6 +42,7 @@ import { agentRunPublishDecisions, agentRuns, agentRunWaitingConversations } fro
 import { dispatchRunWaitTransition } from "./run-wait-notifier"; // #1559/E9: zero-dep leaf seam
 import { LEGAL_TRANSITIONS, TERMINAL_RUN_STATUSES, RunTransitionError, PAUSE_SEND_LEASE_SECONDS, WAITING_CONVERSATION_MAX_AGE_DAYS } from "./run-status";
 import type { AgentRunStatus, PauseFence, PauseEndMark, SendFence } from "./run-status";
+import { settleRunLogExpiry } from "./run-log-expiry";
 import { assertSendFence, sendFenceLost, sendFenceHolds } from "./run-send-fence";
 // cinatra#1939 wave 2 — the agent-run org-write seam. transitionRunStatus runs
 // its CAS + delegated meta write inside guardOrgMutation's org-locked
@@ -406,7 +407,8 @@ export async function updateAgentRunStatusConditional(
  * covered; see the column comment in ./schema.ts). ONE caller only: the
  * leg handler in execution.ts, for the worker's first dispatch and the three resume
  * roads on which one handler runs per leg (see the column comment in ./schema.ts). Written only while `execution_leg` is still `leg`, so
- * it never marks a later leg, and cleared again by the next edge into `running`.
+ * it never marks a later leg, and cleared again by the next edge into `running`. A retry sets the run back without a
+ * new leg, so the run must also still be at `attemptGeneration`, the reset generation the leg belongs to.
  * The time is the database clock when this UPDATE runs (`clock_timestamp()`),
  * not the start of the guarded transaction. Best-effort: a failure is logged and
  * leaves the record empty, which reads as "not verifiably ended"; it never fails
@@ -414,10 +416,10 @@ export async function updateAgentRunStatusConditional(
  * ./run-status.ts).
  */
 export async function recordExecutionLegEnded(
-  input: { runId: string; orgId: string; leg: number },
+  input: { runId: string; orgId: string; leg: number; attemptGeneration: number },
   authority: OrgWriteAuthority | undefined,
 ): Promise<boolean> {
-  const { runId, orgId, leg } = input;
+  const { runId, orgId, leg, attemptGeneration } = input;
   try {
     let written = false;
     await guardedRunWrite(authority, { orgId, runId, capability: "run.execute" }, async (guardedTx) => {
@@ -425,7 +427,8 @@ export async function recordExecutionLegEnded(
       const rows = await dtx
         .update(agentRuns)
         .set({ executionLegEndedAt: sql`clock_timestamp()` })
-        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), eq(agentRuns.executionLeg, leg)))
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), eq(agentRuns.executionLeg, leg),
+          eq(agentRuns.resetGeneration, attemptGeneration)))
         .returning({ id: agentRuns.id });
       written = rows.length === 1;
     });
@@ -628,12 +631,12 @@ async function settleLeaseInTx(
   orgId: string,
   runId: string,
   keepPausedTask = false,
-): Promise<boolean> {
+): Promise<void> {
   await tx.execute(
     settleLeaseForRunStatement({ schema: orgWriteLeaseSchemaName(), orgId, runId }),
   );
-  // A stopped human wait can reopen. Retain only its exact encrypted
-  // conversation until the real answer consumes it or retention expires.
+  // cinatra#5989: an ended or stopped run waits no longer; its kept conversation goes in the same transaction. Only a run
+  // stopped at an unanswered question keeps the one of that question: Resume can open it again (cinatra#7462).
   const schema = sql.identifier(orgWriteLeaseSchemaName());
   const stale = keepPausedTask ? sql`AND NOT EXISTS (
     SELECT 1 FROM ${schema}.agent_runs r WHERE r.id = w.run_id AND r.org_id = w.org_id
@@ -644,10 +647,8 @@ async function settleLeaseInTx(
       )
   )` : sql``;
   await tx.execute(sql`DELETE FROM ${schema}.agent_run_waiting_conversations w WHERE run_id = ${runId} ${stale}`);
-  if (!keepPausedTask) return false;
-  return rowsOf(await tx.execute(sql`
-    SELECT 1 FROM ${schema}.agent_run_waiting_conversations WHERE run_id = ${runId}
-  `)).length > 0;
+  // cinatra#6469: nor do its calls that wait for a person. They have no expiry, so the run's end is what closes them.
+  await tx.execute(sql`UPDATE ${schema}.connector_instance_pending_call SET status = 'cancelled', args = NULL, updated_at = now() WHERE run_id = ${runId} AND status = 'pending'`);
 }
 
 /** cinatra#5989: remove the kept conversations past the longest age (the daily retention job). Returns how many went.
@@ -870,29 +871,52 @@ export async function bindResumeLegToTask(input: {
   contextId?: string | null;
   sendFence?: SendFence;
 }): Promise<boolean> {
-  const { runId, orgId, claimed, taskId } = input;
-  if (!runId || !taskId) throw new Error("bindResumeLegToTask: runId and taskId are required");
+  const { runId, claimed } = input;
+  const bound = await bindAnswerTask(input, [
+    eq(agentRuns.status, "running"),
+    eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
+    claimed.executionAttemptId === null
+      ? isNull(agentRuns.executionAttemptId)
+      : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
+    ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
+  ]);
+  if (!bound && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
+  return bound !== null;
+}
+
+/**
+ * Binds the answer of a first dispatch to the generation of the run that sent it (cinatra#6469): the run takes the
+ * answer's task (and context) only while no retry has set it back since.
+ * The generation is the whole condition: a stopped run keeps the task of its answer, and a stopped run that was resumed
+ * goes on in the same conversation, whose first answer still belongs to it. So the run can be in a later attempt than the
+ * one that sent: returned is the attempt it is in, or null when nothing was written. A database error is thrown.
+ */
+export async function bindDispatchAnswer(input: {
+  runId: string;
+  orgId: string;
+  attemptGeneration: number;
+  taskId: string;
+  contextId?: string | null;
+}): Promise<{ executionAttemptId: string | null } | null> {
+  return bindAnswerTask(input, [eq(agentRuns.resetGeneration, input.attemptGeneration)]);
+}
+
+/** The one write of an answer's task and context on the run's row, only while every condition holds. */
+async function bindAnswerTask(
+  input: { runId: string; orgId: string; taskId: string; contextId?: string | null },
+  conditions: SQL[],
+): Promise<{ executionAttemptId: string | null } | null> {
+  const { runId, orgId, taskId } = input;
+  if (!runId || !taskId) throw new Error("bindAnswerTask: runId and taskId are required");
   const MAX_ATTEMPTS = 3;
   for (let attempt = 1; ; attempt++) {
     try {
       const rows = await db
         .update(agentRuns)
         .set({ a2aTaskId: taskId, ...(input.contextId ? { a2aContextId: input.contextId } : {}) })
-        .where(
-          and(
-            eq(agentRuns.id, runId),
-            eq(agentRuns.orgId, orgId),
-            eq(agentRuns.status, "running"),
-            eq(agentRuns.a2aTaskId, claimed.a2aTaskId),
-            claimed.executionAttemptId === null
-              ? isNull(agentRuns.executionAttemptId)
-              : eq(agentRuns.executionAttemptId, claimed.executionAttemptId),
-            ...(input.sendFence ? sendFenceHolds(input.sendFence) : []),
-          ),
-        )
-        .returning({ id: agentRuns.id });
-      if (rows.length !== 1 && input.sendFence) sendFenceLost(runId, input.sendFence, "the leg's task");
-      return rows.length === 1;
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), ...conditions))
+        .returning({ executionAttemptId: agentRuns.executionAttemptId });
+      return rows[0] ?? null;
     } catch (err) {
       // The same transient collision updateAgentRunA2ATaskId retries (store.ts).
       const msg = err instanceof Error ? err.message : String(err);
@@ -931,6 +955,8 @@ async function clearOtherResumeClaimsInTx(
 //       back the tx);
 //   (4) terminal-state side-effects fire exactly once, POST-COMMIT (after the
 //       guarded tx returns): expireRunStream on terminal + dispatchRunWaitTransition.
+//       An ended run that goes on (Retry, Resume) gets keepRunStream instead
+//       (settleRunLogExpiry orders the two across processes).
 //
 // The `authority` param is REQUIRED (the compile-time per-writer ratchet): every
 // caller threads a host-minted authority in the SAME commit as this conversion.
@@ -1028,13 +1054,25 @@ function assertAttemptGenerationEdge(
   }
 }
 
+/** cinatra#6469: the run row, locked for the edge, still waits at the pause its caller read; else the edge is stale. */
+async function assertStillAtWaitInTx(tx: GuardedRunTx, edge: { runId: string; orgId: string; from: AgentRunStatus; to: AgentRunStatus }, waitGeneration: number): Promise<void> {
+  const { runId, orgId, from, to } = edge;
+  const [row] = await (tx as unknown as typeof db)
+    .select({ status: agentRuns.status, pauseGeneration: agentRuns.pauseGeneration })
+    .from(agentRuns)
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId)))
+    .for("no key update");
+  if (row?.status !== from || row.pauseGeneration !== waitGeneration) throw new RunTransitionError({ code: "stale_from_status", runId, from, to });
+}
+
 /**
  * The CONTROL keys of transitionRunStatus's meta: `dispatch` and `pauseTaskId`
  * are written BY the status compare-and-set, `pauseFence` and `pauseEndMark`
  * only guard it, and `humanWaitGate` only feeds the wait notifier. The
  * cinatra#3745 keys `resumeIntentLease`, `resumeGate` and `resumeLeg` guard the
- * compare-and-set and its transaction. None is a meta column, so the delegated
- * meta write never receives them.
+ * compare-and-set and its transaction, and the cinatra#6469 key `waitGeneration`
+ * guards the transaction. None is a meta column, so the delegated meta write
+ * never receives them.
  */
 const CONTROL_META_KEYS = [
   "dispatch",
@@ -1051,6 +1089,8 @@ const CONTROL_META_KEYS = [
   "attemptGeneration",
   "endParkedDecisions",
   "onLegStarted",
+  "inTransaction",
+  "waitGeneration",
 ] as const;
 
 /**
@@ -1085,6 +1125,8 @@ export async function transitionRunStatus(
         pauseEndMark?: PauseEndMark;
         /** cinatra#4245 pause claim rule 2: the pause's A2A task id, written with a `→ pending_approval` edge. Written by the CAS, stripped from the meta write. */
         pauseTaskId?: string;
+        /** cinatra#6469: the `pause_generation` of the wait the caller read. The edge lands only while the run still waits at it: every entry into `pending_approval` raises it, in a later attempt too. Legal only on an edge out of `pending_approval`. Not a DB column. */
+        waitGeneration?: number;
         /** cinatra#5983: the edge handles a sender's reply and lands only while the run still holds that sender's token in phase `sending`, in the CAS. Legal only on an edge out of `running`, not with derivationOutbox. Not a DB column. */
         sendFence?: SendFence;
         /** cinatra#3745: the resume delivery's lease. The edge lands only while the intent row is `delivering` under this token, in the same transaction (fenceResumeIntentLeaseInTx); legal only on the delivery's four edges. Not a DB column. */
@@ -1110,6 +1152,9 @@ export async function transitionRunStatus(
          *  dispatch and three resume roads ask for it, and hand it to the end record
          *  (`recordExecutionLegEnded`). Not a meta column. */
         onLegStarted?: (leg: number) => void;
+        /** cinatra#6469: runs in the transaction of this edge, right after its CAS won, while the run row is locked. What
+         *  it throws rolls the edge back with it. Not legal with derivationOutbox. Not a meta column. */
+        inTransaction?: (tx: typeof db) => Promise<void>;
       }
     | undefined,
   // cinatra#1939 wave 2 — REQUIRED host-minted authority (the compile-time
@@ -1141,6 +1186,11 @@ export async function transitionRunStatus(
   if (meta?.runningAttempt !== undefined) assertRunningAttemptEdge(runId, from, to, meta);
   assertResetGenerationEdge(runId, from, to, meta?.resetGeneration);
   if (meta?.attemptGeneration !== undefined || meta?.endParkedDecisions !== undefined) assertAttemptGenerationEdge(runId, from, to, meta);
+  const waitGeneration = meta?.waitGeneration;
+  if (waitGeneration !== undefined && (from !== "pending_approval" || !Number.isSafeInteger(waitGeneration) || waitGeneration < 0)) {
+    throw new RunTransitionError({ code: "illegal_transition", runId, from, to,
+      message: `transitionRunStatus(${runId}) illegal_transition: waitGeneration must be a safe integer >= 0, on an edge out of pending_approval` });
+  }
   // (2) Fail-closed: every status transition requires a host-minted authority.
   // The org (lock + CAS scope) is the authority's org — a wrong-org authority
   // fails closed as `stale_from_status` via the §1d org-scoped CAS.
@@ -1182,13 +1232,14 @@ export async function transitionRunStatus(
   if (meta?.derivationOutbox) {
     // cinatra#4245: the pause claim control fields ride only the plain CAS
     // below; the outbox delegate (→completed) clears the claim itself (rule 1).
-    if (meta.pauseFence || meta.pauseEndMark || meta.pauseTaskId !== undefined || meta.sendFence !== undefined) {
+    if (meta.pauseFence || meta.pauseEndMark || meta.pauseTaskId !== undefined || meta.sendFence !== undefined || meta.inTransaction) {
       throw new Error(
         `transitionRunStatus: pause claim fields supplied with derivationOutbox for ${from}→${to} on run ${runId}`,
       );
     }
     const derivationOutbox = meta.derivationOutbox;
     await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
+      if (waitGeneration !== undefined) await assertStillAtWaitInTx(guardedTx, { runId, orgId, from, to }, waitGeneration);
       await transitionRunToCompletedWithDerivationOutbox(
         runId,
         from,
@@ -1200,7 +1251,7 @@ export async function transitionRunStatus(
         // cinatra#1940 P1 fold: settle the lease INSIDE the delegate's terminal
         // tx (→completed is terminal), threaded to avoid an import cycle. The
         // CAS + outbox INSERT + lease DELETE commit atomically.
-        async (tx, orgId, runId) => { await settleLeaseInTx(tx, orgId, runId); },
+        settleLeaseInTx,
       );
       // cinatra#3046 fix leg 12 (convergence): the derivation-outbox delegate
       // commits its OWN terminal UPDATE and never names the park's column, so a
@@ -1217,7 +1268,8 @@ export async function transitionRunStatus(
     return;
   }
 
-  const keptConversation = await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
+  await guardedRunWrite(authority, { orgId, runId, capability }, async (guardedTx) => {
+    if (waitGeneration !== undefined) await assertStillAtWaitInTx(guardedTx, { runId, orgId, from, to }, waitGeneration);
     // cinatra#3745: the binding moves with the dispatch CAS or not at all;
     // the prior attempt is the run row locked inside, never a caller value.
     if (meta?.dispatch?.carryBoundStepToolPolicy && from === "queued" && to === "running") {
@@ -1257,6 +1309,7 @@ export async function transitionRunStatus(
     if (meta?.resumeIntentLease) {
       await fenceResumeIntentLeaseInTx(guardedTx, { runId, from, to, lease: meta.resumeIntentLease });
     }
+    if (meta?.inTransaction) await meta.inTransaction(guardedTx as unknown as typeof db);
     // cinatra#4150: the reset won at its generation; the attempt it ended leaves no open publish decision.
     if (meta?.resetGeneration !== undefined) {
       await endResetAttemptDecisionsInTx(guardedTx, runId, meta.resetGeneration);
@@ -1304,7 +1357,9 @@ export async function transitionRunStatus(
     // cinatra#1940 P1 fold (Decision 4): a terminal landing settles the run's
     // lease in the SAME guarded tx as the CAS + meta — status and lease
     // settlement commit atomically (order: CAS → meta → lease DELETE).
-    return isTerminal && settleLeaseInTx(guardedTx, orgId, runId, keepPausedTask);
+    if (isTerminal) {
+      await settleLeaseInTx(guardedTx, orgId, runId, keepPausedTask);
+    }
   });
 
   // POST-COMMIT side-effects only (codex #2/#13): the guarded tx committed ⇒ the
@@ -1312,51 +1367,53 @@ export async function transitionRunStatus(
   // thrown, so reaching here means the write is durable. `expireRunStream` is the
   // single terminal Redis-TTL hook (relocated up from updateAgentRunStatus);
   // `dispatchRunWaitTransition` is the run-wait notify (#1559/E9), best-effort.
-  if (keptConversation) {
-    await withRunLog(runId, orgId, eq(agentRuns.status, "stopped"), () =>
-      expireRunStream(runId, WAITING_CONVERSATION_MAX_AGE_DAYS * 24 * 3600));
-  } else if (isTerminal) {
-    void expireRunStream(runId).catch(() => { /* best-effort */ });
-  } else if (TERMINAL_RUN_STATUSES.has(from)) {
-    // An ended run goes on (Retry): its log must not expire while it waits or works.
-    await withRunLog(runId, orgId, eq(agentRuns.status, to), () => persistRunStream(runId));
-  }
+  // cinatra#7854: `settleRunLogExpiry` calls it for an ended run, and clears the expiry for one that goes on.
+  if (isTerminal || TERMINAL_RUN_STATUSES.has(from)) settleRunLogExpiry(runId, isTerminal);
   await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: meta?.humanWaitGate === true });
 }
 
-// Stop and Resume share the row lock. Skip a log update if the run has moved on.
-// After the time limit the lock goes, but a command already sent to Redis can
-// still take effect: the log's expiry is then not ordered with the next change.
-async function withRunLog(runId: string, orgId: string, state: SQL, update: (signal: AbortSignal) => Promise<void>) {
+/** What the interrupt of a reopened question carries. */
+export type ReopenedQuestion = Pick<InterruptEvent, "schema" | "values" | "xRenderer" | "reviewTaskId" | "fieldName">;
+
+/**
+ * Tell the log that a stopped run waits at its question again: a start, which makes every reader pass over the old end
+ * (cinatra#7462), then the question. The run's row is locked meanwhile, so a Stop that comes now announces its end after
+ * them. A run that was stopped again is not announced; one that an answer already took on gets the start alone. After
+ * five seconds the lock goes: the run waits at its question all the same, and an event already sent can still arrive.
+ */
+async function announceReopened(runId: string, reopened: SQL, question: ReopenedQuestion): Promise<void> {
   try {
     await db.transaction(async tx => {
-      const [run] = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(
-        eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId), state,
-      )).for("update");
-      if (!run) return;
-      const controller = new AbortController();
+      const [run] = await tx.select({ status: agentRuns.status }).from(agentRuns).where(reopened).for("update");
+      if (!run || TERMINAL_RUN_STATUSES.has(run.status as AgentRunStatus)) return;
+      const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
+      let late = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const announce = async () => {
+        await publishAgUiEvent(runId, { type: "RUN_STARTED", runId, threadId: runId, timestamp: Date.now() });
+        if (!late && run.status === "pending_approval") await publishAgUiEvent(runId, { type: "INTERRUPT", runId, threadId: runId, timestamp: Date.now(), ...question });
+      };
       try {
         await Promise.race([
-          update(controller.signal),
+          announce(),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("Run log update timed out")), 5000);
+            timer = setTimeout(() => reject(new Error("the event log did not answer in time")), 5000);
           }),
         ]);
       } finally {
+        late = true;
         clearTimeout(timer);
-        controller.abort();
       }
     });
   } catch (error) {
-    console.error("[withRunLog] Run log update failed", runId, error);
+    console.error("[resumeStoppedRun] the reopened question could not be announced for run", runId, error);
   }
 }
 
 /** Reopen a recorded human wait. No intermediate status is visible to Stop or a worker. */
 export async function resumeStoppedRun(
   runId: string, gate: ResumeGateIdentity, authority: OrgWriteAuthority, actingUserId: string,
-  readQuestion: (tx: typeof db) => Promise<Pick<InterruptEvent, "schema" | "values" | "xRenderer" | "reviewTaskId" | "fieldName"> | null>,
+  readQuestion: (tx: typeof db) => Promise<ReopenedQuestion | null>,
 ): Promise<boolean> {
   const { orgId } = authority;
   const { assertAgentRunDispatchAuthorized, carryRunStepToolPolicyInTx } = await import("./agent-run-serde");
@@ -1388,15 +1445,11 @@ export async function resumeStoppedRun(
     await dispatchRunWaitTransition({ runId, from, to, humanWaitGate: false });
   }
 
-  await withRunLog(runId, orgId, and(
-    eq(agentRuns.status, "pending_approval"), eq(agentRuns.a2aTaskId, gate.a2aTaskId),
-    eq(agentRuns.executionAttemptId, attemptId),
-  )!, async signal => {
-    await persistRunStream(runId);
-    const { publishAgUiEvent } = await import("@cinatra-ai/agent-ui-protocol/server");
-    if (signal.aborted) return;
-    await publishAgUiEvent(runId, { type: "INTERRUPT", runId, threadId: runId, timestamp: Date.now(), ...question });
-  });
+  settleRunLogExpiry(runId, false);
+  await announceReopened(runId, and(
+    eq(agentRuns.id, runId), eq(agentRuns.orgId, orgId),
+    eq(agentRuns.a2aTaskId, gate.a2aTaskId), eq(agentRuns.executionAttemptId, attemptId),
+  )!, question);
   return true;
 }
 
@@ -1525,6 +1578,8 @@ export async function finalizeExpiredLeaseRun(
       // DELETE is a harmless zero-row no-op.
       const won = await updateAgentRunStatusConditional(runId, from, "failed", undefined, orgId, tx);
       if (won) {
+        // cinatra#6469: this exit clears the park too, as every exit from the parked status does.
+        if (from === "pending_approval") await clearProducedReviewParkOnExit(tx, runId, orgId);
         await updateAgentRunStatus(
           runId,
           "failed",
@@ -1550,7 +1605,7 @@ export async function finalizeExpiredLeaseRun(
   // so redundantly firing here would double-report the same transition.
   if (outcome.outcome === "settled" && (outcome.mode === "lease-only" || outcome.won)) {
     if (outcome.mode === "run-and-lease") {
-      void expireRunStream(runId).catch(() => { /* best-effort */ });
+      settleRunLogExpiry(runId, true);
       await dispatchRunWaitTransition({ runId, from: outcome.from, to: "failed", humanWaitGate: false });
     }
     try {

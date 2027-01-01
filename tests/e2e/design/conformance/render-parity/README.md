@@ -163,9 +163,9 @@ enforces automatically the moment the route is live.
 **Target (3) — WordPress / Drupal CMS iframe** + the **#1214 no-direct-egress
 assertion**: the egress assertion is LANDED live inside the embedded E2E — see
 `tests/e2e/wp-drupal-uat/helpers.ts` (`trackNoDirectCmsEgress`), wired into the
-WordPress + Drupal edit round-trips. It proves the CLIENT half a browser can
+WordPress + Drupal edit requests. It proves the CLIENT half a browser can
 observe (the widget issues **zero** direct `/wp/v2` · `/jsonapi` content
-mutations on the agent timeline — the edit routes server-side over MCP) while
+mutations on the agent timeline) while
 the sanctioned cinatra `/stream` POST fires (positive control). The AUTHORITATIVE
 server-side ban is the static AST guard
 (`src/lib/__tests__/in-admin-cms-egress-guard.test.ts`). The full CMS-iframe

@@ -74,7 +74,7 @@ import { resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 
 import { resumeWayflowUnderPauseClaim } from "../run-resume-under-claim";
 import { handleResumedLegTaskState } from "../execution";
-import { refusedAnswerReasonOfTask } from "@/lib/agent-run-token";
+import { refusedAnswerReason } from "@/lib/agent-run-token";
 
 async function reopenAndAnswer() {
   expect(await resumeStoppedOrchestratorAction("run-1")).toEqual({ ok: true });
@@ -156,6 +156,6 @@ describe("cinatra#5989 — the answer following Resume", () => {
     await reopenAndAnswer();
     const [leg] = vi.mocked(handleResumedLegTaskState).mock.calls[0]!;
     expect(leg.fromStatus).toBe("running");
-    expect(refusedAnswerReasonOfTask(leg.task)).toBe(reason);
+    expect(refusedAnswerReason(leg.task.history as never)).toBe(reason);
   });
 });

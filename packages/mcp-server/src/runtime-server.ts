@@ -384,17 +384,18 @@ export async function createMcpRuntimeServer(input: {
       // closure. Any failure of the boundary check (failed import, runtime
       // exception, etc.) MUST fail closed — never fall through to the user
       // handler.
+      let observeCall: import("@/lib/authz/mcp-boundary").McpBoundaryDecision["observeCall"];
       try {
         const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
         // cinatra#3745: a run frame's call first proves the run's verified executing
-        // source and the step's declared tools, and the handler gets the frozen copy
+        // source and checks the planned tool for optional steps. The handler gets a frozen copy
         // of its arguments. Prepared inside this frame, never one an await dropped.
         // cinatra#4860: the planned outward declaration, so a tool that declares
         // `bind` gets its arguments filled from the released decision.
         if (ctx?.runId) {
           const { prepareDeclaredRunToolArguments } = await import("@/lib/extension-host-context");
           cbArgs[0] = await mcpRequestContextStorage.run(ctx, () =>
-            prepareDeclaredRunToolArguments(name, cbArgs[0], { outward: planned.declaredOutward }));
+            prepareDeclaredRunToolArguments(name, cbArgs[0], { outward: planned.declaredOutward, onlyReads: planned.onlyReads }));
         }
         const decision = await enforceMcpBoundary({
           primitiveName: name,
@@ -416,10 +417,11 @@ export async function createMcpRuntimeServer(input: {
           outwardSubject: planned.declaredOutward?.subject ?? null,
           toolArguments: cbArgs[0],
         });
+        observeCall = decision.observeCall;
         if (!decision.allowed && decision.shouldBlock) {
           return {
             content: [
-              { type: "text", text: `Authorization denied for ${name}: ${decision.reason}` },
+              { type: "text", text: decision.message ?? `Authorization denied for ${name}: ${decision.reason}` },
             ],
             isError: true,
           };
@@ -458,7 +460,8 @@ export async function createMcpRuntimeServer(input: {
         policyMode === "delegated-chat" && ctx
           ? { ...ctx, delegatedChatAdmissionSnapshot: admissionSnapshot }
           : ctx;
-      return frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs);
+      const invoke = () => frame ? mcpRequestContextStorage.run(frame, () => cb(...cbArgs)) : cb(...cbArgs);
+      return observeCall ? observeCall(invoke) : invoke();
       });
     } catch (error) {
       // The SDK refused it (a duplicate name, an unusable schema). The entry is
@@ -519,6 +522,14 @@ export async function createMcpRuntimeServer(input: {
         screen_id: z.string().optional(),
         module: z.string().optional(),
       }),
+      // It reads the screens registered on this server and stores nothing.
+      annotations: {
+        title: "Screen lookup",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     (async (lookupInput: { screen_id?: string; module?: string }) => {
       const entries = [...screenRegistry.values()];

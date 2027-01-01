@@ -81,9 +81,9 @@ function summaryOf(overrides: Partial<ArtifactSummary> = {}): ArtifactSummary {
     organizationId: ORG,
     projectId: null,
     eligibleExtensions: [],
-    primaryExtension: "@cinatra-ai/blog-idea-artifact",
-    effectiveIdentity: { kind: "extension", extension: "@cinatra-ai/blog-idea-artifact" },
-    presentationIdentity: { kind: "extension", extension: "@cinatra-ai/blog-idea-artifact" },
+    primaryExtension: "@example/topic-idea-artifact",
+    effectiveIdentity: { kind: "extension", extension: "@example/topic-idea-artifact" },
+    presentationIdentity: { kind: "extension", extension: "@example/topic-idea-artifact" },
     presentationSuggestions: [],
     sourceUrl: null,
     ...overrides,
@@ -192,12 +192,12 @@ describe("the library row's glyph follows the artifact's kind, not one icon for 
   // renderer (§III, first dispatch case).
   const typed = summaryOf({
     artifactId: "art_typed",
-    objectType: "@cinatra-ai/json-artifact:artifact",
+    objectType: "@example/structured-note-artifact:artifact",
     title: "Support case",
     mime: "application/json",
-    primaryExtension: "@cinatra-ai/json-artifact",
-    effectiveIdentity: { kind: "extension", extension: "@cinatra-ai/json-artifact" },
-    presentationIdentity: { kind: "extension", extension: "@cinatra-ai/json-artifact" },
+    primaryExtension: "@example/structured-note-artifact",
+    effectiveIdentity: { kind: "extension", extension: "@example/structured-note-artifact" },
+    presentationIdentity: { kind: "extension", extension: "@example/structured-note-artifact" },
   });
   // Kind 2 — a Blog Idea row: claimed, but its type ships no renderer at all, so
   // it opens through the generic structured-data fallback (§III, third case).
@@ -205,8 +205,8 @@ describe("the library row's glyph follows the artifact's kind, not one icon for 
 
   it("draws a DIFFERENT glyph for a renderer-backed kind than for a fallback kind", async () => {
     semanticRendererRegistry.register({
-      objectTypeId: "@cinatra-ai/json-artifact:artifact",
-      packageName: "@cinatra-ai/json-artifact",
+      objectTypeId: "@example/structured-note-artifact:artifact",
+      packageName: "@example/structured-note-artifact",
     });
     const typedHtml = await renderRow(typed, "Acme Corp");
     const fallbackHtml = await renderRow(fallback, "Acme Corp");
@@ -262,7 +262,7 @@ describe("the mono MIME label is drawn on upload rows only", () => {
     uploadBase.types = [PDF_BASE];
     const html = await renderRow(
       summaryOf({
-        objectType: "@cinatra-ai/website-artifacts:page-snapshot",
+        objectType: "@example/web-page-artifacts:page-snapshot",
         title: "Pricing page snapshot",
         mime: "application/json",
         originKind: "agent",

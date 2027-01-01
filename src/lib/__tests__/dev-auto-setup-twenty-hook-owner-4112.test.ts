@@ -27,7 +27,6 @@
 // SECRET BOUNDARY: the keys here are synthetic test values; assertions compare
 // them by identity only.
 
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -351,7 +350,8 @@ const ADMIN_ID = "admin-user-1";
 const FIXTURE_ID = "fixture-user-1";
 const OTHER_ID = "other-admin-2";
 const TWENTY_REST = "http://localhost:3300";
-const CONNECTION_ID = `twenty-workspace-${createHash("sha256").update(TWENTY_REST).digest("hex").slice(0, 16)}`;
+/** The connection of an earlier boot. */
+const CONNECTION_ID = "twenty-workspace-earlier";
 
 const KEYS = [
   "CINATRA_RUNTIME_MODE",
@@ -534,7 +534,7 @@ describe.skipIf(!hookPresent)("the Twenty connection a development boot makes (c
 
     await boot();
 
-    expect(twentyRow()?.nango_connection_id).toBe(CONNECTION_ID);
+    expect(twentyRow()?.nango_connection_id).toMatch(/^twenty-workspace-[0-9a-f]{16}$/);
     expect(twentyOwner()).toEqual({ ownerUserId: ADMIN_ID, organizationId: ORG });
     expect(await resolvesWorkingKey()).toBe(true);
     expect(h.twenty.minted).toBe(1);

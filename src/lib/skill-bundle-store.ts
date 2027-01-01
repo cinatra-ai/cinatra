@@ -28,6 +28,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile, rm, rename, readFile, readdir, lstat } from "node:fs/promises";
 import path from "node:path";
 
+import { SKILL_CATALOG_MOVED } from "@/lib/database-metadata";
 import { getPostgresConnectionString, postgresSchema } from "@/lib/postgres-config";
 import { ensurePostgresSchema } from "@/lib/postgres-schema-init";
 import { runPostgresQueriesSync } from "@/lib/postgres-sync";
@@ -542,6 +543,29 @@ export function buildRevisionBundleQueries(
     values: headValues,
   });
   return queries;
+}
+
+/**
+ * For a catalog write that builds its revision `nextRevisionId` from the current
+ * bundle `readRevisionId` (null: there was none). Recording a folder moves the head
+ * without the generation token, so the batch claims the head row first, and is
+ * aborted like a moved catalog when another revision has it. A missing row is
+ * claimed by inserting it; the revision write of the same batch completes it. The
+ * catalog row is locked before the head row, as everywhere.
+ */
+export function buildSkillBundleHeadUnmovedGuard(schemaName: string, skillId: string, readRevisionId: string | null, nextRevisionId: string) {
+  const s = `"${schemaName.replaceAll('"', '""')}"`;
+  return [
+    { text: `SELECT 1 FROM ${s}."skills" WHERE id = $1 FOR UPDATE`, values: [skillId] },
+    {
+      text: `WITH claimed AS (
+        INSERT INTO ${s}."skill_bundle_heads" AS head (skill_id, revision_id, bundle_digest) VALUES ($1, $3, '')
+        ON CONFLICT (skill_id) DO UPDATE SET updated_at = now() WHERE head.revision_id = $2
+        RETURNING 1
+      ) SELECT CASE WHEN EXISTS (SELECT 1 FROM claimed) THEN 1 ELSE current_setting('${SKILL_CATALOG_MOVED}')::int END AS bundle_head_guard`,
+      values: [skillId, readRevisionId, nextRevisionId],
+    },
+  ];
 }
 
 /** The bundle digest a set of bundle files would produce — pure, no DB. Used by

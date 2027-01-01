@@ -44,7 +44,7 @@ export type CostSummaryRow = {
 export type CostByProviderRow = {
   provider: string;
   /**
-   * Which producer the rows came from — "llm", "apollo", "graphiti",
+   * Which producer the rows came from — "llm", "graphiti" or
    * "service" (cinatra#2582). Carried so the breakdown can say what a row COUNTS: a
    * graphiti row counts episodes handed to the knowledge-graph indexer, each of
    * which fans out to an unknown number of provider requests, and its cost is
@@ -125,11 +125,6 @@ export type CostTimeSeriesRow = {
   cost: number | null;
   /** @see {@link UnknownCostCount} */
   unknownCostCount: UnknownCostCount;
-};
-
-export type SubscriptionCosts = {
-  apolloMonthlyUsd: number | null;
-  apifyMonthlyUsd: number | null;
 };
 
 // ---------------------------------------------------------------------------
@@ -478,32 +473,6 @@ export async function readRecentEvents({ limit, provider }: { limit: number; pro
   return rows.rows;
 }
 
-const SUBSCRIPTION_COSTS_KEY = "metrics_cost:subscription_costs";
-
-export async function readSubscriptionCosts(): Promise<SubscriptionCosts> {
-  const rows = await db
-    .select({ value: metadataTable.value })
-    .from(metadataTable)
-    .where(eq(metadataTable.key, SUBSCRIPTION_COSTS_KEY))
-    .limit(1);
-  if (!rows[0]) return { apolloMonthlyUsd: null, apifyMonthlyUsd: null };
-  const parsed = JSON.parse(rows[0].value) as Partial<SubscriptionCosts>;
-  return {
-    apolloMonthlyUsd: parsed.apolloMonthlyUsd ?? null,
-    apifyMonthlyUsd: parsed.apifyMonthlyUsd ?? null,
-  };
-}
-
-export async function writeSubscriptionCosts(costs: SubscriptionCosts): Promise<void> {
-  await db
-    .insert(metadataTable)
-    .values({ key: SUBSCRIPTION_COSTS_KEY, value: JSON.stringify(costs) })
-    .onConflictDoUpdate({
-      target: metadataTable.key,
-      set: { value: JSON.stringify(costs) },
-    });
-}
-
 // ---------------------------------------------------------------------------
 // Budget config
 // ---------------------------------------------------------------------------
@@ -694,10 +663,11 @@ export async function upsertModelPricingRows(rows: Array<{
 
   const pairKey = (provider: unknown, modelName: unknown) => JSON.stringify([provider, modelName]);
 
-  // Deduplicate by (provider, modelName) — last occurrence wins (LiteLLM can have dupes)
-  const deduped = Array.from(
-    new Map(rows.map((r) => [pairKey(r.provider, r.modelName), r])).values(),
-  );
+  // Deduplicate by (provider, modelName) — last occurrence wins (a price list can have dupes)
+  // Sorted, so two refreshes at the same time lock the rows in one order.
+  const deduped = [...new Map(rows.map((r) => [pairKey(r.provider, r.modelName), r]))]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([, r]) => r);
 
   // Pass 1: SELECT existing (provider, modelName) pairs to classify inserts vs updates
   const existingRows = await db.execute(sql`
@@ -718,41 +688,44 @@ export async function upsertModelPricingRows(rows: Array<{
     OR (excluded.cache_read_per_million IS NOT DISTINCT FROM 0 AND coalesce(${modelPricing.cacheReadPerMillion}, 0) > 0)
   )`;
 
-  // Pass 2: Upsert in batches — same onConflictDoUpdate with setWhere guard
+  // Pass 2: Upsert in batches — same onConflictDoUpdate with setWhere guard.
+  // One transaction: a batch that fails leaves every stored price as it was.
   const BATCH_SIZE = 100;
-  for (let i = 0; i < deduped.length; i += BATCH_SIZE) {
-    const batch = deduped.slice(i, i + BATCH_SIZE);
+  await db.transaction(async (tx) => {
+    for (let i = 0; i < deduped.length; i += BATCH_SIZE) {
+      const batch = deduped.slice(i, i + BATCH_SIZE);
 
-    // Postgres returns the rows it inserted or updated, never one that the
-    // conflict guard refused (cinatra#5066).
-    const written = await db
-      .insert(modelPricing)
-      .values(batch)
-      .onConflictDoUpdate({
-        target: [modelPricing.provider, modelPricing.modelName],
-        set: {
-          inputCostPerMillion:  sql`excluded.input_cost_per_million`,
-          outputCostPerMillion: sql`excluded.output_cost_per_million`,
-          cacheReadPerMillion:  keepStoredPrices
-            ? sql`coalesce(excluded.cache_read_per_million, ${modelPricing.cacheReadPerMillion})`
-            : sql`excluded.cache_read_per_million`,
-          source:               sql`excluded.source`,
-          updatedAt:            sql`now()`,
-        },
-        setWhere: keepStoredPrices
-          ? sql`${eq(modelPricing.source, "litellm")} AND NOT ${zeroesStoredPrice}`
-          : eq(modelPricing.source, "litellm"),
-      })
-      .returning({ provider: modelPricing.provider, modelName: modelPricing.modelName });
+      // Postgres returns the rows it inserted or updated, never one that the
+      // conflict guard refused (cinatra#5066).
+      const written = await tx
+        .insert(modelPricing)
+        .values(batch)
+        .onConflictDoUpdate({
+          target: [modelPricing.provider, modelPricing.modelName],
+          set: {
+            inputCostPerMillion:  sql`excluded.input_cost_per_million`,
+            outputCostPerMillion: sql`excluded.output_cost_per_million`,
+            cacheReadPerMillion:  keepStoredPrices
+              ? sql`coalesce(excluded.cache_read_per_million, ${modelPricing.cacheReadPerMillion})`
+              : sql`excluded.cache_read_per_million`,
+            source:               sql`excluded.source`,
+            updatedAt:            sql`now()`,
+          },
+          setWhere: keepStoredPrices
+            ? sql`${eq(modelPricing.source, "litellm")} AND NOT ${zeroesStoredPrice}`
+            : eq(modelPricing.source, "litellm"),
+        })
+        .returning({ provider: modelPricing.provider, modelName: modelPricing.modelName });
 
-    for (const row of written) {
-      if (existing.has(pairKey(row.provider, row.modelName))) {
-        updated++;
-      } else {
-        inserted++;
+      for (const row of written) {
+        if (existing.has(pairKey(row.provider, row.modelName))) {
+          updated++;
+        } else {
+          inserted++;
+        }
       }
     }
-  }
+  });
 
   return { inserted, updated };
 }

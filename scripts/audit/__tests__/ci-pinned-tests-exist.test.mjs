@@ -1,4 +1,5 @@
 import { afterEach, describe, it, expect } from "vitest";
+import { DB_EXCEPTIONS_FILE } from "../lib/db-runner-coverage.mjs";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2936,13 +2937,17 @@ describe("ci-pinned-tests-exist — exception files compared with the base", () 
   const ledgers = (pkgFiles, tierConfigs) => ({
     [PACKAGE_EXCEPTIONS_FILE]: { exceptions: pkgFiles.map(pkgItem) },
     [ROOT_TIER_EXCEPTIONS_FILE]: { exceptions: tierConfigs.map(tierItem) },
+    [DB_EXCEPTIONS_FILE]: { exceptions: [] },
   });
   function repo(base, head) {
     const f = makeFloorRepo({ base: ledgers(...base), head: ledgers(...head) });
     fixtures.push(f);
     return f.root;
   }
-  const byFile = (results) => Object.fromEntries(results.map((r) => [r.lines[0].includes(ROOT_TIER_EXCEPTIONS_FILE) ? "tier" : "pkg", r]));
+  const byFile = (results) => ({
+    tier: results.find((r) => r.lines[0].includes(ROOT_TIER_EXCEPTIONS_FILE)),
+    pkg: results.find((r) => r.lines[0].includes(PACKAGE_EXCEPTIONS_FILE)),
+  });
 
   it("a raised floor (a new item in either file) FAILS against the base", () => {
     const root = repo(
@@ -2962,7 +2967,7 @@ describe("ci-pinned-tests-exist — exception files compared with the base", () 
       [[], []],
     );
     const results = checkLedgersAgainstBase({ repoRoot: root, env: PULL_REQUEST_RUN });
-    expect(results).toHaveLength(2);
+    expect(results).toHaveLength(3);
     for (const r of results) expect(r).toMatchObject({ ok: true, status: "held" });
   });
 

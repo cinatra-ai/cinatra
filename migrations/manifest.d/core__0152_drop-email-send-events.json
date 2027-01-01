@@ -1,0 +1,9 @@
+{
+  "seq": "0152",
+  "file": "core/core__0152_drop-email-send-events.mjs",
+  "summary": "Drop the email send ledger (cinatra#4859) because no product code reads or writes it. Any rows a database still holds are lost by design.",
+  "destructive": true,
+  "tables": [
+    "email_send_events"
+  ]
+}

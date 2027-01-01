@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   resolve: vi.fn(),
   readTitle: vi.fn(),
+  actor: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -17,6 +18,10 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/lib/auth-session", () => ({
   requireAuthSession: vi.fn(async () => ({ user: { id: "u1" }, session: {} })),
+  requireActorContext: mocks.actor,
+}));
+vi.mock("@/lib/projects-store-dao", () => ({
+  readProjectById: async (id: string) => (id === "nowhere" ? null : { id, organizationId: "wood" }),
 }));
 vi.mock("@/lib/chat-widget-catalog.server", () => ({
   resolveChatWidgetCatalog: vi.fn(async () => ({ widgets: [], manifests: [] })),
@@ -33,14 +38,15 @@ vi.mock("@/lib/assistants-directory.server", () => ({
 }));
 vi.mock("@cinatra-ai/chat/chat-page", () => ({ ChatPage: () => null }));
 
+import { ScopedAssistantsRoute } from "../scoped-launch-routes";
 import ChatPageMount from "../chat/[[...slug]]/page";
 
 const THREAD_ID = "0f0f4a25-6a0d-4c60-9d3a-2f1a1b1c9d20";
-const ASSISTANT = { packageName: "@cinatra-ai/cinatra-assistant", remoteCapable: false };
+const ASSISTANT = { packageName: "@example/helper-assistant", remoteCapable: false };
 
 async function mount() {
   const element = await ChatPageMount({
-    params: Promise.resolve({ slug: ["cinatra-ai", "cinatra-assistant", "a-thread"] }),
+    params: Promise.resolve({ slug: ["example", "helper-assistant", "a-thread"] }),
   });
   return (element as unknown as { props: Record<string, unknown> }).props;
 }
@@ -50,6 +56,23 @@ beforeEach(() => {
 });
 
 describe("the /chat route and the thread's name", () => {
+  it.each([
+    ["a readable project of the active organization", "project", "grove", "wood", true, "grove"],
+    ["a readable project of another organization", "project", "grove", "forest", true, undefined],
+    ["a project the person cannot read", "project", "grove", "wood", false, undefined],
+    ["a project that does not exist", "project", "nowhere", "wood", true, undefined],
+    ["a team", "team", "grove", "wood", true, undefined],
+  ] as const)("hands a new chat of %s its project: %s %s, active %s, readable %s", async (_name, kind, id, active, readable, handed) => {
+    mocks.resolve.mockResolvedValue({ kind: "resolved", assistant: ASSISTANT, route: {}, threadId: null });
+    mocks.actor.mockResolvedValue({
+      organizationId: active,
+      platformRole: "member",
+      projectGrants: readable ? [{ projectId: id }] : [],
+    });
+    const element = await ScopedAssistantsRoute({ scope: { kind, id }, segments: ["fern", "helper"] });
+    expect((element as { props: Record<string, unknown> }).props.initialProjectId).toBe(handed);
+  });
+
   it("hands the page the name read for the thread the guard resolved", async () => {
     mocks.resolve.mockResolvedValue({
       kind: "resolved",
@@ -83,8 +106,8 @@ describe("the /chat route and the thread's name", () => {
   });
 
   it("reads no name when the guard answers a redirect", async () => {
-    mocks.resolve.mockResolvedValue({ kind: "redirect", to: "/chat/cinatra-ai/cinatra-assistant" });
-    await expect(mount()).rejects.toThrow("REDIRECT:/chat/cinatra-ai/cinatra-assistant");
+    mocks.resolve.mockResolvedValue({ kind: "redirect", to: "/chat/example/helper-assistant" });
+    await expect(mount()).rejects.toThrow("REDIRECT:/chat/example/helper-assistant");
     expect(mocks.readTitle).not.toHaveBeenCalled();
   });
 });

@@ -102,11 +102,13 @@ export const entityNodeSchema = z.object({
   group_id: z.string().optional(),
 }).passthrough();
 
-export const addEpisodeResultSchema = z.object({
-  episode_id: z.string().optional(),
-  episode: episodeNodeSchema.optional(),
-  message: z.string().optional(),
-}).passthrough();
+// The indexer states its own refusals as `ErrorResponse` (`{ error }`) without `isError`. `add_memory`,
+// `delete_episode` and `clear_graph` answer `SuccessResponse` otherwise, exactly one `message`
+// (mcp_server/src/models/response_types.py at GRAPHITI_UPSTREAM_REF, docker/graphiti/Dockerfile). The other tools
+// always answer with their lists; a missing list is a refusal, so the lists have no default.
+export const acknowledgementSchema = z.object({
+  message: z.string().min(1),
+}).strict();
 
 export const searchNodesResultSchema = z.object({
   nodes: z.array(entityNodeSchema),
@@ -131,14 +133,14 @@ export const entityEdgeSchema = z.object({
 // existing near-duplicate, and in that case the resolved UUID is the truth.
 export const addTripletResultSchema = z.object({
   message: z.string().optional(),
-  nodes: z.array(entityNodeSchema).default([]),
-  edges: z.array(entityEdgeSchema).default([]),
+  nodes: z.array(entityNodeSchema),
+  edges: z.array(entityEdgeSchema),
 }).passthrough();
 
 export const getEpisodeEntitiesResultSchema = z.object({
   message: z.string().optional(),
-  nodes: z.array(entityNodeSchema).default([]),
-  edges: z.array(entityEdgeSchema).default([]),
+  nodes: z.array(entityNodeSchema),
+  edges: z.array(entityEdgeSchema),
 }).passthrough();
 
 export const graphitiStatusSchema = z.object({
@@ -160,7 +162,7 @@ export type GetEpisodeEntitiesInput = z.infer<typeof getEpisodeEntitiesInputSche
 export type EpisodeNode = z.infer<typeof episodeNodeSchema>;
 export type EntityNode = z.infer<typeof entityNodeSchema>;
 export type EntityEdge = z.infer<typeof entityEdgeSchema>;
-export type AddEpisodeResult = z.infer<typeof addEpisodeResultSchema>;
+export type AddEpisodeResult = z.infer<typeof acknowledgementSchema>;
 export type SearchNodesResult = z.infer<typeof searchNodesResultSchema>;
 export type GetEpisodesResult = z.infer<typeof getEpisodesResultSchema>;
 export type AddTripletResult = z.infer<typeof addTripletResultSchema>;

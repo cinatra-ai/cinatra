@@ -17,7 +17,6 @@
  * self-import cycle via the package's own index.ts.
  */
 
-import type { InterruptEvent } from "@cinatra-ai/agent-ui-protocol";
 import { lifecycleStateOf, OrgWriteRefusedError, readOrgWriteState, ruleFor } from "@cinatra-ai/org-write-kernel";
 import { isDeepStrictEqual } from "node:util";
 import { eq } from "drizzle-orm";
@@ -39,6 +38,7 @@ import {
   RunTransitionError,
 } from "./store";
 import { cancelOrchestratorRun } from "./orchestrator-execution";
+import type { ReopenedQuestion } from "./run-transition";
 import {
   PUBLISH_DECISION_REQUIRED,
   PUBLISH_REVIEW_MISSING_REASON,
@@ -180,12 +180,10 @@ export async function revalidateOrchestratorStatusAction(
 
 // A stopped task can only reopen an unanswered pause. Even a message with the
 // old context id can start a new conversation when the current step is working.
-type ReopenedGate = Pick<InterruptEvent, "schema" | "values" | "xRenderer" | "reviewTaskId" | "fieldName">;
-
 async function checkStoppedResume(runId: string): Promise<
   | { ok: false; error: string }
   | { ok: true; authority: ReturnType<typeof sessionAuthorityFromResolvedRole>; actorUserId: string;
-      taskId: string; executionAttemptId: string | null; readQuestion: (tx: typeof db) => Promise<ReopenedGate | null> }
+      taskId: string; executionAttemptId: string | null; readQuestion: (tx: typeof db) => Promise<ReopenedQuestion | null> }
 > {
   const session = await getAuthSession();
   const actorUserId = session?.user?.id ?? null;
@@ -262,7 +260,7 @@ async function checkStoppedResume(runId: string): Promise<
     const { hasHitlPromptForStep, readDurableHitlGateForContinue } = await import("./agent-run-hitl-prompts");
     const { hasWaitingConversation } = await import("./waiting-conversation-store");
     const key = `wayflow-${taskId}`;
-    const readQuestion = async (tx?: typeof db): Promise<(ReopenedGate & { undelivered?: string }) | null> => {
+    const readQuestion = async (tx?: typeof db): Promise<(ReopenedQuestion & { undelivered?: string }) | null> => {
       if (!await hasWaitingConversation(run, tx)) return null;
       const children = (tx ?? db).select({ status: agentRuns.status }).from(agentRuns)
         .where(eq(agentRuns.parentRunId, runId));

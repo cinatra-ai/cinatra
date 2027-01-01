@@ -44,6 +44,7 @@ export type DashboardCubeMcpSecurityContextOptions = {
    * sessions, dev-bypass, A2A, and chat-delegated callers.
    */
   agentRunObo?: boolean;
+  getReadableRunIds?: (sc: SecurityContext) => Promise<readonly string[]>;
 };
 
 /**
@@ -69,6 +70,14 @@ export async function buildDashboardCubeMcpSecurityContext(
   getIsPlatformAdmin: PlatformAdminResolver,
   options?: DashboardCubeMcpSecurityContextOptions,
 ): Promise<SecurityContext | null> {
+  async function withRuns(sc: SecurityContext): Promise<SecurityContext> {
+    try {
+      return { ...sc, readableRunIds: await options?.getReadableRunIds?.(sc) };
+    } catch {
+      return sc;
+    }
+  }
+
   if (options?.agentRunObo) {
     // Confine a delegated agent run to its own org: build the base context
     // directly from identity (`accessibleOrgIds` defaults to `[organizationId]`)
@@ -76,11 +85,11 @@ export async function buildDashboardCubeMcpSecurityContext(
     // re-pin defensively and drop admin visibility.
     const pinned = buildSecurityContextFromIdentity(identity);
     if (!pinned) return null;
-    return {
+    return withRuns({
       ...pinned,
       accessibleOrgIds: [pinned.organizationId],
       isPlatformAdmin: false,
-    };
+    });
   }
   const base = await buildSecurityContextWithAccessibleOrgIds(
     identity,
@@ -94,5 +103,5 @@ export async function buildDashboardCubeMcpSecurityContext(
     // Fail-closed: never amplify visibility if the role lookup errors.
     isPlatformAdmin = false;
   }
-  return { ...base, isPlatformAdmin };
+  return withRuns({ ...base, isPlatformAdmin });
 }

@@ -3,7 +3,7 @@
  *
  * `normalizeReviewFindings` downgrades `severity: "blocker"` to "warning"
  * for any finding whose `source` is not in `BLOCKER_AUTHORIZED_SOURCES`.
- * Per the all-agents review architecture: only `agent-lint-policy` (and
+ * Per the all-agents review architecture: only `rule-check` (and
  * the legacy `deterministic` source it subsumes during migration) is
  * authorized to hard-gate publish. LLM helpers (`agent-planner`,
  * `agent-security-reviewer`, `agent-code-reviewer`) are advisory.
@@ -19,7 +19,7 @@ const policyBlocker: ReviewFinding = {
   code: "literal_secrets_in_oas",
   severity: "blocker",
   message: "Literal API key in ApiNode.data.headers.Authorization",
-  source: "agent-lint-policy",
+  source: "rule-check",
 };
 
 const deterministicBlocker: ReviewFinding = {
@@ -44,11 +44,11 @@ const codeReviewerWarning: ReviewFinding = {
 };
 
 describe("normalizeReviewFindings — blocker authority enforcement", () => {
-  it("preserves blocker severity for agent-lint-policy source", () => {
+  it("preserves blocker severity for rule-check source", () => {
     const result = normalizeReviewFindings([policyBlocker]);
     expect(result).toHaveLength(1);
     expect(result[0].severity).toBe("blocker");
-    expect(result[0].source).toBe("agent-lint-policy");
+    expect(result[0].source).toBe("rule-check");
   });
 
   it("preserves blocker severity for legacy deterministic source", () => {
@@ -104,11 +104,13 @@ describe("normalizeReviewFindings — blocker authority enforcement", () => {
   });
 
   it("BLOCKER_AUTHORIZED_SOURCES exports the canonical allowlist", () => {
-    expect(BLOCKER_AUTHORIZED_SOURCES.has("agent-lint-policy")).toBe(true);
+    expect(BLOCKER_AUTHORIZED_SOURCES.has("rule-check")).toBe(true);
     expect(BLOCKER_AUTHORIZED_SOURCES.has("deterministic")).toBe(true);
     expect(BLOCKER_AUTHORIZED_SOURCES.has("agent-code-reviewer")).toBe(false);
     expect(BLOCKER_AUTHORIZED_SOURCES.has("agent-security-reviewer")).toBe(false);
     expect(BLOCKER_AUTHORIZED_SOURCES.has("agent-planner")).toBe(false);
+    // A declared lane is stamped `agent-<lane>`, so no lane can take a blocking source.
+    expect([...BLOCKER_AUTHORIZED_SOURCES].filter((source) => source.startsWith("agent-"))).toEqual([]);
   });
 
   it("returns an empty array unchanged", () => {

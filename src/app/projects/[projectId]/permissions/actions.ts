@@ -21,6 +21,7 @@ import {
   betterAuthOrganizations,
   betterAuthUsers,
 } from "@/lib/better-auth-db";
+import { readCoOwnerIdsForCall } from "@/lib/project-co-ownership";
 import { actorFromSession } from "@/lib/authz/build-actor-context";
 import { enforceResourceAccess } from "@/lib/authz/enforce-resource-access";
 import { AuthzError } from "@/lib/authz/errors";
@@ -78,7 +79,7 @@ async function loadProjectAndAuthorize(
           ownerLevel: normalizeOwnerLevel(project.ownerLevel),
           ownerId: project.ownerId,
           visibility: null,
-          coOwnerUserIds: coOwners.map((c) => c.userId),
+          coOwnerUserIds: await readCoOwnerIdsForCall(project, { userId: actor.userId, orgId: actor.organizationId }),
         }
       : null,
     actor,
@@ -186,7 +187,10 @@ export async function searchWorkspaceUsersForProject(
   const isAdmin = isPlatformAdmin(session);
   const coOwners = await readProjectCoOwners(project.id);
   const isOwner = project.ownerId === callerId;
-  const isCoOwner = coOwners.some((c) => c.userId === callerId);
+  const isCoOwner = (await readCoOwnerIdsForCall(project, {
+    userId: callerId,
+    orgId: session.session?.activeOrganizationId,
+  })).length > 0;
   if (!isAdmin && !isOwner && !isCoOwner) {
     return { ok: false, error: "forbidden" };
   }

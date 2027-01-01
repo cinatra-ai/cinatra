@@ -133,7 +133,7 @@ vi.mock("../use-ag-ui-run-stream", () => ({
         properties: { subject: { type: "string" } },
         required: ["subject"],
       },
-      xRenderer: "@cinatra-ai/email-recipient-selection-agent:output",
+      xRenderer: "@example/guest-selection-agent:output",
       values: { campaignId: "c1", recipients: [] },
       reviewTaskId: "lg-run-2933",
     },
@@ -176,7 +176,7 @@ type WatcherProps = React.ComponentProps<
 function runPageProps(overrides: Partial<WatcherProps> = {}): WatcherProps {
   return {
     runId: "run-2933",
-    agentId: "cinatra-ai/email-recipient-selection-agent",
+    agentId: "example/guest-selection-agent",
     instanceId: "run-2933",
     agUiEnabled: true as boolean | null,
     initialStatus: "pending_approval",
@@ -184,7 +184,7 @@ function runPageProps(overrides: Partial<WatcherProps> = {}): WatcherProps {
     initialMessages: [],
     requiredFields: ["subject"],
     initialInputParams: { subject: "Spring offer" },
-    agentPackageName: "cinatra-ai/email-recipient-selection-agent",
+    agentPackageName: "example/guest-selection-agent",
     traceId: null,
     // The page holds the run's template row and passes its id to every other
     // window it mounts; this is the same value.

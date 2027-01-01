@@ -57,6 +57,9 @@ let applied = 0;
 let total = 0;
 let failure = null;
 try {
+  // The lock of every program that changes the schema (src/lib/postgres-schema-init.ts), until this
+  // session ends: a setup beside this one could otherwise record a schema that is not finished.
+  await client.query("SELECT pg_advisory_lock(hashtext($1))", ["cinatra-schema-init"]);
   await client.query(`CREATE SCHEMA IF NOT EXISTS ${quotedSchema}`);
   const queries = buildCreateStoreSchemaQueries(schemaName);
   total = queries.length;

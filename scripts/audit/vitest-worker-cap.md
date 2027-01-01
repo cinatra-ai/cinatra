@@ -18,8 +18,8 @@ env:
   VITEST_MAX_WORKERS: "3"
 ```
 
-One top-level `env:` block in each of the 11 governed
-workflow files, so the tree carries exactly 11
+One top-level `env:` block in each of the 10 governed
+workflow files, so the tree carries exactly 10
 workflow-level assignments — one per governed file. There is no single committed
 source: the gate is what makes an incomplete or inconsistent edit red instead of
 silent. A workflow-level `env:` is *a map of variables that are available to
@@ -51,7 +51,7 @@ given a committed home in the tree. It is **not** a measured optimum: that
 issue's criterion 3 compares three-, four- and six-runner configurations and
 keeps the runner count and the worker count open until the comparison is
 recorded. Nothing here claims what the runner services on the box carry today.
-Changing the value later means the 11 workflow edits, the
+Changing the value later means the 10 workflow edits, the
 gate's `EXPECTED_VALUE` constant, this document and any value-specific
 expectation in the gate's test.
 
@@ -83,7 +83,7 @@ all of them. It is a value contract, not a presence check.
 | class | reason it is one | where |
 |-------|------------------|-------|
 | `extension-suite-gate` | the gate caps its own children at `VITEST_MAX_WORKERS: "1"`, spelled for BOTH vitest majors on the tree (vitest 4 reads `VITEST_MAX_WORKERS`; vitest 2, which nine acquired artifact packages pin, reads `VITEST_{MIN,MAX}_{THREADS,FORKS}`) — it is the one road that reaches a vitest-2 suite, and it is left exactly as it is | `scripts/ci/extension-suite-gate.mjs` |
-| `hosted-pinned` | a hard-pinned `runs-on: ubuntu-latest` job can never reach the shared self-hosted box — a LITERAL, single hosted label only, so a label set that also names `self-hosted` is not this class | `build-image.yml` job `chat-hitl-held-turn-e2e`, `trusted-read-scale-smoke.yml` job `scale-smoke` |
+| `hosted-pinned` | a hard-pinned `runs-on: ubuntu-latest` job can never reach the shared self-hosted box — a LITERAL, single hosted label only, so a label set that also names `self-hosted` is not this class | `build-image.yml` jobs `chat-hitl-db-tiers-moment` and `chat-hitl-db-tiers-object`, `trusted-read-scale-smoke.yml` job `scale-smoke` |
 | `node:test` | node's own test runner, not vitest; no worker cap applies | `wp-mcp-gateway-capture.yml` (the one file with nothing else), `works-after-proof.yml`, and the `node --test` steps inside `build-image.yml`, `gates.yml` and `crm-migration-gate.yml` |
 | `playwright` | `playwright test`, not vitest; `VITEST_MAX_WORKERS` does not reach it | `dashboard-live-verify.yml`, `dev-hmr-smoke.yml`, `e2e-app-suites.yml`, and `build-image.yml`'s two e2e steps |
 
@@ -91,15 +91,15 @@ A **fifth** class — an invocation whose resolved runner is none of vitest,
 node:test or playwright — fails the gate rather than passing as ungoverned.
 
 Two of those classes sit INSIDE governed files, and the workflow-level block
-reaches them too: `build-image.yml`'s hard-pinned `chat-hitl-held-turn-e2e`
-job and the `node --test` steps of `build-image.yml`, `gates.yml` and
+reaches them too: `build-image.yml`'s two hard-pinned `chat-hitl-db-tiers-*`
+jobs and the `node --test` steps of `build-image.yml`, `gates.yml` and
 `crm-migration-gate.yml`. One committed value beats two, so that is accepted;
-the cap's effect on that hosted job is unmeasured here.
+the cap's effect on those hosted jobs is unmeasured here.
 
 ## The inventory
 
-17 workflow files carry a test-runner step;
-11 of them are governed. Of 149 invocations,
+16 workflow files carry a test-runner step;
+10 of them are governed. Of 149 invocations,
 104 are governed, 15 hosted-pinned,
 20 node:test, 9 playwright,
 1 extension-suite-gate.
@@ -117,7 +117,6 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | workflow | job | Stable step | step line | runner class | runner | disposition | effective cap |
 |----------|-----|-------------|-----------|--------------|--------|-------------|---------------|
 | agents-integration-diagnostic.yml | full-tier | name%3AAgents%20integration%20tests%20%E2%80%94%20WHOLE%20tier%20incl.%20known-red%20files%20(informational%3B%20never%20blocking) | 203 | CI_RUNNER_E2E | vitest | governed | 3 |
-| build-image.yml | actions-pin-gate | name%3AParser%20and%20impact-selection%20tests | 172 | CI_RUNNER_GATE | node:test | node:test | 3 |
 | build-image.yml | test | name%3AUnit%20tests%20(packages%2Fagents) | 250 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | build-image.yml | skills-unit | name%3ASkills%20unit%20tests%20(full%20packages%2Fskills%20suite) | 289 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | build-image.yml | a2a-unit | name%3AA2A%20unit%20tests%20(full%20packages%2Fa2a%20suite) | 332 | CI_RUNNER_HEAVY | vitest | governed | 3 |
@@ -219,21 +218,22 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | build-image.yml | steps-browser | name%3AStep%20tests%20on%20the%20page%20double | 3199 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | steps-browser | name%3AStep%20tests%20with%20E2E_STEPS_UNIT_BROWSER%3D1 | 3216 | CI_RUNNER_E2E | vitest | governed | 3 |
 | build-image.yml | e2e-rbac | id%3Ae2e | 3539 | CI_RUNNER_E2E | playwright | playwright | 3 |
-| build-image.yml | chat-hitl-held-turn-e2e | id%3Ae2e | 3871 | ubuntu-latest | playwright | playwright | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3ALifecycle-moment%20triple%20%E2%80%94%20real-DB%20tier%20(cinatra%232928%2C%20W2a) | 4020 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3ALent-action%20grant%20ledger%20%E2%80%94%20real-DB%20tier%20(cinatra%232932%2C%20W5a) | 4025 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3ANamed-agent%20start%20%E2%80%94%20real-DB%20tier%20(cinatra%232935%2C%20W5d) | 4030 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3ARun-window%20conversation%20%E2%80%94%20real-DB%20tier%20(cinatra%232933%2C%20W5b) | 4035 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3ABound-screen%20fill%20%E2%80%94%20real-DB%20tier%20(cinatra%232934%2C%20W5c) | 4047 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3ANon-file%20revision%20reader%20%E2%80%94%20real-DB%20tier%20(cinatra%233027%2C%20lifecycle-c%20W3) | 4059 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3AThe%20editor's%20save%20with%20an%20expected%20base%20%E2%80%94%20real-DB%20tier%20(cinatra%233026%2C%20lifecycle-c%20W2) | 4071 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3AExtension%20tables%2C%20data%20tool%20and%20artifact%20reads%20%E2%80%94%20real-DB%20tier%20(cinatra%233031%2C%20W7) | 4085 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3AObject-backed%20contract%20%2B%20typed%20promotion%20%E2%80%94%20real-DB%20tier%20(cinatra%233028%2C%20lifecycle-c%20W4) | 4100 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3ARun%20folder%20pickup%20%2B%20file%20bindings%20%2B%20mid-run%20revision%20%E2%80%94%20real-DB%20tier%20(cinatra%233030%2C%20lifecycle-c%20W6) | 4118 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3AThe%20image%20tool%20%E2%80%94%20real-DB%20tier%20(cinatra%233032%2C%20lifecycle-c%20W8) | 4134 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3AWidget%20schedule%20grant%20%E2%80%94%20real-DB%20tier%20(cinatra%233052) | 4148 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3ATyped%20schedule%20adjust%20%E2%80%94%20real-DB%20tier%20(cinatra%232853) | 4162 | ubuntu-latest | vitest | hosted-pinned | 1 |
-| build-image.yml | chat-hitl-held-turn-e2e | name%3AEmail%20fan-out%20history%20byte-identical%20-%20real-DB%20tier%20(cinatra%233089%2C%20item%205) | 4241 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-held-turn-e2e | id%3Ae2e | 4051 | ubuntu-latest | playwright | playwright | 3 |
+| build-image.yml | chat-hitl-db-tiers-moment | name%3ALifecycle-moment%20triple%20%E2%80%94%20real-DB%20tier%20(cinatra%232928%2C%20W2a) | 4299 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-moment | name%3AExtension%20tables%2C%20data%20tool%20and%20artifact%20reads%20%E2%80%94%20real-DB%20tier%20(cinatra%233031%2C%20W7) | 4313 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3ALent-action%20grant%20ledger%20%E2%80%94%20real-DB%20tier%20(cinatra%232932%2C%20W5a) | 4435 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3ANamed-agent%20start%20%E2%80%94%20real-DB%20tier%20(cinatra%232935%2C%20W5d) | 4440 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3ARun-window%20conversation%20%E2%80%94%20real-DB%20tier%20(cinatra%232933%2C%20W5b) | 4445 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3ABound-screen%20fill%20%E2%80%94%20real-DB%20tier%20(cinatra%232934%2C%20W5c) | 4456 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3AServer-owned%20answer%2C%20real-DB%20tier%20(cinatra%237964) | 4464 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3ANon-file%20revision%20reader%20%E2%80%94%20real-DB%20tier%20(cinatra%233027%2C%20lifecycle-c%20W3) | 4475 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3AThe%20editor's%20save%20with%20an%20expected%20base%20%E2%80%94%20real-DB%20tier%20(cinatra%233026%2C%20lifecycle-c%20W2) | 4487 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3AObject-backed%20contract%20%2B%20typed%20promotion%20%E2%80%94%20real-DB%20tier%20(cinatra%233028%2C%20lifecycle-c%20W4) | 4502 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3ARun%20folder%20pickup%20%2B%20file%20bindings%20%2B%20mid-run%20revision%20%E2%80%94%20real-DB%20tier%20(cinatra%233030%2C%20lifecycle-c%20W6) | 4520 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3AThe%20image%20tool%20%E2%80%94%20real-DB%20tier%20(cinatra%233032%2C%20lifecycle-c%20W8) | 4536 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3AWidget%20schedule%20grant%20%E2%80%94%20real-DB%20tier%20(cinatra%233052) | 4550 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3ATyped%20schedule%20adjust%20%E2%80%94%20real-DB%20tier%20(cinatra%232853) | 4564 | ubuntu-latest | vitest | hosted-pinned | 1 |
+| build-image.yml | chat-hitl-db-tiers-object | name%3AEmail%20fan-out%20history%20byte-identical%20-%20real-DB%20tier%20(cinatra%233089%2C%20item%205) | 4591 | ubuntu-latest | vitest | hosted-pinned | 1 |
 | build-image.yml | presence-degraded-build | name%3ADegradation%20suites%20(guard%20%2B%20consumers%20%2B%20generated%20classification%20%2B%20readiness%20fail-soft) | 5183 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | crm-migration-gate.yml | gate | name%3AOAS%20banned-primitives%20gate%20tests | 153 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | crm-migration-gate.yml | gate | name%3ACRM%20pointer-row%20gate%20tests | 156 | CI_RUNNER_HEAVY | node:test | node:test | 3 |
@@ -249,12 +249,13 @@ workflow-level one unless a job-level or step-level assignment narrows it, and
 | gates.yml | gates | name%3AWorkspace%20Integrity%20Gate | 151 | CI_RUNNER_GATE | node:test | node:test | 3 |
 | gates.yml | gates | name%3AGatekept%20Install%20No%20Direct%20Registry | 259 | CI_RUNNER_GATE | node:test | node:test | 3 |
 | gates.yml | gates | name%3ASDK%20ABI%20Doc%20Gate%20%E2%80%94%20extractor%20tests | 337 | CI_RUNNER_GATE | node:test | node:test | 3 |
+| gates.yml | gates | name%3AParser%20and%20impact-selection%20tests | 365 | CI_RUNNER_GATE | node:test | node:test | 3 |
 | gates.yml | gates-pnpm | name%3Adashboards-suite-gate%20%E2%80%94%20dashboards%20default%20suite | 397 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | gates.yml | gates-pnpm | name%3Adashboards-suite-gate%20%E2%80%94%20sdk-dashboard%20default%20suite | 400 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | gates.yml | gates-pnpm | name%3AToolbar%20design-system%20gate%20%E2%80%94%20parser%20tests | 403 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | gates.yml | gates-pnpm | name%3AVendor-byline%20%E2%80%94%20%C2%A7I%20%2F%20%C2%A7II%20byline%20tests%20(packages%2Fextensions) | 406 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | gates.yml | gates-pnpm | name%3AVendor-byline%20%E2%80%94%20resolver%20%2B%20%C2%A7III%2F%C2%A7IV%20byline%20%2B%20parser%20tests%20(root) | 413 | CI_RUNNER_HEAVY | vitest | governed | 3 |
-| mcp-route-gate.yml | mcp-route-gate | name%3AMCP%20advertised-URL%20route%20shape%20test | 132 | CI_RUNNER_HEAVY | vitest | governed | 3 |
+| gates.yml | gates-pnpm | name%3AMCP%20advertised-URL%20route%20shape%20test | 516 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | org-write-boundary-gate.yml | org-write-boundary-gate | name%3AKernel%20test%20suite | 123 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | org-write-boundary-gate.yml | org-write-boundary-gate | name%3AOrg-write%20resolver%2C%20registry%20and%20gate%20self-tests | 125 | CI_RUNNER_HEAVY | vitest | governed | 3 |
 | skill-match-eval.yml | live-eval | name%3ARun%20live%20golden-set%20calibration | 119 | CI_RUNNER_HEAVY | vitest | governed | 3 |

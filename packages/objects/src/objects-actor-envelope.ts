@@ -78,5 +78,8 @@ export function actorContextToObjectsEnvelope(actor: ActorContext): ObjectsActor
     // Internal-read authority (cinatra#1948 (b)) — forwarded as the trusted
     // boolean the objects handlers' authz path (`deriveRoleHints`) reads.
     ...(actor.internalRead === true ? { internalRead: true } : {}),
+    // The scope ceiling of an agent run: the handlers default a save to it and
+    // refuse what lies outside it.
+    ...(actor.oboCeiling !== undefined ? { oboCeiling: actor.oboCeiling } : {}),
   } as ObjectsActorEnvelope;
 }
