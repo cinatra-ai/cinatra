@@ -54,8 +54,11 @@ const tool: Events = [
 ];
 /** A card that stands at its step. The list names a kind of card that it does not know. */
 const card: Events = [...tool, { type: "DATA_PART", toolCallId: "t1", data: { viewType: "a_card" } } as unknown as AgUiEvent];
+/** A card that stands in the message itself: both layouts draw it. */
+const ownCard: Events = [started, { type: "DATA_PART", data: { viewType: "a_card" } } as unknown as AgUiEvent];
+const end: AgUiEvent = { type: "RUN_FINISHED", threadId: "th1", runId: "r1" };
 const blank: Events = [started, { type: "TEXT_MESSAGE_START", messageId: "m1" }, { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: " \n" }];
-const endedWithoutWords: Events = [started, { type: "RUN_FINISHED", threadId: "th1", runId: "r1" }];
+const endedWithoutWords: Events = [started, end];
 const endedBadly: Events = [started, { type: "RUN_ERROR", threadId: "th1", runId: "r1", message: "The assistant failed." }];
 
 const named = { "X-Cinatra-Run-Id": "r1" };
@@ -79,6 +82,7 @@ const refuses = (status: number): Reply => () => new Response("No", { status });
 const noNetwork: Reply = () => { throw new TypeError("Failed to fetch"); };
 
 const error = "Chat request failed.";
+const drawnCard = "card: This assistant view (a_card) can’t be displayed on this surface.";
 const publicWindow = { authHeaders: () => ({ Authorization: "Bearer cit" }), credentialsMode: "omit" as const };
 
 /** The replies of the server in their order; `asks` is each request of the page, and when. */
@@ -97,7 +101,7 @@ const CASES: Array<{
   {
     name: "the log has a card at a step and no words", replies: [gives([], named), gives(card)], asks: ["turn", "log r1"],
     // With several assistants the list draws no card of a step, also in a finished answer.
-    reads: { one: `error: ${error} + card: This assistant view (a_card) can’t be displayed on this surface.`, several: `error: ${error}` },
+    reads: { one: `error: ${error} + ${drawnCard}`, several: `error: ${error}` },
   },
   // The answer is over, and it has no words. A stream that reaches the page shows the same.
   { name: "the log says that the answer ended without words", replies: [gives([], named), gives(endedWithoutWords)], asks: ["turn", "log r1"], reads: { one: "an empty message", several: "no message" } },
@@ -108,6 +112,16 @@ const CASES: Array<{
   { name: "it breaks, and the log has a part and no end", replies: [breaksAfter([], named), gives(part)], asks: ["turn", "log r1"], reads: "Hello" },
   { name: "it breaks, and the reading of the log breaks after a part", replies: [breaksAfter([], named), breaksAfter(part)], asks: ["turn", "log r1"], reads: "Hello" },
   { name: "it breaks, and the log has only the start", replies: [breaksAfter([], named), breaksAfter([started])], asks: ["turn", "log r1"], reads: `error: ${error}` },
+  // The server stopped the answer because its connection broke, and the log has its end.
+  { name: "it breaks, and the answer ended without words", replies: [breaksAfter([], named), gives(endedWithoutWords)], asks: ["turn", "log r1"], reads: `error: ${error}` },
+  { name: "it breaks, and the answer ended after white space", replies: [breaksAfter([], named), gives([...blank, end])], asks: ["turn", "log r1"], reads: `error: ${error}` },
+  { name: "it breaks, and the answer ended after a tool call", replies: [breaksAfter([], named), gives([...tool, end])], asks: ["turn", "log r1"], reads: `error: ${error}` },
+  {
+    name: "it breaks, and the answer ended after a card at a step", replies: [breaksAfter([], named), gives([...card, end])], asks: ["turn", "log r1"],
+    reads: { one: `error: ${error} + ${drawnCard}`, several: `error: ${error}` },
+  },
+  { name: "it breaks, and the whole answer is a card", replies: [breaksAfter([], named), gives([...ownCard, end])], asks: ["turn", "log r1"], reads: drawnCard },
+  { name: "it breaks, and the log says that the answer failed", replies: [breaksAfter([], named), gives(endedBadly)], asks: ["turn", "log r1"], reads: "error: The assistant failed." },
   { name: "it breaks, and no network for the log: the turn is asked again", replies: [breaksAfter([], named), noNetwork, gives(whole)], asks: ["turn", "log r1", "3 s later: turn"], reads: "Hello" },
   { name: "it breaks, and the log closes without an event: the turn is asked again", replies: [breaksAfter([], named), gives([]), gives(whole)], asks: ["turn", "log r1", "3 s later: turn"], reads: "Hello" },
   { name: "it breaks, and so does the log: the turn is asked again", replies: [breaksAfter([], named), breaksAfter([]), gives(whole)], asks: ["turn", "log r1", "3 s later: turn"], reads: "Hello" },
