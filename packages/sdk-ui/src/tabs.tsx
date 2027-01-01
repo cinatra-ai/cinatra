@@ -31,22 +31,59 @@ function TabsListRow({
   trailingRule?: boolean
 }) {
   const scroller = React.useRef<HTMLDivElement>(null)
-  const previous = React.useRef<Element | null>(null)
 
   React.useEffect(() => {
     const row = scroller.current
-    if (!row) return
-    const active = row.querySelector('[data-slot="tabs-trigger"][data-state="active"]')
-    if (active === previous.current) return
-    previous.current = active
-    if (!active) return
+    const list = row?.querySelector('[data-slot="tabs-list"]')
+    if (!row || !list) return
 
-    const bounds = row.getBoundingClientRect()
-    const tab = active.getBoundingClientRect()
-    if (tab.left < bounds.left || tab.right > bounds.right) {
-      row.scrollLeft += tab.left - bounds.left + (tab.width - bounds.width) / 2
+    // The chosen tab the row placed last, and whether it stood inside the row
+    // then. A person who moves the row away from it makes the second false, and
+    // the row stays there until another tab is chosen or they move back to it.
+    let placed: Element | null = null
+    let inView = false
+
+    const chosen = () => list.querySelector('[data-slot="tabs-trigger"][data-state="active"]')
+    // One pixel of slack covers the rounding of fractional widths.
+    const inside = (tab: Element, bounds: DOMRect) => {
+      const box = tab.getBoundingClientRect()
+      return box.left >= bounds.left - 1 && box.right <= bounds.right + 1
     }
-  })
+    const note = () => {
+      const bounds = row.getBoundingClientRect()
+      // A hidden row has no width and says nothing about what a person sees.
+      if (!bounds.width) return
+      const tab = chosen()
+      inView = !!tab && inside(tab, bounds)
+    }
+    const place = () => {
+      const bounds = row.getBoundingClientRect()
+      if (!bounds.width) return
+      const tab = chosen()
+      if (tab && (tab !== placed || inView) && !inside(tab, bounds)) {
+        const box = tab.getBoundingClientRect()
+        row.scrollLeft += box.left - bounds.left + (box.width - bounds.width) / 2
+      }
+      placed = tab
+      note()
+    }
+
+    place()
+    row.addEventListener("scroll", note, { passive: true })
+    // Another tab is chosen, or a tab is added or taken away.
+    const tabs = new MutationObserver(place)
+    tabs.observe(list, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state"] })
+    // A narrower window or side bar, a late font, a longer label, a hidden row that is shown.
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place)
+    sizes?.observe(row)
+    sizes?.observe(list)
+
+    return () => {
+      row.removeEventListener("scroll", note)
+      tabs.disconnect()
+      sizes?.disconnect()
+    }
+  }, [])
 
   return (
     <div ref={scroller} className="no-scrollbar -my-1 overflow-x-auto overflow-y-hidden py-1">

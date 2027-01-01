@@ -134,8 +134,25 @@ export default async function HeaderRuleFixturePage({
         />
       </section>
 
-      <section data-testid="fixture-scope-tabs">
-        <PageContent>
+      {/* The Agents tab of a scope: its own row stands under the row of the scope. */}
+      <section data-testid="fixture-scope-agents-tab">
+        <PageContent className="flex flex-col gap-6 pb-8">
+          <EntityScopeTabs
+            dashboardsHref="/teams/x"
+            assistantsHref="/teams/x/assistants"
+            agentsHref="/teams/x/agents"
+            artifactsHref="/teams/x/artifacts"
+            skillsHref="/teams/x/skills"
+            settingsHref="/teams/x/settings"
+            active="agents"
+          />
+          <AgentsTabNav activeTab="executions" scopeBase="/teams/x" />
+        </PageContent>
+      </section>
+
+      {/* The Settings tab of a scope: the chosen tab is the last of the row. */}
+      <section data-testid="fixture-scope-settings-tab">
+        <PageContent className="flex flex-col gap-6 pb-8">
           <EntityScopeTabs
             dashboardsHref="/teams/x"
             assistantsHref="/teams/x/assistants"
@@ -145,7 +162,6 @@ export default async function HeaderRuleFixturePage({
             settingsHref="/teams/x/settings"
             active="settings"
           />
-          <AgentsTabNav activeTab="executions" scopeBase="/teams/x" />
         </PageContent>
       </section>
     </main>

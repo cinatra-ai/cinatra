@@ -413,36 +413,59 @@ test.describe("scope and Agents tabs", () => {
   async function openRows(page: Page, width: number) {
     await page.setViewportSize({ width, height: 900 });
     await visitInTheme(page, "light");
-    const section = page.getByTestId("fixture-scope-tabs");
-    const scope = section.getByRole("tablist").first();
-    const agents = section.locator('[data-slot="agents-tab-nav"]').getByRole("tablist");
-    const scroller = section.locator(".overflow-x-auto").first();
-    const aligned = async () =>
-      (await scope.evaluate(el => el.getBoundingClientRect().left)) ===
-      (await agents.evaluate(el => el.getBoundingClientRect().left));
-    return { scope, scroller, aligned };
-  }
-
-  test("at 360px the row contains the selection and follows keyboard focus", async ({ page }) => {
-    const { scope, scroller, aligned } = await openRows(page, 360);
-    const overflow = await page.evaluate(() =>
-      document.documentElement.scrollWidth - document.documentElement.clientWidth
-    );
-    expect(overflow).toBeLessThanOrEqual(0);
-
+    const agentsTab = page.getByTestId("fixture-scope-agents-tab");
+    const settingsTab = page.getByTestId("fixture-scope-settings-tab");
+    const scope = settingsTab.getByRole("tablist");
+    const scroller = settingsTab.locator(".overflow-x-auto");
     const settings = scope.getByRole("tab", { name: "Settings", selected: true });
-    const first = scope.getByRole("tab", { name: "Dashboards" });
     const inside = async (tab: typeof settings) => {
       const bounds = await scroller.boundingBox();
       const rect = await tab.boundingBox();
-      return !!bounds && !!rect && rect.x >= bounds.x - 0.5 &&
-        rect.x + rect.width <= bounds.x + bounds.width + 0.5;
+      return !!bounds && !!rect && rect.x >= bounds.x - 1 &&
+        rect.x + rect.width <= bounds.x + bounds.width + 1;
     };
+    const leftOf = (list: import("@playwright/test").Locator) => list.evaluate(el => el.getBoundingClientRect().left);
+    const aligned = async () =>
+      (await leftOf(agentsTab.getByRole("tablist").first())) ===
+      (await leftOf(agentsTab.locator('[data-slot="agents-tab-nav"]').getByRole("tablist")));
+    return { scope, scroller, settings, inside, aligned };
+  }
+
+  const pageOverflow = (page: Page) =>
+    page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+  test("at 360px the row contains the selection and follows keyboard focus", async ({ page }) => {
+    const { scope, settings, inside, aligned } = await openRows(page, 360);
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
+
+    const first = scope.getByRole("tab", { name: "Dashboards" });
     await expect.poll(() => inside(settings)).toBe(true);
     await settings.press("Home");
     await expect(first).toBeFocused();
     await expect.poll(() => inside(first)).toBe(true);
     await expect.poll(aligned).toBe(true);
+  });
+
+  test("a window that narrows keeps the chosen tab inside the row", async ({ page }) => {
+    const { scroller, settings, inside } = await openRows(page, 1280);
+    await page.setViewportSize({ width: 360, height: 900 });
+    await expect.poll(() => scroller.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+    await expect.poll(() => inside(settings)).toBe(true);
+    expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
+  });
+
+  test("a row moved away from the chosen tab stays there when the window narrows again", async ({ page }) => {
+    const { scroller } = await openRows(page, 360);
+    await expect.poll(() => scroller.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+    // The scroll event is what tells the row that it was moved, so wait for it.
+    await scroller.evaluate(el => new Promise<void>(done => {
+      el.addEventListener("scroll", () => done(), { once: true });
+      el.scrollLeft = 0;
+    }));
+    await page.setViewportSize({ width: 340, height: 900 });
+    // Two frames: the new size is reported after layout and before paint.
+    await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    expect(await scroller.evaluate(el => el.scrollLeft)).toBe(0);
   });
 
   test("at 1280px the lists align without horizontal scrolling", async ({ page }) => {
