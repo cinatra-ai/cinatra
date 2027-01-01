@@ -17,9 +17,14 @@ export type MarketplaceAnswer<T> =
   /** status 0: no answer came. */
   | { ok: false; status: number; code: string };
 
-/** The issuer of the answer, and the base of every address on the marketplace. */
+/**
+ * The issuer of the answer, the base of every address on the marketplace and
+ * part of what a stored key is bound to, in one normalised form: scheme and host
+ * as a URL writes them, the path kept, no slash at the end.
+ */
 export function marketplaceIssuer(): string {
-  return resolveMarketplaceBaseUrl();
+  const { origin, pathname } = new URL(resolveMarketplaceBaseUrl());
+  return `${origin}${pathname.replace(/\/+$/, "")}`;
 }
 
 async function call<T>(

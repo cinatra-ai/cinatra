@@ -1003,6 +1003,20 @@ describe("a key is opened only for the marketplace that issued it", () => {
     expect((await refresh()).status).toBe("connected");
   });
 
+  it("another path on the same host is another marketplace", async () => {
+    await connect();
+    const calls = market.calls.length;
+    vi.stubEnv("MARKETPLACE_BASE_URL", `${ISSUER}/market-b`);
+    await expect(refreshAnswer()).rejects.toThrow();
+    expect(market.calls.length).toBe(calls);
+  });
+
+  it("the same address with its host written in capitals is the same marketplace", async () => {
+    await connect();
+    vi.stubEnv("MARKETPLACE_BASE_URL", ISSUER.replace("marketplace.cinatra.ai", "Marketplace.Cinatra.AI"));
+    expect((await refresh()).status).toBe("connected");
+  });
+
   it("disconnect clears the row, sends nothing and says the marketplace was not told", async () => {
     await connect();
     const calls = market.calls.length;

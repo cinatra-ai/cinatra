@@ -47,7 +47,7 @@ import {
  */
 const CONNECTION_KEY = "marketplace_connection";
 /** With the issuer in it, a key is opened only for the marketplace that issued it. */
-const keyContext = () => `marketplace.connection.key ${new URL(marketplaceIssuer()).origin}`;
+const keyContext = () => `marketplace.connection.key ${marketplaceIssuer()}`;
 /** The one started request: a new start replaces it. */
 const REQUEST_KEY = "marketplace_connection_request";
 const REQUEST_AAD = "marketplace.connection.request";
