@@ -15,8 +15,10 @@
  * of its type, or its default where no row shows it; each items row gets a
  * reviewed item of its own; and the stop carries every one of these values. Then
  * the card opens, read through the card's own reader as pending and open to
- * decide; Do not allow stops the run; and the step's call, made after that with
- * the same values, is refused with nothing delivered.
+ * decide; Do not allow stops the run; and the step's call, made after that, is
+ * refused with nothing delivered. Through the runtime boundary that call carries
+ * the item its tool declares as its subject, through the passthrough route the
+ * step's values.
  *
  * Not read (next stages, cinatra#7511): what reaches a publishing step from the
  * steps above it, so no data edge, template or check program of a flow is read;
