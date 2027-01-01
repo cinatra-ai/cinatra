@@ -747,7 +747,6 @@ export function buildScopeReason(
 export type RunForAccessCheck =
   | {
       id: string;
-      connectorProbe?: true;
       runBy: string | null;
       orgId?: string | null;
       effectivePolicy?: AgentAuthPolicy | null;
@@ -1232,22 +1231,31 @@ export async function enforceRunAccess(
   // acting in: it can never grant a multi-org user cross-active-org access, and
   // a session-backed caller that forgets `actorOrganizationId` degrades to the
   // pre-P4 deny (never a widening) rather than defaulting the org to run.orgId.
-  // Owners and co-owners already returned. Skip platform admins and verified
-  // accounts acting under their own ids. Derive before the kernel
-  // so an org admin passes `can()` for run.read/list. Lists share one lookup per org.
-  const platformAdmin = (roles?.platformRole ?? actor.platformRole) === "platform_admin";
+  // Also excludes owner/co-owner (already returned above), a platform_admin
+  // named by the role hints (bypasses every gate) and a verified account acting
+  // under its own id (it has no membership). MUST run BEFORE the kernel probe so
+  // an org admin actually passes `can()` for run.read/list. A list shares one
+  // lookup per organization.
+  //
+  // A platform administrator is recognised where the kernel recognises one: by
+  // the role hints, else by what the actor carries.
+  const platformAdmin =
+    (roles?.platformRole ??
+      (buildActorContextFromPrimitive(actor, run.orgId ?? null).roles?.includes("platform_admin")
+        ? "platform_admin"
+        : actor.platformRole)) === "platform_admin";
   const ownAccount = !!actor.serviceAccountId && actor.serviceAccountId === actor.userId;
   // An account reads the runs of its own organization, which its row names. One
   // without an organization reads no organization's run. The bridge below would
   // take the run's organization for a missing one, so this is asked here.
-  if (ownAccount && !platformAdmin && !run.connectorProbe && run.orgId && actor.orgId !== run.orgId) {
+  if (ownAccount && !platformAdmin && run.orgId && actor.orgId !== run.orgId) {
     throw new AuthzError({ statusCode: 404, reason: "hidden", message: "Not found." });
   }
   let effectiveRoles = roles;
   let membership: ReturnType<MembershipReader> | undefined;
   if (
     roles?.orgRole === undefined &&
-    !platformAdmin &&
+    roles?.platformRole !== "platform_admin" &&
     !ownAccount &&
     actor.userId &&
     run.orgId &&
@@ -1326,7 +1334,7 @@ export async function enforceRunAccess(
   // Another person's run requires current membership, even with role hints (#7448).
   // A caller without an identity has none. Only the product's own workers, which
   // act for no caller, are not asked.
-  if (run.orgId && actor.actorType !== "system" && !run.connectorProbe && !platformAdmin && !ownAccount) {
+  if (run.orgId && actor.actorType !== "system" && !platformAdmin && !ownAccount) {
     const currentRole = actor.userId
       ? await (membership ?? readMembership(run.orgId, actor.userId))
       : undefined;

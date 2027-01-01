@@ -206,6 +206,8 @@ describe("current membership for another person's run", () => {
     await enforceRunAccess({ ...run, coOwnerUserIds: [person.userId] }, person, "read", roles, read);
     await enforceRunAccess(run, { ...person, platformRole: "platform_admin" }, "read", undefined, read);
     await enforceRunAccess(run, person, "read", { platformRole: "platform_admin" }, read);
+    const byRoleList = { ...person, roles: ["platform_admin"] };
+    await enforceRunAccess({ ...run, effectivePolicy: ORG_TIER_POLICY }, byRoleList, "read", undefined, read);
     await expect(enforceRunAccess(run, { ...person, tokenScopes: [] }, "read", roles, read))
       .rejects.toMatchObject({ statusCode: 403 });
     await expect(enforceRunAccess({ ...run, orgId: "org-B" }, person, "read", roles, read))
@@ -213,12 +215,25 @@ describe("current membership for another person's run", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  // A person in the app has no role but the one that is read for them, so the kernel admits them only with it.
   it.each(["member", undefined] as const)("uses the role read for the kernel once (%s)", async role => {
     const read = vi.fn(async () => role);
-    const result = enforceRunAccess(run, person, "read", { actorOrganizationId: run.orgId }, read);
+    const actor = { ...person, actorType: "human" as const };
+    const result = enforceRunAccess(run, actor, "read", { actorOrganizationId: run.orgId }, read);
     if (role) await expect(result).resolves.toBeUndefined();
-    else await expect(result).rejects.toMatchObject(denied);
+    else await expect(result).rejects.toMatchObject({ statusCode: 404, reason: "hidden" });
     expect(read).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["their role", { platformRole: "platform_admin" as const }],
+    ["their role list", { roles: ["platform_admin"] }],
+  ])("reads the organization role for an administrator of the installation who carries %s", async (_carrier, carried) => {
+    const read = vi.fn(async () => "org_admin" as const);
+    const effectivePolicy: AgentAuthPolicy = { ...ORG_TIER_POLICY, runDataVisibility: ["admin"] };
+    const actor = { ...person, actorType: "human" as const, ...carried };
+    await expect(enforceRunAccess({ ...run, effectivePolicy }, actor, "read", { actorOrganizationId: run.orgId }, read))
+      .resolves.toBeUndefined();
   });
 
   it("uses the supplied platform role before the actor's role", async () => {

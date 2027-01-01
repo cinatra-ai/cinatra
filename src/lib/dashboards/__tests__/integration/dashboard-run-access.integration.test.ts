@@ -329,6 +329,15 @@ describe.skipIf(!enabled)("dashboard run access", () => {
     }
   }, 60000);
 
+  it("gives a former member only their own run through agent_run_list, also when the call still names the organization", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    useOtherBrowserSession("leaver");
+    await mcpRequestContextStorage.run({ userId: "leaver", orgId: "left", userIsCaller: true }, async () => {
+      const result = await tools.get("agent_run_list")!({});
+      expect(result.structuredContent).toMatchObject({ total: 1, items: [{ id: "leftown" }] });
+    });
+  });
+
   it("uses member access for a service account with the platform administrator's user id", async () => {
     const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
     const frame = { userId: "platform", orgId: "a", userIsCaller: false };
