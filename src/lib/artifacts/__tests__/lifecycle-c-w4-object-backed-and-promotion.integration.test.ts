@@ -612,7 +612,7 @@ describe.skipIf(!HAS_REAL_DB)("cinatra#3028 W4 — 0.13 the object-backed contra
 });
 
 describe.skipIf(!HAS_REAL_DB)("cinatra#3028 W4 — 0.14 the typed promotion road (real DB)", () => {
-  const BASE_TYPE = "@cinatra-ai/text-artifact:text";
+  const BASE_TYPE = "@example/plain-text-artifact:text";
   const OWN_TYPE = "@cinatra-ai/campaigns:voice";
 
   it("PROMOTES a matched upload into the extension's own type as a NEW revision SHARING the content", async () => {
@@ -1034,7 +1034,7 @@ describe.skipIf(!HAS_REAL_DB)("cinatra#3028 W4 — 0.14 the typed promotion road
 });
 
 describe.skipIf(!HAS_REAL_DB)("cinatra#3319 — the promotion intent survives the binding reconcile (real DB)", () => {
-  const BASE_TYPE = "@cinatra-ai/text-artifact:text";
+  const BASE_TYPE = "@example/plain-text-artifact:text";
   const INTERRUPTED = "3319: interrupted after the retype committed";
 
   /** One wrong field on the retype's change event, for the forged-shape cases. */

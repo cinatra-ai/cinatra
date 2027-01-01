@@ -56,6 +56,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { approveReviewTaskInternal } from "./review-task-actions";
+import type { AnswerGiver } from "./agent-run-hitl-prompts";
 import { isAlreadyResolvedError } from "./hitl-gate-submit";
 import { readAgentRunById, type AgentRunRecord } from "./store";
 import {
@@ -146,12 +147,15 @@ export async function submitAgentHitlScreenForActor(input: {
   reviewTaskId: string;
   /** The reviewer's answer, in the shape the run panel submits. */
   values?: unknown;
+  readListAgain?: true;
   /** Set on a single-field setup gate, exactly as the panel sets it. */
   fieldName?: string;
   /** The principal the write is grounded on (audit + org-authority mint). */
   actorId: string;
   /** The verified actor the entry resolved. Never supplied by a caller. */
   who: AgentHitlScreenActor;
+  /** Who answers through this entry (cinatra#6472). Never supplied by a caller. */
+  answeredBy: AnswerGiver;
   /**
    * An entry-imposed binding on the run this function just read. Returning
    * false refuses with the uniform refusal, before the gate is derived and
@@ -177,7 +181,7 @@ export async function submitAgentHitlScreenForActor(input: {
     await approveReviewTaskInternal(
       gate.reviewTaskId,
       actorId,
-      input.values,
+      input.readListAgain ? undefined : input.values,
       // The DERIVED field, not the caller's echo of it.
       gate.fieldName,
       null,
@@ -186,8 +190,11 @@ export async function submitAgentHitlScreenForActor(input: {
       // the cookie-bound action. Omitting it would make that gate a NO-OP.
       who.actor,
       who.roleHints,
+      input.readListAgain ? { readListAgain: true } : undefined,
+      input.answeredBy,
     );
   } catch (error) {
+    if (input.readListAgain) return REFUSED;
     const message = error instanceof Error ? error.message : String(error);
     // The gate was answered while this reader was typing — on the run page, in
     // the composer, in another tab. The question IS answered, so the screen

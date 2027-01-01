@@ -77,7 +77,7 @@ const HELD = {
   canDecide: true,
   recommendations: [
     {
-      skillId: "@cinatra-ai/blog-writing-skill:blog-writing",
+      skillId: "@example/article-writing-skill:blog-writing",
       skillRevisionId: "blog-writing@0.2.0",
       name: "Blog writing",
       vendorName: "Cinatra",
@@ -247,7 +247,7 @@ describe("the skills card keeps the question open from the one Continue until th
 // §V: "Once the run is running, the selection is fixed and the row is
 // read-only: each pill states in its own box whether that skill was applied to
 // the run" — and "`none` withdraws the row and ERASES the memory of it".
-const SKILL_ID = "@cinatra-ai/blog-writing-skill:blog-writing";
+const SKILL_ID = "@example/article-writing-skill:blog-writing";
 /** The all-clear decision as the resolver answers it once the run has STARTED:
  *  nothing applied, the one candidate still listed. */
 const SKIPPED_STARTED = {

@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import {
   TableBody,
   TableCell,
@@ -11,6 +10,7 @@ import {
 import { PaginatedTable } from "@/components/ui/paginated-table";
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "lucide-react";
+import { AppRouteLink } from "../lifecycle-card-runtime";
 import type { RendererMode } from "../field-renderer-registry";
 
 export type TableRowAction = {
@@ -53,15 +53,14 @@ function stringifyCell(value: unknown): string {
 function CellLink({ href, children }: { href: string; children: React.ReactNode }) {
   const isExternal = !href.startsWith("/");
   return (
-    <Link
+    <AppRouteLink
       href={href}
-      target={isExternal ? "_blank" : undefined}
-      rel={isExternal ? "noopener noreferrer" : undefined}
+      {...(isExternal ? { target: "_blank", rel: "noopener noreferrer" } : {})}
       className="text-primary underline-offset-4 hover:underline inline-flex items-center gap-1"
     >
       {children}
       {isExternal ? <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" /> : null}
-    </Link>
+    </AppRouteLink>
   );
 }
 

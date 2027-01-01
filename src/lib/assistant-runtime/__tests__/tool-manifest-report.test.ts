@@ -227,6 +227,49 @@ describe("buildToolManifestReport", () => {
     );
   });
 
+  it("names the skills a tool delivers by catalog id, in order, and nothing else of them", () => {
+    const stagedSkill = (skillId: string, slug: string) => ({
+      skillId,
+      slug,
+      description: `Read ${slug.toUpperCase()}.`,
+      resolveFiles: neverCalled,
+    });
+    const shellWithSkills = {
+      ...shellTool,
+      stagedSkills: [stagedSkill("s3", "pdf"), stagedSkill("s1", "txt"), stagedSkill("s2", "xml")],
+    };
+    const containerWithSkills: LlmTool = {
+      type: "container_skills",
+      skills: [
+        { skillId: "skill_c", version: "1", catalogSkillId: "cat-c" },
+        ...containerTool.skills,
+        { skillId: "skill_d", version: "1", catalogSkillId: "cat-d" },
+      ],
+    };
+    const sandboxWithSkills = {
+      ...sandboxTool,
+      stagedSkills: [stagedSkill("s5", "csv"), stagedSkill("s6", "json"), stagedSkill("s4", "md")],
+    };
+    const report = buildToolManifestReport({
+      conversationOnly: false,
+      tools: [shellWithSkills, containerWithSkills, sandboxWithSkills, sandboxTool, functionTool],
+      key: KEY,
+    });
+    // Strict: a further field of an entry fails, also one that holds nothing.
+    const schemaHash = (tool: unknown) => hmac(canonicalizeJson(projectToolForManifest(tool as LlmTool)));
+    expect(report).toStrictEqual({
+      conversationOnly: false,
+      tools: [
+        { ref: { type: "shell" }, skillIds: ["s3", "s1", "s2"], schemaHash: schemaHash(shellWithSkills) },
+        { ref: { type: "container_skills" }, skillIds: ["cat-c", "cat-a", "cat-d"], schemaHash: schemaHash(containerWithSkills) },
+        { ref: { type: "sandbox_execution" }, skillIds: ["s5", "s6", "s4"], schemaHash: schemaHash(sandboxWithSkills) },
+        { ref: { type: "sandbox_execution" }, schemaHash: schemaHash(sandboxTool) },
+        { ref: { type: "function", name: "list_runs" }, schemaHash: schemaHash(functionTool) },
+      ],
+      manifestHash: expect.any(String),
+    });
+  });
+
   it("gives equal hashes for equal tool lists and different ones for a changed schema", () => {
     const a = buildToolManifestReport({ conversationOnly: false, tools: [functionTool], key: KEY });
     const b = buildToolManifestReport({ conversationOnly: false, tools: [functionTool], key: KEY });

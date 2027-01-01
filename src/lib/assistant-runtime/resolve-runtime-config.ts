@@ -1,14 +1,6 @@
 import "server-only";
 
-// Handle-generic assistant runtime-config resolution (cinatra#1823, epic #1037
-// P4.1). Resolves the AssistantRuntimeConfig for a registered assistant PRINCIPAL
-// from its PERSISTED `assistant_config` sidecar via the `assistant_user_id` link
-// (readAssistantConfigByPrincipalId) — the same resolution ladder the generalized
-// assistant-MCP surface uses (resolveRuntimeConfigForTarget in assistant-mcp.ts),
-// lifted to a shared module so the AG-UI `/api/assistants/chat` HTTP endpoint can
-// serve ANY registered assistant (WordPress / Drupal / @cinatra) by its own
-// config rather than the hardcoded Cinatra binding.
-//
+// Chat and assistant sends resolve the package, policy and runtime together.
 // The ladder:
 //   1. a valid linked sidecar  -> build the runtime from it (the forward path);
 //   2. a CORRUPT linked sidecar -> fail CLOSED (never mask corruption by falling
@@ -16,17 +8,17 @@ import "server-only";
 //   3. NO linked template       -> the built-in @cinatra handle keeps the
 //      in-code reference config (transitional); any other principal fails closed.
 
-import { readAssistantConfigByPrincipalId } from "@cinatra-ai/agents";
-import { safeParseAssistantConfig } from "@/lib/assistant-config";
+import { readAssistantRecordByPrincipalId } from "@cinatra-ai/agents";
+import { resolveAssistantMcpPolicy, safeParseAssistantConfig, type AssistantMcpPolicy } from "@/lib/assistant-config";
 import {
   BUILT_IN_CINATRA_ASSISTANT_USERNAME,
   isBuiltInCinatraAssistantUserId,
 } from "@/lib/assistant-users";
 import { buildAssistantRuntimeConfig, type AssistantRuntimeConfig } from "./ports";
-import { getCinatraAssistantRuntimeConfig } from "./cinatra-assistant-config";
+import { cinatraAssistantConfig, getCinatraAssistantRuntimeConfig } from "./cinatra-assistant-config";
 
 export type ResolveRuntimeConfigResult =
-  | { ok: true; runtimeConfig: AssistantRuntimeConfig }
+  | { ok: true; runtimeConfig: AssistantRuntimeConfig; mcpPolicy: AssistantMcpPolicy }
   | { ok: false; code: "ASSISTANT_CONFIG_UNAVAILABLE" };
 
 /**
@@ -41,15 +33,15 @@ export async function resolveAssistantRuntimeConfigByPrincipal(params: {
 }): Promise<ResolveRuntimeConfigResult> {
   const { assistantUserId, handle } = params;
 
-  let raw: string | null;
+  let record: Awaited<ReturnType<typeof readAssistantRecordByPrincipalId>>;
   try {
-    raw = await readAssistantConfigByPrincipalId(assistantUserId);
+    record = await readAssistantRecordByPrincipalId(assistantUserId);
   } catch {
     return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
   }
 
-  if (raw != null) {
-    const parsed = safeParseAssistantConfig(raw);
+  if (record != null) {
+    const parsed = safeParseAssistantConfig(record.assistantConfig);
     if (parsed.ok) {
       // Forward path: build from the persisted sidecar (schema defaults applied).
       // buildAssistantRuntimeConfig throws on a schema-VALID-but-degenerate sidecar
@@ -58,7 +50,14 @@ export async function resolveAssistantRuntimeConfigByPrincipal(params: {
       // failure fails CLOSED here rather than escaping as an unstructured 500 — this
       // resolver's contract is "never throws; structured result" (the caller 404-hides).
       try {
-        return { ok: true, runtimeConfig: buildAssistantRuntimeConfig(parsed.config) };
+        return {
+          ok: true,
+          mcpPolicy: resolveAssistantMcpPolicy(parsed.config),
+          runtimeConfig: buildAssistantRuntimeConfig(parsed.config, {
+            assistant: assistantUserId,
+            assistantPackageName: record.packageName,
+          }),
+        };
       } catch {
         return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
       }
@@ -91,7 +90,11 @@ export async function resolveAssistantRuntimeConfigByPrincipal(params: {
     return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
   }
   if (isBuiltInCinatra) {
-    return { ok: true, runtimeConfig: await getCinatraAssistantRuntimeConfig() };
+    return {
+      ok: true,
+      mcpPolicy: resolveAssistantMcpPolicy(cinatraAssistantConfig),
+      runtimeConfig: await getCinatraAssistantRuntimeConfig(),
+    };
   }
   return { ok: false, code: "ASSISTANT_CONFIG_UNAVAILABLE" };
 }

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { TriangleAlert } from "lucide-react";
+import { OctagonXIcon } from "lucide-react";
 import { Main } from "@/components/layout/main";
 import { PageContent } from "@/components/page-content";
 import { CrumbContributions } from "@/components/crumb-contributions";
@@ -24,7 +24,7 @@ export function RunStartRefusedPanel({ agentName, missing, requirementsHref, age
       <PageContent className="py-8">
         <Alert variant="destructive" className="max-w-[560px]"
           data-conformance-id="agent-start-refused" data-state="error kind:agent">
-          <TriangleAlert aria-hidden="true" />
+          <OctagonXIcon aria-hidden="true" />
           <AlertTitle>{agentName} can&apos;t start</AlertTitle>
           <AlertDescription>
             <p>
@@ -69,7 +69,7 @@ export function RunStartNeedsConnectionPanel({ agentName, connector, agentsHref,
       <PageContent className="py-8">
         <Alert variant="destructive" className="max-w-[560px]"
           data-conformance-id="agent-start-needs-connection" data-state="error kind:agent">
-          <TriangleAlert aria-hidden="true" />
+          <OctagonXIcon aria-hidden="true" />
           <AlertTitle data-field="name=manifest.displayName">{agentName} can&apos;t start</AlertTitle>
           <AlertDescription>
             <p data-field="connector=connector.manifest.displayName">

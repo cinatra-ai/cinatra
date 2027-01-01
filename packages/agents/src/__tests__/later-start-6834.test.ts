@@ -89,7 +89,6 @@ beforeEach(() => {
 });
 
 describe("the start time agent_run takes", () => {
-  // red-first-expect: to include 'startAt'
   it("the tool's input takes startAt, and keeps the start key", () => {
     const schema = AGENT_BUILDER_TOOL_META.agent_run!.inputSchema as unknown as { shape: Record<string, unknown> };
     expect(Object.keys(schema.shape)).toContain("startAt");
@@ -113,8 +112,8 @@ describe("the start time agent_run takes", () => {
   it("refuses a time that is over or too near and a start of nobody, each with a sentence", async () => {
     const m = await laterStart();
     const now = Date.parse("2027-03-01T09:00:00Z");
-    expect(m.startAtPastRefusal("2027-03-01T08:00:00Z", now)).toEqual({ error: m.START_AT_PAST });
-    expect(m.startAtPastRefusal("2027-03-01T09:00:00.999Z", now)).toEqual({ error: m.START_AT_PAST });
+    expect(m.startAtPastRefusal("2027-03-01T08:00:00Z", now)).toEqual({ code: "START_AT_PAST", error: m.START_AT_PAST });
+    expect(m.startAtPastRefusal("2027-03-01T09:00:00.999Z", now)).toEqual({ code: "START_AT_PAST", error: m.START_AT_PAST });
     expect(m.startAtPastRefusal("2027-03-01T09:00:01Z", now)).toBeNull();
     expect(m.startAtPastRefusal(undefined)).toBeNull();
     expect(m.startAtInputRefusal(inAnHour(), undefined)).toEqual({ error: m.START_AT_NEEDS_A_PERSON });
@@ -307,16 +306,16 @@ describe("a call whose key already names a run", () => {
       h.trigger = trigger();
       h.row = row({ status, projectId: "project-1" });
       const project = await repeat({ projectId: "project-2" });
-      expect(project).toEqual({ error: "This key already names a run in another project. Nothing was started or changed. Use another key for this project." });
+      expect(project).toEqual({ code: "AGENT_RUN_START_KEY_OTHER_SCOPE", error: "This key already names a run in another project. Nothing was started or changed. Use another key for this project." });
       expect(await repeat({ projectId: null })).toEqual(project);
       h.row = row({ status, oboCeiling: null });
-      expect(await repeat()).toEqual({ error: "This key already names a run with another scope limit. Nothing was started or changed. Use another key for this scope." });
+      expect(await repeat()).toEqual({ code: "AGENT_RUN_START_KEY_OTHER_SCOPE", error: "This key already names a run with another scope limit. Nothing was started or changed. Use another key for this scope." });
     }
     expect(h.steps).toEqual([]);
   });
 
   it("is refused without a word about the run when the run or the scope limit cannot be read", async () => {
-    const refused = { error: "This key already names a run that could not be compared with this call. Nothing was started or changed." };
+    const refused = { code: "AGENT_RUN_START_KEY_NOT_COMPARED", error: "This key already names a run that could not be compared with this call. Nothing was started or changed." };
     h.row = row({ status: "armed" });
     h.trigger = trigger();
     h.ceiling.mockRejectedValueOnce(new Error("down"));

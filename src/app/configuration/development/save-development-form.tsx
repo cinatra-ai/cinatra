@@ -2,10 +2,10 @@
 
 import { useNotify } from "@/context/notification-context";
 import {
-  saveDevelopmentLoggingAction,
   saveEmailSystemDevelopmentSettingsAction,
   saveDevExtensionsSettingsAction,
 } from "@/app/campaigns/actions";
+import { saveDevelopmentLoggingAction } from "@/app/configuration/telemetry/actions";
 
 export function SaveDevelopmentLoggingForm({
   children,

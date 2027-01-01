@@ -13,13 +13,13 @@ describe("connector-config — generic, host-binds-once accessor", () => {
   });
 
   it("fails CLOSED (throws) when the host has not wired a store", () => {
-    expect(() => getExtensionConnectorConfig("@cinatra-ai/linkedin-connector", "k", null)).toThrow(
+    expect(() => getExtensionConnectorConfig("@example/social-note-connector", "k", null)).toThrow(
       /wired the connector-config store/,
     );
-    expect(() => setExtensionConnectorConfig("@cinatra-ai/linkedin-connector", "k", 1)).toThrow(
+    expect(() => setExtensionConnectorConfig("@example/social-note-connector", "k", 1)).toThrow(
       /wired the connector-config store/,
     );
-    expect(() => deleteExtensionConnectorConfig("@cinatra-ai/linkedin-connector", "k")).toThrow(
+    expect(() => deleteExtensionConnectorConfig("@example/social-note-connector", "k")).toThrow(
       /wired the connector-config store/,
     );
   });
@@ -43,23 +43,23 @@ describe("connector-config — generic, host-binds-once accessor", () => {
     });
 
     expect(
-      getExtensionConnectorConfig("@cinatra-ai/linkedin-connector", "linkedin_connection", { x: 0 }),
+      getExtensionConnectorConfig("@example/social-note-connector", "linkedin_connection", { x: 0 }),
     ).toEqual({ x: 0 });
-    setExtensionConnectorConfig("@cinatra-ai/linkedin-connector", "linkedin_connection", { x: 1 });
+    setExtensionConnectorConfig("@example/social-note-connector", "linkedin_connection", { x: 1 });
     expect(
-      getExtensionConnectorConfig("@cinatra-ai/linkedin-connector", "linkedin_connection", { x: 0 }),
+      getExtensionConnectorConfig("@example/social-note-connector", "linkedin_connection", { x: 0 }),
     ).toEqual({ x: 1 });
-    deleteExtensionConnectorConfig("@cinatra-ai/linkedin-connector", "linkedin_connection");
+    deleteExtensionConnectorConfig("@example/social-note-connector", "linkedin_connection");
     expect(
-      getExtensionConnectorConfig("@cinatra-ai/linkedin-connector", "linkedin_connection", { x: -1 }),
+      getExtensionConnectorConfig("@example/social-note-connector", "linkedin_connection", { x: -1 }),
     ).toEqual({ x: -1 });
 
     expect(calls.map((c) => `${c.op}:${c.packageId}:${c.key}`)).toEqual([
-      "get:@cinatra-ai/linkedin-connector:linkedin_connection",
-      "set:@cinatra-ai/linkedin-connector:linkedin_connection",
-      "get:@cinatra-ai/linkedin-connector:linkedin_connection",
-      "delete:@cinatra-ai/linkedin-connector:linkedin_connection",
-      "get:@cinatra-ai/linkedin-connector:linkedin_connection",
+      "get:@example/social-note-connector:linkedin_connection",
+      "set:@example/social-note-connector:linkedin_connection",
+      "get:@example/social-note-connector:linkedin_connection",
+      "delete:@example/social-note-connector:linkedin_connection",
+      "get:@example/social-note-connector:linkedin_connection",
     ]);
   });
 });

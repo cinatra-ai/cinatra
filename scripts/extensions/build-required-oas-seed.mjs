@@ -47,6 +47,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { placeInFolder } from "../../packages/extensions/check/src/package-files.mjs";
 
 export const SEED_MARKER_FILENAME = ".cinatra-required-seed.json";
 export const SEED_MANIFEST_FILENAME = "manifest.json";
@@ -115,8 +116,10 @@ function projectDeclaredLogo(slugDir, destSlugDir) {
   if (!declared.trim().toLowerCase().endsWith(".svg")) return;
 
   const root = path.resolve(slugDir);
-  const abs = path.resolve(root, declared);
-  if (!abs.startsWith(root + path.sep)) return;
+  const { inside, rel } = placeInFolder(root, declared);
+  if (!inside) return;
+  // "./": on Windows a name such as "C:logo.svg" would be read as a drive.
+  const abs = path.resolve(root, `./${rel}`);
   let st;
   try {
     st = lstatSync(abs);
@@ -130,8 +133,7 @@ function projectDeclaredLogo(slugDir, destSlugDir) {
     return;
   }
 
-  const rel = path.relative(root, abs);
-  const dest = path.resolve(destSlugDir, rel);
+  const dest = path.resolve(destSlugDir, `./${rel}`);
   if (!dest.startsWith(path.resolve(destSlugDir) + path.sep)) return;
   try {
     mkdirSync(path.dirname(dest), { recursive: true });

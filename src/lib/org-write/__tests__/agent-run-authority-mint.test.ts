@@ -15,15 +15,13 @@
 import { describe, it, expect } from "vitest";
 import { ORG_WRITE_CAPABILITIES } from "@cinatra-ai/org-write-kernel";
 import type { OrgWriteAuthority, OrgWriteCapability } from "@cinatra-ai/org-write-kernel";
-import {
-  mintAgentRunExecutionAuthority,
-  mintTriggerReleaseAuthority,
-  mintContentEditorDispatchAuthority,
-} from "../agent-run-authority-mint";
+import * as mints from "../agent-run-authority-mint";
 import {
   mintSystemWriteAuthority,
   sessionAuthorityFromResolvedRole,
 } from "../authority";
+
+const { mintAgentRunExecutionAuthority, mintTriggerReleaseAuthority } = mints;
 
 const ORG = "org-1";
 const RUN_CAPS: readonly OrgWriteCapability[] = ["run.execute", "run.complete"];
@@ -40,11 +38,11 @@ function expectExactGrant(
 }
 
 describe("agent-run-dispatch mint wrappers (#1939 wave 2)", () => {
-  const wrappers = {
-    mintAgentRunExecutionAuthority,
-    mintTriggerReleaseAuthority,
-    mintContentEditorDispatchAuthority,
-  };
+  const wrappers = { mintAgentRunExecutionAuthority, mintTriggerReleaseAuthority };
+
+  it("has no wrapper for a content edit (cinatra#7789)", () => {
+    expect(Object.keys(mints)).not.toContain("mintContentEditorDispatchAuthority");
+  });
 
   for (const [name, mint] of Object.entries(wrappers)) {
     it(`${name} grants EXACTLY {run.execute, run.complete} and nothing else`, () => {

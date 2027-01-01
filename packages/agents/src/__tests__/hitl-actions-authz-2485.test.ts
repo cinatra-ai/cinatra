@@ -1,4 +1,4 @@
-// cinatra#2485 items A + B — the HITL approve/reject server actions.
+// cinatra#2485 items A + B — the HITL approve server action.
 //
 // A (deleted): the run-side separation-of-duties self-approval guard (#563) and
 //   its `connector_config.agent_run.allowSelfApproval` escape hatch. The run
@@ -23,23 +23,14 @@
 //     authenticated user authority over every run. The absent-actorContext path
 //     must be unreachable from here;
 //   - approve: a denial raised by that gate propagates (out-of-scope refused);
-//   - reject: the SAME pair of checks (`execute` THEN `approveHitl`) runs against
-//     the resolved run BEFORE the status transition, with a CONCRETE
-//     (owner-only-by-default) effective policy on the probe — a null policy
-//     makes enforceRunAccess skip policy tightening, and the kernel's `member`
-//     role grants both run.resume and run.approveHitl to every same-org member;
-//   - reject: a denial refuses the transition entirely (out-of-scope refused);
-//   - reject: a MISSING run is gated before the existence-revealing error, so a
-//     caller cannot probe foreign setup-<runId> ids.
+//   - the client bridge offers two actions and no other: each export of a "use server" file is an entry point.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-import { DEFAULT_AGENT_AUTH_POLICY } from "../auth-policy-types";
 
 // A plain, NON-ADMIN member session. `requireAdminSession` is wired to throw:
 // if any production path still reaches for it, these tests fail loudly rather
 // than silently passing because the mock happened to return a session.
-const { requireAuthSessionMock, requireAdminSessionMock, requireActorContextMock, resolveOrgRoleForUserMock } =
+const { requireAuthSessionMock, requireAdminSessionMock, requireActorContextMock } =
   vi.hoisted(() => ({
     requireAuthSessionMock: vi.fn(async () => ({
       user: { id: "member-1", email: "member@example.com", role: "user" },
@@ -57,13 +48,11 @@ const { requireAuthSessionMock, requireAdminSessionMock, requireActorContextMock
       teamRoles: { "team-1": "member" as const },
       projectGrants: [],
     })),
-    resolveOrgRoleForUserMock: vi.fn(async () => "member" as string | undefined),
   }));
 vi.mock("@/lib/auth-session", () => ({
   requireAuthSession: requireAuthSessionMock,
   requireAdminSession: requireAdminSessionMock,
   requireActorContext: requireActorContextMock,
-  resolveOrgRoleForUser: resolveOrgRoleForUserMock,
   buildCanDoOptsFromSession: vi.fn(() => ({})),
   isPlatformAdmin: vi.fn(() => false),
 }));
@@ -102,32 +91,13 @@ vi.mock("@/lib/better-auth-db", () => ({
   readTeamForOrg: vi.fn(async () => null),
 }));
 
-const { sessionAuthorityFromResolvedRoleMock } = vi.hoisted(() => ({
-  sessionAuthorityFromResolvedRoleMock: vi.fn(() => ({ kind: "session" })),
-}));
 vi.mock("@/lib/org-write/authority", () => ({
-  sessionAuthorityFromResolvedRole: sessionAuthorityFromResolvedRoleMock,
   verifySessionAuthority: vi.fn(),
 }));
 
-// Run resolution + the reject path's transition (dynamically imported from
-// "./store" inside rejectReviewTask, so it must live on this same mock).
-const {
-  readAgentRunByIdMock,
-  readAgentTemplateByIdMock,
-  readRunCoOwnersMock,
-  transitionRunStatusMock,
-} = vi.hoisted(() => ({
-  readAgentRunByIdMock: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
-  readAgentTemplateByIdMock: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
-  readRunCoOwnersMock: vi.fn<(...args: unknown[]) => Promise<Array<{ userId: string }>>>(),
-  transitionRunStatusMock: vi.fn<(...args: unknown[]) => Promise<void>>(),
-}));
 vi.mock("../store", () => ({
-  readAgentRunById: readAgentRunByIdMock,
-  readAgentTemplateById: readAgentTemplateByIdMock,
-  readRunCoOwners: readRunCoOwnersMock,
-  transitionRunStatus: transitionRunStatusMock,
+  readAgentTemplateById: vi.fn(),
+  transitionRunStatus: vi.fn(),
   RunTransitionError: class RunTransitionError extends Error {
     code: string;
     constructor(code: string) {
@@ -154,17 +124,6 @@ vi.mock("../store", () => ({
   rollbackAgentTemplateToVersion: vi.fn(),
   updateAgentTemplateOrigin: vi.fn(),
 }));
-
-// Only `enforceRunAccess` is stubbed — `resolveEffectivePolicy` stays REAL so
-// the owner-only-default assertion below exercises the production resolution
-// order rather than a re-implementation.
-const { enforceRunAccessMock } = vi.hoisted(() => ({
-  enforceRunAccessMock: vi.fn<(...args: unknown[]) => Promise<void>>(),
-}));
-vi.mock("../auth-policy", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../auth-policy")>();
-  return { ...actual, enforceRunAccess: enforceRunAccessMock };
-});
 
 const { approveReviewTaskInternalMock } = vi.hoisted(() => ({
   approveReviewTaskInternalMock: vi.fn<(...args: unknown[]) => Promise<void>>(),
@@ -197,18 +156,7 @@ vi.mock("../install-package-with-dependencies", () => ({
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
-import { approveReviewTask, rejectReviewTask } from "../actions";
-
-const OWN_RUN = {
-  id: "run-1",
-  templateId: "tpl-1",
-  orgId: "org-1",
-  // The member is the run INITIATOR — the exact case the deleted SoD guard
-  // refused.
-  runBy: "member-1",
-  authPolicy: null,
-  status: "pending_approval",
-};
+import { approveReviewTask } from "../actions";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -228,12 +176,7 @@ beforeEach(() => {
     teamRoles: { "team-1": "member" },
     projectGrants: [],
   });
-  resolveOrgRoleForUserMock.mockResolvedValue("member");
-  readAgentTemplateByIdMock.mockResolvedValue(null);
-  readRunCoOwnersMock.mockResolvedValue([]);
-  enforceRunAccessMock.mockResolvedValue(undefined);
   approveReviewTaskInternalMock.mockResolvedValue(undefined);
-  transitionRunStatusMock.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -292,76 +235,9 @@ describe("approveReviewTask — actor-aware HITL authorization (cinatra#2485 A+B
   });
 });
 
-describe("rejectReviewTask — actor-aware HITL authorization (cinatra#2485 B)", () => {
-  it("a NON-ADMIN member rejects their OWN run's gate after execute + approveHitl both pass", async () => {
-    readAgentRunByIdMock.mockResolvedValue(OWN_RUN);
-
-    await expect(rejectReviewTask("setup-run-1", "changed my mind")).resolves.toBeUndefined();
-
-    expect(requireAdminSessionMock).not.toHaveBeenCalled();
-    // execute FIRST, then approveHitl — the order agent_run_resume and the A2A
-    // resume seam use.
-    expect(enforceRunAccessMock).toHaveBeenCalledTimes(2);
-    expect(enforceRunAccessMock.mock.calls[0]?.[2]).toBe("execute");
-    expect(enforceRunAccessMock.mock.calls[1]?.[2]).toBe("approveHitl");
-    expect(transitionRunStatusMock).toHaveBeenCalledTimes(1);
-    expect(transitionRunStatusMock.mock.calls[0]?.slice(0, 3)).toEqual([
-      "run-1",
-      "pending_approval",
-      "failed",
-    ]);
-  });
-
-  it("probes with a CONCRETE owner-only policy — never a null policy that skips policy tightening", async () => {
-    readAgentRunByIdMock.mockResolvedValue(OWN_RUN);
-    readAgentTemplateByIdMock.mockResolvedValue({ id: "tpl-1", agentAuthPolicy: null });
-    readRunCoOwnersMock.mockResolvedValue([{ userId: "co-owner-1" }]);
-
-    await rejectReviewTask("setup-run-1");
-
-    const probe = enforceRunAccessMock.mock.calls[0]?.[0] as {
-      id: string;
-      runBy: string;
-      orgId: string;
-      effectivePolicy: unknown;
-      coOwnerUserIds: string[];
-    };
-    expect(probe.id).toBe("run-1");
-    expect(probe.runBy).toBe("member-1");
-    expect(probe.orgId).toBe("org-1");
-    expect(probe.coOwnerUserIds).toEqual(["co-owner-1"]);
-    // Neither the run nor the template declares a policy -> the owner-only
-    // default, NOT null. A null here would let every same-org member drive a
-    // stranger's gate (kernel `member` grants run.resume + run.approveHitl).
-    expect(probe.effectivePolicy).toBeTruthy();
-    expect(probe.effectivePolicy).toEqual(DEFAULT_AGENT_AUTH_POLICY);
-  });
-
-  it("refuses an OUT-OF-SCOPE actor and performs NO transition", async () => {
-    readAgentRunByIdMock.mockResolvedValue({ ...OWN_RUN, runBy: "someone-else" });
-    enforceRunAccessMock.mockRejectedValue(
-      new FakeAuthzError({ statusCode: 403, reason: "forbidden", message: "Run access denied." }),
-    );
-
-    await expect(rejectReviewTask("setup-run-1")).rejects.toThrow(/Run access denied/);
-
-    expect(transitionRunStatusMock).not.toHaveBeenCalled();
-    expect(sessionAuthorityFromResolvedRoleMock).not.toHaveBeenCalled();
-  });
-
-  it("gates a MISSING run BEFORE the existence-revealing error (no foreign-id probing)", async () => {
-    readAgentRunByIdMock.mockResolvedValue(null);
-    // enforceRunAccess raises the 404-shaped AuthzError for a null probe in
-    // production; assert this entry point hands it the null probe rather than
-    // short-circuiting to its own "run not found".
-    enforceRunAccessMock.mockRejectedValue(
-      new FakeAuthzError({ statusCode: 404, reason: "hidden", message: "Not found." }),
-    );
-
-    await expect(rejectReviewTask("setup-missing")).rejects.toThrow(/Not found\./);
-
-    expect(enforceRunAccessMock).toHaveBeenCalledTimes(1);
-    expect(enforceRunAccessMock.mock.calls[0]?.[0]).toBeNull();
-    expect(transitionRunStatusMock).not.toHaveBeenCalled();
+describe("the HITL actions the client can call", () => {
+  it("are approve and read again, and no other", async () => {
+    const bridge = await import("../hitl-actions");
+    expect(Object.keys(bridge).sort()).toEqual(["approveReviewTask", "readListAgain"]);
   });
 });

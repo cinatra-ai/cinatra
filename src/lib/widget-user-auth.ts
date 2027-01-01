@@ -161,9 +161,7 @@ function userTokenScope(agentSlug: string): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// Strict canonical instance resolver (codex convergence: do NOT reuse
-// resolveContentEditorIdentityForInstance — that resolver intentionally falls
-// back to a single-tenant identity, which is the wrong posture here). For
+// Strict canonical instance resolver, with no fallback to another identity. For
 // #407's transaction binding the instanceId must be UNAMBIGUOUSLY derived from
 // the verified origin; zero or multiple origin-matched rows → DENY.
 //

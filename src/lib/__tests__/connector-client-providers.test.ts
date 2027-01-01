@@ -19,11 +19,9 @@ import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/des
 import {
   resolveWordPressInstanceAdmin,
   requireWordPressInstanceAdmin,
-  requireWordPressContentClient,
   resolveDrupalInstanceAdmin,
   requireDrupalInstanceAdmin,
   resolveLinkedInConnectionClient,
-  requireLinkedInConnectionClient,
   resolveGitHubConnectionClient,
   requireGitHubConnectionClient,
   resolveYouTubeConnectionClient,
@@ -49,23 +47,12 @@ const wordpressAdminImpl = {
   webhookSubscriptions: { list: fn, register: fn, remove: fn },
   validateWordPressInstanceConnection: fn,
   saveWordPressInstance: fn,
-  saveWordPressInstanceFromNangoConnection: fn,
   persistLocalDevWordPressInstanceUnvalidated: fn,
   setWordPressInstanceBlogConnector: fn,
   saveWordPressLoggingSettings: fn,
   getWordPressLoggingSettings: fn,
   listWordPressInstances: fn,
   readLatestPublishedWordPressPost: fn,
-};
-const wordpressContentImpl = {
-  createDraft: fn,
-  readPost: fn,
-  readPostStatus: fn,
-  listPublishedPosts: fn,
-  deletePost: fn,
-  uploadMedia: fn,
-  updateDraftMeta: fn,
-  updatePost: fn,
 };
 const drupalAdminImpl = {
   listInstances: fn,
@@ -80,7 +67,6 @@ const linkedinImpl = {
   listAccounts: fn,
   listDestinations: fn,
   publishPost: fn,
-  saveAccountFromNangoConnection: fn,
   getLoggingSettings: fn,
 };
 const githubImpl = {
@@ -122,40 +108,41 @@ describe("connector-client-providers — owner-pinned lazy resolution + fail-lou
     expect(resolveYouTubeConnectionClient()).toBeNull();
   });
 
+  it("offers no WordPress content client", async () => {
+    expect(await import("@/lib/connector-client-providers")).not.toHaveProperty("requireWordPressContentClient");
+  });
+
   it("require*() FAILS LOUD naming the catalog-derived owner when the capability is unresolved", () => {
     expect(() => requireWordPressInstanceAdmin()).toThrow(
       /wordpress-mcp" unavailable[\s\S]*wordpress-mcp-connector/,
     );
-    expect(() => requireWordPressContentClient()).toThrow(
-      /wordpress-content" unavailable[\s\S]*wordpress-mcp-connector/,
-    );
     expect(() => requireDrupalInstanceAdmin()).toThrow(
       /drupal-mcp" unavailable[\s\S]*drupal-mcp-connector/,
-    );
-    expect(() => requireLinkedInConnectionClient()).toThrow(
-      /linkedin-connection" unavailable[\s\S]*linkedin-connector/,
     );
     expect(() => requireGitHubConnectionClient()).toThrow(
       /github-connection" unavailable[\s\S]*github-connector/,
     );
   });
 
-  it("resolves each connector-registered client once published under the owning package", () => {
+  it("accepts WordPress and LinkedIn clients without their Nango save methods", () => {
     registerCapabilityProvider("@cinatra-ai/host:wordpress-mcp", {
       packageName: OWNERS.wordpress,
       impl: wordpressAdminImpl,
     });
-    registerCapabilityProvider("@cinatra-ai/host:wordpress-content", {
-      packageName: OWNERS.wordpress,
-      impl: wordpressContentImpl,
-    });
-    registerCapabilityProvider("@cinatra-ai/host:drupal-mcp", {
-      packageName: OWNERS.drupal,
-      impl: drupalAdminImpl,
-    });
     registerCapabilityProvider("@cinatra-ai/host:linkedin-connection", {
       packageName: OWNERS.linkedin,
       impl: linkedinImpl,
+    });
+
+    expect(resolveWordPressInstanceAdmin()).toBe(wordpressAdminImpl);
+    expect(requireWordPressInstanceAdmin()).toBe(wordpressAdminImpl);
+    expect(resolveLinkedInConnectionClient()).toBe(linkedinImpl);
+  });
+
+  it("resolves each connector-registered client once published under the owning package", () => {
+    registerCapabilityProvider("@cinatra-ai/host:drupal-mcp", {
+      packageName: OWNERS.drupal,
+      impl: drupalAdminImpl,
     });
     registerCapabilityProvider("@cinatra-ai/host:github-connection", {
       packageName: OWNERS.github,
@@ -166,13 +153,8 @@ describe("connector-client-providers — owner-pinned lazy resolution + fail-lou
       impl: youtubeImpl,
     });
 
-    expect(resolveWordPressInstanceAdmin()).toBe(wordpressAdminImpl);
-    expect(requireWordPressInstanceAdmin()).toBe(wordpressAdminImpl);
-    expect(requireWordPressContentClient()).toBe(wordpressContentImpl);
     expect(resolveDrupalInstanceAdmin()).toBe(drupalAdminImpl);
     expect(requireDrupalInstanceAdmin()).toBe(drupalAdminImpl);
-    expect(resolveLinkedInConnectionClient()).toBe(linkedinImpl);
-    expect(requireLinkedInConnectionClient()).toBe(linkedinImpl);
     expect(resolveGitHubConnectionClient()).toBe(githubImpl);
     expect(requireGitHubConnectionClient()).toBe(githubImpl);
     expect(resolveYouTubeConnectionClient()).toBe(youtubeImpl);

@@ -112,7 +112,7 @@ const claimed = (previousLegEnded: boolean) => ({
   kind: "claimed", token: "tok-w", generation: 5, expiresAt: new Date("2026-12-31T00:00:00Z"), previousLegEnded,
 });
 const pausedRun = (over: Record<string, unknown> = {}) => ({
-  id: "run-1", templateId: "tmpl-1", status: "pending_approval", a2aTaskId: "task-1",
+  id: "run-1", resetGeneration: 2, templateId: "tmpl-1", status: "pending_approval", a2aTaskId: "task-1",
   a2aContextId: "ctx-1", orgId: "org-1", pauseGeneration: 5, ...over,
 });
 
@@ -145,7 +145,7 @@ describe("cinatra#5995 — the review-gate resume delivery records the end of th
     expect(await deliver()).toBe("delivered");
     expect(handle).toHaveBeenCalledTimes(1);
     expect(recordEnd).toHaveBeenCalledTimes(1);
-    expect(recordEnd.mock.calls[0]![0]).toEqual({ runId: "run-1", orgId: "org-1", leg: LEG });
+    expect(recordEnd.mock.calls[0]![0]).toEqual({ runId: "run-1", orgId: "org-1", leg: LEG, attemptGeneration: 2 });
     expect(gateStoreMock.markResumeIntentDelivered).toHaveBeenCalledWith("gate-1", LEASE);
     expect(gateStoreMock.markResumeIntentDelivered.mock.invocationCallOrder[0]!).toBeLessThan(recordEnd.mock.invocationCallOrder[0]!);
   });
@@ -154,7 +154,7 @@ describe("cinatra#5995 — the review-gate resume delivery records the end of th
     answer.state = "input-required";
     expect(await deliver()).toBe("delivered");
     expect(recordEnd).toHaveBeenCalledTimes(1);
-    expect(recordEnd.mock.calls[0]![0]).toEqual({ runId: "run-1", orgId: "org-1", leg: LEG });
+    expect(recordEnd.mock.calls[0]![0]).toEqual({ runId: "run-1", orgId: "org-1", leg: LEG, attemptGeneration: 2 });
   });
 
   // red-first-pin: a delivery whose leg before had not recorded its end records nothing

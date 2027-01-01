@@ -407,6 +407,10 @@ export const LENT_ACTION_NOTHING_PLACED_TO_SEND =
   "Nothing has been placed in that screen to send, so nothing was submitted. " +
   "Say what to put in its fields, or press the screen's own button yourself.";
 
+/** What the message would send, its fills or its files, could not be read (cinatra#7570). */
+export const LENT_ACTION_SEND_UNREADABLE =
+  "What this message would send could not be read, so nothing was submitted. Please try again.";
+
 export const LENT_ACTION_NOTHING_PLACED_TO_SAVE =
   "Nothing has been placed in that form to save, so nothing was changed. " +
   "Describe the change first, or press Save changes on the form yourself.";
@@ -743,6 +747,27 @@ export async function handleLentAction(
     });
     if (refusal) {
       return say({ ok: false, outcome: refusal, message: reviewOutcomeSentence(refusal) });
+    }
+  }
+
+  // AND, FOR A WAITING SCREEN, WHAT THE PRESS WOULD SEND, READ BEFORE THE SPEND
+  // (cinatra#7570). A read that fails is no empty answer: the press would leave
+  // the person's files behind. It is refused here, so nothing is sent and the
+  // grant stays whole for another try.
+  let toSend: {
+    fills: ReadonlyArray<{ values: Record<string, unknown> }>;
+    attachments: readonly Record<string, unknown>[];
+  } | null = null;
+  if (bound.kind === "hitl_screen") {
+    try {
+      const readers = deps.readFills && deps.readAttachments ? null : await loadRunWindowFillReaders();
+      const readFills = deps.readFills ?? readers!.readRunWindowFillsForMessage;
+      const readAttachments = deps.readAttachments ?? readers!.readRunWindowAttachmentsForMessage;
+      const fills = await readFills(bound.runId, parsed.data.ref, claims.messageId);
+      const attachments = await readAttachments(bound.runId, claims.messageId);
+      toSend = { fills, attachments: attachments ?? [] };
+    } catch {
+      return say({ ok: false, outcome: { kind: "error" }, message: LENT_ACTION_SEND_UNREADABLE });
     }
   }
 
@@ -1173,6 +1198,7 @@ export async function handleLentAction(
   // card kind added later cannot fall into a resume path that was never written
   // for it.
   if (bound.kind !== "hitl_screen") return refuseCardUnavailable();
+  if (toSend === null) return refuseCardUnavailable();
 
   // The HITL screen's Continue. `approveReviewTaskInternal` is the gate's own
   // actor-checked resume entry — the door the plan says the submit side already
@@ -1183,21 +1209,13 @@ export async function handleLentAction(
   // W5c). The plan: "the assistant submits through the same checked, server-side
   // action the button uses — one road for the press and for the ask — and the
   // fields still show what was sent." So the values come from the FILL ROW this
-  // run recorded for THIS screen, read back here on the server, and the files
+  // run recorded for THIS screen, read back above on the server, and the files
   // attached beside the person's own message come from their own row: the model
   // supplies neither, and neither is left behind by the press. A screen nobody
   // filled submits exactly what it submitted before this slice — the form as it
   // stands.
   const approve = deps.approveScreen ?? (await loadApproveScreen());
-  const readers = deps.readFills && deps.readAttachments
-    ? null
-    : await loadRunWindowFillReaders();
-  const readFills = deps.readFills ?? readers!.readRunWindowFillsForMessage;
-  const readAttachments =
-    deps.readAttachments ?? readers!.readRunWindowAttachmentsForMessage;
-  const fills = await readFills(bound.runId, parsed.data.ref, claims.messageId).catch(
-    () => [] as { ref: string; values: Record<string, unknown> }[],
-  );
+  const { fills, attachments } = toSend;
 
   // A PRESS SENDS WHAT THIS MESSAGE PLACED — and a message that placed nothing
   // presses nothing (convergence round 1, finding 2).
@@ -1227,9 +1245,6 @@ export async function handleLentAction(
     });
   }
 
-  const attachments = await readAttachments(bound.runId, claims.messageId).catch(
-    () => null,
-  );
   const submitValues = await buildScreenSubmitValues({
     reviewTaskId: bound.screenRef,
     fieldName: bound.form.fieldName,
@@ -1240,7 +1255,7 @@ export async function handleLentAction(
     // shows, not the last thing the assistant said.
     current: bound.form.values,
     fills: fills.map((f) => f.values),
-    attachments: attachments ?? [],
+    attachments,
     buildPayload: deps.buildPayload,
   });
   try {

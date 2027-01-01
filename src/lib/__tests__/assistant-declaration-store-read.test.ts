@@ -28,7 +28,7 @@ describe("resolveAssistantDeclarationFromStoreRecord", () => {
 
   it("resolves + validates a well-formed carried declaration through the shared parser", () => {
     const decl = resolveAssistantDeclarationFromStoreRecord({
-      packageName: "@cinatra-ai/cinatra-assistant",
+      packageName: "@example/helper-assistant",
       assistantConfigRaw: validRaw,
     });
     expect(decl).not.toBeNull();

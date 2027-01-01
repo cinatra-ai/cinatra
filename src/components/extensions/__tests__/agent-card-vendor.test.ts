@@ -14,7 +14,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("resolveAgentCardVendor", () => {
   it("resolves a Cinatra-hosted (local) agent to the known 'Cinatra' vendor", () => {
-    expect(resolveAgentCardVendor({ host: "local", ref: "@cinatra-ai/planner-agent" })).toEqual({
+    expect(resolveAgentCardVendor({ host: "local", ref: "@cinatra-ai/flow-planner-agent" })).toEqual({
       kind: "known",
       displayName: "Cinatra",
       storeUrl: null,

@@ -692,6 +692,24 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
 });
 
 describe("both roads end at the SAME dispatcher (criteria 18, 19, 20)", () => {
+  it("answers with what the dispatcher says of the extension check (cinatra#7014)", async () => {
+    const check = { state: "checked", total: 1, warnings: [{ rule: "manifest.license-missing", file: "package.json", sentence: "Set license in package.json to the package’s license and include its matching text in LICENSE." }], note: "a note" };
+    registry.extensionRegistry.install.mockResolvedValueOnce(check as never);
+    expect(
+      await installSuppliedCandidate({
+        candidate: {
+          kind: "artifact",
+          packageName: "@acme/thing-artifact",
+          version: "2.0.0",
+          provenance: { type: "local", path: `${DIGEST}.tgz`, contentDigest: DIGEST },
+          validatorRan: true,
+        },
+        actor: { actorType: "human", source: "ui", userId: "u1", orgId: "org-1" },
+        rowOwnership: { ownerLevel: "workspace", ownerId: null, organizationId: null },
+      }),
+    ).toEqual(check);
+  });
+
   it("hands the dispatcher the declared provenance and the chosen anchor", async () => {
     await installSuppliedCandidate({
       candidate: {
@@ -1373,12 +1391,12 @@ describe("a malformed supplied repository reference is refused BEFORE anything i
 
   const repositoryCandidate = (over: Record<string, unknown>) => ({
     kind: "skill" as const,
-    packageName: "@cinatra-ai/web-research-skill",
+    packageName: "@example/desk-research-skill",
     version: "0.1.0",
     validatorRan: true,
     provenance: {
       type: "git" as const, host: "git.example.test",
-      repo: "cinatra-ai/web-research-skill",
+      repo: "example/desk-research-skill",
       ref: "main",
       resolvedSha: SHA,
       contentDigest: DIGEST,
@@ -1392,12 +1410,12 @@ describe("a malformed supplied repository reference is refused BEFORE anything i
   it("refuses a reference that is a PACKAGE NAME rather than owner/repo, and dispatches nothing", async () => {
     await expect(
       installSuppliedCandidate({
-        candidate: repositoryCandidate({ repo: "@cinatra-ai/web-research-skill" }) as never,
+        candidate: repositoryCandidate({ repo: "@example/desk-research-skill" }) as never,
         actor,
         rowOwnership,
       }),
     ).rejects.toThrow(
-      '[supplied-install] @cinatra-ai/web-research-skill: this install carries no repository ' +
+      '[supplied-install] @example/desk-research-skill: this install carries no repository ' +
         'reference to install from - a package supplied from a repository needs an "owner/repo" ' +
         "reference and the 40-character commit its bytes were read at. Nothing was written.",
     );

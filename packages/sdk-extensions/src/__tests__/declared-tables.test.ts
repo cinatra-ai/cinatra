@@ -4,7 +4,7 @@
  * Enabler 0.24 fixes the NAME: "`ext_`, then the extension's scope and slug
  * lowercased with every character outside letters, digits and underscore
  * replaced by an underscore, joined and terminated by underscores —
- * `ext_cinatra_ai_blog_pipeline_agent_` for the pipeline". Enabler 0.23 fixes
+ * `ext_cinatra_ai_story_pipeline_agent_` for the pipeline". Enabler 0.23 fixes
  * WHAT MAY BE DECLARED and when it is refused: "the host, not the migration,
  * creates the declared tables and indexes, from the declaration, under the
  * prefix of item 0.24 and within the database's 63-byte identifier limit — a
@@ -25,7 +25,7 @@ import {
   PG_IDENTIFIER_MAX_BYTES,
 } from "../manifest";
 
-const PIPELINE = "@cinatra-ai/blog-pipeline-agent";
+const PIPELINE = "@cinatra-ai/story-pipeline-agent";
 
 const ONE_TABLE = [
   {
@@ -44,7 +44,7 @@ const ONE_TABLE = [
 
 describe("the prefix, derived once (enabler 0.24)", () => {
   it("is ext_ + scope + slug, normalised, terminated by an underscore", () => {
-    expect(extensionTablePrefix(PIPELINE)).toBe("ext_cinatra_ai_blog_pipeline_agent_");
+    expect(extensionTablePrefix(PIPELINE)).toBe("ext_cinatra_ai_story_pipeline_agent_");
   });
 
   it("replaces every character outside letters, digits and underscore", () => {
@@ -52,34 +52,34 @@ describe("the prefix, derived once (enabler 0.24)", () => {
   });
 
   it("refuses an unscoped package name — it owns no namespace", () => {
-    expect(() => extensionTablePrefix("blog-pipeline-agent")).toThrow(/scoped package name/);
+    expect(() => extensionTablePrefix("story-pipeline-agent")).toThrow(/scoped package name/);
   });
 
   it("derives the role as the prefix without its terminating underscore", () => {
-    expect(extensionDatabaseRoleName(PIPELINE)).toBe("ext_cinatra_ai_blog_pipeline_agent");
+    expect(extensionDatabaseRoleName(PIPELINE)).toBe("ext_cinatra_ai_story_pipeline_agent");
   });
 });
 
 describe("the identifier limit, checked before anything runs (enabler 0.23)", () => {
   it("refuses a declared table whose PHYSICAL name exceeds 63 bytes", () => {
-    const long = "t".repeat(64 - "ext_cinatra_ai_blog_pipeline_agent_".length);
+    const long = "t".repeat(64 - "ext_cinatra_ai_story_pipeline_agent_".length);
     expect(() => declaredTablePhysicalName(PIPELINE, long)).toThrow(
       new RegExp(`over PostgreSQL's ${PG_IDENTIFIER_MAX_BYTES}-byte identifier limit`),
     );
   });
 
   it("admits a declared table one byte inside the limit", () => {
-    const fits = "t".repeat(63 - "ext_cinatra_ai_blog_pipeline_agent_".length);
+    const fits = "t".repeat(63 - "ext_cinatra_ai_story_pipeline_agent_".length);
     expect(declaredTablePhysicalName(PIPELINE, fits)).toHaveLength(63);
   });
 
   it("checks index names the same way", () => {
-    const long = "i".repeat(64 - "ext_cinatra_ai_blog_pipeline_agent_".length);
+    const long = "i".repeat(64 - "ext_cinatra_ai_story_pipeline_agent_".length);
     expect(() => declaredIndexPhysicalName(PIPELINE, long)).toThrow(/identifier limit/);
   });
 
   it("refuses the whole declaration at parse time when one table breaks the limit", () => {
-    const over = "t".repeat(64 - "ext_cinatra_ai_blog_pipeline_agent_".length);
+    const over = "t".repeat(64 - "ext_cinatra_ai_story_pipeline_agent_".length);
     expect(() =>
       parseDeclaredTables([{ ...ONE_TABLE[0], name: over }], PIPELINE),
     ).toThrow(/identifier limit/);

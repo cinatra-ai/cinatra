@@ -13,6 +13,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 process.env.BETTER_AUTH_SECRET ??= "test-secret-for-publish-decision-route";
 
+const readProvenPublishDecisionSubject = vi.fn();
+const readPinnedTargetHeaders = vi.fn();
+vi.mock("../../../../../../packages/agents/src/publish-decision-island-subject", () => ({ readProvenPublishDecisionSubject }));
+vi.mock("@/lib/lifecycle/lifecycle-target-headers", () => ({ readPinnedTargetHeaders }));
+
 const recordIslandCredentialGrant = vi.fn();
 const resolveWidgetLifecycleActorContext = vi.fn();
 const resolveAssistantWidgetBinding = vi.fn();
@@ -268,18 +273,23 @@ describe("the artifacts row's widget address", () => {
 
   it("an owned run's artifacts row carries a credentialed address for exactly that row, under this reader", async () => {
     await loadRoute();
-    const { decodePublishDecisionIslandRef, publishDecisionIslandSubjectKey } = await import(
+    const { decodePublishDecisionIslandRef, publishDecisionIslandSubjectKey, publishItemVersionsKey } = await import(
       "@/lib/lifecycle/lifecycle-card-ref"
     );
     const { REVIEW_ISLAND_CREDENTIAL_QUERY_PARAM, verifyReviewIslandCredential } = await import(
       "@/lib/lifecycle/review-island-credential"
     );
+    const header = { title: "Draft", typeLabel: "Page", objectType: "page", revisionId: "rev-1", facts: [] };
+    readProvenPublishDecisionSubject.mockResolvedValue({ targets: ARTIFACTS_PARKED.surfacedValues.reviewTargets, decided: false });
+    readPinnedTargetHeaders.mockResolvedValue({ complete: true, headers: [header] });
     const row = await artifactsRowOf(await GET(request(RUN_ID)));
     expect(row?.ref).not.toBeNull();
     expect(row?.islandSrc ?? null).not.toBeNull();
     const address = new URL(row!.islandSrc!, "https://app.example");
     expect(address.pathname).toBe("/lifecycle/review-island");
     expect(address.searchParams.get("ref")).toBe(row!.ref);
+    expect(address.searchParams.has("target")).toBe(false);
+    expect(row).toMatchObject({ headers: [header] });
     const sealed = verifyReviewIslandCredential(address.searchParams.get(REVIEW_ISLAND_CREDENTIAL_QUERY_PARAM)!);
     expect(sealed).toMatchObject({
       subject: "publish-decision",
@@ -289,7 +299,11 @@ describe("the artifacts row's widget address", () => {
       orgId: "org-widget",
       jti: "jti-1",
     });
-    expect(decodePublishDecisionIslandRef(row!.ref!)).toEqual({ runId: RUN_ID, decisionId: "d1", input: "reviewTargets" });
+    // cinatra#7468: the ref names the revisions the row stands for.
+    const named = decodePublishDecisionIslandRef(row!.ref!);
+    expect(named?.versions).toEqual(expect.any(String));
+    expect(named).toEqual({ runId: RUN_ID, decisionId: "d1", input: "reviewTargets",
+      versions: publishItemVersionsKey(ARTIFACTS_PARKED.surfacedValues.reviewTargets) });
     // One single-use grant per minted address.
     expect(recordIslandCredentialGrant).toHaveBeenCalledTimes(1);
   });

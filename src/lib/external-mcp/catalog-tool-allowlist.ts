@@ -29,11 +29,10 @@ import "server-only";
 //   - Disallowed `toolName` values return JSON-RPC error code `-32602`
 //     (INVALID_PARAMS per JSON-RPC 2.0 spec) with a structured message.
 
-import { getExternalMcpServerById } from "@/lib/external-mcp-registry";
+import type { ExternalMcpServerRecord } from "@/lib/external-mcp-registry";
 
 export type ExecuteToolProxyRequest = {
-  /** External MCP server row id (e.g. "twenty-apple-workspace") */
-  serverId: string;
+  server: Pick<ExternalMcpServerRecord, "label" | "serverUrl" | "allowedCatalogTools">;
   /** JSON-RPC request body from the LLM provider */
   jsonRpc: {
     jsonrpc: "2.0";
@@ -64,14 +63,7 @@ export type ExecuteToolProxyResult =
 export function validateExecuteToolCall(
   request: ExecuteToolProxyRequest,
 ): ExecuteToolProxyResult {
-  const row = getExternalMcpServerById(request.serverId);
-  if (!row) {
-    return {
-      ok: false,
-      code: -32600, // INVALID_REQUEST
-      message: `external MCP server "${request.serverId}" not found`,
-    };
-  }
+  const row = request.server;
 
   // Only intercept tools/call with name=execute_tool. Other native MCP calls
   // (`tools/list`, `initialize`, `get_tool_catalog`, `learn_tools`,

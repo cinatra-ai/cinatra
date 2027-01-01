@@ -25,7 +25,7 @@ const DIGEST2 = "b".repeat(128);
 
 function tuple(over: Partial<AdmittedClientBundleTuple> = {}): AdmittedClientBundleTuple {
   return {
-    packageName: "@cinatra-ai/json-artifact",
+    packageName: "@example/structured-note-artifact",
     slot: "detail",
     digest: DIGEST,
     entry: "client/detail.js",
@@ -49,7 +49,7 @@ describe("digest-pinned immutable URL", () => {
   it("is content-addressed (digest-first) under the serving route base", () => {
     const url = buildDigestPinnedUrl(tuple());
     expect(url.startsWith(`${RENDERER_ASSET_ROUTE_BASE}/${DIGEST}/detail/`)).toBe(true);
-    expect(url).toContain(encodeURIComponent("@cinatra-ai/json-artifact"));
+    expect(url).toContain(encodeURIComponent("@example/structured-note-artifact"));
     expect(url).toContain("client/detail.js");
   });
 
@@ -146,9 +146,9 @@ describe("never-blank floor taxonomy is exhaustive + diagnostics sanitized (AC-5
   });
   it("every floor reason yields a sanitized diagnostic (no raw values)", () => {
     for (const reason of RUNTIME_RENDERER_FLOOR_REASONS) {
-      const d = runtimeRendererFloorDiagnostic("@cinatra-ai/json-artifact", "detail", reason);
+      const d = runtimeRendererFloorDiagnostic("@example/structured-note-artifact", "detail", reason);
       expect(d).toContain(reason);
-      expect(d).toContain("@cinatra-ai/json-artifact");
+      expect(d).toContain("@example/structured-note-artifact");
     }
     expect(RUNTIME_RENDERER_FLOOR_REASONS).toContain("react-peer-incompatible");
     expect(RUNTIME_RENDERER_FLOOR_REASONS).toContain("archived");

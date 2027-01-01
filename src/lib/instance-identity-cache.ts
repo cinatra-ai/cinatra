@@ -19,7 +19,7 @@
 // instance. A single authenticated `/configuration/marketplace` render used to
 // issue TWELVE of them for the SAME row (setup gate, approvals nav sources,
 // verdaccio read-config, the screen itself, the agent-template reads), and
-// `/configuration/extensions` more — so the row's read cost scaled with the
+// `/configuration/extensions/installations` more — so the row's read cost scaled with the
 // number of unrelated features that happen to ask "who is this instance?".
 // That is the "N×(network/Redis) pattern that should be batched or cached" the
 // issue names: under a degraded/slow Postgres each of those twelve blocking

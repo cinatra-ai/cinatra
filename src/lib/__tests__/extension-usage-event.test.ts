@@ -1,8 +1,8 @@
 /**
  * cinatra#5066 — an extension reports a billed call together with its cost
  * through `ctx.telemetry.emitUsage`. The host names the provider, checks the
- * event at the call, and drops and counts a malformed one. A model or Apollo
- * event passes unchecked; a source the SDK does not declare is dropped.
+ * event at the call, and drops and counts a malformed one. A model
+ * event passes unchecked; any other source is dropped.
  *
  * The event leaves the host through the real `createExtensionHostContext`; only
  * the emitter behind it is replaced.
@@ -101,11 +101,11 @@ describe("a well-formed service event", () => {
       if (!ledger.has(idempotencyKey)) ledger.set(idempotencyKey, source);
     };
     for (const raw of ["call-1", `service:${PKG}:call-1`, `${PKG}:call-1`]) {
-      await store({ ...apollo, idempotencyKey: raw });
+      await store({ ...llm, idempotencyKey: raw });
     }
     await store(valid);
     await store(valid);
-    expect([...ledger.values()]).toEqual(["apollo", "apollo", "apollo", "extension-service"]);
+    expect([...ledger.values()]).toEqual(["llm", "llm", "llm", "extension-service"]);
   });
 
   it("may state a zero cost, an unknown cost, the largest cost and no agent", async () => {
@@ -223,7 +223,7 @@ describe("a valid date and amount", () => {
   });
 });
 
-/** One event of each other kind the SDK declares. */
+/** A model event. */
 const llm = {
   source: "llm",
   provider: "openai",
@@ -239,16 +239,6 @@ const llm = {
   cacheCreationInputTokens: 5,
   requestedProvider: "gemini",
   effectiveProvider: "openai",
-  idempotencyKey: "call-1",
-  occurredAt: "2026-12-24T10:00:00.000Z",
-};
-const apollo = {
-  source: "apollo",
-  operation: "people_search",
-  agentLabel: null,
-  requestCount: 1,
-  resultCount: 2,
-  creditsConsumed: 0,
   idempotencyKey: "call-1",
   occurredAt: "2026-12-24T10:00:00.000Z",
 };
@@ -289,15 +279,33 @@ describe("the check cannot be passed by a later change", () => {
   });
 });
 
-describe("a model or Apollo event", () => {
+describe("a model event", () => {
   // red-first-pin: leaves the host with every field, its key byte for byte
   it("leaves the host with every field, its key byte for byte", async () => {
     for (const idempotencyKey of ["call-1", `service:${PKG}:call-1`, "k".repeat(2660), "\u20ac \ud800", 5]) {
-      for (const event of [{ ...llm, idempotencyKey }, { ...apollo, idempotencyKey }]) {
-        const out = await sent(event);
-        for (const [name, value] of Object.entries(event)) expect(out[name]).toBe(value);
-      }
+      const event = { ...llm, idempotencyKey };
+      const out = await sent(event);
+      for (const [name, value] of Object.entries(event)) expect(out[name]).toBe(value);
     }
     expect(drops()).toEqual([]);
+  });
+});
+
+describe("an event kind of one connector, which the SDK still declares", () => {
+  it("does not leave the host and is counted", async () => {
+    const former = {
+      source: "apollo",
+      operation: "people_search",
+      agentLabel: null,
+      requestCount: 1,
+      resultCount: 2,
+      creditsConsumed: 0,
+      idempotencyKey: "call-1",
+      occurredAt: "2026-12-24T10:00:00.000Z",
+    };
+    expect(() => emit(former, "@acme/former-kind-connector")).not.toThrow();
+    await settle();
+    expect(emitted).not.toHaveBeenCalled();
+    expect(drops()).toEqual([{ field: "source", dropped: 1 }]);
   });
 });
