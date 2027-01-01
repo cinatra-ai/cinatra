@@ -433,6 +433,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
   let finalState: string | undefined;
   let failure: { error: unknown } | null = null;
   let notApplied = false;
+  let atStop = false;
   try {
     const task = (await client.sendTask({
       message: resumeMessage,
@@ -444,6 +445,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
       runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: claim.token, claimedGate: gate,
       resumed: { leg, previousLegEnded: claim.previousLegEnded },
       onAnswerNotApplied: () => { notApplied = true; },
+      onStopForHeldCalls: () => { atStop = true; },
     });
     finalState = task.status?.state;
   } catch (error) {
@@ -465,6 +467,12 @@ export async function resumeWayflowUnderPauseClaim(args: {
       status: live?.status ?? "unknown",
       error: "The answer was sent, but the run had moved on before its reply came back, so the reply was not applied.",
     };
+  }
+  if (atStop) {
+    // cinatra#6469: the stop is recorded, or the run ended in its place, or a later try owes the stop: only the run says which.
+    const live = (await readRun())?.status ?? "unknown";
+    if (live !== "pending_approval" && live !== "failed") return { runId: run.id, status: live, ...(settleFailure === null ? {} : { error: `Run resumed, but ${settleFailure}.` }) };
+    finalState = live === "failed" ? "failed" : "input-required";
   }
   return {
     runId: run.id,

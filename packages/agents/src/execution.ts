@@ -633,7 +633,6 @@ import {
   mintRunToken,
   CINATRA_EXECUTION_ATTEMPT_MESSAGE_KEY,
   refusedAnswerReason,
-  gateNodeClaimForm,
   verifyGateNodeClaim,
 } from "@/lib/agent-run-token";
 import { assertNoOpenPublishDecision, holdRunAtPublishGate, recordStopForHeldCalls, recordStopLater, StopNotRecordedError, type UnrecordedStop } from "./publish-decision-actions";
@@ -645,6 +644,7 @@ import {
   encodeLifecycleGateRef,
   encodeScheduleRunRef,
 } from "@/lib/lifecycle/lifecycle-card-ref";
+import { CINATRA_GATE_NODE_METADATA_KEY, namesStopForHeldCalls, rawGateNodeClaim, type HeldCallsStopOutcome } from "./held-calls-stop-answer";
 import { buildWayflowInitialMessagePayload } from "./wayflow-dispatch-payload";
 import { isSendFenceLost, sendFenceTx2Guard, writeFencedContextId, writeFencedHitlGateArtifact } from "./run-send-fence";
 import type { SendFence } from "./run-status";
@@ -827,7 +827,7 @@ export function stripCinatraEndNodeOutputMessages(
 // signed; a reader verifies it with the key before it relies on the node.
 // ---------------------------------------------------------------------------
 
-export const CINATRA_GATE_NODE_METADATA_KEY = "cinatra_gate_node";
+export { CINATRA_GATE_NODE_METADATA_KEY };
 /** The message id prefix of the message the runtime adds to a pause that has no
  *  message of its own to carry the claim (a step that surfaces no value). */
 export const CINATRA_GATE_NODE_CARRIER_PREFIX = "cinatra-gate-node-";
@@ -836,13 +836,6 @@ type GateNodeHistoryMessage = HistoryMessage & { metadata?: unknown };
 
 const lastAgentMessage = (history: ReadonlyArray<GateNodeHistoryMessage>) =>
   history.slice().reverse().find((m) => m?.role === "agent" || m?.role === "assistant");
-
-/** What stands under the claim's key on a message, unread and unchecked. */
-function rawGateNodeClaim(message: GateNodeHistoryMessage | undefined): unknown {
-  const metadata = message?.metadata;
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
-  return (metadata as Record<string, unknown>)[CINATRA_GATE_NODE_METADATA_KEY];
-}
 
 /**
  * Read the pause claim from the LAST agent message of `history`. Answers
@@ -2174,6 +2167,9 @@ export type HandleWayflowTaskStateArgs = {
   onSegmentReceiptNotStored?: () => void;
   /** cinatra#6074: called when the answer was not applied: the run no longer holds this sender's claim. */
   onAnswerNotApplied?: () => void;
+  /** cinatra#6469: called once when the run reports its stop for held calls, in this answer or in the one that follows a waived
+   *  review: what became of it. No caller reads that from the answer it handed over. */
+  onStopForHeldCalls?: (became: HeldCallsStopOutcome) => void;
   /** cinatra#6469: called when the answer to a first dispatch was not applied: a retry has set the run back since it sent. */
   onAnswerFromBeforeRetry?: () => void;
   /**
@@ -2224,6 +2220,10 @@ export type HandleWayflowTaskStateArgs = {
    * is then applied only while no retry has set the run back (bindDispatchAnswer), and every edge below carries it.
    */
   attemptGeneration?: number;
+  /** cinatra#6469: the leg the answer belongs to. Every road that read `run` before that leg began names it here. */
+  leg?: number;
+  /** cinatra#6469: the execution attempt a first dispatch named to the runtime. */
+  attemptId?: string;
 };
 
 /** The anchor version this build vouches for. Copy of
@@ -2489,31 +2489,20 @@ export function runAnswerText(
  * started (its `onLegStarted`). Besides that caller only `handleResumedLegTaskState` below uses
  * this function, for the resume roads that record; every other road calls `handleWayflowTaskState` itself and records nothing. When `leg` is present, the answer is final and the handler
  * RETURNS, this records that the leg ended (`recordExecutionLegEnded`); a throw records nothing.
- * `attemptId` is the execution attempt the dispatch named to the runtime (cinatra#6469): a stop for held calls is signed for it.
+ * A stop for held calls ends no leg (cinatra#6469): the outputs of its finished steps are not stored yet.
  */
-export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { leg?: number; attemptId?: string; mayRecordEnd?: () => boolean }): Promise<void> {
-  // cinatra#6469: the runtime says that the run stands at its stop for held calls. Only a first dispatch names the
-  // generation of its attempt; every other answer goes the way below. The outputs of the finished steps are not stored
-  // here yet, so the leg stays open, as behind any work that is not stored.
-  // The form of the claim decides alone: a task that says h1 on any message of its list or status is recorded as
-  // the stop or ends the run as failed, whatever its state and its other fields are; it is never an ordinary pause. Read is the claim of the last agent message, where the runtime puts it.
-  const { runId, run, fromStatus, task, authority, attemptGeneration } = args;
-  const told = task as { history?: unknown; status?: { message?: unknown } };
-  const history = Array.isArray(told.history) ? told.history as ReadonlyArray<GateNodeHistoryMessage> : [];
-  if (attemptGeneration !== undefined && [...history, told.status?.message as GateNodeHistoryMessage | undefined]
-    .some((message) => gateNodeClaimForm(rawGateNodeClaim(message)) === "h1")) {
-    return recordStopOrTryLater({ runId, attemptId: args.attemptId ?? null, attemptGeneration },
-      () => recordStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, attemptId: args.attemptId, leg: args.leg ?? run.executionLeg ?? 0, authority }));
-  }
+export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { mayRecordEnd?: () => boolean }): Promise<void> {
   let receiptNotStored = false;
   let fromBeforeRetry = false;
+  let atStop = false;
   await handleWayflowTaskState({
     ...args,
+    onStopForHeldCalls: (became) => { atStop = true; args.onStopForHeldCalls?.(became); },
     onSegmentReceiptNotStored: () => { receiptNotStored = true; },
     onAnswerFromBeforeRetry: () => { fromBeforeRetry = true; },
   });
   // cinatra#6469: an answer from before a retry records nothing, the end of its leg included.
-  if (fromBeforeRetry) return;
+  if (fromBeforeRetry || atStop) return;
   // cinatra#5961: work whose valid receipt could not be written cannot be claimed by its repair, so this leg did not
   // end with nothing: no end is recorded, and the repair stays open. A receipt that is not valid proves no work and
   // never will, so it does not keep the leg open.
@@ -2553,8 +2542,8 @@ export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs
       ...handlerArgs,
       // cinatra#5983: the caller learns it too (the resume tool answers with the run's real outcome).
       onAnswerNotApplied: () => { notApplied = true; args.onAnswerNotApplied?.(); },
-      leg: resumed.previousLegEnded ? resumed.leg : undefined,
-      mayRecordEnd: () => !notApplied,
+      leg: resumed.leg,
+      mayRecordEnd: () => resumed.previousLegEnded && !notApplied,
     });
   } catch (err) {
     // cinatra#5983: a fenced write of this answer found the run no longer holding this sender's token (it logged what
@@ -2565,7 +2554,37 @@ export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs
   }
 }
 
+/**
+ * cinatra#6469: the one place that reads a stop for held calls, for every road that hands over an answer. The stop is recorded
+ * for the leg and the attempt the answer belongs to, or the run ends as failed; it is never an ordinary pause. Read is the
+ * claim of the last agent message, where the runtime puts it. The caller is told what became of the stop (`onStopForHeldCalls`).
+ */
+async function handleStopForHeldCalls(args: HandleWayflowTaskStateArgs): Promise<void> {
+  const { runId, run, fromStatus, task, authority } = args;
+  const history = Array.isArray(task.history) ? task.history as ReadonlyArray<GateNodeHistoryMessage> : [];
+  // A record read before its leg began carries the number of the leg before, and a stop of that leg would count as late.
+  const leg = args.leg ?? (run.status === "running" ? run.executionLeg ?? 0 : null);
+  // A first dispatch made its attempt itself: when it names none, none was sent. A resume sent the one it claimed or read.
+  const attemptId = args.attemptGeneration !== undefined ? args.attemptId ?? null : args.claimedGate?.executionAttemptId ?? run.executionAttemptId ?? null;
+  const attemptGeneration = args.attemptGeneration ?? run.resetGeneration ?? 0;
+  let became = "recorded" as HeldCallsStopOutcome;
+  try {
+    await recordStopOrTryLater({ runId, attemptId, attemptGeneration },
+      () => recordStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, attemptId, leg, authority, onNotRecorded: (instead) => { became = instead; } }));
+  } catch (err) {
+    if (!(err instanceof ProducedReviewHoldUnpersistedError && err.delivered)) throw err;
+    args.onStopForHeldCalls?.("owed");
+    // A later try is queued and owes the stop. The worker that dispatched the run has to know; a resume is over here: to its
+    // sender the message was sent and answered, and a send that counts as failed would have the run ended before that try.
+    if (args.attemptGeneration !== undefined) throw err;
+    return;
+  }
+  args.onStopForHeldCalls?.(became);
+  if (became === "late") args.onAnswerNotApplied?.();
+}
+
 export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): Promise<void> {
+  if (namesStopForHeldCalls(args.task)) return handleStopForHeldCalls(args);
   const { runId, run, fromStatus, task, authority, pauseClaimToken, claimedGate, attemptGeneration } = args;
   const taskState = task.status?.state;
 

@@ -751,10 +751,12 @@ async function deliverWayflowResume(
     // intent row was written).
     let notApplied = false;
     let receiptNotStored = false;
+    let atStop = false;
     await handleWayflowTaskState({
-      runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: pause.token, claimedGate: gate,
+      runId: run.id, run, fromStatus: "running", task, authority, pauseClaimToken: pause.token, claimedGate: gate, leg,
       onAnswerNotApplied: () => { notApplied = true; },
       onSegmentReceiptNotStored: () => { receiptNotStored = true; },
+      onStopForHeldCalls: () => { atStop = true; },
     });
     if ((await settle()) !== null) return "retryable";
     const outcome = await finishDelivery(gateId, leaseToken, run.id, `DELIVERED ${kind} resume (resultState=${task.status?.state})`);
@@ -767,6 +769,7 @@ async function deliverWayflowResume(
     // (a replay may overlap its handler), a replay, and a re-send record nothing.
     if (
       outcome === "delivered" && leg !== undefined && pause.previousLegEnded === true && !notApplied && !receiptNotStored
+      && !atStop // cinatra#6469: a stop ends no leg
     ) {
       const { taskStateEndsExecutionLeg } = await import("./run-status");
       if (taskStateEndsExecutionLeg(task.status?.state)) {
@@ -961,7 +964,8 @@ async function putClaimedRunBack(
  *   any other state                   nothing of this gate to put back: dead-letter
  * After a replay, whether it returned or threw, the intent closes only when the
  * run left `running` or another driver's entry into `running` cleared the mark.
- * A run still `running` with the mark set is put back from that second read (a
+ * A run whose recorded stop for held calls is left to a later try (cinatra#6469) is not put back: its intent closes too.
+ * Any other run still `running` with the mark set is put back from that second read (a
  * replay can bind the run to the returned task before it throws), then the
  * intent is dead-lettered. A run with no gate task is never replayed: it is put
  * back on the mark alone. A release that moved nothing is read again: a run
@@ -988,6 +992,8 @@ async function settleExhaustedResumeClaim(
   let why: string;
   if (run && run.status === "running" && claim.runClaimed) {
     let replayed: string | null = null;
+    // cinatra#6469: a later try writes the stop, or the end of the run in its place: the run is not put back.
+    let stopOwed = false;
     let current: AgentRunRecord = run;
     if (claim.result !== null && run.a2aTaskId) {
       // The last claim sent and recorded, then died before its handler moved the
@@ -1000,6 +1006,7 @@ async function settleExhaustedResumeClaim(
         await handleWayflowTaskState({
           runId: run.id, run, fromStatus: "running", task: claim.result as HandlerTask,
           authority: mintAgentRunExecutionAuthority(run.orgId), claimedGate: replayGate,
+          onStopForHeldCalls: (became) => { stopOwed = became === "owed"; },
         });
         replayed = "its recorded task was replayed";
       } catch (err: unknown) {
@@ -1007,11 +1014,11 @@ async function settleExhaustedResumeClaim(
       }
       const after = await readAgain();
       if (after === null) return "lease-lost";
-      if (!after.held || !after.run) {
+      if (!after.held || !after.run || stopOwed) {
         const marked = await markResumeIntentDelivered(gateId, leaseToken);
         console.warn(
           `[artifact-review-resume] gate=${gateId} run=${intent.runId} used its attempts after its resume was recorded: ` +
-            `${replayed}; the run left running or another driver holds it; marked ${marked ? "done" : "LEASE-LOST"}`,
+            `${replayed}; the run left running, or another driver or a later try holds it; marked ${marked ? "done" : "LEASE-LOST"}`,
         );
         return marked ? "delivered" : "lease-lost";
       }

@@ -375,9 +375,10 @@ export async function resumeStoppedOrchestratorAction(
   // row's, so a binding held by any other attempt is refused. A failure here
   // commits nothing and sends nothing; a run still `queued` is put back to `stopped`.
   const attemptId = randomUUID();
+  let leg: number | undefined; // cinatra#6469: the leg this edge starts
   try {
     await transitionRunStatus(runId, "queued", "running", {
-      dispatch: { attemptId, carryBoundStepToolPolicy: true },
+      dispatch: { attemptId, carryBoundStepToolPolicy: true }, onLegStarted: (n: number) => { leg = n; },
     }, authority);
   } catch (err) {
     await transitionRunStatus(runId, "queued", "stopped", undefined, authority).catch(() => undefined);
@@ -454,7 +455,7 @@ export async function resumeStoppedOrchestratorAction(
     const task = await awaitContinueTaskOutcome(answered, client, run.a2aContextId, deadline);
     const { handleWayflowTaskState } = await import("./execution");
     await handleWayflowTaskState({
-      runId, run: started, fromStatus: "running", task, authority,
+      runId, run: started, fromStatus: "running", task, authority, leg,
       claimedGate: { a2aTaskId: started.a2aTaskId ?? null, executionAttemptId: attemptId },
       onAnswerNotApplied: () => { applied = false; },
     });

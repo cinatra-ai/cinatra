@@ -102,7 +102,7 @@ const taskOf = (run: Seeded) => `task-${run.runId}`;
 
 /** `attempt`: the one the runtime signs, null for a signature over no attempt. `sent`: the attempt the dispatch named, in place of the run's.
  *  `resumed`: the answer belongs to no first dispatch. `says`: the attestation in place of the one the runtime signs. `bent`: what is done to the whole answer. */
-type Stop = { resumed?: boolean; /** The count of retries at the dispatch, in place of the run's. */ retries?: number; /** The run as its dispatch read it. */ row?: AgentRunRecord; leg?: number; key?: string; step?: string; task?: string; context?: string; attempt?: string | null; sent?: string; says?: string; state?: string; bent?: (task: Report, run: Seeded) => void };
+type Stop = { resumed?: boolean; /** The count of retries at the dispatch, in place of the run's. */ retries?: number; /** The run as its dispatch read it. */ row?: AgentRunRecord; leg?: number; key?: string; step?: string; task?: string; context?: string; attempt?: string | null; sent?: string; says?: string; state?: string; bent?: (task: Report, run: Seeded) => void; /** What the handler tells its caller of the stop. */ became?: string[] };
 /** The answer of the runtime, for a test that takes a part of it away or changes it. */
 type Report = { id?: unknown; contextId?: unknown; status: { state?: string; message?: unknown }; history?: Array<{ role?: string; parts: unknown[]; metadata?: Record<string, unknown> & { cinatra_gate_node?: unknown } }> };
 
@@ -128,7 +128,7 @@ async function stopAfterStep(run: Seeded, over: Stop = {}): Promise<void> {
     runId: run.runId, authority: AUTHORITY, fromStatus: "running", leg: "leg" in over ? over.leg : 1, attemptGeneration: over.resumed ? undefined : retries,
     attemptId: "sent" in over ? over.sent : over.retries === undefined ? run.attemptId : run.first,
     run: { ...(over.row ?? (await store.readAgentRunById(run.runId))!), resetGeneration: retries },
-    task: report as never,
+    task: report as never, onStopForHeldCalls: (became) => { over.became?.push(became); },
   });
 }
 
@@ -671,11 +671,10 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     await refused(wrong, { says: "h1:" }, UNVERIFIED);
   });
 
-  it("an answer with the claim of the stop that names no count of retries, as no answer but a first dispatch's does, is no stop yet: it goes the ordinary way, with no decision", async () => {
+  it("the answer to a resume, which names no count of retries, records the stop as the answer to a first dispatch does", async () => {
     const run = await seedRun();
-    await leaveCall(run);
-    await stopAfterStep(run, { resumed: true });
-    expect([(await runRow(run))?.status, await decisionsOf(run)]).toEqual(["pending_approval", []]);
+    const id = await leaveCall(run);
+    await recorded(run, { resumed: true }, [id]);
   });
 
   it("the decision that is written last is the newest, also when the transaction of the stop began before the other decision", async () => {
@@ -996,19 +995,32 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     expect(waitsTold(run)).toHaveLength(1);
     const read = vi.spyOn(decisions, "stopStandsRecorded");
     await later(job);
-    expect([await Promise.all(read.mock.results.map((result) => result.value)), waitsTold(run).length]).toEqual([[false], 1]);
+    expect([await Promise.all(read.mock.results.map((result) => result.value)), waitsTold(run).length]).toEqual([[null], 1]);
   });
-  it("a stop stands recorded only while the run waits and its own decision is open", async () => {
+  it("a stop of its own is told apart: the run waits at it, it is answered or left, or it was never recorded", async () => {
     const run = await seedRun();
     await waits(run);
     const ids = (await decisionsOf(run)).map((decision) => decision.id as string);
     const stands = (of = ids) => decisions.stopStandsRecorded(run.runId, of);
-    expect([ids.length, await stands(), await stands(["another-decision"])]).toEqual([1, true, false]);
+    expect([ids.length, await stands(), await stands(["another-decision"])]).toEqual([1, "waits", null]);
     await setRun(run, "status = 'running'");
-    expect(await stands()).toBe(false);
+    expect(await stands()).toBe("left");
     await setRun(run, "status = 'pending_approval'");
     await admin.query(`UPDATE ${T("agent_run_publish_decisions")} SET status = 'released', decided_by = $2, decided_at = now() WHERE run_id = $1`, [run.runId, USER]);
-    expect(await stands()).toBe(false);
+    expect(await stands()).toBe("left");
+  });
+  it.each<[string, string[], (run: Seeded) => Promise<unknown>, Stop]>([
+    ["is recorded", ["recorded"], async () => {}, {}],
+    ["cannot be verified", ["failed"], async () => {}, { says: "h1:" }],
+    ["cannot be verified and the work of the run needs a review first", ["failed"], producedJustNow, { says: "h1:" }],
+    ["was recorded by another report", ["late"], async (run) => { await stopAfterStep(run); }, {}],
+  ])("the handler says what became of a stop that %s", async (_what, told, before, over) => {
+    const run = await seedRun();
+    await leaveCall(run);
+    await before(run);
+    const became: string[] = [];
+    await stopAfterStep(run, { ...over, became });
+    expect(became).toEqual(told);
   });
   it.each<[string, (run: Seeded) => Promise<unknown>, number]>([
     ["another report records the stop before the second try: only that one tells it", stopAfterStep, 1],
@@ -1019,7 +1031,10 @@ describe.skipIf(!HAS_DB)("the stop the runtime reports for calls left to a perso
     const writes = writesEnd(told ? "taken back" : "made, and not confirmed");
     const between: Array<Promise<unknown>> = [];
     vi.spyOn(console, "warn").mockImplementation((text: unknown) => { if (String(text).includes("could not be written, attempt 1")) between.push(goOn(run)); });
-    await stopAfterStep(run);
+    const became: string[] = [];
+    await stopAfterStep(run, { became });
+    // A decision of its own that was answered meanwhile was recorded; one that was taken back never was.
+    expect(became).toEqual([told ? "late" : "recorded"]);
     expect([between.length, writes.mock.calls.length > 1]).toEqual([1, true]);
     await between[0];
     expect(waitsTold(run)).toHaveLength(told);
