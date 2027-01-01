@@ -97,8 +97,7 @@ describe("the markings of core's lifecycle, assistant, mention, trigger and sing
     });
   });
 
-  // The blog registry registered no tool and left core with its stubs (cinatra#4862).
-  it("core has no blog tool registry to mark", () => {
+  it("the blog tool registry file is gone (cinatra#4862)", () => {
     expect(existsSync(new URL("../blog/mcp/registry.ts", import.meta.url))).toBe(false);
   });
 

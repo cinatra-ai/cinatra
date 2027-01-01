@@ -273,8 +273,8 @@ describe("artifact-edit-text writes through the generic object update", () => {
   });
 });
 
-describe("core declares no primitive of a content domain (cinatra#4862)", () => {
-  it("a tile that names the removed blog alias is refused before any artifact is created", async () => {
+describe("a tile that names the removed blog alias (cinatra#4862)", () => {
+  it("is refused before any artifact is created or saved", async () => {
     h.row = {
       ...h.row,
       data: { heading: "Kept", postArtifactId: "art-current", postRepresentationRevisionId: "rev-current" },

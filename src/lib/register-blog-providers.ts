@@ -3,12 +3,12 @@ import "server-only";
 // ---------------------------------------------------------------------------
 // Host-side blog ROUTING service and the SDK blog provider slot.
 //
-// Core holds no blog code (cinatra#4864). This module stays only as long as the
-// pinned blog connector asks for it, and goes with cinatra#4864:
+// The blog code under src/lib/blog and the blog project store are gone
+// (cinatra#4864). This module stays only as long as the pinned blog connector
+// asks for it, and goes with cinatra#4864:
 //
 //   - its `register(ctx)` refuses to activate unless the host publishes the
-//     `@cinatra-ai/host:blog-routing` service. The service is published empty:
-//     core has no blog project store.
+//     `@cinatra-ai/host:blog-routing` service. The service is published empty.
 //
 // This module also keeps the SDK blog provider slot bound, routing a site
 // connector's `registerBlogConnectorViaProvider(...)` into the generic

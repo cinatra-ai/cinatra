@@ -86,7 +86,7 @@ describe("actor-context consumers use the leaf subpath, not the bare barrel", ()
     { file: "packages/agents/src/mcp/agent-tools-registry.ts", symbol: "getActorContext" },
   ];
 
-  it("the blog store left this list with the module (cinatra#4864)", () => {
+  it("the file src/lib/blog/store.ts is gone (cinatra#4864)", () => {
     expect(existsSync(path.join(REPO_ROOT, "src/lib/blog/store.ts"))).toBe(false);
   });
 

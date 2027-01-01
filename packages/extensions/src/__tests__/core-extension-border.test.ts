@@ -392,7 +392,7 @@ describe("core/extension border — the repository itself", () => {
     }
   });
 
-  it("records the blog domain no longer: the folder left core (cinatra#4864)", () => {
+  it('the folder src/lib/blog is gone and no recorded key contains "src/lib/blog" (cinatra#4864)', () => {
     expect(existsSync(path.join(REPO_ROOT, "src/lib/blog"))).toBe(false);
     expect([...gate.readBaseline(BASELINE_PATH).keys].join("\n")).not.toContain("src/lib/blog");
   });

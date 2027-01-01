@@ -36,8 +36,8 @@ would lose the contract.
 Where the code holds it today:
 
 - The chooser is `chooseCapabilityProvider` in `src/lib/pm-work-store-selection.ts`. The social
-  media system (`src/lib/social-media-system-provider.ts`), the email system facade
-  (`src/lib/email-transport-provider.ts`) and the CRM pointer writer
+  media system (`src/lib/social-media-system-provider.ts`; its resolver has no caller outside
+  tests) and the CRM pointer writer
   (`src/lib/crm-integration-providers.ts`) resolve their provider through it. Platform mail
   chooses per purpose in `src/lib/email-system.ts`: the assigned provider if it is connected and
   can send system mail; with no assignment, the only such provider. An assignment that is not
@@ -46,8 +46,9 @@ Where the code holds it today:
 - An extension asks the host for the choice with `ctx.capabilities.resolveChosenProvider(capability)`
   (optional port method, SDK ABI 2.6.0, implemented in `src/lib/extension-host-context.ts`). The
   CRM connector's facade uses it and holds no vendor id at the commit the lock pins.
-- `src/lib/__tests__/made-up-extension-border-proof.test.ts` tests the social media and
-  email systems with a made-up second provider each. None is on its expected-failure list.
+- `src/lib/__tests__/made-up-extension-border-proof.test.ts` has one point for the social
+  media system and one for the email system, each with a made-up second provider. Neither
+  point is on its expected-failure list.
 - No check of the core/extension border enumerates families: the word list that found family
   modules was removed (cinatra#5060), and the application border floor no longer holds them. The
   check of the SDK's public surface (`scripts/audit/sdk-public-surface-ban.mjs`) still lists

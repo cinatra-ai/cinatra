@@ -59,13 +59,12 @@ export function setCapabilityProviderChoice(capability: string, packageName: str
 }
 
 /**
- * Choose the provider impl for a capability (cinatra#4850, the owner's rule,
- * the same as the platform mail chooser): the configured choice when it names
- * a registered eligible provider, else the only registered eligible provider,
- * else null. Several eligible providers and no valid choice is null, the same
- * result as no provider at all: the first registered provider never wins by
- * order. Never throws for a missing, stale or unreadable choice (a stale or
- * unreadable choice counts as no choice).
+ * Choose the provider impl for a capability (cinatra#4850): the configured
+ * choice when it names a registered eligible provider, else the only registered
+ * eligible provider, else null. Several eligible providers and no valid choice
+ * is null, the same result as no provider at all: the first registered provider
+ * never wins by order. Never throws for a missing, stale or unreadable choice
+ * (a stale or unreadable choice counts as no choice).
  */
 export function chooseCapabilityProvider<T>(
   capability: string,

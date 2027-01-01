@@ -53,7 +53,7 @@
 //                                   second eligible provider, and platform mail (`sendPlatformEmail`,
 //                                   src/lib/email-system.ts) goes only to the provider the stored choice names
 //   family.social-media-system / email-system   pass (cinatra#4850): with two
-//                                   providers and no choice the product returns
+//                                   providers and no choice the point's lookup returns
 //                                   none; the choice (`setCapabilityProviderChoice`)
 //                                   of the made-up provider makes it the one returned
 //   family.llm-provider-adapter     expected failure, cinatra#5116 (the admin grant)
@@ -4550,14 +4550,14 @@ it("core exports no CRM list reader for extensions", async () => {
   expect(Object.keys(providers)).not.toContain("resolveCrmListReader");
 });
 
-describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
-  it("the transport provider module is gone, so that point asks the generic chooser", () => {
+describe("the old email transport provider module (cinatra#4860)", () => {
+  it("the file src/lib/email-transport-provider.ts is gone", () => {
     expect(existsSync(path.join(REPO_ROOT, "src/lib/email-transport-provider.ts"))).toBe(false);
   });
 });
 
-describe("core keeps no blog-system reader of its own (cinatra#4864)", () => {
-  it("the blog provider module is gone, so core has no blog-system point to prove", () => {
+describe("the old blog provider module (cinatra#4864)", () => {
+  it("the file src/lib/blog-system-provider.ts is gone", () => {
     expect(existsSync(path.join(REPO_ROOT, "src/lib/blog-system-provider.ts"))).toBe(false);
   });
 });

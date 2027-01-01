@@ -73,9 +73,9 @@ describe("OBJECT_TYPE_FAMILY locked set", () => {
   });
 
   it("maps every asset type to the asset family", () => {
-    // The asset family is the agent-memory concept type (cinatra#1376 —
-    // content category, asset UI-family). Core locks no type of a content
-    // domain here (cinatra#4864).
+    // The asset family of the locked set has one id, the agent-memory concept
+    // type (cinatra#1376 — content category, asset UI-family). The three blog
+    // ids are not in it (cinatra#4864).
     expect(objectTypeIdsForFamily("asset")).toEqual(["@cinatra-ai/memory:concept"]);
   });
 

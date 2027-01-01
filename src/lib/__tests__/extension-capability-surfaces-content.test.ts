@@ -1,9 +1,7 @@
 // Lazy/guarded host-access cutover — the Content cluster's
-// capability resolution surfaces (social-media-system, email-system). The host
-// names no connector package; the social media surface resolves the connector
-// facade through the capability registry at call time and DEGRADES per feature
-// when no provider is registered. The blog-system family has no reader in core
-// (cinatra#4864).
+// capability resolution surfaces. The cases below call the social media resolver
+// and the provider choice store. For the blog and email systems they only check
+// that old files are gone.
 
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -54,8 +52,8 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-describe("blog-system resolution (cinatra#4864)", () => {
-  it("has no reader of its own in core: the provider module and the blog store went", () => {
+describe("the old blog files (cinatra#4864)", () => {
+  it("the blog provider module, the blog project store and the blog folder are gone", () => {
     expect(existsSync(path.resolve(__dirname, "../blog-system-provider.ts"))).toBe(false);
     expect(existsSync(path.resolve(__dirname, "../blog-project-store.ts"))).toBe(false);
     expect(existsSync(path.resolve(__dirname, "../blog"))).toBe(false);
@@ -92,12 +90,11 @@ describe("social-media-system resolution", () => {
   });
 });
 
-// cinatra#4850: a configured provider choice for a single-provider family. The
-// owner's rule, the same as the platform mail chooser: a choice that names a
+// cinatra#4850: a configured provider choice, here for the social media system.
+// The cases, all with providers of the right shape: a choice that names a
 // registered provider wins; otherwise the only registered provider; otherwise
-// (none, or several and no valid choice) null, the existing "no provider"
-// result. The first registered provider never wins by order. Made-up provider
-// names: the choice must work for a provider of ANY name.
+// (none, or several and no valid choice) null. With two providers and no choice,
+// the order does not pick one. The provider names are made up.
 function socialImpl(tag: string) {
   return {
     publishPost: vi.fn(async () => ({
@@ -189,8 +186,8 @@ describe("capability provider choice (social-media-system)", () => {
   });
 });
 
-describe("email-system resolution (cinatra#4860)", () => {
-  it("has no reader of its own in core: the transport provider module went with the campaign send", () => {
+describe("the old email transport provider module (cinatra#4860)", () => {
+  it("the file src/lib/email-transport-provider.ts is gone", () => {
     expect(existsSync(path.resolve(__dirname, "../email-transport-provider.ts"))).toBe(false);
   });
 });
