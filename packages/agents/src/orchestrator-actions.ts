@@ -44,7 +44,6 @@ import {
   publishHoldFault,
 } from "./publish-decision-actions";
 import { mintResumeRunTokenMetadata } from "./wayflow-run-token-carrier";
-import { refusedAnswerReasonOfTask } from "@/lib/agent-run-token";
 import {
   WAYFLOW_A2A_TIMEOUT_MS,
   createWayflowFetch,
@@ -197,6 +196,7 @@ export async function revalidateOrchestratorStatusAction(
  *   - "publish_decision_required" — the run waits or ended at a publish decision
  *   - "publish_review_not_approved" — the run's publish gate stopped it for want of an approved review (cinatra#4762)
  *   - "race condition — run status changed"
+ *   - the reason the run failed with, when the resumed task ended it as failed (cinatra#6469)
  *   - "resume failed"
  */
 /** The text a resume after a stop sends into the run's context. */
@@ -388,10 +388,21 @@ export async function resumeStoppedOrchestratorAction(
     return { ok: false, error: "resume failed" };
   }
 
-  // cinatra#5989: what the runtime answered. This road does not hand its answer to the handler, so it reads the one
-  // answer it must act on itself: a refusal of a conversation the runtime no longer has.
-  let answered: unknown;
+  // cinatra#6469: the log gets the start now, because the send lasts as long as the flow works. Every end of this attempt
+  // follows it there, so a run that stands stopped when nothing was sent gets its end again.
+  const announce = (event: Record<string, unknown>) => Promise.resolve(
+    publishAgUiEvent(runId, { threadId: runId, runId, timestamp: Date.now(), ...event } as never),
+  ).catch(() => undefined);
+  await announce({ type: "RUN_STARTED" });
+
+  // What the runtime answered. The send waits for the task's end or its next pause.
+  let answered: Awaited<ReturnType<typeof client.sendTask>>;
+  const deadline = Date.now() + WAYFLOW_A2A_TIMEOUT_MS;
+  // cinatra#6469: the run as this resume started it. Its task is read only now: the first send of a run that was stopped
+  // while a step worked can name its task until the edge above. A task that comes later belongs to an answer the run took.
+  let started: NonNullable<Awaited<ReturnType<typeof readAgentRunById>>>;
   try {
+    started = (await readAgentRunById(runId)) ?? claimedRun;
     // #1193 resume carrier: mint this leg's per-run credential and persist its
     // hash BEFORE the blocking sendTask (dispatch's race-free ordering), then
     // carry the RAW token in the A2A message METADATA. Without it the resumed
@@ -425,63 +436,36 @@ export async function resumeStoppedOrchestratorAction(
       }
       console.error("[resumeStoppedOrchestratorAction] compensation revert failed for run", runId, revertErr);
     });
+    const left = await readAgentRunById(runId).catch(() => null);
+    if (left?.status === "stopped") await announce({ type: "RUN_FINISHED", status: "stopped" });
     console.error("[resumeStoppedOrchestratorAction] WayFlow A2A resume failed for run", runId, err);
     return { ok: false, error: "resume failed" };
   }
 
-  // cinatra#5989: the runtime refused this resume because it has no conversation for the run's context (it restarted,
-  // or the agent was installed again, while the run was stopped): nothing ran. The run ends failed with the plain
-  // reason a person reads on its failed card, from the state this road put it in (running, under the attempt it
-  // claimed: running -> failed is a legal edge), and no start is announced. Failed, not stopped: a stopped run's
-  // Resume would only send into the forgotten conversation again. cinatra#6469: a step that ran after this resume and
-  // left a call that waits ends the run here the same way, with its own reason.
-  const refused = refusedAnswerReasonOfTask(answered);
-  let waitsForReview = false;
-  if (refused !== null) {
-    // The question every road asks before it ends a run: an open review of something the run filed comes first. The run
-    // then waits for it, and the decision ends the run with this reason. For the person who resumed it, it went on.
-    const { holdRunForProducedReview, isUnpersistedHold } = await import("./run-produced-review-hold");
-    const hold = await holdRunForProducedReview(
-      { runId, orgId: run.orgId, fromStatus: "running", stepResults: [], withheld: { status: "failed", error: refused }, runningAttempt: attemptId },
-      authority,
-    );
-    if (isUnpersistedHold(hold)) console.error("[resumeStoppedOrchestratorAction] the wait for a review could not be recorded for run", runId);
-    if (isUnpersistedHold(hold) || (hold.held && hold.reason === "stale-from-status")) return { ok: false, error: refused };
-    waitsForReview = hold.held;
-  }
-  if (refused !== null && !waitsForReview) {
-    let ended = true;
-    await transitionRunStatus(runId, "running", "failed", { error: refused, runningAttempt: attemptId }, authority).catch((endErr) => {
-      ended = false;
-      if (endErr instanceof RunTransitionError && endErr.code === "stale_from_status") {
-        console.warn(`[resumeStoppedOrchestratorAction] refusal not recorded for ${runId}: status or attempt already advanced`);
-        return;
-      }
-      console.error("[resumeStoppedOrchestratorAction] refusal could not be recorded for run", runId, endErr);
+  // cinatra#6469: the answer goes to the one handler every road uses, from the state this road put the run in, bound to
+  // the attempt it claimed and to the task the run had before. So the run ends, pauses at its next question or completes
+  // as after any other answer; a run stopped and resumed again meanwhile takes nothing from it. A refusal of a
+  // conversation the runtime no longer has (cinatra#5989) ends the run failed there too, with the plain reason a person
+  // reads on its failed card. The leg's end is not recorded: a step the stop interrupted may still be writing.
+  let applied = true;
+  try {
+    // The handler takes a state it does not know for the end, so the identity and the state are confirmed first.
+    const { awaitContinueTaskOutcome } = await import("./review-task-actions");
+    const task = await awaitContinueTaskOutcome(answered, client, run.a2aContextId, deadline);
+    const { handleWayflowTaskState } = await import("./execution");
+    await handleWayflowTaskState({
+      runId, run: started, fromStatus: "running", task, authority,
+      claimedGate: { a2aTaskId: started.a2aTaskId ?? null, executionAttemptId: attemptId },
+      onAnswerNotApplied: () => { applied = false; },
     });
-    if (ended) {
-      await Promise.resolve(
-        publishAgUiEvent(runId, { type: "RUN_ERROR", threadId: runId, runId, message: refused, timestamp: Date.now() } as never),
-      ).catch(() => undefined);
-      revalidatePath(`/agents/[agentId]/[instanceId]/run`, "page");
-    }
-    return { ok: false, error: refused };
+  } catch (err) {
+    // The runtime has the message: the run is not put back, as after any answer that could not be written.
+    console.error("[resumeStoppedOrchestratorAction] the answer could not be applied to run", runId, err);
+    return { ok: false, error: "resume failed" };
   }
-
-  // Publish RUN_STARTED so SSE-bound UI (useAgUiRunStream) flips status from
-  // "stopped" back to "running". Without this the orchestrator-stepper-panel
-  // keeps rendering the paused SpinnerCard forever after Resume — DB row
-  // changes but the stream never sees a terminal/start frame. Mirrors the
-  // RUN_STARTED emit in execution.ts.
-  await Promise.resolve(
-    publishAgUiEvent(runId, {
-      type: "RUN_STARTED",
-      threadId: runId,
-      runId,
-      timestamp: Date.now(),
-    } as never),
-  ).catch(() => undefined);
-
+  if (!applied) return { ok: false, error: "race condition — run status changed" };
   revalidatePath(`/agents/[agentId]/[instanceId]/run`, "page");
+  const now = await readAgentRunById(runId).catch(() => null);
+  if (now?.status === "failed" && now.executionAttemptId === attemptId) return { ok: false, error: now.error ?? "resume failed" };
   return { ok: true };
 }

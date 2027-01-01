@@ -69,6 +69,8 @@ function files(licensed: boolean) {
   mkdirSync(storeDir);
   cpSync(good, storeDir, { recursive: true });
   const manifest = JSON.parse(readFileSync(join(good, "package.json"), "utf8")) as Record<string, unknown>;
+  // With a `files` list the package says what it publishes, so no rule asks for one.
+  manifest.files = ["skills"];
   if (!licensed) delete manifest.license;
   writeFileSync(join(storeDir, "package.json"), JSON.stringify(manifest));
 }
