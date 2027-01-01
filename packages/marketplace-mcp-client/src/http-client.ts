@@ -59,6 +59,7 @@ import type {
   MarketplaceExtensionSubmissionListAdminInput,
   MarketplaceExtensionSubmissionListAdminOutput,
   MarketplaceExtensionSubmissionListSelfOutput,
+  MarketplaceRefusedAttempt,
   MarketplaceExtensionSubmissionPromotionRetryInput,
   MarketplaceExtensionSubmissionPromotionRetryOutput,
   MarketplaceExtensionSubmissionRejectInput,
@@ -593,6 +594,30 @@ export function classifyMarketplaceFailure(err: unknown): MarketplaceFailureOrig
     return "peer-response";
   }
   return "indeterminate";
+}
+
+/**
+ * The vendor's list with each refused attempt cut to what was sent and when;
+ * the marketplace's words about the refusal go no further than here. A list of
+ * attempts that is none stays one that is none.
+ */
+function withoutRefusalReasons(
+  answer: MarketplaceExtensionSubmissionListSelfOutput,
+): MarketplaceExtensionSubmissionListSelfOutput {
+  const attempts: unknown = (answer as { attempts?: unknown } | null | undefined)?.attempts;
+  if (attempts === undefined) return answer;
+  return {
+    ...answer,
+    attempts: (Array.isArray(attempts)
+      ? attempts.map((attempt: Partial<MarketplaceRefusedAttempt> | null) => ({
+          namespace: attempt?.namespace,
+          extension_name: attempt?.extension_name,
+          version: attempt?.version,
+          status: attempt?.status,
+          submitted_at: attempt?.submitted_at,
+        }))
+      : null) as MarketplaceRefusedAttempt[],
+  };
 }
 
 /**
@@ -1203,11 +1228,13 @@ export function createHttpMarketplaceMcpClient(
         input as unknown as Record<string, unknown>,
         opts,
       ),
-    extensionSubmissionListSelf: (input) =>
-      callMarketplaceTool<MarketplaceExtensionSubmissionListSelfOutput>(
-        "extension_submission_list_self",
-        input ?? {},
-        opts,
+    extensionSubmissionListSelf: async (input) =>
+      withoutRefusalReasons(
+        await callMarketplaceTool<MarketplaceExtensionSubmissionListSelfOutput>(
+          "extension_submission_list_self",
+          input ?? {},
+          opts,
+        ),
       ),
     extensionSubmissionListAdmin: (input: MarketplaceExtensionSubmissionListAdminInput = {}) =>
       callMarketplaceTool<MarketplaceExtensionSubmissionListAdminOutput>(

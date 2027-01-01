@@ -26,7 +26,6 @@ import {
   resolveDefaultOrgId,
   diffSnapshots,
   createAgentTemplateVersionIfChanged,
-  rollbackAgentTemplateToVersion,
   bulkStopAgentRuns,
   readStoppableRunIdsByTemplate,
   readAgentTemplateByPackageName,
@@ -2448,11 +2447,11 @@ async function handleAgentBuilderVersionGet(
 async function handleAgentBuilderVersionRollback(
   req: PrimitiveRequest<{ templateId: string; targetVersionId: string }>,
 ): Promise<unknown> {
-  const result = await rollbackAgentTemplateToVersion(
-    req.input.templateId,
-    req.input.targetVersionId,
-    req.actor?.userId ?? null,
-);
+  // The decision and the change are one transaction.
+  const { rollbackAgentAsCaller } = await import("../agent-change");
+  const result = await rollbackAgentAsCaller(
+    req.actor as PrimitiveActorContext, req.input.templateId, req.input.targetVersionId);
+  if ("error" in result) return result;
   void logAuditEvent({
     actorPrincipalId: req.actor?.userId,
     actorPrincipalType: (req.actor?.actorType as AuditEventInput["actorPrincipalType"]) ?? "human",

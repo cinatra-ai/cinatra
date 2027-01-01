@@ -91,6 +91,12 @@ primitives (create / update / delete / list) below — the dedicated
 `/projects/[projectId]/agents` route that used to manage them was removed in
 the #707 projects-detail cleanup, but the kernel primitives are unchanged.
 
+Create and update follow the access setting of the agent as well as the write
+role in the project: `assertMayBindAgent` (`@cinatra-ai/agents/agent-start-access`)
+admits a person who may start the agent themselves, and a platform administrator.
+A refusal reads as for an agent that does not exist. Delete asks for the project
+role only.
+
 ## Co-owners (legacy compatibility)
 
 Co-owners get full equal rights to the original owner: `read`, `update`,
