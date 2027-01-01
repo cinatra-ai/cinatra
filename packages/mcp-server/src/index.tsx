@@ -63,6 +63,7 @@ import {
   type DelegatedChatAdmissionSnapshot,
 } from "./delegated-chat-admission";
 import { grantDevAdminBypassThroughPort } from "./dev-admin-bypass";
+import { PageContent } from "@/components/page-content";
 import { PageHeader } from "@/components/page-header";
 import { PasswordToggleA11y } from "@/components/password-toggle-a11y";
 import { getLlmMcpCredentials, getLlmMcpAccessStatus, writeLlmMcpCredentials, getTrustedTokenOrigins, DEFAULT_MCP_AUTH_SCOPES } from "./llm-credentials";
@@ -1279,12 +1280,11 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
 
     return (
       <Main className="min-h-screen">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
-          <PageHeader
-            title="MCP server"
-            description="Configure the application-wide Cinatra MCP server, discovery metadata, and OAuth clients that can reach it."
-          />
-
+        <PageHeader
+          title="MCP server"
+          description="Configure the application-wide Cinatra MCP server, discovery metadata, and OAuth clients that can reach it."
+        />
+        <PageContent className="flex flex-col gap-6 pb-8">
           <section className="flex flex-col gap-6">
             <div className="grid gap-3 text-sm text-muted-foreground">
               <div className="flex items-center justify-between gap-4">
@@ -1392,7 +1392,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
 
           </section>
 
-        </div>
+        </PageContent>
       </Main>
     );
   }
@@ -1454,7 +1454,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
 
     return (
       <Main className="min-h-screen">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+        <PageContent className="flex flex-col gap-6 pb-8">
           <Card className="border-line bg-surface backdrop-blur-none">
             <CardContent className="p-6">
             <div className="mb-6">
@@ -1467,7 +1467,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
             <AccountView path={path} />
             </CardContent>
           </Card>
-        </div>
+        </PageContent>
       </Main>
     );
   }
@@ -1482,7 +1482,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
 
     return (
       <Main className="min-h-screen">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+        <PageContent className="flex flex-col gap-6 pb-8">
           <McpClientsDashboard
             authBasePath={authBasePath}
             clients={clients}
@@ -1492,7 +1492,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
             llmAccessStatus={llmAccessStatus.providers}
             llmAccessPath={`${adminBasePath}/llm-access`}
           />
-        </div>
+        </PageContent>
       </Main>
     );
   }
@@ -1508,13 +1508,13 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
 
     return (
       <Main className="min-h-screen">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+        <PageContent className="flex flex-col gap-6 pb-8">
           <McpClientDetailManager
             authBasePath={authBasePath}
             client={client}
             listHref={`${adminBasePath}/clients`}
           />
-        </div>
+        </PageContent>
       </Main>
     );
   }
@@ -1532,14 +1532,14 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
 
     return (
       <Main className="min-h-screen">
-        <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+        <PageContent className="flex flex-col gap-6 pb-8">
           <McpConsentScreen
             authBasePath={authBasePath}
             client={client}
             fallbackHref={adminBasePath}
             queryString={queryString}
           />
-        </div>
+        </PageContent>
       </Main>
     );
   }

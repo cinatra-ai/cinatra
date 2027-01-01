@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { requireAdminSession } from "@/lib/auth-session";
 import { UserImpersonationPanel } from "./user-impersonation-panel";
 import { Main } from "@/components/layout/main";
+import { PageContent } from "@/components/page-content";
 
 export default async function ImpersonatePage() {
   const session = await requireAdminSession();
@@ -34,9 +35,9 @@ export default async function ImpersonatePage() {
 
   return (
     <Main className="min-h-screen">
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+      <PageContent className="flex flex-col gap-6 pb-8">
         <UserImpersonationPanel currentUserId={session.user.id} users={users} />
-      </div>
+      </PageContent>
     </Main>
   );
 }

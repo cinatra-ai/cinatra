@@ -126,9 +126,12 @@ type ConnectionSharingSectionProps = {
    * page shell already holds the Wide column, so the section adds no column or
    * page padding of its own; `standalone` = a page that mounts it directly (the
    * §II error treatments and the bundled-react setup pages, which own no tab
-   * strip), where the section still carries the Wide column itself.
+   * strip), where the section still carries the Wide column itself;
+   * `under-page` = below a setup page that brings its own `Main`. The section
+   * stands outside that Main, so it carries the distance from the sidebar too.
+   * `box-content` puts the distance beside the Wide column and not into it.
    */
-  variant?: "tab" | "standalone";
+  variant?: "tab" | "standalone" | "under-page";
 };
 
 type PanelData = {
@@ -137,6 +140,12 @@ type PanelData = {
   policy: import("@cinatra-ai/agents/auth-policy").AgentAuthPolicy;
   coOwners: OwnerView[];
   sharingAllowed: boolean;
+};
+
+const SECTION_CLASS = {
+  tab: "flex w-full flex-col gap-4",
+  standalone: "flex w-full max-w-3xl flex-col gap-4 pb-10",
+  "under-page": cn("mx-auto box-content flex max-w-3xl flex-col gap-4 pb-10", PAGE_GUTTER),
 };
 
 export async function ConnectionSharingSection({
@@ -309,11 +318,7 @@ export async function ConnectionSharingSection({
   return (
     <section
       aria-label="Connection sharing"
-      className={
-        variant === "tab"
-          ? "flex w-full flex-col gap-4"
-          : cn("mx-auto flex w-full max-w-3xl flex-col gap-4 pb-10", PAGE_GUTTER)
-      }
+      className={SECTION_CLASS[variant]}
     >
       {/* The heading and the intro sentence are drawn by ConnectorSharingPanels
           itself, above the roll-up and the list, so the conformance harness

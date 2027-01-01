@@ -205,7 +205,7 @@ export function ScopeAssignmentPage({ model }: { model: ScopeAssignmentPageModel
       data-scope-id={scopeId}
       data-tab={model.tab}
       data-cross-scope={model.crossScope ? "true" : "false"}
-      className="mx-auto w-full max-w-[576px] px-6 py-8 sm:py-10"
+      className="mx-auto w-full max-w-[576px] py-8 sm:px-6 sm:py-10"
     >
       {/* The §II detail header: the scope being configured, then the package. */}
       <div className="flex items-center gap-4.5">
