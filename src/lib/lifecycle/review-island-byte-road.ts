@@ -152,9 +152,9 @@ export function buildIslandArtifactByteMinter(params: {
   return ({ artifactId, representationRevisionId, mime }) => {
     // THE PARTITION IS ENFORCED HERE, not merely described above. The plan puts
     // the byte capability behind the displays that need the bytes, and the
-    // three browser fetchers' forms travel the content channel
+    // browser fetchers' forms travel the content channel
     // under its cap instead. Minting for every file-backed revision would hand
-    // a json, csv or cms-fields display a sealed capability to the FULL raw
+    // a json or csv display a sealed capability to the FULL raw
     // revision beside its capped projection — a wider grant than the wave
     // authorizes, arrived at by omission. A form off the road gets no island
     // address and falls back to the session one, which is exactly what it had.

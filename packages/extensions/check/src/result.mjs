@@ -1,4 +1,5 @@
 import { IMPORT_STEP_FIXES } from "./import-findings.mjs";
+import { KNOWN_BAD_FIXES } from "./known-bad-findings.mjs";
 
 // These declarations are checked even on packages that must omit them.
 const viewFix = (action) => `Remove cinatra.views from agents and assistants. Elsewhere ${action}`;
@@ -8,6 +9,7 @@ const uiFix = (action) => `In a connector or artifact, remove the stray cinatra/
 // Some rules report several faults. Their detail names the affected field or file.
 export const FIXES = Object.freeze({
   ...IMPORT_STEP_FIXES,
+  ...KNOWN_BAD_FIXES,
   "files.too-many-entries": "Reduce the package to at most 20,000 files.",
   "files.file-too-large": "Shrink each oversized file to at most 64 MiB or omit it if unused.",
   "files.total-too-large": "Reduce the combined size of the files to at most 128 MiB.",
@@ -69,6 +71,9 @@ export const FIXES = Object.freeze({
   "flow.output-without-source": "In cinatra/oas.json, connect the named output of the end step with a DataFlowEdge from the step that makes the value, and name in source_output an output that this step has. Or remove the output from the end step and from the flow.",
   "flow.address-outside": "In cinatra/oas.json, let the url of the named toolbox start with {{CINATRA_BASE_URL}} or with /. An agent reaches an outside system through the tools of a connector. Write another agent of the same application as a FlowNode that holds its flow, not as an A2AAgent.",
   "flow.model-step-without-agent-id": "In cinatra/oas.json, write the data of the named step as an object and add agent_id to it, the short name of the agent as a text.",
+  "flow.agent-called-over-a2a": "In cinatra/oas.json, write the other agent as a FlowNode that holds its flow, in place of the A2AAgent and the step that calls it.",
+  "flow.model-settings-form": "In cinatra/oas.json, let metadata.cinatra.llm of the flow hold only preferredProvider, preferredModel and capabilityRequired, with values the message allows. A preferredModel, and the capability media_input, need a preferredProvider beside them.",
+  "flow.optional-step-form": "In cinatra/oas.json, write metadata.cinatra.optional of the named step as an object with tolerates, a list with could_not_run and, if the step may report a failure, reported_failure, and defaults, an object with a value for each output that a later step reads. A reason of up to 200 characters is allowed.",
   "flow.input-step-form": "In cinatra/oas.json, write the named step as an InputMessageNode with exactly one output, of the type string. Give each of its inputs its own title of letters, digits and underscores that does not start with a digit. A step with inputs has no message_template.",
   "flow.hidden-input-not-supplied": "In cinatra/oas.json, give the named input a default in the inputs of the flow and of the start step. Or let setup ask for it: move it from hidden to required in metadata.cinatra of the start step. Or remove an input that nothing uses.",
   "flow.old-field": "In cinatra/oas.json, remove the named field. At the root, component_type names the kind of the document. Write the instructions of an agent in the system_prompt of its Agent component.",
@@ -179,10 +184,10 @@ export const FIXES = Object.freeze({
   "manifest.artifact-extraneous-keys": "Remove the listed keys from the artifact’s cinatra object.",
   "manifest.artifact-sdk-abi-range-present": "Remove sdkAbiRange from the top level of the artifact’s cinatra object.",
   "manifest.artifact-descriptor-invalid": "Set cinatra.artifact.accepts to match the content, such as {\"file\":{\"mimeTypes\":[\"text/plain\"]}} or {\"dashboard\":true}. Remove unknown keys and repair or omit invalid optional sections such as objectTypes.",
-  "manifest.artifact-ui-shape": "Use an object with abiVersion 1, sdkAbiRange \"^2.30.0\" and a nonempty renderers map or registryItems list.",
+  "manifest.artifact-ui-shape": "Use an object with abiVersion 1, sdkAbiRange \"^2.32.0\" and a nonempty renderers map or registryItems list.",
   "manifest.artifact-ui-extraneous-key": "Remove the unexpected keys listed for cinatra.artifact.ui.",
   "manifest.artifact-ui-abi-version": "Set cinatra.artifact.ui.abiVersion to the number 1.",
-  "manifest.artifact-ui-sdk-abi-range": "Set cinatra.artifact.ui.sdkAbiRange to a range that includes the current SDK ABI, such as ^2.30.0.",
+  "manifest.artifact-ui-sdk-abi-range": "Set cinatra.artifact.ui.sdkAbiRange to a range that includes the current SDK ABI, such as ^2.32.0.",
   "manifest.artifact-ui-empty": "Add a nonempty registryItems list or a renderers map with at least one exported renderer.",
   "manifest.artifact-ui-renderers-empty": "Map a supported slot such as detail to an exported renderer with entry and propsApiVersion 1.",
   "manifest.artifact-ui-exports-invalid": "Keep only explicit subpaths at the top of exports and map each renderer directly to its file under its path without the .ts or .tsx suffix.",

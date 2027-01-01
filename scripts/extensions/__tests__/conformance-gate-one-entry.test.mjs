@@ -9,7 +9,6 @@ import { describe, expect, it } from "vitest";
 
 import * as rules from "../../../packages/extensions/check/src/conformance-rules.mjs";
 import * as entry from "../../../packages/extensions/check/src/index.mjs";
-import { readInstalledPackage } from "../../../src/lib/extension-install-check-reading.mjs";
 import { stripComments } from "../../audit/lib/strip-comments.mjs";
 import * as gate from "../conformance-gate.mjs";
 import { resolvePacklist } from "../lib/conformance-rules.mjs";
@@ -272,22 +271,18 @@ describe("the files that a package publishes", () => {
    */
   const onEachRoad = (pkg, files, of, all = false) => {
     const said = (findings) => findings.filter((f) => of.test(f.rule)).map((f) => `${f.rule} ${f.file}`).sort();
-    const atInstall = (root, wholeTree) => readInstalledPackage({
-      storeDir: root, expectedKind: pkg.cinatra.kind, wholeTree, warnings: true, allRules: entry.builtInRules(), refusingRules: entry.builtInRules(),
-      notRunAtInstall: new Set(Object.values(entry.RULES_BY_PART).flat()), warnsOnly: { has: () => true }, definitionFile: "cinatra/oas.json", passthroughUrl: "",
-    }, () => {});
     return inFolder({ "package.json": JSON.stringify(pkg), ...files }, (root) => {
       const { blocking, advisory } = gate.runConformanceGate({ packageDir: root, sdkRoot: SDK_ROOT, baseline: {} });
       const packed = resolvePacklist(root).files;
       const textOf = (path) => readFileSync(join(root, path), "utf8");
       const sent = all ? ["package.json", ...Object.keys(files)] : packed;
-      const tree = entry.packageTree(sent.map((path) => ({ path, bytes: Buffer.from(textOf(path)) })));
+      const treeOf = (paths) => entry.packageTree(paths.map((path) => ({ path, bytes: Buffer.from(textOf(path)) })));
       return {
         gate: said([...blocking, ...advisory]),
-        repository: said(atInstall(root, true)),
-        package: inFolder(Object.fromEntries(packed.map((path) => [path, textOf(path)])), (store) => said(atInstall(store, false))),
+        repository: said(entry.packageFindings(treeOf(["package.json", ...Object.keys(files)]), pkg, { repository: true, stripComments })),
+        package: said(entry.packageFindings(treeOf(packed), pkg, { finished: true, stripComments })),
         // A submission leaves some rules out of its report. Here they are in, so that the files they read show.
-        submission: said(entry.packageFindings(tree, pkg, { finished: true, stripComments })),
+        submission: said(entry.packageFindings(treeOf(sent), pkg, { finished: true, stripComments })),
       };
     });
   };

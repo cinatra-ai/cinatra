@@ -227,8 +227,8 @@ export default async function ArtifactDetailPage({ params }: PageProps) {
   // WIRED THROUGH THE SURFACE ROAD (wave 3 of `PLAN: Agents Lifecycle (D) -
   // Review`, cinatra#3091), not through the text-only ports this page bound
   // before the forward. The road carries the CHANNEL'S OWN read - every class
-  // and the bound the caller names - so the json and cms-snapshot displays on
-  // this page draw through the same channel the text one does, while the editor
+  // and the bound the caller names - so the json display on this page draws
+  // through the same channel the text one does, while the editor
   // above still decides on `content.kind === "text"`. Pinned by
   // `w3-forward-content-road-substance`: taking the narrower reader here would
   // silently un-ship the classes wave 3 added.

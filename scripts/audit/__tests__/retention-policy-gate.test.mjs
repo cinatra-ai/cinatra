@@ -296,16 +296,14 @@ describe("retention-policy-gate — core's own table", () => {
 
   it("keeps the entries of core's own types", async () => {
     const declared = await loadDeclaredTypes();
-    expect(declared).toContain("@cinatra-ai/objects:cms-content-snapshot");
     expect(declared).toContain("@cinatra-ai/objects:cms-preview-capture");
   });
 
-  it("declares only the two indefinite CMS retention policies", () => {
+  it("declares only the one indefinite retention policy, the preview capture's (cinatra#9088)", () => {
     const declarations = [...listRetentionDeclarations()].sort((a, b) =>
       a.objectType.localeCompare(b.objectType),
     );
     expect(declarations).toEqual([
-      { objectType: "@cinatra-ai/objects:cms-content-snapshot", policy: { kind: "indefinite" } },
       { objectType: "@cinatra-ai/objects:cms-preview-capture", policy: { kind: "indefinite" } },
     ]);
   });

@@ -51,14 +51,14 @@ import type { AgentIOSpec } from "../agent-io-contract";
 // additive surface is OPTIONAL (so a host pinned to an older minor still type-checks).
 
 describe("SDK ABI 2.2.0 foundation", () => {
-  it("is at least 2.2.0 (current: 2.30.0 — see register.ts's ABI changelog)", () => {
+  it("is at least 2.2.0 (current: 2.32.0 — see register.ts's ABI changelog)", () => {
     // This file locks in the minimum-minor ABI-evolution MACHINERY introduced
     // alongside the 2.2.0 bump (AbiScopedNangoPort / SdkAbiRangeMeets22 /
     // GrantedHostContext) — it is not re-created per bump, so the live-version
     // assertion tracks the CURRENT constant rather than re-pinning "2.2.0"
     // forever. The 2.2-keyed compile-time assertions below stay valid: a
     // >=2.2 floor's semantics do not change when the ABI advances further.
-    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.30.0");
+    expect(SDK_EXTENSIONS_ABI_VERSION).toBe("2.32.0");
   });
 
   it("declares the new nango render getters as OPTIONAL (additive minor)", () => {
@@ -117,7 +117,7 @@ describe("SDK ABI 2.2.0 foundation", () => {
 
   it("keeps the ABI version on the ExtensionHostContext type", () => {
     const ctxAbi: ExtensionHostContext["abiVersion"] = SDK_EXTENSIONS_ABI_VERSION;
-    expect(ctxAbi).toBe("2.30.0");
+    expect(ctxAbi).toBe("2.32.0");
   });
 
   it("declares objects.resolveType as OPTIONAL (additive 2.4.0 minor)", () => {
@@ -377,6 +377,24 @@ describe("SDK ABI 2.2.0 foundation", () => {
     }>> = true;
     const outcome: Expect<Equals<Awaited<ReturnType<Store>>, "stored" | "replaced" | "kept">> = true;
     expect(input && outcome).toBe(true);
+  });
+
+  it("declares readStoredSettings as OPTIONAL on LlmProviderSurface (additive 2.31.0 minor)", async () => {
+    // cinatra#5114. A surface written against an older minor still type-checks.
+    const legacySurface: LlmProviderSurface = { providerId: "example" };
+    expect(legacySurface.readStoredSettings).toBeUndefined();
+    type Read = NonNullable<LlmProviderSurface["readStoredSettings"]>;
+    const answer: Expect<Equals<Awaited<ReturnType<Read>>, {
+      keyStored: boolean;
+      projectId?: string;
+      organizationId?: string;
+      defaultModel?: string;
+      serviceTier?: string;
+      availableModels?: string[];
+      lastValidatedAt?: string;
+    }>> = true;
+    const input: Expect<Equals<Parameters<Read>, []>> = true;
+    expect(answer && input).toBe(true);
   });
 
   it("adds the service usage event beside the two standing ones (additive 2.17.0 minor)", () => {

@@ -24,7 +24,7 @@ export default async function ChatPageMount({
   params,
   searchParams,
 }: {
-  params: Promise<{ slug?: string[] }>;
+  params: Promise<{ slug?: string[]; projectId?: string }>;
   searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   // The widget catalog is resolved per request from the generated extension
@@ -38,7 +38,7 @@ export default async function ChatPageMount({
   // installing/archiving a view-bearing extension is reflected on the next chat
   // page load with no host edit. Component values are React client references,
   // serialized to the client ChatPage through props.
-  const [{ slug }, session, rawSp, widgetCatalog, viewCatalog] = await Promise.all([
+  const [{ slug, projectId }, session, rawSp, widgetCatalog, viewCatalog] = await Promise.all([
     params,
     requireAuthSession(),
     searchParams ?? Promise.resolve({}),
@@ -82,6 +82,7 @@ export default async function ChatPageMount({
     : undefined;
   return (
     <ChatPage
+      initialProjectId={projectId}
       initialThreadId={threadId ?? undefined}
       initialThreadName={initialThreadName}
       initialAssistantPackage={assistant.packageName}

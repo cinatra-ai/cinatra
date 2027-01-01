@@ -123,8 +123,19 @@ import type { ExtensionHostContext } from "./host-context";
  *
  * 2.30.0: added the optional `storeEnvironmentKey` on `LlmProviderSurface`: the
  *   connector stores a key that the environment supplies, if none is stored yet.
- *   The host does not call it yet (cinatra#5114). */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.30.0" as const;
+ *   The host does not call it yet (cinatra#5114).
+ *
+ * 2.31.0: added the optional `readStoredSettings` on `LlmProviderSurface`: the
+ *   stored settings of a connection and whether a key is stored, never the key.
+ *   The host does not call it yet (cinatra#5114).
+ *
+ * 2.32.0: removed the host service `@cinatra-ai/host:blog-routing`, its type and
+ *   the two blog project store types, and the blog connector registration slot
+ *   (`setBlogConnectorProvider`, `registerBlogConnectorViaProvider` and their
+ *   type). A blog site connector registers under the `blog-provider` capability
+ *   (cinatra#4864).
+ */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.32.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

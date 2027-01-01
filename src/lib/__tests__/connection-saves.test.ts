@@ -4,7 +4,9 @@
 // connections of the other keys as they were; and a key that does not exist is refused and stores nothing.
 // Three more are about the save handlers that the connectors register: core registers none, and each of them takes
 // the shared save of a key of its own; it is handed that save as it was asked for; and a refused key asks neither the
-// connection service, nor any other address, nor a handler.
+// connection service, nor any other address, nor a handler. And while a handler is called, no row of another
+// connector's key changes.
+// Two more are about what a save leaves: an entry that an earlier shared save made, and what there is after a failed one.
 // A key of the connect flow is one with `usesConnectUI` in the connection service's own definitions; the save
 // request refuses every other one, whatever a screen says. One of them that the request answers as it does a key
 // that does not exist is left out: its connector saves in a way of its own. No key of the table below
@@ -16,6 +18,9 @@
 // red-first-pin: has save handlers of connectors only, and each takes a shared save of a key that its own package alone declares
 // red-first-pin: hands a handler the save as it was asked for, once
 // red-first-pin: asks nothing of a service or of a handler for a refused key
+// red-first-pin: changes no row of another connector's key while a handler is called
+// red-first-pin: keeps the earlier entry of a shared save whole when another one is stored beside it
+// red-first-pin: leaves of a failed save no more than its connection record
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -129,16 +134,17 @@ let provider = "";
  * whose definitions and answers would say the same, is what this test judges. One key of today is not in the table:
  * it is saved as a later one would be, with the kind that works and under the provider key of those definitions.
  * `handled` names the scopes in which a save goes through a save handler today; in the other one it does not.
+ * `several` says that the workspace may have more than one connection of the key.
  */
-const savedToday: Record<string, { providerConfigKey: string; kind: Kind; provider: string; account?: "google" | "linkedIn"; handled?: Array<"app" | "user"> }> = {
+const savedToday: Record<string, { providerConfigKey: string; kind: Kind; provider: string; account?: "google" | "linkedIn"; handled?: Array<"app" | "user">; several?: boolean }> = {
   apollo: { providerConfigKey: "cinatra-apollo", kind: "API_KEY", provider: "apollo" },
   github: { providerConfigKey: "cinatra-github", kind: "OAUTH2", provider: "github" },
   gmail: { providerConfigKey: "cinatra-gmail", kind: "OAUTH2", provider: "google-mail", account: "google" },
   googleCalendar: { providerConfigKey: "cinatra-google-calendar", kind: "OAUTH2", provider: "google-calendar", account: "google" },
   googleOAuth: { providerConfigKey: "cinatra-google-oauth", kind: "OAUTH2", provider: "google", account: "google" },
-  linkedin: { providerConfigKey: "cinatra-linkedin", kind: "OAUTH2", provider: "linkedin", account: "linkedIn", handled: ["app"] },
+  linkedin: { providerConfigKey: "cinatra-linkedin", kind: "OAUTH2", provider: "linkedin", account: "linkedIn", handled: ["app"], several: true },
   openai: { providerConfigKey: "cinatra-openai", kind: "API_KEY", provider: "openai" },
-  wordpress: { providerConfigKey: "cinatra-wordpress", kind: "BASIC", provider: "private-api-basic", handled: ["app", "user"] },
+  wordpress: { providerConfigKey: "cinatra-wordpress", kind: "BASIC", provider: "private-api-basic", handled: ["app", "user"], several: true },
   youtube: { providerConfigKey: "cinatra-youtube", kind: "OAUTH2", provider: "youtube", account: "google" },
 };
 /** The kind of credential of a key, and every kind for one that is not in the table. */
@@ -157,7 +163,14 @@ const secretKey = "probe-secret";
 /** The person who saves. No stand-in gives this id for anything but that person. */
 const person = "person-who-saves";
 /** The address of a site that does not stand at the root of its host. */
-const siteUrl = "https://site.example/blog";
+const firstSite = "https://site.example/blog";
+/** The site that is connected now; every one answers alike. */
+let siteUrl = firstSite;
+/** The LinkedIn member whose account is connected now. */
+let member = "member";
+/** Whether the connection service has the connection, and whether the account's own service takes its credentials. */
+let connectionIsThere = true;
+let accountIsTaken = true;
 type Connected = { connectorKey: string; providerConfigKey: string; connectionId: string };
 /** What each screen sends when a connection was made, field by field, and the scope it is saved in. */
 const screens = {
@@ -184,8 +197,8 @@ const incomplete = missing.length > 0 && !requiredOnly;
 
 /** Every request that was sent, to the connection service or to another address. */
 const requests: string[] = [];
-type HandlerCall = { packageName: string; input: NangoConnectionMaterializerInput; handled: boolean };
-/** Every call of a save handler. */
+type HandlerCall = { packageName: string; input: NangoConnectionMaterializerInput; handled: boolean; changes: string[] };
+/** Every call of a save handler, with the rows that were written or deleted from its start to its end. */
 const handlerCalls: HandlerCall[] = [];
 /** Whether the made-up handlers take a save. */
 let madeUpHandlersTake = false;
@@ -212,7 +225,7 @@ const service = createServer((request, response) => {
     return answer(401, { error: { code: "unknown_account", message: "Unauthorized" } });
   }
   if (request.method !== "GET") return answer(404, { error: { code: "not_found", message: "Not found" } });
-  if (pathname === `/connections/${connectionId}` && searchParams.get("provider_config_key") === provider) {
+  if (connectionIsThere && pathname === `/connections/${connectionId}` && searchParams.get("provider_config_key") === provider) {
     const at = "2026-01-01T00:00:00.000Z";
     return answer(200, {
       id: 1, connection_id: connectionId, provider_config_key: provider, provider: savedNow()?.provider ?? provider.replace(/^cinatra-|-oauth$/g, ""),
@@ -234,11 +247,11 @@ const service = createServer((request, response) => {
 const bearer = `Bearer ${token}`;
 const basic = `Basic ${Buffer.from("probe:probe-password").toString("base64")}`;
 const outside = new Map<string, [authorization: string, body: unknown, status?: number]>([
-  ["https://api.linkedin.com/v2/userinfo", [bearer, { sub: "member", name: "Probe", given_name: "Probe", family_name: "Member" }]],
+  ["https://api.linkedin.com/v2/userinfo", [bearer, { get sub() { return member; }, name: "Probe", given_name: "Probe", family_name: "Member" }]],
   // The connect flow does not ask for the right to read organizations.
   ["https://api.linkedin.com/v2/organizationAcls", [bearer, { status: 403, code: "ACCESS_DENIED", message: "Not enough permissions" }, 403]],
-  [`${siteUrl}/wp-json/wp/v2/users/me`, [basic, { id: 1, name: "Probe", slug: "probe" }]],
-  [`${siteUrl}/wp-json/wp/v2/settings`, [basic, { title: "Site" }]],
+  [`${firstSite}/wp-json/wp/v2/users/me`, [basic, { id: 1, name: "Probe", slug: "probe" }]],
+  [`${firstSite}/wp-json/wp/v2/settings`, [basic, { title: "Site" }]],
 ]);
 
 type Manifest = { kind?: string; connectionKeys?: string[] };
@@ -286,13 +299,13 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
         // The WordPress site, and only it, takes a road of its own below /wp-json or as the query `rest_route`.
         const below = address.slice(siteUrl.length);
         const road = /^(\/(index\.php)?)?$/.test(below) ? searchParams.get("rest_route") : /^\/wp-json(\/.*)$/.exec(below)?.[1];
-        address = `${siteUrl}/wp-json${road ?? ""}`;
+        address = `${firstSite}/wp-json${road ?? ""}`;
       }
       const [authorization, body, status = 200] = (request.method === "GET" && outside.get(address)) || [];
       if (!authorization) return Response.json({ message: "Not found" }, { status: 404 });
       // LinkedIn does not know the token of another service's account.
       const own = atSite || account() === "linkedIn";
-      return own && request.headers.get("authorization") === authorization
+      return accountIsTaken && own && request.headers.get("authorization") === authorization
         ? Response.json(body, { status })
         : Response.json({ message: "Unauthorized" }, { status: 401 });
     });
@@ -320,11 +333,16 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
         packageName,
         impl: {
           materialize: async (input: NangoConnectionMaterializerInput) => {
-            const call = { packageName, input: { ...input }, handled: false };
+            const call: HandlerCall = { packageName, input: { ...input }, handled: false, changes: [] };
             handlerCalls.push(call);
-            const answer = await impl.materialize(input);
-            call.handled = answer?.handled;
-            return answer;
+            const from = table.changes.length;
+            try {
+              const answer = await impl.materialize(input);
+              call.handled = answer?.handled;
+              return answer;
+            } finally {
+              call.changes = table.changes.slice(from);
+            }
           },
         },
       });
@@ -375,6 +393,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
   };
   beforeEach(() => {
     connectionId = "saved-connection";
+    [siteUrl, member, connectionIsThere, accountIsTaken] = [firstSite, "member", true, true];
     madeUpHandlersTake = false;
     empty();
   });
@@ -504,7 +523,7 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
           empty();
           const answer = await send(body, providerConfigKey);
           // The owner's handler, which took the save unless the save failed.
-          const call = { packageName: owner, input: { ...body, scope, ...(scope === "user" ? { userId: person } : {}) }, handled: succeeded(answer) };
+          const call = { packageName: owner, input: { ...body, scope, ...(scope === "user" ? { userId: person } : {}) }, handled: succeeded(answer), changes: expect.any(Array) };
           // A key without a handler today may get one later, so there one call is fine too. Two never are.
           const handled = savedToday[key]?.handled;
           const none = handled ? !handled.includes(scope) : handlerCalls.length === 0;
@@ -512,6 +531,139 @@ describe.skipIf(incomplete && process.env.CINATRA_REQUIRE_EXTENSIONS !== "1")("a
           // What was asked is booked: a save that was let through has asked for its connection.
           if (succeeded(answer)) expect(requests, `${key} ${scope}`).toContain(`GET /connections/${connectionId}`);
           if (savedToday[key]) expect(succeeded(answer), `${key} ${scope}: ${JSON.stringify(answer)}`).toBe(true);
+        }
+      }
+    }
+  }, 120_000);
+
+  it("changes no row of another connector's key while a handler is called", async () => {
+    /** The rows that the saves of a key change, and of these the ones that change while its handler is called. */
+    const changed = flowKeys.map(({ key }) => ({ key, bySave: new Set<string>(), byHandler: new Set<string>() }));
+    // First each save alone from an empty table. Then every key once to fill the table, and once more beside all the others.
+    for (const round of ["alone", "first", "beside"]) {
+      for (const [at, { key, providerConfigKey }] of flowKeys.entries()) {
+        for (const body of bodiesOf(screensOf(key), { connectorKey: key, providerConfigKey, connectionId })) {
+          // A connection of the workspace is not saved as a personal one too, so each has an id of its own.
+          connectionId = `connection-of-${key}-${body.scope ?? "app"}-${round}`;
+          for (kind of kindsOf(key)) {
+            if (round === "alone") empty();
+            const [rows, calls] = [table.changes.length, handlerCalls.length];
+            const answer = await send({ ...body, connectionId }, providerConfigKey);
+            if (savedToday[key]) expect(succeeded(answer), `${connectionId}: ${JSON.stringify(answer)}`).toBe(true);
+            for (const row of table.changes.slice(rows)) changed[at]!.bySave.add(row);
+            for (const row of handlerCalls.slice(calls).flatMap((call) => call.changes)) changed[at]!.byHandler.add(row);
+          }
+        }
+      }
+    }
+    // A deletion by prefix is noted with a star at its end.
+    const meet = (one: string, other: string) =>
+      one === other || (one.endsWith("*") && other.startsWith(one.slice(0, -1))) || (other.endsWith("*") && one.startsWith(other.slice(0, -1)));
+    for (const { key, byHandler } of changed) {
+      const owners = await declarersOf(key);
+      const foreign: string[] = [];
+      for (const other of new Set([...Object.keys(system.connectorDefinitions), ...flowKeys.map((flow) => flow.key)])) {
+        // One connector may have several keys, and its handler may change the rows of each.
+        if (other === key || (await declarersOf(other)).some((owner) => owners.includes(owner))) continue;
+        foreign.push(`connector_config:${other}`, ...(changed.find((rows) => rows.key === other)?.bySave ?? []));
+      }
+      // Every key is judged. When a handler changes the row of another key, that key is reported too, though its own handler is fine.
+      expect.soft([...byHandler].filter((row) => foreign.some((one) => meet(row, one))), `Rows of other connectors' keys, changed while the handler of ${key} is called`).toEqual([]);
+    }
+    // A handler of today stores what it is handed, so a row has to have been noted.
+    expect(changed.some(({ byHandler }) => byHandler.size > 0)).toBe(handlersOfConnectors.length > 0);
+  }, 120_000);
+
+  /** The entries of a stored row that name a connection in a field of their own. */
+  const entriesOf = (row: string | undefined, id: string): object[] => {
+    const found: object[] = [];
+    const look = (value: unknown) => {
+      if (typeof value !== "object" || value === null) return;
+      if (!Array.isArray(value) && Object.values(value).includes(id)) found.push(value);
+      Object.values(value).forEach(look);
+    };
+    look(JSON.parse(row ?? "null"));
+    return found;
+  };
+  const savedOf = async (key: string) => ((await readStoredConnectionRecords())?.[key] ?? []) as object[];
+  /** Another connection of the same key: of another site, and of another member. */
+  const connectAnother = () => {
+    [connectionId, siteUrl, member] = ["second", "https://second.example", "other-member"];
+  };
+  /** What the first screen of a key sends for the connection that there is now. It saves for the workspace. */
+  const sharedBody = (connectorKey: string, providerConfigKey: string) =>
+    bodiesOf(screensOf(connectorKey), { connectorKey, providerConfigKey, connectionId })[0]!;
+
+  it("keeps the earlier entry of a shared save whole when another one is stored beside it", async () => {
+    for (const { key, providerConfigKey } of flowKeys) {
+      const today = savedToday[key];
+      for (kind of kindsOf(key)) {
+        empty();
+        [connectionId, siteUrl, member] = ["first", firstSite, "member"];
+        const first = await send(sharedBody(key, providerConfigKey), providerConfigKey);
+        const [earlier, rows] = [await savedOf(key), new Map(table.rows)];
+        connectAnother();
+        const second = await send(sharedBody(key, providerConfigKey), providerConfigKey);
+        const both = `${key} ${kind}: ${JSON.stringify([first, second])}`;
+        if (today) expect([succeeded(first), succeeded(second)], both).toEqual([true, true]);
+        if (!succeeded(first) || !succeeded(second)) continue;
+        // The saved connections: beside each other where a key has several, and else the new one in place of the earlier one.
+        const saved = await savedOf(key);
+        expect(saved, both).toContainEqual(expect.objectContaining({ connectionId, connectorKey: key, scope: "app" }));
+        const several = today ? today.several === true : saved.length > 1;
+        expect(saved, both).toHaveLength(several ? 2 : 1);
+        if (several) expect(saved, both).toContainEqual(earlier[0]);
+        // The rows of the handler.
+        const own = [...new Set(handlerCalls.flatMap((call) => call.changes))];
+        if (today?.handled?.includes("app")) expect(own, both).not.toEqual([]);
+        for (const row of own) {
+          const before = entriesOf(rows.get(row), "first");
+          expect(before, `${row} after the first save`).not.toEqual([]);
+          const after = entriesOf(table.rows.get(row), "first");
+          expect(after, `${row} after the second save`).toHaveLength(before.length);
+          // An earlier entry may get a field more. None of its own is lost or changed.
+          for (const entry of before) expect(after, `${row} after the second save`).toContainEqual(expect.objectContaining(entry));
+          expect(entriesOf(table.rows.get(row), connectionId), `${row} after the second save`).not.toEqual([]);
+        }
+      }
+    }
+  }, 120_000);
+
+  it("leaves of a failed save no more than its connection record", async () => {
+    /** The table as it is before the save that fails: empty, or with an earlier connection of the same key. */
+    const before = async (key: string, providerConfigKey: string, beside: boolean) => {
+      empty();
+      [connectionId, siteUrl, member] = ["first", firstSite, "member"];
+      if (beside) await send(sharedBody(key, providerConfigKey), providerConfigKey);
+      connectAnother();
+      return { rows: new Map(table.rows), saved: await savedOf(key) };
+    };
+    for (const beside of [false, true]) {
+      for (const { key, providerConfigKey } of flowKeys) {
+        for (kind of kindsOf(key)) {
+          // The connection service does not have the connection: nothing is stored, for the workspace or for the person.
+          for (const { scope } of bodiesOf(screensOf(key), { connectorKey: key, providerConfigKey, connectionId })) {
+            const { rows } = await before(key, providerConfigKey, beside);
+            connectionIsThere = false;
+            const answer = await send({ ...sharedBody(key, providerConfigKey), ...(scope ? { scope } : {}) }, providerConfigKey);
+            connectionIsThere = true;
+            expect(succeeded(answer), `${key} ${scope}: ${JSON.stringify(answer)}`).toBe(false);
+            expect(table.rows, `${key} ${scope}: ${JSON.stringify(answer)}`).toEqual(rows);
+          }
+          if (!savedToday[key]?.handled?.includes("app")) continue;
+          // The account's own service refuses the credentials, so the handler fails. By then the connection record is stored,
+          // and today it stays; the earlier one stays whole beside it, and no other row changes.
+          const { rows, saved } = await before(key, providerConfigKey, beside);
+          accountIsTaken = false;
+          const answer = await send(sharedBody(key, providerConfigKey), providerConfigKey);
+          accountIsTaken = true;
+          expect(succeeded(answer), `${key}: ${JSON.stringify(answer)}`).toBe(false);
+          expect(handlerCalls.at(-1)?.input.connectionId, key).toBe(connectionId);
+          const left = await savedOf(key);
+          expect(left, key).toHaveLength(saved.length + 1);
+          for (const one of [...saved, expect.objectContaining({ connectionId, connectorKey: key, scope: "app" })]) expect(left, key).toContainEqual(one);
+          const others = (all: Map<string, string>) => [...all].filter(([row]) => row !== "connector_config:nango_connections");
+          expect(others(table.rows), key).toEqual(others(rows));
         }
       }
     }
