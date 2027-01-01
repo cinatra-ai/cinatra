@@ -31,8 +31,6 @@ export type ThreadUrlFields = {
  *  container `pushChatUrl`'s pre-slug fallback below builds against. */
 type ChatBinding = { assistantPackage: string | null; instanceId: string | null };
 
-const UNBOUND: ChatBinding = { assistantPackage: null, instanceId: null };
-
 /** Shared builder: `/chat/<vendor>/<slug>[/<instance>]/<segment>`, or null for
  *  an unresolvable package. `segment` is either a minted title-slug or (before
  *  one exists) the thread's own stable id — the route resolver
@@ -236,7 +234,7 @@ export function useChatUrlSync<T extends ThreadUrlFields & { id: string }>(
   pushChatUrl: (threadId: string | null) => void;
   pushNewChatUrl: () => void;
   restoreActiveThread: () => string | null;
-  adoptThreadBinding: (thread: ThreadUrlFields & { id?: string }) => void;
+  adoptThreadBinding: (thread: ThreadUrlFields) => void;
   newThreadSummary: (id: string, title: string, now: string) => UiThreadSummary;
   /** The container to assert on a turn for `threadId` (cinatra#2650). Reads the
    *  LIVE refs, so it is correct at DISPATCH time — after a sidebar selection, a
@@ -287,12 +285,7 @@ export function useChatUrlSync<T extends ThreadUrlFields & { id: string }>(
     [],
   );
 
-  // The stored chat that was opened last. The list holds the newest chats only, so an older one
-  // is not in it: it is not a chat this page creates, and the page's assistant is not its home
-  // (cinatra#7877). Where the server has no home for it either, it is Cinatra's.
-  const openedRef = useRef<string | undefined>(undefined);
-  const adoptThreadBinding = useCallback((thread: ThreadUrlFields & { id?: string }) => {
-    openedRef.current = thread.id;
+  const adoptThreadBinding = useCallback((thread: ThreadUrlFields) => {
     if (thread.assistantPackage !== undefined || thread.instanceId !== undefined) {
       bindingRef.current = {
         assistantPackage: thread.assistantPackage ?? bindingRef.current.assistantPackage,
@@ -317,11 +310,7 @@ export function useChatUrlSync<T extends ThreadUrlFields & { id: string }>(
 
   const chatTurnContainer = useCallback(
     (threadId: string | null): ChatTurnContainer =>
-      resolveChatTurnContainer(
-        threadId,
-        threadsRef.current,
-        threadId && threadId === openedRef.current ? UNBOUND : bindingRef.current,
-      ),
+      resolveChatTurnContainer(threadId, threadsRef.current, bindingRef.current),
     [],
   );
 
