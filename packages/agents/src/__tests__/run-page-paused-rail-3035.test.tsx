@@ -27,7 +27,7 @@
  */
 import React from "react";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 
 import { ARTIFACT_REVIEW_REDIRECT_RENDERER_ID } from "../agent-builder-ids";
 import { ensureDefaultFieldRenderersRegistered, registerFieldRendererBindings } from "../register-default-renderers";
@@ -37,6 +37,7 @@ import {
 } from "../run-step-rail-extra-entry";
 import { buildRunStepRail } from "../run-step-rail";
 import { RunStepRailPanel } from "../run-step-rail-panel";
+import { canResumeStoppedOrchestratorAction, resumeStoppedOrchestratorAction } from "../orchestrator-actions";
 import { OrchestratorStepperPanel } from "../orchestrator-stepper-panel";
 
 // --- Test doubles (the panel harness gate-card-alone-in-the-run-frame uses) ----
@@ -76,6 +77,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("../orchestrator-actions", () => ({
   cancelOrchestratorAction: vi.fn(async () => ({ ok: true })),
+  canResumeStoppedOrchestratorAction: vi.fn(async () => true),
   resumeStoppedOrchestratorAction: vi.fn(async () => ({ ok: true })),
 }));
 
@@ -109,6 +111,7 @@ vi.mock("../use-runtime-field-renderer-bindings", () => ({
 }));
 
 vi.mock("../use-ag-ui-run-stream", () => ({
+  followRunAfterItsEnd: (_runId: string, resume: () => Promise<unknown>) => resume(),
   useAgUiRunStream: (_runId: string, opts: { initialStatus?: string }) => ({
     status: opts?.initialStatus ?? "pending_approval",
     interruptContext: stream.interruptContext,
@@ -553,5 +556,66 @@ describe("the paused step's own rail entry opens its card in the run detail (dep
     expect(voiceTrigger.getAttribute("data-run-surface-rail-selected")).toBe("false");
     fireEvent.click(voiceTrigger);
     expect(select).toHaveBeenCalledWith("detail");
+  });
+});
+
+describe("cinatra#7462: Resume is offered when the server says the run can be resumed", () => {
+  const STOPPED = { initialStatus: "stopped", lgThreadId: "ctx-1" };
+
+  it("shows it on a page loaded after the stop", async () => {
+    const view = render(<OrchestratorStepperPanel {...panelProps({ ...STOPPED, lgThreadId: null })} />);
+    await view.findByRole("button", { name: "Resume" });
+    expect(view.container.textContent).toContain("You stopped this run during review.");
+    expect(canResumeStoppedOrchestratorAction).toHaveBeenCalledWith("run-3035");
+  });
+
+  it.each([
+    ["says no", async () => false],
+    ["cannot be read", async () => { throw new Error("offline"); }],
+  ])("does not show it when the server %s", async (_answer, read) => {
+    vi.mocked(canResumeStoppedOrchestratorAction).mockImplementationOnce(read);
+    const view = render(<OrchestratorStepperPanel {...panelProps(STOPPED)} />);
+    await waitFor(() => expect(view.container.textContent).toContain("You stopped this run mid-execution."));
+    expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("says neither until the answer is there", async () => {
+    const read = Promise.withResolvers<boolean>();
+    vi.mocked(canResumeStoppedOrchestratorAction).mockReturnValueOnce(read.promise);
+    const view = render(<OrchestratorStepperPanel {...panelProps(STOPPED)} />);
+    expect(view.container.textContent).toContain("Run stopped");
+    expect(view.container.textContent).not.toContain("You stopped this run");
+    expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
+    await act(async () => read.resolve(true));
+    await view.findByRole("button", { name: "Resume" });
+  });
+
+  it.each([true, false])("asks once after a Pause on the open page (answer: %s)", async (allowed) => {
+    vi.mocked(canResumeStoppedOrchestratorAction).mockResolvedValueOnce(allowed);
+    const panel = (initialStatus: string) => <OrchestratorStepperPanel {...panelProps({ ...STOPPED, initialStatus })} />;
+    const view = render(panel("running"));
+    fireEvent.click(await view.findByRole("button", { name: "Pause" }));
+    // The stop is not in the log yet; the server's answer is enough.
+    if (allowed) await view.findByRole("button", { name: "Resume" });
+    else await waitFor(() => expect(view.queryByRole("button", { name: "Pause" })).toBeNull());
+    view.rerender(panel("stopped"));
+    await waitFor(() => expect(view.container.textContent).toContain(allowed ? "Agent paused at current step." : "You stopped this run mid-execution."));
+    expect(canResumeStoppedOrchestratorAction).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("button", { name: "Resume" }) !== null).toBe(allowed);
+    if (!allowed) return;
+    fireEvent.click(view.getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(resumeStoppedOrchestratorAction).toHaveBeenCalledWith("run-3035"));
+  });
+
+  it("does not use an answer of before the question was open again", async () => {
+    const read = Promise.withResolvers<boolean>();
+    vi.mocked(canResumeStoppedOrchestratorAction).mockReturnValueOnce(read.promise).mockResolvedValueOnce(false);
+    const panel = (initialStatus: string) => <OrchestratorStepperPanel {...panelProps({ ...STOPPED, initialStatus })} />;
+    const view = render(panel("stopped"));
+    view.rerender(panel("pending_approval"));
+    await act(async () => read.resolve(true));
+    view.rerender(panel("stopped"));
+    await waitFor(() => expect(view.container.textContent).toContain("You stopped this run mid-execution."));
+    expect(view.queryByRole("button", { name: "Resume" })).toBeNull();
   });
 });

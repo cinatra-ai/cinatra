@@ -322,8 +322,6 @@ export const PRIMITIVE_CLASSIFICATIONS: Record<string, PrimitiveClassification> 
   // ───── gmail (connector_instance) ─────
   gmail_aliases_list:    { resourceType: "connector_instance", action: "list",    status: "enforced" },
   gmail_aliases_refresh: { resourceType: "connector_instance", action: "execute", status: "enforced" },
-  gmail_email_find_reply:{ resourceType: "connector_instance", action: "execute", status: "enforced" },
-  gmail_email_send:      { resourceType: "connector_instance", action: "execute", status: "enforced" },
   gmail_status:          { resourceType: "connector_instance", action: "read",    status: "enforced" },
 
   // ───── appointment schedules (connector_instance) ─────

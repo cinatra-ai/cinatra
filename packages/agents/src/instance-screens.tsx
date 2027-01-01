@@ -3062,7 +3062,6 @@ export async function SetupScreen({
                     inputParams={(run.inputParams ?? undefined) as Record<string, unknown> | undefined}
                     stepperSteps={stepperSteps}
                     agentId={agentId}
-                    lgThreadId={run.a2aContextId}
                     templateId={template.id}
                     templateName={template.name}
                     submissionMap={submissionMap}

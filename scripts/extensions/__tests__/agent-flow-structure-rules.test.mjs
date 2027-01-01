@@ -144,20 +144,21 @@ function folderOf(files) {
 function fromGate(files) {
   const result = runConformanceGate({ packageDir: folderOf(files), sdkRoot: REPO_ROOT, baseline: {} });
   expect(result.infra, result.message).toBe(false);
-  expect({ blocking: result.blocking, conform: result.conform }).toEqual({ blocking: [], conform: true });
-  return ofBuild(result.advisory);
+  expect(ofBuild(result.advisory)).toEqual([]);
+  expect(result.blocking.filter((f) => !f.rule.startsWith("flow."))).toEqual([]);
+  return ofBuild(result.blocking);
 }
 
-describe("a fault in the build of a flow is a warning of the check", () => {
+describe("a fault in the build of a flow is an error of the check", () => {
   // red-first-expect: expected [] to deeply equal
   it.each(FAULTS)("in the check of a file list: %s", (_, oas, expected) => {
     const found = fromList(pack(oas));
     expect(found.map((f) => [f.rule, f.item])).toEqual(expected);
-    for (const f of found) expect(f).toMatchObject({ severity: "advisory", file: "cinatra/oas.json" });
+    for (const f of found) expect([f.severity, f.file]).toEqual([undefined, "cinatra/oas.json"]);
   });
 
   // red-first-expect: expected [] to deeply equal
-  it.each(FAULTS)("in the CI gate, which passes: %s", (_, oas, expected) => {
+  it.each(FAULTS)("in the CI gate: %s", (_, oas, expected) => {
     expect(fromGate(pack(oas)).map((f) => [f.rule, f.item])).toEqual(expected);
   });
 
@@ -235,18 +236,18 @@ describe("a fault in the build of a flow is a warning of the check", () => {
     expect(found.map((f) => f.item)).toEqual(Array.from({ length: 100 }, (_, i) => `$.nodes[${i + 2}]`));
   });
 
-  // The warnings of another rule, which finds one at each step: more than a call takes arguments.
+  // The findings of another rule, which finds one at each step: more than a call takes arguments.
   it("the command line prints the first hundred of another rule and the number of the others", () => {
     const steps = Object.fromEntries(Array.from({ length: 150_000 }, (_, i) => [`s${i}`, { component_type: "ApiNode", id: `s${i}`, url: "/api/llm-bridge", data: { agent_id: "made-up-agent" } }]));
     const root = folderOf(pack(flow({ cinatra: { llm: {} }, components: steps })));
     const run = (...more) => spawnSync(process.execPath, [join(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "--package", root, ...more], { encoding: "utf8", maxBuffer: 2 ** 29 });
     const printed = run();
     // red-first-expect: to deeply equal
-    expect({ status: printed.status, warnings: printed.stdout.split("WARN  [flow.model-step-without-model]").length - 1, last: printed.stdout.trimEnd().split("\n").at(-1) }).toEqual({ status: 0, warnings: 101, last: "  conform" });
+    expect({ status: printed.status, errors: printed.stdout.split("FAIL  [flow.model-step-without-model]").length - 1 }).toEqual({ status: 1, errors: 101 });
     expect(printed.stdout).toContain(": 149900 more of these faults are not listed");
     const asJson = run("--json");
-    expect(asJson.status).toBe(0);
-    const places = JSON.parse(asJson.stdout).advisory.filter((f) => f.rule === "flow.model-step-without-model").map((f) => f.item);
+    expect(asJson.status).toBe(1);
+    const places = JSON.parse(asJson.stdout).blocking.filter((f) => f.rule === "flow.model-step-without-model").map((f) => f.item);
     expect(places).toEqual([...Array.from({ length: 100 }, (_, i) => `$.$referenced_components.s${i}`), undefined]);
   }, 60_000);
 

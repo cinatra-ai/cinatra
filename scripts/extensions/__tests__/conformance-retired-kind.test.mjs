@@ -1,5 +1,5 @@
-// cinatra#7017: the retired extension kind `workflow` is a warning, for a
-// package and for a dependency entry; a kind that never was stays an error.
+// cinatra#7017, cinatra#7019: the retired extension kind `workflow` is an error of its own
+// rule, for a package and for a dependency entry; a kind that never was has another rule.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,8 +23,8 @@ const check = (cinatra) => checkExtensionFiles(Object.entries(packed(cinatra)).m
 const found = (cinatra) => check(cinatra).map((f) => [f.rule, f.severity ?? "error"]);
 
 describe("the kind of the package", () => {
-  it("workflow is a warning that says the kind is retired and names the kinds", () => {
-    expect(found({ kind: "workflow" })).toEqual([[KIND, "advisory"]]);
+  it("workflow is an error that says the kind is retired and names the kinds", () => {
+    expect(found({ kind: "workflow" })).toEqual([[KIND, "error"]]);
     const [f] = check({ kind: "workflow" });
     expect(f.file).toBe("package.json");
     expect(f.detail).toContain('names the extension kind "workflow". This kind is retired');
@@ -39,23 +39,23 @@ describe("the kind of the package", () => {
 
 describe("the kind of a dependency entry", () => {
   const of = (...dependencies) => found({ kind: "skill", dependencies });
-  it("workflow is a warning that names the entry", () => {
-    expect(of(entry("agent"), entry("workflow", { packageName: "@example-org/flow" }))).toEqual([[DEPENDENCY, "advisory"]]);
+  it("workflow is an error that names the entry", () => {
+    expect(of(entry("agent"), entry("workflow", { packageName: "@example-org/flow" }))).toEqual([[DEPENDENCY, "error"]]);
     const [f] = check({ kind: "skill", dependencies: [entry("workflow")] });
     expect(f.detail).toContain('cinatra.dependencies[0] names the extension kind "workflow". This kind is retired');
     expect(f.item).toBe("dependencies[0]");
   });
-  it("each entry of the retired kind has its own warning", () => {
+  it("each entry of the retired kind has its own error", () => {
     const findings = check({ kind: "skill", dependencies: [entry("workflow"), entry("agent", { packageName: "@example-org/drafter" }), entry("workflow", { packageName: "@example-org/flow" })] });
-    expect(findings.map((f) => [f.rule, f.severity, f.item, f.detail.split(" ")[0]])).toEqual([
-      [DEPENDENCY, "advisory", "dependencies[0]", "cinatra.dependencies[0]"],
-      [DEPENDENCY, "advisory", "dependencies[2]", "cinatra.dependencies[2]"],
+    expect(findings.map((f) => [f.rule, f.severity ?? "error", f.item, f.detail.split(" ")[0]])).toEqual([
+      [DEPENDENCY, "error", "dependencies[0]", "cinatra.dependencies[0]"],
+      [DEPENDENCY, "error", "dependencies[2]", "cinatra.dependencies[2]"],
     ]);
   });
   it.each(["agent", "connector", "artifact", "skill", undefined])("%s is no finding", (kind) => expect(of(entry(kind))).toEqual([]));
   it.each([null, "", "plugin", "Workflow", ["workflow"]])("%j is the same error as before", (kind) => expect(of(entry(kind))).toEqual([[MALFORMED, "error"]]));
-  it("an entry with another fault stays an error beside the warning", () => {
-    expect(of(entry("workflow", { edgeType: "sometimes" }))).toEqual([[MALFORMED, "error"], [DEPENDENCY, "advisory"]]);
+  it("an entry with another fault has both errors", () => {
+    expect(of(entry("workflow", { edgeType: "sometimes" }))).toEqual([[MALFORMED, "error"], [DEPENDENCY, "error"]]);
   });
   it("an entry that is no object is the error alone", () => {
     expect(of(null)).toEqual([[MALFORMED, "error"]]);
@@ -63,7 +63,7 @@ describe("the kind of a dependency entry", () => {
   });
 });
 
-it("the gate, run as a program over a package folder, prints both as warnings and refuses neither", () => {
+it("the gate, run as a program over a package folder, prints both as failures and refuses the package", () => {
   const packageDir = mkdtempSync(join(tmpdir(), "retired-kind-"));
   try {
     for (const [path, text] of Object.entries(packed({ kind: "workflow", dependencies: [entry("workflow")] }))) {
@@ -74,10 +74,10 @@ it("the gate, run as a program over a package folder, prints both as warnings an
     const run = spawnSync(process.execPath, [join(root, "scripts/extensions/conformance-gate.mjs"), "--package", packageDir, "--sdk-root", root], { encoding: "utf8" });
     const lines = run.stdout.split("\n").filter((line) => RULES.some((rule) => line.includes(`[${rule}]`)));
     expect(lines.sort(), run.stdout + run.stderr).toEqual([
-      expect.stringMatching(/^ {2}WARN {2}\[manifest\.dependency-kind-retired\] package\.json: cinatra\.dependencies\[0\] names the extension kind "workflow"/),
-      expect.stringMatching(/^ {2}WARN {2}\[manifest\.kind-retired\] package\.json: .*names the extension kind "workflow"/),
+      expect.stringMatching(/^ {2}FAIL {2}\[manifest\.dependency-kind-retired\] package\.json: cinatra\.dependencies\[0\] names the extension kind "workflow"/),
+      expect.stringMatching(/^ {2}FAIL {2}\[manifest\.kind-retired\] package\.json: .*names the extension kind "workflow"/),
     ]);
-    expect(run.status, run.stdout + run.stderr).toBe(0);
+    expect(run.status, run.stdout + run.stderr).toBe(1);
   } finally {
     rmSync(packageDir, { recursive: true, force: true });
   }
