@@ -112,17 +112,24 @@ describe("the answer about the packages installed with it", () => {
     });
   });
 
-  it("counts a package once that was installed twice, by its result and not by the run without one", async () => {
-    const none = { state: "not-checked" as const, sentence: "no result" };
-    const of = (packageName: string, ...all: Array<ReturnType<typeof found> | typeof none>) => all.map((check) => ({ packageName, check }));
-    const checks = [...of("@acme/a", found(1), none), ...of("@acme/b", none, found(2)), ...of("@acme/c", found(1), found(0)), ...of("@acme/d", found(0), none), ...of("@acme/e", none, none), ...of(ROOT, found(3), found(4))];
-    expect((await answerOf()).installChecks(ROOT, checks)).toEqual({
-      checkWarnings: found(4),
-      dependencyCheckWarnings: {
-        withWarnings: { total: 3, packageNames: ["@acme/a", "@acme/b", "@acme/c"] },
-        withoutResult: { total: 1, packageNames: ["@acme/e"] },
-      },
-    });
+  const none = (state: "not-checked" | "could-not-run" | "stopped-after-20-seconds") => ({ state, sentence: "no result" });
+  it.each([
+    ["warnings, then there already", [found(1), none("not-checked")], ["withWarnings"]],
+    ["there already, then warnings", [none("not-checked"), found(1)], ["withWarnings"]],
+    ["warnings in both versions", [found(1), found(2)], ["withWarnings"]],
+    ["clean, then there already", [found(0), none("not-checked")], []],
+    ["never checked", [none("not-checked"), none("not-checked")], ["withoutResult"]],
+    ["clean, and a version whose check could not run", [found(0), none("could-not-run")], ["withoutResult"]],
+    ["a version whose check stopped, and clean", [none("stopped-after-20-seconds"), found(0)], ["withoutResult"]],
+    ["warnings, and a version whose check could not run", [found(1), none("could-not-run")], ["withWarnings", "withoutResult"]],
+  ])("names a package once in a list that was installed twice: %s", async (_what, twice, lists) => {
+    const answer = (await answerOf()).installChecks(ROOT, [...twice.map((check) => ({ packageName: "@acme/a", check })), { packageName: ROOT, check: found(0) }]);
+    const listed = (list: string) => (lists.includes(list) ? { total: 1, packageNames: ["@acme/a"] } : { total: 0, packageNames: [] });
+    expect(answer.dependencyCheckWarnings).toEqual({ withWarnings: listed("withWarnings"), withoutResult: listed("withoutResult") });
+  });
+
+  it("answers for the package itself with its last check", async () => {
+    expect((await answerOf()).installChecks(ROOT, [{ packageName: ROOT, check: found(1) }, { packageName: ROOT, check: found(0) }])).toEqual({ checkWarnings: found(0) });
   });
 
   it("names 20 at most and says how many there are", async () => {

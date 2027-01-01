@@ -69,30 +69,28 @@ export function installCheckAnswer(packageName: string, checked?: InstallCheckWa
 /**
  * What an install answers about the check of `packageName` and of the packages installed with it.
  *
- * `checks` is in the order of the installs and can name a package more than once: the needed
- * packages of an upload are installed one after the other, and one can have brought the next.
- * Each package counts once; a result stands over none, and warnings over a clean result.
+ * `checks` can name a package more than once: the needed packages of an upload are installed one
+ * after the other, and one can have brought the next, or another version of it. A list names a
+ * package once. Both lists can name it: one version has warnings, and the check of the other
+ * could not run or stopped. Only `not-checked` says nothing beside another entry, because the
+ * package was there by then.
  */
 export function installChecks(packageName: string, checks: readonly PackageCheck[]): InstallChecks {
-  const known = (check: InstallCheckAnswer) => (check.state !== "checked" ? 0 : check.total > 0 ? 2 : 1);
-  const dependencies = new Map<string, InstallCheckAnswer>();
-  let asked: InstallCheckAnswer | undefined;
-  for (const { packageName: name, check } of checks) {
-    const before = dependencies.get(name);
-    if (name === packageName) asked = check;
-    else if (!before || known(check) > known(before)) dependencies.set(name, check);
-  }
-  const list = (which: (check: InstallCheckAnswer) => boolean): PackageList => {
-    const names = [...dependencies].filter(([, check]) => which(check)).map(([name]) => name);
-    return { total: names.length, packageNames: names.slice(0, MOST_LISTED) };
-  };
+  const dependencies = checks.filter((one) => one.packageName !== packageName);
+  const names = (which: (check: InstallCheckAnswer) => boolean) =>
+    new Set(dependencies.filter(({ check }) => which(check)).map((one) => one.packageName));
+  const list = (of: Set<string>): PackageList => ({ total: of.size, packageNames: [...of].slice(0, MOST_LISTED) });
+  const checked = names((check) => check.state !== "not-checked");
+  const withoutResult = names((check) => check.state !== "checked" && check.state !== "not-checked");
+  for (const name of names((check) => check.state === "not-checked")) if (!checked.has(name)) withoutResult.add(name);
   return {
-    checkWarnings: asked ?? installCheckAnswer(packageName),
-    ...(dependencies.size > 0
+    // The package itself is installed last, after all it needs.
+    checkWarnings: checks.findLast((one) => one.packageName === packageName)?.check ?? installCheckAnswer(packageName),
+    ...(dependencies.length > 0
       ? {
           dependencyCheckWarnings: {
-            withWarnings: list((check) => known(check) === 2),
-            withoutResult: list((check) => known(check) === 0),
+            withWarnings: list(names((check) => check.state === "checked" && check.total > 0)),
+            withoutResult: list(withoutResult),
           },
         }
       : {}),
