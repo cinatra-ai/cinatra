@@ -204,6 +204,14 @@ describe("the access of an AI provider", () => {
     expect(rowElement("Revoke").classList.contains("sm:flex-nowrap")).toBe(true);
   });
 
+  it("a phone stacks them as they are read, Revoke at the bottom", () => {
+    render(dashboard(true));
+    const row = rowElement("Revoke").classList;
+    expect([row.contains("flex-col"), row.contains("flex-col-reverse")]).toEqual([true, false]);
+    // From sm on it is the one line it always was.
+    expect(row.contains("sm:flex-row")).toBe(true);
+  });
+
   it("Grant access does not turn into Revoke under the keyboard focus", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ clientId: "x", clientSecret: "y" }), { status: 200 })));
     render(dashboard(false));

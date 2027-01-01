@@ -362,6 +362,7 @@ function LlmAccessSection(props: {
                 {state.configured ? (
                   <FormActions
                     key="configured"
+                    asRead
                     className="sm:flex-nowrap"
                     main={
                       <Button
