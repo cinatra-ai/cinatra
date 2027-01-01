@@ -74,6 +74,7 @@ const CINATRA = { shouldCallLlm: true, hostAssistantUserId: "id-host" };
 const own = (a: typeof OWN) => ({
   shouldCallLlm: true, chatEndpoint: "/api/assistants/chat",
   hostRuntimeMention: { handle: a.handle, assistantUserId: a.assistantUserId, offset: 0, length: 0 },
+  answersForChat: a.assistantUserId,
 });
 
 describe("who answers a message without a name", () => {

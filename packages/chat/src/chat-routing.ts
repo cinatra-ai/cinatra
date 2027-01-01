@@ -77,9 +77,10 @@ export function buildAssistantHandleMap(
   return map;
 }
 
-/** What a turn sends as `assistant`: the one that answers. Nothing: the server takes the
- *  assistant of the chat. */
+/** What a turn sends as `assistant`: the one that the message names. Nothing: the server takes
+ *  the assistant of the chat, and refuses the turn when that one was paused or is gone. */
 export function turnSelector(routing: MessageRoutingResult): string | undefined {
+  if (routing.answersForChat) return undefined;
   return routing.hostRuntimeMention?.handle ?? routing.hostSelector;
 }
 
@@ -112,6 +113,8 @@ export type MessageRoutingResult = {
   /** Set when Cinatra is named in the chat of another assistant (cinatra#7877): the turn
    *  has to name it, for one without a name goes to the assistant of the chat. */
   hostSelector?: string;
+  /** The assistant of the chat, when it answers a message that names nobody (cinatra#7877). */
+  answersForChat?: string;
 };
 
 export type DispatchPlan =

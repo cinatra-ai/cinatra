@@ -119,15 +119,15 @@ function activeParticipants(context: RoutingBroadcastContext | undefined): Menti
  * paused, each once. Cinatra answers here only when it is named.
  */
 function routeToOwnAssistant(own: ChatOwnAssistant, context: RoutingBroadcastContext | undefined): MessageRoutingResult {
-  const ownId = own.kind === "assistant" ? own.assistantUserId : null;
-  const others = activeParticipants(context).filter((m) => m.assistantUserId !== ownId);
+  // Nobody is asked. The turn goes out without a name, and the server, which looks the
+  // assistant up again, refuses it.
+  if (own.kind === "unavailable") return { shouldCallLlm: true };
+  const others = activeParticipants(context).filter((m) => m.assistantUserId !== own.assistantUserId);
   const together = others.length > 0 ? { externalMentions: others, isBroadcast: true } : {};
-  // The turn names nobody. The server looks the assistant up again and refuses it.
-  if (own.kind === "unavailable") return { shouldCallLlm: true, ...together };
   if (context?.pausedParticipants.includes(own.assistantUserId)) {
     return { shouldCallLlm: false, ...together, isBroadcast: true };
   }
-  return { shouldCallLlm: true, chatEndpoint: HOST_RUNTIME_ENDPOINT, hostRuntimeMention: pushToMention(own), ...together };
+  return { shouldCallLlm: true, chatEndpoint: HOST_RUNTIME_ENDPOINT, hostRuntimeMention: pushToMention(own), ...together, answersForChat: own.assistantUserId };
 }
 
 /**

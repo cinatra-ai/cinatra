@@ -50,13 +50,18 @@ describe("a message that names no assistant", () => {
     // red-first-expect: to deeply equal
     expect(await route("what is new?", { kind: "unavailable" })).toEqual({ shouldCallLlm: true });
   });
+
+  it("asks no participant either when the assistant is not available", async () => {
+    // red-first-expect: to deeply equal
+    expect(await route("what is new?", { kind: "unavailable" }, participants(["id-outside"]))).toEqual({ shouldCallLlm: true });
+  });
 });
 
 describe("a name counts for its own message", () => {
-  it.each([["@helper", "helper"], ["@cinatra", "cinatra"]])("%s answers its message, the next one goes back to the assistant of the chat", async (name, selector) => {
+  it.each([["@helper", "helper"], ["@cinatra", "cinatra"]])("%s answers its message, the next turn names nobody: it is for the assistant of the chat", async (name, selector) => {
     // red-first-expect: to deeply equal
     const turns = [await route(`${name} look at this`), await route("and now?")];
-    expect(turns.map((r) => chatRouting.turnSelector?.(r))).toEqual([selector, "acme"]);
+    expect(turns.map((r) => chatRouting.turnSelector?.(r))).toEqual([selector, undefined]);
   });
 
   it("nothing changes in the request when Cinatra is named in its own chat", async () => {

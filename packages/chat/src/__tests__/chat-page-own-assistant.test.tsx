@@ -107,6 +107,7 @@ const SUMMARY = {
 const mention = (handle: string) => ({ handle, assistantUserId: `id-${handle}`, offset: 0, length: 0 });
 const OWN = {
   shouldCallLlm: true, activeHandle: "acme", chatEndpoint: "/api/assistants/chat", hostRuntimeMention: mention("acme"),
+  answersForChat: "id-acme",
 };
 
 const FORM = {
@@ -220,7 +221,7 @@ describe("a sent message in the chat of another assistant", () => {
     expect(saves[0]?.chatContainer).toEqual(CONTAINER);
     await act(async () => { landed(); await pass(100); });
     expect(saves.map((s) => s.chatContainer)).toEqual(saves.map(() => CONTAINER));
-    expect(turns()).toEqual([["what is new?", "acme"], ["and now?", "acme"]]);
+    expect(turns()).toEqual([["what is new?", undefined], ["and now?", undefined]]);
     expect(drives.map((d) => d.authorUserId)).toEqual(["id-acme", "id-acme"]);
   });
 
@@ -260,7 +261,7 @@ describe("a sent message in the chat of another assistant", () => {
 
 describe("an edited message in the chat of another assistant", () => {
   it.each([
-    ["nobody", "again", OWN, "acme"],
+    ["nobody", "again", OWN, undefined],
     ["Cinatra", "@cinatra again", HOST, "cinatra"],
   ])("that names %s follows the rule of a sent one, in the layout with one assistant", async (_whom, text, answer, selector) => {
     // red-first-expect: to deeply equal
@@ -303,7 +304,7 @@ describe("an edited message in the chat of another assistant", () => {
       else first.resolve(OWN);
       await pass(100);
     });
-    expect(turns()).toEqual([["last text", "acme"]]);
+    expect(turns()).toEqual([["last text", undefined]]);
   });
 
   it("and edited again before the first edit is saved gets one answer, to its last text", async () => {
@@ -315,7 +316,7 @@ describe("an edited message in the chat of another assistant", () => {
     await editTo(view, "last text");
     expect(turns()).toEqual([]);
     await act(async () => { landed(); await pass(200); });
-    expect(turns()).toEqual([["last text", "acme"]]);
+    expect(turns()).toEqual([["last text", undefined]]);
     expect(saves.at(-1)?.messages).toMatchObject([{ content: "last text" }]);
     expect(view.queryByText("first text")).toBeNull();
   });
@@ -332,7 +333,7 @@ describe("an edited message in the chat of another assistant", () => {
 
 describe("the page goes on by itself after a form was saved", () => {
   it.each([
-    ["with the assistant of the chat", OWN, [["acme", "id-acme"]]],
+    ["with the assistant of the chat", OWN, [[undefined, "id-acme"]]],
     ["with nobody while that one is paused", PAUSED, []],
   ])("%s", async (_who, answer, expected) => {
     // red-first-expect: to deeply equal
