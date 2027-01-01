@@ -56,7 +56,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { ExtensionStoreKind } from "@/lib/extension-package-store-core";
-import { installCheckAnswer, type InstallCheckAnswer } from "@cinatra-ai/extensions/install-check-answer";
+import { installCheckAnswer, type InstallCheckAnswer } from "@cinatra-ai/extensions/manifest-dependencies";
 // TYPES from the ledger module (already in the install route graph); the runtime
 // capsule module is reached ONLY via dynamic import (route-graph-ratchet).
 import type {

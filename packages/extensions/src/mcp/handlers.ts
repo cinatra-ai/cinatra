@@ -6,8 +6,7 @@ import {
 } from "../utils";
 import { assertPackageVisible } from "../package-visibility";
 import { resolveInstallRowAnchor } from "../canonical-types";
-import { readNotInstalledDependencies, type NotInstalledDependencies } from "../manifest-dependencies";
-import { installChecks, type InstallChecks, type PackageCheck } from "../install-check-answer";
+import { installChecks, readNotInstalledDependencies, type InstallChecks, type NotInstalledDependencies, type PackageCheck } from "../manifest-dependencies";
 import type { Actor } from "@cinatra-ai/extension-types";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { getEffectiveViewerScope } from "@/lib/marketplace-credentials";

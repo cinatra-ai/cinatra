@@ -52,8 +52,7 @@ import type {
   SuppliedReplacementQuestion,
 } from "./supplied-install-replacement";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
-import type { NotInstalledDependencies } from "@cinatra-ai/extensions/manifest-dependencies";
-import type { InstallCheckAnswer, InstallChecks, PackageCheck } from "@cinatra-ai/extensions/install-check-answer";
+import type { InstallCheckAnswer, InstallChecks, NotInstalledDependencies, PackageCheck } from "@cinatra-ai/extensions/manifest-dependencies";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
 import { runtimeMountFailureReason } from "./wayflow-preflight";
@@ -981,8 +980,7 @@ async function installAtScope(
       }
     }
 
-    const { installChecks } = await import("@cinatra-ai/extensions/install-check-answer");
-    const { readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
+    const { installChecks, readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
     return {
       ok: true,
       kind: candidate.kind,

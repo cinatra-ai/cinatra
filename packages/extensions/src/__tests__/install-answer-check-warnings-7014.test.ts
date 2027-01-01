@@ -18,9 +18,9 @@ vi.mock("@/lib/extension-install-batch", () => ({ installExtensionWithDependenci
 
 import { createExtensionsPrimitiveHandlers } from "../mcp/handlers";
 
-// Imported per call, so that without the module each test fails for that reason.
-// red-first-expect: Cannot find module
-const answerOf = async () => import("../install-check-answer");
+// Imported per call, so that without the functions each test fails for that reason.
+// red-first-expect: is not a function
+const answerOf = async () => import("../manifest-dependencies");
 
 const ROOT = "@acme/root-connector";
 const storeDir = mkdtempSync(join(tmpdir(), "check-answer-"));

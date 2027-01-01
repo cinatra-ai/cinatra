@@ -1,7 +1,7 @@
 import "server-only";
 import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
 import type { InstalledExtension } from "./canonical-types";
-import type { InstallCheckAnswer } from "./install-check-answer";
+import type { InstallCheckAnswer } from "./manifest-dependencies";
 
 // Hot-activate seam (the activation half — symmetric to
 // `capability-teardown-hook.ts`, the teardown half).

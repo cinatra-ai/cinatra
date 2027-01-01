@@ -144,9 +144,8 @@ export async function POST(request: Request): Promise<Response> {
     // registered in this worker first, as every other caller does.
     await import("@cinatra-ai/extensions/handler-bootstrap");
     const { fetchRegistryExtensionSummary, installExtensionWithDependencies } = await import("@/lib/extension-install-batch");
-    const { readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
+    const { installChecks, readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
     const { resolveInstallRowAnchor } = await import("@cinatra-ai/extensions/canonical-types");
-    const { installChecks } = await import("@cinatra-ai/extensions/install-check-answer");
     const actor = installActor(guard.actor);
     const result = await installExtensionWithDependencies({
       packageName: input.packageName,

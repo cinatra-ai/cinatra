@@ -39,7 +39,7 @@ import type { InstallRowOwnership } from "./canonical-types";
 import type { LifecycleRowSelector } from "./lifecycle-target-resolver";
 import { assertNobodyOnlySignsInThrough } from "./sign-in-use";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
-import { installCheckAnswer, type InstallCheckAnswer } from "./install-check-answer";
+import { installCheckAnswer, type InstallCheckAnswer } from "./manifest-dependencies";
 
 // ---------------------------------------------------------------------------
 // ActiveDependentError: thrown when an active dependent

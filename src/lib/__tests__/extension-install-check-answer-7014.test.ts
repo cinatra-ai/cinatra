@@ -19,10 +19,15 @@ vi.mock("@/lib/extension-package-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/extension-package-store")>()),
   readSuppliedSnapshot: async () => new Uint8Array([1, 2, 3]),
 }));
-// The end of the thread of the check, where a test gives one.
+// Where a test gives an end: the thread has said that nothing refuses the package, and its look for warnings ends so.
 vi.mock("../../../packages/extensions/check/src/supervise.mjs", async (importOriginal) => {
-  const real = await importOriginal<{ superviseThread: (...args: unknown[]) => unknown }>();
-  return { ...real, superviseThread: async (...args: unknown[]) => state.end ?? real.superviseThread(...args) };
+  const real = await importOriginal<typeof import("../../../packages/extensions/check/src/supervise.mjs")>();
+  const superviseThread = (async (prepare, options) => {
+    if (!state.end) return real.superviseThread(prepare, options);
+    options.onPart?.({ refusals: [], files: [] });
+    return { ...state.end, reason: "The check failed." };
+  }) as typeof real.superviseThread;
+  return { ...real, superviseThread };
 });
 
 const DIGEST = "a".repeat(64);

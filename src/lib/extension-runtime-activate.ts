@@ -48,7 +48,7 @@ import {
 } from "@cinatra-ai/sdk-extensions";
 import type { ExtensionActivateAnchor, ExtensionActivateResult } from "@cinatra-ai/extensions";
 import type { ResolvedAssistantDeclaration } from "@cinatra-ai/sdk-extensions/assistant-declaration";
-import { installCheckAnswer } from "@cinatra-ai/extensions/install-check-answer";
+import { installCheckAnswer } from "@cinatra-ai/extensions/manifest-dependencies";
 import type { InstallPipelineDeps } from "@/lib/extension-install-pipeline";
 import { bumpActivationGeneration } from "@/lib/extension-activation-generation";
 import { isContainedRealpath } from "@/lib/fs-safety";

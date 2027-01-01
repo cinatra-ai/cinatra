@@ -36,7 +36,7 @@ import {
   type SuppliedPackageProvenance,
 } from "@cinatra-ai/extension-types";
 import type { InstallRowOwnership } from "@cinatra-ai/extensions/canonical-types";
-import type { InstallCheckAnswer } from "@cinatra-ai/extensions/install-check-answer";
+import type { InstallCheckAnswer } from "@cinatra-ai/extensions/manifest-dependencies";
 import type { RepositoryTreeClient } from "@cinatra-ai/skills/repository-package-intake";
 import { MAX_ARCHIVE_TOTAL_BYTES, readZipArchiveComment } from "@cinatra-ai/agents/upload-archive";
 import {

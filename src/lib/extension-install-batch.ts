@@ -52,7 +52,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { Actor } from "@cinatra-ai/extension-types";
 import type { ReloadResult } from "@cinatra-ai/agents";
-import { installCheckAnswer, type InstallCheckAnswer, type PackageCheck } from "@cinatra-ai/extensions/install-check-answer";
+import { installCheckAnswer, type InstallCheckAnswer, type PackageCheck } from "@cinatra-ai/extensions/manifest-dependencies";
 import type {
   GatekeptInstallResolution,
   GatekeptGrantRefresh,

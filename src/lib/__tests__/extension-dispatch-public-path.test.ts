@@ -167,6 +167,8 @@ vi.mock("@cinatra-ai/agents", () => ({
 // ---------------------------------------------------------------------------
 // Real modules under test.
 // ---------------------------------------------------------------------------
+// The `?.` where this is used: without the function the test fails by its expectation.
+import { installCheckAnswer } from "@cinatra-ai/extensions/manifest-dependencies";
 import { extensionRegistry, setExtensionActivateHook } from "@cinatra-ai/extensions";
 import {
   installExtensionFromRegistry,
@@ -218,9 +220,7 @@ function wireRealActivateHook(pipelineLeaves: () => Partial<InstallPipelineDeps>
         ...pipelineLeaves(),
       };
       const result = await installExtensionFromRegistry({ packageName, version, orgId: orgId ?? null }, deps);
-      // Imported here, so that without the module the test below fails by its expectation.
-      const { installCheckAnswer } = await import("@cinatra-ai/extensions/install-check-answer").catch(() => ({ installCheckAnswer: () => undefined }));
-      return { finalized: result.installed === true, activated: result.activated, checkWarnings: installCheckAnswer(packageName, result.checkWarnings, result.storeDir), ...(result.reason ? { reason: result.reason } : {}) };
+      return { finalized: result.installed === true, activated: result.activated, checkWarnings: installCheckAnswer?.(packageName, result.checkWarnings, result.storeDir), ...(result.reason ? { reason: result.reason } : {}) };
     } catch (err) {
       return { finalized: false, activated: false, reason: `pipeline-threw:${err instanceof Error ? err.message : String(err)}` };
     }
