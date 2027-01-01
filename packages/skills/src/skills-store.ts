@@ -221,9 +221,7 @@ export type PersistedSkill = {
   content: string;
   packageId: string;
   packageName: string;
-  packageSlug: string;
-  /** The extension a start of the application registered this row for. */
-  extensionPackage?: string;
+  packageSlug: string; extensionPackage?: string; // the extension a start of the application registered this row for
   sourceUrl?: string;
   sourcePath?: string;
   /**
@@ -848,8 +846,7 @@ export function normalizeStoredSkill(record: Record<string, unknown>): Persisted
     content: record.content,
     packageId: record.packageId,
     packageName: record.packageName,
-    packageSlug: record.packageSlug,
-    extensionPackage: typeof record.extensionPackage === "string" ? record.extensionPackage : undefined,
+    packageSlug: record.packageSlug, extensionPackage: typeof record.extensionPackage === "string" ? record.extensionPackage : undefined,
     sourceUrl: typeof record.sourceUrl === "string" ? record.sourceUrl : undefined,
     sourcePath: typeof record.sourcePath === "string" ? record.sourcePath : undefined,
     source: isSkillSource(record.source) ? record.source : undefined,

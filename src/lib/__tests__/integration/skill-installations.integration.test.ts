@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,7 +11,7 @@ import { rebuildSkillsCatalog, readSkillsCatalogSnapshot } from "../../../../pac
 import { uninstallSkillPackage, writeSkillsStorageConfig } from "../../../../packages/skills/src/skills-store";
 import { runSkillEntry, SkillNotInstalledError } from "../../../../packages/skills/src/run-skill";
 import { createSkillExtensionHandler } from "../../../../packages/skills/src/extension-handler";
-import { registerColocatedWorkspaceSkills, scanSkillExtensions } from "../../../../packages/skills/src/extension-skill-resolver";
+import { deriveSkillRegistration, registerColocatedWorkspaceSkills, scanSkillExtensions } from "../../../../packages/skills/src/extension-skill-resolver";
 import { editInstalledSkill, installationToEdit } from "../../../../packages/skills/src/installed-skill-edit";
 import * as db from "../../database";
 
@@ -39,6 +40,10 @@ vi.mock("@/lib/agents-store", () => ({ matchAgentsToSkills: async () => {} }));
 const url = process.env.SUPABASE_DB_URL;
 const enabled = url && !isPlaceholderDbUrl(url) && !url.endsWith("/build");
 const TEST = "@test/instructions";
+/** A package the application requires whose skills run under the ids of another name. */
+const RENAMED = (JSON.parse(readFileSync("cinatra-required-extensions.lock.json", "utf8")) as { packages: { packageName: string }[] })
+  .packages.map(p => p.packageName)
+  .find(name => /-skill$/.test(name) && deriveSkillRegistration(name, name.split("/").pop()!, "x").packageName !== name)!;
 /** The package the helpers below work on. */
 let packageName = TEST;
 const packageId = `verdaccio:${TEST}`;
@@ -260,7 +265,7 @@ describe.skipIf(!enabled)("installed skill versions", () => {
   it.each([
     ["workspace", null], ["organization", "A"], ["team", "A"], ["user", "A"],
   ])("gives a chat the version installed for the %s, after a restart too", async (level, orgId) => {
-    packageName = "@cinatra-ai/blog-content-skill";
+    packageName = RENAMED;
     const [guide, dropped] = ["@cinatra-ai/chat:guide", "@cinatra-ai/chat:dropped"];
     await ship("0.1.0", ["guide", "dropped"]);
     await install(orgId, "0.2.0", ["guide"], level);
