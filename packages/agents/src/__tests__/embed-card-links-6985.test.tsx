@@ -239,6 +239,19 @@ describe("cards of the embedded conversation (cinatra#6985)", () => {
     expect(nav.push).not.toHaveBeenCalled();
   });
 
+  it("opens one tab for two quick presses, and another after a moment", () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    const clock = vi.spyOn(performance, "now").mockReturnValue(5_000);
+    render(inEmbed(<StartNewRunButton agentId={AGENT} />));
+    pressStartNewRun();
+    pressStartNewRun();
+    // Every tab that opens starts a run of its own.
+    expect(open).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(6_000);
+    pressStartNewRun();
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it("/chat opens the new run in place", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     render(onChat(<StartNewRunButton agentId={AGENT} />));

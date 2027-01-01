@@ -6,21 +6,33 @@
 //
 // WHAT IS READ. The source of every first-party module the conversation loads:
 // the walk starts at the two ENTRIES below and follows static imports,
-// re-exports and `import("…")`, type-only ones aside, through `src/` and
-// `packages/`. A "use server" module is read and not followed. Extension
-// packages (`extensions/`) and installed libraries are not read.
+// re-exports and `import("…")` through `src/` and `packages/`, a statement
+// marked `import type` or `export type` as a whole aside. A "use server" module
+// is read and not followed. Extension packages (`extensions/`) and installed
+// libraries are not read.
 //
-// WHICH FORMS. A JSX element with `href`, an `<a>` or `next/link` link that
-// takes spread props, `<form action>` and `formAction`, `push` / `replace` /
-// `back` / `forward` of a router, `location` assigned or told to move,
-// `history.back` / `forward` / `go`, `window.open` into the same window,
-// `redirect()` of `next/navigation`, `showUndoToast()` (its Undo action moves
-// the router) and an HTML string that contains an `<a>`. A form passes when it
-// opens a new tab as written (`AppRouteLink`, a literal `target="_blank"`) or
-// cannot leave the page (`#`, `mailto:`, `tel:`). Every other one stands in
-// RECORD with its reason: the roads of /chat in a module both surfaces draw are
-// recorded, never asked to change. A link there takes `AppRouteLink`, which
-// opens a new tab in the embedded conversation only.
+// WHICH FORMS.
+// - A JSX element with `href`, and an `<a>`, `<area>` or `next/link` element
+//   that takes spread props.
+// - `<form action>`, and `formAction` on any element.
+// - `push`, `replace`, `back`, `forward` of a router: called, handed on without
+//   a call, or destructured from the router. A router is `useRouter()`, a name
+//   it is assigned to, or any name that ends in "router".
+// - `location`, `location.href`, `.pathname` or `.search` assigned;
+//   `location.assign()` and `.replace()`; `history.back()`, `.forward()`, `.go()`.
+// - `window.open()` with a target that is `_self`, `_top`, `_parent` or not a
+//   literal, and a bare `open()` with one of those three literals.
+// - `redirect()` and `permanentRedirect()` of `next/navigation`;
+//   `showUndoToast()` (its Undo action moves the router).
+// - A string or template literal with `<a ` and no `target="_blank"`.
+//
+// A form passes when it opens a new tab as written (`AppRouteLink`, a literal
+// `target="_blank"` with no spread after it) or cannot leave the page (an
+// address that starts with `#`, `mailto:` or `tel:`); the address of `link`,
+// `image` and `use` is only loaded. Every other one stands in RECORD with its
+// reason: the roads of /chat in a module both surfaces draw are recorded, never
+// asked to change. A link there takes `AppRouteLink`, which opens a new tab in
+// the embedded conversation only.
 //
 // red-first-pin: the walk reads the modules that draw the cards
 // red-first-pin: a part recorded as not drawn is drawn by no module the walk reads
@@ -131,6 +143,9 @@ const RECORD: Recorded[] = [
 
 const squeeze = (text: string) => text.replace(/\s+/g, " ").trim();
 
+/** The methods of a router that move the page. */
+const MOVES = /^(push|replace|back|forward)$/;
+
 /** The window's location, under the names the window has. */
 const LOCATION = /^((window|document|globalThis|self|top|parent)\.)*location$/;
 
@@ -142,6 +157,7 @@ function movingForms(fileName: string, text: string): string[] {
   const redirects = new Set<string>();
   const forms: string[] = [];
   const read = (node: ts.Node) => squeeze(node.getText(source));
+  const isRouter = (name: string) => routers.has(name) || /router$/i.test(name);
 
   const bind = (node: ts.Node) => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
@@ -156,10 +172,15 @@ function movingForms(fileName: string, text: string): string[] {
         }
       }
     }
-    if (ts.isVariableDeclaration(node) && node.initializer && read(node.initializer) === "useRouter()") {
-      if (ts.isIdentifier(node.name)) routers.add(node.name.text);
+    if (ts.isVariableDeclaration(node) && node.initializer) {
+      const from = read(node.initializer);
+      if (ts.isIdentifier(node.name)) {
+        if (from === "useRouter()") routers.add(node.name.text);
+      }
       // A method taken off the router is called without the router's name.
-      else if (/\b(push|replace|back|forward)\b/.test(read(node.name))) forms.push(read(node));
+      else if (isRouter(from) && /\b(push|replace|back|forward)\b/.test(read(node.name))) {
+        forms.push(read(node));
+      }
     }
     ts.forEachChild(node, bind);
   };
@@ -213,8 +234,7 @@ function movingForms(fileName: string, text: string): string[] {
     if (!ts.isPropertyAccessExpression(callee)) return;
     const on = read(callee.expression).replace(/\?$/, "");
     const method = callee.name.text;
-    const router = routers.has(on) || /router$/i.test(on);
-    if (router && /^(push|replace|back|forward)$/.test(method)) forms.push(read(node));
+    if (isRouter(on) && MOVES.test(method)) forms.push(read(node));
     if (LOCATION.test(on) && /^(assign|replace)$/.test(method)) forms.push(read(node));
     if (/(^|\.)history$/.test(on) && /^(back|forward|go)$/.test(method)) forms.push(read(node));
     if (/^(window|globalThis|self)$/.test(on) && method === "open") {
@@ -227,6 +247,15 @@ function movingForms(fileName: string, text: string): string[] {
   const visit = (node: ts.Node) => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) element(node);
     if (ts.isCallExpression(node)) call(node);
+    // A method handed on moves the frame where it is called, out of sight here.
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      isRouter(read(node.expression)) &&
+      MOVES.test(node.name.text) &&
+      !(ts.isCallExpression(node.parent) && node.parent.expression === node)
+    ) {
+      forms.push(read(node));
+    }
     if (
       ts.isBinaryExpression(node) &&
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
@@ -377,6 +406,12 @@ describe("links and router calls of the embedded conversation (cinatra#6985)", (
       `const { replace } = useRouter();`,
       `useRouter().back();`,
       `router?.replace("/agents");`,
+      `const router = useRouter(); export const C = () => <Button onClick={router.back} />;`,
+      `const nav = useRouter(); export const C = () => <AuthUIProvider navigate={nav.push} />;`,
+      `export const C = () => <AuthUIProvider replace={router?.replace} />;`,
+      `const go = useRouter().forward;`,
+      `const go = router.push.bind(router);`,
+      `const router = useRouter(); const { push } = router;`,
       `window.location.assign("/agents");`,
       `window.location.href = "/agents";`,
       `window.open("/agents", "_self");`,
@@ -403,6 +438,9 @@ describe("links and router calls of the embedded conversation (cinatra#6985)", (
       `export const C = () => <link rel="stylesheet" href="/card.css" />;`,
       `export const C = () => <image href="/mark.png" />;`,
       `const router = useRouter(); router.refresh();`,
+      `const router = useRouter(); const { refresh, prefetch } = router;`,
+      `const router = useRouter(); export const C = () => <Button onClick={router.refresh} />;`,
+      `export const C = () => <List rows={data.push} go={steps.forward} />;`,
       `rows.push(row); text.replace("a", "b");`,
       `window.location.reload();`,
       `entry.location = office;`,
