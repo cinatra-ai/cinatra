@@ -514,6 +514,9 @@ describe("drawRunStartSentence", () => {
     ["a fence with CRLF", "```\r\n" + sentence + "\r\n```"],
     ["a fence with a list-marked fence inside it", "```\n- ```\n" + sentence + "\n```"],
     ["a fence with a deeply indented fence inside it", "```\n    ```\n" + sentence + "\n```"],
+    ["an indented fence with a deeper fence inside it", "   ```\n    ```\n" + sentence + "\n   ```"],
+    ["a fence on a list marker before an unindented fence line", "- ```\n```\n" + sentence],
+    ["code after a list marker and five spaces", "-     " + sentence],
   ])("keeps %s as written", (_case, quoted) => {
     expect(drawRunStartSentence(quoted)).toBe(quoted);
     expect(drawRunStartSentence(quoted, { plain: true })).toBe(quoted);
@@ -526,6 +529,8 @@ describe("drawRunStartSentence", () => {
     ["list items", `- ${sentence}\n2. ${sentence}`, `- ${line}\n2. ${line}`],
     ["a line after a closed fence", "```\ncode\n```\n" + sentence, "```\ncode\n```\n" + line],
     ["a line after a closed quote block", `> quoted\n\n${sentence}`, `> quoted\n\n${line}`],
+    ["a line after a fence closed inside its list item", "- ```\n  code\n  ```\n" + sentence, "- ```\n  code\n  ```\n" + line],
+    ["a line after a list fence closed deeper than its text", "- ```\n     ```\n" + sentence, "- ```\n     ```\n" + line],
     ["a line after a fence with a quote mark in it", "```\n> prompt\n```\n" + sentence, "```\n> prompt\n```\n" + line],
     ["a line after inline code of three backticks", "```npm i``` installs it.\n" + sentence, "```npm i``` installs it.\n" + line],
     ["the line of the sentence before it", `${sentence} ${sentence}`, `${line} ${line}`],
