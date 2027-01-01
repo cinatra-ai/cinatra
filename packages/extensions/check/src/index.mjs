@@ -75,12 +75,10 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  * - `importedNames`: whether the rule about capitals (`fileNameCaseFindings`) also reads the
  *   names in the imports below the server entry.
  * - `listed`: the findings about the limits of the list, when the caller has them already.
- * - `onFileList`: is given the findings about the limits before any other rule runs, so a file
- *   that a later rule cannot read does not lose them.
  * - `manifest`: the manifest for the rules that report a missing `cinatra` block.
  * - `code`: the paths that the rules about imports, steps and roles read.
  * - `shipped`: the paths that the rule about program files of an agent judges, or a
- *   function that gives them; it is asked when the rule runs, so after `onFileList`.
+ *   function that gives them; it is asked when the rule runs.
  * - `stepReading`: which file is a flow, and how its steps are walked
  *   (`checkMoreRoleRules`).
  *
@@ -88,9 +86,9 @@ const outside = (name) => (rel) => !rel.split("/").includes(name);
  *
  * @param {ReturnType<typeof packageTree>} tree
  * @param {any} pkg
- * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, importedNames?: boolean, listed?: any[], onFileList?: (findings: any[]) => void, code?: string[], shipped?: string[] | (() => string[]), stepReading?: any }} [options]
+ * @param {{ rules?: any, unusedRules?: ReadonlySet<string>, finished?: boolean, manifest?: any, importedNames?: boolean, listed?: any[], code?: string[], shipped?: string[] | (() => string[]), stepReading?: any }} [options]
  */
-export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules = new Set(), finished = false, manifest = pkg, importedNames = true, listed, onFileList, code, shipped = tree.paths, stepReading } = {}) {
+export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules = new Set(), finished = false, manifest = pkg, importedNames = true, listed, code, shipped = tree.paths, stepReading } = {}) {
   const all = tree.paths.filter(outside(".git"));
   const regular = all.filter(outside("node_modules"));
   const read = code ?? regular;
@@ -101,7 +99,6 @@ export function packageFindings(tree, pkg, { rules = builtInRules(), unusedRules
   const ifUsed = (part, run) => (used(part) ? run() : []);
 
   const limits = listed ?? fileListFindings(tree.paths.map((path) => ({ path, size: tree.size(path) })));
-  onFileList?.(limits);
 
   return [
     ...limits,

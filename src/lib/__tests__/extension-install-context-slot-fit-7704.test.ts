@@ -1,5 +1,5 @@
 // cinatra#7704: the check and the installation read the lines of a composite agent with the
-// same functions. The gate of an installation only warns of them, because the pipeline
+// same functions. The gate of an installation says nothing of them, because the pipeline
 // refuses them itself (extension-install-context-slot-compat.test.ts).
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -36,16 +36,15 @@ describe("a line that does not fit", () => {
     );
   });
 
-  it("is a warning at the gate of an installation, which removes nothing", async () => {
+  // red-first-expect: to be undefined
+  it("passes the gate of an installation, which says nothing of it and removes nothing", async () => {
     const folder = mkdtempSync(join(root, "store-"));
     for (const [path, content] of Object.entries(FILES)) {
       mkdirSync(dirname(join(folder, path)), { recursive: true });
       writeFileSync(join(folder, path), content);
     }
     let removed = 0;
-    const answer = await enforceKindRoleRulesInertly({ gcStoreDir: async () => void (removed += 1) }, { storeDir: folder, packageName: NAME, isLiveDigest: () => false, expectedKind: "agent" });
+    expect(await enforceKindRoleRulesInertly({ gcStoreDir: async () => void (removed += 1) }, { storeDir: folder, packageName: NAME, isLiveDigest: () => false, expectedKind: "agent" })).toBeUndefined();
     expect(removed).toBe(0);
-    const warnings = answer.state === "checked" ? answer.warnings : [];
-    expect(warnings.filter((warning) => warning.rule === "manifest.context-slot-fit").map((warning) => warning.severity)).toEqual(["warning", "warning"]);
   });
 });

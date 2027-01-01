@@ -24,7 +24,7 @@ const TOOL_META: Record<string, { description: string; inputSchema: z.ZodTypeAny
   },
   extensions_install: {
     description:
-      "Install an extension package by name and version. Admin-only. Dispatches through the extensionRegistry to the appropriate type handler. The answer's notInstalledDependencies lists the optional and peer dependencies of the package that are not installed; an install never brings those. dependenciesNotRead in its place says that it could not be told which are missing, not that none is. checkWarnings says what the extension check found in this package: with state checked it lists at most 20 warnings, each with its rule and what to do, and total counts them all; no warning stops an install. Any other state says that there is no result, not that there are no warnings. dependencyCheckWarnings names the packages installed with it that have warnings (withWarnings) or whose check gave no result (withoutResult).",
+      "Install an extension package by name and version. Admin-only. Dispatches through the extensionRegistry to the appropriate type handler.",
     inputSchema: schemas.extensionsInstallSchema,
     annotations: { title: "Install an extension", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   },

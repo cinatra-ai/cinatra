@@ -1,6 +1,3 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // PUBLIC-DISPATCH coverage.
@@ -167,8 +164,6 @@ vi.mock("@cinatra-ai/agents", () => ({
 // ---------------------------------------------------------------------------
 // Real modules under test.
 // ---------------------------------------------------------------------------
-// The `?.` where this is used: without the function the test fails by its expectation.
-import { installCheckAnswer } from "@cinatra-ai/extensions/manifest-dependencies";
 import { extensionRegistry, setExtensionActivateHook } from "@cinatra-ai/extensions";
 import {
   installExtensionFromRegistry,
@@ -220,7 +215,7 @@ function wireRealActivateHook(pipelineLeaves: () => Partial<InstallPipelineDeps>
         ...pipelineLeaves(),
       };
       const result = await installExtensionFromRegistry({ packageName, version, orgId: orgId ?? null }, deps);
-      return { finalized: result.installed === true, activated: result.activated, checkWarnings: installCheckAnswer?.(packageName, result.checkWarnings, result.storeDir), ...(result.reason ? { reason: result.reason } : {}) };
+      return { finalized: result.installed === true, activated: result.activated, ...(result.reason ? { reason: result.reason } : {}) };
     } catch (err) {
       return { finalized: false, activated: false, reason: `pipeline-threw:${err instanceof Error ? err.message : String(err)}` };
     }
@@ -414,26 +409,11 @@ describe("public dispatch — WORKFLOW-kind install (row before provenance; no a
 describe("public dispatch — connector model-B reachable / bundled-react requires-rebuild", () => {
   it("schema-config connector install is reachable through the dispatch (does not throw; row finalized)", async () => {
     extensionRegistry.register(createConnectorExtensionHandler({ resolveUiSurface: async () => "schema-config" }));
-    // The files of the package, which declares no license, for the real check.
-    const storeDir = mkdtempSync(join(tmpdir(), "schema-connector-"));
-    const good = join(process.cwd(), "packages/extensions/check/test-packages/connector-good");
-    cpSync(good, storeDir, { recursive: true });
-    const { license: _license, ...manifest } = JSON.parse(readFileSync(join(good, "package.json"), "utf8"));
-    const cinatra = { ...manifest.cinatra, uiSurface: "schema-config", serverEntry: "./register.mjs", configSchema: { fields: [{ kind: "text", key: "address", label: "Address" }] } };
-    writeFileSync(join(storeDir, "package.json"), JSON.stringify({ ...manifest, name: "@v/schema-connector", version: ref("@v/schema-connector").version, cinatra }));
-    writeFileSync(join(storeDir, "register.mjs"), "export function register() {}\n");
-    wireRealActivateHook(() => ({
-      materialize: async () => ({ storeDir, digest: "digest", integrity: "sha512-real", contentHash: "real-content-hash" }),
-      activateInProcess: async () => ({ activated: true }),
-    }));
+    wireRealActivateHook(() => ({ activateInProcess: async () => ({ activated: true }) }));
 
-    try {
-      expect(
-        await extensionRegistry.install("connector", ref("@v/schema-connector"), orgActor),
-      ).toMatchObject({ state: "checked", total: 1, warnings: [{ rule: "manifest.license-missing", file: "package.json" }] });
-    } finally {
-      rmSync(storeDir, { recursive: true, force: true });
-    }
+    await expect(
+      extensionRegistry.install("connector", ref("@v/schema-connector"), orgActor),
+    ).resolves.toBeUndefined();
     expect(rows.filter((r) => r.packageName === "@v/schema-connector")[0].source?.integrity).toBe("sha512-real");
   });
 

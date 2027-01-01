@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   teams: vi.fn(async (user: string, org: string): Promise<{
     teamIds: string[]; teamRoles?: Record<string, string>; orgRole?: string;
   }> => ({ teamIds: [`${user}/${org}`] })),
-  install: vi.fn(async (_run: { actor: { userId?: string } }) => ({ checks: [] })),
+  install: vi.fn(async (_run: { actor: { userId?: string } }) => {}),
   audit: vi.fn(async (_row: { actorId: string; operation: string }) => { throw new Error("stop after the record"); }),
   access: vi.fn(async (_resource: unknown, _actor: unknown) => {}),
 }));
@@ -184,7 +184,6 @@ async function projectActor(frame: McpRequestContext) {
   return mocks.access.mock.calls[0]![1];
 }
 
-// red-first-expect: to match object
 it.each(["token", "chat"])("uses the %s caller's grants", async (mode) => {
   const actor = await projectActor({
     ...member,
