@@ -845,7 +845,7 @@ async function exercise(t: Trial) {
   // "Do not allow" as the card sends it, with the run and the decision the card itself names.
   const named = drawn as { runId: string; decisionId: string };
   expect(await card.decidePublishDecisionCardForActor(
-    { runId: named.runId, decisionId: named.decisionId, answer: "decline" }, who)).toBe("decided");
+    { runId: named.runId, decisionId: named.decisionId, answer: "decline", note: "" }, who)).toBe("decided");
   const decision = await admin.query(`SELECT status FROM "${schema}".agent_run_publish_decisions WHERE id=$1`, [decisionId]);
   expect(decision.rows).toEqual([{ status: "declined" }]);
   expect(await status()).toBe("stopped");
@@ -1439,19 +1439,18 @@ function insideStep(flow: Flow, nodeId: string, { tools: named, withoutList }: {
   }, builtins);
 }
 
-it("tries every listed tool that writes, each on its own, also after one that fails", async () => {
-  const known = { outward: new Set(["note_send", "note_post"]), stated: new Set(["note_read"]),
-    registered: new Set(["note_send", "note_post", "note_read"]), unstated: new Set<string>() };
-  const listed = ["note_send", "note_read", "note_post"]
+it("tries every listed tool that writes, each on its own, after one that passes and after one that fails", async () => {
+  const known = { outward: new Set(["note_send", "note_post", "note_move"]), stated: new Set(["note_read"]),
+    registered: new Set(["note_send", "note_post", "note_move", "note_read"]), unstated: new Set<string>() };
+  const listed = ["note_send", "note_read", "note_post", "note_move"]
     .map(tool => ({ stepId: "publish", kind: "passthrough" as const, tool }));
   const { writes } = judgedStep(madeUpFlow({ publish: passing("note_send") }), "publish", {}, { listed, unjudged: [] }, known);
   const tried: string[] = [];
   expect(await tryEach("pack publish", writes, async ({ tool }) => {
     tried.push(tool);
-    throw new Error("refused");
-  })).toEqual(["pack publish publish note_send Do not allow — Error: refused",
-    "pack publish publish note_post Do not allow — Error: refused"]);
-  expect(tried).toEqual(["note_send", "note_post"]);
+    if (tool === "note_post") throw new Error("refused");
+  })).toEqual(["pack publish publish note_post Do not allow — Error: refused"]);
+  expect(tried).toEqual(["note_send", "note_post", "note_move"]);
 });
 
 it("judges every step inside a publishing step, and no built-in tool of a model step", () => {
@@ -1504,12 +1503,24 @@ it("does not take a recorded tool for a write when its registration states nothi
 
 it("takes a call that the host hands to an extension's own handler for a delivery, and never runs it", async () => {
   const { dispatchAuthorizedExtensionPrimitive } = await import("@/lib/extension-authorized-dispatch");
+  const registry = await import("@/lib/extension-mcp-registry");
   const own = vi.fn();
-  const named = { name: "made_up_send", packageName: "@cinatra-ai/made-up-connector" };
+  const packageName = "@cinatra-ai/made-up-connector";
+  const named = { name: "made_up_send", packageName };
   calls.length = 0;
   await dispatchAuthorizedExtensionPrimitive(
     { ...named, kind: "extension-versioned", version: "1.0.0", registration: { ...named, handler: own } } as never, {});
-  expect(calls).toEqual(["made_up_send"]);
+  // And a default registration, as a connector of the packs registers its tools: it has to be a live one.
+  registry.registerExtensionMcpTool(packageName, { name: "made_up_post", handler: own } as never,
+    { resolvedVersion: "1.0.0" });
+  try {
+    const registration = registry.listExtensionMcpTools().find(tool => tool.name === "made_up_post");
+    await dispatchAuthorizedExtensionPrimitive(
+      { name: "made_up_post", packageName, kind: "extension-default", version: "1.0.0", registration } as never, {});
+  } finally {
+    registry.removeExtensionMcpToolsForPackage(packageName);
+  }
+  expect(calls).toEqual(["made_up_send", "made_up_post"]);
   expect(own).not.toHaveBeenCalled();
   calls.length = 0;
 });
