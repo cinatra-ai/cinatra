@@ -202,7 +202,11 @@ export function PageHeader({
               // button is the size it always was).
               "max-sm:min-w-0 max-sm:shrink max-sm:flex-wrap",
               "max-sm:[&>[data-slot=button]]:h-auto max-sm:[&>[data-slot=button]]:min-h-8 max-sm:[&>[data-slot=button]]:max-w-full max-sm:[&>[data-slot=button]]:py-1 max-sm:[&>[data-slot=button]]:text-center max-sm:[&>[data-slot=button]]:whitespace-normal",
-              "max-sm:[&>[data-slot=button][data-size=sm]]:min-h-7"
+              "max-sm:[&>[data-slot=button][data-size=sm]]:min-h-7",
+              // A slot that holds a row of stacked buttons (FormActions) takes
+              // the full width below 640px, so the buttons fill it under the
+              // title block. Every other slot keeps its width.
+              "max-sm:has-[>[data-slot=form-actions]]:w-full"
             )}
           >
             {actions}

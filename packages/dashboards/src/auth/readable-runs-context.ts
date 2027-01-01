@@ -8,7 +8,7 @@ import { getRuntimeCubeRegistration } from "../cubes/runtime-cube-registry";
 // Access is decided at the start of each request; a change made while a request
 // runs is seen by the next one. The route shares one context across a batch.
 // Cache the pending lookup too.
-const runsByContext = new WeakMap<SecurityContext, Promise<readonly string[] | undefined>>();
+const runsByContext = new WeakMap<SecurityContext, Promise<readonly string[] | null>>();
 
 async function resolveReadableRunIds(ctx: SecurityContext) {
   return readRunIdsForDashboard({
@@ -36,8 +36,8 @@ export async function withReadableRunsForCube(
 
   let pending = runsByContext.get(ctx);
   if (!pending) {
-    // The cube denies all rows when the list is unavailable.
-    pending = resolveReadableRunIds(ctx).catch(() => undefined);
+    // Null says the list could not be read: the query answers with an error, not with no runs.
+    pending = resolveReadableRunIds(ctx).catch(() => null);
     runsByContext.set(ctx, pending);
   }
   return { ...ctx, readableRunIds: await pending };

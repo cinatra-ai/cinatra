@@ -55,6 +55,11 @@ describe("agent_runs cube — org-scoped SQL predicate", () => {
     expect(result.params?.filter(Array.isArray)).toEqual([ids]);
   });
 
+  it.each([false, true])("refuses to run when the readable ids could not be read (alias %s)", async (alias) => {
+    const outcome = await compile(null, alias).then(() => "ran", (err: Error) => err.message);
+    expect(outcome).toContain("Could not determine dashboard access");
+  });
+
   it("uses false for absent, empty or malformed readable ids", async () => {
     for (const value of [undefined, [], "r1", ["r1", ""], ["r1", 1]]) {
       expect((await compile(value)).sql).toMatch(/where\s+\(*false\b/i);

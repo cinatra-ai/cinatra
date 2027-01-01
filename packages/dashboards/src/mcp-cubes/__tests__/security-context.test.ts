@@ -29,13 +29,13 @@ describe("buildDashboardCubeMcpSecurityContext", () => {
     expect(sc?.readableRunIds).toEqual(["r1"]);
   });
 
-  it("leaves readable runs undefined when the resolver fails", async () => {
+  it("marks the readable runs as unreadable when the resolver fails", async () => {
     const getReadableRunIds = vi.fn().mockRejectedValue(new Error("unavailable"));
     const sc = await buildDashboardCubeMcpSecurityContext(
       identity, async () => ["org-a"], async () => false, { getReadableRunIds },
     );
     expect(getReadableRunIds).toHaveBeenCalledOnce();
-    expect(sc!.readableRunIds).toBeUndefined();
+    expect(sc!.readableRunIds).toBeNull();
   });
 
   it("returns null when identity is incomplete", async () => {
