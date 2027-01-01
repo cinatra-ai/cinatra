@@ -95,6 +95,12 @@ vi.mock("@cinatra-ai/extensions/canonical-store", () => {
     _internalUpdateInstalledExtensionStatus: async (id: string, status: string) => change(id, { status }),
     _internalUpdateInstalledExtensionSource: async (id: string, source: Row["source"], version?: string) =>
       change(id, { source, ...(version ? { version } : {}) }),
+    readStoredContent: async (id: string) => {
+      const row = store.rows.find((r) => r.id === id) ?? accident(`a read of ${id}, which is not there`);
+      return { source: JSON.stringify(row.source), accessDeclaration: null, widgetAuthTokenKeys: null, connectorConnectionDeclaration: null };
+    },
+    _internalUpdateInstalledExtensionStatusAndContent: async (row: Row, stored: { source: string }) =>
+      change(row.id, { status: row.status, source: JSON.parse(stored.source), version: row.version }),
     _internalUpdateInstalledExtensionMetadata: async (id: string, patch: Partial<Row>, onlyIf?: { installedFiles: string }) => {
       // As the store: with `onlyIf`, only a live row that holds these files is written.
       const row = store.rows.find((r) => r.id === id);
@@ -200,6 +206,8 @@ const finishedSource = (version: string) => ({ ...ref(version), type: "verdaccio
 const writesOn = (id: string) => store.writes.filter((w) => w.id === id).map((w) => w.wrote);
 /** An archived row comes back by this write. */
 const comesBack = (state: State) => (state === "archived" ? [{ status: "active" }] : []);
+/** And this one archives the default again as it was, when the run fails. */
+const goesBack = (state: State) => (state === "archived" ? [{ status: "archived", version: "1.0.0", source: finishedSource("1.0.0") }] : []);
 const defaults = () => store.rows.filter((r) => r.isDefault);
 const copyNow = () => store.rows.find((r) => r.id === "copy");
 
@@ -208,8 +216,8 @@ const teardown = vi.fn();
 const claimsArchived = vi.fn(async () => undefined as never);
 const dataTeardown = vi.fn(async () => undefined);
 /** Refused: no row was written, not even for a moment, and no handler, teardown or pipeline began. */
-function expectNothingBegan() {
-  expect(store.writes).toEqual([]);
+function expectNothingBegan(undo: Write[] = []) {
+  expect(store.writes).toEqual(undo);
   for (const step of [...Object.values(handler), teardown, dataTeardown, claimsArchived, pipeline]) expect(step).not.toHaveBeenCalled();
 }
 function registerKind(kind: string) {
@@ -290,18 +298,18 @@ describe("an install works on the default row only (cinatra#8353)", () => {
   });
 
   it.each(TABLE.filter((t) => !(t.kind === "agent" && t.def === "live")))(
-    "a failed install of a $kind, default $def, copy $copy: leaves the copy, and a finished default at its version and live",
+    "a failed install of a $kind, default $def, copy $copy: leaves the copy, and a finished default as it was",
     async ({ kind, def, copy }) => {
       given(kind, def, copy);
       pipeline.mockRejectedValue(new Error("the registry is away"));
       await expect(install(kind, "3.0.0")).rejects.toThrow(/the registry is away/);
       expect(copyNow()).toEqual(row("copy", "0.9.0", kind, copy));
       expect(writesOn("copy")).toEqual([]);
-      // An archived default is brought back before the download, so it stays live at its version.
+      // An archived default is brought back before the download, and archived again after the failure.
       // What becomes of one that was never finished is not asked here.
       if (def !== "never finished") {
-        expect(defaults()).toEqual([row("default", "1.0.0", kind, "live")]);
-        expect(writesOn("default")).toEqual(comesBack(def));
+        expect(defaults()).toEqual([row("default", "1.0.0", kind, def)]);
+        expect(writesOn("default")).toEqual([...comesBack(def), ...goesBack(def)]);
       }
     },
   );
@@ -550,8 +558,7 @@ describe("an install works on the default row only (cinatra#8353)", () => {
     snapshot.mockResolvedValue(new Uint8Array());
     store.rows = structuredClone(before);
     await expect(extensionRegistry.install(kind, ref("3.0.0"), noOrganization)).rejects.toThrow(/the registry is away/);
-    expect(store.rows).toEqual([{ ...before[0], status: "active" }, before[1]]);
-    store.rows = structuredClone(before);
+    expect(store.rows).toEqual(before);
     const upload = { ...ref("3.0.0"), provenance: { type: "local", path: "/none/upload.tgz", contentDigest: "a".repeat(64) } };
     await expect(extensionRegistry.install(kind, upload as never, noOrganization)).rejects.toThrow(/the registry is away/);
     expect(store.rows).toEqual(before);
@@ -713,25 +720,28 @@ describe("a run with a refused write never ends as a success, and names a reason
       by: "the transition is refused",
       refusal: () => new LifecycleTransitionError("ILLEGAL_TRANSITION", "the transition is refused"),
       named: /could not ensure its canonical install row \(its main version is archived and could not be brought back\)/,
+      undo: [],
     },
     {
       by: "the store fails",
       refusal: () => new Error("the store refused a write"),
       named: /could not ensure its canonical install row \(the store refused a write\)/,
+      // The write can have happened all the same, so the record is archived again.
+      undo: goesBack("archived").map((wrote) => ({ id: "default", wrote })),
     },
   ];
   const ARCHIVED = KINDS.flatMap((kind) => (["missing", ...COPIES] as const).flatMap((copy) => REFUSALS.map((how) => ({ kind, copy, ...how }))));
   it.each(ARCHIVED)(
     "an archived default of a $kind, copy $copy, stays archived because $by: the install fails, and no row and no copy is changed",
-    async ({ kind, copy, refusal, named }) => {
+    async ({ kind, copy, refusal, named, undo }) => {
       store.rows = beside(kind, copy);
       registerKind(kind);
       store.refuse = (n) => n === 1;
       store.refusal = refusal;
       await expect(install(kind, "3.0.0")).rejects.toThrow(named);
-      expect(store.asked).toEqual([{ id: "default", wrote: { status: "active" } }]);
+      expect(store.asked).toEqual([{ id: "default", wrote: { status: "active" } }, ...undo]);
       expect(store.rows).toEqual(beside(kind, copy));
-      expectNothingBegan();
+      expectNothingBegan(undo);
     },
   );
 
