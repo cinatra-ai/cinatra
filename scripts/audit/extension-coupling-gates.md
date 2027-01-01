@@ -3011,7 +3011,8 @@ form. Both lists may only shrink.
     They are the steps of the pinned agents that read one approved item. No query
     and no template is parsed. An agent that changes one of them is named (see
     below); its new step is added to that file when it gives the address of the
-    approved item.
+    approved item, and an entry that no agent writes any more fails (see "The
+    list of steps is kept").
 - **Two ways through steps.** The row may also take the output of one of these
   steps, with no other step between. Both are named in the same file and read in
   this one form:
@@ -3024,6 +3025,14 @@ form. Both lists may only shrink.
     character for character, and an empty list `toolbox_ids` in its `data`. Its one
     data edge is the text of the read into the listed input, and the row takes the
     listed output. A publishing step is none.
+- **The list of steps is kept.** Each entry of
+  `card-content-row-gate.steps.json`, of every kind, is matched by a step of a
+  pinned agent with a review, recognised as above; no row has to take what the
+  step gives. An entry that no step matches fails: an agent that changed the
+  words of a step leaves its entry behind, and the check would no longer read
+  that way. An entry may say `unused` with the reason; it then passes without a
+  match and fails once a step matches it. While a pinned pack is not checked out,
+  an unmatched entry is named and not judged.
 - **What is a finding.** Such a row. The agent removes it. Only the edges from the
   read to the row prove it.
 - **Named and not judged.** Two kinds of a text or list row are listed on the run as
