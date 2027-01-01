@@ -857,7 +857,7 @@ describe.skipIf(!HAS_DB)("item 5 — the note and the picture's prompt are two v
     );
   });
 
-  it("the audit entry keeps the note of a Regenerate and never the picture's prompt (cinatra#7513)", async () => {
+  it("the audit entry of a Regenerate takes the note, not the prompt value sent beside it (cinatra#7513)", async () => {
     const runId = await seedRun();
     const base = target();
     const reviewTaskId = await emitLifecycleGate(runId, [base]);
