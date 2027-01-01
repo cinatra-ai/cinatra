@@ -231,7 +231,7 @@ function NeedsReviewStrip({ connectors }: { connectors: readonly ConfigurationNe
             <Link
               href={connector.settingsHref}
               data-field="manifest.displayName"
-              className="font-semibold underline decoration-warning/50 underline-offset-2 hover:decoration-warning"
+              className="link-text"
             >
               {connector.displayName}
             </Link>

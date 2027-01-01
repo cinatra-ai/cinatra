@@ -65,7 +65,7 @@ export function MarketplaceModalByline({
             target="_blank"
             rel="noopener noreferrer"
             data-slot="marketplace-modal-vendor-label"
-            className="font-semibold text-primary hover:underline hover:underline-offset-2"
+            className="link-text"
           >
             {vendorLabel}
           </Link>

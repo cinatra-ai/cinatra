@@ -105,7 +105,7 @@ export const marketplaceMySubmissionsSource: ApprovalSource = {
       ) : (
         <Link
           href={MARKETPLACE_SUBMISSIONS_SELF_HREF}
-          className="text-xs text-muted-foreground underline hover:text-foreground"
+          className="link-text text-xs"
         >
           Details
         </Link>

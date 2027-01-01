@@ -27,7 +27,7 @@ export function MarketplaceTermsCheckbox() {
           href="https://marketplace.cinatra.ai/terms"
           target="_blank"
           rel="noopener noreferrer"
-          className="text-primary underline"
+          className="link-text"
         >
           Cinatra Marketplace Vendor Terms of Service
         </Link>

@@ -1180,17 +1180,7 @@
   :where([data-theme="retro"] [data-slot="alert"]:is(.text-destructive):not([class*=" border-"])).border {
     border-color: color-mix(in oklab, var(--destructive) 30%, transparent);
   }
-  /* A link in a retro alert has no line of its own (a link with its own class
-     keeps that class), and the text wraps as before. */
-  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:underline a:not([class*="underline"]) {
-    text-decoration-line: revert-layer;
-  }
-  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:underline-offset-3 a:not([class*="underline-offset"]) {
-    text-underline-offset: revert-layer;
-  }
-  :where([data-theme="retro"] [data-slot="alert-title"], [data-theme="retro"] [data-slot="alert-description"]).\[\&_a\]\:hover\:text-foreground a:not([class*="hover"]):hover {
-    color: revert-layer;
-  }
+  /* The text of a retro alert wraps as before. */
   :where([data-theme="retro"] [data-slot="alert-description"]).text-balance {
     text-wrap: pretty;
   }
@@ -1377,7 +1367,7 @@
   /* Alert dialog: the scrim at half strength with no blur, the panel on the
      page ground with the retro corner, the smaller shadow and the retro
      width, the header with full-width rows and the title of the retro drawing, and a description
-     with the plain wrap and no line under a link. */
+     with the plain wrap. */
   :where([data-theme="retro"] [data-slot="alert-dialog-overlay"]).bg-black\/30 {
     background-color: color-mix(in oklab, var(--color-black) 50%, transparent);
   }
@@ -1435,16 +1425,9 @@
       text-wrap: wrap;
     }
   }
-  :where([data-theme="retro"] [data-slot="alert-dialog-description"]).\*\:\[a\]\:underline a {
-    text-decoration-line: none;
-  }
-  :where([data-theme="retro"] [data-slot="alert-dialog-description"]).\*\:\[a\]\:hover\:text-foreground a:hover {
-    color: inherit;
-  }
   /* Dialog: the scrim at half strength with no blur, the panel on the page
      ground with the 8px corner and the smaller shadow, the header and the
-     title of the retro drawing, a link of the description with no line, and
-     the close button with no box of its own. */
+     title of the retro drawing, and the close button with no box of its own. */
   :where([data-theme="retro"] [data-slot="dialog-overlay"]).bg-black\/30 {
     background-color: color-mix(in oklab, var(--color-black) 50%, transparent);
   }
@@ -1489,12 +1472,6 @@
   }
   :where([data-theme="retro"] [data-slot="dialog-title"]).font-medium {
     font-weight: 600;
-  }
-  :where([data-theme="retro"] [data-slot="dialog-description"]).\*\:\[a\]\:underline a {
-    text-decoration-line: none;
-  }
-  :where([data-theme="retro"] [data-slot="dialog-description"]).\*\:\[a\]\:hover\:text-foreground a:hover {
-    color: inherit;
   }
   :where([data-theme="retro"] [data-slot="dialog-close"]:is(.group\/button)).size-7 {
     width: auto;

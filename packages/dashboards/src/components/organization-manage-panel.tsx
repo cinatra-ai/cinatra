@@ -189,13 +189,13 @@ export function OrganizationManagePanel({
           <div className="flex flex-wrap gap-4 text-sm">
             <Link
               href="/teams"
-              className="font-medium text-primary underline-offset-4 hover:underline"
+              className="link-text"
             >
               Manage teams
             </Link>
             <Link
               href="/projects"
-              className="font-medium text-primary underline-offset-4 hover:underline"
+              className="link-text"
             >
               Manage projects
             </Link>

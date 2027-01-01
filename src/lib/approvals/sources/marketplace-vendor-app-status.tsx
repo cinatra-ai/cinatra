@@ -142,7 +142,7 @@ export const marketplaceVendorAppStatusSource: ApprovalSource = {
         right={
           <Link
             href={MARKETPLACE_VENDOR_APP_STATUS_HREF}
-            className="text-xs text-muted-foreground underline hover:text-foreground"
+            className="link-text text-xs"
           >
             Manage
           </Link>

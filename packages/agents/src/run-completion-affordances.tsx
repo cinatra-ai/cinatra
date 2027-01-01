@@ -351,7 +351,7 @@ export function RunCompletionCard({
               <li key={output.id}>
                 <AppRouteLink
                   href={`/artifacts/${encodeURIComponent(output.id)}`}
-                  className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+                  className="link-text text-sm"
                   data-run-output-link={output.id}
                 >
                   {output.title}

@@ -56,8 +56,8 @@ export function ExtensionResolutionPanel(props: ExtensionResolutionPanelProps) {
         <span>·</span>
         <span>{props.vendor}</span>
       </div>
-      <Link href={props.extensionsHref} className="text-xs text-foreground hover:underline">
-        View in Extensions →
+      <Link href={props.extensionsHref} className="link-text w-fit text-xs whitespace-nowrap">
+        View in Extensions<span aria-hidden="true" className="inline-block whitespace-pre"> →</span>
       </Link>
     </div>
   );

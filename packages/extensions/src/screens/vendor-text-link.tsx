@@ -18,7 +18,7 @@ export function VendorTextLink({
       target="_blank"
       rel="noopener noreferrer"
       aria-label={label}
-      className="text-primary underline-offset-4 hover:underline"
+      className="link-text"
     >
       {children}
     </Link>

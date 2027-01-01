@@ -134,7 +134,7 @@ function ModeTabContent({
             {/* cinatra#2502 — the wizard step is named "Secrets"; a link
                 labelled with the step's old name sends the operator looking
                 for a pill the rail no longer draws. */}
-            <Link href="/setup/secrets" className="underline underline-offset-4">
+            <Link href="/setup/secrets">
               Setup &gt; Secrets
             </Link>{" "}
             (or set the corresponding environment variables). Per-connector

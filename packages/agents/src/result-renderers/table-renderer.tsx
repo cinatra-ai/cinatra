@@ -56,7 +56,7 @@ function CellLink({ href, children }: { href: string; children: React.ReactNode 
     <AppRouteLink
       href={href}
       {...(isExternal ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-      className="text-primary underline-offset-4 hover:underline inline-flex items-center gap-1"
+      className="link-text inline-flex items-center gap-1"
     >
       {children}
       {isExternal ? <ExternalLink className="h-3.5 w-3.5 text-muted-foreground" /> : null}

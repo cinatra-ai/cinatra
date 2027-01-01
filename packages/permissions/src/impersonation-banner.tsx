@@ -62,7 +62,7 @@ export function ImpersonationBanner() {
       <div className="flex items-center gap-1.5 text-micro font-medium leading-none text-warning">
         <UserCheck className="h-2.5 w-2.5 shrink-0" />
         <span>
-          <Link href="/accounts" className="font-semibold underline-offset-2 hover:underline">{displayName}</Link>
+          <Link href="/accounts" className="link-text">{displayName}</Link>
         </span>
       </div>
       <Button

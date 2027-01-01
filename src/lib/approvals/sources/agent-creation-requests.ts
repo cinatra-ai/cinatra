@@ -232,7 +232,7 @@ export const agentCreationRequestsSource: ApprovalSource = {
           Link,
           {
             href: row.href ?? "#",
-            className: "text-xs text-muted-foreground underline hover:text-foreground",
+            className: "link-text text-xs",
           },
           "Details",
         );

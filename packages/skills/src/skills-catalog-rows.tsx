@@ -74,7 +74,7 @@ export function SkillsCatalogRows({ skills }: { skills: readonly SkillManifest[]
             ) : null}
             <span className="rounded-full border border-line px-3 py-1 text-xs text-muted-foreground">
               Extension:{" "}
-              <Link href={`/skills?q=${encodeURIComponent(skill.packageName)}`} className="font-medium underline-offset-4 hover:underline">
+              <Link href={`/skills?q=${encodeURIComponent(skill.packageName)}`} className="link-text">
                 {skill.packageName}
               </Link>
             </span>

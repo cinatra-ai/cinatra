@@ -192,7 +192,7 @@ export function GateVolumePanel({
                     <TableCell>
                       <Link
                         href={gateReviewHref(g.runId, g.reviewTaskId, g.runPackageName)}
-                        className="font-semibold text-foreground underline underline-offset-2"
+                        className="link-text"
                       >
                         Open review
                       </Link>

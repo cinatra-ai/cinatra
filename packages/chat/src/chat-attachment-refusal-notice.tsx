@@ -53,10 +53,10 @@ export function ChatAttachmentRefusalNotice({
                   {" "}
                   <Link
                     href={refusal.marketplaceHref}
-                    className="whitespace-nowrap font-medium"
+                    className="whitespace-nowrap"
                     {...(openLinksInNewTab ? { target: "_blank", rel: "noopener noreferrer" } : {})}
                   >
-                    Install a type that accepts this →
+                    Install a type that accepts this<span aria-hidden="true" className="inline-block whitespace-pre"> →</span>
                   </Link>
                 </>
               )}

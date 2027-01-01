@@ -114,7 +114,7 @@ export async function SetupAnthropicProviderStep({ keyReopened }: { keyReopened?
               href={ANTHROPIC_KEY_CONSOLE_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-primary underline"
+              className="link-text"
             >
               Anthropic Console
             </Link>

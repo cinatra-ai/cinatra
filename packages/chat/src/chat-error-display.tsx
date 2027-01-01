@@ -124,7 +124,7 @@ export function FriendlyErrorBody({ error }: { error: string }) {
                 href={seg.href}
                 target="_blank"
                 rel="noreferrer noopener"
-                className="underline underline-offset-2"
+                className="link-text"
               >
                 {seg.value}
               </Link>
@@ -137,7 +137,7 @@ export function FriendlyErrorBody({ error }: { error: string }) {
               <AppRouteLink
                 key={i}
                 href={seg.href}
-                className="underline underline-offset-2"
+                className="link-text"
               >
                 {seg.value}
               </AppRouteLink>
@@ -151,9 +151,9 @@ export function FriendlyErrorBody({ error }: { error: string }) {
         (viewerIsAdmin ? (
           <AppRouteLink
             href={LLM_PROVIDER_SETTINGS_HREF}
-            className="mt-2 inline-flex text-xs font-medium text-destructive underline underline-offset-2"
+            className="link-text mt-2 inline-block text-xs whitespace-nowrap"
           >
-            Update your OpenAI API key →
+            Update your OpenAI API key<span aria-hidden="true" className="inline-block whitespace-pre"> →</span>
           </AppRouteLink>
         ) : (
           <p className="mt-2 text-xs font-medium text-destructive/80">

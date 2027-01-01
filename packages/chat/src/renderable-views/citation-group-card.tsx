@@ -25,7 +25,7 @@ export function CitationGroupCard({ view }: { view: CitationGroupView }) {
               {s.url ? (
                 <Link
                   href={s.url}
-                  className="underline decoration-line hover:text-foreground"
+                  className="link-text"
                   rel="noopener noreferrer"
                   target="_blank"
                 >

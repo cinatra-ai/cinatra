@@ -329,7 +329,7 @@ async function LibraryTabContent() {
               {!connectionServiceReady && (
                 <p className="text-sm text-muted-foreground">
                   Set up the connection service in{" "}
-                  <Link href="/configuration/llm" className="underline underline-offset-4">
+                  <Link href="/configuration/llm" className="link-text">
                     LLM
                   </Link>{" "}
                   first.
@@ -338,7 +338,7 @@ async function LibraryTabContent() {
               {!settings.clientId && connectionServiceReady && (
                 <p className="text-sm text-muted-foreground">
                   Configure GitHub OAuth credentials in{" "}
-                  <Link href={await setupHrefForConnection(connectionKey)} className="underline underline-offset-4">
+                  <Link href={await setupHrefForConnection(connectionKey)} className="link-text">
                     LLM / GitHub
                   </Link>{" "}
                   first.

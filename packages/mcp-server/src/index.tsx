@@ -65,6 +65,7 @@ import {
 import { grantDevAdminBypassThroughPort } from "./dev-admin-bypass";
 import { PageHeader } from "@/components/page-header";
 import { PasswordToggleA11y } from "@/components/password-toggle-a11y";
+import { AUTH_VIEW_CLASS_NAMES } from "@/lib/password-toggle-a11y";
 import { getLlmMcpCredentials, getLlmMcpAccessStatus, writeLlmMcpCredentials, getTrustedTokenOrigins, DEFAULT_MCP_AUTH_SCOPES } from "./llm-credentials";
 import { z } from "zod";
 
@@ -1439,7 +1440,7 @@ export function createMcpServerMount(options: CreateMcpServerMountOptions) {
                 tech (it ships no tabIndex / accessible name and offers no
                 override hook). Mirrors the primary sign-up form fix. */}
             <PasswordToggleA11y>
-              <AuthView path={path} />
+              <AuthView path={path} classNames={AUTH_VIEW_CLASS_NAMES} />
             </PasswordToggleA11y>
             </CardContent>
           </Card>

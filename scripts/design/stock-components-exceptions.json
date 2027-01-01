@@ -1,4 +1,38 @@
 {
+  "accordion": {
+    "reason": "the owner's rule: each text link has one look",
+    "note": "The look is the utility link-text of the theme: the action colour and a line at 70%. A button that is a link keeps its own look.",
+    "changes": [
+      {
+        "registry": "[&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
+        "ours": "[&_a:not([data-slot=button])]:link-text"
+      }
+    ]
+  },
+  "alert": {
+    "reason": "the owner's rule: each text link has one look",
+    "note": "The look is the utility link-text of the theme: the action colour and a line at 70%. A button that is a link keeps its own look.",
+    "changes": [
+      {
+        "registry": "group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
+        "ours": "group-has-[>svg]/alert:col-start-2 [&_a:not([data-slot=button])]:link-text"
+      },
+      {
+        "registry": "md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
+        "ours": "md:text-pretty [&_a:not([data-slot=button])]:link-text"
+      }
+    ]
+  },
+  "alert-dialog": {
+    "reason": "the owner's rule: each text link has one look",
+    "note": "The look is the utility link-text of the theme: the action colour and a line at 70%.",
+    "changes": [
+      {
+        "registry": "*:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
+        "ours": "*:[a]:link-text"
+      }
+    ]
+  },
   "avatar": {
     "reason": "the owner's rule: initials look the same in every size",
     "note": "The letters are 14/32 of the width of the avatar in every size, as in the default size of the registry. The registry draws 12/24, 14/32 and 14/40.",
@@ -10,6 +44,36 @@
       {
         "registry": "bg-muted text-sm text-muted-foreground group-data-[size=sm]/avatar:text-xs",
         "ours": "bg-muted text-[43.75cqi] leading-none text-muted-foreground"
+      }
+    ]
+  },
+  "dialog": {
+    "reason": "the owner's rule: each text link has one look",
+    "note": "The look is the utility link-text of the theme: the action colour and a line at 70%.",
+    "changes": [
+      {
+        "registry": "*:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
+        "ours": "*:[a]:link-text"
+      }
+    ]
+  },
+  "empty": {
+    "reason": "the owner's rule: each text link has one look",
+    "note": "The look is the utility link-text of the theme: the action colour and a line at 70%.",
+    "changes": [
+      {
+        "registry": "[&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary",
+        "ours": "[&>a]:link-text"
+      }
+    ]
+  },
+  "field": {
+    "reason": "the owner's rule: each text link has one look",
+    "note": "The look is the utility link-text of the theme: the action colour and a line at 70%.",
+    "changes": [
+      {
+        "registry": "[&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary",
+        "ours": "[&>a]:link-text"
       }
     ]
   }

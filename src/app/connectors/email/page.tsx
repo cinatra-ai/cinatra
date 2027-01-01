@@ -146,7 +146,7 @@ export default async function EmailConnectorsPage() {
                   </div>
                   <Link
                     href={p.settingsHref}
-                    className="shrink-0 text-sm font-medium text-foreground underline hover:text-foreground/80"
+                    className="link-text shrink-0 text-sm"
                   >
                     Configure
                   </Link>

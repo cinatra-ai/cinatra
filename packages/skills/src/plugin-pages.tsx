@@ -266,7 +266,7 @@ export async function SkillsPage({ searchParams }: SkillsPageProps) {
                     </Link>
                   </TableCell>
                   <TableCell className="whitespace-normal break-words text-muted-foreground">
-                    <Link href={`/skills?q=${encodeURIComponent(skill.packageName)}`} className="underline-offset-4 hover:underline">
+                    <Link href={`/skills?q=${encodeURIComponent(skill.packageName)}`} className="link-text">
                       {skill.packageName}
                     </Link>
                   </TableCell>
@@ -406,13 +406,13 @@ export async function SkillDetailPage({ params }: SkillDetailPageProps) {
             <span className="rounded-full border border-line px-3 py-1">Used in: {skill.usedBy.length > 0 ? skill.usedBy.join(", ") : "Not currently used"}</span>
             <span className="rounded-full border border-line px-3 py-1">
               Package:{" "}
-              <Link href={`/skills?q=${encodeURIComponent(skill.packageName)}`} className="underline-offset-4 hover:underline">
+              <Link href={`/skills?q=${encodeURIComponent(skill.packageName)}`} className="link-text">
                 {skill.packageName}
               </Link>
             </span>
             {skill.sourceUrl ? (
               <span className="rounded-full border border-line px-3 py-1">
-                <Link href={skill.sourceUrl} className="underline-offset-4 hover:underline">
+                <Link href={skill.sourceUrl} className="link-text">
                   Open source
                 </Link>
               </span>
@@ -715,7 +715,7 @@ export async function EditSkillPage({ params }: EditSkillPageProps) {
               Access &amp; sharing is managed on the{" "}
               <Link
                 href={`/skills/${encodeURIComponent(skill.id)}`}
-                className="font-medium underline-offset-4 underline hover:text-foreground"
+                className="link-text"
               >
                 skill page
               </Link>

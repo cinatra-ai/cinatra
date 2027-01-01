@@ -158,6 +158,16 @@ export function applyPasswordToggleA11y(root: ParentNode): number {
 export const FORGOT_PASSWORD_LINK_CLASS = "cinatra-forgot-password-link";
 
 /**
+ * The class names every `AuthView` gets: the look of a text link for the links
+ * of the library. It draws the link of the footer with a colour, a line and a
+ * weight of its own, so that one is marked important.
+ */
+export const AUTH_VIEW_CLASS_NAMES = {
+  footerLink: "link-text! font-normal",
+  form: { forgotPasswordLink: `${FORGOT_PASSWORD_LINK_CLASS} link-text` },
+};
+
+/**
  * Relocate the "Forgot your password?" link (tagged with
  * `FORGOT_PASSWORD_LINK_CLASS`) to directly below the password field's input,
  * scoped to `root`.

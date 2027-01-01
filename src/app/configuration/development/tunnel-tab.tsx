@@ -72,7 +72,7 @@ export function TunnelTabContent({ isDevMode }: { isDevMode: boolean }) {
                     , or{" "}
                     <Link
                       href={tailscaleSetupHref}
-                      className="underline underline-offset-4 hover:text-foreground"
+                      className="link-text"
                     >
                       manage the connector
                     </Link>
@@ -85,7 +85,7 @@ export function TunnelTabContent({ isDevMode }: { isDevMode: boolean }) {
                 {" "}For an auto-managed Funnel URL,{" "}
                 <Link
                   href={tailscaleSetupHref}
-                  className="underline underline-offset-4 hover:text-foreground"
+                  className="link-text"
                 >
                   connect Tailscale
                 </Link>

@@ -246,12 +246,12 @@ function NamespaceErrorMessage({ error }: { error: NamespaceValidationError }) {
           href={error.contact.href}
           target="_blank"
           rel="noopener noreferrer"
-          className="text-destructive underline hover:text-destructive/80"
+          className="link-text"
         >
           {error.contact.channel}
         </Link>
       ) : (
-        <span className="underline">{error.contact.channel}</span>
+        error.contact.channel
       )}
       .
     </FieldError>

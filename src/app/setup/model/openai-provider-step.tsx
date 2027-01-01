@@ -90,7 +90,7 @@ export async function SetupOpenAIProviderStep({ keyReopened }: { keyReopened?: b
               href={OPENAI_KEY_CONSOLE_URL}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-primary underline"
+              className="link-text"
             >
               OpenAI API keys console
             </Link>

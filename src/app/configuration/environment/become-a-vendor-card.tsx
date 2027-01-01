@@ -98,7 +98,7 @@ export function BecomeAVendorCard({
               on the{" "}
               <Link
                 href="/configuration/environment?tab=instance"
-                className="underline underline-offset-4 hover:text-primary"
+                className="link-text"
               >
                 Instance tab
               </Link>{" "}
@@ -321,7 +321,7 @@ export function VendorApplicationForm({
                     href={termsUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="underline underline-offset-4 hover:text-primary"
+                    className="link-text"
                   >
                     Cinatra Marketplace Vendor Terms ({termsVersion})
                   </Link>
