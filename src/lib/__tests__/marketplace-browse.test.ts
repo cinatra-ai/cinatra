@@ -581,3 +581,28 @@ describe("the license of the details window", () => {
     expect(res.detail.license).toBe(expected);
   });
 });
+
+describe("the vendor's terms and privacy addresses of the details window", () => {
+  it.each([
+    ["both", "https://vendor.example/terms", "https://vendor.example/privacy"],
+    ["the terms alone", "https://vendor.example/terms", null],
+    ["the privacy policy alone", null, "https://vendor.example/privacy"],
+    ["neither", null, null],
+  ])("gives %s", async (_case, termsUrl, privacyUrl) => {
+    publicDetailMock.mockResolvedValue({
+      packageName: "@vendor/weather-agent",
+      name: "@vendor/weather-agent",
+      kind: "agent",
+      currentVisibility: "public",
+      license: null,
+      termsUrl,
+      privacyUrl,
+    });
+
+    const res = await loadPublicMarketplaceDetail("@vendor/weather-agent");
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect([res.detail.termsUrl, res.detail.privacyUrl]).toEqual([termsUrl, privacyUrl]);
+  });
+});

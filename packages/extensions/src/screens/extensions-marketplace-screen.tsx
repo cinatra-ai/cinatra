@@ -20,6 +20,7 @@ import {
   updateExtensionPackageFormAction,
   restoreExtensionPackageFormAction,
 } from "../actions";
+import { getPublicMarketplaceDetailAction } from "@/lib/marketplace-detail-actions";
 import {
   ExtensionsMarketplaceClient,
   MarketplaceGridLoadingFallback,
@@ -352,6 +353,7 @@ export async function ExtensionsMarketplaceScreen({
             // UNBOUND action — the identifiers travel as arguments, so the one
             // panel component serves every card.
             installAction: installExtensionPackageFormAction,
+            loadDetail: getPublicMarketplaceDetailAction,
           }}
         >
           <Suspense fallback={<MarketplaceGridLoadingFallback />}>

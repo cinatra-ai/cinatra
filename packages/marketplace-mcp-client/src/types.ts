@@ -107,6 +107,10 @@ export interface ExtensionDetail extends ExtensionCard {
   readmeMarkdown: string | null;
   marketplaceAssets: MarketplaceAsset[];
   license: string | null;
+  /** The vendor's terms of service: a full https address, or null. */
+  termsUrl?: string | null;
+  /** The vendor's privacy policy: a full https address, or null. */
+  privacyUrl?: string | null;
   versionHistory: Array<{ version: string; releasedAt: string; state: PackageVersionState }>;
   /**
    * The extension's declared host/SDK ABI range (`cinatra.sdkAbiRange`), surfaced
@@ -270,6 +274,9 @@ export interface MarketplaceExtensionGetWire {
   readme_markdown?: string | null;
   marketplace_assets?: MarketplaceAsset[] | null;
   license?: string | null;
+  /** The vendor's own texts; optional/null (older answers omit them). */
+  terms_url?: string | null;
+  privacy_url?: string | null;
   version_history?: Array<{
     version: string;
     released_at?: string;
@@ -805,8 +812,11 @@ export interface MarketplaceExtensionSubmissionListSelfOutput {
    * the same second are in no fixed order.
    */
   submissions: MarketplaceOwnSubmission[];
-  /** Newest first, one per extension; absent when the marketplace cannot read them. */
-  attempts?: MarketplaceRefusedAttempt[];
+  /**
+   * Newest first, one per extension; absent when the marketplace cannot read
+   * them, `null` when what it sent is not a list.
+   */
+  attempts?: MarketplaceRefusedAttempt[] | null;
 }
 
 /**

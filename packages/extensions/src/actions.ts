@@ -777,6 +777,11 @@ export async function reinstallLatestExtensionPackage(
     // after the removal: it is asked first.
     const { assertArchivedRecordsCanComeBack } = await import("./connector-category");
     await assertArchivedRecordsCanComeBack(packageName, priorRowAnchor ? priorRowAnchor.organizationId : (actor.orgId ?? null));
+    // The new package is fetched and checked before the uninstall: a refused one leaves the installed version.
+    const { withPackageReadBeforeReinstall } = await import("@/lib/extension-reinstall-check");
+    // The organization the install below records it for.
+    const orgId = priorRowAnchor ? priorRowAnchor.organizationId : (actor.orgId ?? null);
+    return await withPackageReadBeforeReinstall({ packageName, version: latestVersion, kind: typeId, orgId }, async () => {
     // Step 1: uninstall (archive or hard-delete per predicate)
     await extensionRegistry.uninstall(
       typeId,
@@ -806,6 +811,7 @@ export async function reinstallLatestExtensionPackage(
       };
     }
     return { success: true };
+    });
     });
   } catch (err) {
     return {

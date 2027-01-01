@@ -253,6 +253,8 @@ function toDetailView(
     cost: detailPriceLabel(detail.commerceBadge),
     // The declared licence, whatever the price badge says.
     license: detail.license,
+    termsUrl: detail.termsUrl,
+    privacyUrl: detail.privacyUrl,
     latestVersion: detail.latestVersion ?? null,
     freshnessAt: detail.freshnessAt ?? null,
     installCount: typeof detail.installCount === "number" ? detail.installCount : null,
