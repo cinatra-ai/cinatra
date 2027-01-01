@@ -53,6 +53,7 @@ import type {
 } from "./supplied-install-replacement";
 import type { SuppliedPackageKind } from "@cinatra-ai/extension-types";
 import type { InstallCheckAnswer, InstallChecks, NotInstalledDependencies, PackageCheck } from "@cinatra-ai/extensions/manifest-dependencies";
+import type { LlmProviderNotices } from "@/lib/agent-llm-preflight";
 import { adminFacingSuppliedInstallRefusal } from "./supplied-install-refusal-copy";
 import type { ReloadResult } from "./wayflow-reload-client";
 import { runtimeMountFailureReason } from "./wayflow-preflight";
@@ -113,7 +114,7 @@ export type SuppliedPackagePreview = {
 };
 
 export type SuppliedInstallResult =
-  | NotInstalledDependencies & InstallChecks & {
+  | NotInstalledDependencies & InstallChecks & LlmProviderNotices & {
       ok: true;
       kind: SuppliedPackageKind;
       packageName: string;
@@ -124,7 +125,7 @@ export type SuppliedInstallResult =
       /** Skill installs only: what the upload-consent contract decided. */
       uploadConsent?: SuppliedUploadConsentOutcome;
       /** Non-fatal notices, which the screen shows; the install itself succeeded. What the
-       *  extension check found is not among them: no screen shows it yet (cinatra#7014). */
+       *  extension check and the LLM providers say is not among them: no screen shows it yet (cinatra#7014, cinatra#7016). */
       warnings?: string[];
     }
   | {
@@ -981,6 +982,7 @@ async function installAtScope(
     }
 
     const { installChecks, readNotInstalledDependencies } = await import("@cinatra-ai/extensions/manifest-dependencies");
+    const readManifest = () => JSON.parse(candidate.packageJson ?? "null") as unknown;
     return {
       ok: true,
       kind: candidate.kind,
@@ -991,11 +993,8 @@ async function installAtScope(
       ...(uploadConsent ? { uploadConsent } : {}),
       ...installChecks(candidate.packageName, [...dependencyChecks, { packageName: candidate.packageName, check }]),
       ...(warnings.length > 0 ? { warnings } : {}),
-      ...(await readNotInstalledDependencies(
-        candidate.packageName,
-        () => JSON.parse(candidate.packageJson ?? "null") as unknown,
-        scope.rowOwnership,
-      )),
+      ...(await readNotInstalledDependencies(candidate.packageName, readManifest, scope.rowOwnership)),
+      ...(candidate.kind === "agent" ? await (await import("@/lib/agent-llm-preflight")).readLlmProviderNotices(candidate.packageName, readManifest) : {}),
     };
   };
 

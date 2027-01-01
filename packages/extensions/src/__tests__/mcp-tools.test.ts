@@ -88,6 +88,8 @@ vi.mock("@/lib/extension-install-batch", () => ({
 // direct-update branch (deferred durable-restore, #1296) is exercised by the
 // gatekept lifecycle-resolution suites, not re-mocked here.
 
+// The answer about LLM providers is tested with the real resolver in the root suite.
+vi.mock("@/lib/agent-llm-preflight", () => ({ readLlmProviderNotices: async () => ({}) }));
 vi.mock("@/lib/verdaccio-config", () => ({
   loadVerdaccioConfigForServer: vi.fn(async () => ({
     registryUrl: "http://localhost:4873",

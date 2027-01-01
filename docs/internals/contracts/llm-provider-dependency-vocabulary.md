@@ -61,6 +61,17 @@ such a sign (`flow.model-step-data-as-text`). The entry
 states a need: nothing in the product picks a model from it, and it is no
 dependency on a connector.
 
+An installation reads the entry after the package is installed and asks the resolver of
+the start of a run about each need (`readLlmProviderNotices`, `src/lib/agent-llm-preflight.ts`).
+The answers of the install tool, of an upload and of a repository installation then hold
+`llmProviderNotices`, with the address of the provider settings: a needed capability is missing
+(`capability-missing`), another configured provider is used for the preferred one
+(`other-provider`; a model or tools that a step names are not in the entry, and that provider can
+lack them), no default provider takes its place (`no-provider`), or it could not be told
+(`not-known`). Without an entry, or when every stated need is met as written, the field is absent.
+No installation is refused for it. The command line and the screens do not show it, and the
+packages installed along with the one asked for are not read.
+
 ### Rejected: a `kind: "connector"` dependency edge on the provider connector
 
 The epic offered an alternative — model the requirement as a canonical

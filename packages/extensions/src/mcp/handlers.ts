@@ -8,6 +8,7 @@ import { assertPackageVisible } from "../package-visibility";
 import { resolveInstallRowAnchor } from "../canonical-types";
 import { installChecks, readNotInstalledDependencies, type InstallChecks, type NotInstalledDependencies, type PackageCheck } from "../manifest-dependencies";
 import type { Actor } from "@cinatra-ai/extension-types";
+import type { LlmProviderNotices } from "@/lib/agent-llm-preflight";
 import { readInstanceIdentity } from "@/lib/instance-identity-store";
 import { getEffectiveViewerScope } from "@/lib/marketplace-credentials";
 import { loadDeploymentRegistryConfig } from "@/lib/deployment-registry-config";
@@ -130,7 +131,7 @@ function surfaceContractViolation(
  * (NOT a key on the handlers object) so it never surfaces as an MCP tool.
  */
 type ExtensionsInstallResult =
-  | ({ success: true; packageName: string; packageVersion: string } & InstallChecks & NotInstalledDependencies)
+  | ({ success: true; packageName: string; packageVersion: string } & InstallChecks & NotInstalledDependencies & LlmProviderNotices)
   | {
       success: false;
       requiresRebuild: true;
@@ -200,21 +201,22 @@ async function extensionsInstallBody(
     if (contractViolation) return contractViolation;
     throw err;
   }
+  // Read once, for both questions below.
+  let manifest: Promise<unknown> | undefined;
+  const readManifest = () =>
+    (manifest ??= (async () => {
+      if (resolution.manifest) return resolution.manifest;
+      // The marketplace's answer holds no manifest; read under the same grant.
+      const { fetchRegistryExtensionSummary } = await import("@/lib/extension-install-batch");
+      return (await fetchRegistryExtensionSummary(input.packageName, dispatchVersion)).manifest;
+    })());
   return {
     success: true,
     packageName: input.packageName,
     packageVersion: dispatchVersion,
     ...installChecks(input.packageName, checks),
-    ...(await readNotInstalledDependencies(
-      input.packageName,
-      async () => {
-        if (resolution.manifest) return resolution.manifest;
-        // The marketplace's answer holds no manifest; read under the same grant.
-        const { fetchRegistryExtensionSummary } = await import("@/lib/extension-install-batch");
-        return (await fetchRegistryExtensionSummary(input.packageName, dispatchVersion)).manifest;
-      },
-      resolveInstallRowAnchor(actor.orgId ?? null),
-    )),
+    ...(await readNotInstalledDependencies(input.packageName, readManifest, resolveInstallRowAnchor(actor.orgId ?? null))),
+    ...(resolution.typeId === "agent" ? await (await import("@/lib/agent-llm-preflight")).readLlmProviderNotices(input.packageName, readManifest) : {}),
   };
 }
 
