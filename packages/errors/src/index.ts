@@ -70,6 +70,10 @@ export const MARKETPLACE_CALLBACK_PATH = "/configuration/marketplace/connect/cal
  * `code` and `state` together are the answer of a sign-in: the code works once
  * and is nobody's to read. Where a text holds a query with both, or an object or
  * a list of pairs has both keys, their values are not kept.
+ * A `code` or a `state` that stands alone is not masked; without the stored
+ * request neither can be used. The code is exchanged only together with the
+ * verifier stored on the server; a state counts only for the session that
+ * started the request, which a callback that passes the checks uses up.
  */
 const WORD = /[^\s"'<>#]+/g;
 const VALUE_OF_PAIR = /((?:^|[?&])(?:code|state)=)[^&]*/g;
