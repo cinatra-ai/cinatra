@@ -95,7 +95,10 @@ vi.mock("@/lib/postgres-sync", async (original) => {
     port1.postMessage({ queries: input.queries, transaction: input.transaction === true });
     // The signal of the answer before this one can come as late as now, and it ends a wait
     // too: only the value says that this answer is there.
-    while (!silent && Atomics.load(answered, 0) === 0) silent = Atomics.wait(answered, 0, 0, 30_000) === "timed-out";
+    const until = Date.now() + 30_000;
+    while (!silent && Atomics.load(answered, 0) === 0) {
+      silent = Atomics.wait(answered, 0, 0, Math.max(0, until - Date.now())) === "timed-out";
+    }
     if (silent) {
       // Every further call would wait as long: the test fails now, not at the limit of the job.
       throw new Error(`no answer from Postgres to: ${input.queries.map((q) => q.text).join("; ")}`);
