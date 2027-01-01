@@ -252,14 +252,13 @@ describe("email-recipient-selection-agent - the list step and the recipients rev
 });
 
 // ---------------------------------------------------------------------------
-// email-outreach-agent embedded recipients-generate subflow parity.
+// email-outreach-agent embedded recipient selection subflow parity.
 //
-// The standalone agent above ships one prompt; the email-outreach orchestrator
-// inlines an equivalent prompt under `$referenced_components.recipients-generate`
-// (a duplicate of the standalone prompt shaped for the orchestrator's
-// list-picker gate). The lists_* primitives are retired — this test pins
-// the EMBEDDED prompt to the same CRM-facade pipeline so the email-outreach
-// flow cannot regress to a retired primitive at runtime.
+// The email-outreach orchestrator carries the agent's generated copy; its fetch
+// step is `email-recipient-selection-agent__generate`. The lists_* primitives
+// are retired - this test pins the EMBEDDED prompt to the same CRM-facade
+// pipeline so the email-outreach flow cannot regress to a retired primitive at
+// runtime.
 // ---------------------------------------------------------------------------
 
 const outreachOasPath = path.resolve(
@@ -270,9 +269,8 @@ const outreachOas = JSON.parse(fs.readFileSync(outreachOasPath, "utf8")) as Reco
 
 function findOutreachRecipientsGenerateSystem(): string {
   // The email-outreach OAS nests subflows under nested `$referenced_components`
-  // maps; `recipients-generate` lives inside the recipients subflow's nested
-  // map (not the top-level one). Walk recursively until we find an ApiNode
-  // whose key is `recipients-generate`.
+  // maps; the fetch step lives inside the recipients subflow's nested map (not
+  // the top-level one). Walk recursively until we find an ApiNode under its key.
   function search(obj: unknown): string {
     if (!obj || typeof obj !== "object") return "";
     if (Array.isArray(obj)) {
@@ -285,7 +283,7 @@ function findOutreachRecipientsGenerateSystem(): string {
     const map = obj as Record<string, unknown>;
     const refs = map.$referenced_components;
     if (refs && typeof refs === "object" && !Array.isArray(refs)) {
-      const node = (refs as Record<string, Record<string, unknown>>)["recipients-generate"];
+      const node = (refs as Record<string, Record<string, unknown>>)["email-recipient-selection-agent__generate"];
       if (node && node.component_type === "ApiNode") {
         const data = node.data as Record<string, unknown> | undefined;
         const system = data?.system;
@@ -301,7 +299,7 @@ function findOutreachRecipientsGenerateSystem(): string {
   return search(outreachOas);
 }
 
-describe("email-outreach-agent - embedded recipients-generate subflow", () => {
+describe("email-outreach-agent - embedded recipient selection subflow", () => {
   it("embedded system prompt uses the CRM list pipeline (parity with the standalone agent)", () => {
     const system = findOutreachRecipientsGenerateSystem();
     expect(system).toContain("crm_list_get");
@@ -312,8 +310,7 @@ describe("email-outreach-agent - embedded recipients-generate subflow", () => {
 
   it("embedded system prompt rejects the retired all-contacts and segment scopes", () => {
     const system = findOutreachRecipientsGenerateSystem();
-    // Worded as the outreach agent's own list step at its pin (4840232a): the
-    // answer is the ticked lists, and any other scope is refused.
+    // The answer is the ticked lists, and any other scope is refused.
     expect(system).toContain("Only the list-only recipient scope is supported");
     expect(system).toContain("retired with the lists_* MCP primitives");
     expect(system).toContain('"error":"unsupported_account_scope"');
