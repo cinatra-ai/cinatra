@@ -2339,13 +2339,15 @@ word parts.
 | The name as whole word parts, in any writing | yes |
 | A longer word that only holds the letters | no |
 | A member with whitespace or a web link | no |
-| A single string type outside a union | no, `vendor-name-in-single-string-type` reads it at a declaration |
+| A single string type outside a union | no |
 | A template with a substitution | no |
 | A member that is a name | no |
 | A member that is an intersection | no |
 | An enum member | no |
 | A value in code | no |
 | A comment, also a JSDoc type | no |
+
+The rule `vendor-name-in-single-string-type` reads a single string type at a declaration.
 
 A value counts once per file, at its first line. When `pack-short-name-set-in-core` reports the
 union as a closed set of extensions, the plain names of that set stay with that rule, and this rule
@@ -2526,7 +2528,9 @@ the rule above says about unknown parts of a name holds here as well.
 
 This rule looks at no other rule: a name that `vendor-name-in-call-argument` reads in a call such as
 `text("quill_id")` is a place of its own. A spaced dot behind a schema and the rare forms of a new table are
-not read, as above.
+not read, as above. Stated limits are also a substitution inside the keywords of a statement, as in
+`CREATE ${unique}INDEX`, a column that only a query names, as in `AS SELECT id AS quill_id`, and a name declared
+as an ordinary word. Two tables of a file whose names are both unknown share one place for the same column.
 
 ### `vendor-name-in-module-constant`
 
@@ -2566,7 +2570,8 @@ of the address with the vendor names, as whole words.
 The own repository is the one that the `repository` field of the root `package.json` names: the same host, and a
 path that starts with its owner and name. A place is `<file>::web link of constant <name>`, once for each
 constant. This rule looks at no other rule: the name of the constant is a place of its own. The rows that are not
-read are stated limits, and so is a name declared as an ordinary word.
+read are stated limits, and so are an address behind a fallback or a condition and a name declared as an ordinary
+word.
 
 ### `vendor-name-in-local-function`
 

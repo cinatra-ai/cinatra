@@ -119,6 +119,7 @@ describe("addresses of an outside vendor in a constant", () => {
     ["an object with an address", { type: "git", url: "https://quill.example/example-org/product" }, true],
     ["a text with an address", "https://quill.example/example-org/product.git", true],
     ["no field", null, false],
+    ["an object without an address", { type: "git" }, false],
     ["a short form without a host", "example-org/product", false],
   ])("reads the own repository from %s", (_name, repository, known) => {
     expect(details('const DOCS_URL = "https://quill.example/example-org/product/docs"', repository)).toEqual(known ? [] : [link("DOCS_URL")]);

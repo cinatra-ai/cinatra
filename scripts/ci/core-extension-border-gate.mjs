@@ -6595,8 +6595,9 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
 function ownRepositoryLink(repoRoot) {
   const path = join(repoRoot, "package.json");
   const repository = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).repository : null;
-  const link = (repository?.url ?? repository)?.replace(/^git\+/, "").replace(/\.git$/, "");
-  return link && URL.canParse(link) ? new URL(link) : null;
+  const written = typeof repository === "string" ? repository : repository?.url;
+  const link = typeof written === "string" ? written.replace(/^git\+/, "").replace(/\.git$/, "") : "";
+  return URL.canParse(link) ? new URL(link) : null;
 }
 
 /** One finding for a constant whose value is an http or web socket address with a vendor's name in its host.
