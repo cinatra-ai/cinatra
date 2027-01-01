@@ -589,7 +589,7 @@ export async function readExternalMcpServerKey(
  * setup-page create/upsert handler stores the returned connection id on the row
  * so the connector's `apiKeyConfigured` (nangoConnectionId != null) becomes true
  * and `resolveExternalMcpServerBearer` can later mint the bearer. Mirrors the
- * Twenty connect flow's import+readback step (`saveTwentyConnection`), minus the
+ * import and readback step of a connector's saved connection, minus the
  * Twenty-specific live probe (a generic MCP server has no standard probe URL).
  *
  * SECURITY: never logs, echoes, or returns the key; every failure throws a
@@ -607,7 +607,7 @@ export async function readExternalMcpServerKey(
  *   live identity — the stored key would never mint a bearer (apiKeyConfigured
  *   would be a lie). `seed:"owner"` for a per-user row (never auto-shares);
  *   `seed:"workspace"` for a shared (global) row minted by an org-bound
- *   InternalWorker an owner-only grant would deny. Mirrors saveTwentyConnection.
+ *   InternalWorker an owner-only grant would deny.
  */
 export async function importExternalMcpApiKeyConnection(
   connectionId: string,
@@ -883,6 +883,10 @@ export function resolveInjectedMcpServerUrl(
 }
 
 export function upsertExternalMcpServer(input: ExternalMcpServerUpsertInput): void {
+  // No list shows a server of this scope, and no write by its id reaches it (`isOfConnector`).
+  if (input.scope === "org") {
+    throw new Error("A server of an organization is registered with its saved connection, not by its id.");
+  }
   assertNotManagedConnectorEndpoint(input.serverUrl);
   ensurePostgresSchema();
   runPostgresQueriesSync({
@@ -2002,7 +2006,10 @@ export async function devReownRefusedFixtureConnection(input: {
       ],
       true,
     );
-    return moved.length === 1 ? "reowned" : "not-fixture-owned";
+    if (moved.length === 1) return "reowned";
+    // The new owner has their own. Nobody could end the other one, which is still shared.
+    await disconnectConnectorServer(fixture);
+    return "not-fixture-owned";
   } catch {
     return "failed";
   }

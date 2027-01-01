@@ -483,6 +483,23 @@ describe.skipIf(!DB_URL)("the saved connections of a connector", () => {
     expect(await inUse(COLLEAGUE, FIRST)).toBeNull();
   });
 
+  it("a hand-over to an administrator who has their own connection ends the former one, and theirs stays", async () => {
+    const key = randomUUID();
+    await connect(COLLEAGUE, FIRST, randomUUID());
+    await connect(ADMIN, FIRST, key);
+    setDevActorForExternalMcp({ userId: ADMIN, organizationId: FIRST });
+    try {
+      expect(await devReownRefusedFixtureConnection({
+        packageName: CONNECTOR, refusedFixtureUserId: COLLEAGUE, checkKey: async () => "ok",
+      })).toBe("not-fixture-owned");
+    } finally {
+      setDevActorForExternalMcp(null);
+    }
+    expect((await stored()).records).toMatchObject([{ owner_user_id: ADMIN }]);
+    expect(await inUse(MEMBER, FIRST)).toEqual([`${ADDRESS}/mcp`, key]);
+    await expectWhole();
+  });
+
   it("a save while the key of the former address is being read gives that address no key", async () => {
     await connect(ADMIN, FIRST, randomUUID());
     const held = (await asCall(MEMBER, FIRST, () => service().getServerForCall()))!;
@@ -513,7 +530,8 @@ describe.skipIf(!DB_URL)("the saved connections of a connector", () => {
     expect(service().getServerById(held.id)).toBeNull();
     expect(getExternalMcpServerByIdFresh(held.id)).toBeNull();
     const changed = { ...held, serverUrl: "https://elsewhere.example.test", enabled: false };
-    upsertExternalMcpServer(changed);
+    expect(() => upsertExternalMcpServer(changed)).toThrow("registered with its saved connection");
+    upsertExternalMcpServer({ ...changed, scope: "global" });
     const witness = { scope: held.scope, userId: held.userId };
     expect(() => updateExternalMcpServerGuarded(changed, witness)).toThrow();
     expect(() => deleteExternalMcpServerGuarded(held.id, witness)).toThrow();

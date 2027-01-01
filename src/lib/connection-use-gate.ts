@@ -296,19 +296,18 @@ function sameSelection(
  * has no owner, so none of its rows is usable; when another connector is the
  * only declarer, the rows of the earlier one are not usable through the key. A
  * key no installed connector declares leaves its rows with the package they name.
- * Read from the install records on each call. External-MCP rows are host rows:
- * their key is the host's, whatever a connector declares.
+ * Read from the install records on each call. The key of the outside MCP servers
+ * is the host's, whatever a connector declares, also for a connection that a
+ * connector saved under it.
  */
 export async function rowsNoOtherConnectorClaims(
   connectorKey: string,
   rows: readonly NangoConnectionIdentity[],
 ): Promise<NangoConnectionIdentity[]> {
-  const isHostRow = (row: NangoConnectionIdentity) =>
-    row.connectorPackageId === EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL;
-  if (rows.every(isHostRow)) return [...rows];
+  if (rows.length === 0 || connectorKey === "externalMcp") return [...rows];
   const { readConnectionKeyDeclarers } = await import("@/lib/static-bundle-lifecycle");
   const declarers = await readConnectionKeyDeclarers(connectorKey);
-  return rows.filter((row) => isHostRow(row) || declarers.every((p) => p === row.connectorPackageId));
+  return rows.filter((row) => declarers.every((p) => p === row.connectorPackageId));
 }
 
 // ---------------------------------------------------------------------------

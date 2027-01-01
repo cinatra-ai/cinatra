@@ -172,8 +172,11 @@ describe("two connectors declare the key", () => {
   });
 });
 
-it("an external MCP connection stays the host's, whatever a connector declares", async () => {
+it.each([
+  ["a server of the MCP Servers page", EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL],
+  ["a server that a connector saved", FIRST],
+])("the connection of %s stays usable, whatever another connector declares", async (_name, savedFor) => {
   world.installed = [connector(SECOND, ["externalMcp"])];
-  const identity = mine(EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL, "c-1", "externalMcp");
+  const identity = mine(savedFor, "c-1", "externalMcp");
   expect((await decideConnectionUse({ identity, actor, subjectUserId: ME })).allowed).toBe(true);
 });

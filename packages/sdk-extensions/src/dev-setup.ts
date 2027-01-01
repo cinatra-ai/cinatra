@@ -90,7 +90,9 @@ export type ExtensionDevSetupHelpers = {
    *   - "deferred": kept as it is (the key could not be read or checked, or the
    *     hand-over did not complete and was undone); a later boot retries;
    *   - "failed": not handed over on this boot (a throwing check included);
-   *   - "no-owner", "no-connection", "not-fixture-owned": nothing changed.
+   *   - "not-fixture-owned": the new owner keeps the connection in use; one that
+   *     the refused account still had beside the new owner's own is ended;
+   *   - "no-owner", "no-connection": nothing changed.
    * Never throws. SECRET BOUNDARY: the key goes to `checkKey` only; the host
    * never logs it.
    */
