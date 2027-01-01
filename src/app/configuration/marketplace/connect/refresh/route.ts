@@ -2,6 +2,9 @@
  * POST reads the connection as the marketplace has it now and finishes what
  * waits (marketplace#519). Platform administrators only; the caller is a
  * fetch() call, so a refusal is JSON.
+ *
+ * A request without a session gets the sign-in proxy's redirect, as on every
+ * route under /configuration, and does not reach this handler.
  */
 import { NextResponse } from "next/server";
 

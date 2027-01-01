@@ -7,6 +7,9 @@
  *   GET     reads the stored connection and does nothing else; never a key or
  *           anything derived from one
  *   DELETE  ends the connection
+ *
+ * A request without a session gets the sign-in proxy's redirect, as on every
+ * route under /configuration, and does not reach this handler.
  */
 import { NextResponse } from "next/server";
 

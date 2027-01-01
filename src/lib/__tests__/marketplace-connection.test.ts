@@ -776,6 +776,21 @@ describe("whoever writes holds the lease, and answers success only from its last
     expect(await startAnswer()).toEqual([409, { reason: "busy" }]);
   });
 
+  it("an end that stalls and is taken over ends no further key and says no success", async () => {
+    await connect();
+    market.faults.activate = ["lost-before", "lost-before"];
+    await connect();
+    let theirs: string | undefined;
+    market.duringEnd = async () => {
+      runOut();
+      expect((await refresh()).status).toBe("connected");
+      theirs = db.rows.get(CONNECTION_KEY);
+    };
+    expect(await disconnect()).toEqual(BUSY_END);
+    expect(statuses()).toEqual(["ended", "active"]);
+    expect(db.rows.get(CONNECTION_KEY)).toBe(theirs);
+  });
+
   it("a callback whose lease ran out in the middle writes nothing after another took over", async () => {
     let theirs: string | undefined;
     market.faults.activate = ["lost-after"];

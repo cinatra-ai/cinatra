@@ -3,8 +3,12 @@ import "server-only";
 // The connection of this instance to an account on the marketplace
 // (marketplace#519): authorization code with PKCE, a request sent
 // ahead, the issuer in the answer. Nothing here logs, and no result carries a
-// code, a verifier or a key. Whoever writes holds the lease, and answers success
-// only from its last token-bound write.
+// code, a verifier or a key. Whoever changes something, here or on the
+// marketplace, holds the lease at that moment, and answers success only from its
+// last token-bound write. Every write is bound to the lease, and it is asked
+// before each call that activates or ends a stored key. A process that stalls
+// inside one such call for longer than the lease is the limit of this: the
+// connection then shown may no longer work, and the person connects again.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
@@ -287,11 +291,17 @@ async function tryEnd(stored: ConnectionKey): Promise<boolean> {
   }
 }
 
+/** Ends a stored key, which only the holder of the lease does. */
+async function endStored(lease: Lease, stored: ConnectionKey): Promise<boolean> {
+  lease.assertHeld();
+  return tryEnd(stored);
+}
+
 /** Ends these keys and gives back those that could not be ended. */
-async function keysLeft(keys: ConnectionKey[]): Promise<ConnectionKey[]> {
+async function keysLeft(lease: Lease, keys: ConnectionKey[]): Promise<ConnectionKey[]> {
   const left: ConnectionKey[] = [];
   for (const stored of keys) {
-    if (!(await tryEnd(stored))) left.push(stored);
+    if (!(await endStored(lease, stored))) left.push(stored);
   }
   return left;
 }
@@ -307,7 +317,7 @@ async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> 
   if (!answer.ok) {
     if (isStaff(answer)) {
       // Refused: it never waits for an activation again, ended or not.
-      const ended = await tryEnd(pending);
+      const ended = await endStored(lease, pending);
       const replaced = ended ? record.replaced : [...record.replaced, pending];
       lease.write(CONNECTION_KEY, { ...record, pending: null, replaced });
       return "staff_account";
@@ -317,7 +327,7 @@ async function activatePendingKey(lease: Lease): Promise<ConnectOutcome | null> 
     return answer.code === "cinatra.account_ended" ? "account_ended" : "not_activated";
   }
   // The old keys are ended before the one write that answers for all of it.
-  const replaced = await keysLeft([...record.replaced, ...(record.active ? [onlyKey(record.active)] : [])]);
+  const replaced = await keysLeft(lease, [...record.replaced, ...(record.active ? [onlyKey(record.active)] : [])]);
   lease.write(CONNECTION_KEY, { active: { ...pending, ...answer.data }, pending: null, replaced } satisfies Connection);
   return replaced.length === 0 ? "connected" : "connected_old_not_ended";
 }
@@ -351,7 +361,7 @@ async function refreshAlone(lease: Lease): Promise<MarketplaceConnectionStatus> 
   await activatePendingKey(lease);
   const before = readStored();
   if (before?.replaced.length) {
-    const replaced = await keysLeft(before.replaced);
+    const replaced = await keysLeft(lease, before.replaced);
     if (replaced.length < before.replaced.length) lease.write(CONNECTION_KEY, { ...before, replaced });
   }
   const record = readStored();
@@ -381,7 +391,7 @@ async function endAlone(lease: Lease): Promise<EndAnswer> {
   const record = readStored();
   let endedOnMarketplace = true;
   for (const stored of record ? [record.active, record.pending, ...record.replaced] : []) {
-    if (stored && !(await tryEnd(stored))) endedOnMarketplace = false;
+    if (stored && !(await endStored(lease, stored))) endedOnMarketplace = false;
   }
   lease.write(CONNECTION_KEY, null);
   return { ended: true, endedOnMarketplace };
