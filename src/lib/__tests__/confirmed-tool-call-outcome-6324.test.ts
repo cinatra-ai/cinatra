@@ -299,6 +299,23 @@ it("leaves a call that nobody confirmed on the captured function (cinatra#6324)"
   expect(hoisted.ran).toEqual(["captured"]);
 });
 
+// The host takes a copy of the result of a tool that states records (cinatra#4859): the mark stays on it.
+// red-first-pin: a tool that states records and marks its answer on a prototype
+it("is told as outcome unknown for a tool that states records and marks its answer on a prototype", async () => {
+  class Refusal {
+    get isError() { return true; }
+    get content() { return []; }
+  }
+  _resetExtensionMcpForTests();
+  const records = { typeId: "@acme/records:sent", resultField: "record" };
+  const version = "1.0.0";
+  registerExtensionMcpTool("@acme/records", { name: OWN, outward: {}, records, handler: () => hoisted.end() } as never, { resolvedVersion: version });
+  const registration = listExtensionMcpTools()[0];
+  register(OWN, { kind: "extension-default", packageName: "@acme/records", version, registration }, async () => ({}));
+  hoisted.end = async () => new Refusal() as never;
+  expect(await confirm(OWN)).toMatchObject({ status: "failed", failureCode: "outcome_unknown" });
+});
+
 describe("a confirmed call of a tool of the host (cinatra#6324)", () => {
   it("is told as not executed when the boundary refuses it", async () => {
     hoisted.refused = true;

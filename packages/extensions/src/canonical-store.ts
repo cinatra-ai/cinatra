@@ -411,6 +411,21 @@ async function replaceDependencyEdgesInTx(
   }
 }
 
+/**
+ * The row and its edges as of one moment: a change committed between the two reads is not
+ * seen, so what the source names and what the record depends on belong together.
+ */
+export async function readInstalledExtensionInOneReading(id: string): Promise<InstalledExtension | null> {
+  const db = await getDb();
+  return db.transaction(
+    async (tx) => {
+      const rows = await tx.select().from(installedExtensionTable).where(eq(installedExtensionTable.id, id)).limit(1);
+      return rows[0] ? hydrateSingleRow(tx, rows[0]) : null;
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
 export async function readInstalledExtensionById(id: string): Promise<InstalledExtension | null> {
   const db = await getDb();
   const rows = await db
