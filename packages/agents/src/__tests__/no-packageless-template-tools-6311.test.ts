@@ -5,39 +5,43 @@
 // they are neither in the handler maps the MCP server registers, nor in the
 // tool metadata, nor in the authz inventory.
 //
-// The property is then proven by behaviour. Every registered agents tool is
-// followed from its own entry in the three handler maps, and from what the
-// map's function states beside the returned object, into every function of
-// `packages/agents/src` that the code reaches: functions of the same module,
-// static imports (named, renamed, default and whole-module), `import()` in any
-// form and `require()`, names another module passes on, the package's own name,
-// classes, objects and functions handed on as values. A tool is listed when its code calls or hands on a name
-// that writes a row (`createAgentTemplate`, `createLocalAgentTemplateVersion`,
-// `upsertExternalAgentTemplate`, `upsertBuiltInAssistantAgentTemplate`,
-// `importAgent*`, `ensureAgentPackage*`),
-// inserts into `agentTemplates` (the query builder or a statement in SQL), or
-// loads a computed path, which the walk cannot read. Each tool listed is run with a package-less write and
-// must refuse it with nothing written; the same tool with a named package must
-// reach the row write (so the refusal is the product's, not the harness's).
+// The property is then proven by behaviour. Each tool the list test finds is
+// run with a package-less write and must refuse it with nothing written; the
+// same tool with a named package must reach the row write (so the refusal is
+// the product's, not the harness's).
 //
-// Stated limits: the registry install road (`installAgentFromPackage` of
-// install-from-package.ts) is not followed: it takes a published package NAME
-// as a required input and reads the row from that package, which is the
-// package, review and install road itself. Modules outside
-// `packages/agents/src` are not read: a write reached through one counts only
-// when the name the agents code uses is one of the names above. Tools
-// registered outside the agents package are not walked: outside it these names
-// are called by the two boot loaders of files on disk, by the two A2A
-// connection roads (`upsertExternalAgentTemplate`) and by the boot registration
-// of the built-in assistants (`upsertBuiltInAssistantAgentTemplate`), none of
-// which is a tool.
-// The tools the registry adds for each published agent start runs and are not
-// walked either. A function that is put in place at run time (through a
-// registry or a setter) is followed only from the code that names it.
+// What the list test reads:
+// 1. Files: the `.ts` and `.tsx` modules of `packages/agents/src`, without test
+//    files and `.d.ts` files.
+// 2. Start: each entry of the three tool maps the agents registry registers,
+//    with what the map's function states beside the returned object.
+// 3. Followed: functions, variables and classes declared at the top of a
+//    module, through static imports (named, renamed, default, whole-module),
+//    `import()` and `require()` of a written path, names another module passes
+//    on, the package's own `@cinatra-ai/agents` names, and functions, objects
+//    and classes handed on as values.
+// 4. A tool is listed for any of: a call or hand-on of `createAgentTemplate`,
+//    `createLocalAgentTemplateVersion`, `upsertExternalAgentTemplate`,
+//    `upsertBuiltInAssistantAgentTemplate`, `importAgent*` or
+//    `ensureAgentPackage*`; a query-builder `insert()` of the agent table; an
+//    `INSERT INTO` of it in a string or template literal, each one of a
+//    statement read; `import()` or `require()` of a computed path.
+// 5. The agent table is read as `agentTemplates` (also as a property, a renamed
+//    import or a name taken from a module object), as "agent_templates" written
+//    in a string, as a name declared as either in the code, the module or the
+//    module it comes from, and as a call that is given it or gives it back.
+// 6. Names check: every exported function of these files that inserts in one of
+//    the forms of 4 and 5, a private helper counted as the exported functions of
+//    its module that use it, carries one of the names of 4.
 //
-// The names above are checked against the sources: every exported function of
-// `packages/agents/src` that inserts into the table, itself or through a
-// function its module keeps to itself, must be one of them.
+// Next stage, not read: a function put in place at run time (a registry or a
+// setter), beyond the code that names it; a table handed in as a parameter; a
+// statement put together from several strings; modules outside
+// `packages/agents/src` (a write behind one counts only by its name); the run
+// tool the registry adds for each published agent, and tools registered outside
+// the agents package. Not followed by design: the registry install road
+// `installAgentFromPackage`, which takes a published package name as a required
+// input and reads the row from that package.
 //
 // The package names below are made up and occur nowhere in core.
 
@@ -416,33 +420,79 @@ function makeWalk(sources: Map<string, string>, aliases: Record<string, string> 
     return [...m.units.keys(), ...m.passOn.keys(), ...m.namespaces.keys(), ...passed];
   };
 
-  /** The declaration of a name a piece of code reads: a variable it declares
-   *  itself, else what the module declares or imports under that name. */
-  const declared = (mod: string, scope: ts.Node, name: string): string => {
-    let own: string | null = null;
+  /** The first node of a piece of code that `is` accepts. */
+  const find = (root: ts.Node, is: (n: ts.Node) => boolean): ts.Node | undefined =>
+    is(root) ? root : ts.forEachChild(root, (n) => find(n, is));
+
+  /** The expressions a function gives back. */
+  const results = (unit: ts.Node): ts.Expression[] => {
+    const out: ts.Expression[] = [];
     const visit = (n: ts.Node) => {
-      if (ts.isVariableDeclaration(n) && n.name.getText() === name) own = n.getText();
-      else ts.forEachChild(n, visit);
+      if (ts.isReturnStatement(n) && n.expression) out.push(n.expression);
+      if (ts.isArrowFunction(n) && !ts.isBlock(n.body)) out.push(n.body);
+      ts.forEachChild(n, visit);
     };
-    visit(scope);
-    return own ?? lookUp(mod, name).map(([at, unit]) => moduleAt(at).units.get(unit)!.getText()).join(" ");
+    visit(unit);
+    return out;
+  };
+
+  /** True when an expression is the agent table: a string that names it, the
+   *  schema's `agentTemplates`, a name declared as either, or a call that is
+   *  handed it or gives it back. */
+  const isAgentTable = (mod: string, scope: ts.Node, e: ts.Node, seen = new Set<ts.Node>()): boolean => {
+    if (seen.has(e)) return false;
+    seen.add(e);
+    const again = (n: ts.Node, at = mod, within = scope) => isAgentTable(at, within, n, seen);
+    const unitsNamed = (name: string) =>
+      lookUp(mod, name).map(([at, unit]) => ({ at, unit, node: moduleAt(at).units.get(unit)! }));
+    if (ts.isStringLiteralLike(e) || ts.isTemplateExpression(e)) return /\bagent_templates\b/.test(e.getText());
+    if (ts.isPropertyAccessExpression(e)) return e.name.text === "agentTemplates";
+    if (ts.isIdentifier(e)) {
+      if (e.text === "agentTemplates" || moduleAt(mod).imports.get(e.text)?.name === "agentTemplates") return true;
+      const declares = (name: string) => (n: ts.Node) =>
+        (ts.isBindingElement(n) || ts.isVariableDeclaration(n)) && n.name.getText() === name;
+      const own = find(scope, declares(e.text));
+      const places = own
+        ? [{ at: mod, within: scope, d: own }]
+        : unitsNamed(e.text).map(({ at, unit, node }) => ({ at, within: node, d: find(node, declares(unit)) ?? node }));
+      return places.some(({ at, within, d }) =>
+        ts.isBindingElement(d)
+          ? (d.propertyName ?? d.name).getText() === "agentTemplates"
+          : ts.isVariableDeclaration(d) && !!d.initializer && again(d.initializer, at, within),
+      );
+    }
+    if (ts.isCallExpression(e)) {
+      if (e.arguments.some((a) => again(a))) return true;
+      if (!ts.isIdentifier(e.expression)) return false;
+      return unitsNamed(e.expression.text).some(({ at, node }) => results(node).some((r) => again(r, at, node)));
+    }
+    if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isAwaitExpression(e)) {
+      return again(e.expression);
+    }
+    if (ts.isBinaryExpression(e)) return again(e.left) || again(e.right);
+    if (ts.isConditionalExpression(e)) return again(e.whenTrue) || again(e.whenFalse);
+    return false;
   };
 
   /** True when this node inserts a row into the agent table: the query builder,
-   *  or a statement in SQL whose target names the table, itself or through the
-   *  declaration of a name in it. */
+   *  or a statement in SQL, each `INSERT INTO` of it read. */
   const insertsRow = (mod: string, scope: ts.Node, n: ts.Node): boolean => {
     if (ts.isCallExpression(n)) {
       const call = n.expression;
-      const into = n.arguments[0];
-      if (!into || !ts.isPropertyAccessExpression(call) || call.name.text !== "insert") return false;
-      const table = ts.isIdentifier(into) ? (moduleAt(mod).imports.get(into.text)?.name ?? into.text) : into.getText();
-      return /(^|\.)agentTemplates$/.test(table);
+      if (!ts.isPropertyAccessExpression(call) || call.name.text !== "insert") return false;
+      return n.arguments.length > 0 && isAgentTable(mod, scope, n.arguments[0]!);
     }
     if (!ts.isStringLiteralLike(n) && !ts.isTemplateExpression(n)) return false;
-    const target = /\binsert\s+into\s+((?:\$\{[^}]*\}|[^\s(${}])+)/i.exec(n.getText())?.[1] ?? "";
-    const held = [...target.matchAll(/\$\{([^}]*)\}/g)].flatMap(([, inner]) => inner!.match(/[A-Za-z_]\w*/g) ?? []);
-    return [target, ...held.map((name) => declared(mod, scope, name))].some((t) => /\bagent_templates\b|\bagentTemplates\b/.test(t));
+    // The statement, each `${…}` of it marked by its place.
+    const spans = ts.isTemplateExpression(n) ? [...n.templateSpans] : [];
+    const text = ts.isTemplateExpression(n)
+      ? n.head.text + spans.map((span, i) => `§${i}§${span.literal.text}`).join("")
+      : n.text;
+    return [...text.matchAll(/\binsert\s+into\s+([^\s(]+)/gi)].some(
+      ([, target]) =>
+        /\bagent_templates\b/.test(target!) ||
+        [...target!.matchAll(/§(\d+)§/g)].some(([, i]) => isAgentTable(mod, scope, spans[Number(i)]!.expression)),
+    );
   };
 
   /** The exported functions of the sources that insert into the agent table,
@@ -632,6 +682,31 @@ const MADE_UP_WRITES: Array<[string, Record<string, string>, string?]> = [
     "insert.ts": 'import { TABLE } from "./table";\nexport const copyAsCaller = async () => pool.query(`insert into ${TABLE} (id) values (1)`);',
     "table.ts": `export const TABLE = "agent_templates";`,
   }, "insert(agentTemplates)"],
+  ["an insert under a second name of the table", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
+    "insert.ts": "const templates = agentTemplates;\nexport async function copyAsCaller() { const t = templates; await db.insert(t).values({}); }",
+  }, "insert(agentTemplates)"],
+  ["an insert under a name taken from an awaited import", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
+    "insert.ts": `export async function copyAsCaller() { const { agentTemplates: t } = await import("./schema"); await db.insert(t).values({}); }`,
+    "schema.ts": `export const agentTemplates = {};`,
+  }, "insert(agentTemplates)"],
+  ["an insert into a table that its declaration names", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
+    "insert.ts": `const rows = cinatraSchema.table("agent_templates", {});\nexport const copyAsCaller = async () => db.insert(rows).values({});`,
+  }, "insert(agentTemplates)"],
+  ["a statement that inserts a second time", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
+    "insert.ts":
+      "export const copyAsCaller = async () => db.execute(sql`WITH v AS (INSERT INTO ${versions} (id) VALUES (1)) INSERT INTO ${schema}.agent_templates (id) VALUES (2)`);",
+  }, "insert(agentTemplates)"],
+  ["a statement with a table that a function gives back", {
+    "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
+    "insert.ts": [
+      `const templates = () => sql.raw('"s"."agent_templates"');`,
+      "export const copyAsCaller = async () => db.execute(sql`INSERT INTO ${templates()} (id) VALUES (1)`);",
+    ].join("\n"),
+  }, "insert(agentTemplates)"],
   ["an insert into the table", {
     "mcp/made-up.ts": tool("await copyAsCaller();", `import { copyAsCaller } from "../insert";`),
     "insert.ts": `export async function copyAsCaller() { await db.insert(agentTemplates).values({}); }`,
@@ -779,11 +854,17 @@ describe("cinatra#6311: no MCP tool writes an agent row without a package", () =
     for (const name of inserters) expect(name).toMatch(ROW_WRITE_ROAD);
   }, 60_000);
 
-  it("an insert into another table that reads the agent table is not an agent row", () => {
-    const walk = madeUpWalk({
-      "mcp/made-up.ts": tool("await keep();", `import { keep } from "../keep";`),
-      "keep.ts": "export const keep = async () => pool.query(`INSERT INTO ${schema}.agent_versions (id) SELECT id FROM ${schema}.agent_templates`);",
-    });
+  it.each([
+    [
+      "a statement that reads it",
+      "export const keep = async () => pool.query(`INSERT INTO ${schema}.agent_versions (id) SELECT id FROM ${schema}.agent_templates`);",
+    ],
+    [
+      "a table declared with a reference to it",
+      `const runs = cinatraSchema.table("agent_runs", { templateId: text().references(() => agentTemplates.id) });\nexport const keep = async () => db.insert(runs).values({});`,
+    ],
+  ])("an insert into another table is not an agent row: %s", (_form, source) => {
+    const walk = madeUpWalk({ "mcp/made-up.ts": tool("await keep();", `import { keep } from "../keep";`), "keep.ts": source });
     expect(walk.roadsOfUnit("mcp/made-up.ts", "tool")).toEqual([]);
   });
 
