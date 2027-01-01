@@ -767,16 +767,37 @@ function saveHandlerOfOwnKeys(packageName: string | undefined, impl: unknown): N
 }
 
 /**
+ * A service of the host whose answer depends on the connector that asks holds the
+ * function under this key: it gets the package and answers with the members for it.
+ */
+export const FOR_CALLING_CONNECTOR = Symbol.for("@cinatra-ai/host:for-calling-connector/v1");
+
+/** The registry of outside servers for one connector. The package is the host's word; the connector never sees the function. */
+function serversForCaller(impl: unknown, callerPackage: string, givenCall: unknown): unknown {
+  const bind = (impl as Record<symbol, unknown> | null)?.[FOR_CALLING_CONNECTOR];
+  if (typeof bind !== "function") return impl;
+  return { ...(impl as object), ...bind(callerPackage, givenCall), [FOR_CALLING_CONNECTOR]: undefined };
+}
+
+/**
  * The providers as the package that resolved them may use them: through the
  * connection gateway a connector changes only connections of a key it owns, and
  * a save handler answers only for the keys that its own package alone declares.
+ * The registry of outside servers answers for the connections of its own package.
  * Every other capability passes unchanged.
+ *
+ * `givenCall`: the person and the organization, from a host road that has no
+ * trusted context of its own (the development set-up at a boot).
  */
 export function providersForCaller<P extends { packageName?: string; impl: unknown }>(
   capability: string,
   providers: readonly P[],
   callerPackage: string,
+  givenCall?: { userId: string | null; organizationId: string | null },
 ): P[] {
+  if (capability === HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry) {
+    return providers.map((p) => ({ ...p, impl: serversForCaller(p.impl, callerPackage, givenCall) }));
+  }
   if (capability === NANGO_CONNECTION_MATERIALIZER_CAPABILITY) {
     return providers.map((p) => ({ ...p, impl: saveHandlerOfOwnKeys(p.packageName, p.impl) }));
   }

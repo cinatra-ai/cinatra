@@ -139,7 +139,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     const readInstalled = vi.fn();
     const resolveNeeds = vi.fn();
     expect(
-      await assertAgentRunReadyByPackage(null, "x", { userId: "u1" }, {
+      await assertAgentRunReadyByPackage(null, "x", { userId: "u1", organizationId: null }, {
         readInstalled,
         resolveNeeds,
       }),
@@ -161,7 +161,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
       await assertAgentRunReadyByPackage(
         "@example/social-note-connector",
         "@example/social-note-connector",
-        { userId: "u1" },
+        { userId: "u1", organizationId: null },
         { readInstalled, resolveNeeds },
       ),
     ).toBeNull();
@@ -183,7 +183,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     const result = await assertAgentRunReadyByPackage(
       "@cinatra-ai/social-agent",
       "@cinatra-ai/social-agent",
-      { userId: "u-owner" },
+      { userId: "u-owner", organizationId: "org-1" },
       { readInstalled, resolveNeeds, resolveAgentDisplayName },
     );
     expect(result).not.toBeNull();
@@ -198,7 +198,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     // the readiness ctx (owner userId) is threaded into the derivation.
     expect(resolveNeeds).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "agent", packageName: "@cinatra-ai/social-agent" }),
-      { userId: "u-owner" },
+      { userId: "u-owner", organizationId: "org-1" },
     );
   });
 
@@ -215,7 +215,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
     const result = await assertAgentRunReadyByPackage(
       "@cinatra-ai/social-agent",
       "@cinatra-ai/social-agent",
-      { userId: "u-owner" },
+      { userId: "u-owner", organizationId: "org-1" },
       { readInstalled, resolveNeeds, resolveAgentDisplayName },
     );
     expect(result!.agent).toBe("@cinatra-ai/social-agent");
@@ -233,7 +233,7 @@ describe("assertAgentRunReadyByPackage (injected deps — no DB / no probes)", (
       await assertAgentRunReadyByPackage(
         "@cinatra-ai/social-agent",
         "@cinatra-ai/social-agent",
-        { userId: "u-owner" },
+        { userId: "u-owner", organizationId: "org-1" },
         { readInstalled, resolveNeeds, resolveAgentDisplayName },
       ),
     ).toBeNull();

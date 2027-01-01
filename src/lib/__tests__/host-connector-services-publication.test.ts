@@ -70,7 +70,10 @@ const EXT_MCP_ROW = {
   createdAt: "2026-01-01T00:00:00Z",
   updatedAt: "2026-01-02T00:00:00Z",
 };
-const extMcpCalls: Record<string, unknown[][]> = { resolveBearer: [], devAttachTwentyBearerFromMintedKey: [] };
+const extMcpCalls: Record<string, unknown[][]> = {
+  resolveBearer: [], devAttachTwentyBearerFromMintedKey: [], getServerForCall: [], readKeyForConnector: [],
+  saveTwentyConnection: [], disconnectConnectorServer: [],
+};
 // cinatra#4387: the dev-boot state the Drupal dev-owner binding reads. Defaults
 // (production runtime, no owner, no membership) keep every other case as it was.
 const devBootState: {
@@ -84,6 +87,21 @@ vi.mock("@/lib/external-mcp-registry", () => ({
   deleteExternalMcpServer: async () => {},
   getExternalMcpServerById: (id: string) => (id === EXT_MCP_ROW.id ? EXT_MCP_ROW : null),
   listExternalMcpServers: () => [EXT_MCP_ROW],
+  getServerForCall: async (...args: unknown[]) => {
+    extMcpCalls.getServerForCall.push(args);
+    return EXT_MCP_ROW;
+  },
+  readKeyForConnector: async (...args: unknown[]) => {
+    extMcpCalls.readKeyForConnector.push(args);
+    return "key-of-the-connection";
+  },
+  saveTwentyConnection: async (...args: unknown[]) => {
+    extMcpCalls.saveTwentyConnection.push(args);
+  },
+  disconnectConnectorServer: async (...args: unknown[]) => {
+    extMcpCalls.disconnectConnectorServer.push(args);
+  },
+  TwentyConnectionError: class extends Error {},
   resolveExternalMcpServerBearer: async (...args: unknown[]) => {
     extMcpCalls.resolveBearer.push(args);
     return "bearer-jwt";
@@ -101,7 +119,6 @@ vi.mock("@/lib/external-mcp-registry", () => ({
 // service. Stub the heavy "use server" actions module + the auth/nango edges so
 // the boot-time auto-run completes in a unit context.
 const extMcpActionCalls: Record<string, FormData[]> = { create: [], delete: [] };
-const twentyActionCalls: Record<string, FormData[]> = { save: [], disconnect: [] };
 vi.mock("@/app/campaigns/actions", () => ({
   createExternalMcpServerAction: async (fd: FormData) => {
     extMcpActionCalls.create.push(fd);
@@ -109,21 +126,22 @@ vi.mock("@/app/campaigns/actions", () => ({
   deleteExternalMcpServerAction: async (fd: FormData) => {
     extMcpActionCalls.delete.push(fd);
   },
-  saveTwentyConnectionAction: async (fd: FormData) => {
-    twentyActionCalls.save.push(fd);
-  },
-  disconnectTwentyConnectionAction: async (fd: FormData) => {
-    twentyActionCalls.disconnect.push(fd);
-  },
 }));
 // The REAL "use server" wrapper module (deliberately NOT mocked): the
 // server-reference regression below pins the published deps to ITS exports by
 // identity. It is feather-weight (no static imports; the heavy
 // `@/app/campaigns/actions` graph is lazy-imported per invocation, and the
 // vi.mock above intercepts that dynamic import).
+import * as connectorPolicy from "@/lib/connector-policy";
+vi.mock("next/navigation", () => ({
+  redirect: (address: string) => {
+    throw new Error(`to ${address}`);
+  },
+}));
 import * as connectorSetupActions from "@/app/campaigns/connector-setup-actions";
 vi.mock("@/lib/auth-session", () => ({
-  requireAuthSession: async () => ({ user: { id: "viewer-1", role: "user,admin" } }),
+  requireAuthSession: async () => ({ user: { id: "viewer-1", role: "user,admin" }, session: { activeOrganizationId: "org-1" } }),
+  getActorContext: async () => ({ principalId: "viewer-1", organizationId: "org-1" }),
   isPlatformAdmin: (s: { user?: { role?: string | null } } | null | undefined) =>
     String(s?.user?.role ?? "").split(",").map((v) => v.trim()).includes("admin"),
   // The S4 native-injection consent members resolve the owning-org membership
@@ -377,6 +395,7 @@ import {
   registerCapabilityProvider,
   providersForCaller,
   setConnectionOwnershipReaders,
+  FOR_CALLING_CONNECTOR,
   invalidateProvidersForPackage,
   resolveCapabilityProviders,
   snapshotCapabilityProviders,
@@ -856,8 +875,6 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     type ExternalMcpRegistrySetupSurface = HostExternalMcpRegistryService & {
       createServerAction(formData: FormData): Promise<void>;
       deleteServerAction(formData: FormData): Promise<void>;
-      saveTwentyConnectionAction(formData: FormData): Promise<void>;
-      disconnectTwentyConnectionAction(formData: FormData): Promise<void>;
       resolveViewerContext(): Promise<{ isAdmin: boolean; userId: string }>;
       isConnectionServiceReady(): boolean;
       isPrivateUrl(serverUrl: string): boolean;
@@ -914,8 +931,6 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     type ExternalMcpRegistrySetupSurface = HostExternalMcpRegistryService & {
       createServerAction(formData: FormData): Promise<void>;
       deleteServerAction(formData: FormData): Promise<void>;
-      saveTwentyConnectionAction(formData: FormData): Promise<void>;
-      disconnectTwentyConnectionAction(formData: FormData): Promise<void>;
     };
     const registry = resolveSingle<ExternalMcpRegistrySetupSurface>(
       HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry,
@@ -931,12 +946,6 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     expect(registry.deleteServerAction).toBe(
       connectorSetupActions.deleteExternalMcpServerAction,
     );
-    expect(registry.saveTwentyConnectionAction).toBe(
-      connectorSetupActions.saveTwentyConnectionAction,
-    );
-    expect(registry.disconnectTwentyConnectionAction).toBe(
-      connectorSetupActions.disconnectTwentyConnectionAction,
-    );
 
     // The module those exports come from must be compiled as a server-action
     // module: its FIRST statement is the "use server" directive.
@@ -951,16 +960,6 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
     const actionsSource = fs.readFileSync(actionsModulePath, "utf-8");
     expect(actionsSource.startsWith(`"use server";`)).toBe(true);
 
-    // Behavior parity: the references still lazy-load + forward to the real
-    // campaign actions on invocation (the vi.mock intercepts the inner dynamic
-    // import) — the twenty members were previously untested here at all.
-    const saveFd = new FormData();
-    await registry.saveTwentyConnectionAction(saveFd);
-    expect(twentyActionCalls.save.at(-1)).toBe(saveFd);
-    const disconnectFd = new FormData();
-    await registry.disconnectTwentyConnectionAction(disconnectFd);
-    expect(twentyActionCalls.disconnect.at(-1)).toBe(disconnectFd);
-
     // The setup page prepares none of these actions for a form: it does not
     // import the bridge that did.
     const setupPageSource = fs.readFileSync(
@@ -968,6 +967,74 @@ describe("transport-tail connection services (cinatra#172 Stage H4)", () => {
       "utf-8",
     );
     expect(setupPageSource).not.toContain("connector-setup-action-references");
+  });
+
+  describe("the registry as one connector gets it (cinatra#7174)", () => {
+    type Registry = {
+      getServerForCall(...args: unknown[]): Promise<unknown>;
+      resolveBearer(...args: unknown[]): Promise<unknown>;
+      saveTwentyConnectionAction(formData: FormData): Promise<void>;
+      disconnectTwentyConnectionAction(formData: FormData): Promise<void>;
+      resolveViewerContext(): Promise<unknown>;
+      listServers(): unknown;
+    };
+    const registryFor = (packageName: string, givenCall?: { userId: string; organizationId: string }) => {
+      const id = HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry;
+      const own = resolveCapabilityProviders(id).filter((p) => p.packageName === "@cinatra-ai/host");
+      return providersForCaller(id, own, packageName, givenCall)[0].impl as Registry;
+    };
+    const HOLDER = { packageName: "@unit/one", userId: "viewer-1", organizationId: "org-1" };
+    const MAY = { allowed: true } as never;
+
+    it("names the connector itself, and passes on nothing that the connector adds", async () => {
+      const call = { userId: "viewer-1", organizationId: "org-1" };
+      const registry = registryFor("@unit/one", call);
+      await expect(registry.getServerForCall("@unit/other", { userId: "somebody" })).resolves.toEqual(EXT_MCP_ROW);
+      expect(extMcpCalls.getServerForCall.at(-1)).toEqual(["@unit/one", call]);
+      await expect(registry.resolveBearer(EXT_MCP_ROW, { forPerson: true })).resolves.toBe("key-of-the-connection");
+      expect(extMcpCalls.readKeyForConnector.at(-1)).toEqual(["@unit/one", EXT_MCP_ROW, call]);
+      expect(registry.listServers()).toEqual([EXT_MCP_ROW]);
+    });
+
+    it("gives the connector no way to the function that names it", () => {
+      const registry = registryFor("@unit/one") as unknown as Record<symbol, unknown>;
+      expect(registry[FOR_CALLING_CONNECTOR]).toBeUndefined();
+    });
+
+    it("saves and ends for the person in the session, when they have the right to manage this connector", async () => {
+      const policy = vi.spyOn(connectorPolicy, "enforceConnectorActionPolicy").mockReturnValue(MAY);
+      const registry = registryFor("@unit/one");
+      const form = new FormData();
+      form.set("instanceUrl", "https://crm.example.com");
+      form.set("apiKey", "unit-key");
+      form.set("holder", "somebody");
+      await expect(registry.saveTwentyConnectionAction(form)).rejects.toThrow("to /connectors/unit/one/setup?saved=1");
+      expect(extMcpCalls.saveTwentyConnection.at(-1)).toEqual([
+        { instanceUrl: "https://crm.example.com", apiKey: "unit-key", holder: HOLDER },
+      ]);
+      await expect(registry.disconnectTwentyConnectionAction(form)).rejects.toThrow("to /connectors/unit/one/setup?deleted=1");
+      expect(extMcpCalls.disconnectConnectorServer.at(-1)).toEqual([HOLDER]);
+      expect(policy.mock.calls.map(([packageName, , action]) => [packageName, action])).toEqual([
+        ["@unit/one", "manage"],
+        ["@unit/one", "manage"],
+      ]);
+      await expect(registry.resolveViewerContext()).resolves.toEqual({
+        isAdmin: true, userId: "viewer-1", organizationId: "org-1", managesConnection: true,
+      });
+      policy.mockRestore();
+    });
+
+    it("saves and ends nothing without that right", async () => {
+      const policy = vi.spyOn(connectorPolicy, "enforceConnectorActionPolicy").mockReturnValue({ allowed: false } as never);
+      const before = [extMcpCalls.saveTwentyConnection.length, extMcpCalls.disconnectConnectorServer.length];
+      const registry = registryFor("@unit/one");
+      for (const act of [registry.saveTwentyConnectionAction, registry.disconnectTwentyConnectionAction]) {
+        await expect(act(new FormData())).rejects.toThrow("to /connectors/unit/one/setup?error=admin-only");
+      }
+      expect([extMcpCalls.saveTwentyConnection.length, extMcpCalls.disconnectConnectorServer.length]).toEqual(before);
+      await expect(registry.resolveViewerContext()).resolves.toMatchObject({ managesConnection: false });
+      policy.mockRestore();
+    });
   });
 
   it("the github/linkedin connection ids are NO LONGER host-published — each owning connector registers its relocated client (cinatra#975 Wave 3)", () => {
@@ -1176,9 +1243,11 @@ describe("dev-only devSetup writers on a preview instance (cinatra#4098)", () =>
       else env[k] = values[k];
     }
     try {
-      const registry = resolveSingle<{
+      const id = HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry;
+      const own = resolveCapabilityProviders(id).filter((p) => p.packageName === "@cinatra-ai/host");
+      const registry = providersForCaller(id, own, "@unit/one")[0].impl as {
         devAttachTwentyBearer(input: { instanceUrl: string; apiKey: string }): Promise<unknown>;
-      }>(HOST_CONNECTOR_SERVICE_CAPABILITIES.externalMcpRegistry);
+      };
       return await registry.devAttachTwentyBearer({ instanceUrl: "http://localhost:3300", apiKey: "unit-key" });
     } finally {
       for (const k of ENV_KEYS) {
@@ -1194,6 +1263,7 @@ describe("dev-only devSetup writers on a preview instance (cinatra#4098)", () =>
       attachUnder({ CINATRA_RUNTIME_MODE: "production", NODE_ENV: "production", CINATRA_INSTALL_PROFILE: "preview" }),
     ).resolves.toEqual({ resolved: true, connectionId: "unit-connection" });
     expect(extMcpCalls.devAttachTwentyBearerFromMintedKey.length).toBe(before + 1);
+    expect(extMcpCalls.devAttachTwentyBearerFromMintedKey.at(-1)?.[0]).toBe("@unit/one");
   });
 
   it("a production deployment is still refused the Twenty attach writer", async () => {
@@ -2058,10 +2128,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.30.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.34.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.30.0");
+    expect(seen.abiVersion).toBe("2.34.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });

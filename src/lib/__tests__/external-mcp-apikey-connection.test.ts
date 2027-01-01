@@ -88,7 +88,7 @@ beforeEach(() => {
   importNangoConnection.mockResolvedValue(undefined);
   getNangoCredentials.mockResolvedValue({ apiKey: KEY });
   registerSavedConnectionIdentity.mockResolvedValue({ id: "id-row" });
-  readNangoConnectionByNaturalKey.mockResolvedValue({ id: "id-row", ownerUserId: "owner1", organizationId: null });
+  readNangoConnectionByNaturalKey.mockResolvedValue({ id: "id-row", connectorPackageId: "@cinatra-ai/host:external-mcp", ownerUserId: "owner1", organizationId: null });
   softDeleteNangoConnection.mockResolvedValue(undefined);
   deleteNangoConnection.mockResolvedValue(undefined);
   enforceConnectionUse.mockResolvedValue(undefined);

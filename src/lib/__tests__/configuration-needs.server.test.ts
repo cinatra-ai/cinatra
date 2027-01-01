@@ -96,7 +96,7 @@ describe("resolveAgentConfigurationNeeds — human-readable connector name", () 
       agent("@example/list-keeper-agent", [
         dep({ packageName: "@example/social-note-login-connector" }),
       ]),
-      { userId: null },
+      { userId: null, organizationId: null },
     );
 
     const need = summary.needs.find(
@@ -111,7 +111,7 @@ describe("resolveAgentConfigurationNeeds — human-readable connector name", () 
     connectedPackageIds.clear();
     const summary = await resolveAgentConfigurationNeeds(
       agent("@example/mystery-agent", [dep({ packageName: "@example/mystery-connector" })]),
-      { userId: null },
+      { userId: null, organizationId: null },
     );
 
     expect(summary.needs).toHaveLength(1);
@@ -128,7 +128,7 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
         packageName: "@example/social-note-login-connector",
         dependencies: [dep({ packageName: "@example/feed-post-connector" })],
       },
-      { userId: null },
+      { userId: null, organizationId: null },
     );
     expect(summary.hasConnectors).toBe(false);
     expect(summary.needs).toEqual([]);
@@ -142,7 +142,7 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
         dep({ packageName: "@example/social-note-login-connector", requirement: "optional" }),
         dep({ packageName: "@example/mystery-connector", edgeType: "peer" }),
       ]),
-      { userId: null },
+      { userId: null, organizationId: null },
     );
     expect(summary.hasConnectors).toBe(false);
     expect(summary.needs).toEqual([]);
@@ -155,7 +155,7 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
         dep({ packageName: "@cinatra-ai/some-skill", kind: "skill" }),
         dep({ packageName: "@example/social-note-login-connector" }),
       ]),
-      { userId: null },
+      { userId: null, organizationId: null },
     );
     expect(summary.needs.map((n) => n.packageName)).toEqual([
       "@example/social-note-login-connector",
@@ -165,7 +165,7 @@ describe("resolveAgentConfigurationNeeds — scope narrowing", () => {
 
 describe("resolveAgentConfigurationNeeds — another package with the short name of a connector", () => {
   const needsOf = async (...dependencies: ExtensionDependency[]) =>
-    (await resolveAgentConfigurationNeeds(agent("@one/agent", dependencies), { userId: null })).needs.map((n) => n.packageName);
+    (await resolveAgentConfigurationNeeds(agent("@one/agent", dependencies), { userId: null, organizationId: null })).needs.map((n) => n.packageName);
 
   it.each([
     ["a skill", { packageName: "@one/mystery-connector", kind: "skill" as const }],
@@ -199,7 +199,7 @@ describe("resolveAgentConfigurationNeeds — per-connector-authoritative (direct
         dep({ packageName: "@example/social-note-connector" }),
         dep({ packageName: "@example/contact-source-connector" }),
       ]),
-      { userId: null },
+      { userId: null, organizationId: null },
     );
 
     // The connected facade is NOT surfaced; only the unconfigured one is.
@@ -227,7 +227,7 @@ describe("resolveAgentConfigurationNeeds — per-connector-authoritative (direct
         ]),
         facade,
       ],
-      { userId: null },
+      { userId: null, organizationId: null },
     );
     expect(map["@example/list-keeper-agent"]?.needs.map((n) => n.packageName)).toEqual([
       "@example/social-note-connector",
@@ -261,7 +261,7 @@ describe("resolveConfigurationNeedsForAgents — keyed map for the card grid", (
           dependencies: [],
         },
       ],
-      { userId: null },
+      { userId: null, organizationId: null },
     );
 
     expect(Object.keys(map)).toEqual(["@example/list-keeper-agent"]);
@@ -287,7 +287,7 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
       .mockRejectedValueOnce(new Error("store is down"))
       .mockResolvedValueOnce({ connected: false });
     const dependencies = ["contact-source", "social-note"].map((name) => dep({ packageName: `@example/${name}-connector` }));
-    const summary = await resolveAgentConfigurationNeeds(agent("@test/agent", dependencies), { userId: null });
+    const summary = await resolveAgentConfigurationNeeds(agent("@test/agent", dependencies), { userId: null, organizationId: null });
     expect(summary.needs.map(({ slug, unknown }) => [slug, unknown])).toEqual([
       ["contact-source-connector", true],
       ["social-note-connector", undefined],
@@ -309,7 +309,7 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
       ],
     }));
 
-    const map = await resolveConfigurationNeedsForAgents(agents, { userId: null });
+    const map = await resolveConfigurationNeedsForAgents(agents, { userId: null, organizationId: null });
 
     expect(resolveConnectorBadgeState).toHaveBeenCalledTimes(2);
     expect(
@@ -359,7 +359,7 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
           dependencies: [dep({ packageName: "@example/mystery-connector" })],
         },
       ],
-      { userId: null },
+      { userId: null, organizationId: null },
     );
     const elapsed = Date.now() - startedAt;
 
@@ -389,13 +389,13 @@ describe("resolveConfigurationNeedsForAgents — bounded probe fan-out (cinatra#
           dependencies: [dep({ packageName: "@example/social-note-connector" })],
         },
       ],
-      { userId: null },
+      { userId: null, organizationId: null },
     );
 
     expect(resolveConnectorBadgeState).toHaveBeenCalledTimes(1);
     expect(resolveConnectorBadgeState).toHaveBeenCalledWith(
       "@example/social-note-connector",
-      { userId: null },
+      { userId: null, organizationId: null },
     );
   });
 });

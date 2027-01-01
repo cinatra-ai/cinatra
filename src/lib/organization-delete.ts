@@ -134,7 +134,7 @@ const BLOCK_RULINGS = Object.values(ORG_DELETE_TIME_RULING).filter(
 );
 
 /** App-schema furniture rulings (the kernel tables org_archive_lease /
- *  org_write_completion_ticket) — deleted in-tx (Decision 5). */
+ *  org_write_completion_ticket, and external_mcp_servers) — deleted in-tx (Decision 5). */
 const FURNITURE_RULINGS = Object.values(ORG_DELETE_TIME_RULING).filter(
   (r): r is Extract<DeleteRuling, { kind: "furniture" }> => r.kind === "furniture",
 );

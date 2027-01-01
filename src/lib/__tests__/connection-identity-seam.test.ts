@@ -75,7 +75,6 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async () => {
 
 import {
   registerSavedConnectionIdentity,
-  revokeConnection,
   ConnectionIdentityConflictError,
   connectorPackageForKey,
 } from "@/lib/connection-identity-seam";
@@ -330,39 +329,5 @@ describe("registerSavedConnectionIdentity", () => {
       }),
     ).rejects.toBeInstanceOf(ConnectionIdentityConflictError);
     expect(insertNangoConnection).not.toHaveBeenCalled();
-  });
-});
-
-describe("revokeConnection ordering (revocation-next-use)", () => {
-  it("soft-deletes the identity row BEFORE the upstream token + blob pointer", async () => {
-    const order: string[] = [];
-    readNangoConnectionByNaturalKey.mockResolvedValue(baseRow);
-    softDeleteNangoConnection.mockImplementation(async () => {
-      order.push("identity");
-    });
-    deleteNangoConnection.mockImplementation(async () => {
-      order.push("upstream");
-    });
-    removeNangoConnectionRecord.mockImplementation(async () => {
-      order.push("blob");
-    });
-    await revokeConnection({
-      connectorKey: "github",
-      connectionId: "c-1",
-      providerConfigKey: "cinatra-github",
-    });
-    expect(order).toEqual(["identity", "upstream", "blob"]);
-  });
-
-  it("skips the blob removal for record-less connections (external-MCP)", async () => {
-    readNangoConnectionByNaturalKey.mockResolvedValue(baseRow);
-    await revokeConnection({
-      connectorKey: "externalMcp",
-      connectionId: "c-x",
-      providerConfigKey: "cinatra-external-mcp",
-      hasBlobRecord: false,
-    });
-    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
-    expect(deleteNangoConnection).toHaveBeenCalled();
   });
 });

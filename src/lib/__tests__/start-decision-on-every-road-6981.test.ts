@@ -218,7 +218,7 @@ beforeEach(() => {
 });
 
 it("a check that throws is not readable, one that says no is missing -6981", async () => {
-  const read = (need: string) => resolveConnectorBadgeState(`@example/${need}-connector`, { userId: "user-1" });
+  const read = (need: string) => resolveConnectorBadgeState(`@example/${need}-connector`, { userId: "user-1", organizationId: null });
   for (const need of ["unreadable", "silent", "late"]) expect(await read(need)).toEqual({ connected: false, unknown: true });
   expect(await read("missing")).toEqual({ connected: false });
   expect(await read("present")).toEqual({ connected: true });

@@ -25,7 +25,7 @@ privileged host capability through the injected `ctx` ports — never via a
 
 ## ABI version
 
-The SDK ABI is **`2.30.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
+The SDK ABI is **`2.34.0`** (`SDK_EXTENSIONS_ABI_VERSION` in
 [`src/register.ts`](src/register.ts) — the authoritative source of truth, also
 mirrored as `cinatra.sdkAbiVersion` in this package's `package.json`). A CI gate
 asserts this README, the `register.ts` constant, and the `package.json` field
@@ -237,6 +237,13 @@ section below says "NOT part of the ABI".
   `LlmProviderSurface`: the connector stores a key that the environment supplies,
   if none is stored yet. A stored key stays, also one that cannot be read, unless
   the host passes `replace`. The host does not call it yet (cinatra#5114).
+- **`2.34.0`** — added the optional `getServerForCall()` on the host service
+  `@cinatra-ai/host:external-mcp-registry`. A connector that keeps its saved
+  connections as outside MCP servers gets the server whose connection the call
+  takes, or `null`: the person's own first, else the only one that is shared with
+  them. It rejects with `severalSharedConnections: true` when several are shared.
+  `resolveBearer` gives the key of such a server only to the connector that saved
+  it, for a call that may use the connection (cinatra#7174).
 
 ### ABI-evolution policy
 

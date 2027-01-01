@@ -4,11 +4,9 @@
 // (`dev-auto-setup.ts`) PUSHES the seeded owner via `setDevActorForExternalMcp`
 // before any connector devSetup hook runs; the writer reads that process-wide
 // holder (NOT an import of the wide dev-auto-setup graph, so the production
-// route-graph pressure stays flat; one holder per process, cinatra#4112). `saveTwentyConnection` seeds the
-// `externalMcp` identity + grant with `seed:"workspace"`, which downgrades to
-// owner-only under a null organization — the InternalWorker mint would then stay
-// denied — so the writer refuses BEFORE any minting/import when no non-null-org
-// owner is set.
+// route-graph pressure stays flat; one holder per process, cinatra#4112). A connection is saved by a
+// person in an organization, so the writer refuses BEFORE any minting/import when
+// one of the two is not set.
 //
 // The real dev actor + full sanctioned save + gated-resolver success path is
 // covered by the twenty-connector dev-setup suite, `saveTwentyConnection`'s own
@@ -42,7 +40,7 @@ beforeEach(() => {
 
 describe("devAttachTwentyBearerFromMintedKey — fail-closed on an unusable dev actor", () => {
   it("returns { resolved:false } and never mints/imports when NO dev actor is set (off dev boot)", async () => {
-    const r = await devAttachTwentyBearerFromMintedKey({
+    const r = await devAttachTwentyBearerFromMintedKey("@unit/connector", {
       instanceUrl: "http://localhost:3300",
       apiKey: APIKEY,
     });
@@ -52,10 +50,10 @@ describe("devAttachTwentyBearerFromMintedKey — fail-closed on an unusable dev 
     expect(runPostgresQueriesSync).not.toHaveBeenCalled();
   });
 
-  it("returns { resolved:false } when the seeded owner has an empty organization (seed:\"workspace\" would deny the mint)", async () => {
+  it("returns { resolved:false } when the seeded owner has an empty organization", async () => {
     setDevActorForExternalMcp({ userId: "u1", organizationId: "" });
 
-    const r = await devAttachTwentyBearerFromMintedKey({
+    const r = await devAttachTwentyBearerFromMintedKey("@unit/connector", {
       instanceUrl: "http://localhost:3300",
       apiKey: APIKEY,
     });

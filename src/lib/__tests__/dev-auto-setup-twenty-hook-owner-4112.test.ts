@@ -2,10 +2,9 @@
 // end to end through the REAL pieces: the real boot shell (`runDevAutoSetup`),
 // the REAL pinned twenty-connector `cinatra.devSetup` hook (imported from the
 // materialized extensions checkout, the same module the generated loader
-// serves), and the REAL host registry writers the hook reaches
-// (`getExternalMcpServerById`, `upsertExternalMcpServer`,
-// `resolveExternalMcpServerBearer`, `devAttachTwentyBearerFromMintedKey` ->
-// `saveTwentyConnection`, `disconnectTwentyConnection`).
+// serves), and the REAL host registry functions the hook reaches
+// (`getServerForCall`, `readKeyForConnector`, `devAttachTwentyBearerFromMintedKey` ->
+// `saveTwentyConnection`).
 //
 // Only the edges are faked, each faithfully and in memory:
 //   - the database (`runPostgresQueriesSync`): the user / member rows the shell
@@ -14,10 +13,7 @@
 //     query text actually carries, so a clause missing from the product SQL is
 //     a clause missing from the answer;
 //   - the connection service (Nango): a key store per connection id;
-//   - the connection identity store + the identity seam: live rows unique per
-//     natural key, soft delete, a conflicting owner refused;
-//   - the use gate: allows a connection whose live identity carries the
-//     workspace grant the sanctioned save seeds;
+//   - the use gate: the person's own connection first, else one that is shared;
 //   - Twenty: `docker exec … generate-api-key` mints a fresh key, the REST
 //     probe answers 200 for a key Twenty knows and 401 otherwise.
 //
@@ -27,6 +23,8 @@
 // SECRET BOUNDARY: the keys here are synthetic test values; assertions compare
 // them by identity only.
 
+import type { ExternalMcpServerRecord } from "@/lib/external-mcp-registry";
+import { savedEarlier } from "@/lib/test-support/connector-servers-in-memory";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -71,15 +69,15 @@ const h = vi.hoisted(() => {
     servers: new Map<string, Record<string, unknown>>(),
   };
   const nango = new Map<string, string>();
-  const identities: Array<Record<string, unknown> & { id: string; connectorKey: string; connectionId: string; ownerUserId: string; organizationId: string | null; deletedAt: Date | null }> = [];
+  const identities: Array<Record<string, unknown> & { id: string; connectorKey: string; connectorPackageId: string; connectionId: string; ownerUserId: string; organizationId: string | null; deletedAt: Date | null }> = [];
   const grants = new Set<string>();
   const twenty = { validKeys: new Set<string>(), down: false, minted: 0 };
   // Injected faults (each one-shot or budgeted, reset per case).
   const faults = {
     /** The next N connection-service credential reads throw. */
     nangoReadThrows: 0,
-    /** The next identity registration for this owner inserts its row, then fails. */
-    identityFailOwner: null as string | null,
+    /** The next change of the owner of a connection fails. */
+    handOverFails: false,
     /** After this many authenticated REST answers, Twenty answers 503. */
     restOkBudget: null as number | null,
   };
@@ -178,6 +176,21 @@ vi.mock("@/lib/postgres-sync", async (importOriginal) => ({
     input.queries.map((q) => answer(q)),
 }));
 
+vi.mock("@/lib/postgres-async", async (importOriginal) => {
+  const { answerForConnectorServers } = await import("@/lib/test-support/connector-servers-in-memory");
+  return {
+    ...(await importOriginal<Record<string, unknown>>()),
+    runPostgresQueriesAsync: async (input: { queries: Array<{ text: string; values?: unknown[] }> }) =>
+      input.queries.map((q) => {
+        if (h.faults.handOverFails && q.text.includes("SET owner_user_id = $4")) {
+          h.faults.handOverFails = false;
+          throw new Error("the database is away (injected)");
+        }
+        return answerForConnectorServers({ servers: h.db.servers, identities: h.identities, grants: h.grants }, q);
+      }),
+  };
+});
+
 // ---- the connection service ------------------------------------------------
 
 vi.mock("@/lib/nango-system", async (importOriginal) => ({
@@ -200,7 +213,7 @@ vi.mock("@/lib/nango-system", async (importOriginal) => ({
   },
 }));
 
-// ---- the connection identity store, seam and use gate ----------------------
+// ---- the use gate ----------------------------------------------------------
 
 function liveIdentity(connectorKey: string, connectionId: string) {
   return h.identities.find(
@@ -208,68 +221,28 @@ function liveIdentity(connectorKey: string, connectionId: string) {
   ) ?? null;
 }
 
-vi.mock("@cinatra-ai/extensions/connection-identity-store", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  readNangoConnectionByNaturalKey: async (connectorKey: string, connectionId: string) =>
-    liveIdentity(connectorKey, connectionId),
-  softDeleteNangoConnection: async (id: string) => {
-    const row = h.identities.find((r) => r.id === id && r.deletedAt === null);
-    if (row) row.deletedAt = new Date();
-  },
-}));
-
-vi.mock("@/lib/connection-identity-seam", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  registerSavedConnectionIdentity: async (input: {
-    connectorKey: string;
-    connectionId: string;
-    ownerUserId: string;
-    organizationId: string | null;
-    seed?: "owner" | "workspace";
-    onIdentityRow?: (row: { id: string; created: boolean }) => void;
-  }) => {
-    // ON CONFLICT against the live-unique index returns the existing live row.
-    let row = liveIdentity(input.connectorKey, input.connectionId);
-    let created = false;
-    if (!row) {
-      row = {
-        id: `identity-${h.identities.length + 1}`,
-        organizationId: input.organizationId,
-        connectorPackageId: "@unit/external-mcp",
-        connectorKey: input.connectorKey,
-        connectionId: input.connectionId,
-        ownerUserId: input.ownerUserId,
-        createdAt: new Date(),
-        deletedAt: null,
-      };
-      h.identities.push(row);
-      created = true;
-    }
-    input.onIdentityRow?.({ id: row.id, created });
-    if (row.ownerUserId !== input.ownerUserId) {
-      throw new Error("The connection is already registered to a different user");
-    }
-    if (h.faults.identityFailOwner === input.ownerUserId) {
-      // The row is standing; the grant seed after it fails.
-      h.faults.identityFailOwner = null;
-      throw new Error("grant seed failed (injected)");
-    }
-    if (input.seed === "workspace") h.grants.add(row.id);
-    return { ...row, created };
-  },
-}));
-
 vi.mock("@/lib/connection-use-gate", async (importOriginal) => {
-  const original = await importOriginal<Record<string, unknown> & { ConnectionUseDeniedError: new (...a: unknown[]) => Error }>();
+  const { connectionForCall } = await import("@/lib/test-support/connector-servers-in-memory");
   return {
-    ...original,
-    enforceConnectionUse: async (input: { identity: { id: string } }) => {
-      if (!h.grants.has(input.identity.id)) {
-        throw Object.create(original.ConnectionUseDeniedError.prototype);
-      }
-    },
+    ...(await importOriginal<Record<string, unknown>>()),
+    selectConnectionForCall: async (packageName: string, call: never) =>
+      connectionForCall({ servers: h.db.servers, identities: h.identities, grants: h.grants }, packageName, call),
   };
 });
+
+vi.mock("@/lib/external-mcp-server-use", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  decideExternalMcpServerUse: async (id: string) => ({
+    server: { nangoConnectionId: h.db.servers.get(id)?.nango_connection_id },
+    readKey: async () => {
+      if (h.faults.nangoReadThrows > 0) {
+        h.faults.nangoReadThrows -= 1;
+        return null;
+      }
+      return h.nango.get(String(h.db.servers.get(id)?.nango_connection_id)) ?? null;
+    },
+  }),
+}));
 
 vi.mock("@/lib/connector-client-providers", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -345,6 +318,7 @@ vi.mock("@cinatra-ai/mcp-server/credentials", async (importOriginal) => ({
 
 const FIXTURE_EMAIL = "cinatra-uat@example.com";
 const LANE_ADDRESS = "https://lane-4112.example.com";
+const PACKAGE = "@cinatra-ai/twenty-connector";
 const ORG = "org-default";
 const ADMIN_ID = "admin-user-1";
 const FIXTURE_ID = "fixture-user-1";
@@ -395,7 +369,7 @@ beforeEach(() => {
   h.twenty.down = false;
   h.twenty.minted = 0;
   h.faults.nangoReadThrows = 0;
-  h.faults.identityFailOwner = null;
+  h.faults.handOverFails = false;
   h.faults.restOkBudget = null;
   h.publicBaseUrl.value = null;
   saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
@@ -436,15 +410,15 @@ async function boot(): Promise<void> {
   const reg = await import("@/lib/external-mcp-registry");
   const nango = await import("@/lib/nango-system");
   // The same surface `register-host-connector-services.ts` publishes.
+  const { FOR_CALLING_CONNECTOR } = await import("@/lib/extension-capabilities-registry");
   h.surfaces.registry = {
-    upsertServer: reg.upsertExternalMcpServer,
-    deleteServer: reg.deleteExternalMcpServer,
-    getServerById: reg.getExternalMcpServerById,
-    listServers: reg.listExternalMcpServers,
-    resolveBearer: reg.resolveExternalMcpServerBearer,
     nangoProviderConfigKey: reg.EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
-    devAttachTwentyBearer: (input: { instanceUrl: string; apiKey: string }) =>
-      reg.devAttachTwentyBearerFromMintedKey(input),
+    [FOR_CALLING_CONNECTOR]: (packageName: string, call: { userId: string; organizationId: string }) => ({
+      getServerForCall: () => reg.getServerForCall(packageName, call),
+      resolveBearer: (server: ExternalMcpServerRecord) => reg.readKeyForConnector(packageName, server, call),
+      devAttachTwentyBearer: (input: { instanceUrl: string; apiKey: string }) =>
+        reg.devAttachTwentyBearerFromMintedKey(packageName, input),
+    }),
   };
   h.surfaces.nango = {
     isNangoConfigured: nango.isNangoConfigured,
@@ -456,7 +430,7 @@ async function boot(): Promise<void> {
   const result = await runDevAutoSetup();
   // The REAL Twenty hook ran: discovered, loaded and returned a status of its
   // own (an import failure or a missing entry point would be an "error").
-  expect(result.hooks.map((r) => r.packageName)).toEqual(["@cinatra-ai/twenty-connector"]);
+  expect(result.hooks.map((r) => r.packageName)).toEqual([PACKAGE]);
   expect(result.hooks[0]?.status.status).not.toBe("error");
 }
 
@@ -474,38 +448,15 @@ function existingConnection(owner: string, keyWorks: boolean): string {
   const key = "eyJunit.eyJearlier.sig0";
   if (keyWorks) h.twenty.validKeys.add(key);
   h.nango.set(CONNECTION_ID, key);
-  h.db.servers.set("twenty-workspace", {
-    id: "twenty-workspace",
-    label: "Twenty CRM (local dev)",
-    server_url: `${TWENTY_REST}/mcp`,
-    nango_connection_id: CONNECTION_ID,
-    scope: "workspace",
-    org_id: null,
-    user_id: null,
-    enabled: true,
-    allowed_tools: null,
-    allowed_catalog_tools: ["find_companies"],
-    transport: "unknown",
-    created_at: new Date(0),
-    updated_at: new Date(0),
+  savedEarlier({ servers: h.db.servers, identities: h.identities, grants: h.grants }, {
+    packageName: PACKAGE, userId: owner, organizationId: ORG, connectionId: CONNECTION_ID, serverUrl: `${TWENTY_REST}/mcp`,
   });
-  const identity: Identity = {
-    id: "identity-earlier",
-    organizationId: ORG,
-    connectorPackageId: "@unit/external-mcp",
-    connectorKey: "externalMcp",
-    connectionId: CONNECTION_ID,
-    ownerUserId: owner,
-    createdAt: new Date(0),
-    deletedAt: null,
-  };
-  h.identities.push(identity);
-  h.grants.add(identity.id);
   return key;
 }
 
+/** The newest server. */
 function twentyRow(): ServerRow | undefined {
-  return h.db.servers.get("twenty-workspace") as ServerRow | undefined;
+  return [...h.db.servers.values()].at(-1) as ServerRow | undefined;
 }
 
 function twentyOwner(): { ownerUserId: string; organizationId: string | null } | null {
@@ -518,9 +469,10 @@ function twentyOwner(): { ownerUserId: string; organizationId: string | null } |
 /** The gated resolver — the one a run's list picker reaches — mints a working key. */
 async function resolvesWorkingKey(): Promise<boolean> {
   const reg = await import("@/lib/external-mcp-registry");
-  const row = reg.getExternalMcpServerByIdFresh("twenty-workspace");
+  const call = { userId: ADMIN_ID, organizationId: ORG };
+  const row = await reg.getServerForCall(PACKAGE, call);
   if (!row) return false;
-  const key = await reg.resolveExternalMcpServerBearer(row);
+  const key = await reg.readKeyForConnector(PACKAGE, row, call);
   return key != null && h.twenty.validKeys.has(key);
 }
 
@@ -534,7 +486,7 @@ describe.skipIf(!hookPresent)("the Twenty connection a development boot makes (c
 
     await boot();
 
-    expect(twentyRow()?.nango_connection_id).toMatch(/^twenty-workspace-[0-9a-f]{16}$/);
+    expect(twentyRow()?.nango_connection_id).toMatch(/^external-mcp-/);
     expect(twentyOwner()).toEqual({ ownerUserId: ADMIN_ID, organizationId: ORG });
     expect(await resolvesWorkingKey()).toBe(true);
     expect(h.twenty.minted).toBe(1);
@@ -587,18 +539,34 @@ describe.skipIf(!hookPresent)("the Twenty connection a development boot makes (c
     expect(h.twenty.minted).toBe(1);
   });
 
-  it("a connection another person owns is never handed over — the foreign-owner guard still refuses", async () => {
+  it("a connection that another person saved stays as it is; when its key is dead, the administrator gets their own", async () => {
     h.publicBaseUrl.value = LANE_ADDRESS;
     seatUser({ id: FIXTURE_ID, email: FIXTURE_EMAIL, userType: "uat-fixture", createdAt: 10 });
     seatFirstAdministrator();
     seatUser({ id: OTHER_ID, email: "second@example.test", role: "admin", createdAt: 30 });
-    const key = existingConnection(OTHER_ID, false);
+    const key = existingConnection(OTHER_ID, true);
+
+    await boot();
+    expect(twentyOwner()).toEqual({ ownerUserId: OTHER_ID, organizationId: ORG });
+    expect(h.nango.get(CONNECTION_ID)).toBe(key);
+    expect(h.twenty.minted).toBe(0);
+
+    h.twenty.validKeys.delete(key);
+    await boot();
+    expect(twentyOwner()).toEqual({ ownerUserId: ADMIN_ID, organizationId: ORG });
+    expect(liveIdentity("externalMcp", CONNECTION_ID)?.ownerUserId).toBe(OTHER_ID);
+    expect(h.nango.get(CONNECTION_ID)).toBe(key);
+    expect(await resolvesWorkingKey()).toBe(true);
+    expect(h.twenty.minted).toBe(1);
+  });
+
+  it("the connection is made for the organization of the install owner only, and no installation-wide server is written", async () => {
+    seatUser({ id: FIXTURE_ID, email: FIXTURE_EMAIL, userType: "uat-fixture", createdAt: 10 });
 
     await boot();
 
-    expect(twentyOwner()).toEqual({ ownerUserId: OTHER_ID, organizationId: ORG });
-    expect(twentyRow()?.nango_connection_id).toBe(CONNECTION_ID);
-    expect(h.nango.get(CONNECTION_ID)).toBe(key);
+    expect([...h.db.servers.values()].map((row) => [row.org_id, row.scope])).toEqual([[ORG, "org"]]);
+    expect(h.identities.map((one) => [one.organizationId, one.connectorPackageId])).toEqual([[ORG, PACKAGE]]);
   });
 
   it("while Twenty cannot be reached, the refused fixture's connection is left as it is", async () => {
@@ -669,12 +637,12 @@ describe.skipIf(!hookPresent)("the Twenty connection a development boot makes (c
     expect(h.twenty.minted).toBe(0);
   });
 
-  it("a failed ownership registration is undone: the fixture keeps its working connection for a later retry", async () => {
+  it("a hand-over that fails leaves the fixture its working connection for a later retry", async () => {
     h.publicBaseUrl.value = LANE_ADDRESS;
     seatUser({ id: FIXTURE_ID, email: FIXTURE_EMAIL, userType: "uat-fixture", createdAt: 10 });
     seatFirstAdministrator();
     const key = existingConnection(FIXTURE_ID, true);
-    h.faults.identityFailOwner = ADMIN_ID;
+    h.faults.handOverFails = true;
 
     await boot();
 

@@ -403,8 +403,6 @@ const ACTION_EXCEPTIONS: Record<string, string> = {
   // Surface is `/connectors/...`, not `/configuration` — out of the epic's
   // scope, and each carries its own connector-manage authorization.
   "src/app/campaigns/actions.ts::saveNangoConnectionAction": "connector surface, gated in the connector",
-  "src/app/campaigns/actions.ts::saveTwentyConnectionAction": "connector surface, requireTwentyConnectManager",
-  "src/app/campaigns/actions.ts::disconnectTwentyConnectionAction": "connector surface, requireTwentyConnectManager",
   // Surface is `/campaigns`, not `/configuration`.
   "src/app/campaigns/actions.ts::deleteCampaignAction": "campaigns surface, requireAuthSession",
 };
@@ -476,7 +474,7 @@ describe("cinatra#2700 — the action sweep: every /configuration server action 
     for (const [key, reason] of Object.entries(ACTION_EXCEPTIONS)) {
       expect(reason.length, `${key} needs a reason`).toBeGreaterThan(10);
     }
-    expect(Object.keys(ACTION_EXCEPTIONS)).toHaveLength(6);
+    expect(Object.keys(ACTION_EXCEPTIONS)).toHaveLength(4);
   });
 
   it("names every `use server` module in the segment — a NEW action file fails until it is listed", () => {

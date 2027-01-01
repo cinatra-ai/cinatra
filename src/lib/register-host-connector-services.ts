@@ -35,23 +35,29 @@ import {
   buildListPage,
 } from "@/lib/mcp-pagination";
 // External-MCP registry mutation + the registry READ/bearer-mint surface
-// (cinatra#172 Stage H4): the twenty transport resolves its live workspace
-// row + upstream bearer through the extended `external-mcp-registry` service
-// so `twenty-mcp-call.ts` carries no `@/` edge. The bearer mint is trusted
+// (cinatra#172 Stage H4): a connector resolves the server and the
+// bearer of a call through the extended `external-mcp-registry` service
+// so its transport carries no `@/` edge. The bearer mint is trusted
 // in-process plumbing — see the contract's TRUST note.
 import {
   upsertExternalMcpServer,
   deleteExternalMcpServer,
   getExternalMcpServerById,
   listExternalMcpServers,
+  readKeyForConnector,
   resolveExternalMcpServerBearer,
   devAttachTwentyBearerFromMintedKey,
+  disconnectConnectorServer,
   getDevInstallConnectionOwner,
+  getServerForCall,
+  saveTwentyConnection,
+  TwentyConnectionError,
+  type ConnectionHolder,
+  type ExternalMcpServerRecord,
   EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
 } from "@/lib/external-mcp-registry";
 // Connector setup-page server actions for @cinatra-ai/mcp-server-connector
-// (cinatra#612) and @cinatra-ai/twenty-connector (twenty-connector#39). The
-// connectors call them in process, from server actions of their own; a form
+// (cinatra#612). The connector calls them in process, from server actions of its own; a form
 // binds an action of the connector, never one of these. The dedicated
 // `@/app/campaigns/connector-setup-actions` module is
 // feather-weight (no static imports — each action lazy-imports the heavy
@@ -61,10 +67,9 @@ import {
 import {
   createExternalMcpServerAction,
   deleteExternalMcpServerAction,
-  saveTwentyConnectionAction,
-  disconnectTwentyConnectionAction,
 } from "@/app/campaigns/connector-setup-actions";
 import {
+  getActorContext,
   requireAuthSession,
   isPlatformAdmin,
   resolveOrgRoleForSession,
@@ -91,7 +96,8 @@ import {
   resolveTrustedSessionBinding,
   withConnectionForCurrentCall,
 } from "@/lib/instance-connection-actor";
-import { registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
+import type { ConnectionCall } from "@/lib/connection-use-gate";
+import { FOR_CALLING_CONNECTOR, registerCapabilityProvider } from "@/lib/extension-capabilities-registry";
 import {
   type HostMcpPaginationService,
   type HostDrupalMcpService,
@@ -471,14 +477,6 @@ type HostExternalMcpRegistrySetupSurface = HostExternalMcpRegistryService & {
   /** The host server action the per-row delete button submits to. Owns the
    * authorization boundary + redirect host-side. */
   deleteServerAction(formData: FormData): Promise<void>;
-  /** The host server action the twenty-connector setup page's connect form
-   * submits to. Owns the admin-authorization boundary + the URL guard + the
-   * live key probe + the Nango import + the twenty-workspace row write, host-side
-   * (twenty-connector#39). */
-  saveTwentyConnectionAction(formData: FormData): Promise<void>;
-  /** The host server action the twenty-connector setup page's disconnect button
-   * submits to. Owns the authorization boundary + row/connection teardown. */
-  disconnectTwentyConnectionAction(formData: FormData): Promise<void>;
   /** Resolve the current viewer (platform-admin flag + user id) for the
    * setup page's visibility scoping. */
   resolveViewerContext(): Promise<{ isAdmin: boolean; userId: string }>;
@@ -486,6 +484,30 @@ type HostExternalMcpRegistrySetupSurface = HostExternalMcpRegistryService & {
   isConnectionServiceReady(): boolean;
   /** Is the given server URL private/non-public (not LLM-reachable)? */
   isPrivateUrl(serverUrl: string): boolean;
+  /** The members whose answer depends on the connector that asks; the host alone calls this. */
+  [FOR_CALLING_CONNECTOR](packageName: string, givenCall?: ConnectionCall): ServersOfConnector;
+};
+
+/**
+ * The registry for ONE connector (cinatra#7174). The host gives the package when it
+ * resolves the service for a connector (`providersForCaller`), so no connector can
+ * save, read or end a connection under another one's name.
+ */
+type ServersOfConnector = Required<Pick<HostExternalMcpRegistryService, "getServerForCall" | "resolveBearer">> & {
+  /** What the connect form of the setup page submits to, through a server action of
+   * the connector. It owns the right to do it, the check of the address, the live
+   * check of the key, the save and the redirect (twenty-connector#39). */
+  saveTwentyConnectionAction(formData: FormData): Promise<void>;
+  /** Ends the connection that this person saved. It owns the right to do it. */
+  disconnectTwentyConnectionAction(formData: FormData): Promise<void>;
+  /** The viewer as above, with the current organization, and whether this person may
+   * connect and disconnect the connector: the right of every connector ("manage"). */
+  resolveViewerContext(): Promise<{
+    isAdmin: boolean;
+    userId: string;
+    organizationId: string | null;
+    managesConnection: boolean;
+  }>;
   /** DEV-ONLY (cinatra#1238): attach a freshly dev-minted Twenty workspace API
    * key through the SANCTIONED save so the bearer RESOLVER can mint it. The
    * twenty-connector's raw Nango import alone leaves `resolveBearer` failing
@@ -500,6 +522,67 @@ type HostExternalMcpRegistrySetupSurface = HostExternalMcpRegistryService & {
     apiKey: string;
   }): Promise<{ resolved: boolean; connectionId: string | null }>;
 };
+
+/** The person who may change connections of this connector now, in the current organization. Null for everybody else. */
+async function holderInSession(packageName: string): Promise<ConnectionHolder | null> {
+  await requireAuthSession();
+  const actor = await getActorContext();
+  const { enforceConnectorActionPolicy } = await import("@/lib/connector-policy");
+  if (!actor?.organizationId || !enforceConnectorActionPolicy(packageName, actor, "manage").allowed) return null;
+  return { packageName, userId: actor.principalId, organizationId: actor.organizationId };
+}
+
+/** Back to the setup page of the connector. It shows a fixed text for the code, never a text from the address. */
+async function backToSetupPage(packageName: string, outcome: string): Promise<never> {
+  const { redirect } = await import("next/navigation");
+  return redirect(`/connectors/${packageName.slice(1)}/setup?${outcome}`);
+}
+
+function serversOfConnector(packageName: string, givenCall?: ConnectionCall): ServersOfConnector {
+  return {
+    getServerForCall: () => getServerForCall(packageName, givenCall),
+    // Whose connection it is follows from the store and the call, never from the connector's word.
+    resolveBearer: (server) => readKeyForConnector(packageName, server as ExternalMcpServerRecord, givenCall),
+    saveTwentyConnectionAction: async (formData) => {
+      const holder = await holderInSession(packageName);
+      if (!holder) return backToSetupPage(packageName, "error=admin-only");
+      try {
+        await saveTwentyConnection({
+          instanceUrl: String(formData.get("instanceUrl") ?? ""),
+          apiKey: String(formData.get("apiKey") ?? ""),
+          holder,
+        });
+      } catch (err) {
+        console.error(
+          `[connector-setup] ${packageName} could not be connected:`,
+          err instanceof TwentyConnectionError ? err.message : err,
+        );
+        return backToSetupPage(packageName, "error=connect-failed");
+      }
+      return backToSetupPage(packageName, "saved=1");
+    },
+    disconnectTwentyConnectionAction: async () => {
+      const holder = await holderInSession(packageName);
+      if (!holder) return backToSetupPage(packageName, "error=admin-only");
+      await disconnectConnectorServer(holder);
+      return backToSetupPage(packageName, "deleted=1");
+    },
+    resolveViewerContext: async () => {
+      const session = await requireAuthSession();
+      return {
+        isAdmin: isPlatformAdmin(session),
+        userId: session.user.id,
+        organizationId: session.session?.activeOrganizationId ?? null,
+        managesConnection: (await holderInSession(packageName)) !== null,
+      };
+    },
+    // DEV-ONLY. The guard is a second one: the development set-up is the only caller.
+    devAttachTwentyBearer: async (input) => {
+      assertDevSetupHostOnly("external-mcp-registry.devAttachTwentyBearer");
+      return devAttachTwentyBearerFromMintedKey(packageName, input);
+    },
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Env-override precedence for the instance-global `connector-config` store
@@ -1142,8 +1225,7 @@ export function registerHostConnectorServices(): void {
     upsertServer: upsertExternalMcpServer,
     deleteServer: deleteExternalMcpServer,
     // Registry READ + bearer-mint surface (cinatra#172 Stage H4). The bearer
-    // mint is trusted in-process plumbing for server-side callers (the twenty
-    // transport) — it bypasses the LLM-facing Layer-B proxy by design; see
+    // mint is trusted in-process plumbing for server-side callers — it bypasses the LLM-facing Layer-B proxy by design; see
     // the contract's TRUST note. The minted bearer never crosses a wire
     // boundary other than the upstream MCP call itself.
     getServerById: getExternalMcpServerById,
@@ -1156,13 +1238,8 @@ export function registerHostConnectorServices(): void {
     // connector reimplements NO auth.
     createServerAction: createExternalMcpServerAction,
     deleteServerAction: deleteExternalMcpServerAction,
-    // twenty-connector setup-page connect/disconnect actions
-    // (twenty-connector#39), called by the connector's own server actions. The
-    // host owns the admin authz + URL guard + live key probe + Nango import +
-    // twenty-workspace row write inside the action; the connector reimplements
-    // NO auth and never sees the key.
-    saveTwentyConnectionAction,
-    disconnectTwentyConnectionAction,
+    // What belongs to one connector: its own connections and the actions of its setup page.
+    [FOR_CALLING_CONNECTOR]: serversOfConnector,
     // Resolve the viewer (platform-admin flag + user id) for visibility
     // scoping. Mirrors the derivation the host external-MCP page carried —
     // `requireAuthSession` redirects an unauthenticated viewer to sign-in.
@@ -1179,14 +1256,6 @@ export function registerHostConnectorServices(): void {
     // the SAME key the row's `resolveBearer` reads — never hardcoded
     // connector-side (cinatra#976, epic #978 W-D).
     nangoProviderConfigKey: EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
-    // DEV-ONLY sanctioned Twenty bearer attach (cinatra#1238). The dev-MODE
-    // guard is host-side defense-in-depth (the dev-gated `dev-auto-setup` shell
-    // is the only caller); the sanctioned save it delegates to seeds the
-    // `externalMcp` connection identity + grant the resolver's use-gate requires.
-    devAttachTwentyBearer: async (input: { instanceUrl: string; apiKey: string }) => {
-      assertDevSetupHostOnly("external-mcp-registry.devAttachTwentyBearer");
-      return devAttachTwentyBearerFromMintedKey(input);
-    },
   } satisfies HostExternalMcpRegistrySetupSurface);
 
   register(svc.instanceIdentity, { read: readInstanceIdentity });

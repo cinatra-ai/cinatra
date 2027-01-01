@@ -741,7 +741,10 @@ async function connectionAccessGivers(ownerUserId: string | null): Promise<strin
 }
 
 // Shared run-start presence and legacy-resolver identity/audit contracts.
-export class AmbiguousSharedConnectionError extends AuthzError {}
+export class AmbiguousSharedConnectionError extends AuthzError {
+  /** A connector tells this refusal by the mark: it cannot import the class. */
+  readonly severalSharedConnections = true as const;
+}
 
 export async function auditSentinelDeny(input: {
   connectorKey: string;
@@ -897,8 +900,11 @@ async function selectConnectionForStart(packageId: string, actor: ActorContext):
   const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
   // Only the package's OWN rows: a connection saved for another package never
   // counts, also when both declare its key (the decision below then refuses it).
-  const rows = [...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()];
   const needsRecord = (row: NangoConnectionIdentity) => row.connectorKey !== "externalMcp";
+  // An outside server serves the organization it was saved in, also for the person who saved it.
+  const isOffered = (row: NangoConnectionIdentity) =>
+    !row.deletedAt && row.connectorPackageId === packageId && (needsRecord(row) || row.organizationId === (actor.organizationId ?? null));
+  const rows = [...new Map(discovered.filter(isOffered).map(row => [row.id,row])).values()];
   const reading = rows.some(needsRecord)
     ? await readStoredConnectionRecords().then(records => ({ records, failed: false }), () => ({ records: undefined, failed: true }))
     : { records: undefined, failed: false };
@@ -926,6 +932,26 @@ async function selectConnectionForStart(packageId: string, actor: ActorContext):
   if (!selected) return { state: "none" };
   if (reading.failed && needsRecord(selected)) throw new ConnectionAvailabilityUnknownError();
   return { state: "selected", selected, records };
+}
+
+/** Several connections are shared with this person and none is their own: no one of them is taken. */
+async function refuseSeveralShared(packageId: string, actor: ActorContext, candidateCount: number): Promise<never> {
+  await auditSentinelDeny({connectorKey:packageId,actor,subjectUserId:connectionSubjectUserId(actor),reason:"ambiguous_shared_candidates",candidateCount});
+  throw new AmbiguousSharedConnectionError({statusCode:403,reason:"forbidden",message:"More than one shared connection is available. Ask its owners to narrow the grants."});
+}
+
+/**
+ * The ONE connection of a connector's own package that a call takes: the same choice
+ * as for a start, for the person and the organization of the call as they are now.
+ * Null when the call names none, when the person is not a member, or when they may use none.
+ */
+export async function selectConnectionForCall(packageId: string, call: ConnectionCall): Promise<NangoConnectionIdentity | null> {
+  if (!call.userId || !call.organizationId) return null;
+  const actor = await connectionPerson({ userId: call.userId, organizationId: call.organizationId, authSource: call.authSource ?? "worker" });
+  if (!actor) return null;
+  const selection = await selectConnectionForStart(packageId, actor);
+  if (selection.state === "ambiguous") return refuseSeveralShared(packageId, actor, selection.candidateCount);
+  return selection.state === "selected" ? selection.selected : null;
 }
 
 /**
@@ -1016,8 +1042,7 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
     const selection = await selectConnectionForStart(packageId, actor);
     if (selection.state === "none") return await missing();
     if (selection.state === "ambiguous") {
-      await auditSentinelDeny({connectorKey:packageId,actor,subjectUserId,reason:"ambiguous_shared_candidates",candidateCount:selection.candidateCount});
-      throw new AmbiguousSharedConnectionError({statusCode:403,reason:"forbidden",message:"More than one shared connection is available. Ask its owners to narrow the grants."});
+      return await refuseSeveralShared(packageId, actor, selection.candidateCount);
     }
     // One usable connection is enough to start, and this is the one that counts.
     // Another one decides nothing here, also when its record cannot be read.

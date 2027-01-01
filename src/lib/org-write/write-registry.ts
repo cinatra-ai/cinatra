@@ -1821,6 +1821,7 @@ export const DECLARED_FKLESS_ORG_REFERENCES = [
   "object_change_event.org_id",
   "org_archive_lease.org_id",
   "org_write_completion_ticket.org_id",
+  "external_mcp_servers.org_id",
 ] as const;
 
 /** The three REAL org FKs (all ON DELETE CASCADE), verbatim from the DDL. */
@@ -1963,6 +1964,12 @@ export const ORG_DELETE_TIME_RULING: Record<DeclaredOrgReference, DeleteRuling> 
     table: "org_write_completion_ticket",
     orgColumn: "org_id",
     note: "kernel completion tickets die with the org (new furniture #1939)",
+  },
+  "external_mcp_servers.org_id": {
+    kind: "furniture",
+    table: "external_mcp_servers",
+    orgColumn: "org_id",
+    note: "the servers that connectors registered in the org die with it (cinatra#7174)",
   },
   "connector_access_policy.org_id": {
     kind: "db-cascade",

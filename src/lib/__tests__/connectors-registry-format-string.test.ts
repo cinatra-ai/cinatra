@@ -29,6 +29,7 @@ describe("connectors-registry logging never builds a tainted format string", () 
 
     const state = await resolveConnectorBadgeState(SLUG_WITH_SPECIFIERS, {
       userId: "u-1",
+      organizationId: null,
     });
 
     expect(state).toEqual({ connected: false, unknown: true });

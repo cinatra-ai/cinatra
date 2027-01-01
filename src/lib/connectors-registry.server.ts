@@ -37,6 +37,8 @@ export type ConnectorReadiness = {
 
 export type ConnectorReadinessContext = {
   userId: string | null;
+  /** The organization in which the person looks: a shared connection counts only there. */
+  organizationId: string | null;
 };
 
 export type ConnectorReadinessProbe = (

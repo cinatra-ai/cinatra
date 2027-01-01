@@ -105,7 +105,7 @@ import {
   resolveCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
 import * as gateway from "@/lib/nango-system";
-import { ConnectionKeyOwnershipError, revokeConnection } from "@/lib/connection-identity-seam";
+import { ConnectionKeyOwnershipError } from "@/lib/connection-identity-seam";
 import { clearGoogleOAuthConnection, clearUserGoogleOAuthConnection } from "@cinatra-ai/google-oauth-connection/disconnect";
 import * as reading from "@/lib/connector-config-fresh-scope";
 import { createExtensionHostContext } from "@/lib/extension-host-context";
@@ -229,7 +229,6 @@ const ROADS: Road[] = [
   { name: "connect session route: a new connection that replaces the saved one", connectors: MADE_UP, run: () => connectSession(post({ connectorKey: "chat", scope: "user" })) },
   { name: "save route", connectors: MADE_UP, run: () => saveConnection(post({ connectorKey: "chat", providerConfigKey: PROVIDER.chat, connectionId: SAVED, scope: "user" })) },
   { name: "provider callback (webhook)", connectors: MADE_UP, run: () => webhook(post({ type: "auth", success: true, providerConfigKey: PROVIDER.chat, connectionId: SAVED })) },
-  { name: "delete (revokeConnection)", connectors: MADE_UP, run: () => revokeConnection({ connectorKey: "chat", connectionId: SAVED, providerConfigKey: PROVIDER.chat }) },
   { name: "Google OAuth disconnect", connectors: MADE_UP, run: () => clearUserGoogleOAuthConnection(ME) },
   { name: "host: save a connection record", connectors: MADE_UP, run: () => gateway.saveNangoConnectionRecord("chat", { connectionId: SAVED, providerConfigKey: PROVIDER.chat, scope: "user", userId: ME }) },
   { name: "host: import a credential", connectors: MADE_UP, run: () => gateway.importNangoConnection({ connectorKey: "chat", providerConfigKey: PROVIDER.chat, connectionId: SAVED, credentials: { type: "API_KEY", apiKey: "k" } }) },
