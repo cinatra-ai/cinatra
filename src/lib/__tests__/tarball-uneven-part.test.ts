@@ -197,8 +197,13 @@ describe("findUnevenPart finds nothing in", () => {
     ["a long name of the GNU kind", archive(entry("././@LongLink", `${long}\0`, "L"), entry("package/short", "x", "0", [[257, "ustar  \0"]]))],
     ["the comment of git archive", archive(entry("pax_global_header", record(`comment=${"a".repeat(40)}`), "g"), manifest)],
     ["a size and an owner in base 256", archive(entry("package/a", "x", "0", [[124, `\x80${"\0".repeat(10)}\x01`], [108, "\x80\0\0\0\x01\0\0\0"]]))],
-    ["what the library writes", Buffer.concat([...createSync({ gzip: true, cwd: import.meta.dirname }, ["tarball-uneven-part.test.ts"])])],
   ])("%s", async (_case, bytes) => {
+    expect(await findUnevenPart(bytes)).toBe(null);
+  });
+
+  // Written in the test, so that the file also loads with version 7.
+  it("what the library writes", async () => {
+    const bytes = Buffer.concat([...createSync({ gzip: true, cwd: import.meta.dirname }, ["tarball-uneven-part.test.ts"])]);
     expect(await findUnevenPart(bytes)).toBe(null);
   });
 });
