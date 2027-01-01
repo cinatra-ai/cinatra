@@ -248,13 +248,15 @@ describe('clause: "Errors are a toast, never inline"', () => {
 
 describe("the conformance id binds the in-card panel", () => {
   it("carries the drawn `extension-install-panel` anchor on the install face, once", () => {
-    // Comments out first: a comment that quotes the attribute must not pass.
+    // Comments out first: a comment that quotes the attribute neither passes nor counts.
     const source = CARD.replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
       .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/^[ \t]*\/\/.*$/gm, "");
-    expect(source).toMatch(
-      /\sdata-conformance-id="extension-install-panel"\s+data-testid="extension-install-panel"\s/,
-    );
-    expect(CARD.match(/data-conformance-id="extension-install-panel"/g) ?? []).toHaveLength(1);
+      .replace(/(^|[ \t])\/\/.*$/gm, "$1");
+    // The opening tag of the install face's root element, attributes in any order.
+    const face = source.slice(source.indexOf("function MarketplaceListingCardInstallFace("));
+    const openingTag = face.match(/<div\b[^>]*>/)?.[0] ?? "";
+    expect(openingTag).toMatch(/\sdata-testid="extension-install-panel"(?=[\s/>])/);
+    expect(openingTag).toMatch(/\sdata-conformance-id="extension-install-panel"(?=[\s/>])/);
+    expect(source.match(/data-conformance-id="extension-install-panel"/g) ?? []).toHaveLength(1);
   });
 });
