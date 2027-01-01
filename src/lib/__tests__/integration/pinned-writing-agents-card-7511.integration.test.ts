@@ -480,6 +480,14 @@ function passedCall(part: Part) {
   return { tool, input };
 }
 
+/** The flow as the runtime loads it: the host's one placeholder is filled in, as the runtime fills it through the whole
+ * document. A step's address stays as written, which the product's readers know the passthrough route by. */
+function asLoaded<T>(flow: T): T {
+  const host = process.env.CINATRA_BASE_URL ?? "http://host.docker.internal:3000";
+  return JSON.parse(JSON.stringify(flow), (key, value) => key !== "url" && typeof value === "string"
+    ? value.replaceAll("{{CINATRA_BASE_URL}}", host) : value) as T;
+}
+
 /** What the data edges hand to one step, over its declared defaults. */
 function handed(flow: Flow, to: Part, words: string): Values {
   const values: Values = {};
@@ -510,16 +518,19 @@ const GIVEN_BACK_AS_WRITTEN = new Set(["artifacts_get", "objects_save"]);
 const SAVED = ["objectId", "type", "isNew", "wasMerged", "confidence"];
 const WRITTEN = [...SAVED, "changeSetId"];
 
+/** Whether a save asks to leave a record that is there as it is; the route's schema takes true or false only. */
+const onlyIfAbsent = (input: Record<string, unknown> | undefined) => {
+  if (!["boolean", "undefined"].includes(typeof input?.ifAbsent)) {
+    throw new Error("a save whose ifAbsent is not written as true or false, which this test cannot read");
+  }
+  return input?.ifAbsent === true;
+};
+
 /** The fields the route answers for each of these tools. */
 const ANSWERED: Record<string, (input: Record<string, unknown>) => string[]> = {
   artifacts_get: () => ["artifact"],
   // Of a save that may answer either way, only what both answers have is taken as answered.
-  objects_save: input => {
-    if (!["boolean", "undefined"].includes(typeof input.ifAbsent)) {
-      throw new Error("a save whose ifAbsent is not written as true or false, which this test cannot read");
-    }
-    return input.ifAbsent ? SAVED : WRITTEN;
-  },
+  objects_save: input => onlyIfAbsent(input) ? SAVED : WRITTEN,
   artifact_materialize: input => readArtifactMaterializeForm(input).form === "list" ? ["artifacts", "reviewTargets"]
     : ["artifactId", "representationRevisionId", "deduped",
       ...(input.artifactId !== undefined && input.baseRepresentationRevisionId !== undefined ? ["revision"] : [])],
@@ -569,12 +580,13 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
     // Where the route gives a step's input back, that settles every field but the one it writes the call's id over.
     if (echoes === true) {
       if (!GIVEN_BACK_AS_WRITTEN.has(call.tool)) throw unread("an input the route may shape before it gives it back");
+      const absent = call.tool === "objects_save" && onlyIfAbsent(call.input);
       // The route writes what the call answers under that name there: a save answers its id, and a read of an artifact
       // answers only `artifact`, so any other field is given nothing.
       if (output === writtenOver(saved)) {
         if (call.tool === "artifacts_get" && output !== "artifact") return null;
         // Either answer of the save counts here: one with that field would be written where the id goes.
-        const answers = [...WRITTEN, ...(call.input?.ifAbsent ? ["version", "data"] : [])];
+        const answers = [...WRITTEN, ...(absent ? ["version", "data"] : [])];
         if (call.tool === "objects_save" && output !== "objectId" && answers.includes(output)) {
           throw unread("a field of the save that the route answers where the id goes");
         }
@@ -1095,6 +1107,7 @@ it("takes a field the route gives back from the step's own input, not from a sam
     typed: echo("objects_save", { rawData: {} }, { result_id_field: "type" }, text("type")),
     versioned: echo("objects_save", { rawData: {}, ifAbsent: true }, { result_id_field: "version" }, text("version")),
     templated: echo("artifacts_get", { reviewedPage: [] }, { result_id_field: "{{ mode }}" }, text("reviewedPage")),
+    once: echo("objects_save", { rawData: { id: "a" }, ifAbsent: "false" }, {}, text("id")),
     plain: { ...passing("note_read", { mode: "{{ mode }}" }), inputs: [{ title: "mode" }], outputs: text("mode") },
   }, [["form", "output", "gather", "mode"], ["form", "output", "saved", "mode"]]);
   const read = (step: string, output: string) => made(flow, flow.$referenced_components[step]!, output, "w");
@@ -1106,6 +1119,7 @@ it("takes a field the route gives back from the step's own input, not from a sam
   expect(read("whole", "artifact")).toEqual({ objectType: "w" });
   expect(() => read("shaped", "data")).toThrow("an input the route may shape before it gives it back");
   expect(() => read("templated", "reviewedPage")).toThrow("the field the id is written over is a template");
+  expect(() => read("once", "id")).toThrow("not written as true or false");
   for (const [step, output] of [["typed", "type"], ["versioned", "version"]] as const) {
     expect(() => read(step, output), step).toThrow("a field of the save that the route answers where the id goes");
   }
@@ -1221,6 +1235,14 @@ it("runs every template above a publishing step, also behind a read and where no
     publish: passing("note_send"),
   }, [["read", "artifact", "publish", "item"]]);
   expect(() => runAbove(read, "publish", "w")).toThrow("title: an output the call does not answer");
+});
+
+it("reads a flow with the host's placeholder filled in, and keeps a step's address", () => {
+  const flow = madeUpFlow({ link: template("{{ x | tojson }}", "{{CINATRA_BASE_URL}}/preview"), call: passing("note_send") });
+  const loaded = asLoaded(flow);
+  expect(made(loaded, loaded.$referenced_components.link!, "output", "w"))
+    .toBe(JSON.stringify(`${process.env.CINATRA_BASE_URL ?? "http://host.docker.internal:3000"}/preview`));
+  expect(passedCall(loaded.$referenced_components.call!)?.tool).toBe("note_send");
 });
 
 it("fills a template's filters in their order, and fails on any other form", () => {
@@ -1484,7 +1506,7 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
   const { collectPublishingSteps, collectPublishRows } = await import("../../../../packages/agents/src/oas-compiler");
   const agents: Agent[] = [];
   const { notRead } = forEachPinnedAgentFlow(REPO_ROOT, (name: string, flow: Agent["flow"], pkg: Pack) => {
-    agents.push({ name, flow, pkg });
+    agents.push({ name, flow: asLoaded(flow), pkg });
   });
   if (notRead.length) console.info("Absent development packs", notRead.join(", "));
   // The recorded names say which steps to look at; what writes is what a registration states.
