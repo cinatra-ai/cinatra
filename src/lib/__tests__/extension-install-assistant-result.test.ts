@@ -46,7 +46,7 @@ const installedFiles = (files: Record<string, string | null>) => {
     else writeFileSync(join(storeDir, name), text);
   }
 };
-const manifest = JSON.stringify({ name: samplePackage, cinatra: { kind: "agent" } });
+const manifest = JSON.stringify({ name: samplePackage, files: ["cinatra"], cinatra: { kind: "agent" } });
 const assistantFiles = { "package.json": manifest, "cinatra/config.json": JSON.stringify(sampleConfig) };
 const plainAgentFiles = { "package.json": manifest, "cinatra/oas.json": "{}" };
 afterAll(() => rmSync(storeDir, { recursive: true, force: true }));
@@ -124,7 +124,7 @@ describe.each(["registry", "upload"] as const)("%s", (road) => {
   it.each([
     ["an assistant", sampleDeclaration, assistantFiles],
     ["an assistant whose manifest names no kind", sampleDeclaration,
-      { ...assistantFiles, "package.json": JSON.stringify({ name: samplePackage, cinatra: {} }) }],
+      { ...assistantFiles, "package.json": JSON.stringify({ name: samplePackage, files: ["cinatra"], cinatra: {} }) }],
     ["a plain agent", null, { ...plainAgentFiles, "cinatra/config.json": JSON.stringify({ formatVersion: 1 }) }],
     ["an agent without a configuration file", null, plainAgentFiles],
   ])(
@@ -166,7 +166,7 @@ describe.each(["registry", "upload"] as const)("%s", (road) => {
     ["installs", "a skill", "skill", true],
     ["refuses", "an agent", "agent", false],
   ])("%s a package installed as %s whose manifest names no kind and whose configuration file cannot be read", async (_does, _name, kind, installs) => {
-    installedFiles({ "package.json": JSON.stringify({ name: samplePackage, cinatra: {} }), "cinatra/config.json": null });
+    installedFiles({ "package.json": JSON.stringify({ name: samplePackage, files: ["cinatra"], cinatra: {} }), "cinatra/config.json": null });
     state.rows[0]!.kind = kind;
     const result = await install();
     expect(result.finalized, result.reason).toBe(installs);
