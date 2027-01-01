@@ -314,13 +314,9 @@ export function recommendationRunHasStartedForRow(
  * selected skill revisions for its ledger snapshot while the row is still
  * `queued`, BEFORE the `queued->running` CAS, so a selection written in that
  * window could miss the snapshot the run is materialized from. The store stays
- * the conservative authority there. A confirm's replace answers `false` for a
- * row that is `queued` when its probe reads it, but the probe takes no lock: a
- * run that moves into the set (the setup interrupt, `queued` to
- * `pending_approval`) between the probe and the replace's DELETE and INSERT
- * gets those writes while the answer is `false`. A skip (an all-clear Continue)
- * locks the run row and reads the same predicate from it in its own
- * transaction, and gets none of its writes when the locked row is not before
+ * the conservative authority there. A confirm's replace and a skip (an all-clear
+ * Continue) each lock the run row, read this predicate from it in their own
+ * transaction, and get none of their writes when the locked row is not before
  * its start. A `false` and a `run_started` are each answered with the
  * run-started refusal, and the card draws it.
  */
@@ -364,8 +360,8 @@ export const LEGAL_TRANSITIONS = new Set<`${AgentRunStatus}->${AgentRunStatus}`>
   "pending_approval->completed",  // execution.ts: handleWayflowTaskState (resume terminal-success path)
 
   // Failures from paused states
-  "pending_approval->failed",     // langgraph-resume-handler.ts + actions.ts rejectReviewTask setup-path
-  "pending_input->failed",        // actions.ts rejectReviewTask setup-path
+  "pending_approval->failed",     // execution.ts, publish-decision-actions.ts, artifact-review-resume-delivery.ts, run-produced-review-hold.ts, run-transition.ts (finalizeExpiredLeaseRun)
+  "pending_input->failed",        // run-transition.ts: finalizeExpiredLeaseRun
 
   // User-driven resets / resumes
   "failed->pending_input",        // run-actions.ts: resetAgentRun
@@ -1816,3 +1812,70 @@ function rewriteStandingWaitClause(
 // ---------------------------------------------------------------------------
 export const AGENT_RUN_START_KEY_RE = /^[A-Za-z0-9._:/-]{1,200}$/;
 export const AGENT_RUN_START_KEY_GRAMMAR = "1 to 200 characters: letters, digits and . _ : / -";
+
+/** A caller can explain a refused start without quoting the handler's error. */
+export const START_REFUSAL = {
+  unavailable: "AGENT_START_UNAVAILABLE",
+  notInstalled: "AGENT_NOT_INSTALLED",
+  past: "START_AT_PAST",
+  project: "AGENT_START_PROJECT_DENIED",
+  otherAgent: "AGENT_RUN_START_KEY_OTHER_AGENT",
+  otherScope: "AGENT_RUN_START_KEY_OTHER_SCOPE",
+  notCompared: "AGENT_RUN_START_KEY_NOT_COMPARED",
+  unreadable: "AGENT_RUN_START_KEY_UNREADABLE",
+} as const;
+
+export const START_AT_PAST =
+  "startAt is in the past or less than a second away. A run can only be set to start later. Nothing was started.";
+
+/** The one sentence a refused run tool call is answered with. */
+export const RUN_ACTION_REFUSED = "The run's tool call was refused.";
+
+// The refusal of an item used before a retry of the failed run (cinatra#7272), and its sentence. The MCP boundary and the
+// passthrough both answer it; they live here because this module imports nothing.
+export const EARLIER_RELEASE = "action_already_used_in_run";
+export const SETTLED_ITEM = "This item was already sent, or sending it was tried, earlier in this run. It is settled. Do not call again for this item. It can be sent in a new run.";
+
+/** The sentences of a refused call that a flow step makes without a model of a tool declared `passthroughStep`
+ * (cinatra#3745), by the refusal's code. Fixed texts: no tool, step or stored value is named. */
+export const PASSTHROUGH_STEP_REFUSALS: Readonly<Record<string, string>> = {
+  passthrough_step_unverified: "The host could not verify which step of the running agent made this call.",
+  passthrough_step_tool_not_listed: "This step of the agent's flow does not call this tool.",
+  passthrough_step_not_publishing: "This tool writes outside, so only a top-level publishing step of the agent's flow may call it.",
+  passthrough_step_declaration_refused: "The connector's declaration of this tool does not allow a flow step to call it.",
+  passthrough_step_arguments_invalid: "The tool does not accept the arguments of this call.",
+  passthrough_step_argument_unreadable: "The flow writes an argument of this call in a form the host cannot compare with what the person released.",
+  passthrough_step_argument_not_released: "An argument of this call is not what the person released.",
+  passthrough_step_argument_not_shown: "An argument of this call was not shown to the person who released it.",
+  passthrough_step_not_authorized: "The person this run works for may not call this tool here.",
+  action_executed_source_missing_or_stale: "The run has stopped, or it no longer runs the flow this step belongs to.",
+  action_run_source_stale: "The run has stopped, or it no longer runs the flow this step belongs to.",
+  action_person_decision_already_consumed: "This release was already used for one call. A person must release the step again.",
+  action_release_on_earlier_reviews: "This release rests on a review of an earlier run, so a flow step cannot write with it.",
+  [EARLIER_RELEASE]: SETTLED_ITEM,
+};
+
+/** The sentence that answers a refused call of that road; the general one for a code without its own. */
+export function passthroughStepRefusalText(code: string): string {
+  return Object.prototype.hasOwnProperty.call(PASSTHROUGH_STEP_REFUSALS, code) ? PASSTHROUGH_STEP_REFUSALS[code]! : RUN_ACTION_REFUSED;
+}
+
+// The address is HOST_PASSTHROUGH_URL of artifact-binding.ts, written out: this module is loaded by the pages.
+const refusalPrefix = "error executing POST request to {{CINATRA_BASE_URL}}/api/agents/passthrough: 403, ";
+
+/** Read a fixed host refusal from the runtime's failed POST message. */
+export function readPassthroughStepRefusal(text: string): { code: string; sentence: string } | null {
+  if (typeof text !== "string" || !text.startsWith(refusalPrefix)) return null;
+  const payload = text.slice(refusalPrefix.length);
+  if (!/^\{.*\}$/.test(payload)) return null;
+  try {
+    const body: Record<string, unknown> = JSON.parse(payload);
+    const { code } = body;
+    if (typeof code !== "string" || !Object.hasOwn(PASSTHROUGH_STEP_REFUSALS, code)) return null;
+    const sentence = PASSTHROUGH_STEP_REFUSALS[code]!;
+    if (body.error !== sentence || Object.keys(body).length !== 2) return null;
+    return { code, sentence };
+  } catch {
+    return null;
+  }
+}

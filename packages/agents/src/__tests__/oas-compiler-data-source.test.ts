@@ -32,7 +32,7 @@ function buildAgentJson(opts: {
   };
   if (opts.withRenderer) {
     cinatra.inputRenderers = {
-      senderEmail: "@cinatra-ai/email-outreach-agent:gmail-sender",
+      senderEmail: "@example/outreach-agent:gmail-sender",
     };
   }
   if (opts.withInputDataSource) {
@@ -143,7 +143,7 @@ describe("oas-compiler — x-data-source", () => {
     if (!result.ok) return;
     const properties = (result.value.inputSchema as { properties: Record<string, unknown> }).properties;
     const senderProp = properties.senderEmail as Record<string, unknown>;
-    expect(senderProp["x-renderer"]).toBe("@cinatra-ai/email-outreach-agent:gmail-sender");
+    expect(senderProp["x-renderer"]).toBe("@example/outreach-agent:gmail-sender");
     expect(senderProp["x-data-source"]).toBe(DATA_SOURCE);
   });
 

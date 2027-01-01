@@ -114,7 +114,7 @@ import {
 import { readAssignedSkillsForAgentPackage } from "@/lib/agent-assigned-skills-store";
 import { readSkillsCatalog, skillMatchesStore } from "@cinatra-ai/skills";
 
-const AGENT = "@cinatra-ai/email-recipient-selection-agent";
+const AGENT = "@example/guest-selection-agent";
 
 type OwnerType = "user" | "team" | "project" | "organization" | "workspace";
 function assignment(skillId: string, ownerType: OwnerType, ownerId: string) {

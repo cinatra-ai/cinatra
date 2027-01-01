@@ -268,16 +268,6 @@ async function driveCustomRenderer(
     case "@cinatra-ai/email-recipient-selection-agent:campaign-recipients-review":
       await advanceCampaignRecipientsReview(page, screen.action);
       break;
-    case "@cinatra-ai/list-curator-agent:scrape-schema-review":
-    case "@cinatra-ai/list-curator-agent:final-list-review":
-      // List-curator agent gates. The renderers
-      // (packages/agents/src/list-curator-{scrape-schema,final-list}-renderer.tsx)
-      // both expose an "Approve" button (final-list variant is "Approve list")
-      // that emits `{approved: true, ...}` via onChange. Outer panel Continue
-      // submits the gate. The helper accepts any approve-style button via
-      // a name regex.
-      await advanceListCuratorApprove(page);
-      break;
     default:
       throw new Error(
         `No HITL helper registered for renderer "${screen.xRenderer}". ` +
@@ -497,31 +487,6 @@ async function advanceEmailTestDeliveryInput(
     .first();
   await expect(continueBtn).toBeEnabled({ timeout: 45_000 });
   await continueBtn.click();
-}
-
-/**
- * Advancement for `@cinatra-ai/list-curator-agent:{scrape-schema,final-list}-review`.
- *
- * Both renderers (list-curator-scrape-schema-renderer.tsx +
- * list-curator-final-list-renderer.tsx) show an Approve button that emits
- * `{approved: true, ...}` via onChange. Variant labels: "Approve" + "Approve list".
- * After the inner click, the outer panel's Continue submits the gate.
- */
-async function advanceListCuratorApprove(page: Page): Promise<void> {
-  // Click the inner Approve button (or "Approve list").
-  const innerApprove = page
-    .locator('[data-hitl-output="true"]')
-    .getByRole("button", { name: /^Approve(\s+list)?$/ })
-    .first();
-  await expect(innerApprove).toBeVisible({ timeout: 30_000 });
-  await expect(innerApprove).toBeEnabled({ timeout: 15_000 });
-  await innerApprove.click();
-  // Outer panel Continue submits the gate.
-  const outerContinue = page
-    .getByRole("button", { name: /^Continue$/ })
-    .last();
-  await expect(outerContinue).toBeEnabled({ timeout: 15_000 });
-  await outerContinue.click();
 }
 
 // cinatra#2573 (epic #2564 S7): `advanceTriggerAgentConfigure` and its

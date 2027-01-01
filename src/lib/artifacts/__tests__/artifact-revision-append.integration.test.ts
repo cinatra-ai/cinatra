@@ -92,7 +92,7 @@ function seedArtifact(): { artifactId: string; revisionId: string } {
      VALUES ($1::text, $2::text, $3::jsonb, $4::text, NULL, 'organization', $4::text, 'organization')`,
     [
       artifactId,
-      "@cinatra-ai/blog-post-artifact:post",
+      "@example/field-note-artifact:post",
       JSON.stringify({
         artifactType: "file",
         latestRepresentationRevisionId: revisionId,
@@ -137,7 +137,7 @@ function seedProducedRevisionOnResource(resourceId: string, runId: string): {
      VALUES ($1::text, $2::text, $3::jsonb, $4::text, NULL, 'organization', $4::text, 'organization')`,
     [
       artifactId,
-      "@cinatra-ai/blog-post-artifact:post",
+      "@example/field-note-artifact:post",
       JSON.stringify({
         artifactType: "file",
         latestRepresentationRevisionId: revisionId,

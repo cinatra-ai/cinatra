@@ -8,8 +8,15 @@
 "use client";
 
 import type { ComponentType } from "react";
+import type { OpenConnectWindow } from "@cinatra-ai/sdk-ui/connect-window";
 
 // TRUE client widgets only (no server-only). Connector setup/settings pages
 // are server components loaded via connector-setup-pages.ts, NOT here.
 // Populated as extensions expose genuine client widgets (currently none).
 export const GENERATED_CLIENT_WIDGETS: Record<string, ComponentType<unknown>> = {};
+
+// One connector may supply the shared connect window.
+export const GENERATED_CONNECT_WINDOW: {
+  packageName: string;
+  load: () => Promise<{ openConnectWindow: OpenConnectWindow }>;
+} | null = { packageName: "@cinatra-ai/nango-connector", load: () => import("@cinatra-ai/nango-connector/connect-window") };

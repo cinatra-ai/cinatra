@@ -136,7 +136,7 @@ describe("empty-properties object schema handling", () => {
     const zod = jsonSchemaToZod({
       type: "object",
       title: "Contact source",
-      "x-renderer": "@cinatra-ai/email-outreach-agent:list-picker",
+      "x-renderer": "@example/outreach-agent:list-picker",
     });
     const result = zod.safeParse({
       listId: "list-123",

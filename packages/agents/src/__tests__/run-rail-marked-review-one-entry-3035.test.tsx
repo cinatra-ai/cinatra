@@ -225,7 +225,7 @@ function panelProps(overrides: Partial<PanelProps> = {}): PanelProps {
     initialStatus: "completed",
     initialError: null,
     agUiEnabled: false as boolean | null,
-    agentPackageName: "@cinatra-ai/web-research-agent",
+    agentPackageName: "@example/desk-research-agent",
     inputParams: {},
     stepperSteps: STEPPER_STEPS,
     agentId: "agent-3035",

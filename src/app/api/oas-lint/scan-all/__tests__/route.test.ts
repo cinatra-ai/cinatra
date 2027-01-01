@@ -5,11 +5,11 @@
  * inside the WayFlow runtime. Auth is bridge-token only (matching the
  * /api/llm-bridge pattern). Response shape:
  *
- *   { ok: true, source: "agent-lint-policy", rulesRun: string[], findings: ReviewFinding[] }
+ *   { ok: true, source: "rule-check", rulesRun: string[], findings: ReviewFinding[] }
  *
  * Tests cover: bridge-token auth (401 on missing/wrong token, 200 on
  * valid), body validation (400 on malformed OAS or missing oasJson),
- * source stamping (every finding gets `source: "agent-lint-policy"`),
+ * source stamping (every finding gets `source: "rule-check"`),
  * and the rulesRun manifest.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -106,7 +106,7 @@ describe("POST /api/oas-lint/scan-all — request validation", () => {
 });
 
 describe("POST /api/oas-lint/scan-all — response shape", () => {
-  it("returns { ok: true, source: 'agent-lint-policy', rulesRun, findings: '[]' } for a clean OAS", async () => {
+  it("returns { ok: true, source: 'rule-check', rulesRun, findings: '[]' } for a clean OAS", async () => {
     const res = await POST(makeReq({ oasJson: "{}" }));
     const body = (await res.json()) as {
       ok: boolean;
@@ -115,7 +115,7 @@ describe("POST /api/oas-lint/scan-all — response shape", () => {
       findings: string;
     };
     expect(body.ok).toBe(true);
-    expect(body.source).toBe("agent-lint-policy");
+    expect(body.source).toBe("rule-check");
     // The rule list is the shared check's own list.
     expect(body.rulesRun).toEqual(["made_up_rule_one", "made_up_rule_two"]);
     // findings is JSON-stringified to match the ApiNode's declared
@@ -147,8 +147,8 @@ describe("POST /api/oas-lint/scan-all — response shape", () => {
     const body = (await res.json()) as { findings: string };
     const findings = JSON.parse(body.findings) as ReviewFinding[];
     expect(findings.map((f) => [f.code, f.severity, f.source])).toEqual([
-      ["made_up_blocker", "blocker", "agent-lint-policy"],
-      ["OAS-RUNTIME-009", "warning", "agent-lint-policy"],
+      ["made_up_blocker", "blocker", "rule-check"],
+      ["OAS-RUNTIME-009", "warning", "rule-check"],
     ]);
   });
 });

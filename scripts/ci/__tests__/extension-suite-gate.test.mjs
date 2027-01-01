@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import nodeTopLevelReporter, {
   classifyPackage,
@@ -54,6 +54,7 @@ import nodeTopLevelReporter, {
 // The rule of the connector conformance caller (cinatra#3828) is reached by name through the namespace,
 // so that a gate without it fails an assertion in each case and not at the import.
 import * as gate from "../extension-suite-gate.mjs";
+import { makeOneCommitCheckout, withRecordedFetchLimits, withStalledGit } from "../../audit/__tests__/floor-base-fixture.mjs";
 
 // The `yaml` package is a root dependency only from cinatra#3828 on: it is loaded here and not by a
 // static import, so that this file loads on a tree without it and the cases fail an assertion there.
@@ -2310,12 +2311,12 @@ describe("runsOnPullRequestsAndDefaultPushes — `on:` as a string, a list or a 
     expect(runs([])).toBe(false);
   });
 
-  it("map form: both keys, with no filter or a filter that covers main", () => {
+  it("map form: both keys, with no filter or a push filter that covers main", () => {
     expect(runs({ pull_request: null, push: { branches: ["main"] } })).toBe(true);
     expect(runs({ pull_request: null, push: null })).toBe(true);
     expect(runs({ pull_request: {}, push: {} })).toBe(true);
     expect(runs({ pull_request: { types: ["opened", "synchronize", "reopened"] }, push: { branches: ["main"] } })).toBe(true);
-    expect(runs({ pull_request: { branches: ["main"] }, push: { branches: "main" } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: "main" } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["**"] } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["*"] } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["ma*"] } })).toBe(true);
@@ -2337,8 +2338,10 @@ describe("runsOnPullRequestsAndDefaultPushes — `on:` as a string, a list or a 
     // the three default types, with others added, still run for every pull request
     expect(runs({ pull_request: { types: ["opened", "synchronize", "reopened"] }, push: null })).toBe(true);
     expect(runs({ pull_request: { types: ["labeled", "reopened", "opened", "synchronize"] }, push: null })).toBe(true);
-    // a branch filter alone is not a trigger-level filter of this kind
-    expect(runs({ pull_request: { branches: ["main"] }, push: { branches: ["main"] } })).toBe(true);
+    expect(runs({ pull_request: { branches: ["main"] }, push: { branches: ["main"] } })).toBe(false);
+    expect(runs({ pull_request: { "branches-ignore": ["develop"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { branches: ["**"] }, push: null })).toBe(false);
+    expect(runs({ pull_request: { "branches-ignore": null }, push: null })).toBe(false);
   });
 
   it("map form: a missing event, another event in its place, or an empty map", () => {
@@ -2377,11 +2380,8 @@ describe("runsOnPullRequestsAndDefaultPushes — `on:` as a string, a list or a 
   // and `a/main` and `a/b/main` (the repository's own reading: merge-readiness.mjs).
   it("`branches` with a leading globstar covers main, as `**` and `*` do", () => {
     expect(runs({ pull_request: null, push: { branches: ["**/main"] } })).toBe(true);
-    expect(runs({ pull_request: { branches: ["**/main"] }, push: null })).toBe(true);
-    expect(runs({ pull_request: { branches: ["**/main"] }, push: { branches: "**/main" } })).toBe(true);
+    expect(runs({ pull_request: null, push: { branches: "**/main" } })).toBe(true);
     expect(runs({ pull_request: null, push: { branches: ["release/*", "**/main"] } })).toBe(true);
-    expect(runs({ pull_request: { branches: ["**"] }, push: { branches: ["**"] } })).toBe(true);
-    expect(runs({ pull_request: { branches: ["*"] }, push: { branches: ["*"] } })).toBe(true);
   });
 
   it("`branches-ignore` with a leading globstar leaves main out, as `**` and `*` do", () => {
@@ -2574,3 +2574,47 @@ describe("readWorkflowFilesAtPin — the workflow files of a pack at its pinned 
 
 // The rule over the packs, its recorded list and its run in the gate process are tested in
 // extension-conformance-callers.test.mjs.
+
+describe("fetchCoreCommit — a fetch that runs into its time limit", () => {
+  const checkout = () => makeOneCommitCheckout({ base: { "a.json": { a: 1 } }, head: { "a.json": { a: 2 } } });
+  const sha = "1".repeat(40);
+
+  it("is ended with SIGTERM at the limit, on both attempts, and a lock of another process stays", async () => {
+    const f = checkout();
+    try {
+      const lock = path.join(f.root, ".git", "shallow.lock");
+      fs.writeFileSync(lock, "another process");
+      let stalled;
+      const limits = await withRecordedFetchLimits(vi, async () => {
+        const reloaded = await import("../extension-suite-gate.mjs");
+        stalled = withStalledGit(() => reloaded.fetchCoreCommit({ repoRoot: f.root, sha, env: {}, timeoutMs: 3_210 }));
+      });
+      const { result, lines } = stalled;
+      expect(limits).toEqual([3_210, 3_210]);
+      expect(lines).toEqual(["fetch", "TERM", "fetch", "TERM"]);
+      expect(result).toMatchObject({ ok: false });
+      expect(fs.readFileSync(lock, "utf8")).toBe("another process");
+    } finally {
+      f.cleanup();
+    }
+  }, 90_000);
+
+  it("takes its limit from the floor base guard's constant when none is given", async () => {
+    const f = checkout();
+    vi.doMock("../../audit/lib/floor-base-guard.mjs", async (original) => ({ ...(await original()), FETCH_TIMEOUT_MS: 2_345 }));
+    try {
+      let stalled;
+      const limits = await withRecordedFetchLimits(vi, async () => {
+        const reloaded = await import("../extension-suite-gate.mjs");
+        stalled = withStalledGit(() => reloaded.fetchCoreCommit({ repoRoot: f.root, sha, env: {} }));
+      });
+      const { result, lines } = stalled;
+      expect(limits).toEqual([2_345, 2_345]);
+      expect(lines).toEqual(["fetch", "TERM", "fetch", "TERM"]);
+      expect(result).toMatchObject({ ok: false });
+    } finally {
+      vi.doUnmock("../../audit/lib/floor-base-guard.mjs");
+      f.cleanup();
+    }
+  }, 90_000);
+});

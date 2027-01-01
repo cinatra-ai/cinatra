@@ -60,6 +60,7 @@ const CHAT_ACTOR: ChatMcpActor = {
   userId: "u-test",
   orgId: "org-test",
   platformRole: "member",
+  assistant: "assistant-1",
 };
 
 const BEFORE_AUTH_SECRET = process.env.BETTER_AUTH_SECRET;
@@ -145,6 +146,17 @@ describe("agent-run-mcp-actor-token verify", () => {
       expectedIssuer: PUBLIC_AUTH_URL,
     });
     expect(verifiedAsAgentRun).toBeNull();
+  });
+
+  it("the chat token used here is one the chat verifier accepts, its assistant included", () => {
+    expect(
+      verifyChatMcpActorToken({
+        authHeader: `Bearer ${issueChatMcpActorToken(CHAT_ACTOR)}`,
+        request: new Request(PUBLIC_MCP_URL),
+        expectedAudience: PUBLIC_MCP_URL,
+        expectedIssuer: PUBLIC_AUTH_URL,
+      }),
+    ).toEqual(CHAT_ACTOR);
   });
 
   it("rejects an agent-run token under the chat verifier (cross-type, reverse)", () => {

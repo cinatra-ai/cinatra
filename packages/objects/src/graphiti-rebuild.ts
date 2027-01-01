@@ -577,7 +577,8 @@ async function runClearingPhase(journal: RebuildJournalRow): Promise<boolean> {
   // rebuild does not own), so superseding a pending nested write-path item here
   // would drop it with no re-enqueue — the row would never project. Those items
   // are left to the write-path projector (NULL-epoch) / the stale-epoch fence
-  // (any old epoch-stamped leftover). Ambient-scoped lane-eligible items ARE
+  // (any old epoch-stamped leftover). Every item of a DELETED row is left as well: the
+  // replay leaves deleted rows out. Ambient-scoped lane-eligible items ARE
   // re-delivered by the replay, so they supersede like any ambient row.
   run([
     {
@@ -590,7 +591,8 @@ async function runClearingPhase(journal: RebuildJournalRow): Promise<boolean> {
                AND (o.projection_epoch IS NULL OR o.projection_epoch < $3)
                AND NOT EXISTS (
                  SELECT 1 FROM "${q}"."objects" om
-                 WHERE om.id = o.object_id AND ${nonAmbientLaneReplaySql("om", "$4::text[]")}
+                 WHERE om.id = o.object_id
+                   AND (om.deleted_at IS NOT NULL OR ${nonAmbientLaneReplaySql("om", "$4::text[]")})
                )`,
       values: [journal.orgId, String(journal.toEpoch), journal.toEpoch, laneTypes],
     },

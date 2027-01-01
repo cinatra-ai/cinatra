@@ -2,7 +2,7 @@ import "server-only";
 
 import {
   WORKSPACE_SCOPE_SENTINEL,
-  evaluateAssignmentScope,
+  administersScope,
   type AssignmentScope,
 } from "@/lib/assignment-scope";
 import {
@@ -1147,15 +1147,15 @@ function viewerScopeForHoldActor(who: RecommendationHoldActor): {
  *
  * `mayWrite` used to be three lists of ids the actor BELONGS to, and belonging
  * is not authority: the epic's rule is that whoever writes an assignment must
- * ADMINISTER the scope it affects, and `src/lib/authz/assignment-authority.ts`
- * is where that rule lives. An ordinary member of the run's organization could
- * therefore have organization-wide rows written on their confirm. The predicate
- * is injected rather than re-stated here, so this leaf stays pure and there is
- * still exactly ONE answer to "may this actor write at this scope".
+ * ADMINISTER the scope it affects, and `administersScope`
+ * (`src/lib/assignment-scope.ts`) is where that rule lives. An ordinary member
+ * of the run's organization could therefore have organization-wide rows written
+ * on their confirm. The predicate is injected rather than re-stated here, so
+ * there is still exactly ONE answer to "may this actor write at this scope".
  */
 export type RecommendationWritableScopes = {
   actorUserId: string;
-  /** The authority module's own verdict for exactly this scope. */
+  /** Whether this actor administers exactly this scope; never the workspace. */
   mayWrite: (scope: AssignmentScope) => boolean;
   /**
    * Whether this actor may write a workspace-wide assignment at all. Separate
@@ -1178,54 +1178,6 @@ export type RecommendationScopeVerdict =
 
 function sameScope(a: AssignmentScope, b: AssignmentScope): boolean {
   return a.scopeKind === b.scopeKind && a.scopeId === b.scopeId;
-}
-
-/**
- * May this actor WRITE an assignment row at exactly this scope?
- *
- * A DELIBERATE TWIN of `resolveAssignmentWriteAuthority`
- * (`src/lib/authz/assignment-authority.ts`), which is the module that owns the
- * rule. Importing that module from here would add it to four locked route
- * graphs whose reachable-module budgets may only ever shrink, so the rule is
- * restated and then PINNED: `recommendation-keep-authority-parity.test.ts`
- * drives both functions over every scope kind and every role and refuses any
- * disagreement, so the copy cannot drift in silence.
- *
- * The rule, in one sentence: whoever writes an assignment must ADMINISTER the
- * scope it affects. Membership is not authority. WORKSPACE has no grant road at
- * all, not even for an organization owner, because a workspace row applies to
- * every organization on the instance; a platform administrator reaches it only
- * through the audited bypass, which is why this returns false for it here.
- */
-export function mayWriteAssignmentAtScope(
-  actor: {
-    principalId?: string;
-    organizationId?: string | null;
-    orgRole?: string | null;
-    teamRoles?: Record<string, string> | null;
-    projectGrants?: ReadonlyArray<{ projectId: string; effectiveRole?: string }> | null;
-  },
-  scope: AssignmentScope,
-): boolean {
-  const verdict = evaluateAssignmentScope(scope);
-  if (!verdict.ok) return false;
-  switch (verdict.scope.scopeKind) {
-    case "workspace":
-      return false;
-    case "organization":
-      return (
-        actor.organizationId === verdict.scope.scopeId &&
-        (actor.orgRole === "org_owner" || actor.orgRole === "org_admin")
-      );
-    case "team":
-      return actor.teamRoles?.[verdict.scope.scopeId] === "team_admin";
-    case "project": {
-      const grant = actor.projectGrants?.find((g) => g.projectId === verdict.scope.scopeId);
-      return grant?.effectiveRole === "owner" || grant?.effectiveRole === "admin";
-    }
-    case "user":
-      return Boolean(actor.principalId) && actor.principalId === verdict.scope.scopeId;
-  }
 }
 
 /**
@@ -1700,12 +1652,11 @@ export async function writeRunSkillSelectionForActor(input: {
         snapshot: keepSnapshot,
         writable: {
           actorUserId: who.actor.userId,
-          // THE ASSIGNMENT-AUTHORITY MODULE DECIDES, per scope. It wants an
-          // organization owner or admin, a team admin, or a project owner or
-          // admin; belonging to the scope is not authority over it, and asking
-          // the membership question let an ordinary member of the run's
-          // organization write organization-wide rows.
-          mayWrite: (scope) => mayWriteAssignmentAtScope(keepActor, scope),
+          // WHO ADMINISTERS THE SCOPE may write there: belonging to it is not
+          // authority over it, and asking the membership question let an
+          // ordinary member of the run's organization write organization-wide
+          // rows. The workspace is not decided here: see `mayWriteWorkspace`.
+          mayWrite: (scope) => scope.scopeKind !== "workspace" && administersScope(keepActor, scope),
           // WORKSPACE AUTHORITY, read off the VERIFIED actor's role hints.
           // A workspace-wide assignment is a platform-administrator act, and
           // `platformRole` is resolved by whichever entry verified this

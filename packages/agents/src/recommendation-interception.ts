@@ -343,6 +343,11 @@ function persistRejectedHalf(
  * A confirm replaces the choices in its offer, or the whole choice without
  * an offer. Kept skills take the latest confirmed revision before start.
  *
+ * TWO DIFFERENT DECISIONS on one live hold both write, and the later one stands.
+ * The hold-instance binding is a read-and-compare, not an atomic claim (see
+ * `resolveDecisionHold`). With a recorded offer, every row a confirm writes
+ * carries a revision that was on a card.
+ *
  * "BEFORE ANY WRITE" MEANS THE DECISION, NOT A LOCK. The honourability probe
  * runs before the first statement, so a refusal leaves nothing behind. It does
  * not hold the assignment: a withdrawal landing between the probe and the insert
@@ -452,7 +457,10 @@ export async function confirmRunSkillSelection(
 }
 
 /**
- * Without a recorded offer, score now and refuse if no confirmed skill remains.
+ * THE NO-OFFERED-SET PATH, for a hold that has no recorded offer: one parked
+ * before the offer was recorded, or one whose draw could not record it. It
+ * scores at confirm time, resolves the reader's ids against that result and
+ * refuses if no confirmed skill remains.
  */
 async function confirmWithoutOfferedSet(
   input: ConfirmRunSkillSelectionInput,

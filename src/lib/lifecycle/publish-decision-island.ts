@@ -18,7 +18,8 @@ import "server-only";
 //      on the decision's own node, and the decision's FROZEN value for it is a
 //      valid target list. The targets are never a caller's.
 //   2. THE READER'S ORGANIZATION is the run's.
-//   3. EVERY TARGET BELONGS TO THE RUN: its revision row exists in the run's
+//   3. EVERY TARGET BELONGS TO THE RUN (cinatra#7468: the recorded one, when a
+//      person corrected the item after): its revision row exists in the run's
 //      organization, for that artifact, and was created by THIS run
 //      (`representation.created_by_run_id`, an append-only table). One target
 //      the run did not make refuses the whole set, as a gate's substitution
@@ -35,6 +36,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import {
+  readProvenPublishDecisionSubject,
   readPublishDecisionIslandSubject,
   readRevisionsMadeByRun,
   type PublishDecisionIslandSubject,
@@ -64,6 +66,9 @@ export type PublishDecisionIslandArgs = {
   runId: string;
   decisionId: string;
   input: string;
+  /** cinatra#7468: the revisions the frame's ref stands for. Other revisions draw nothing: the card reads its state
+   *  again and takes the new ref. */
+  versions: string;
   actorCtx: ReviewActorContext;
   roads?: ReviewSurfaceRoads | null;
 };
@@ -99,21 +104,9 @@ export async function loadPublishDecisionIslandSurfaceWith(
 ): Promise<PublishDecisionIslandSurface> {
   const roads = args.roads ?? null;
   try {
-    // 1. The row, through the card's own access door.
-    const subject = await ports.readSubject({
-      runId: args.runId,
-      decisionId: args.decisionId,
-      input: args.input,
-      who: { actor: args.actorCtx.actor, roleHints: args.actorCtx.roleHints },
-    });
-    if (!subject || subject.runId !== args.runId || subject.targets.length === 0) return REFUSED;
-    // 2. The reader's organization is the run's.
-    if (subject.orgId !== args.actorCtx.orgId) return REFUSED;
-    // 3. The run made every target or the subject read just admitted them by review.
-    if (subject.itemsFrom !== "earlier-reviews" &&
-        (await ports.revisionsMadeByRun({ orgId: subject.orgId, runId: subject.runId, targets: subject.targets })) !== true) {
-      return REFUSED;
-    }
+    // 1. to 3. The row, the reader's organization and every target, proven as one set: the one the ref names.
+    const subject = await readProvenPublishDecisionSubject(args, ports);
+    if (!subject) return REFUSED;
     // 4. The one core, over exactly the proven set.
     const begun = await ports.begin({
       runId: subject.runId,
@@ -151,7 +144,7 @@ export const PUBLISH_DECISION_ISLAND_PORTS: PublishDecisionIslandPorts = {
       byteMinter: roads?.byteMinter,
       buildContent: roads?.buildContent,
       dataRoad: roads?.dataRoad,
-      dashboardLiveAddress: roads?.dashboardLiveAddress,
+      recordLiveAddress: roads?.recordLiveAddress,
       // The decision is the card's, not this frame's: no display offers the live navigation.
       reading: "pending",
     }),

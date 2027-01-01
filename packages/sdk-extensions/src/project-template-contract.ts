@@ -1,5 +1,5 @@
 // Typed PROJECT-TEMPLATE contract — the task graph a project agent ships as
-// `cinatra/project-template.json` and the host materializes into a work store.
+// `cinatra/project-template.json` and a project tool's agent sets up from.
 // NO I/O. Lives in the SDK so the author-facing kind gate, the host and a
 // project-manager agent share ONE shape without importing each other by name.
 //
@@ -7,14 +7,11 @@
 // SOURCE the store is materialized FROM; a materialized item carries a
 // `PmWorkItemDraft` (this file's only structural coupling to the store).
 //
-// This file holds TYPES and constants only, no logic (cinatra#5373). The host
-// owns every derivation: the structural validation, the worker-ref "one truth
-// source" rule and the worker allowlist live in the host install gate
-// (`@cinatra-ai/agents/project-template-install-gate`); deterministic date
-// materialization and the ready-item predicate live in the host dispatch
-// primitive (`src/lib/project-dispatch.ts`). Dispatch context (parent-run id,
-// composed OBO ceiling chain) is attached by the dispatch primitive at tick
-// time, never authored into a template.
+// This file holds TYPES and constants only, no logic (cinatra#5373). The
+// structural validation and the worker-ref "one truth source" rule live in the
+// host install gate (`@cinatra-ai/agents/project-template-install-gate`). The
+// host derives no dates, no ready items and no dispatch from a template
+// (cinatra#6285): that is the work of the project agents.
 
 import type { VersionConstraint } from "./dependencies";
 import type { PmWorkItem, PmWorkItemDraft } from "./pm-work-store-contract";
@@ -150,8 +147,7 @@ export type ProjectTemplateValidation =
   | { valid: false; violations: ProjectTemplateViolation[] };
 
 // ---------------------------------------------------------------------------
-// Materialization types (template -> PmWorkStore drafts). The materializing
-// function is host logic: `src/lib/project-dispatch.ts`.
+// Materialization types (template -> PmWorkStore drafts).
 // ---------------------------------------------------------------------------
 
 /** A materialized item = the `PmWorkStore` draft PLUS template provenance the
@@ -175,8 +171,7 @@ export type MaterializeOptions = {
 };
 
 // ---------------------------------------------------------------------------
-// Ready-item types. The ready predicate itself is host logic:
-// `src/lib/project-dispatch.ts`.
+// Ready-item types.
 // ---------------------------------------------------------------------------
 
 /**

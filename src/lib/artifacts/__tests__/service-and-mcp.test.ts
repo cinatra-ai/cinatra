@@ -14,8 +14,8 @@ import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 // /assets/media surface is purged. The single-write-path invariant test
 // asserts `artifact-creation.ts` is the SOLE writer entry point.
 const GENERIC_ARTIFACT_TYPE = "@cinatra-ai/artifact:object";
-const PACK_TYPE = "@cinatra-ai/pdf-artifact:document";
-const PACK_EXT = "@cinatra-ai/pdf-artifact";
+const PACK_TYPE = "@example/paged-file-artifact:document";
+const PACK_EXT = "@example/paged-file-artifact";
 
 /** Register a synthetic isArtifact PACK type so `artifactObjectTypeIds()`
  *  admits it (the A3 base-pack shape). registerAllObjectTypes is mocked no-op,
@@ -365,14 +365,6 @@ describe("Media route purge gate", () => {
       // (library-import-actions.ts) calls THIS module, not the writer
       // directly.
       "artifact-url-import.ts",
-      // Blog materializer — SERVICE-LAYER lib module that pushes
-      // agent-produced blog post-body bytes through
-      // createSemanticArtifact + assertSemanticType (same single-write-path
-      // invariants), one artifact per call. It is part of the canonical
-      // write path, not an alternate writer. The idea module keeps only its
-      // reader (cinatra#3034) and no longer writes at all; so does the image
-      // module, which keeps only its publish reader.
-      "blog-post-artifact-materializer.ts",
       // Declarative run-completion materializer (cinatra#923) — the
       // SERVICE-LAYER module that pushes EndNode-binding-declared outputs
       // through createSemanticArtifact under the idempotency ledger (the

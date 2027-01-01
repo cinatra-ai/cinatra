@@ -209,7 +209,7 @@ describe("cinatra#3007 — the review question precedes the terminal write", () 
 
   it("HELD: no terminal transition, no RUN_FINISHED — the run is waiting, not finished", async () => {
     materializeRunArtifactsSpy.mockResolvedValue([
-      { ok: true, outputId: "draft", nodeId: "end", extension: "@cinatra-ai/blog-post-artifact" },
+      { ok: true, outputId: "draft", nodeId: "end", extension: "@example/field-note-artifact" },
     ]);
     holdSpy.mockResolvedValue({ held: true, reason: "gate-undecided" });
 
@@ -223,7 +223,7 @@ describe("cinatra#3007 — the review question precedes the terminal write", () 
 
   it("HELD carries the terminal write the executor would have made — verdict + derivation", async () => {
     materializeRunArtifactsSpy.mockResolvedValue([
-      { ok: true, outputId: "draft", nodeId: "end", extension: "@cinatra-ai/blog-post-artifact" },
+      { ok: true, outputId: "draft", nodeId: "end", extension: "@example/field-note-artifact" },
     ]);
     holdSpy.mockResolvedValue({ held: true, reason: "gate-undecided" });
 
@@ -257,7 +257,7 @@ describe("cinatra#3007 — the review question precedes the terminal write", () 
         ok: false,
         outputId: "draft",
         nodeId: "end",
-        extension: "@cinatra-ai/blog-post-artifact",
+        extension: "@example/field-note-artifact",
         error: 'contentFrom output "content" did not resolve to a string',
       },
     ]);
@@ -330,7 +330,7 @@ describe("cinatra#3007 — the review question precedes the terminal write", () 
 
   it("a resume from pending_approval asks the same question, with its own fromStatus", async () => {
     materializeRunArtifactsSpy.mockResolvedValue([
-      { ok: true, outputId: "draft", nodeId: "end", extension: "@cinatra-ai/blog-post-artifact" },
+      { ok: true, outputId: "draft", nodeId: "end", extension: "@example/field-note-artifact" },
     ]);
     holdSpy.mockResolvedValue({ held: true, reason: "gate-undecided" });
 
@@ -799,7 +799,7 @@ describe("cinatra#3007 — the unrecordable-hold recovery leg", () => {
 
   it("the thrown sentinel carries the whole terminal write still owed", async () => {
     materializeRunArtifactsSpy.mockResolvedValue([
-      { ok: true, outputId: "draft", nodeId: "end", extension: "@cinatra-ai/blog-post-artifact" },
+      { ok: true, outputId: "draft", nodeId: "end", extension: "@example/field-note-artifact" },
     ]);
     holdSpy.mockResolvedValue({ held: true, reason: "hold-unpersisted" });
 
@@ -900,7 +900,7 @@ describe("cinatra#3007 — the carried recovery is bounded in UTF-8 bytes", () =
 
   it("a payload UNDER the cap rides untouched, byte for byte", async () => {
     materializeRunArtifactsSpy.mockResolvedValue([
-      { ok: true, outputId: "draft", nodeId: "end", extension: "@cinatra-ai/blog-post-artifact" },
+      { ok: true, outputId: "draft", nodeId: "end", extension: "@example/field-note-artifact" },
     ]);
 
     const err = (await run().catch((e: unknown) => e)) as ProducedReviewHoldUnpersistedError;

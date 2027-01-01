@@ -33,10 +33,6 @@ vi.mock("@/lib/auth", () => ({
   },
 }));
 
-vi.mock("@cinatra-ai/openai-connector", () => ({
-  isOpenAIConnectionReady: () => false,
-  getConfiguredOpenAIConnection: async () => undefined,
-}));
 vi.mock("@/lib/nango-system", () => ({
   getNangoStatus: () => ({ status: "connected" }),
 }));

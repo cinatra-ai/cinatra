@@ -125,7 +125,7 @@ describe("artifact_authoring_emit handler behavior", () => {
     // is discarded. The key assertion is that authorArtifact() receives
     // parentStepId: null regardless of what the input contained.
     await tool.handler({
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       content: "x",
       declaredMime: "text/markdown",
       title: "Smuggle Test",
@@ -150,7 +150,7 @@ describe("artifact_authoring_emit handler behavior", () => {
       authoringStepId: "aut_root",
     });
     await tool.handler({
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       content: "x",
       declaredMime: "text/markdown",
       title: "Run Provenance",
@@ -171,7 +171,7 @@ describe("artifact_authoring_emit handler behavior", () => {
       authoringStepId: "aut_root",
     });
     await tool.handler({
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       content: "x",
       declaredMime: "text/markdown",
       title: "Chat Direct",
@@ -187,11 +187,11 @@ describe("artifact_authoring_emit handler behavior", () => {
       ok: false,
       reason: "cycle",
       message: "cycle detected",
-      detail: "marketing-icp already in chain",
+      detail: "buyer-profile already in chain",
     });
     await expect(
       tool.handler({
-        extension: "@cinatra-ai/marketing-icp-artifact",
+        extension: "@example/buyer-profile-artifact",
         content: "x",
         declaredMime: "text/markdown",
         title: "X",
@@ -199,7 +199,7 @@ describe("artifact_authoring_emit handler behavior", () => {
     ).rejects.toMatchObject({
       message: "cycle detected",
       reason: "cycle",
-      detail: "marketing-icp already in chain",
+      detail: "buyer-profile already in chain",
     });
   });
 
@@ -215,7 +215,7 @@ describe("artifact_authoring_emit handler behavior", () => {
       authoringStepId: "aut_root",
     });
     const raw = await tool.handler({
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
       content: "x",
       declaredMime: "text/markdown",
       title: "X",
@@ -243,8 +243,8 @@ describe("artifact_extension_search handler", () => {
     const tool = findTool(tools, "artifact_extension_search");
     searchArtifactExtensionsMock.mockReturnValue([
       {
-        packageName: "@cinatra-ai/marketing-icp-artifact",
-        label: "marketing-icp",
+        packageName: "@example/buyer-profile-artifact",
+        label: "buyer-profile",
         acceptedMimes: ["text/markdown"],
         hasAuthoringSkill: true,
         score: 1.0,
@@ -275,17 +275,17 @@ describe("artifact_extension_get handler", () => {
     registerArtifactPrimitives(server as never);
     const tool = findTool(tools, "artifact_extension_get");
     getArtifactExtensionMock.mockReturnValue({
-      packageName: "@cinatra-ai/marketing-icp-artifact",
-      label: "marketing-icp",
+      packageName: "@example/buyer-profile-artifact",
+      label: "buyer-profile",
       acceptedMimes: ["text/markdown"],
       authoringSkillIds: [
-        "@cinatra-ai/marketing-icp-artifact:marketing-icp-author",
+        "@example/buyer-profile-artifact:buyer-profile-author",
       ],
       matcherSkillIds: [],
       agentDependencies: [],
     });
     const raw = await tool.handler({
-      extension: "@cinatra-ai/marketing-icp-artifact",
+      extension: "@example/buyer-profile-artifact",
     });
     const env = parseEnvelope(raw);
     expect(env.manifest).toBeDefined();
@@ -316,7 +316,7 @@ describe("artifact_authoring_chain_get handler", () => {
         authoringStepId: "aut_root",
         orgId: "org-a",
         parentStepId: null,
-        extension: "@cinatra-ai/marketing-icp-artifact",
+        extension: "@example/buyer-profile-artifact",
         depth: 0,
         runId: null,
         status: "committed",
@@ -376,7 +376,7 @@ describe("artifact_extension_search description", () => {
     expect(search).toBeDefined();
     expect(search!.description).not.toMatch(/e\.g\./);
     expect(search!.description).toContain(
-      "by intent words, matched against each extension's short label",
+      "by intent words, matched against the words of each extension's package name, without its scope",
     );
   });
 });

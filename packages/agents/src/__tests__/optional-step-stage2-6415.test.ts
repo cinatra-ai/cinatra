@@ -33,6 +33,7 @@ import {
   OPTIONAL_COULD_NOT_RUN_EXCEPTION,
   OPTIONAL_REPORTED_FAILURE_EXCEPTION,
   OPTIONAL_STEP_INNER_KINDS,
+  WAITING_STEP_ID_PREFIX,
   type OptionalStepToolReadings,
 } from "../validate-oas-runtime-invariants";
 
@@ -60,6 +61,23 @@ describe("cinatra#6415 — the host finds the declared step of a tolerated failu
   it("a call that could not run belongs to the innermost wrapper around it", () => {
     expect(findOptionalStepOfFailure(wrapped, "read_site", "could_not_run")).toEqual({ step: "read_site", wrapper: "cinatra_optional_read_site" });
     expect(findOptionalStepOfFailure(wrapped, "child_read", "could_not_run")).toEqual({ step: "child_read", wrapper: "cinatra_optional_child_read" });
+  });
+
+  it("cinatra#6469: the waiting step behind the wrapped AI step is not taken for the wrapped step", () => {
+    const flow = refsOf(wrapped).cinatra_optional_read_site!.flow as { nodes: Array<{ $component_ref: string }> };
+    expect(flow.nodes.map((n) => n.$component_ref)).toContain(`${WAITING_STEP_ID_PREFIX}read_site`);
+    expect(findOptionalStepOfFailure(wrapped, "read_site", "could_not_run")?.step).toBe("read_site");
+    expect(readFileSync(path.join(ROOT, "docker/wayflow/waiting_calls.py"), "utf8")).toContain(`WAITING_STEP_ID_PREFIX = "${WAITING_STEP_ID_PREFIX}"`);
+  });
+
+  // red-first-pin: a wrapper that holds a second step of the flow itself is not read
+  it("a wrapper that holds a second step of the flow itself is not read", () => {
+    for (const component_type of ["ApiNode", "InputMessageNode"]) {
+      const doc = copy(wrapped);
+      const flow = refsOf(doc).cinatra_optional_read_site!.flow as { nodes: unknown[] };
+      flow.nodes.push({ component_type, id: "second", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough" });
+      expect(findOptionalStepOfFailure(doc, "read_site", "could_not_run")).toBeNull();
+    }
   });
 
   it("a reported failure belongs to the innermost wrapper that declares it: the parent's, when the child does not", () => {
@@ -179,22 +197,17 @@ describe("cinatra#6415 — stage 1's review requirements for this stage", () => 
     expect(OPTIONAL_STEP_INNER_KINDS.has("PluginTemplateNode")).toBe(true);
   });
 
-  it("S4: the built-in web search is a read for an optional model step; the other built-in tools are not", async () => {
-    const withTools = (tools: string[]) => {
+  it("S4: an optional model step needs no tool list and ignores listed writes", async () => {
+    for (const tools of [undefined, [], ["web_search"], ["web_search", "objects_save"], ["sandbox_execution"]]) {
       const doc = copy(FIXTURE.authored);
-      ((refsOf(doc).read_site!.metadata as { cinatra: Record<string, unknown> }).cinatra).tools = tools;
-      return doc;
-    };
-    const judged = async (doc: Doc) => {
-      const res = checkOptionalSteps(doc, await readOptionalStepToolReadingsFor(doc));
-      return res.ok ? "ok" : res.error;
-    };
-    expect(await judged(withTools(["web_search"]))).toBe("ok");
-    for (const tool of ["shell", "container_skills", "sandbox_execution", "web_search_preview", "made_up_search"]) {
-      expect(await judged(withTools([tool])), tool).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "read_site" names a tool that core does not classify as a read/);
+      for (const step of [refsOf(doc).read_site!, refsOf(refsOf(doc)["child-6415"]!).child_read!]) {
+        const { cinatra } = step.metadata as { cinatra: Record<string, unknown> };
+        if (tools === undefined) delete cinatra.tools;
+        else cinatra.tools = tools;
+      }
+      const result = await compile(doc);
+      expect(result.ok, result.ok ? "" : result.error).toBe(true);
     }
-    // A write the inventory classifies stays a write beside the web search.
-    expect(await judged(withTools(["web_search", "objects_save"]))).toMatch(/^OPTIONAL_NOT_READ_ONLY: node "read_site" names a tool that core does not classify as a read/);
   });
 
   it("S4: a connector's tool that its registration declares a read step is a read; any other declaration is not", async () => {

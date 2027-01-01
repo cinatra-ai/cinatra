@@ -28,7 +28,7 @@ import {
 } from "@/lib/extension-signature";
 
 const REGISTRY = "https://registry.cinatra.ai";
-const PKG = "@cinatra-ai/google-appointment-schedules-connector";
+const PKG = "@example/booking-slots-connector";
 const VER = "0.1.1";
 const INTEGRITY = sriForBytes(Buffer.from("the-extension-tarball"));
 

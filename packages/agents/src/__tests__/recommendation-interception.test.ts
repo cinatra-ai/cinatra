@@ -206,4 +206,38 @@ describe("confirmRunSkillSelection (AC-6)", () => {
     })).toEqual({ ok: false, refusal: { reason: RUN_ALREADY_STARTED_REASON, staleSkillIds: [] } });
     expect(writeRunRejectedRecommendations).not.toHaveBeenCalled();
   });
+
+  it("stores the later revision when a step without a recorded offer is confirmed again", async () => {
+    const confirm = () =>
+      confirmRunSkillSelection({
+        runId: "run1",
+        agentId: "@x/a",
+        intent: { promptText: "write a blog" },
+        confirmedSkillIds: ["a"],
+      });
+    recommendSkillsForAgentTask.mockResolvedValue([ranked({ skillId: "a", skillRevisionId: "a@1" })]);
+    await confirm();
+    recommendSkillsForAgentTask.mockResolvedValue([ranked({ skillId: "a", skillRevisionId: "a@2" })]);
+    await confirm();
+    expect(replaceSelection).toHaveBeenLastCalledWith({
+      runId: "run1",
+      selections: [
+        { skillId: "a", skillRevisionId: "a@2", selectionSource: "recommended_confirmed" },
+      ],
+    });
+  });
+
+  it("refuses a confirmation without an offer once the run has started", async () => {
+    recommendSkillsForAgentTask.mockResolvedValue([ranked({ skillId: "a", skillRevisionId: "a@1" })]);
+    replaceSelection.mockReturnValue(false);
+    const out = await confirmRunSkillSelection({
+      runId: "run1",
+      agentId: "@x/a",
+      intent: { promptText: "write a blog" },
+      confirmedSkillIds: ["a"],
+    });
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.refusal.reason).toBe("run_already_started");
+  });
 });

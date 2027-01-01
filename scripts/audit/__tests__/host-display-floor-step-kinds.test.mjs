@@ -103,8 +103,13 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
 
   it("a removed kind passes: nothing has to be ratcheted", () => {
     reset();
-    edit(TABLE, '  "final-list-review": { renderer: SchemaOnlyFloorRenderer, credentialSafe: true, drawsOwnSubmit: true },\n', "");
-    edit(VALIDATOR, '  "final-list-review",\n', "");
+    edit(TABLE, `  "context-selector": {
+    renderer: ContextSelectorRenderer,
+    bareAliases: ["context-selector"],
+    credentialSafe: true,
+  },
+`, "");
+    edit(VALIDATOR, '  "context-selector",\n', "");
     expect(gate.checkStepKindGrowth(repo, base)).toEqual([]);
   });
 
@@ -174,11 +179,7 @@ describe("step kinds grow only against the base (cinatra#5298)", () => {
       `id-count :: ${SUBMIT} :: == #1`,
       `id-count :: ${SUBMIT} :: startsWith #1`,
       `id-case :: ${SUBMIT} :: !endsWith ":context-selector"`,
-      `id-case :: ${SUBMIT} :: endsWith ":scrape-schema-review"`,
-      `id-case :: ${SUBMIT} :: endsWith ":final-list-review"`,
       `id-count :: ${MID_RUN} :: == #1`,
-      `id-case :: ${MID_RUN} :: endsWith ":scrape-schema-review"`,
-      `id-case :: ${MID_RUN} :: endsWith ":final-list-review"`,
     ]);
     const baseItems = gate.stepKindItems((rel) => (FILES.includes(rel) ? git("show", `${base}:${rel}`) : null));
     expect([...baseItems].filter((x) => x.startsWith("id-"))).toEqual(items);

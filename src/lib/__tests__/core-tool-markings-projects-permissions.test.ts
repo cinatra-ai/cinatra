@@ -1,14 +1,13 @@
 /**
  * Core's own tools declare the five markings with these values (cinatra#6471, fourth
- * stage: projects, project runs, permissions and role grants).
+ * stage: projects, permissions and role grants).
  *
  * scripts/audit/tool-markings-gate.mjs checks that a tool declares the markings, not that
  * they are true. This file pins the value each tool was reviewed with, as the
  * registrations make them: a changed value, a missing `annotations` object or a new tool
  * of these registries fails until the table is changed with it.
  */
-// red-first-expect: to strictly equal
-// red-first-pin: a core tool's plan, and so its chat class, is the same with and without the markings
+// red-first-expect: expected undefined to be false
 import { describe, expect, it, vi } from "vitest";
 
 // Only the registrations are read, no handler is called: the sign-in modules, which need
@@ -17,7 +16,7 @@ vi.mock("@/lib/auth", () => ({ auth: { api: {} } }));
 vi.mock("@/lib/auth-session", () => ({ getAuthSession: vi.fn(), isPlatformAdmin: vi.fn() }));
 
 import { HOST_PRIMITIVE_OWNER_PACKAGE, HOST_PRIMITIVE_RELEASE_VERSION, planPrimitiveRegistration } from "@cinatra-ai/mcp-server/capability-plan";
-import { registerProjectSeamPrimitives } from "@/lib/project-seam-mcp";
+import { existsSync } from "node:fs";
 import { registerPermissionsPrimitives } from "../../../packages/permissions/src/mcp/registry";
 import { registerProjectsPrimitives } from "../../../packages/projects/src/mcp/registry";
 
@@ -70,11 +69,8 @@ describe("the markings of core's project, permission and role grant tools", () =
   });
 
   it("the project run tools, which reach the project management system outside this instance", () => {
-    expect(markingsOf(registerProjectSeamPrimitives)).toStrictEqual({
-      project_instantiate: writes("Set up a project from a template", "destructiveHint", "openWorldHint"),
-      project_tick_context: reads("Read a project's work items", true),
-      project_dispatch_worker: writes("Start a project worker agent", "destructiveHint", "openWorldHint"),
-    });
+    // The three project run tools left core with cinatra#6285.
+    expect(existsSync(new URL("../project-seam-mcp.ts", import.meta.url))).toStrictEqual(false);
   });
 
   it("the permission and role grant tools", () => {
@@ -90,19 +86,20 @@ describe("the markings of core's project, permission and role grant tools", () =
     });
   });
 
-  it("a core tool's plan, and so its chat class, is the same with and without the markings", () => {
+  it("a core tool's chat class and the rest of its plan, apart from onlyReads, are the same with and without the markings", () => {
     const all: Registered = {
       ...registrationsOf(registerProjectsPrimitives),
-      ...registrationsOf(registerProjectSeamPrimitives),
       ...registrationsOf(registerPermissionsPrimitives),
     };
-    expect(Object.keys(all)).toHaveLength(25);
+    expect(Object.keys(all)).toHaveLength(22);
     const host = { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION };
     for (const [name, config] of Object.entries(all)) {
       const { annotations: _markings, ...unmarked } = config;
-      expect(planPrimitiveRegistration({ name, config, order: 0, host }), name).toStrictEqual(
-        planPrimitiveRegistration({ name, config: unmarked, order: 0, host }),
-      );
+      // The marking's own answer (`onlyReads`, cinatra#6459) is no part of the chat class.
+      const { onlyReads: _reads, ...plan } = planPrimitiveRegistration({ name, config, order: 0, host });
+      const { onlyReads, ...unmarkedPlan } = planPrimitiveRegistration({ name, config: unmarked, order: 0, host });
+      expect(onlyReads, name).toBe(false);
+      expect(plan, name).toStrictEqual(unmarkedPlan);
     }
   });
 });

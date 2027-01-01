@@ -241,10 +241,11 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
       userId: "u-chat",
       orgId: "org-chat",
       platformRole: "member",
+      assistant: "assistant-1",
     });
 
     await expect(
-      dispatch({ name: "agent_run", args: { agent: "@cinatra-ai/blog-pipeline-agent" } }),
+      dispatch({ name: "agent_run", args: { agent: "@example/story-pipeline-agent" } }),
     ).resolves.toBe('{"runId":"run-1"}');
 
     expect(stub.recorded.map((r) => `${r.method} ${r.status}`)).toEqual([
@@ -262,6 +263,7 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
     const dispatch = createScriptedSelfMcpDispatch({
       widgetPrincipal: WIDGET_PRINCIPAL,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
     });
 
     await expect(
@@ -288,6 +290,7 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
       userId: "u-chat",
       orgId: null,
       platformRole: "member",
+      assistant: "assistant-1",
     });
     expect(
       verifyChatMcpActorToken({
@@ -306,6 +309,7 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
       userId: "u-chat",
       orgId: null,
       platformRole: "member",
+      assistant: "assistant-1",
     });
     expect(claimsOf(chat).aud).toBe(PUBLIC_MCP_URL);
     expect(claimsOf(chat).iss).toBe("https://pub.example/api/auth");
@@ -318,6 +322,7 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
       jti: "jti-1",
       parentJti: WIDGET_PRINCIPAL.parentTokenJti,
       turnRunId: TURN_RUN_ID,
+      assistant: "assistant-1",
     });
     expect(claimsOf(widget).aud).toBe(PUBLIC_MCP_URL);
     expect(claimsOf(widget).iss).toBe("https://pub.example/api/auth");
@@ -338,9 +343,10 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
         userId: "u-chat",
         orgId: "org-chat",
         platformRole: "member",
+        assistant: "assistant-1",
       });
       await expect(
-        dispatch({ name: "agent_run", args: { agent: "@cinatra-ai/blog-pipeline-agent" } }),
+        dispatch({ name: "agent_run", args: { agent: "@example/story-pipeline-agent" } }),
       ).resolves.toBe('{"runId":"run-2"}');
       expect(wireLog.statuses).toEqual([200, 200, 200]);
       expect(wireLog.fetched).toEqual([wire, wire, wire]);
@@ -352,6 +358,7 @@ describe("the scripted self-MCP dispatch with a stored MCP public base URL", () 
       const dispatch = createScriptedSelfMcpDispatch({
         widgetPrincipal: WIDGET_PRINCIPAL,
         turnRunId: TURN_RUN_ID,
+        assistant: "assistant-1",
       });
       await expect(
         dispatch({ name: "artifact_review_gates_list", args: {} }),

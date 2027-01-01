@@ -547,7 +547,7 @@ describe("a STAMPED registration may not claim the host owner", () => {
   const plan = (ownerPackage: string) =>
     planPrimitiveRegistration({
       name: hostDeclaredName,
-      config: claimingHostOwner(ownerPackage),
+      config: { ...claimingHostOwner(ownerPackage), annotations: { readOnlyHint: true } },
       order: 0,
       host: { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
     });
@@ -556,6 +556,7 @@ describe("a STAMPED registration may not claim the host owner", () => {
     const planned = plan(HOST_PRIMITIVE_OWNER_PACKAGE);
 
     expect(planned.identityFailure).toBe("host_owner_claimed");
+    expect(planned.onlyReads).toBe(false);
     expect(planned.ownerPackage).toBeNull();
     expect(planned.resolvedVersion).toBeNull();
     expect(planned.dispatchTarget).toBeNull();
@@ -595,4 +596,17 @@ describe("a STAMPED registration may not claim the host owner", () => {
     expect(planned.ownerPackage).toBe(HOST_PRIMITIVE_OWNER_PACKAGE);
     expect(planned.declaredClass).toBe(HOST_PRIMITIVE_DECLARATIONS[hostDeclaredName]);
   });
+});
+
+it("only a marked read that does not act outward qualifies for optional model steps", () => {
+  const reads = (config: unknown) => planPrimitiveRegistration({
+    name: "example_tool", config, order: 0,
+    host: { packageName: HOST_PRIMITIVE_OWNER_PACKAGE, version: HOST_PRIMITIVE_RELEASE_VERSION },
+  }).onlyReads;
+  const marked = { annotations: { readOnlyHint: true } };
+  expect(reads(marked)).toBe(true);
+  expect(reads({})).toBe(false);
+  expect(reads({ annotations: { readOnlyHint: false } })).toBe(false);
+  expect(reads({ get annotations() { throw new Error("unreadable"); } })).toBe(false);
+  expect(reads({ ...marked, outward: { subject: "example" } })).toBe(false);
 });

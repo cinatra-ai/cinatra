@@ -34,18 +34,7 @@ export type LlmUsageEvent = {
   effectiveProvider?: string | null;
 };
 
-export type ApolloUsageEvent = {
-  source: "apollo";
-  operation: string;
-  agentLabel: string | null;
-  requestCount: number;
-  resultCount: number;
-  creditsConsumed: number;
-  idempotencyKey: string;
-  occurredAt: string;
-};
-
-export type UsageEvent = LlmUsageEvent | ApolloUsageEvent;
+export type UsageEvent = LlmUsageEvent;
 
 export function emitUsageEvent(_event: UsageEvent): void {
   // no-op

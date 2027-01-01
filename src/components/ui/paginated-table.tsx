@@ -128,38 +128,33 @@ function PaginatedTable({
       {shouldPaginate ? (
         <div
           data-slot="table-pagination"
-          className="flex flex-col gap-2 border-t px-3 py-2 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between"
+          className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 border-t px-3 py-4 text-xs whitespace-nowrap sm:justify-end lg:gap-x-8"
         >
-          <span aria-live="polite">
-            {firstRow}–{lastRow} of {rowCount}
+          <span aria-live="polite" aria-atomic="true" className="leading-none text-muted-foreground">
+            {`${firstRow}–${lastRow} of ${rowCount}`}
           </span>
-          <div className="flex items-center gap-3">
-            <span>
-              Page {safePageIndex + 1} of {pageCount}
-            </span>
-            <Pagination className="mx-0 w-auto justify-end">
-              <PaginationContent>
-                <PaginationItem>
-                  <PaginationPrevious
-                    href={`#${tableId}`}
-                    aria-disabled={isFirstPage}
-                    tabIndex={isFirstPage ? -1 : undefined}
-                    className={cn(isFirstPage && "pointer-events-none opacity-50")}
-                    onClick={handlePrevious}
-                  />
-                </PaginationItem>
-                <PaginationItem>
-                  <PaginationNext
-                    href={`#${tableId}`}
-                    aria-disabled={isLastPage}
-                    tabIndex={isLastPage ? -1 : undefined}
-                    className={cn(isLastPage && "pointer-events-none opacity-50")}
-                    onClick={handleNext}
-                  />
-                </PaginationItem>
-              </PaginationContent>
-            </Pagination>
-          </div>
+          <Pagination className="mx-0 w-auto justify-end">
+            <PaginationContent>
+              <PaginationItem>
+                <PaginationPrevious
+                  href={`#${tableId}`}
+                  aria-disabled={isFirstPage}
+                  tabIndex={isFirstPage ? -1 : undefined}
+                  className={cn(isFirstPage && "pointer-events-none opacity-50")}
+                  onClick={handlePrevious}
+                />
+              </PaginationItem>
+              <PaginationItem>
+                <PaginationNext
+                  href={`#${tableId}`}
+                  aria-disabled={isLastPage}
+                  tabIndex={isLastPage ? -1 : undefined}
+                  className={cn(isLastPage && "pointer-events-none opacity-50")}
+                  onClick={handleNext}
+                />
+              </PaginationItem>
+            </PaginationContent>
+          </Pagination>
         </div>
       ) : null}
     </div>

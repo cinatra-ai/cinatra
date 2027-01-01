@@ -15,8 +15,7 @@
 //   - verdaccio  : `@<scope>/<pkg>` with the package published to
 //                  Cinatra's Verdaccio. PackageRef.version, when present,
 //                  pins the installed version; otherwise the registry's
-//                  dist-tag `latest` is used. Mandatory for vendored
-//                  bundles like `@anthropics/skills`.
+//                  dist-tag `latest` is used.
 //
 // Persisted-id shape locked here so install / update / uninstall / archive
 // / restore all converge on the same skill_packages row:

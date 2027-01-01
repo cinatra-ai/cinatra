@@ -4,7 +4,7 @@
  * "parser-permissive + resolver-tolerant" contract.
  *
  * The old `parseMentions` regex mis-lexed a `@vendor/slug` package reference
- * (e.g. `@cinatra-ai/contact-discovery-agent`) as a FLAT `@cinatra-ai` handle —
+ * (e.g. `@cinatra-ai/people-search-agent`) as a FLAT `@cinatra-ai` handle —
  * a false positive that resolved to no assistant and forced a resolver-layer
  * fall-through. The shared tokenizer now lexes scoped `@vendor/slug` as a
  * distinct SCOPED token, so:
@@ -26,21 +26,21 @@ describe("parseMentions — flat feed excludes scoped package references (AC#1 l
   it("emits NO flat mention for a lone `@vendor/slug` package reference", () => {
     // Was: `[{ handle: "cinatra-ai" }]` (the false positive). Now: `[]`.
     const mentions = parseMentions(
-      "Use the @cinatra-ai/contact-discovery-agent to discover contacts.",
+      "Use the @cinatra-ai/people-search-agent to discover contacts.",
     );
     expect(mentions).toEqual([]);
   });
 
   it("emits NO flat mention for multiple package references in one message", () => {
     const mentions = parseMentions(
-      "Run @cinatra-ai/apollo-prospecting-agent then @cinatra-ai/contact-discovery-agent.",
+      "Run @cinatra-ai/prospect-search-agent then @cinatra-ai/people-search-agent.",
     );
     expect(mentions).toEqual([]);
   });
 
   it("emits ONLY the real flat handle when a mention sits alongside a package reference", () => {
     const mentions = parseMentions(
-      "@cinatra please run @cinatra-ai/apollo-prospecting-agent on acme.com",
+      "@cinatra please run @cinatra-ai/prospect-search-agent on acme.com",
     );
     // The scoped ref no longer contaminates the flat feed — only `cinatra`.
     expect(mentions.map((m) => m.handle)).toEqual(["cinatra"]);
@@ -55,15 +55,15 @@ describe("parseMentions — flat feed excludes scoped package references (AC#1 l
 describe("tokenizeMentions — scoped vs flat lexing (AC#1)", () => {
   it("lexes `@vendor/slug` as ONE scoped token with vendor + slug + packageRef", () => {
     const tokens = tokenizeMentions(
-      "Use the @cinatra-ai/contact-discovery-agent to discover contacts.",
+      "Use the @cinatra-ai/people-search-agent to discover contacts.",
     );
     expect(tokens).toHaveLength(1);
     expect(tokens[0]).toMatchObject({
       kind: "scoped",
       vendor: "cinatra-ai",
-      slug: "contact-discovery-agent",
-      packageRef: "@cinatra-ai/contact-discovery-agent",
-      handle: "contact-discovery-agent",
+      slug: "people-search-agent",
+      packageRef: "@cinatra-ai/people-search-agent",
+      handle: "people-search-agent",
     });
     // Never a flat `cinatra-ai` alongside it.
     expect(tokens.filter((t) => t.kind === "flat")).toHaveLength(0);
@@ -71,11 +71,11 @@ describe("tokenizeMentions — scoped vs flat lexing (AC#1)", () => {
 
   it("distinguishes a flat handle from a scoped ref in the same message", () => {
     const tokens = tokenizeMentions(
-      "@cinatra please run @cinatra-ai/apollo-prospecting-agent",
+      "@cinatra please run @cinatra-ai/prospect-search-agent",
     );
     expect(tokens.map((t) => t.kind)).toEqual(["flat", "scoped"]);
     expect(tokens[0]).toMatchObject({ kind: "flat", handle: "cinatra" });
-    expect(tokens[1]).toMatchObject({ kind: "scoped", packageRef: "@cinatra-ai/apollo-prospecting-agent" });
+    expect(tokens[1]).toMatchObject({ kind: "scoped", packageRef: "@cinatra-ai/prospect-search-agent" });
   });
 
   it("preserves offsets/lengths for both kinds", () => {

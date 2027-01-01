@@ -11,26 +11,26 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const AGENT_JSON_PATH = "/agents/cinatra-ai/email-drafting-agent/cinatra/oas.json";
+const AGENT_JSON_PATH = "/agents/example/letter-draft-agent/cinatra/oas.json";
 
 const OAS_CONTENT = JSON.stringify({
   agentspec_version: "26.1.0",
   component_type: "Flow",
   name: "Email Drafting Agent",
-  metadata: { cinatra: { packageName: "@cinatra-ai/email-drafting-agent" } },
+  metadata: { cinatra: { packageName: "@example/letter-draft-agent" } },
 });
 
 // Canonical sibling package.json — carries a typed `cinatra.produces` entry
 // (extension + objectTypeId, the shape a binding-bearing agent declares).
 const PKG_CONTENT = JSON.stringify({
-  name: "@cinatra-ai/email-drafting-agent",
+  name: "@example/letter-draft-agent",
   version: "0.1.4",
   description: "drafts emails",
   license: "Apache-2.0",
   cinatra: {
     type: "flow",
-    agentDependencies: { "@cinatra-ai/email-artifacts": "^0.1.0" },
-    produces: [{ extension: "@cinatra-ai/email-artifacts", objectTypeId: "@cinatra-ai/email:body" }],
+    agentDependencies: { "@example/letter-artifacts": "^0.1.0" },
+    produces: [{ extension: "@example/letter-artifacts", objectTypeId: "@cinatra-ai/email:body" }],
   },
 });
 
@@ -107,11 +107,11 @@ describe("ensureAgentPackageFromGitFile — carries cinatra.produces through the
     // produces must survive verbatim — this is the byte the compiler's binding
     // parity check reads (absent ⇒ every binding fail-closes).
     expect(pkgInZip.cinatra?.produces).toEqual([
-      { extension: "@cinatra-ai/email-artifacts", objectTypeId: "@cinatra-ai/email:body" },
+      { extension: "@example/letter-artifacts", objectTypeId: "@cinatra-ai/email:body" },
     ]);
     // The already-carried contract fields are untouched.
     expect(pkgInZip.cinatra?.type).toBe("flow");
-    expect(pkgInZip.cinatra?.agentDependencies).toEqual({ "@cinatra-ai/email-artifacts": "^0.1.0" });
+    expect(pkgInZip.cinatra?.agentDependencies).toEqual({ "@example/letter-artifacts": "^0.1.0" });
   });
 
   // cinatra#6986: a list that is dropped here would reach the import as "no license entry".

@@ -5,8 +5,7 @@
  *  - a missing credential is a clean refusal, not a throw;
  *  - a 409 separation-of-duties error is classified as a readable business
  *    refusal (not a transient failure);
- *  - a successful approve enqueues the shared catalog reconcile AND invalidates
- *    the marketplace count cache;
+ *  - a successful approve invalidates the marketplace count cache and starts no job;
  *  - withdraw + vendor-application approve/reject route to the right client call.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,8 +33,9 @@ vi.mock("@/lib/marketplace-credentials", () => ({
     throw new Error("VENDOR_CREDENTIALS_MISSING");
   }),
 }));
-vi.mock("@/app/configuration/marketplace/submissions/catalog-sync-enqueue", () => ({
-  enqueueCatalogSyncForApprovedSubmission: h.enqueue,
+vi.mock("@/lib/background-jobs", () => ({
+  BACKGROUND_JOB_NAMES: {},
+  enqueueBackgroundJob: h.enqueue,
 }));
 vi.mock("@cinatra-ai/marketplace-mcp-client/http-client", () => ({
   createHttpMarketplaceMcpClient: vi.fn(() => ({
@@ -108,7 +108,7 @@ describe("decideMarketplaceSubmission", () => {
     expect(h.approve).not.toHaveBeenCalled();
   });
 
-  it("approve → ok, enqueues the shared catalog reconcile, invalidates counts", async () => {
+  it("approve → ok, starts no job (cinatra#8007), invalidates counts", async () => {
     h.adminToken = "admin";
     // Prime the count cache so we can prove the decision clears it.
     const loader = vi.fn().mockResolvedValue(4);
@@ -117,7 +117,7 @@ describe("decideMarketplaceSubmission", () => {
     const r = await decideMarketplaceSubmission({ rowId: "s1", action: "approve" }, admin);
     expect(r).toEqual({ ok: true });
     expect(h.approve).toHaveBeenCalledWith({ submission_id: "s1" });
-    expect(h.enqueue).toHaveBeenCalledTimes(1);
+    expect(h.enqueue).not.toHaveBeenCalled();
 
     // Cache was invalidated → the loader runs again on the next read.
     await cachedMarketplaceCount("marketplace-submission-moderation:inbox", loader);
@@ -132,7 +132,6 @@ describe("decideMarketplaceSubmission", () => {
     const r = await decideMarketplaceSubmission({ rowId: "s1", action: "approve" }, admin);
     expect(r).toMatchObject({ ok: false, kind: "refused", httpStatus: 409 });
     expect(r.ok === false && r.message.toLowerCase()).toContain("someone else must review");
-    expect(h.enqueue).not.toHaveBeenCalled(); // no reconcile on a refused approve
   });
 
   it("invalidates the count cache even on a refusal (a 404/409 means remote state changed)", async () => {

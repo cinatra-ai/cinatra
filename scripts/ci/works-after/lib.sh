@@ -60,8 +60,9 @@ wa_matrix_pin() {
 wa_wait_pg() {
   # wa_wait_pg <container> <user> <retries>
   local c="$1" u="$2" n="${3:-30}" _
+  # Use TCP because the temporary setup server listens only on the Unix socket.
   for _ in $(seq 1 "$n"); do
-    if docker exec "$c" pg_isready -U "$u" -q 2>/dev/null; then return 0; fi
+    if docker exec "$c" pg_isready -h 127.0.0.1 -U "$u" -q 2>/dev/null; then return 0; fi
     sleep 2
   done
   return 1

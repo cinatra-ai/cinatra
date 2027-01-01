@@ -66,10 +66,10 @@ vi.mock("@/lib/execution/resolve-run-environment-sources", () => ({
   resolveRunEnvironmentSources: async () => ({}),
 }));
 
-const AGENT_PKG = "@cinatra-ai/web-scrape-agent";
-const AGENT_SLUG = "web-scrape-agent";
-const OWNER_PKG = "@cinatra-ai/list-curation-skill";
-const ASSIGNED = `${OWNER_PKG}:list-curation`;
+const AGENT_PKG = "@example/page-scrape-agent";
+const AGENT_SLUG = "page-scrape-agent";
+const OWNER_PKG = "@example/list-keeping-skill";
+const ASSIGNED = `${OWNER_PKG}:list-keeping`;
 const OTHER_PKG = "@cinatra-ai/asset-blog";
 const AUTO_ONLY = `${OTHER_PKG}:generate-blog-ideas`;
 /** Extra assigned / automatically-matched skills for the cap-pressure arm. */
@@ -131,7 +131,7 @@ vi.mock("@/lib/database", async () => {
 
 vi.mock("@cinatra-ai/agents/store", () => ({
   readInstalledAgentTemplates: vi.fn(async () => [
-    { packageName: AGENT_PKG, name: "Web Scrape", description: "" },
+    { packageName: AGENT_PKG, name: "Page Scrape", description: "" },
   ]),
 }));
 
@@ -373,14 +373,14 @@ beforeEach(async () => {
     { packageId: AGENT_PKG, id: AGENT_SLUG, identifier: AGENT_SLUG, packageSlug: AGENT_SLUG },
   ];
   catalogSkills = [
-    skillRow(ASSIGNED, OWNER_PKG, "list-curation"),
+    skillRow(ASSIGNED, OWNER_PKG, "list-keeping"),
     ...ASSIGNED_EXTRA.map((id) => skillRow(id, OWNER_PKG, id.split(":")[1]!)),
     skillRow(AUTO_ONLY, OTHER_PKG, "generate-blog-ideas"),
     ...AUTO_EXTRA.map((id) => skillRow(id, OTHER_PKG, id.split(":")[1]!)),
   ];
   scanned = [
-    descriptorRow(OWNER_PKG, "list-curation-skill", [
-      "list-curation",
+    descriptorRow(OWNER_PKG, "list-keeping-skill", [
+      "list-keeping",
       ...ASSIGNED_EXTRA.map((id) => id.split(":")[1]!),
     ]),
     descriptorRow(OTHER_PKG, "asset-blog", [

@@ -64,7 +64,7 @@ If `sourcePath` is recorded but the file has been deleted, `skills.installed.get
 
 ### Slug derivation gotcha
 
-`upsertSkill` derives `skillSlug` from `skillId` by stripping the computed `packageId` prefix (`custom:<packageSlug>:`). If the stored `skillId` uses a different namespace (e.g. `@cinatra-ai/agent-builder:…` instead of `custom:agent-builder:…`), the prefix length mismatch produces a wrong slug and a garbled disk path. The function guards against this by falling back to stripping any `@scope/name:` prefix when the skillId doesn't start with the expected `packageId:` prefix. If you observe a skill directory with an unexpected `r:` or similar prefix, re-upsert the skill via `skills_installed_upsert` MCP tool after restarting the server — the fixed derivation will write to the correct path and update `sourcePath` in the catalog.
+`upsertSkill` derives `skillSlug` from `skillId` by stripping the computed `packageId` prefix (`custom:<packageSlug>:`). If the stored `skillId` uses a different namespace (e.g. `@cinatra-ai/agent-builder:…` instead of `custom:agent-builder:…`), the prefix length mismatch produces a wrong slug and a garbled disk path. The function guards against this by falling back to stripping any `@scope/name:` prefix when the skillId doesn't start with the expected `packageId:` prefix. If you observe a skill directory with an unexpected `r:` or similar prefix, register the skill again under its id: that derives the path anew and updates `sourcePath` in the catalog. An edit via the `skills_installed_upsert` MCP tool keeps the stored path of a skill in the skill store.
 
 > Note: the `@cinatra-ai/agent-builder:` prefix shown above is the **legacy renderer-ID format** intentionally preserved because changing it would require a DB migration of `agent_templates.payload`. The literal string lives on in stored skill records — leave it untouched in code and docs that document the on-disk / DB shape.
 
@@ -89,7 +89,7 @@ The path is validated to be within the configured skills data directory before r
 - **Full scoped npm name** — e.g. `"@cinatra-ai/email-outreach-agent"` (the value stored in `agentRunHitlPrompts.agentId` and used by `readNonExcludedAgentIdsForRun`)
 - **Slug only** — e.g. `"email-outreach"` (the SKILL.md frontmatter `identifier` value)
 
-The catalog lookup (in `personal-skills.ts`) performs a two-pass find: it first tries an exact match against `entry.id`, then falls back to matching the npm suffix (the part after `/`). This means you do **not** need to slugify the package name before passing it to the function — either format resolves correctly. The same two-pass fallback is used by `getAssignedSkillIdsForAgent`.
+The catalog lookup (in `personal-skills.ts`) performs a two-pass find: it first tries an exact match against `entry.id`, then falls back to matching the npm suffix (the part after `/`). This means you do **not** need to slugify the package name before passing it to the function — either format resolves correctly. `getAssignedSkillIdsForAgent` differs: it matches a package's own `level=agent` skills by the full package name only, and reads a person's assignments under both names only when one installed agent has the short id.
 
 ## Skill matcher — canonical agent reader
 
@@ -156,7 +156,7 @@ extensionRegistry.register(createSkillExtensionHandler());
 
 | Method | Calls |
 |--------|-------|
-| `install(ref, actor)` | `installSkillPackageFromGitHub(ref.packageName)` → `matchAgentsToSkills()` |
+| `install(ref, actor)` | `installSkillPackageFromRepository(ref.packageName)` → `matchAgentsToSkills()` |
 | `update(ref, actor)` | Same as install (upsert semantics — no separate path needed) |
 | `uninstall(ref, actor)` | `uninstallSkillPackage("github:<packageName>")` → `rebuildSkillsCatalog()` (the rebuilt catalog drops the removed package's skills, so the canonical `skill_matches` projection served by `readAgentSkillMatches()` filters its matches out on the next read — no separate match-store cleanup) |
 

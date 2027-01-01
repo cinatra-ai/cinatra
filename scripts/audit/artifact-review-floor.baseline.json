@@ -7,12 +7,5 @@
       "mime": "text/html",
       "reason": "The Drupal page pointer. It is drawn as the generic floor by design and is never a review target: a Drupal page under review is its page snapshot, drawn by the page display. The pack declares a connector-reference form resolving to text/html and ships no renderer for the pointer."
     }
-  ],
-  "renames": [
-    {
-      "from": "@cinatra-ai/drupal:node",
-      "to": "@cinatra-ai/drupal-artifacts:node-pointer",
-      "reason": "The Drupal pack moved its pointer type from the host-registered @cinatra-ai/drupal:node into its own namespace. Same pack, same connector-reference text/html form, same floor; one entry out, one in."
-    }
   ]
 }

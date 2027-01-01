@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import {
   Card,
   CardContent,
@@ -10,6 +9,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "lucide-react";
+import { AppRouteLink } from "../lifecycle-card-runtime";
 import type { RendererMode } from "../field-renderer-registry";
 
 type CardListHint = {
@@ -59,16 +59,15 @@ export function CardListRenderer({ hint, mode = "view" }: { hint: CardListHint; 
               {item.viewUrl ? (
                 <CardContent>
                   <Button asChild variant="link" size="sm" className="px-0">
-                    <Link
+                    <AppRouteLink
                       href={item.viewUrl}
-                      target={isExternal ? "_blank" : undefined}
-                      rel={isExternal ? "noopener noreferrer" : undefined}
+                      {...(isExternal ? { target: "_blank", rel: "noopener noreferrer" } : {})}
                     >
                       View
                       {isExternal ? (
                         <ExternalLink className="ml-1 h-3.5 w-3.5" />
                       ) : null}
-                    </Link>
+                    </AppRouteLink>
                   </Button>
                 </CardContent>
               ) : null}

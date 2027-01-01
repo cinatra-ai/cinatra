@@ -6,7 +6,8 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertDescription } from "@/components/ui/alert";
+import { StatusAlert } from "@/components/status-alert";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -235,18 +236,18 @@ export function AgentDecisionActions({
           {scopeLoading ? (
             <p className="text-sm text-muted-foreground">Loading access options…</p>
           ) : scopeLoadFailed || !scopeCtx ? (
-            <Alert variant="destructive">
+            <StatusAlert tone="destructive">
               <AlertDescription>
                 Could not load the access options. Close and try again.
               </AlertDescription>
-            </Alert>
+            </StatusAlert>
           ) : noInstallableScope ? (
-            <Alert variant="destructive">
+            <StatusAlert tone="destructive">
               <AlertDescription>
                 You need org admin, team admin, or project ownership to grant access
                 to this agent.
               </AlertDescription>
-            </Alert>
+            </StatusAlert>
           ) : (
             <div className="flex flex-col gap-3">
               <Label htmlFor={`approve-scope-picker-${rowId}`}>
@@ -269,9 +270,9 @@ export function AgentDecisionActions({
                 Targets you cannot grant are disabled.
               </p>
               {!state.ok && state.error ? (
-                <Alert variant="destructive">
+                <StatusAlert tone="destructive">
                   <AlertDescription>{state.error}</AlertDescription>
-                </Alert>
+                </StatusAlert>
               ) : null}
             </div>
           )}

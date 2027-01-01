@@ -21,7 +21,7 @@ const isActorTeamMemberForChat = vi.fn();
 const loadChatThreadForActorAccess = vi.fn();
 const upsertChatThreadInDatabase = vi.fn();
 const readChatThreadsFromDatabase = vi.fn();
-const listAssistantThreadIdsWithDurableContent = vi.fn();
+const listAssistantThreadSummariesForAdmin = vi.fn();
 const listAssistantThreadSummariesForOwnerInOrg = vi.fn();
 const getAssistantThread = vi.fn();
 const reconstructThreadPayload = vi.fn();
@@ -39,13 +39,15 @@ vi.mock("@/lib/database", () => ({
   upsertChatThreadInDatabase: (...a: unknown[]) => upsertChatThreadInDatabase(...a),
   readChatThreadsFromDatabase: () => readChatThreadsFromDatabase(),
 }));
-// PR2 CUTOVER (cinatra#1037): the list handler now intersects the legacy
-// visibility axes with the structured durable-content gate, so this seam must be
-// stubbed alongside the legacy read.
+vi.mock("@/lib/assistant-thread-snapshot", () => ({
+  listAssistantThreadSummariesForAdmin: async (...a: unknown[]) => listAssistantThreadSummariesForAdmin(...a),
+  listAssistantThreadSummariesForOwnerInOrg: async (...a: unknown[]) =>
+    listAssistantThreadSummariesForOwnerInOrg(...a),
+}));
+// The synchronous store lists nothing: the list comes from the awaited reads (cinatra#9008).
 vi.mock("@/lib/assistant-thread-store", () => ({
-  listAssistantThreadIdsWithDurableContent: () => listAssistantThreadIdsWithDurableContent(),
-  listAssistantThreadSummariesForOwnerInOrg: (o: string, u: string) =>
-    listAssistantThreadSummariesForOwnerInOrg(o, u),
+  listAssistantThreadIdsWithDurableContent: () => [],
+  listAssistantThreadSummariesForOwnerInOrg: () => [],
   getAssistantThread: (id: string) => getAssistantThread(id),
   reconstructThreadPayload: (...a: unknown[]) => reconstructThreadPayload(...a),
 }));
@@ -53,9 +55,6 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
   loadChatThreadForActorAccess: (i: unknown) => loadChatThreadForActorAccess(i),
-}));
-vi.mock("@/lib/chat-thread-access", () => ({
-  evaluateChatThreadAccess: () => true,
 }));
 
 import { GET, POST } from "../route";
@@ -151,13 +150,13 @@ describe("POST /api/assistants/threads (save)", () => {
     expect(upsertChatThreadInDatabase).not.toHaveBeenCalled();
   });
 
-  it("lets a platform admin save another user's thread (owner preserved)", async () => {
+  it("403s a platform admin on another user's personal thread (no write)", async () => {
     getAuthSession.mockResolvedValue(sessionFor("admin-1", "org-1"));
     isPlatformAdmin.mockReturnValue(true);
     readChatThreadOwnershipById.mockReturnValue({ ownerUserId: "user-other", teamId: null });
     const res = await POST(saveReq({ id: "t1", title: "edit" }));
-    expect(res.status).toBe(200);
-    expect(persistedThread().ownerUserId).toBe("user-other");
+    expect(res.status).toBe(403);
+    expect(upsertChatThreadInDatabase).not.toHaveBeenCalled();
   });
 
   it("passes the auth-derived org as both pin-sync and assistant-mirror anchor", async () => {
@@ -209,26 +208,24 @@ describe("GET /api/assistants/threads (list) — #134 org-scoped listing contrac
     expect(res.status).toBe(200);
     const list = (await res.json()) as Array<{ id: string }>;
     expect(list.map((t) => t.id)).toEqual(["mine-old"]);
-    expect(listAssistantThreadSummariesForOwnerInOrg).toHaveBeenCalledWith("org-1", "user-self");
+    expect(listAssistantThreadSummariesForOwnerInOrg).toHaveBeenCalledWith("org-1", "user-self", 200, { forOwner: true });
   });
 
-  it("a platform admin bypasses org scope and sees ownerless legacy rows (quarantine visibility), newest first", async () => {
+  it("a platform admin's list bypasses the org scope and comes back newest first", async () => {
     getAuthSession.mockResolvedValue(sessionFor("admin-1", "org-1"));
     isPlatformAdmin.mockReturnValue(true);
-    // Admin path enumerates the durable-content threads and resolves ownership
-    // from the structured mirror row via getAssistantThread.
-    listAssistantThreadIdsWithDurableContent.mockReturnValue(new Set(["mine-otherorg", "legacy", "team"]));
-    const rows: Record<string, Record<string, unknown>> = {
-      "mine-otherorg": { id: "mine-otherorg", title: "E", createdAt: "2026-01-05", updatedAt: "2026-01-05", ownerUserId: "admin-1", teamId: null },
-      "legacy": { id: "legacy", title: "D", createdAt: "2026-01-02", updatedAt: "2026-01-02", ownerUserId: null, teamId: null },
-      "team": { id: "team", title: "C", createdAt: "2026-01-04", updatedAt: "2026-01-04", ownerUserId: null, teamId: "team-1" },
-    };
-    getAssistantThread.mockImplementation((id: string) => rows[id] ?? null);
+    // Which rows are an administrator's is the query's own rule, compared on a real
+    // database in personal-chat-reads-7807.integration.test.ts.
+    listAssistantThreadSummariesForAdmin.mockReturnValue([
+      { id: "legacy", title: "D", createdAt: "2026-01-02", updatedAt: "2026-01-02", ownerUserId: null, teamId: null },
+      { id: "mine-otherorg", title: "E", createdAt: "2026-01-05", updatedAt: "2026-01-05", ownerUserId: "admin-1", teamId: null },
+    ]);
     const res = await GET();
     expect(res.status).toBe(200);
     const list = (await res.json()) as Array<{ id: string }>;
-    // team still hidden (team panel); own + ownerless-legacy shown, newest first.
     expect(list.map((t) => t.id)).toEqual(["mine-otherorg", "legacy"]);
+    expect(listAssistantThreadSummariesForAdmin).toHaveBeenCalledExactlyOnceWith("admin-1");
+    expect(listAssistantThreadSummariesForOwnerInOrg).not.toHaveBeenCalled();
   });
 
   it("PR2 CUTOVER: a pre-cutover thread with no durable content is excluded (the store op's content gate)", async () => {

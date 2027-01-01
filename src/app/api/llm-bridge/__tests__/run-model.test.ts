@@ -50,7 +50,11 @@ vi.mock("@cinatra-ai/skills", () => ({
   resolveDeclaredSkillEdgeForExtensionDir: async () => null,
   getCustomSkillForCurrentUserAndAgent: async () => null,
 }));
-vi.mock("@cinatra-ai/agents/llm-provider-policy", () => ({ canProviderSatisfyCapability: (provider: string, _capability: string) => provider !== "one" }));
+const DECLARED: Record<string, string[]> = { one: ["one-large", "one-small"], two: ["two-large", "two-small"] };
+vi.mock("@cinatra-ai/agents/llm-provider-policy", () => ({
+  allowedModelIdsFor: (provider: string) => DECLARED[provider],
+  canProviderSatisfyCapability: (provider: string, _capability: string) => provider !== "one",
+}));
 vi.mock("@cinatra-ai/agents", async () => {
   const { z } = await import("zod");
   return {
@@ -204,7 +208,8 @@ describe("the model of a run (cinatra#6978)", () => {
 
   it.each([
     ["a preferred model", { cinatra_llm: { preferredProvider: "two", preferredModel: "fixed" } }, "fixed"],
-    ["model_id", { model_id: "gpt-4o" }, "gpt-4o"],
+    ["model_id, the first declared", { model_id: "one-large" }, "one-large"],
+    ["model_id, the last declared", { model_id: "one-small" }, "one-small"],
   ])("is not asked for by a text call that names its own with %s", async (_name, body, model) => {
     expect((await call(body)).status).toBe(200);
     expect(sent().model).toBe(model);
@@ -215,12 +220,27 @@ describe("the model of a run (cinatra#6978)", () => {
   it.each([
     ["a preferred model", media({ preferredModel: "fixed" }), "fixed"],
     // The media road does not send model_id, as before.
-    ["model_id", { ...media(), model_id: "gpt-4o" }, undefined],
+    ["model_id, the first declared", { ...media(), model_id: "two-large" }, undefined],
+    ["model_id, the last declared", { ...media(), model_id: "two-small" }, undefined],
   ])("is not asked for by a media call that names its own with %s", async (_name, body, model) => {
     expect((await call(body)).status).toBe(200);
     expect(generate.mock.calls.at(-1)![0].model).toBe(model);
     expect(store.readRunModel).not.toHaveBeenCalled();
     expect(store.keepRunModel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a model that no provider declares", { model_id: "undeclared" }],
+    ["a model of another provider than the one that answers", { model_id: "two-large" }],
+    ["a model of the default when another provider answers", { ...media(), model_id: "one-large" }],
+    ["a model when the answering provider declares none", { cinatra_llm: { preferredProvider: "three" }, model_id: "one-large" }],
+  ])("a call that names %s gets 400 and reaches no model", async (_name, body) => {
+    expect(await call(body)).toEqual({
+      status: 400,
+      body: { error: "Unknown model_id", code: "UNKNOWN_MODEL_ID", model_id: body.model_id },
+    });
+    expect(llm.runTask).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
   });
 
   it("is not asked for by a call without a run", async () => {

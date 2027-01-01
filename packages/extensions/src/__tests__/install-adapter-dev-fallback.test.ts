@@ -35,10 +35,10 @@ const NO_PRIVATE_DEST_FIXTURE = {
 };
 
 const PRIVATE_ORIGIN: ExtensionOrigin = {
-  packageName: "@cinatra-ai/web-scrape-agent",
+  packageName: "@example/page-scrape-agent",
   version: "0.1.4",
   destinationId: null as unknown as string,
-  scope: "@cinatra-ai",
+  scope: "@example",
   visibility: "private",
   registryUrl: LOCAL_VERDACCIO_URL,
 };
@@ -104,12 +104,12 @@ describe("resolveInstallEnvironment — dev-only local Verdaccio fallback", () =
     setupDevFallbackMocks();
     const { resolveInstallEnvironment } = await import("@cinatra-ai/extensions/destination-resolver");
 
-    const env = await resolveInstallEnvironment("@cinatra-ai/web-scrape-agent");
+    const env = await resolveInstallEnvironment("@example/page-scrape-agent");
 
     expect(env.routingMode).toBe("scope-based");
     expect(env.registryUrl).toBe(LOCAL_VERDACCIO_URL);
-    // Topology A: routes by the package's OWN scope (@cinatra-ai), not the config scope.
-    expect(env.args).toContain(`--@cinatra-ai:registry=${LOCAL_VERDACCIO_URL}`);
+    // Topology A: routes by the package's OWN scope (@example), not the config scope.
+    expect(env.args).toContain(`--@example:registry=${LOCAL_VERDACCIO_URL}`);
     expect(env.args.some((a) => a.startsWith(`--//${LOCAL_VERDACCIO_HOST}/:_authToken=`))).toBe(true);
     expect(env.args).toHaveLength(2);
   });
@@ -121,7 +121,7 @@ describe("resolveInstallEnvironment — dev-only local Verdaccio fallback", () =
       "@cinatra-ai/extensions/destination-resolver"
     );
 
-    await expect(resolveInstallEnvironment("@cinatra-ai/web-scrape-agent")).rejects.toBeInstanceOf(
+    await expect(resolveInstallEnvironment("@example/page-scrape-agent")).rejects.toBeInstanceOf(
       PublishDestinationNotConfiguredError,
     );
   });
@@ -132,7 +132,7 @@ describe("resolveInstallEnvironment — dev-only local Verdaccio fallback", () =
       "@cinatra-ai/extensions/destination-resolver"
     );
 
-    await expect(resolveInstallEnvironment("@cinatra-ai/web-scrape-agent")).rejects.toBeInstanceOf(
+    await expect(resolveInstallEnvironment("@example/page-scrape-agent")).rejects.toBeInstanceOf(
       PublishDestinationNotConfiguredError,
     );
   });
