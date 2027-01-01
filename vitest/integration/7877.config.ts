@@ -20,7 +20,7 @@ export default defineConfig({
     environment: "node",
     testTimeout: 120_000,
     hookTimeout: 120_000,
-    include: ["src/lib/__tests__/outside-answer-save.integration.test.ts", "src/lib/__tests__/outside-answer-audience.integration.test.ts"],
+    include: ["src/lib/__tests__/outside-answer-save.integration.test.ts", "src/lib/__tests__/outside-answer-audience.integration.test.ts", "src/lib/__tests__/chat-own-assistant-first-save.integration.test.ts"],
     env: { CINATRA_DB_INTEGRATION_TESTS: "1" },
   },
 });
