@@ -198,6 +198,18 @@ describe("confirmRunSkillSelection (AC-6)", () => {
     expect(writeRunRejectedRecommendations).not.toHaveBeenCalled();
   });
 
+  it("refuses a confirmation without an offer when a kept skill does not resolve", async () => {
+    // The second kept skill is not scored: it is gone, or its assignment was not read.
+    recommendSkillsForAgentTask.mockResolvedValue([ranked({ skillId: "a" })]);
+    expect(
+      await confirmRunSkillSelection({
+        runId: "run1", agentId: "@test/notes", intent: { promptText: "" }, confirmedSkillIds: ["a", "b"],
+      }),
+    ).toEqual({ ok: false, refusal: { reason: OFFERED_SET_STALE_REASON, staleSkillIds: ["b"] } });
+    expect(replaceSelection).not.toHaveBeenCalled();
+    expect(writeRunRejectedRecommendations).not.toHaveBeenCalled();
+  });
+
   it("refuses a late confirm without recording rejections", async () => {
     recommendSkillsForAgentTask.mockResolvedValue([ranked()]);
     replaceSelection.mockReturnValue(false);

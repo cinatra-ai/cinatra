@@ -460,7 +460,7 @@ export async function confirmRunSkillSelection(
  * THE NO-OFFERED-SET PATH, for a hold that has no recorded offer: one parked
  * before the offer was recorded, or one whose draw could not record it. It
  * scores at confirm time, resolves the reader's ids against that result and
- * refuses if no confirmed skill remains.
+ * refuses unless every confirmed skill resolves.
  */
 async function confirmWithoutOfferedSet(
   input: ConfirmRunSkillSelectionInput,
@@ -476,10 +476,14 @@ async function confirmWithoutOfferedSet(
     forcedRevisions: input.forcedRevisions,
     adjustedSkillIds: input.adjustedSkillIds,
   });
-  if (selection.length === 0) {
+  // This replaces the whole choice, so a confirmed skill that does not resolve,
+  // gone or not read, refuses the confirm: it would otherwise drop out unseen.
+  const resolved = new Set(selection.map((s) => s.skillId));
+  const unresolved = input.confirmedSkillIds.filter((id) => !resolved.has(id));
+  if (unresolved.length > 0) {
     return {
       ok: false,
-      refusal: { reason: OFFERED_SET_STALE_REASON, staleSkillIds: input.confirmedSkillIds },
+      refusal: { reason: OFFERED_SET_STALE_REASON, staleSkillIds: unresolved },
     };
   }
   if (!replaceRunSelectedSkillRevisionsBeforeStart({ runId: input.runId, selections: selection })) {
