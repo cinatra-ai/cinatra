@@ -1576,3 +1576,35 @@ describe("the vendor's terms and privacy addresses of the public detail", () => 
     });
   });
 });
+
+describe("the address of a vendor's own license text in the public detail", () => {
+  async function licenseUrlOf(wire: Record<string, unknown>) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ name: "@vendor/x", ...wire }), { status: 200 })),
+    );
+    try {
+      const out = await fetchPublicMarketplaceExtensionDetail({ packageName: "@vendor/x" }, { baseUrl: "https://mk.test" });
+      return out.licenseUrl;
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+
+  it.each(["license_url", "licenseUrl"])("gives the https address sent as %s", async (key) => {
+    const address = "https://vendor.example/license?v=2#text";
+    expect(await licenseUrlOf({ [key]: address })).toBe(address);
+  });
+
+  it.each([
+    ["an answer without the field", {}],
+    ["null", { license_url: null }],
+    ["an http address", { license_url: "http://vendor.example/license" }],
+    ["a script", { license_url: "javascript:alert(1)" }],
+    ["a user and password", { license_url: "https://user:secret@example.com/license" }],
+    ["a relative address", { license_url: "/license" }],
+    ["a number", { license_url: 7 }],
+  ])("gives no address for %s", async (_case, wire) => {
+    expect(await licenseUrlOf(wire)).toBeNull();
+  });
+});
