@@ -4,6 +4,9 @@ import { Header, Pax, createSync } from "tar";
 import { describe, expect, it } from "vitest";
 import { findUnevenPart } from "@/lib/extension-materialization-plan-executor";
 
+// Before the change the module has no such export.
+// red-first-expect: findUnevenPart) is not a function
+
 const BLOCK = 512;
 const zeros = (blocks: number) => Buffer.alloc(blocks * BLOCK);
 type Change = [at: number, text: string];
