@@ -11,7 +11,7 @@
         "issue": "cinatra#7909"
       },
       "reason": "The test card's list row carries the address and the subject of the test email, and the email connector's send takes both from a list row over that input; without the row core refuses the call.",
-      "pr": 9228
+      "pr": 9229
     },
     {
       "list": "flows",
@@ -23,7 +23,7 @@
         "issue": "cinatra#7909"
       },
       "reason": "The test card's list row carries the address and the subject of the test email, and the email connector's send takes both from a list row over that input; without the row core refuses the call.",
-      "pr": 9228
+      "pr": 9229
     }
   ]
 }
