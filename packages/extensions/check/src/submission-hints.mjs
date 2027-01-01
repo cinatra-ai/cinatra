@@ -33,7 +33,6 @@ function namedNowhere(files, asked) {
 
 /** The hints over the files of a package, as `{ path, bytes }`. Every text in them is a name that this check knows. */
 export function submissionHints(entries) {
-  // Where a path stands twice, the last one is the file that is installed.
   const files = new Map(entries.map(({ path, bytes }) => [path, bytes]));
   const declared = JSON.parse(Buffer.from(files.get("package.json")).toString("utf8")).cinatra?.requestedHostPorts;
   // Each known port once, in the order of the SDK's list, not in that of the manifest.

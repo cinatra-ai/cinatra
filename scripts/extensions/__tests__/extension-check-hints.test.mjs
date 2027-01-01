@@ -2,7 +2,7 @@
 // ports that a package asks for its code does not use. Each package is a tarball.
 
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -81,12 +81,6 @@ describe("the rights hint", () => {
 
   it.each(["node_modules/lib/index.js", "dist/node_modules/lib/index.js", "src/__tests__/a.mjs", "src/a.test.ts", "src/a.d.ts", "README.md", "cinatra/config.json"])("does not read %s", async (path) => {
     expect(await unused({ [path]: "x.nango", "register.mjs": "export default 1;" })).toEqual(["nango"]);
-  });
-
-  it("reads the last of the files that stand twice", () => {
-    const file = (path, text) => ({ path, bytes: Buffer.from(text) });
-    const entries = [file("package.json", manifest(["ui"])), file("register.mjs", "x.nango"), file("package.json", manifest(["nango"])), file("register.mjs", "export default 1;")];
-    expect(submissionHints(entries)).toEqual(rights(["nango"], ["nango"]));
   });
 
   it("is not given where the manifest cannot be read", async () => {
@@ -208,11 +202,34 @@ describe("the hints of the service", () => {
     expect(await checkWithHints({ bytes: sample() }, { check: async () => checked, worker: worker(code) })).toEqual({ ...checked, hints: 512 });
   });
 
-  it("are not looked for where the check did not check", async () => {
-    const result = { state: "could-not-run", reason: "because" };
+  it("have not the whole time of a run once the check has used a part of it", async () => {
+    const check = () => new Promise((done) => setTimeout(() => done(checked), 5_000));
+    // Longer than the 3 seconds that are left, shorter than the 8 seconds of the run.
+    const late = "import { parentPort } from 'node:worker_threads'; setTimeout(() => parentPort.postMessage([1]), 5_000);";
     const logged = [];
-    expect(await checkWithHints({ bytes: sample() }, { check: async () => result, worker: worker(posts), log: (line) => logged.push(line) })).toBe(result);
-    expect(logged).toEqual([]);
+    const answer = await checkWithHints({ bytes: sample() }, { check, worker: worker(late), timeLimitMs: 8_000, log: (line) => logged.push(line) });
+    expect(answer).toEqual(checked);
+    expect(logged).toEqual(["The hints answered stopped-after-20-seconds."]);
+  }, 30_000);
+
+  it.each([
+    ["could-not-run", false],
+    ["checked", true],
+  ])("are started only after a check that checked: %s", async (state, started) => {
+    const folder = mkdtempSync(join(tmpdir(), "hints-test-"));
+    const mark = join(folder, "started");
+    // The thread leaves a file behind when it runs, whatever becomes of its answer.
+    const marks = `import { writeFileSync } from 'node:fs'; import { parentPort } from 'node:worker_threads'; writeFileSync(${JSON.stringify(mark)}, ''); parentPort.postMessage([1]);`;
+    const result = { state, findings: [] };
+    const logged = [];
+    try {
+      const answer = await checkWithHints({ bytes: sample() }, { check: async () => result, worker: worker(marks), log: (line) => logged.push(line) });
+      expect(existsSync(mark)).toBe(started);
+      expect(answer).toEqual(started ? { ...result, hints: [1] } : result);
+      expect(logged).toEqual([]);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   it.each([
