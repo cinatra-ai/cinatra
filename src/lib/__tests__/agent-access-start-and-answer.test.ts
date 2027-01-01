@@ -152,7 +152,8 @@ vi.mock("../../../packages/agents/src/db", async () => {
       values: (row: Row) => {
         let inserted: Row | undefined;
         return answer(() => {
-          if (!inserted) rowsOf(t).push((inserted = { createdAt: new Date(0), authPolicy: null, ...row }));
+          // `pauseGeneration`: the column's own default, for a run; the answer to a wait names that number (cinatra#6469).
+          if (!inserted) rowsOf(t).push((inserted = { createdAt: new Date(0), authPolicy: null, pauseGeneration: 0, ...row }));
           return [{ ...inserted }];
         });
       },

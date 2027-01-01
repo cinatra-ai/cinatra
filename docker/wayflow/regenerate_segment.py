@@ -22,7 +22,8 @@ runtime then:
    artifactNode, noteInput)): a start node ``cinatra_segment_start``, the two
    nodes verbatim, an end node ``cinatra_segment_end`` exposing the filing
    node's outputs. Control: start -> step -> artifactNode -> end (start -> node
-   -> end when step equals artifactNode). Data: every step -> artifactNode edge
+   -> end when step equals artifactNode); the waiting step the loader put behind
+   an AI step (cinatra#6469) stays directly behind it. Data: every step -> artifactNode edge
    verbatim; (step, noteInput) from the start output ``cinatra_seg_note``; a
    platform port (``cinatra_run_id``, ``agent_run_id``) from the start output of
    the same name; every other input port of the two nodes from
@@ -65,6 +66,8 @@ import hmac
 import json
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+from waiting_calls import WAITING_STEP_ID_PREFIX
 
 REGENERATE_SEGMENT_METADATA_KEY = "cinatra_regenerate_segment"
 SEGMENT_RECEIPT_METADATA_KEY = "cinatra_segment_receipt"
@@ -336,6 +339,8 @@ def derive_regenerate_segment(
 
     all_ids: List[str] = []
     _collect_ids(composed_doc, all_ids)
+    # The loader gives each waiting step an id no component has, but a step's data may name the same.
+    all_ids = [found for found in all_ids if not found.startswith(WAITING_STEP_ID_PREFIX)]
     if len(all_ids) != len(set(all_ids)):
         raise _invalid("an id appears twice in the mounted document")
     id_set = set(all_ids)
@@ -464,13 +469,15 @@ def derive_regenerate_segment(
     for desc in outputs:
         data_edges.append(_data_edge(next_id(), artifact_node, desc["title"], SEGMENT_END_ID, desc["title"]))
 
-    chain = [SEGMENT_START_ID] + seg_nodes + [SEGMENT_END_ID]
+    # cinatra#6469: an AI step keeps the waiting step the loader placed behind it.
+    steps = [n for node in seg_nodes for n in (node, WAITING_STEP_ID_PREFIX + node) if n in components]
+    chain = [SEGMENT_START_ID] + steps + [SEGMENT_END_ID]
     control_edges = [_control_edge(next_id(), a, b) for a, b in zip(chain, chain[1:])]
 
     seg_refs: Dict[str, Any] = {SEGMENT_START_ID: seg_start, SEGMENT_END_ID: seg_end}
-    for node in seg_nodes:
+    for node in steps:
         seg_refs[node] = copy.deepcopy(components[node])
-    for ref_id, comp in _closure([components[n] for n in seg_nodes], refs).items():
+    for ref_id, comp in _closure([components[n] for n in steps], refs).items():
         if ref_id not in seg_refs:
             seg_refs[ref_id] = copy.deepcopy(comp)
 

@@ -481,6 +481,22 @@ describe("installExtensionWithDependencies — #1039 Option B committed dedupe-u
     expect(h.rowScopedUninstalls).toContain("@cinatra-ai/dep-a");
   });
 
+  // An installation refuses a member before its first lasting step (cinatra#7013: also one that was not read to the end).
+  // red-first-pin: leaves every version that was installed before when a member is refused: the update of a shared package
+  // red-first-pin: leaves every version that was installed before when a member is refused: a second version beside the first
+  // red-first-pin: leaves every version that was installed before when a member is refused: the update of the root
+  it.each([
+    ["the update of a shared package", [member("@cinatra-ai/dep-a"), member("@cinatra-ai/shared", { action: "update" }), member(ROOT)], "@cinatra-ai/shared"],
+    ["a second version beside the first", [member("@cinatra-ai/dep-a"), member("@cinatra-ai/shared", { action: "install-side-by-side" }), member(ROOT)], "@cinatra-ai/shared"],
+    ["the update of the root", [member("@cinatra-ai/dep-a"), member(ROOT, { action: "update" })], ROOT],
+  ] as Array<[string, PlannedMember[], string]>)("leaves every version that was installed before when a member is refused: %s", async (_what, plan, refused) => {
+    const h = makeHarness({ preInstalled: ["@cinatra-ai/shared", ROOT], plan, installFail: refused });
+    const attempt = installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps);
+    expect(await attempt.then(() => "it installed", (error: unknown) => (error as Error).message)).toContain(refused);
+    expect(h.allRowIds()).toEqual(h.preExistingRowIds);
+    expect(h.rowScopedUninstalls).toEqual(["@cinatra-ai/dep-a"]);
+  });
+
   it("the boot sweeper leaves a committed update member untouched (preState.present)", async () => {
     // A stale batch whose shared-dep update reached 'installed' must NOT be
     // uninstalled by the sweeper — it is a pre-existing (preState.present)
@@ -2646,5 +2662,18 @@ describe("decideMemberCompensation (cinatra#2415)", () => {
       kind: "refuse",
       reason: "no-durable-provenance",
     });
+  });
+});
+
+describe("the answer of a batch", () => {
+  // red-first-expect: to not have property "checks"
+  it.each([
+    ["alone", [member(ROOT)]],
+    ["with a dependency", [member("@cinatra-ai/needed"), member(ROOT)]],
+  ])("says what was installed and nothing of the extension check: a package %s", async (_what, plan) => {
+    const h = makeHarness({ plan });
+    const result = await installExtensionWithDependencies({ packageName: ROOT, version: "1.0.0", actor }, h.deps);
+    expect(result.installed).toHaveLength(plan.length);
+    expect(result).not.toHaveProperty("checks");
   });
 });

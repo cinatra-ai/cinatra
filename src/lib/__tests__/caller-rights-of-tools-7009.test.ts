@@ -1,3 +1,4 @@
+// red-first-expect: Cannot destructure property
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mcpRequestContextStorage, type McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 import { registerExtensionsPrimitives } from "../../../packages/extensions/src/mcp/registry";
@@ -184,7 +185,6 @@ async function projectActor(frame: McpRequestContext) {
   return mocks.access.mock.calls[0]![1];
 }
 
-// red-first-expect: to match object
 it.each(["token", "chat"])("uses the %s caller's grants", async (mode) => {
   const actor = await projectActor({
     ...member,

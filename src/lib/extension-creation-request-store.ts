@@ -2,6 +2,8 @@ import "server-only";
 
 import { randomUUID, createHash } from "node:crypto";
 import { getPooledDb } from "@/lib/db/pooled";
+import { writeSubmission, type SubmissionLimitRefusal } from "@/lib/extension-submission-limits";
+import type { SubmissionKind } from "@/lib/submission-kinds";
 
 // ---------------------------------------------------------------------------
 // extension_creation_request store (cinatra#6304).
@@ -21,7 +23,8 @@ const TABLE = `"${schemaName.replaceAll('"', '""')}"."extension_creation_request
 
 const pool = () => getPooledDb({ name: "extension-creation-request-store" });
 
-export type ExtensionCreationRequestKind = "artifact" | "skill";
+/** Every kind of a submission but the agent, which has its own store. */
+export type ExtensionCreationRequestKind = Exclude<SubmissionKind, "agent">;
 export type ExtensionCreationRequestStatus = "proposed" | "approved" | "rejected" | "published";
 
 /** One file of a proposed package: a package-relative POSIX path and its text. */
@@ -95,37 +98,8 @@ export function computeFilesHash(files: ProposedFile[]): string {
 }
 
 /**
- * The most open (`proposed`) proposals of one kind: per author and per
- * organization. The write that opens a proposal (create, or the edit that
- * reopens a rejected one) checks both in the same statement.
- */
-export type OpenProposalLimits = { perAuthor: number; perOrganization: number };
-
-/** How many proposals of this kind are open (`proposed`) in the organization, or of one author there. */
-export async function countOpenExtensionCreationRequests(input: {
-  orgId: string;
-  kind: ExtensionCreationRequestKind;
-  authorId?: string;
-}): Promise<number> {
-  const values: unknown[] = [input.orgId, input.kind];
-  let author = "";
-  if (input.authorId) {
-    values.push(input.authorId);
-    author = " AND author_id = $3";
-  }
-  const { rows } = await pool().query<{ count: string | number }>(
-    `SELECT count(*) AS count FROM ${TABLE} WHERE org_id = $1 AND kind = $2${author} AND status = 'proposed'`,
-    values,
-  );
-  return Number(rows[0]?.count ?? 0);
-}
-
-/**
- * Store a new proposal, unless the author or the organization already has the
- * most open proposals of this kind: then nothing is written and the answer is
- * null. The count and the insert are one statement; two calls that run at the
- * very same moment can each pass it, so the bound can be passed by the calls
- * that overlap, never more.
+ * Store a new proposal, counted in the same transaction (cinatra#8895): the
+ * answer is the limit when one is reached, and nothing is written.
  */
 export async function createExtensionCreationRequest(input: {
   orgId: string;
@@ -135,29 +109,26 @@ export async function createExtensionCreationRequest(input: {
   packageVersion: string;
   files: ProposedFile[];
   reviewReport?: unknown;
-  limits: OpenProposalLimits;
-}): Promise<ExtensionCreationRequestRow | null> {
-  const { rows } = await pool().query<Row>(
-    `INSERT INTO ${TABLE} (id, org_id, author_id, kind, package_name, package_version, status, files, snapshot_hash, review_report)
-SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, 'proposed', $7::jsonb, $8::text, $9::jsonb
-WHERE (SELECT count(*) FROM ${TABLE} WHERE org_id = $2 AND kind = $4 AND author_id = $3 AND status = 'proposed') < $10
-  AND (SELECT count(*) FROM ${TABLE} WHERE org_id = $2 AND kind = $4 AND status = 'proposed') < $11
+}): Promise<ExtensionCreationRequestRow | SubmissionLimitRefusal> {
+  return writeSubmission(input, async (tx) => {
+    const { rows } = await tx.query(
+      `INSERT INTO ${TABLE} (id, org_id, author_id, kind, package_name, package_version, status, files, snapshot_hash, review_report)
+VALUES ($1, $2, $3, $4, $5, $6, 'proposed', $7, $8, $9)
 RETURNING *`,
-    [
-      randomUUID(),
-      input.orgId,
-      input.authorId,
-      input.kind,
-      input.packageName,
-      input.packageVersion,
-      JSON.stringify(input.files),
-      computeFilesHash(input.files),
-      input.reviewReport === undefined ? null : JSON.stringify(input.reviewReport),
-      input.limits.perAuthor,
-      input.limits.perOrganization,
-    ],
-  );
-  return rows[0] ? toRecord(rows[0]) : null;
+      [
+        randomUUID(),
+        input.orgId,
+        input.authorId,
+        input.kind,
+        input.packageName,
+        input.packageVersion,
+        JSON.stringify(input.files),
+        computeFilesHash(input.files),
+        input.reviewReport === undefined ? null : JSON.stringify(input.reviewReport),
+      ],
+    );
+    return toRecord(rows[0] as Row);
+  });
 }
 
 export async function readExtensionCreationRequestById(
@@ -211,9 +182,8 @@ export async function listExtensionCreationRequests(input: {
 /**
  * The author replaces the files of a REJECTED proposal; it goes back to
  * `proposed` with a fresh hash and its decision fields cleared. Returns null
- * when no rejected row of this author, organization and kind has that id, or
- * when reopening it would pass the open limits (the caller reads the row and
- * counts first to name the reason).
+ * when no rejected row of this author, organization and kind has that id, and
+ * the limit when one is reached (cinatra#8895).
  */
 export async function editRejectedExtensionCreationRequest(input: {
   id: string;
@@ -224,29 +194,64 @@ export async function editRejectedExtensionCreationRequest(input: {
   packageVersion: string;
   files: ProposedFile[];
   reviewReport?: unknown;
-  limits: OpenProposalLimits;
-}): Promise<ExtensionCreationRequestRow | null> {
-  const { rows } = await pool().query<Row>(
-    `UPDATE ${TABLE}
+}): Promise<ExtensionCreationRequestRow | SubmissionLimitRefusal | null> {
+  return writeSubmission(input, async (tx) => {
+    const { rows } = await tx.query(
+      `UPDATE ${TABLE}
 SET files = $5, snapshot_hash = $6, package_name = $7, package_version = $8, review_report = $9,
     status = 'proposed', decided_by = NULL, decided_at = NULL, rejection_reason = NULL, updated_at = now()
 WHERE id = $1 AND org_id = $2 AND kind = $3 AND author_id = $4 AND status = 'rejected'
-  AND (SELECT count(*) FROM ${TABLE} WHERE org_id = $2 AND kind = $3 AND author_id = $4 AND status = 'proposed') < $10
-  AND (SELECT count(*) FROM ${TABLE} WHERE org_id = $2 AND kind = $3 AND status = 'proposed') < $11
 RETURNING *`,
-    [
-      input.id,
-      input.orgId,
-      input.kind,
-      input.authorId,
-      JSON.stringify(input.files),
-      computeFilesHash(input.files),
-      input.packageName,
-      input.packageVersion,
-      input.reviewReport === undefined ? null : JSON.stringify(input.reviewReport),
-      input.limits.perAuthor,
-      input.limits.perOrganization,
-    ],
+      [
+        input.id,
+        input.orgId,
+        input.kind,
+        input.authorId,
+        JSON.stringify(input.files),
+        computeFilesHash(input.files),
+        input.packageName,
+        input.packageVersion,
+        input.reviewReport === undefined ? null : JSON.stringify(input.reviewReport),
+      ],
+    );
+    return rows[0] ? toRecord(rows[0] as Row) : null;
+  });
+}
+
+/** Turn a package slug / scoped name into a human label as a LAST-RESORT
+ *  fallback — strip a leading `@scope/`, split hyphen/underscore separators, and
+ *  Title Case. Never returns the raw scoped package identifier. */
+function humanizePackageSlug(raw: string): string {
+  const bare = raw
+    .replace(/^@[^/]+\//, "")
+    .replace(/[-_]+/g, " ")
+    .trim();
+  if (!bare) return raw;
+  return bare.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+/**
+ * The name a person reads for a submission, of any kind: the name of its flow
+ * (an agent has one), then the display name its manifest states, then its
+ * package slug in words — never the raw package name.
+ */
+export function submissionDisplayName(input: {
+  oas?: unknown;
+  packageJson?: unknown;
+  packageSlug: string;
+}): string {
+  const oas = input.oas as { name?: unknown; info?: { title?: unknown } | null } | null | undefined;
+  const manifest = input.packageJson as
+    | { displayName?: unknown; cinatra?: { displayName?: unknown } | null }
+    | null
+    | undefined;
+  return (
+    text(oas?.name) ||
+    text(oas?.info?.title) ||
+    text(manifest?.cinatra?.displayName) ||
+    text(manifest?.displayName) ||
+    humanizePackageSlug(input.packageSlug)
   );
-  return rows[0] ? toRecord(rows[0]) : null;
 }

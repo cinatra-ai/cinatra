@@ -481,6 +481,17 @@ if [ "$DECLARED_REQUIRED" != "$DB_REQUIRED" ]; then
 fi
 echo "    required anchors == declared required set ($(printf '%s\n' "$DB_REQUIRED" | wc -l | tr -d ' ') packages)"
 
+# cinatra#7013: a package is read in a thread at its installation, and without that thread every
+# installation is refused. The build puts it in the server only where the source starts it in
+# the one form it follows; in another form the build passes and the thread does not load.
+echo "==> assertion: the image holds the built thread that reads a package at its installation"
+docker exec "$APP" node -e '
+  const names = require("fs").readdirSync("/app/.next/server", { recursive: true });
+  const found = names.filter((name) => name.includes("[worker thread]") && name.includes("extension-install-check-worker"));
+  if (found.length === 0) { console.error("no built thread of the installation check"); process.exit(1); }
+' || fail "the image does not hold the thread of the installation check."
+echo "    installation check thread OK"
+
 # ── 6b. Boot-log assertion: loader line present, fatal markers absent ────────
 APP_LOGS=$(docker logs "$APP" 2>&1)
 if ! grep -q '\[boot\] StaticBundleLoader:' <<<"$APP_LOGS"; then

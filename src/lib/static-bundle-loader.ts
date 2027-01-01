@@ -392,6 +392,12 @@ export async function reactivateBundledFallbackInProcess(
     if (!record) {
       return { ok: false as const, reason: "this package does not ship in the image" };
     }
+    // cinatra#7137: the built-in version is served again, so its category is asked first.
+    const { builtInCategoryProblem } = await import("@cinatra-ai/extensions/dependency-closure");
+    const taken = await builtInCategoryProblem(packageName).catch(
+      (err) => `its category could not be checked (${err instanceof Error ? err.message : String(err)})`,
+    );
+    if (taken) return { ok: false as const, reason: taken };
     if (typeof record.serverEntry !== "string" || record.serverEntry.length === 0) {
       // Nothing to register: a metadata-only bundled record is served from the
       // manifest, so archiving the override already restored it.

@@ -76,7 +76,9 @@ const dbMock = vi.hoisted(() => {
       }),
     };
   };
-  return { state, baseTx: { update, execute: async () => ({ rows: [] }) } };
+  // cinatra#6469: the write reads the run again under its lock; the run waits where the approval was read for.
+  const select = () => ({ from: () => ({ where: () => ({ for: async () => [{ id: "locked-row", status: "pending_approval", a2aTaskId: null, pauseGeneration: 1 }] }) }) });
+  return { state, baseTx: { select, update, execute: async () => ({ rows: [] }) } };
 });
 // cinatra#2485 C: the install-scope run gate reads the agent_runs /
 // agent_templates rows straight from the DB (no live Postgres in this suite).
@@ -120,12 +122,16 @@ const storeMock = vi.hoisted(() => ({
   // (sendTask), not a TypeError from a missing mock.
   writeHitlPrompt: vi.fn(async () => undefined),
 }));
-vi.mock("../store", () => storeMock);
+vi.mock("../store", () => ({
+  ...storeMock,
+  readAgentRunById: async (id: string) => { const run = await storeMock.readAgentRunById(id); return run && { pauseGeneration: 1, ...run }; },
+}));
 
 // wayflow path mocks. The sourceType guard runs BEFORE resolveWayflowUrl /
 // sendTask, so these are stubbed only to avoid bare-import failures in tests
 // that do reach the wayflow branch.
-vi.mock("../wayflow-url", () => ({
+vi.mock("../wayflow-url", async (orig) => ({
+  ...(await orig<typeof import("../wayflow-url")>()),
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
 }));

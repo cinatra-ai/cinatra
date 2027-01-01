@@ -319,7 +319,7 @@ describe("cinatra#3007 — an unrecordable hold inside the gate delivery sweep",
     holdSpy.mockResolvedValue({ held: false, reason: "no-review" });
     await recoverProducedReviewHold({
       runId: "run-1",
-      run: { orgId: "org-1", status: "pending_approval" },
+      run: { orgId: "org-1", status: "pending_approval", a2aTaskId: "task-1" },
       recovery: data.producedReviewHold as never,
       authority: AUTHORITY,
       park: data.producedReviewHoldPark as number,
@@ -374,7 +374,7 @@ describe("cinatra#3007 — an unrecordable hold inside the gate delivery sweep",
 
     // The SAME leg runs twice — a lock lost and reclaimed, a redelivery. Both
     // raises carry the chain and the ordinal, so both address one queue record.
-    const run = { orgId: "org-1", status: "pending_approval" as const };
+    const run = { orgId: "org-1", status: "pending_approval" as const, a2aTaskId: "task-1" };
     await recoverProducedReviewHold({
       runId: "run-1",
       run,
@@ -465,7 +465,7 @@ describe("cinatra#3007 — an unrecordable hold inside the gate delivery sweep",
 
     const err = (await recoverProducedReviewHold({
       runId: "run-1",
-      run: { orgId: "org-1", status: "pending_approval" },
+      run: { orgId: "org-1", status: "pending_approval", a2aTaskId: "task-1" },
       recovery: data.producedReviewHold as never,
       authority: AUTHORITY,
       park: MAX_PRODUCED_REVIEW_HOLD_PARKS,

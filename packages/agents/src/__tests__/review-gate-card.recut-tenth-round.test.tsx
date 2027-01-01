@@ -40,9 +40,6 @@ const VIEW = { viewType: "artifact_review_gate" as const, schemaVersion: 1, ref:
 
 const PENDING: LifecycleCardState = { state: "pending", canDecide: true, canComment: true };
 
-/** The palette class the app writes on a document root for each scheme. */
-const ROOT_CLASS = { light: "cinatra", dark: "dark" } as const;
-
 /** The floor the frame holds while the island document has reported nothing. */
 const ISLAND_MIN_HEIGHT = 380;
 
@@ -77,7 +74,7 @@ function mockResolve(targetHeaders: LifecycleTargetHeader[]): void {
 }
 
 function paintHost(scheme: "light" | "dark"): void {
-  document.documentElement.className = ROOT_CLASS[scheme];
+  document.documentElement.setAttribute("data-mode", scheme);
 }
 
 async function settle(): Promise<void> {
@@ -138,7 +135,7 @@ async function islandReports(frame: HTMLIFrameElement, height: number): Promise<
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  document.documentElement.className = "";
+  document.documentElement.removeAttribute("data-mode");
 });
 
 // ---------------------------------------------------------------------------

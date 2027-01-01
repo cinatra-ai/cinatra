@@ -101,7 +101,11 @@ vi.mock("../db", async () => {
   };
   const select = () => ({
     from: () => ({
-      where: async () => (shared.runRow ? [{ status: shared.runRow.status }] : []),
+      where: () => {
+        const rows = shared.runRow ? [{ status: shared.runRow.status }] : [];
+        // `limit`: the read of the review mark, which this run does not carry (cinatra#6469).
+        return Object.assign(Promise.resolve(rows), { limit: async () => rows });
+      },
     }),
   });
   const begin = () => {
@@ -140,7 +144,8 @@ vi.mock("../db", async () => {
 // fenced transaction before it may terminalize anything. Mocked here so this
 // suite controls the ANSWER rather than the store behind it: what is pinned is
 // what the finalizer does with each answer.
-vi.mock("../run-produced-review-hold", () => ({
+vi.mock("../run-produced-review-hold", async (orig) => ({
+  ...(await orig<typeof import("../run-produced-review-hold")>()),
   hasUnresolvedProducedReview: shared.hasUnresolvedProducedReview,
 }));
 

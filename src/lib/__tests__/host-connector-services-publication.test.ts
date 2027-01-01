@@ -381,14 +381,19 @@ import {
   resolveCapabilityProviders,
   snapshotCapabilityProviders,
 } from "@/lib/extension-capabilities-registry";
+import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
 
-// The owning connector package names — in TEST code only (the coupling gates
-// exempt tests); production core derives them from the connectors-catalog
-// (see @/lib/connector-client-providers).
-const WORDPRESS_CONNECTOR_PKG = "@cinatra-ai/wordpress-mcp-connector";
-const DRUPAL_CONNECTOR_PKG = "@cinatra-ai/drupal-mcp-connector";
-const LINKEDIN_CONNECTOR_PKG = "@cinatra-ai/linkedin-connector";
-const YOUTUBE_CONNECTOR_PKG = "@cinatra-ai/youtube-connector";
+// The owning connector package names, read from the connectors-catalog by slug as
+// production core reads them (see @/lib/connector-client-providers).
+function ownerOf(slug: string): string {
+  const owner = getConnectorDescriptorBySlug(slug)?.packageId;
+  if (!owner) throw new Error(`the connectors-catalog holds no connector "${slug}"`);
+  return owner;
+}
+const WORDPRESS_CONNECTOR_PKG = ownerOf("wordpress-mcp-connector");
+const DRUPAL_CONNECTOR_PKG = ownerOf("drupal-mcp-connector");
+const LINKEDIN_CONNECTOR_PKG = ownerOf("linkedin-connector");
+const YOUTUBE_CONNECTOR_PKG = ownerOf("youtube-connector");
 
 /** Register the fake CONNECTOR-owned relocated clients the host publication
  * delegates to (cinatra#975 Wave 3) under their owning package names. */
@@ -836,7 +841,7 @@ describe("per-user/per-instance write authority service (cinatra#409)", () => {
     // exercise the RUNTIME guard against an off-union string.
     const selectAny = authority.selectForConnector as (kind: string) => unknown;
     expect(() => selectAny("@attacker/evil")).toThrow();
-    expect(() => selectAny("@cinatra-ai/wordpress-mcp-connector")).toThrow();
+    expect(() => selectAny(WORDPRESS_CONNECTOR_PKG)).toThrow(/unsupported_connector_kind/);
   });
 });
 
@@ -2053,10 +2058,10 @@ describe("google OAuth configuration presence through the host context (cinatra#
     delete seen.hasPresenceMember;
   });
 
-  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.27.0 and the new member", async () => {
+  it("admits a connector declaring >=2.8.0, whose register(ctx) sees ABI 2.32.0 and the new member", async () => {
     const results = await activate(["capabilities"]);
     expect(results.filter((r) => r.packageName === EXAMPLE_PKG).map((r) => r.status)).toContain("registered");
-    expect(seen.abiVersion).toBe("2.27.0");
+    expect(seen.abiVersion).toBe("2.32.0");
     expect(seen.abiVersion).toBe(SDK_EXTENSIONS_ABI_VERSION);
     expect(seen.hasPresenceMember).toBe(true);
   });

@@ -38,7 +38,7 @@ const isSelectedAssistantVisible = vi.fn();
 // cinatra#2815 S3: the set-once scope freeze the stream harness runs for a row
 // this request did not create.
 const freezeAssistantThreadAssignmentScopeIfAbsent = vi.fn();
-const bindThreadContainerIfUnbound = vi.fn();
+const bindThreadContainerIfUnbound = vi.fn((..._a: unknown[]) => ({ kind: "already-in-container" }));
 
 vi.mock("@/lib/auth-session", () => ({
   getAuthSession: () => getAuthSession(),
@@ -87,7 +87,10 @@ vi.mock("@/lib/chat-thread-store", () => ({
   // The route of the log: no legacy row, so the structured one decides.
   loadChatThreadForActorAccess: () => null,
 }));
-vi.mock("@/lib/assistant-thread-store", () => ({
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
+  // The real rule of which assistant a chat belongs to.
+  CINATRA_SELECTOR: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).CINATRA_SELECTOR,
+  ownAssistantPackageOfChat: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).ownAssistantPackageOfChat,
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
   // The route of the log finds a run only by the turn that POST stored.
@@ -188,6 +191,7 @@ beforeEach(() => {
 // its OWN persisted config resolved through assistant_user_id — under the SAME
 // authorization policy as @cinatra.
 describe("POST /api/assistants/chat — the assistant selector (cinatra#1823)", () => {
+  // red-first-pin: ABSENT selector keeps the @cinatra binding
   it("ABSENT selector keeps the @cinatra binding (runChatTurn), never the resolver", async () => {
     const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
     expect(res.status).toBe(200);

@@ -289,9 +289,10 @@ describe("runAssistantTurn scripted-provider short-circuit (widget path)", () =>
     // (trusted-site native read-injection) sees "public_site_widget" and
     // refuses the build fail-closed instead of leaking chat-scoped
     // injections onto public-site widget turns.
+    // red-first-expect: to be called with arguments
     expect(vi.mocked(resolveChatExternalMcpTools)).toHaveBeenCalledWith("openai", {
       surface: "public_site_widget",
-    });
+    }, { userId: wpPrincipal.userId, organizationId: wpPrincipal.orgId, authSource: "ui" });
   });
 
   it("SEALS THE OBO TOKEN to the parent cwu_ row and to THIS turn (cinatra#2687)", async () => {

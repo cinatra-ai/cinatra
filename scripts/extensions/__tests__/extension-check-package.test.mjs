@@ -74,6 +74,7 @@ function forbiddenLoads(rel, code) {
   // `node:crypto` only for the digest of the rules.
   if (rel === join("src", "version.mjs")) allowed.add("node:crypto").add("node:util/types");
   if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
+  if (rel === join("src", "submission-hints.mjs")) allowed.add("marked");
   if (rel === join("src", "submission-rules.mjs")) for (const name of ["node:util/types", "@secretlint/core", "@secretlint/core/builtin"]) allowed.add(name);
   // A run is a worker thread of its own, so that the time limit ends whatever it does.
   if (rel === join("src", "run-supervisor.mjs")) allowed.add("node:worker_threads");
@@ -197,7 +198,7 @@ describe("the extension check package stands alone", () => {
 
   it("pins the parsers and the detector to the exact versions core installs", () => {
     const names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies });
-    expect(names.sort()).toEqual(["@secretlint/core", "tar", "typescript"]);
+    expect(names.sort()).toEqual(["@secretlint/core", "marked", "tar", "typescript"]);
     for (const name of names) {
       const installed = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", name, "package.json"), "utf8")).version;
       expect(manifest.dependencies[name]).toBe(installed);
@@ -211,6 +212,8 @@ describe("the extension check package stands alone", () => {
     for (const [name, value] of Object.entries(written)) expect(value, name).toEqual(live[name]);
     const rules = readFileSync(join(PACKAGE_DIR, "src", "conformance-rules.mjs"), "utf8");
     for (const [, name] of rules.matchAll(/\brules\??\.([A-Za-z]+)/g)) {
+      // A record of the application, which the caller gives; without it the rule takes none.
+      if (name === "hiddenInputsFilledByCallers") continue;
       expect(Object.keys(written), name).toContain(name);
     }
   });
@@ -292,14 +295,40 @@ describe("license declarations", () => {
   it("reads only candidate files", () => {
     const paths = [".env", "package.json", "dir/LICENSE", "terms", "LICENSE"];
     const reads = [];
-    const readText = (path) => {
+    const readBytes = (path) => {
       reads.push(path);
-      return "terms";
+      return Buffer.from("terms");
     };
-    for (const license of ["MIT", "SEE LICENSE IN .env", "SEE LICENSE IN package.json", "SEE LICENSE IN terms", "UNLICENSED"]) {
-      licenseDeclarationFindings({ license }, paths, readText);
-    }
+    const found = ["MIT", "SEE LICENSE IN .env", "SEE LICENSE IN package.json", "SEE LICENSE IN terms", "UNLICENSED"].map((license) =>
+      licenseDeclarationFindings({ license }, paths, readBytes).map((finding) => finding.rule));
     expect(reads).toEqual(["terms", "LICENSE"]);
+    expect(found).toEqual([[], ["manifest.license-file-missing"], ["manifest.license-file-missing"], [], []]);
+  });
+
+  it.each([
+    ["Buffer", (text) => Buffer.from(text)],
+    ["Uint8Array", (text) => new TextEncoder().encode(text)],
+    ["ArrayBuffer", (text) => new TextEncoder().encode(text).buffer],
+  ])("reads the license file of an agent through the one reader, as %s", (_, encode) => {
+    // The fields, the file they lead to, a content that answers them, and the finding for a blank one.
+    for (const [fields, file, content, rule] of [
+      [{ license: "UNLICENSED" }, "LICENSE", "terms", "manifest.license-file-missing"],
+      [{ license: "SEE LICENSE IN terms.txt" }, "terms.txt", "terms", "manifest.license-file-missing"],
+      [{ licenses: "MIT" }, "LICENSE", "SPDX-License-Identifier: MIT\n", "manifest.license-missing"],
+    ]) {
+      for (const [text, expected] of [[content, []], [" \n", [rule]]]) {
+        const asked = new Set();
+        const readBytes = (path) => {
+          asked.add(path);
+          return encode(text);
+        };
+        let found;
+        const call = () => (found = licenseDeclarationFindings({ ...fields, cinatra: { kind: "agent" } }, ["package.json", file], readBytes));
+        expect(call).not.toThrow();
+        expect([...asked]).toEqual([file]);
+        expect(found.map((finding) => finding.rule)).toEqual(expected);
+      }
+    }
   });
 });
 
@@ -353,7 +382,7 @@ describe("the entry checks a package that has no folder", () => {
     ["text", "connector", missing, missing],
     ["a number", 7, missing, missing],
     ["an object without a kind", { sdkAbiRange: "^2" }, unknown, bare],
-    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], bare],
+    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, ["manifest.skill-not-in-package"], bare],
   ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
     const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", version: "0.1.0", license: "MIT", cinatra }), "README.md": readme });
     expect(rulesOf(checkExtensionFiles(files))).toEqual(original);
@@ -424,10 +453,15 @@ describe("a display module ships when the file list holds it", () => {
     expect(found("src/index.ts")).toEqual(["manifest.server-entry-unresolved"]);
   });
 
-  it("keeps the \"files\" answer for a package folder", () => {
-    const files = { "package.json": artifact("./ui/detail.tsx"), "ui/detail.tsx": display };
+  // cinatra#8725: npm publishes every file of a package without `files`, and none of `ui/` with `files: ["src"]`.
+  it("asks npm's list for a package folder", () => {
     const rules = builtInRules();
-    expect(checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule).sort()).toEqual(OUT);
+    const found = (fields) => {
+      const files = { "package.json": artifact("./ui/detail.tsx", fields), "ui/detail.tsx": display };
+      return checkManifest(onDisk(files), JSON.parse(files["package.json"]), rules).map((f) => f.rule).sort();
+    };
+    expect(found({})).toEqual([]);
+    expect(found({ files: ["src"] })).toEqual(OUT);
   });
 });
 

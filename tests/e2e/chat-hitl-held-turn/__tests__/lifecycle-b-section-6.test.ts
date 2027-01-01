@@ -39,7 +39,11 @@
 //      `scripts/audit/ci-pinned-tests-exist.mjs` (direction 4) to fail on the
 //      next root tier that arrives unwired anywhere. D's arm below now asserts
 //      the guarantee rather than the gap: the correction the arm asked for, in
-//      the place it asked for it.
+//      the place it asked for it. Since cinatra#3874 the four are steps of two
+//      real-database jobs beside the harness's job, in the same workflow and
+//      needed by the same `build` fan-in: they drive the database and never the
+//      harness's dev runtime, and inside one job they made it the slowest check
+//      of every pull request.
 //   E. The four clauses whose piece reached `main` after this file did — W5b's
 //      three (the per-run window's exchange on the five surfaces outside the
 //      chat, the run's access per window, the five readings of the window's
@@ -60,7 +64,8 @@
 // reds it, and so does a surface that stops reading it. What is still owed under
 // C is the screen observation, and it keeps a NARROWED skipped arm carrying that
 // remainder of the clause. D's is closed outright: its arm asserts the guarantee
-// — all four tiers as steps of this harness's own job — rather than the gap.
+// — all four tiers as steps of required jobs of the harness's workflow — rather
+// than the gap.
 //
 // FAIL-CLOSED, AND ITS RESIDUALS NAMED. Four of the assertions below are
 // SOURCE SCANS, so each one's reach is finite. Every residual is stated at the arm it belongs to
@@ -244,8 +249,8 @@ describe("§6 The runner — no screen re-derives a moment", () => {
     // against a live Postgres
     // (`src/lib/__tests__/agent-run-lifecycle-moment.integration.test.ts`), which
     // is reached through `pnpm test:lifecycle-moment` — a package script that ran
-    // in no workflow when this file landed, and now runs as a step of this
-    // harness's own job (the arm at the end of this file holds that open). This
+    // in no workflow when this file landed, and now runs as a step of a required
+    // job of this harness's workflow (arm D of this file holds that open). This
     // scan is the SOURCE half of the same claim and keeps its own reader: it
     // names the two modules that must agree.
     const ddl = read(MOMENT_SCHEMA);
@@ -334,24 +339,21 @@ describe("§6 The runner — no screen re-derives a moment", () => {
     expect(
       sourcesMatching(/isSetupInterruptTaskId|SETUP_GATE_TASK_ID_PREFIX/),
     ).toEqual(allowed);
-    // The two server actions below spell the prefix as a LITERAL rather than
-    // importing the constant. They are allowed here — and named rather than
-    // pattern-matched away — because they ask `hitl-gate-submit.ts`'s question,
-    // not this clause's: a submit and a reject route by the gate's identity,
-    // which decides WHERE the write goes, and neither reads or reports what the
-    // run is waiting at. That they duplicate the prefix instead of importing
+    // The approve road below spells the prefix as a LITERAL rather than
+    // importing the constant. It is allowed here — and named rather than
+    // pattern-matched away — because it asks `hitl-gate-submit.ts`'s question,
+    // not this clause's: a submit routes by the gate's identity, which decides
+    // WHERE the write goes, and it neither reads nor reports what the run is
+    // waiting at. That it duplicates the prefix instead of importing
     // `SETUP_GATE_TASK_ID_PREFIX` is a hygiene finding recorded on cinatra#2936,
-    // not a screen re-deriving a moment; a THIRD module spelling any of the
+    // not a screen re-deriving a moment; a SECOND module spelling any of the
     // three scanned prefix tests reds this arm.
     expect(
       sourcesMatching(
         /startsWith\(\s*["'`]setup-["'`]\s*\)|\/\^setup-|indexOf\(\s*["'`]setup-["'`]\s*\)/,
       ),
       "a module spells the retired `setup-` prefix test inline",
-    ).toEqual([
-      "packages/agents/src/actions.ts",
-      "packages/agents/src/review-task-actions.ts",
-    ]);
+    ).toEqual(["packages/agents/src/review-task-actions.ts"]);
   });
 });
 
@@ -598,9 +600,9 @@ function invokedByAWorkflow(
   return [...reaching].some((s) => invocationOf(s).test(text));
 }
 
-/** The job key of the held-turn harness's CI job, and the file it lives in. */
+/** The real-database jobs of the held-turn harness, and the file they live in. */
 const HARNESS_WORKFLOW = "build-image.yml";
-const HARNESS_JOB = "chat-hitl-held-turn-e2e";
+const TIER_JOBS = ["chat-hitl-db-tiers-moment", "chat-hitl-db-tiers-object"] as const;
 
 /**
  * The text of ONE job in the harness's workflow — from its key to the next
@@ -609,12 +611,12 @@ const HARNESS_JOB = "chat-hitl-held-turn-e2e";
  * a job that is absent yields "", which the arm asserts against rather than
  * passing vacuously.
  */
-function harnessJobText(): string {
+function jobText(job: string): string {
   const lines = readFileSync(
     path.join(WORKFLOWS_DIR, HARNESS_WORKFLOW),
     "utf8",
   ).split("\n");
-  const start = lines.indexOf(`  ${HARNESS_JOB}:`);
+  const start = lines.indexOf(`  ${job}:`);
   if (start === -1) return "";
   let end = lines.length;
   for (let i = start + 1; i < lines.length; i += 1) {
@@ -640,12 +642,12 @@ describe("§6 — the plan's fixtures run in CI", () => {
     // (`scripts/audit/ci-pinned-tests-exist.mjs`), and it arrived through a door
     // that guard did not watch: a ROOT config named in a package script rather
     // than a file path pinned inside a workflow step. All four tiers are now
-    // steps of this harness's own CI job, and direction 4 of that same guard
-    // fails on the next root tier that arrives unwired anywhere. The W5b tier
+    // steps of this harness's real-database jobs, and direction 4 of that same
+    // guard fails on the next root tier that arrives unwired anywhere. The W5b tier
     // is what that guard then held: it landed after the first three were wired,
-    // spent the interval as a ledger row, and joined them as the job's fourth
-    // tier step — which is why this table is read from `PLAN_PROOF_TIERS` and
-    // not from a sentence saying how many there are.
+    // spent the interval as a ledger row, and was then wired beside them —
+    // which is why this table is read from `PLAN_PROOF_TIERS` and not from a
+    // sentence saying how many there are.
     //
     // THIS ARM IS NOT THAT GUARD, and does not duplicate it. The guard governs
     // EVERY root tier and decides enforceability from the workflow's structure;
@@ -660,20 +662,23 @@ describe("§6 — the plan's fixtures run in CI", () => {
     // job, and it runs in the same required workflow.
     const script = (t: (typeof PLAN_PROOF_TIERS)[number]) => t.script;
 
-    // INSIDE THIS HARNESS'S JOB, which is the clause's own words — not merely
-    // "some workflow somewhere". The job text is read on its own so a tier
-    // wired into a job of its own would still red this arm, and the job is
-    // asserted to exist first so an empty read cannot pass vacuously.
-    const jobText = harnessJobText();
-    expect(jobText, `${HARNESS_JOB} is not a job in ${HARNESS_WORKFLOW}`).not.toEqual("");
+    // IN THE HARNESS'S OWN REAL-DATABASE JOBS — not merely "some workflow
+    // somewhere". Their text is read on its own so a tier wired anywhere else
+    // would still red this arm, and each job is asserted to exist first so an
+    // empty read cannot pass vacuously.
+    for (const job of TIER_JOBS) {
+      expect(jobText(job), `${job} is not a job in ${HARNESS_WORKFLOW}`).not.toEqual("");
+    }
+    const tierJobText = TIER_JOBS.map(jobText).join("\n");
     const outside = PLAN_PROOF_TIERS.filter(
-      (t) => !invokedByAWorkflow(t.script, t.config, jobText),
+      (t) => !invokedByAWorkflow(t.script, t.config, tierJobText),
     ).map(script);
     expect(outside).toEqual([]);
 
-    // …and that job is REQUIRED, which is the other half of the clause: it is a
-    // prerequisite of the `build` fan-in, the context branch protection names.
-    expect(buildPrerequisites()).toContain(HARNESS_JOB);
+    // …and those jobs are REQUIRED, which is the other half of the clause: each
+    // is a prerequisite of the `build` fan-in, the context branch protection
+    // names.
+    for (const job of TIER_JOBS) expect(buildPrerequisites()).toContain(job);
 
     // Each named tier really is a root integration config reached through that
     // script, and that config really is a file — otherwise the arm above is
@@ -696,8 +701,8 @@ describe("§6 — the plan's fixtures run in CI", () => {
 
     // NEGATIVE CONTROL. The tier that was already wired before this plan is
     // credited by the whole-workflow read — so the detector is reading workflows
-    // and not agreeing with itself — and is NOT credited by the harness job's
-    // own text, which is what makes the arm above a claim about THIS job rather
+    // and not agreeing with itself — and is NOT credited by the tier jobs' own
+    // text, which is what makes the arm above a claim about THOSE jobs rather
     // than about the file. A script no workflow names is credited by neither, so
     // a green cannot mean "this detector credits everything"; that half is
     // spelled with a name no slice owns rather than with another slice's real
@@ -713,7 +718,7 @@ describe("§6 — the plan's fixtures run in CI", () => {
       invokedByAWorkflow(
         "test:async-notification-seam",
         "vitest/integration/2882.config.ts",
-        harnessJobText(),
+        tierJobText,
       ),
     ).toBe(false);
     expect(

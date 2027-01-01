@@ -57,7 +57,7 @@ beforeEach(() => {
       lookUps++;
       await Promise.resolve();
       meanwhile();
-      return [{ packageName: "@example-org/made-up-chat", kind: "connector", status: "active", connectorConnectionDeclaration: { connectionKeys: ["chat", "mail", "single"] } }];
+      return [{ packageName: "@example-org/made-up-chat", kind: "connector", status: "active", connectorConnectionDeclaration: { connectionKeys: ["chat", "mail", "single", "stated"] } }];
     },
     readConnectionIdentity: async (key, id) => {
       log.push(["asked", key, id]);
@@ -69,7 +69,8 @@ beforeEach(() => {
     packageName: "@example-org/made-up-gateway",
     impl: {
       providerConfigKeys: { chat: "made-up-chat", mail: "made-up-mail", single: "made-up-single" },
-      connectorDefinitions: { chat: { key: "chat", multiple: true }, single: { key: "single" } },
+      // One key is stated to hold one connection for all, so nothing else is asked about the others.
+      connectorDefinitions: { chat: { key: "chat", multiple: true }, single: { key: "single" }, stated: { key: "stated", oneForInstallation: true } },
       listSavedNangoConnections: (key: string, options?: { scope?: string; userId?: string }) => {
         lookUps++;
         return saved.filter((c) => (c.key ?? "chat") === key && (!options?.scope || (c.scope === options.scope && c.userId === options.userId)));
@@ -127,6 +128,11 @@ function changeAll(value: unknown): void {
     }
   }
 }
+
+it("the connection for all stays as it is where nothing can tell who a manager is", async () => {
+  const answer = await call("removeNangoConnectionRecord", ["stated", "c-1"]).then(() => "changed", (error: Error) => error.message);
+  expect([answer, log]).toEqual(['The "stated" connection serves the whole installation, so only an admin can change it.', []]);
+});
 
 describe.each(MEMBERS)("$member", ({ member, args, gets = args(), asks }) => {
   beforeEach(() => {

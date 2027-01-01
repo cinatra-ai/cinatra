@@ -481,6 +481,8 @@ export async function* assembleAssistantTurnTools(
     const externalMcpTools = await reads.resolveChatExternalMcpTools(
       provider,
       admission.kind === "widget" ? { surface: "public_site_widget" } : { surface: "chat" },
+      // A registered server is used for the one that this turn acts for (cinatra#7169).
+      { userId: admission.actor.userId, organizationId: admission.actor.orgId, authSource: "ui" },
     );
     const assembledTools: LlmTool[] = [
       chatCinatraMcpTool,
