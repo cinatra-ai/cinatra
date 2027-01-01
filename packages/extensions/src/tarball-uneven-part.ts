@@ -11,6 +11,8 @@ import { checksumHolds, hasLinkName, hidesInName, POSIX_MAGIC } from "../check/s
 const BLOCK = 512;
 // The limit of the library.
 const MAX_RATIO = 1000;
+// One version leaves out an entry with a longer name, the other has no such limit.
+const MAX_NAME = 32768;
 const STRAY_LINK_NAME = "a link name on an entry that is no link";
 const LINK_TYPES = ["1", "2"];
 const EXTENDED_TYPES = ["x", "X", "g"];
@@ -52,8 +54,9 @@ const canBreak = (content: Buffer, from: number, to: number) =>
 // line break there. An empty name is no name for one of them.
 // Looked up in two steps: one pattern for both takes too long on a name of many NULs.
 function evenName(name: string): boolean {
-  const end = name.indexOf("\0");
-  return name !== "" && end !== 0 && (end === -1 || !/[\n\r\u2028\u2029]/.test(name.slice(end)));
+  const nul = name.indexOf("\0");
+  const end = nul === -1 ? name.length : nul;
+  return end > 0 && end <= MAX_NAME && !/[\n\r\u2028\u2029]/.test(name.slice(end));
 }
 
 interface Given {
@@ -115,7 +118,7 @@ function evenRecords(body: Buffer): Given | null {
   const given = readByLength(body);
   const byLine = readByLine(body);
   // An empty name is no name for one of them.
-  if (!given || !byLine || given.path === "") return null;
+  if (!given || !byLine || given.path === "" || (given.path?.length ?? 0) > MAX_NAME) return null;
   if (given.path !== byLine.path || given.size !== byLine.size) return null;
   return { ...given, link: given.link || byLine.link };
 }
