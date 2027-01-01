@@ -41,6 +41,7 @@ const TAKEN_FROM_THE_CHECK: Record<string, string> = {
   RUN_TIME_LIMIT_MS: "the time after which the thread is ended",
   FILE_LIST_RULES: "names of rules, for the list of settings",
   MORE_ROLE_RULES: "names of rules, for the list of settings",
+  OAS_RUNTIME_014_EXEMPTIONS: "the hidden inputs that known callers fill: an input of the entry",
   RULES_BY_PART: "names of rules, for the list of settings",
   agentFilesShippedFromTree: "which files of a repository the agent ships: an input of the entry",
   connectorConnectionProblems: "only asks whether the list of sign-in methods is well formed, before the application compares it with its own library; the entry reports what it finds, and nothing of it is reported here",

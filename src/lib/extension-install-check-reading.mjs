@@ -7,6 +7,7 @@ import path from "node:path";
 import ts from "typescript";
 import { agentFilesShippedFromTree, loadTypeScriptParser, packageFindings, packageTree } from "../../packages/extensions/check/src/index.mjs";
 import { formatFindings } from "../../packages/extensions/check/src/result.mjs";
+import { OAS_RUNTIME_014_EXEMPTIONS } from "../../scripts/extensions/platform-supplied-flow-inputs.mjs";
 
 // This reading parses what the refusing one only searches, so very large files could use up
 // the time and the memory. It opens files of at most this size together.
@@ -58,7 +59,7 @@ export function readInstalledPackage({ storeDir, files, judged, code, shippedFro
     // Only the refusing reading runs the step rule, with the walk of the compiler. A package that comes to
     // this one has no finding of it, and the walk that the rule has without a compiler finds others.
     const stepReading = { isFlowFile: () => false };
-    const found = packageFindings(tree, judged, { rules, finished, code, shipped, stepReading });
+    const found = packageFindings(tree, judged, { rules: { ...rules, hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS }, finished, code, shipped, stepReading });
     // The entry answers at once. A promise is no answer: it is not waited for, and its failure is taken.
     void Promise.resolve(found).catch(() => {});
     if (tooLarge) throw tooLarge;

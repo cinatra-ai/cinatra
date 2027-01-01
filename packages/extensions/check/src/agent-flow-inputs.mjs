@@ -1,9 +1,10 @@
 // The two rules about the inputs of an agent's flow, and the readings of a flow
 // document they need. The app's compile and install roads, the CI gate and the
 // check of a file list read the rule about the visible inputs from here
-// (cinatra#3759, cinatra#7020). The rule about the hidden inputs
-// (OAS-RUNTIME-014) is run by the app's authoring roads (cinatra#7021). Each
-// function takes its values from the caller and reads nothing else.
+// (cinatra#3759, cinatra#7020). By the rule about the hidden inputs
+// (OAS-RUNTIME-014) the app's authoring roads refuse; the check and the gate give
+// it as a warning (cinatra#7021). Each function takes its values from the caller
+// and reads nothing else.
 
 /**
  * @param {unknown} value
@@ -64,6 +65,57 @@ export function resolveComponentRef(value) {
 }
 
 /**
+ * The name that a reference to a step holds, or null. A bare id counts, as the loader
+ * reads it (`_component_ref_or_id` in docker/wayflow/agent_loader.py).
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+export function stepNameOf(value) {
+  return typeof value === "string" ? value : resolveComponentRef(value);
+}
+
+/**
+ * A long place or name with its middle left out: a document can have many faults below
+ * one long key, and each finding names its place.
+ * @param {string} text
+ * @returns {string}
+ */
+export function shortened(text) {
+  return text.length <= 500 ? text : `${text.slice(0, 250)}…${text.slice(-249)}`;
+}
+
+/**
+ * The name of the agent's package as its flow document states it: `metadata.cinatra.packageName`,
+ * else the `id` of the flow, which has that name by convention.
+ * @param {Record<string, unknown>} document
+ * @returns {string}
+ */
+export function packageNameOf(document) {
+  const name = cinatraOf(document).packageName;
+  if (typeof name === "string" && name) return name;
+  return typeof document.id === "string" ? document.id : "";
+}
+
+/**
+ * How a finding names the agent: `vendor/package@version`, so far as the document states it.
+ * @param {Record<string, unknown>} document
+ * @returns {string}
+ */
+export function agentLabelOf(document) {
+  const version = cinatraOf(document).packageVersion;
+  return `${packageNameOf(document) || "<unknown agent>"}${typeof version === "string" && version ? `@${version}` : ""}`;
+}
+
+/**
+ * @param {Record<string, unknown>} document
+ * @returns {Record<string, unknown>}
+ */
+function cinatraOf(document) {
+  const cinatra = isPlainObject(document.metadata) ? document.metadata.cinatra : undefined;
+  return isPlainObject(cinatra) ? cinatra : {};
+}
+
+/**
  * visible_input_setup_omission (cinatra#3759): an input of the root flow that
  * setup never asks for and that has no default, so a run cannot start. An input
  * passes when the StartNode lists it as required or hidden, when the flow
@@ -75,9 +127,10 @@ export function resolveComponentRef(value) {
  */
 export function visibleInputFindings(document, flowLabel) {
   if (document.component_type !== "Flow") return [];
-  const flowId = [document.id, document.name].find((name) => typeof name === "string") ?? "<unknown>";
+  const flowId = shortened([document.id, document.name].find((name) => typeof name === "string") ?? "<unknown>");
+  const label = shortened(flowLabel);
   const components = isPlainObject(document.$referenced_components) ? document.$referenced_components : {};
-  const startNode = components[resolveComponentRef(document.start_node) ?? "start"];
+  const startNode = components[stepNameOf(document.start_node) ?? "start"];
   const passing = new Set([
     ...extractStartStringList(startNode, "hidden"),
     ...extractStartStringList(startNode, "required"),
@@ -92,7 +145,7 @@ export function visibleInputFindings(document, flowLabel) {
     findings.push({
       code: "visible_input_setup_omission",
       severity: "blocker",
-      message: `${flowLabel}: visible Flow input "${title}" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`,
+      message: `${label}: visible Flow input "${title}" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`,
       location: `inputs[] "${title}" (Flow "${flowId}")`,
       source: "deterministic",
     });
@@ -135,16 +188,19 @@ export function visibleInputFindings(document, flowLabel) {
 export function unsatisfiableHiddenInputFindings(flow, agentLabel, isExempt) {
   /** @type {import("./agent-flow.mjs").FlowFinding[]} */
   const findings = [];
-  for (const title of flow.startHidden) {
-    if (!flow.flowInputTitles.includes(title)) continue;
-    if (flow.flowInputDefaults.has(title)) continue;
-    if (PLATFORM_FILLED_INPUTS.includes(title)) continue;
-    if (isExempt(title)) continue;
+  const flowInputs = new Set(flow.flowInputTitles);
+  const agent = shortened(agentLabel);
+  for (const hidden of flow.startHidden) {
+    if (!flowInputs.has(hidden)) continue;
+    if (flow.flowInputDefaults.has(hidden)) continue;
+    if (PLATFORM_FILLED_INPUTS.includes(hidden)) continue;
+    if (isExempt(hidden)) continue;
+    const title = shortened(hidden);
     findings.push({
       code: "OAS-RUNTIME-014",
       severity: "blocker",
       message:
-        `${agentLabel}: hidden Flow input "${title}" can never be supplied ` +
+        `${agent}: hidden Flow input "${title}" can never be supplied ` +
         `at run time. It is in the StartNode's metadata.cinatra.hidden (so no ` +
         `operator is ever shown it), the Flow declares it with no "default" ` +
         `(so the runtime demands it in the start message anyway), and it is ` +

@@ -30,22 +30,23 @@ const edge = (from: string, output: string, to: string, input: string) => ({ com
 const after = (from: string, to: string) => ({ component_type: "ControlFlowEdge", name: `${from}_to_${to}`, from_node: ref(from), to_node: ref(to) });
 
 /** A flow that loads; a test changes one part. */
-const flow = ({ call = {}, more = {} }: { call?: Json; more?: Json } = {}): Json => ({
+const flow = ({ call = {}, more = {}, components = {}, hidden }: { call?: Json; more?: Json; components?: Json; hidden?: string } = {}): Json => ({
   agentspec_version: "26.1.0",
   component_type: "Flow",
   id: "made-up-agent",
   name: "Made up",
   metadata: { cinatra: { packageName: NAME, type: "leaf" } },
-  inputs: [text("cinatra_run_id")],
+  inputs: [text("cinatra_run_id"), ...(hidden ? [text(hidden)] : [])],
   outputs: [text("answer")],
   start_node: ref("start"),
   nodes: [ref("start"), ref("call"), ref("end")],
   control_flow_connections: [after("start", "call"), after("call", "end")],
   data_flow_connections: [edge("start", "cinatra_run_id", "call", "agent_run_id"), edge("call", "body", "end", "answer")],
   $referenced_components: {
-    start: { component_type: "StartNode", id: "start", name: "start", inputs: [text("cinatra_run_id")] },
+    start: { component_type: "StartNode", id: "start", name: "start", inputs: [text("cinatra_run_id"), ...(hidden ? [text(hidden)] : [])], metadata: { cinatra: { hidden: hidden ? [hidden] : [] } } },
     call: { component_type: "ApiNode", id: "call", name: "call", url: "{{CINATRA_BASE_URL}}/api/example", http_method: "POST", data: { run: "{{ agent_run_id }}" }, inputs: [text("agent_run_id")], outputs: [text("body")], ...call },
     end: { component_type: "EndNode", id: "end", name: "end", outputs: [text("answer")] },
+    ...components,
   },
   ...more,
 });
@@ -91,6 +92,10 @@ describe("an agent whose flow the flow service would not load", () => {
     ["a run id without an edge", flow({ more: { data_flow_connections: [edge("call", "body", "end", "answer")] } }), "flow.run-id-not-supplied", "OAS-RUNTIME-004"],
     ["an output of the end step without a source", flow({ more: { data_flow_connections: [edge("start", "cinatra_run_id", "call", "agent_run_id")] } }), "flow.output-without-source", "OAS-RUNTIME-005"],
     ["an output of the end step from an output that the step does not have", flow({ more: { data_flow_connections: [edge("start", "cinatra_run_id", "call", "agent_run_id"), edge("call", "text", "end", "answer")] } }), "flow.output-without-source", "OAS-RUNTIME-005"],
+    ["a toolbox at an address outside", flow({ components: { box: { component_type: "MCPToolBox", id: "box", name: "box", url: "https://example.com/mcp" } } }), "flow.address-outside", "untrusted_external_url"],
+    ["a model step without agent_id", flow({ call: { url: "{{CINATRA_BASE_URL}}/api/llm-bridge" } }), "flow.model-step-without-agent-id", "llm_bridge_missing_agent_id"],
+    ["an input step whose input has no usable name", flow({ components: { ask: { component_type: "InputMessageNode", id: "ask", name: "ask", inputs: [text("the draft")], outputs: [text("reply")] } } }), "flow.input-step-form", "OAS-RUNTIME-013"],
+    ["a hidden input that nothing supplies", flow({ hidden: "topic" }), "flow.hidden-input-not-supplied", "OAS-RUNTIME-014"],
     ["a condition with an empty object", flow({ call: { data: { run: "{{ agent_run_id }}", note: "{{ ready ? {} : fallback }}" } } }), "flow.placeholder-condition-form", "OAS-RUNTIME-002"],
   ])("installs, and the warning is in the result: %s", async (_what, oas, rule, code) => {
     expect(await install(oas)).toEqual({ state: "checked", warnings: [
