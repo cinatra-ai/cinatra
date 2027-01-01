@@ -22,7 +22,8 @@
 //   variable or a template in place of the password; a word or a filler that stands for one
 //   (`PLACEHOLDERS`); the name of the user once more; and a port with more text behind it.
 //   In a README or a test file a password that is marked as an example is not reported
-//   either. A password with a `/`, `?`, `#`, quote, angle bracket, blank or written line
+//   either. A port with more text behind it is a number of up to five digits and `,`, `;`, `|`, a bracket or
+//   `&name=`. A password with a `/`, `?`, `#`, quote, angle bracket, blank or written line
 //   end or tab in it is not read, nor is one with a `;` or `,` behind an `@` of its own.
 //   Of a list of hosts the first one counts. A mail address behind an address is told apart
 //   from it behind the first four `@` signs of a password only;
@@ -138,7 +139,7 @@ const WRITTEN_BEFORE = /(?:\\[nrt]|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2})$/;
 const AFTER_SCHEME = /(?<user>(?:\$\{[^{}\s/?#"'`<>\\]*\}|\$(?!\{)|[^\s/?#:"'`<>\\$])*):(?<password>(?!\\[nrt])[^\s/?#"'`<>][^\s/?#"'`<>@\\]*(?:\\(?![nrt])[^\s/?#"'`<>@\\]*)*(?:@[^\s/?#"'`<>@;,\\]*(?:\\(?![nrt])[^\s/?#"'`<>@;,\\]*)*)*)@(?<host>\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})/uy;
 // A host as above, with a port or not, and behind it a sign at which a text goes on with something else. Only behind
 // the first four `@` signs of a password, so that the cost stays with the length of the text.
-const ADDRESS_ENDS = /^(\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})(?::(?:\d{1,5}|\$\{?\w+\}?))?[\\&|)=\]]/u;
+const ADDRESS_ENDS = /^(\[[0-9A-Fa-f:.]{2,45}\]|<[\w-]{1,64}>|[\p{L}\p{N}_.%${}-]{1,255})(?::(?:\d{1,5}|\$\{?\w+\}?))?[\\&|)=:\]]/u;
 const READ_AGAIN = 4;
 // The sign before `://`: the last one of a scheme, or of a template that stands for one.
 const SCHEME_SIGN = /[A-Za-z0-9+.}-]/;
@@ -149,10 +150,10 @@ const PLACEHOLDERS = [
   /^(?:password|passwd|pass|pwd|pw|p|secret|token|changeme|change[-_]me|placeholder|example|redacted|x-oauth-basic)$/i,
   /^(?:your|my)[-_]?(?:(?:db|database)[-_]?)?(?:password|passwd|pass|pwd|secret|token)(?:[-_]?here)?$/i,
   /\$\{|\{\{/,
-  /^(?:\$\$?(?:env:)?\w+|\$\(.*\)|%\w+%|%[sd]|%\(\w+\)s|\{.*\}|\[.*\])$/,
+  /^(?:\$\$?(?:env:)?\w+|\$\(.*\)|%\w+%|%[sdv]|%\(\w+\)s|\{.*\}|\[.*\])$/,
   /^(?:[x*.]+|(.)\1{2,})$/i,
   /^[A-Z]+(?:_[A-Z]+)+$/,
-  /^\d{1,5}[,;|)\]}]/,
+  /^\d{1,5}(?:[,;|)\]}]|&[\w.[\]-]*=)/,
 ];
 
 const LEFT_OUT = "(left out)";
@@ -242,16 +243,19 @@ function* googleKeys(text) {
   }
 }
 
+const isPlaceholder = (password) => PLACEHOLDERS.some((form) => form.test(password));
+// Behind a host can stand the point of a sentence or the brace of a template around the address.
+const isExampleHost = (host) => EXAMPLE_HOST.test(host.replace(/[.}]+$/, ""));
+
 /** Whether the password before this host is one that counts. */
 const isSecret = (user, password, host) =>
-  password !== "" &&
-  user.toLowerCase() !== password.toLowerCase() &&
-  !PLACEHOLDERS.some((form) => form.test(password)) &&
-  !EXAMPLE_HOST.test(host.replace(/\.+$/, ""));
+  password !== "" && user.toLowerCase() !== password.toLowerCase() && !isPlaceholder(password) && !isExampleHost(host);
 
 /**
  * The addresses of a text with a password that is none of an example. Read from each `://` on. The last `@` can be that
  * of a mail address behind the address, so each earlier one behind which an address ends is read as its last one too.
+ * Where such an address is one of an example (its host, or its password before a host with a point or a port), what
+ * follows it is no part of a password.
  */
 function* addresses(text) {
   for (let at = text.indexOf("://"); at !== -1; at = text.indexOf("://", at + 3)) {
@@ -264,11 +268,16 @@ function* addresses(text) {
     const read = (secret, behind) => {
       if (isSecret(user, secret, behind)) secrets.push({ password: secret, userinfo: `${user}:${secret}@` });
     };
-    read(password, host);
+    let ended = false;
     for (let sign = password.indexOf("@"), times = 0; sign !== -1 && times < READ_AGAIN; sign = password.indexOf("@", sign + 1), times += 1) {
       const ends = ADDRESS_ENDS.exec(password.slice(sign + 1, sign + 320));
-      if (ends) read(password.slice(0, sign), ends[1]);
+      if (!ends) continue;
+      const shorter = password.slice(0, sign);
+      ended = isExampleHost(ends[1]) || (isPlaceholder(shorter) && (ends[1].includes(".") || ends[0].includes(":", ends[1].length)));
+      if (ended) break;
+      read(shorter, ends[1]);
     }
+    if (!ended) read(password, host);
     if (secrets.length) yield { index: at, secrets };
   }
 }

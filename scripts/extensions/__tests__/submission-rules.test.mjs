@@ -578,6 +578,9 @@ describe("passwords in addresses", () => {
     ["a host that is named in angle brackets", address(PASSWORD, { host: "<host>/x" })],
     ["a host in other letters than of English", address(PASSWORD, { host: "bücher.made-up.net" })],
     ["an address in bold type", `**${address(PASSWORD)}**`],
+    ["a password of digits that goes on behind an ampersand", address("2024&Secret9")],
+    ["a password with a placeholder before its at sign", address("pass@word&1")],
+    ["an address with an example address behind a colon", `${address(PASSWORD, { host: "db.made-up.net:5432" })}:ops@example.com`],
     ["a password of many signs", address("k7Q2".repeat(300))],
     ["a user of many signs", address(PASSWORD, { user: "u".repeat(300) })],
     ["an address with an example address behind a semicolon", `${address(PASSWORD, { host: "db.made-up.net" })};owner=ops@example.com`],
@@ -598,7 +601,7 @@ describe("passwords in addresses", () => {
     ...["localhost", "localhost:5432", "a.localhost", "127.0.0.1", "127.1.2.3:80", "0.0.0.0", "[::1]:5432", "host.docker.internal", "example.com", "db.example.org/x", "example.net.", "made.example", "db.test", "x.invalid", "EXAMPLE.COM", "localhost**"]
       .map((host) => [`the host ${host}`, address(PASSWORD, { host })]),
     ...["password", "PASSWORD", "passwd", "pass", "pwd", "pw", "p", "secret", "token", "changeme", "change-me", "change_me", "placeholder", "example", "redacted", "x-oauth-basic",
-      "your_password", "your-db-password", "mypassword", "my_secret_here", "${DB_PASSWORD}", "made-${PART}", "{{password}}", "$DB_PASSWORD", "%DB_PASSWORD%", "%s", "%(password)s", "$env:GITHUB_TOKEN_2", "$$DB_PASS_2", "{password}", "[password]",
+      "your_password", "your-db-password", "mypassword", "my_secret_here", "${DB_PASSWORD}", "made-${PART}", "{{password}}", "$DB_PASSWORD", "%DB_PASSWORD%", "%s", "%v", "%(password)s", "$env:GITHUB_TOKEN_2", "$$DB_PASS_2", "{password}", "[password]",
       "****", "xxxx", "x", "*", "...", "aaaa", "DB_PASSWORD", "READER_SECRET_KEY"].map((password) => [`the placeholder ${password}`, address(password)]),
     ["a password in angle brackets", address("<password>")],
     ["a password from a call in a template", address("${encodeURIComponent(password)}")],
@@ -610,6 +613,14 @@ describe("passwords in addresses", () => {
     ["a variable with a default as the user, and no password", "ssh://\${GIT_USER:-git}@made-up.net/a.git"],
     ["variables with defaults as the user and the host", "postgres://\${PGUSER:-postgres}@\${PGHOST:-made-up}:5432/db"],
     ["a variable with a default as the user and a variable as the password", "postgres://\${PGUSER:-app}:$PGPASSWORD@db/x"],
+    ["a port and the next setting of an address", ["https://made-up.net/auth?redirect_uri=http://localhost:3000", "&login_hint=ops@made-up.net"].join("")],
+    ["a port, an ampersand and a mail address", ["http://made-up.net:8080", "&mail=ops@made-up.net"].join("")],
+    ...[["this machine", "redis://:devpass7@localhost"], ["an example host", "postgres://app:devpass7@example.com"]].map(([host, url]) =>
+      [`a default of a variable with ${host}`, `URL=\${URL:-${url}}`]),
+    ["this machine before a mail address", ["redis://:devpass7@localhost:6379", "|ops@made-up.net"].join("")],
+    ["this machine before a mail setting", ["redis://:devpass7@localhost", "&mail=ops@made-up.net"].join("")],
+    ["a placeholder before a host and a mail address", ["postgres://app:password@db.made-up.net", "|ops@made-up.net"].join("")],
+    ["a variable before a host with a port and a mail address", ["redis://:$PASS@cache:6379", "|ops@made-up.net"].join("")],
     ["the digest of an image", ["docker://", "made-up:3.19@sha256:", "0a1b".repeat(16)].join("")],
     ["no scheme before the slashes", `://reader:${PASSWORD}@made-up.net`],
     // Stated limits.
