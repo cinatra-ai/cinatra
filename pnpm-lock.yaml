@@ -313,6 +313,9 @@ importers:
       knip:
         specifier: 6.17.1
         version: 6.17.1
+      marked:
+        specifier: ^18.0.5
+        version: 18.0.5
       semver:
         specifier: 7.8.0
         version: 7.8.0

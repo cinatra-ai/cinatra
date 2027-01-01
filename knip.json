@@ -231,6 +231,7 @@
     "@a2ui/web_core",
     "libnpmpublish",
     "@secretlint/core",
+    "marked",
     "@types/katex"
   ],
   "ignoreExportsUsedInFile": true
