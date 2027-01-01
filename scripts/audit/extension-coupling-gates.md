@@ -2103,16 +2103,19 @@ In a file that can run a text every text is read, as before: which text reaches
 the run cannot be told from the syntax tree. A file can run a text when it
 
 - names `eval`, `Function` or one of its async and generator forms, `Worker`,
-  `SharedWorker`, `Blob` or a `constructor`, as a name or as a text of its own;
+  `SharedWorker`, `Blob`, `Bun`, `Deno` or a `constructor`, as a name or as a
+  text of its own;
 - calls `runInContext`, `runInNewContext`, `runInThisContext`,
   `compileFunction`, `Script`, `SourceTextModule`, `_compile` or
   `getBuiltinModule`;
-- gives `setTimeout` or `setInterval` a text;
+- gives `setTimeout` or `setInterval` a text, also as one of two choices or
+  through `call` and `apply`;
 - loads a module whose name is not written out;
 - writes the name of `child_process`, `vm`, `worker_threads`, `module`,
-  `cluster`, `inspector` or `repl` (with or without `node:`), or of `execa`,
-  `zx`, `cross-spawn`, `shelljs`, `tinyexec`, `node-pty`, `vm2` or `isolated-vm`,
-  also of a path below one of them;
+  `cluster`, `inspector`, `repl` or `fs` (with or without `node:`), or of
+  `fs-extra`, `graceful-fs`, `execa`, `zx`, `cross-spawn`, `shelljs`, `tinyexec`,
+  `node-pty`, `vm2` or `isolated-vm`, also of a path below one of them (a file
+  that a package writes can then be loaded);
 - writes a text with a flag by which node runs a text (`-e`, `-p`, `-pe`,
   `--eval`, `--print`), or with the address of a script (`data:` with a text or
   application type, or with the type in a value).
@@ -2136,7 +2139,8 @@ the run cannot be told from the syntax tree. A file can run a text when it
 - **What the start file exports from:** `export * from "./…"`,
   `export * as name from "./…"` and `export { … } from "./…"`, and an import of a
   relative file that the start file then exports (`export { a }`,
-  `export default a`). A re-export of types only is not followed.
+  `export default a`). A re-export of types only is not followed. In a start file
+  that can run a text the pattern `LOCAL_REEXPORT_RE` reads too, as before.
 - **The start file:** the file that the loader takes (`declaredServerEntry`):
   the target of the `exports` key that `cinatra.serverEntry` names, from a map of
   conditions the value of `import`, else `default`, else `require`; without that

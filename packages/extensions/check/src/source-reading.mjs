@@ -7,13 +7,14 @@ import { loadTypeScriptParser } from "./conformance-rules.mjs";
 
 // In a file that can run a text every text is read: which of them reaches the run cannot be told
 // from the tree. Such a file names one of these,
-const RUNNER_NAMES = new Set(["eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "Worker", "SharedWorker", "Blob", "constructor"]);
+const RUNNER_NAMES = new Set(["eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "Worker", "SharedWorker", "Blob", "constructor", "Bun", "Deno"]);
 // (as a name or as a text of its own) or calls one of these,
 const RUNNER_CALLS = new Set(["runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile", "getBuiltinModule"]);
-// or gives one of these a text,
+// or gives one of these a text, also through `call` and `apply`,
 const TIMERS = new Set(["setTimeout", "setInterval"]);
-// or writes the name of a module that runs code, or of a path below it,
-const RUNNER_MODULE_RE = /^(?:(?:node:)?(?:child_process|vm|worker_threads|module|cluster|inspector|repl)|execa|zx|cross-spawn|shelljs|tinyexec|node-pty|vm2|isolated-vm)(?:\/.*)?$/;
+// or writes the name of a module that runs code or writes files that can then be loaded, or of a path
+// below it,
+const RUNNER_MODULE_RE = /^(?:(?:node:)?(?:child_process|vm|worker_threads|module|cluster|inspector|repl|fs)|fs-extra|graceful-fs|execa|zx|cross-spawn|shelljs|tinyexec|node-pty|vm2|isolated-vm)(?:\/.*)?$/;
 // or writes a text with a flag by which node runs a text, or with the address of a script. It also can
 // when it loads a module whose name is not written out.
 const RUN_FLAG_RE = /(?:^|[\s"'])(?:-e|-p|-pe|--eval|--print)(?=$|[\s="'])/;
@@ -55,9 +56,6 @@ function lastName(ts, node) {
 const isText = (ts, node) =>
   ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) || ts.isRegularExpressionLiteral(node) || ts.isJsxText(node);
 
-/** A template with values, or texts joined with `+`. */
-const isJoined = (ts, node) => ts.isTemplateExpression(node) || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken);
-
 /** Visits `roots` and every node below them. It keeps a stack of its own: a long chain of calls is deeper than the call stack. */
 function walk(ts, roots, visit) {
   const open = [...roots].reverse();
@@ -68,6 +66,17 @@ function walk(ts, roots, visit) {
     ts.forEachChild(node, (child) => void children.push(child));
     while (children.length > 0) open.push(children.pop());
   }
+}
+
+/** Whether a text stands in `root`, outside a function: as the whole of it, as one of two choices, as a part. */
+function holdsText(ts, root) {
+  let found = false;
+  walk(ts, [root], (node) => {
+    if (ts.isFunctionLike(node)) return false;
+    if (ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) found = true;
+    return !found;
+  });
+  return found;
 }
 
 /** The place of what stands inside the delimiters of a text. */
@@ -150,8 +159,11 @@ function readTree(ts, sf, code) {
         moduleName(args[0]);
         if (args[0] && !ts.isStringLiteralLike(unwrapped(ts, args[0]))) runsText = true;
       }
-      const first = args[0] && unwrapped(ts, args[0]);
-      if (RUNNER_CALLS.has(name) || (TIMERS.has(name) && first && (isText(ts, first) || isJoined(ts, first)))) runsText = true;
+      const called = unwrapped(ts, node.expression);
+      const through = (name === "call" || name === "apply") && ts.isPropertyAccessExpression(called) ? lastName(ts, called.expression) : null;
+      if (RUNNER_CALLS.has(name)) runsText = true;
+      if (TIMERS.has(name) && args[0] && holdsText(ts, args[0])) runsText = true;
+      if (TIMERS.has(through) && args.some((arg) => holdsText(ts, arg))) runsText = true;
     } else if (ts.isIdentifier(node)) {
       if (RUNNER_NAMES.has(node.text)) runsText = true;
     } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
@@ -168,7 +180,7 @@ function readTree(ts, sf, code) {
     return true;
   });
 
-  return { text: runsText ? code : blanked(code, shown), modules, ports, env, reexports };
+  return { text: runsText ? code : blanked(code, shown), modules, ports, env, reexports, everyText: runsText };
 }
 
 /**
@@ -177,9 +189,10 @@ function readTree(ts, sf, code) {
  *   modules    the module names of `import`, `export … from`, `require(…)` and `import(…)`;
  *   ports      the names read as `ctx.<name>`;
  *   env        whether the environment of the process is read;
- *   reexports  the relative module names the file exports from.
+ *   reexports  the relative module names the file exports from, as the tree shows them;
+ *   everyText  whether every text of the file is read.
  * A file that the parser cannot read is read as its text: `text` is `code`, the lists are empty and
- * `reexports` is null. So is every file in a run without the parser package, which a connector's own
+ * `everyText` is true. So is every file in a run without the parser package, which a connector's own
  * run may be.
  */
 export function readSource(rel, code) {
@@ -191,6 +204,6 @@ export function readSource(rel, code) {
   } catch {
     // No parser package, or a file nested so deep that the parser runs out of stack.
   }
-  if (sf === null || (sf.parseDiagnostics ?? []).length > 0) return { text: code, modules: [], ports: [], env: false, reexports: null };
+  if (sf === null || (sf.parseDiagnostics ?? []).length > 0) return { text: code, modules: [], ports: [], env: false, reexports: [], everyText: true };
   return readTree(ts, sf, code);
 }

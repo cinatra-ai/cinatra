@@ -120,6 +120,8 @@ describe("what the start file exports from", () => {
     ["an import exported under another name", 'import { a } from "./boot";\nexport { a as register };'],
     ["an import exported as the default", 'import a from "./boot";\nexport default a;'],
     ["all of a file imported and then exported", 'import * as life from "./boot";\nexport { life };'],
+    ["a re-export that a running file writes", 'await writeFile(target, \'export { register } from "./boot";\');\nawait import(target);'],
+    ["a re-export of all under a name in a running file", 'export * as life from "./boot";\neval(source);'],
   ])("is read: %s", (_, entry) => {
     expect(filesRead(entry)).toEqual(["src/boot.ts"]);
   });
@@ -189,6 +191,10 @@ describe("a text that is run is not only shown", () => {
     ["the constructor of a function", '(async () => {}).constructor("return require(\'fs\')")();', FS],
     ["a text kept and run later in the same file", 'const source = "process.env.A";\neval(source);', ENV],
     ["eval read by its name in quotes", 'globalThis["eval"]("process.env.A");', ENV],
+    ["a module written to a file and loaded by its path", 'import { writeFile } from "node:fs/promises";\nawait writeFile(target, "export default process.env.A");\nawait import("./generated.mjs");', only({ uses: ["fs", "env"] })],
+    ["a file written by Bun and loaded by its path", 'await Bun.write("./generated.mjs", "export default process.env.A");\nawait import("./generated.mjs");', ENV],
+    ["a timer that chooses between two texts", 'window.setTimeout(debug ? "process.env.A" : "start()", 0);', ENV],
+    ["a timer called through call", 'setTimeout.call(window, "process.env.A", 1);', ENV],
     ["a constructor kept under a name", 'const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;\nawait new AsyncFn("return process.env.A")();', ENV],
     ["a constructor taken out of a value", 'const { constructor: Make } = async () => {};\nMake("return process.env.A")();', ENV],
     ["a constructor called through call", '(() => {}).constructor.call(null, "return process.env.A")();', ENV],

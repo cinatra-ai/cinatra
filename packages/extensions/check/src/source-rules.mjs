@@ -207,7 +207,7 @@ function resolveServerEntryFile(tree, pkg) {
  * that entirely would be a material blind spot on exactly the lifecycle
  * hooks this check exists for.
  */
-// For a file that the parser cannot read.
+// Read beside the tree where every text of the start file is read.
 const LOCAL_REEXPORT_RE = /\bexport\s+(?:\*|\{[^}]*\})\s+from\s+["'](\.\.?\/[^"']+)["']/g;
 
 export function contextPortFindings(tree, pkg, readCode, rules) {
@@ -217,7 +217,8 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
 
   const filesToScan = [entryFile];
   const entry = readSource(entryFile, readCode(entryFile));
-  for (const written of entry.reexports ?? [...entry.text.matchAll(LOCAL_REEXPORT_RE)].map((m) => m[1])) {
+  const matched = entry.everyText ? [...entry.text.matchAll(LOCAL_REEXPORT_RE)].map((m) => m[1]) : [];
+  for (const written of [...entry.reexports, ...matched]) {
     const folder = posix.dirname(entryFile);
     // A written name that no file stands for is looked up without its query or fragment, as the
     // release build does. They are cut from the written name, never from the folder.
