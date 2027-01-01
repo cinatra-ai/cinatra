@@ -1032,10 +1032,11 @@ async function syncCanonicalManifestInstall(
       const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
       for (const row of existing) {
         if (row.status === "archived") {
-          const { prepareArchivedExtensionUndo, sourceSwitchExtension } = await import("./lifecycle-primitive");
+          const { prepareArchivedExtensionUndo } = await import("./lifecycle-primitive");
           try {
             takenOver.push({ id: row.id, putBack: await prepareArchivedExtensionUndo(row) });
             if (suppliedSource) {
+              const { sourceSwitchExtension } = await import("./lifecycle-primitive");
               await sourceSwitchExtension(row.id, suppliedSource, {
                 actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
                 reason: "supplied install over an archived row",
