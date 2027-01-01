@@ -309,6 +309,8 @@ export async function POST(request: Request): Promise<Response> {
     // deciding which suggestions are real would be a second place that knows.
     partitionFromFloorSubmissionInput(parsed.data),
     parsed.data.regeneratePrompt ?? null,
+    // cinatra#7947: the ticked rows, only when the submission carries them.
+    ...(parsed.data.tickedRows ? [{ tickedRows: parsed.data.tickedRows }] : []),
   );
 
   return Response.json({ outcome }, { headers: { "Cache-Control": "no-store" } });

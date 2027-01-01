@@ -1,19 +1,27 @@
 // What one run of the extension check finds (run-check.mjs). Not exported by the
 // package; the worker of a run calls it.
 
-import { loadTypeScriptParser, ScannerError } from "./conformance-rules.mjs";
+import { loadTypeScriptParser, ScannerError, SUBMISSION_RULES } from "./conformance-rules.mjs";
 import { checkExtensionFiles } from "./index.mjs";
 import { fileListFindings } from "./list-limits.mjs";
 import { lastOfEachPath } from "./package-files.mjs";
 import { readPackageTarball } from "./read-tarball.mjs";
 import { readEntry } from "./run-supervisor.mjs";
-import { checkSubmissionFiles, FAILED_AT, SearchError } from "./submission-rules.mjs";
+import { checkSubmissionFiles, FAILED_AT, FOUND_BEFORE, SearchError } from "./submission-rules.mjs";
 import { TarballError } from "./tarball-error.mjs";
 
 // What V8 says of a stack that has run out; other range errors say other things.
 const STACK_OUT = "Maximum call stack size exceeded";
 
 const oneError = (rule, detail) => ({ rule, severity: "error", detail });
+
+// A key or a password that was found can stand again in whatever another rule says of the package: its name, a path, a
+// part of a text. So, where one was found, each other finding keeps its rule and its severity only.
+const DETAILS_LEFT_OUT = "Details are left out because the package holds a key or a password. Correct that first and run the check again.";
+const isKeyFinding = ({ rule }) => rule === SUBMISSION_RULES.secret;
+const KEPT = ["rule", "severity"];
+const withoutDetails = (finding) =>
+  isKeyFinding(finding) ? finding : { ...Object.fromEntries(KEPT.map((key) => [key, finding[key]])), detail: DETAILS_LEFT_OUT };
 
 // A run's findings are stored and shown, and no search for secrets has run over a
 // file that cannot be read: a parser's message, which quotes the file, stays out.
@@ -51,11 +59,13 @@ const withoutQuotedText = (finding) =>
 
 // A run judges a submission, and there a model need that package.json does not
 // state as the flow does refuses the package. The install and CI keep these as
-// advice (cinatra#3828).
+// advice (cinatra#3828). So does an assistant with no flow file: nothing is
+// published that cannot be installed (cinatra#7704).
 const REFUSED_IN_A_RUN = new Set([
   "manifest.agent-llm-requirements-missing",
   "manifest.agent-llm-requirements-differs",
   "manifest.agent-llm-requirements-malformed",
+  "manifest.agent-assistant-without-oas",
 ]);
 const asInARun = (finding) => (REFUSED_IN_A_RUN.has(finding.rule) ? { ...finding, severity: "error" } : finding);
 
@@ -101,13 +111,18 @@ async function ruleFindings({ bytes, files }, checks = {}) {
     const { findings, endedEarly } = checkFiles(data, { finished: true });
     // No rule about the package ran, so none for a submission runs either.
     if (endedEarly) return findings;
-    return [...findings, ...(await checkSubmission(data)).findings];
+    const submitted = (await checkSubmission(data)).findings;
+    const all = [...findings, ...submitted];
+    return submitted.some(isKeyFinding) ? all.map(withoutDetails) : all;
   } catch (error) {
     // A finding made from a package that cannot be read can quote the text of a file
     // (a byte that is no UTF-8 does not stop the check): only those about the limits
     // of the list, which name paths, stay.
     const listed = () => fileListFindings(data.map(({ path, bytes }) => ({ path, size: bytes.length })));
-    const unreadable = (message, at) => [...listed(), { ...oneError("check.package-unreadable", message), ...at }];
+    const unreadable = (message, at) => {
+      const all = [...listed(), { ...oneError("check.package-unreadable", message), ...at }];
+      return FOUND_BEFORE.has(error) ? all.map(withoutDetails) : all;
+    };
     if (error instanceof RangeError && error.message === STACK_OUT) return unreadable("A file is nested too deeply to be checked.");
     // A search for tokens and keys that failed says nothing about the package.
     if (error instanceof ScannerError && !(error instanceof SearchError)) return unreadable(unreadableSentence(error.message), placeOf(error));

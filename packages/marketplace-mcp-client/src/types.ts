@@ -107,20 +107,29 @@ export interface ExtensionDetail extends ExtensionCard {
   readmeMarkdown: string | null;
   marketplaceAssets: MarketplaceAsset[];
   license: string | null;
+  /**
+   * The public address of the license's own text: a full https address, or
+   * null, as it is for a listed SPDX identifier.
+   */
+  licenseUrl?: string | null;
+  /** The vendor's terms of service: a full https address, or null. */
+  termsUrl?: string | null;
+  /** The vendor's privacy policy: a full https address, or null. */
+  privacyUrl?: string | null;
   versionHistory: Array<{ version: string; releasedAt: string; state: PackageVersionState }>;
   /**
    * The extension's declared host/SDK ABI range (`cinatra.sdkAbiRange`), surfaced
-   * so the detail header can render the in-instance 3-state compatibility badge
-   * for a NOT-installed listing without a registry read. OPTIONAL/null when the
-   * extension declares none (badge → neutral "Unknown", never green). The
+   * and copied into the details view; the catalog cards derive their
+   * compatibility verdict from the catalog's own range. OPTIONAL/null when the
+   * extension declares none (verdict "unknown", never "compatible"). The
    * http-client mapper defaults it to null so legacy fixtures stay valid.
    */
   sdkAbiRange?: string | null;
   /**
    * Sanitized hosted URL for the detail-page hero **banner** image (à la a
    * WordPress plugin banner), or null. OPTIONAL — absent until the marketplace
-   * asset-upload field ships, so the detail header falls back to the coloured
-   * accent panel. Never a raw SVG blob (the marketplace rasterizes/sanitizes).
+   * asset-upload field ships. No view of the app draws it. Never a raw SVG blob
+   * (the marketplace rasterizes/sanitizes).
    */
   bannerUrl?: string | null;
   // -------------------------------------------------------------------------
@@ -270,6 +279,10 @@ export interface MarketplaceExtensionGetWire {
   readme_markdown?: string | null;
   marketplace_assets?: MarketplaceAsset[] | null;
   license?: string | null;
+  /** The vendor's own texts; optional/null (older answers omit them). */
+  license_url?: string | null;
+  terms_url?: string | null;
+  privacy_url?: string | null;
   version_history?: Array<{
     version: string;
     released_at?: string;
@@ -748,7 +761,9 @@ export interface MarketplaceVendorSubmission {
   status: string;
   target_final_identity: string;
   artifact_digest: string;
+  /** `YYYY-MM-DD HH:MM:SS` in UTC, as are all times of a submission. */
   submitted_at: string;
+  /** `YYYY-MM-DD HH:MM:SS` in UTC. */
   decided_at: string | null;
   decision_reason: string | null;
   /**
@@ -769,8 +784,45 @@ export interface MarketplaceVendorSubmission {
   final_artifact_digest: string | null;
 }
 
+/** A row of the vendor's own list; the admin list does not carry these three. */
+export interface MarketplaceOwnSubmission extends MarketplaceVendorSubmission {
+  /**
+   * What the marketplace says about this version to its vendor, in the
+   * vendor's own list: `submitted`, `pending_review`, `changes_needed`,
+   * `declined`, `draft` or `online`; null where it cannot be told.
+   */
+  state?: string | null;
+  /** The date of `state`, `YYYY-MM-DD HH:MM:SS` in UTC. */
+  since?: string | null;
+  /** The address of the extension on the marketplace, when it has one. */
+  url?: string | null;
+}
+
+/**
+ * A send that the marketplace refused at once: what was sent and when. Why it
+ * was refused stands on the marketplace and is not passed on.
+ */
+export interface MarketplaceRefusedAttempt {
+  namespace: string;
+  extension_name: string;
+  version: string;
+  status: string;
+  /** `YYYY-MM-DD HH:MM:SS` in UTC. */
+  submitted_at: string;
+}
+
 export interface MarketplaceExtensionSubmissionListSelfOutput {
-  submissions: MarketplaceVendorSubmission[];
+  /**
+   * Newest first by `submitted_at`, cut to the asked number of rows (50 when
+   * none is asked): a row left out is not newer than one that is here. Rows of
+   * the same second are in no fixed order.
+   */
+  submissions: MarketplaceOwnSubmission[];
+  /**
+   * Newest first, one per extension; absent when the marketplace cannot read
+   * them, `null` when what it sent is not a list.
+   */
+  attempts?: MarketplaceRefusedAttempt[] | null;
 }
 
 /**

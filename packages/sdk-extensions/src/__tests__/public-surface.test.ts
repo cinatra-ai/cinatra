@@ -43,7 +43,6 @@ const FENCED_CAPABILITY_CONSTANTS = [
   "LLM_PROVIDER_ADAPTER_CAPABILITY",
   "LLM_SKILL_DELIVERY_ADAPTER_CAPABILITY",
   "CHAT_USER_CONTEXT_CAPABILITY_ID",
-  "EMAIL_SENDER_IDENTITIES_CAPABILITY_ID",
   "APPOINTMENT_SCHEDULES_CAPABILITY_ID",
   "NANGO_SYSTEM_CAPABILITY",
   "CONNECTION_SERVICE_SETUP_CAPABILITY",
@@ -83,6 +82,10 @@ describe("@cinatra-ai/sdk-extensions public surface fence", () => {
     expect(Object.values(internal)).not.toContain("crm-list-reader");
   });
 
+  it("omits the retired sender identity id from the internal SDK exports", () => {
+    expect(Object.values(internal)).not.toContain("email-sender-identities");
+  });
+
   // red-first-pin: does not expose any fenced host capability-id constants
   it("does not expose any fenced host capability-id constants on the root (incl. under any namespace)", () => {
     const keys = new Set(reachableValueKeys(publicRoot as Record<string, unknown>));
@@ -117,7 +120,22 @@ describe("@cinatra-ai/sdk-extensions public surface fence", () => {
     expect(publicRoot.HOST_PORT_NAMES).toBeTruthy();
     expect(typeof publicRoot.defineExtension).toBe("function");
     expect(typeof publicRoot.isSdkAbiRangeSatisfied).toBe("function");
-    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.27.0");
+    expect(publicRoot.SDK_EXTENSIONS_ABI_VERSION).toBe("2.32.0");
+  });
+
+  it("has no blog connector registration slot and no blog-routing host service (cinatra#4864)", () => {
+    const root = publicRoot as Record<string, unknown>;
+    expect(
+      [
+        "setBlogConnectorProvider",
+        "registerBlogConnectorViaProvider",
+        "getBlogConnectorProviderOrNull",
+        "_resetBlogConnectorProviderForTests",
+      ].filter((name) => name in root),
+    ).toEqual([]);
+    expect(Object.values(internal.HOST_CONNECTOR_SERVICE_CAPABILITIES)).not.toContain(
+      "@cinatra-ai/host:blog-routing",
+    );
   });
 
   it("KEEPS the ABI-evolution policy metadata reachable on the root (HOST_PORT_TIER et al.)", () => {

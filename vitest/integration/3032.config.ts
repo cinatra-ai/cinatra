@@ -57,8 +57,6 @@ export default defineConfig({
       "src/lib/artifacts/__tests__/page-capture-display-4223.integration.test.ts",
       // cinatra#4529: a blog run files its image and its LinkedIn draft the same way before and after the connectors lost their writers.
       "src/lib/artifacts/__tests__/connector-content-writers-moved-4529.integration.test.ts",
-      // cinatra#7632: a run's results carry the project of the run's scope; own schema.
-      "src/lib/artifacts/__tests__/run-output-scope.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

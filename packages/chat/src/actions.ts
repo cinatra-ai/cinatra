@@ -8,26 +8,26 @@ import {
 import {
   requireActorContext,
   requireAuthSession,
-  resolveOrgRoleForSession,
   resolveOrgRoleForUser,
   isPlatformAdmin,
 } from "@/lib/auth-session";
-import { canDo } from "@/lib/authz/enforce";
 import { evaluateChatThreadAccess } from "@/lib/chat-thread-access";
 import { loadChatThreadForActorAccess, readChatThreadOwnershipById } from "@/lib/chat-thread-store";
 import {
   getAssistantThread,
   getAssistantThreadByTeamId,
+  ownAssistantPackageOfChat,
   renameAssistantThread,
   setAssistantThreadPauseParticipant,
-  listAssistantThreadSummariesForOwnerInOrg,
   type ThreadOwnership,
 } from "@/lib/assistant-thread-store";
+import { listAssistantThreadSummariesForOwnerInOrg } from "@/lib/assistant-thread-snapshot";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { sql } from "drizzle-orm";
 import { classifyMentions } from "./classify-mentions";
-import { buildAudienceRoutingContext } from "./server-audience-resolver";
-import { decideMessageRouting } from "./route-decision";
+import { buildAudienceRoutingContext, type AudienceRoutingContext } from "./server-audience-resolver";
+import { decideMessageRouting, type ChatOwnAssistant } from "./route-decision";
+import type { ChatTurnContainer } from "./chat-client-url";
 import type { MessageRoutingResult } from "./chat-routing";
 
 // THE SIDE EXTRACTION IS GONE (cinatra#2934, lifecycle-b W5c).
@@ -54,6 +54,9 @@ type ThreadSummary = {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** The assistant the chat belongs to: its address names it. */
+  assistantPackage: string | null;
+  instanceId: string | null;
 };
 
 export type TeamSummary = { id: string; name: string; orgName: string };
@@ -63,7 +66,7 @@ export type TeamSummary = { id: string; name: string; orgName: string };
  * rule of the route that reads a chat; null for every other chat and for one that is
  * not stored, so both get the same answer. An action on a chat asks this first, and
  * its write counts only while the chat still has this owner and this team. Deleting
- * has a rule of its own (cinatra#7807).
+ * asks it for a personal chat, and has a rule of its own for the others (cinatra#7807).
  */
 async function chatOfThisPerson(threadId: string): Promise<ThreadOwnership | null> {
   const session = await requireAuthSession();
@@ -88,11 +91,14 @@ export async function fetchChatThreads(): Promise<ThreadSummary[]> {
   // (the ownerless-quarantine seam). Ordered createdAt DESC by the store op.
   // Fail-closed with an empty list when there is no active org.
   if (!activeOrgId) return [];
-  return listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id, 200, { forOwner: true }).map((t) => ({
+  const threads = await listAssistantThreadSummariesForOwnerInOrg(activeOrgId, session.user.id, 200, { forOwner: true });
+  return threads.map((t) => ({
     id: t.id,
     title: t.title ?? "",
     createdAt: t.createdAt,
     updatedAt: t.updatedAt,
+    assistantPackage: t.assistantPackage,
+    instanceId: t.instanceId,
   }));
 }
 
@@ -170,60 +176,37 @@ export async function ensureTeamThread(teamId: string, teamName: string): Promis
 
 export async function deleteChatThread(threadId: string): Promise<void> {
   const session = await requireAuthSession();
-  const callerId = session.user.id;
-  const orgId =
-    (session.session as { activeOrganizationId?: string | null } | undefined)
-      ?.activeOrganizationId ?? null;
+  // Whose the chat is comes from the stored row, never from the caller.
+  const stored = readChatThreadOwnershipById(threadId);
+  if (!stored) return; // absent: nothing to delete, and nothing said about it
 
-  // Permission gate (cinatra#1037 P5.6 PR2 CUTOVER) — OWNER-or-ORG-ADMIN,
-  // FAIL-CLOSED. The prior form let ANY authenticated user delete ANY thread by
-  // id (codex flagged this as a cross-tenant delete vuln). Ownership is read
-  // from the PERSISTED row (never caller input); admin power is mapped through
-  // the REAL permission catalog — `object.delete` is granted to org_admin /
-  // org_owner + platform_admin, NOT to a plain member.
-  const ownership = readChatThreadOwnershipById(threadId);
-  if (!ownership) return; // absent → idempotent no-op (nothing to delete; no cross-tenant probe signal)
-
-  const isOwner = !!ownership.ownerUserId && ownership.ownerUserId === callerId;
-  if (!isOwner) {
-    let adminAllowed = isPlatformAdmin(session);
-    if (!adminAllowed && ownership.ownerUserId) {
-      // Personal thread owned by ANOTHER user → an org_admin/org_owner of the
-      // thread's OWN org (the structured mirror anchor). A non-null org lets the
-      // kernel's cross-org guard deny a foreign-org admin; a NULL/legacy anchor
-      // is fail-closed (only the owner or a platform admin can delete it).
-      const threadOrgId = getAssistantThread(threadId)?.orgId ?? undefined;
-      const orgRole = await resolveOrgRoleForSession(session);
-      adminAllowed =
-        threadOrgId !== undefined &&
-        canDo(
-          session,
-          "object.delete",
-          { resourceType: "object", resourceId: threadId, organizationId: threadOrgId },
-          orgRole ? { orgRole } : {},
-        );
-    } else if (!adminAllowed && ownership.teamId) {
-      // Team thread — the mirror org is NULL by policy, so canDo's org guard
-      // cannot scope it (codex convergence). Authorize an org_admin/org_owner of
-      // the TEAM'S OWN org: resolve the team's org, then the caller's role IN
-      // that org. A plain member (even of the team's org) is NOT authorized to
-      // delete — "owner-or-org-admin" per the ruling.
-      const teamOrgRows = await betterAuthDb.execute(sql`
-        SELECT "organizationId" FROM public.team WHERE id = ${ownership.teamId} LIMIT 1
-      `);
-      const teamOrgId =
-        (teamOrgRows.rows?.[0] as { organizationId?: string } | undefined)?.organizationId ?? null;
-      if (teamOrgId) {
-        const roleInTeamOrg = await resolveOrgRoleForUser(teamOrgId, callerId);
-        adminAllowed = roleInTeamOrg === "org_admin" || roleInTeamOrg === "org_owner";
-      }
-    }
-    if (!adminAllowed) {
-      throw new Error("Forbidden: not authorized to delete this chat thread.");
-    }
+  if (stored.ownerUserId) {
+    // A personal chat is its person's alone, by the rule that reads and renames it
+    // (cinatra#7807). Refused, it is answered like a chat that does not exist.
+    const checked = await chatOfThisPerson(threadId);
+    if (checked?.ownerUserId) deleteChatThreadFromDatabase(threadId, checked);
+    return;
   }
 
-  deleteChatThreadFromDatabase(threadId, { orgId });
+  // A chat without a person: an administrator of the platform, and for the chat of a
+  // team also an org_admin/org_owner of the TEAM'S OWN org. The chat of a team stores no
+  // org, so the role is asked in the org of the team. A plain member may not delete it.
+  let adminAllowed = isPlatformAdmin(session);
+  if (!adminAllowed && stored.teamId) {
+    const teamOrgRows = await betterAuthDb.execute(sql`
+      SELECT "organizationId" FROM public.team WHERE id = ${stored.teamId} LIMIT 1
+    `);
+    const teamOrgId =
+      (teamOrgRows.rows?.[0] as { organizationId?: string } | undefined)?.organizationId ?? null;
+    if (teamOrgId) {
+      const roleInTeamOrg = await resolveOrgRoleForUser(teamOrgId, session.user.id);
+      adminAllowed = roleInTeamOrg === "org_admin" || roleInTeamOrg === "org_owner";
+    }
+  }
+  if (!adminAllowed) {
+    throw new Error("Forbidden: not authorized to delete this chat thread.");
+  }
+  deleteChatThreadFromDatabase(threadId, stored);
 }
 
 export async function deleteAllChatThreads(): Promise<void> {
@@ -267,7 +250,9 @@ export async function renameChatThread(threadId: string, newTitle: string): Prom
  *     own principal (`hostRuntimeMention`);
  *   - a DECLARED webhook/mcp-poll assistant → persisted pending (`externalMentions`),
  *     the connector delivers out of band;
- *   - @cinatra / no mention → the host Cinatra reply;
+ *   - @cinatra → the host Cinatra reply;
+ *   - no assistant named → the assistant of the chat, read from the stored chat
+ *     (cinatra#7877): Cinatra, or the one the chat was opened with;
  *   - tagged participants (no explicit assistant mention) → broadcast;
  *   - a scoped ref that missed the registry (the canonical explicit
  *     agent-dispatch form) → the host reply streams, so the request reaches the
@@ -286,12 +271,16 @@ export async function resolveMessageRouting(
     pausedParticipants: string[];
     handleMap: Record<string, string>;
   },
+  /** The assistant whose chat the page is in. Counts only while none is stored. Left out,
+   *  as for an edited message yet: who answers is decided as in a chat of Cinatra. */
+  place?: ChatTurnContainer,
 ): Promise<MessageRoutingResult> {
-  await requireAuthSession();
+  const session = await requireAuthSession();
   // ONE audience-scoped read: the classifier resolver, the delivery lookup, and
   // the Cinatra host principal, all built from the W1 registry reader filtered to
   // this actor's audience.
-  const { resolver, deliveryFor, cinatraHostId } = await buildAudienceRoutingContext();
+  const context = await buildAudienceRoutingContext();
+  const { resolver, deliveryFor, cinatraHostId } = context;
 
   // Phase 1+2: lex the message and classify each token against the audience
   // registry (an out-of-audience or unknown token never classifies as assistant).
@@ -299,7 +288,36 @@ export async function resolveMessageRouting(
 
   // Pure decision: declared assistants → planner-driven dispatch; @cinatra host
   // default + broadcast preserved byte-for-byte.
-  return decideMessageRouting({ classified, deliveryFor, cinatraHostId, broadcastContext });
+  const ownAssistant = place ? await ownAssistantOf(threadId, place, session, context) : null;
+  return { ...decideMessageRouting({ classified, deliveryFor, cinatraHostId, broadcastContext, ownAssistant }), askedBy: session.user.id };
+}
+
+/**
+ * The assistant that a chat belongs to, among those that this person may use; null when it
+ * is Cinatra (cinatra#7877). The chat of somebody else tells nothing here, and its turn is
+ * refused. An assistant that answers through an outside service does not take Cinatra's
+ * place yet.
+ */
+async function ownAssistantOf(
+  threadId: string | null,
+  place: ChatTurnContainer,
+  session: Awaited<ReturnType<typeof requireAuthSession>>,
+  { resolver, deliveryFor }: AudienceRoutingContext,
+): Promise<ChatOwnAssistant | null> {
+  const thread = threadId ? getAssistantThread(threadId) : null;
+  if (thread && !(await chatOfThisPerson(thread.id))) return null;
+  const packageName = ownAssistantPackageOfChat({
+    thread,
+    place: place.assistantPackage,
+    actor: {
+      userId: session.user.id,
+      orgId: (session.session as { activeOrganizationId?: string | null } | undefined)?.activeOrganizationId ?? null,
+    },
+  });
+  if (!packageName) return null;
+  const found = await resolver.byPackageRef(packageName);
+  if (!found) return { kind: "unavailable" };
+  return (deliveryFor(found) ?? "host-runtime") === "host-runtime" ? { kind: "assistant", ...found } : null;
 }
 
 /**

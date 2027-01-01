@@ -9,7 +9,7 @@ import "server-only";
 // store.ts is a baselined file-size-ratchet bottleneck sitting exactly at its
 // ceiling, and the ratchet's remedy for a file at its ceiling is precisely this
 // — extract a vertical slice, then lower the ceiling. This DAO is the cleanest
-// one available: five functions over one table, no org-write registry entry, no
+// one available: a few functions over one table, no org-write registry entry, no
 // coupling to the rest of the module.
 // ---------------------------------------------------------------------------
 
@@ -78,18 +78,6 @@ export async function removeRunCoOwner(
   await db
     .delete(runCoOwners)
     .where(and(eq(runCoOwners.runId, runId), eq(runCoOwners.userId, userId)));
-}
-
-/**
- * Clear the original run owner. Used when the owner removes themselves from
- * the ownership list (only allowed if at least one co-owner remains, enforced
- * by the server action).
- */
-export async function clearRunRunBy(runId: string): Promise<void> {
-  await db
-    .update(agentRuns)
-    .set({ runBy: null })
-    .where(eq(agentRuns.id, runId));
 }
 
 /**

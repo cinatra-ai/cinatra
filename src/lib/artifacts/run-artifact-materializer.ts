@@ -15,10 +15,7 @@ import {
   type SemanticArtifactProducesRef,
 } from "@cinatra-ai/agents/artifact-binding";
 import {
-  deriveOboCeilingChain,
   deriveScopeOwnership,
-  oboCeilingContains,
-  resourceWithinCeiling,
   type ScopeDerivedOwnership,
 } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { resolveBoundArtifactTarget } from "./resolve-bound-artifact-type";
@@ -1056,74 +1053,45 @@ async function readRunBoundArtifactBindings(
 // delegation gate is needed here — unlike objects_save, which serves chat +
 // human callers too).
 // ---------------------------------------------------------------------------
-type RunScopeOwnership = ScopeDerivedOwnership & {
-  /** Set, with the error to answer, when the scope of the run does not hold for this
-   *  row (cinatra#7632). `writeClaimedArtifact` refuses it before it stores anything. */
-  outsideRunPlace?: string;
-};
-
-/**
- * The owner and the project of the results of a run, derived from its agent and its
- * project (cinatra#7632).
- *
- * The scope that is stored with the run must contain the organization and the project of
- * the result (the owner of the agent is not asked here). The model bridge asks the same
- * function before it gives the run a token.
- * And the result must lie inside the derived scope: a scope of two projects has none.
- */
 export async function resolveRunScopeOwnership(input: {
   templateId: string;
   runId: string;
   orgId: string;
-}): Promise<RunScopeOwnership> {
+}): Promise<ScopeDerivedOwnership> {
   ensurePostgresSchema();
   const s = postgresSchema.replaceAll('"', '""');
-  const { readAgentRunById } = await import("@cinatra-ai/agents/store");
-  const [tmplRes, run] = await Promise.all([
+  const [tmplRes, runRes] = await Promise.all([
     pool().query(
       `SELECT owner_level, owner_id FROM "${s}"."agent_templates" WHERE id = $1 LIMIT 1`,
       [input.templateId],
     ),
-    readAgentRunById(input.runId),
+    pool().query(
+      `SELECT project_id FROM "${s}"."agent_runs" WHERE id = $1 LIMIT 1`,
+      [input.runId],
+    ),
   ]);
   const tmpl = tmplRes.rows[0] as
     | { owner_level?: string | null; owner_id?: string | null }
     | undefined;
-  const anchor = {
+  const run = runRes.rows[0] as { project_id?: string | null } | undefined;
+  const derived = deriveScopeOwnership({
     ownerLevel: tmpl?.owner_level ?? null,
     ownerId: tmpl?.owner_id ?? null,
     orgId: input.orgId,
-    projectId: run?.projectId ?? null,
-  };
-  const derived = deriveScopeOwnership(anchor);
-  const required = deriveOboCeilingChain({
-    ownerLevel: "organization",
-    ownerId: input.orgId,
-    orgId: input.orgId,
-    projectId: derived?.projectId ?? null,
+    projectId: run?.project_id ?? null,
   });
-  const holds =
-    derived &&
-    required &&
-    oboCeilingContains(run?.oboCeiling, required) &&
-    resourceWithinCeiling(
-      { orgId: input.orgId, owner: { tier: derived.ownerLevel, id: derived.ownerId }, projectId: derived.projectId },
-      deriveOboCeilingChain(anchor),
-    );
-
   // A corrupt partial anchor (known non-org owner tier with a missing id) fails
   // closed at ceiling derivation and never reaches a successful terminal run,
   // so `derived` is non-null here; the org-owned fallback preserves the
   // never-throw materializer contract if a raw-SQL fixture violates that.
-  return {
-    ...(derived ?? {
+  return (
+    derived ?? {
       ownerLevel: "organization",
       ownerId: input.orgId,
       visibility: "organization",
       projectId: null,
-    }),
-    ...(holds ? {} : { outsideRunPlace: "the scope of the run does not hold for this result; nothing was stored" }),
-  };
+    }
+  );
 }
 
 async function* asUtf8Stream(s: string): AsyncIterable<Uint8Array> {
@@ -1187,7 +1155,7 @@ export async function writeClaimedArtifact(input: {
   content: string;
   /** Scope-derived row ownership (#1885 C1 / D10) — replaces the hard-coded
    *  organization ownership; derived from the run's LOCKED template anchor. */
-  ownership: RunScopeOwnership;
+  ownership: ScopeDerivedOwnership;
   /** The declared object type + its accepted representation forms, ALREADY
    *  resolved by `resolveBoundArtifactTarget` (cinatra#1454) — replaces the
    *  retired `${extension}:artifact` umbrella lookup (#1824). */
@@ -1225,7 +1193,6 @@ export async function writeClaimedArtifact(input: {
     }
   | { ok: false; error: string }
 > {
-  if (input.ownership.outsideRunPlace) return { ok: false, error: input.ownership.outsideRunPlace };
   const acceptedMimes = input.resolvedTarget.acceptedFileMimeTypes;
   if (!acceptedMimes.includes(input.mime)) {
     return {
@@ -1326,7 +1293,6 @@ async function claimAndCreateArtifact(
       ownerLevel: input.ownership.ownerLevel,
       ownerId: input.ownership.ownerId,
       visibility: input.ownership.visibility,
-      runScopeProjectId: input.ownership.projectId,
       title: input.title,
       declaredMime: input.mime,
       originKind: input.originKind ?? "agent_generated",
@@ -2165,8 +2131,6 @@ export async function materializeFanoutMessageRevision(input: {
       runId: input.runId,
       orgId: input.orgId,
     });
-    // Before the reuse of a mid-run body, which writes a ledger row of its own.
-    if (ownership.outsideRunPlace) return { ok: false, error: ownership.outsideRunPlace };
 
     // The pack that declares the type: the organisation's winning claim over it.
     const [{ readArtifactTypeClaimsForOrg }, { resolveClaimWinner }] = await Promise.all([

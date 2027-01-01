@@ -18,8 +18,9 @@
  * PROJECT_TABLES counts too, as `table <name>`; a further one in the same file as `table <name> #2`
  * (cinatra#8001). So does a table for tasks (TASK_NAMES with one of
  * TASK_FIELDS), as `task table <name>`. Both are read from drizzle and from the `CREATE TABLE` texts of a
- * file. So does each place that declares an operation of TASK_OPERATIONS or takes
- * one out of an object, as `operation <name>`. A type for tasks fails too, as `type <name>`, with a name or without one; it cannot be listed.
+ * `.ts` or `.tsx` file. So does each place that declares an operation of TASK_OPERATIONS or takes
+ * one out of an object, as `operation <name>`. A type for tasks fails too, as `type <name>`, with a name or without one,
+ * and so does a zod schema that lists such fields, as `schema in line <n>`; neither can be listed.
  *
  * THE LIST (core-outward-write-gate.recorded.json). `allowed`: files that may hold the import, each
  * with a kind and a reason. `recorded`: files on main where core writes itself, each with the issue
@@ -57,9 +58,7 @@ export const WRITERS = Object.freeze({
   syncRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   deleteRunTriggerPmTask: "src/lib/pm-integration-providers.ts",
   pushSkillStoreToGitHub: "packages/skills/src/github.ts",
-  deliverOutbound: "packages/webhooks/src/outbound.ts",
   googleApiFetch: "packages/google-oauth-connection/src/index.ts",
-  deliverMentionWebhook: "src/lib/assistant-webhook.ts",
 });
 
 /** The connector contracts that can write: their types, their capability ids and the functions that hand out a client. */
@@ -152,6 +151,7 @@ const DRIZZLE = "drizzle-orm/pg-core";
  * The tables a file declares through drizzle, `{ name, columns }`: a call of `pgTable`, or of `table` on
  * `pgSchema(...)` or on a `const` that holds it, with the name written out. What `pgTable`, `pgSchema` and
  * the `const` stand for is read in the scope of the call, so the same name elsewhere in the file changes nothing.
+ * A `.d.ts` file only declares and runs nothing, so it has no table.
  */
 function tablesOf({ file, text }) {
   if (/\.d\.ts$/.test(file) || !text.includes(DRIZZLE)) return [];
@@ -228,7 +228,7 @@ function sqlTables(sql) {
 /**
  * The tables a file makes by SQL text, `{ name, columns }`: each text and each template that holds a
  * `CREATE TABLE`. A `const` of the file with a written-out text that is put into a template is read as that
- * text; any other value stands as `${...}`, as the file writes it.
+ * text; any other value stands as `${...}`, as the file writes it. A `.d.ts` file has no table here either.
  */
 function textTablesOf({ file, text }) {
   if (/\.d\.ts$/.test(file) || !/create/i.test(text) || !/table/i.test(text)) return [];
@@ -255,9 +255,11 @@ const TASK_WORDS = new Set([...TASK_NAMES, ...TASK_FIELDS].map(plain));
 const forTasks = (columns) => [TASK_NAMES, TASK_FIELDS].every((names) => names.some((n) => columns.some((c) => plain(c) === plain(n))));
 /** The columns of a drizzle table: each key, and the database name its column is given (`text("due_date")`). */
 function columnNames(columns) {
-  let body = columns;
-  if (body && ts.isArrowFunction(body)) body = ts.isBlock(body.body) ? body.body.statements.find(ts.isReturnStatement)?.expression : body.body;
-  while (body && ts.isParenthesizedExpression(body)) body = body.expression;
+  let body = columns && ts.skipOuterExpressions(columns); // brackets, `as` and `satisfies`
+  if (body && (ts.isArrowFunction(body) || ts.isFunctionExpression(body))) {
+    const given = ts.isBlock(body.body) ? body.body.statements.find(ts.isReturnStatement)?.expression : body.body;
+    body = given && ts.skipOuterExpressions(given);
+  }
   if (!body || !ts.isObjectLiteralExpression(body)) return [];
   return body.properties.flatMap((p) => {
     let call = p.initializer; // `text("a").notNull()`: the innermost call makes the column
@@ -304,6 +306,9 @@ function ownPlaces(source) {
   const tables = [...tablesOf(source), ...textTablesOf(source)];
   return [...tableImports(tables), ...taskPlaces(source, tables)];
 }
+/** The schema library of core, and its functions that take a list of fields. */
+const ZOD = /^zod(\/|$)/;
+const ZOD_OBJECTS = ["object", "strictObject", "looseObject"];
 const NAMED = { ...CONTRACTS, ...PROJECT_NAMES, ...WRITERS };
 
 const walk = (node, visit) => { visit(node); ts.forEachChild(node, (c) => walk(c, visit)); };
@@ -447,11 +452,24 @@ export function scan(repoRoot = REPO_ROOT) {
     const name = watched.get(declared(symbol));
     return name && (isContract(name) || !(symbol.flags & ts.SymbolFlags.Alias) || !checker.getTypeOnlyAliasDeclaration(symbol)) ? name : undefined;
   };
-  /** The watched names a module declares itself. What it passes on from another file is not followed. */
-  const holds = (module) => moduleExports(module).filter((s) => declared(s).declarations?.some((d) => d.getSourceFile() === module.declarations[0].getSourceFile())).map(nameOf).filter(Boolean);
+  /** True when a module gives this export as a value: its own, or over an `export *` that is not `export type *`. */
+  const givesValue = (module, symbol, seen = new Set()) => {
+    if (!module || seen.has(module)) return false;
+    seen.add(module);
+    return module.exports.has(symbol.escapedName) || (module.exports.get("__export")?.declarations ?? [])
+      .some((d) => !d.isTypeOnly && givesValue(moduleOf(d.moduleSpecifier, fileOf(module)), symbol, seen));
+  };
+  /** The watched names a module declares or passes on, over as many files as there are. An `export *` leaves the default out. */
+  const holds = (module, overStar = false) => moduleExports(module).filter((s) => !(overStar && s.name === "default"))
+    .filter((s) => isContract(nameOf(s)) || givesValue(module, s)).map(nameOf).filter(Boolean);
 
   const waysOf = (type) => (type.isUnion() ? type.types : [type]);
+  const PLAIN = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BigIntLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Never;
+  const WIDENS = [ts.SyntaxKind.VariableDeclaration, ts.SyntaxKind.VariableDeclarationList, ts.SyntaxKind.PropertyDeclaration, ts.SyntaxKind.PropertyAssignment, ts.SyntaxKind.ObjectLiteralExpression,
+    ts.SyntaxKind.ArrayLiteralExpression, ts.SyntaxKind.ParenthesizedExpression, ts.SyntaxKind.ArrowFunction];
+  const VALUE_WORDS = [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword];
   const isTypeScripts = (d) => program.isSourceFileDefaultLibrary(d.getSourceFile());
+  const NO_FIELD = ts.TypeFlags.Never | ts.TypeFlags.Undefined;
   const NO_VALUE = ts.TypeFlags.Any | ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
   /** In full, not only by the name it has, and also what stands in no source that way (`[]`, a class without a name). */
   const WRITTEN_OUT = ts.NodeBuilderFlags.NoTruncation | ts.NodeBuilderFlags.InTypeAlias | ts.NodeBuilderFlags.IgnoreErrors;
@@ -469,7 +487,7 @@ export function scan(repoRoot = REPO_ROOT) {
     return named.some((symbol) => !own.has(symbol));
   };
   /** False for a member that is only ever a function, never there or not known, and for one of TypeScript's own types (`name` of an `Error`). */
-  const isField = (member) => TASK_WORDS.has(plain(member.name)) && !(member.declarations?.length && member.declarations.every(isTypeScripts))
+  const isField = (member) => TASK_WORDS.has(plain(member.name)) && !member.declarations?.some(isNameUnread) && !(member.declarations?.length && member.declarations.every(isTypeScripts))
     && waysOf(checker.getTypeOfSymbol(member)).some((t) => !(t.flags & NO_VALUE) && !t.getCallSignatures().length) && !isOpen(checker.getTypeOfSymbol(member));
   /** The names a key is written with: `"a"` or `"a" | "b"`. Undefined for a computed key. */
   const namesOfKey = (key) => {
@@ -478,11 +496,16 @@ export function scan(repoRoot = REPO_ROOT) {
     return each.includes(undefined) ? undefined : each.flat();
   };
   const isSignature = (n) => ts.isCallSignatureDeclaration(n) || ts.isConstructSignatureDeclaration(n);
-  /** `keys`: the written keys that take a member out of what is read, the next one first. `names`: what the key of a mapped type stands for then. */
-  const unseen = (keys = [], names = new Map()) => ({ before: new Map(), keys, names });
+  /**
+   * `keys`: the written keys that take a member out of what is read, the next one first. Each has a `name`, and is `inIndex` when the
+   * type it is taken from, or one of its choices, has no such member that a source writes. `isOwn`: the interface or the class it is taken from writes it itself, so its
+   * bases say nothing about it. `names`: what the key of a mapped type stands for then. `take`: the part of a function that
+   * `Parameters` or `ReturnType` takes, the next one first.
+   */
+  const unseen = (keys = [], names = new Map()) => ({ before: new Map(), keys, names, take: [] });
   /** True when this was read before with the same keys: a type that holds itself. */
-  const wasSeen = ({ before, keys }, open, what) => {
-    const at = JSON.stringify([open, keys]);
+  const wasSeen = ({ before, keys, take }, open, what) => {
+    const at = JSON.stringify([open, keys, take]);
     const set = before.get(at) ?? before.set(at, new Set()).get(at);
     return set.has(what) || !set.add(what);
   };
@@ -492,72 +515,216 @@ export function scan(repoRoot = REPO_ROOT) {
     return at !== undefined && isTypeScripts(at);
   });
   /** True for a `Record` or a mapped type that cannot hold the key taken out: it says nothing about that member. A type parameter in its keys is asked for apart. */
-  const lacksKey = (part, keys, [key]) => {
-    const type = checker.getTypeFromTypeNode(keys);
-    const written = [checker.getStringLiteralType(key), ...(String(Number(key)) === key ? [checker.getNumberLiteralType(Number(key))] : [])];
-    return !checker.getPropertyOfType(checker.getTypeFromTypeNode(part), key) && !written.some((k) => checker.isTypeAssignableTo(k, type));
-  };
+  const lacksKey = (part, keys, [key]) => !checker.getPropertyOfType(checker.getTypeFromTypeNode(part), key.name) && !isKeyOf(key.name, checker.getTypeFromTypeNode(keys));
+  /** True when a written key is one of these keys: `"row"` of `string`, `"1"` of `string` and of `number`. */
+  const isKeyOf = (key, keys) => [checker.getStringLiteralType(key), ...(String(Number(key)) === key ? [checker.getNumberLiteralType(Number(key))] : [])].some((k) => checker.isTypeAssignableTo(k, keys));
+  /** True when a type gives this key by an index signature (`[id: string]: Row`), or a `Record` with `string` as key, and not by a member. */
+  const isIndexed = (type, name) => !checker.getPropertyOfType(type, name) && checker.getIndexInfosOfType(type).some((info) => isKeyOf(name, info.keyType));
+  /** The key that stands for one that is only known as a `string` or a `number`: no member has it, so it leads to the index signature, as in TypeScript. */
+  const indexKeyOf = (type) => (type.flags & ts.TypeFlags.String ? "\0" : type.flags & ts.TypeFlags.Number ? String(-Number.MAX_VALUE) : undefined);
+  /** What is read below the key that was taken. */
+  const below = (seen) => ({ ...seen, keys: seen.keys.slice(1) });
+  /** True when the next key is not given by a member that this type writes: it has none, or what was made of it (`Omit`) has none any more. */
+  const isNoMember = (type, [key]) => key !== undefined && (key.inIndex || !checker.getPropertyOfType(type, key.name));
   /** True for a member that these interfaces or classes write in their own body: it does not depend on their bases. */
   const isOwnOf = (owners) => (d) => owners?.includes(ts.isParameter(d) ? d.parent.parent : d.parent);
-  /** `hasUnread` for the member that a written key takes out of a type. */
-  const memberUnread = (object, key, seen, open) => {
-    const from = checker.getTypeFromTypeNode(object);
+  /**
+   * What gives a declaration its type: the type written at it, else its value. A function has more than one such part; `Parameters` and `ReturnType` take one kind of them.
+   * A parameter has only its written type: without one, TypeScript can take it from the place the function is given to.
+   */
+  const partsOf = (d, take) => (ts.isFunctionLike(d) ? [...(take === "result" ? [] : d.parameters.map((p) => p.type)), ...(take === "parameters" && !ts.isAccessor(d) ? [] : [d.type ?? (d.body && !ts.isBlock(d.body) ? d.body : undefined)])]
+    : ts.isParameter(d) ? [d.type] : ts.isShorthandPropertyAssignment(d) ? [d.name] : isChosenByValue(d) ? [d.type, d.initializer] : [d.type ?? d.initializer]);
+  /** True for a variable with several types written at it: TypeScript takes the one that its first value has. `null`, `undefined` and `boolean` are no choice. */
+  const isChosenByValue = (d) => ts.isVariableDeclaration(d) && Boolean(d.type && d.initializer)
+    && waysOf(checker.getTypeFromTypeNode(d.type)).filter((t) => !(t.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.Null | ts.TypeFlags.Undefined))).length > 1;
+  const partUnread = (part, seen, open) => !part || (ts.isTypeNode(part) ? hasUnread : valueUnread)(part, seen, open);
+  /** What is read inside a function: there the next `take` counts. */
+  const inside = (n, seen) => (ts.isFunctionLike(n) && !ts.isAccessor(n) ? { ...seen, take: seen.take.slice(1) } : seen);
+  const declarationUnread = (n, seen, open) => partsOf(n, seen.take[0]).some((part) => partUnread(part, inside(n, seen), open));
+  /**
+   * `partUnread` for one of several values. TypeScript can make one type of them all, with the members that only one of them
+   * writes. So the member that is taken out is looked for in each of them, as far down as there are keys. Of a list it is one of its elements.
+   */
+  const eachUnread = (part, seen, open) => {
+    const [key] = seen.keys;
+    if (!part || !key) return partUnread(part, seen, open);
+    let type = typeAt(part);
+    for (const before = new Set(); type && isList(type) && !before.has(type);) {
+      before.add(type);
+      const element = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
+      type = element && checker.getNonNullableType(element);
+    }
+    // A type that is not decided yet (`Props[K]`) has the members of all that it can be.
+    return type && !(type.flags & ts.TypeFlags.Instantiable) && (checker.getPropertyOfType(type, key.name) || isIndexed(type, key.name))
+      ? memberUnread(part, key.name, below(seen), open, type)
+      : partUnread(part, seen, open);
+  };
+  const typeAt = (node) => checker.getNonNullableType(ts.isTypeNode(node) ? checker.getTypeFromTypeNode(node) : checker.getTypeAtLocation(node));
+  /**
+   * `hasUnread` for a value. Read is one that core writes out: a text, a number, `true`, `null`, a list or an object in
+   * braces, also with `as`, `satisfies` or in `Object.freeze`, a function whose types are written or that gives such a value
+   * without a body in braces, and the name of a variable, a parameter or a function that is declared with a type or with such a value.
+   */
+  const valueUnread = (node, seen, open) => {
+    if (ts.isAssertionExpression(node) && !ts.isConstTypeReference(node.type)) return hasUnread(node.type, seen, open);
+    if (ts.isAssertionExpression(node) || ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) return valueUnread(node.expression, seen, open);
+    // The type behind `satisfies` says whether a text in the value stays that text and whether a list has fixed places. So the value is
+    // not read, unless both are fixed before (`as const`).
+    if (ts.isSatisfiesExpression(node)) {
+      const value = ts.skipParentheses(node.expression);
+      const isFixed = ts.isAssertionExpression(value) && ts.isConstTypeReference(value.type) && !holdsCode(value.expression);
+      return !isFixed || valueUnread(node.expression, seen, open);
+    }
+    // A text, a number, `true` or `null`: no other part stands in its type.
+    if (ts.isLiteralExpression(node) || ts.isPrefixUnaryExpression(node) || VALUE_WORDS.includes(node.kind)) return false;
+    // A template is any `string` where it only becomes the value of a name, a member or a list, or what an arrow function gives. Elsewhere (`as const`, a key, what is
+    // given to `Object.freeze`) TypeScript can keep the text that is put together: then each part counts.
+    if (ts.isTemplateExpression(node)) {
+      const isAnyText = ts.isStatement(ts.findAncestor(node.parent, (up) => ts.isStatement(up) || !WIDENS.includes(up.kind)));
+      return !isAnyText && node.templateSpans.some((span) => valueUnread(span.expression, unseen(), false));
+    }
+    if (ts.isArrayLiteralExpression(node)) return node.elements.some((e) => eachUnread(ts.isSpreadElement(e) ? e.expression : e, seen, open));
+    if (ts.isObjectLiteralExpression(node)) {
+      // As in a type in braces, what a member holds counts only when members are taken out. What is spread in can take the place of a member, so it is read with its bases.
+      const spread = { ...seen, keys: seen.keys.map((key) => ({ ...key, isOwn: false })) };
+      // A key that is put together (`[id]: row`) makes an index signature of the members: each of them counts.
+      const type = checker.getTypeAtLocation(node);
+      const inIndex = !open && isNoMember(type, seen.keys) && checker.getIndexInfosOfType(type).some((info) => isKeyOf(seen.keys[0].name, info.keyType));
+      return node.properties.some((p) => isNameUnread(p) || (ts.isSpreadAssignment(p) ? valueUnread(p.expression, spread, open)
+        : open ? declarationUnread(p, seen, false) : inIndex && partsOf(p).some((part) => eachUnread(part, below(seen), false))));
+    }
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return declarationUnread(node, seen, open);
+    // A type given to `Object.freeze<T>(...)` says what comes back, not the value.
+    if (ts.isCallExpression(node)) return !isFreeze(node.expression) || node.arguments.length !== 1 || (node.typeArguments ?? node.arguments).some((part) => partUnread(part, seen, open));
+    return ts.isIdentifier(node) ? nameUnread(node, seen, open) : accessUnread(node, seen, open);
+  };
+  /**
+   * True for a key, when something from outside or not written out stands in it: then it is not known which members it names.
+   * Which element a number takes out of a list says nothing, when each of them has the same type.
+   */
+  const keyUnread = (key, from) => !waysOf(checker.getTypeAtLocation(key)).every((t) => t.flags & ts.TypeFlags.ESSymbolLike || (t.flags & ts.TypeFlags.Number && from && isList(from) && !waysOf(from).some(checker.isTupleType)))
+    && valueUnread(key, unseen(), false);
+  /** The same for the name of a member that is put together, in an object, in braces of a type, in an interface or in a class. */
+  const isNameUnread = ({ name }) => name !== undefined && ts.isComputedPropertyName(name) && keyUnread(name.expression);
+  /** True when a function or a call stands in a value: what that gives is not fixed by an `as const` around it. */
+  const holdsCode = (node) => ts.isFunctionLike(node) || ts.isCallExpression(node) || Boolean(ts.forEachChild(node, holdsCode));
+  /** True for a condition and for a type of TypeScript's own that can hold one. `Parameters`, `ReturnType` and `NonNullable` choose no function. */
+  const isChoice = (node) => ts.isConditionalTypeNode(node) || (ts.isTypeReferenceNode(node) && !["Parameters", "ReturnType", "NonNullable"].includes(node.typeName.getText())
+    && Boolean(declared(checker.getSymbolAtLocation(node.typeName))?.declarations?.every(isTypeScripts)));
+  const isFreeze = (n) => ts.isPropertyAccessExpression(n) && n.name.text === "freeze" && Boolean(checker.getSymbolAtLocation(n.name)?.declarations?.every(isTypeScripts));
+  /** True when a condition gives a name or a member a part of its own (`isDated(x)`). One of the choices it was declared with, or a text or a number, is none. */
+  const isMadeNarrower = (here, declaredTypes) => {
+    const choices = declaredTypes.flatMap(waysOf);
+    return waysOf(checker.getTypeAtLocation(here)).some((t) => !choices.includes(t) && !(t.flags & PLAIN));
+  };
+  /** `valueUnread` for a name. */
+  const nameUnread = (name, seen, open) => {
+    const symbol = declared(ts.isShorthandPropertyAssignment(name.parent) ? checker.getShorthandAssignmentValueSymbol(name.parent) : checker.getSymbolAtLocation(name));
+    if (!symbol?.declarations?.length) return name.text !== "undefined"; // `undefined` is declared nowhere
+    return isMadeNarrower(name, [checker.getTypeOfSymbol(symbol)]) || symbolUnread(symbol, seen, open);
+  };
+  const symbolUnread = (symbol, seen, open) => {
+    const values = (symbol?.declarations ?? []).filter((d) => !ts.isTypeAliasDeclaration(d) && !ts.isInterfaceDeclaration(d)); // a type can have the same name
+    return !values.length || values.some((d) => !(ts.isFunctionDeclaration(d) || ((ts.isVariableDeclaration(d) || ts.isParameter(d)) && ts.isIdentifier(d.name))) || (!wasSeen(seen, open, d) && declarationUnread(d, seen, open)));
+  };
+  /** True for a member of an enum, and for a static field of a class that is written as a text or a number: nothing else stands in its type. */
+  const isWrittenText = (d) => ts.isEnumMember(d) || (ts.isPropertyDeclaration(d) && !d.type && d.initializer !== undefined && ts.isLiteralExpression(d.initializer));
+  /** `valueUnread` for a member taken out of a value: `a.b`, `a["b"]`, `a[KEY]` or `a[0]`. The type of a key says which members it can name. */
+  const accessUnread = (node, seen, open) => {
+    const inBrackets = ts.isElementAccessExpression(node);
+    if (!inBrackets && !ts.isPropertyAccessExpression(node) && !ts.isQualifiedName(node)) return true;
+    const object = ts.isQualifiedName(node) ? node.left : node.expression;
+    const name = ts.isQualifiedName(node) ? node.right : node.name;
+    const from = checker.getNonNullableType(checker.getTypeAtLocation(object));
+    const keyTypes = inBrackets ? waysOf(checker.getTypeAtLocation(node.argumentExpression)) : [];
+    const keys = inBrackets ? keyTypes.map((t) => (t.isStringLiteral() || t.isNumberLiteral() ? String(t.value) : indexKeyOf(t))) : [name.text];
+    const isKnown = !keys.includes(undefined);
+    const members = isKnown ? keys.map((key) => checker.getPropertyOfType(from, key)) : checker.getPropertiesOfType(from);
+    const indexed = checker.getIndexInfosOfType(from).map((info) => info.type);
+    if (isMadeNarrower(name ?? node, [...members.filter(Boolean).map((m) => checker.getTypeOfSymbol(m)), ...indexed])) return true;
+    if (inBrackets && keyUnread(node.argumentExpression, from)) return true;
+    const holder = declared(checker.getSymbolAtLocation(object))?.flags;
+    if (holder & (ts.SymbolFlags.Enum | ts.SymbolFlags.Class) && members.length && members.every((m) => m?.declarations?.length && m.declarations.every(isWrittenText))) return false;
+    if (holder & ts.SymbolFlags.Namespace) return members.some((m) => !m || symbolUnread(declared(m), seen, open));
+    // An element of a list is taken as a whole.
+    if (inBrackets && isList(from) && keyTypes.every((t) => t.flags & ts.TypeFlags.NumberLike)) return valueUnread(object, seen, open);
+    if (!isKnown) return open || valueUnread(object, seen, true);
+    return keys.some((key) => memberUnread(object, key, seen, open));
+  };
+  /** `hasUnread` for the member that a written key takes out of a type, or a name out of a value. */
+  const memberUnread = (object, key, seen, open, from = typeAt(object)) => {
     const member = checker.getPropertyOfType(from, key);
-    if (!member) return open || hasUnread(object, seen, true);
-    const written = (member.declarations ?? []).filter((d) => !ts.isSetAccessor(d));
-    const types = written.flatMap((d) => [d.type, ...(d.parameters ?? []).map((p) => p.type)]);
+    if (!member && (isList(from) || !isIndexed(from, key))) return open || partUnread(object, seen, true);
+    const written = (member?.declarations ?? []).filter((d) => !ts.isSetAccessor(d));
     if (open && !written.length) return true; // a member of a member that no source writes
     // What an interface or a class writes itself does not depend on its bases: only a value or a generic type on the way there counts.
     const isOwn = written.length > 0 && written.every(isOwnOf(from.symbol?.declarations));
-    const keys = [key, ...seen.keys];
+    const inIndex = waysOf(from).some((way) => !checker.getPropertyOfType(way, key)?.declarations?.length);
+    const above = { ...seen, keys: [{ name: key, inIndex, isOwn }, ...seen.keys] };
     // What a mapped type gives is written in it, not in the type it maps over.
-    if (from.symbol?.declarations?.some((d) => ts.isMappedTypeNode(d) && !isTypeScripts(d))) return open || hasUnread(object, { ...seen, keys });
-    if (hasUnread(object, isOwn && !seen.onTheWay ? { ...unseen(keys, seen.names), onTheWay: true } : { ...seen, keys })) return true;
-    return types.some((type) => !type || (!wasSeen(seen, open, type) && hasUnread(type, seen, open)));
+    if (from.symbol?.declarations?.some((d) => ts.isMappedTypeNode(d) && !isTypeScripts(d))) return open || partUnread(object, above);
+    if (partUnread(object, above)) return true;
+    return written.some((d) => partsOf(d, seen.take[0]).some((part) => !part || (!wasSeen(seen, open, part) && eachUnread(part, inside(d, seen), open))));
+  };
+  /** True when an index signature gives the next key. */
+  const givesKey = (signature, keys) => {
+    const holder = signature.parent;
+    const type = ts.isTypeLiteralNode(holder) ? checker.getTypeFromTypeNode(holder) : checker.getDeclaredTypeOfSymbol(holder.symbol);
+    return isNoMember(type, keys) && isKeyOf(keys[0].name, checker.getTypeFromTypeNode(signature.parameters[0].type));
   };
   /**
    * True when a written type takes in a part that this check does not read, or when that is not clear: a part from
-   * outside the repository, the type of a value (`typeof`), or a type parameter outside a member, through as
+   * outside the repository, the type of a value that is not written out (`valueUnread`), or a type parameter outside a member, through as
    * many names, bases and arguments as there are. What a member holds is a part only when the member is taken out: the
    * one that a written key names (`A["b"]`), and any (`open`) with a computed key.
    */
-  const hasUnread = (node, seen, open = false) => {
-    if (ts.isTypeQueryNode(node) || (ts.isImportTypeNode(node) && node.isTypeOf)) return true;
-    if (ts.isTypeElement(node) && !open && !isSignature(node)) return false;
+  const hasUnread = (node, above, open = false) => {
+    // A condition, `Extract` among them, chooses a function by all of its parts.
+    const seen = above.take.length && isChoice(node) ? { ...above, take: [] } : above;
+    if (ts.isImportTypeNode(node) && node.isTypeOf) return true;
+    if (seen.take.length && (ts.isFunctionTypeNode(node) || isSignature(node))) return declarationUnread(node, seen, open);
+    if (ts.isTypeElement(node) && isNameUnread(node)) return true;
+    // An index signature is asked for when the key that is taken out is none of the members beside it.
+    if (ts.isTypeElement(node) && !open && !isSignature(node)) return ts.isIndexSignatureDeclaration(node) && givesKey(node, seen.keys) && eachUnread(node.type, below(seen), false);
     // An `any` that is written out is known. A piece of a template (`-${string}`) is no type by itself.
     if (ts.isTypeNode(node) && !ts.isTemplateLiteralTypeSpan(node)) {
       const type = checker.getTypeFromTypeNode(node);
       if (type.flags & ts.TypeFlags.Any && type !== checker.getAnyType()) return true;
     }
+    if (ts.isTypeQueryNode(node)) return valueUnread(node.exprName, seen, open); // what is given to it (`typeof f<Row>`) stands where a type parameter does, and that is not read
     if (ts.isIndexedAccessTypeNode(node)) {
       const key = ts.isTypeReferenceNode(node.indexType) ? seen.names.get(checker.getSymbolAtLocation(node.indexType.typeName)) : undefined;
       const keys = key === undefined ? namesOfKey(node.indexType) : [key];
       if (keys) return keys.some((key) => memberUnread(node.objectType, key, seen, open));
       // An element of a list is taken as a whole.
-      const isNumber = waysOf(checker.getTypeFromTypeNode(node.indexType)).every((t) => t.flags & ts.TypeFlags.NumberLike);
-      const isElement = isNumber && isList(checker.getTypeFromTypeNode(node.objectType));
+      const [from, keyType] = [checker.getTypeFromTypeNode(node.objectType), checker.getTypeFromTypeNode(node.indexType)];
+      const isElement = waysOf(keyType).every((t) => t.flags & ts.TypeFlags.NumberLike) && isList(from);
+      const names = waysOf(keyType).map((t) => (t.isStringLiteral() || t.isNumberLiteral() ? String(t.value) : isIndexed(from, indexKeyOf(t) ?? "") ? indexKeyOf(t) : undefined));
+      if (!isElement && names.length && !names.includes(undefined)) return hasUnread(node.indexType, { ...seen, keys: [], take: [] }) || names.some((name) => memberUnread(node.objectType, name, seen, open));
       if (open && !isElement) return true; // a member of a member
-      return hasUnread(node.objectType, seen, open || !isElement) || hasUnread(node.indexType, { ...seen, keys: [] });
+      return hasUnread(node.objectType, seen, open || !isElement) || hasUnread(node.indexType, { ...seen, keys: [], take: [] });
     }
     if (ts.isMappedTypeNode(node) && !open) {
-      if (hasUnread(node.typeParameter, { ...seen, keys: [] })) return true;
+      if (hasUnread(node.typeParameter, { ...seen, keys: [], take: [] })) return true;
       if (!seen.keys.length || (!node.nameType && lacksKey(node, node.typeParameter.constraint, seen.keys))) return false; // what its members hold
       const [taken, ...keys] = seen.keys;
       const names = new Map(seen.names);
-      if (!node.nameType) names.set(checker.getSymbolAtLocation(node.typeParameter.name), taken);
-      return hasUnread(node.type, { ...seen, keys, names });
+      if (!node.nameType) names.set(checker.getSymbolAtLocation(node.typeParameter.name), taken.name);
+      return eachUnread(node.type, { ...seen, keys, names }, false);
     }
     const name = ts.isTypeReferenceNode(node) ? node.typeName : ts.isExpressionWithTypeArguments(node) ? node.expression : ts.isImportTypeNode(node) ? node.qualifier : undefined;
     const symbol = name && declared(checker.getSymbolAtLocation(name));
     if (symbol && takesUnread(symbol, seen, open)) return true;
+    const take = symbol?.declarations?.every(isTypeScripts) ? { Parameters: "parameters", ReturnType: "result" }[symbol.name] : undefined;
+    if (take) return hasUnread(node.typeArguments[0], { ...seen, take: [take, ...seen.take] }, open);
     // Below a member only the member itself counts: also one of a mapped type or of a `Record`.
     const isRecord = symbol?.name === "Record" && symbol.declarations.every(isTypeScripts);
-    if (isRecord && !open && (!seen.keys.length || lacksKey(node, node.typeArguments[0], seen.keys))) return hasUnread(node.typeArguments[0], { ...seen, keys: [] }); // the rest is what its members hold
+    if (isRecord && !open && (!seen.keys.length || lacksKey(node, node.typeArguments[0], seen.keys))) return hasUnread(node.typeArguments[0], { ...seen, keys: [], take: [] }); // the rest is what its members hold
+    if (isRecord && !open) return hasUnread(node.typeArguments[0], { ...seen, keys: [], take: [] }) || eachUnread(node.typeArguments[1], below(seen), false);
     // What is given to a type of core stands only in its members: one that is itself made of its type parameter is not read.
     if (symbol?.declarations?.some((d) => d.typeParameters && !isTypeScripts(d))) return false;
     const holdsMembers = ts.isTypeElement(node) || ts.isMappedTypeNode(node) || isRecord;
-    const within = isRecord && !open ? { ...seen, keys: seen.keys.slice(1) } : seen;
-    return Boolean(ts.forEachChild(node, (child) => hasUnread(child, within, open && !holdsMembers)));
+    return Boolean(ts.forEachChild(node, (child) => hasUnread(child, seen, open && !holdsMembers)));
   };
   const takesUnread = (symbol, seen = unseen(), open = false) => {
     if (wasSeen(seen, open, symbol)) return false;
@@ -565,9 +732,10 @@ export function scan(repoRoot = REPO_ROOT) {
       if (ts.isTypeParameterDeclaration(d)) return !ts.isMappedTypeNode(d.parent); // the key of a mapped type is known
       if (!(ts.isTypeAliasDeclaration(d) || ts.isInterfaceDeclaration(d) || ts.isClassLike(d))) return false;
       if (open && ts.isClassDeclaration(d)) return true; // its members can be values
+      if (d.members?.some(isNameUnread)) return true;
       const bases = (d.heritageClauses ?? []).filter((h) => h.token === ts.SyntaxKind.ExtendsKeyword).flatMap((h) => h.types);
-      const members = ts.isInterfaceDeclaration(d) ? d.members.filter((m) => open || isSignature(m)) : [];
-      return [...(ts.isTypeAliasDeclaration(d) ? [d.type] : seen.onTheWay ? [] : bases), ...members].some((part) => hasUnread(part, seen, open));
+      const members = (d.members ?? []).filter((m) => ts.isIndexSignatureDeclaration(m) || (ts.isInterfaceDeclaration(d) && (open || isSignature(m))));
+      return [...(ts.isTypeAliasDeclaration(d) ? [d.type] : seen.keys[0]?.isOwn ? [] : bases), ...members].some((part) => hasUnread(part, seen, open));
     });
   };
   const isForTasks = (type, counts = isField) => waysOf(type).some((t) => forTasks(checker.getPropertiesOfType(t).filter(counts).map((m) => m.name)));
@@ -587,6 +755,65 @@ export function scan(repoRoot = REPO_ROOT) {
     const isWrittenHere = (member) => isField(member) && Boolean(member.declarations?.some(isOwnOf(symbol.declarations)));
     return isForTasks(type) && (!takesUnread(symbol) || isForTasks(type, isWrittenHere));
   };
+  /** True for a call that makes a schema of a list of fields: `z.object`, `z.strictObject` or `z.looseObject`, by whatever name the file imports zod. */
+  const isSchemaCall = (n) => {
+    if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || !ZOD_OBJECTS.includes(n.expression.name.text)) return false;
+    return Boolean(checker.getSymbolAtLocation(n.expression.expression)?.declarations?.some((d) => {
+      if (!(ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d))) return false;
+      const from = ts.findAncestor(d, ts.isImportDeclaration)?.moduleSpecifier.text;
+      return from !== undefined && ZOD.test(from) && (!ts.isImportSpecifier(d) || ["z", "default"].includes((d.propertyName ?? d.name).text));
+    }));
+  };
+  /** Each list of names once, whatever their order. */
+  const distinct = (lists) => [...new Set(lists.map((names) => [...new Set(names)].sort().join()))].map((names) => names.split(",").filter(Boolean));
+  const isTaskWord = (name) => name !== undefined && TASK_WORDS.has(plain(name));
+  /**
+   * The names of TASK_NAMES and TASK_FIELDS in a list of fields, once for each choice it can be. TypeScript says which they are,
+   * those of a list in another file among them. It knows none beside a part from outside, and none of a list with a type of zod's
+   * own (`satisfies z.ZodRawShape`): so the list is also read as it is written, through the names, spreads and choices in it.
+   */
+  const fieldNames = (list, seen = []) => {
+    const value = ts.skipOuterExpressions(list);
+    const typed = waysOf(checker.getTypeAtLocation(value)).map((way) => checker.getPropertiesOfType(way).filter((m) => m.declarations?.length && !(checker.getTypeOfSymbol(m).flags & NO_FIELD)).map((m) => m.name).filter(isTaskWord));
+    return distinct([...typed, ...writtenNames(value, seen)]);
+  };
+  const writtenNames = (value, seen) => {
+    if (ts.isObjectLiteralExpression(value)) {
+      return value.properties.reduce((ways, p) => {
+        const more = ts.isSpreadAssignment(p) ? fieldNames(p.expression, seen) : [[nameText(p.name) ?? checker.getSymbolAtLocation(p.name)?.name].filter(isTaskWord)];
+        return distinct(ways.flatMap((way) => more.map((names) => [...way, ...names])));
+      }, [[]]);
+    }
+    if (ts.isConditionalExpression(value)) return [value.whenTrue, value.whenFalse].flatMap((way) => fieldNames(way, seen));
+    if (ts.isBinaryExpression(value) && LAST.includes(value.operatorToken.kind)) { // of `A && B` only B can be the list
+      return [...(EITHER.includes(value.operatorToken.kind) ? [value.left] : []), value.right].flatMap((way) => fieldNames(way, seen));
+    }
+    const held = heldValue(value, seen);
+    return held ? fieldNames(held, [...seen, value]) : [];
+  };
+  /**
+   * What a frozen value, a name or a member stands for: the value it is declared with. The type of a dictionary can hide its
+   * members (`Record<string, z.ZodRawShape>`, `Object.freeze`): then the member is looked for in the braces of the dictionary.
+   */
+  const heldValue = (node, seen) => {
+    const value = ts.skipOuterExpressions(node);
+    if (seen.includes(value)) return undefined;
+    if (ts.isCallExpression(value)) return isFreeze(value.expression) ? value.arguments[0] : undefined;
+    const key = ts.isElementAccessExpression(value) ? stringText(value.argumentExpression) : ts.isPropertyAccessExpression(value) ? value.name.text : undefined;
+    if (key === undefined && !ts.isIdentifier(value)) return undefined;
+    const at = declared(checker.getSymbolAtLocation(ts.isElementAccessExpression(value) ? value.argumentExpression : value))?.valueDeclaration;
+    if (at && (ts.isPropertyAssignment(at) || (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name))) && at.initializer) return at.initializer;
+    const passed = [...seen, value];
+    let holder = key === undefined ? undefined : value.expression;
+    while (holder && !ts.isObjectLiteralExpression(ts.skipOuterExpressions(holder))) {
+      const next = heldValue(holder, passed);
+      passed.push(ts.skipOuterExpressions(holder));
+      holder = next;
+    }
+    return holder && ts.skipOuterExpressions(holder).properties.findLast((p) => ts.isPropertyAssignment(p) && nameText(p.name) === key)?.initializer;
+  };
+  /** True for a schema for tasks. What a field holds is not asked: a nested schema counts by its own fields. */
+  const isTaskSchemaAt = (n) => isSchemaCall(n) && n.arguments.length > 0 && fieldNames(n.arguments[0]).some(forTasks);
 
   const imports = [];
   const taskTypes = [];
@@ -596,6 +823,7 @@ export function scan(repoRoot = REPO_ROOT) {
     const found = new Set();
     const members = [];
     const taskNodes = new Set();
+    const lineOf = (n) => sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
     const take = (symbol, typeOnly) => {
       const name = symbol && nameOf(symbol);
       if (name && NAMED[name] !== rel && !(typeOnly && !isContract(name))) found.add(name);
@@ -615,12 +843,15 @@ export function scan(repoRoot = REPO_ROOT) {
       // What stands inside a type for tasks is a part of it, not one more.
       if (!ts.findAncestor(n, (up) => taskNodes.has(up)) && isTaskTypeAt(n)) {
         taskNodes.add(n);
-        taskTypes.push(`${rel} type ${n.name?.text ?? `without a name in line ${sf.getLineAndCharacterOfPosition(n.getStart()).line + 1}`}`);
+        taskTypes.push(`${rel} type ${n.name?.text ?? `without a name in line ${lineOf(n)}`}`);
+      } else if (!ts.findAncestor(n, (up) => taskNodes.has(up)) && isTaskSchemaAt(n)) {
+        taskNodes.add(n);
+        taskTypes.push(`${rel} schema in line ${lineOf(n.expression.name)}`);
       }
       if (ts.isImportSpecifier(n) || ts.isExportSpecifier(n)) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isImportClause(n) && n.name) take(checker.getSymbolAtLocation(n.name), false);
       else if (ts.isNamespaceImport(n)) takeWhole(n.parent.parent.moduleSpecifier, n.parent.isTypeOnly);
-      else if (ts.isExportDeclaration(n) && n.moduleSpecifier && !n.exportClause) for (const name of holds(moduleOf(n.moduleSpecifier, rel))) { if (!n.isTypeOnly || isContract(name)) found.add(name); }
+      else if (ts.isExportDeclaration(n) && n.moduleSpecifier && !n.exportClause) for (const name of holds(moduleOf(n.moduleSpecifier, rel), true)) { if (!n.isTypeOnly || isContract(name)) found.add(name); }
       else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isNamespaceExport(n.exportClause)) takeWhole(n.moduleSpecifier, n.isTypeOnly);
       else if (ts.isExternalModuleReference(n)) takeWhole(n.expression, n.parent.isTypeOnly);
       else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument)) {
@@ -714,7 +945,7 @@ export function runCheck({ repoRoot = REPO_ROOT, env = process.env } = {}) {
   const isTable = (k) => isOwnPlace(nameOf(k)) && !isTaskPlace(nameOf(k));
   fail("core declares a table of a project tool that is not on the list. A project tool keeps its own projects and tasks, and an agent works with them (cinatra#8001)", unlisted.filter(isTable).map((k) => `+ ${k}`));
   fail(`core declares a table or an operation for tasks that is not on the list (a table with ${TASK_NAMES.join(" or ")}, together with a planning field: ${TASK_FIELDS.join(", ")}; or an operation of a project tool). A project tool keeps its own projects and tasks, and an agent works with them. If the table has nothing to do with a project tool, name it to the maintainers: the list of fields is then made narrower (cinatra#8001)`, unlisted.filter((k) => isTaskPlace(nameOf(k))).map((k) => `+ ${k}`));
-  fail(`core declares a type for tasks: ${TASK_NAMES.join(" or ")}, together with a planning field (${TASK_FIELDS.join(", ")}). A project tool keeps its own projects and tasks, and an agent works with them. Such a type is not put on the list. If it has nothing to do with a project tool, name it to the maintainers: the list of fields is then made narrower (cinatra#8001)`, found.taskTypes.map((k) => `+ ${k}`));
+  fail(`core declares a type for tasks, or a zod schema that lists its fields: ${TASK_NAMES.join(" or ")}, together with a planning field (${TASK_FIELDS.join(", ")}). A project tool keeps its own projects and tasks, and an agent works with them. It is not put on the list. If it has nothing to do with a project tool, name it to the maintainers: the list of fields is then made narrower (cinatra#8001)`, found.taskTypes.map((k) => `+ ${k}`));
   fail("a file of core takes what writes to an outside system and is not on the list. An agent does this: a step of its flow calls the tool of the connector, and core carries that call", unlisted.filter((k) => !isOwnPlace(nameOf(k))).map((k) => `+ ${k}`));
   fail(`a listed import is gone (correct its entry in ${LIST_REL})`, [...listed].filter((k) => !held.has(k)).map((k) => `- ${k}`));
   const ok = guardOk && !lines.some((l) => l.startsWith(`${TAG} FAIL`));

@@ -172,7 +172,8 @@ this contract generalizes that shape to the assistant endpoint. Descriptor:
   "No events lost" is therefore scoped to the retention window, not claimed
   unconditionally.
 - **Terminal frames.** After a `RUN_FINISHED` or `RUN_ERROR` the server closes
-  the stream (`TERMINAL_EVENT_TYPES`).
+  the stream (`TERMINAL_EVENT_TYPES`). A terminal frame that a later
+  `RUN_STARTED` follows is not sent: the run went on, and the reader goes on with it.
 - **Transport errors are not run errors.** A dropped connection closes silently
   and is logged server-side; it does **not** synthesize a `RUN_ERROR` frame. The
   browser reconnects with its cached `Last-Event-ID`. `RUN_ERROR` means the run
@@ -335,7 +336,8 @@ read the way that road reads them, with the config
   the turn would freeze from its columns; frozen scopes always count. The route
   never claims or writes a row. A chat created inside a project does not get the
   project's layer yet, neither here nor in its turns: the chat page names no
-  project when the chat is created.
+  project when the chat is created. A project's layer counts, here and in a
+  turn, only while the person can read the project.
 - Window — `runWindowTurn` (`src/lib/lifecycle/run-window-turn.ts`): the actor
   that `requireRunWindowAccess(runId, "read")` resolves;
   `resolveUserContextForUserId(actor.userId, { activeOrganizationId:

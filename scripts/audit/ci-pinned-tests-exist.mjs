@@ -143,9 +143,13 @@
 // with `[ ]` or `( )`, a vitest option not listed here) is NEXT STAGE: what the
 // checker answers for it is not claimed.
 //
-// Residuals it does NOT model, named rather than hidden. None is used by any
-// workflow in this repo today, and all but the last degrade toward NOT
-// CREDITED — a false RED a human fixes, never a false green:
+// Residuals it does NOT model, named rather than hidden. All but the last
+// degrade toward NOT CREDITED — a false RED a human fixes, never a false green.
+// Anchors and aliases are in use, in `.github/workflows/build-image.yml`: the
+// `services` mapping and the port export step of `chat-hitl-held-turn-e2e`
+// carry an anchor, and the two `chat-hitl-db-tiers-*` jobs read both through an
+// alias. So that export step is read in the first job and not in the two
+// others. It runs no test, and every tier step is written out in its job.
 //   - job `strategy`/matrix expansion;
 //   - YAML anchors and aliases (an aliased `on:` reads as no trigger, and a
 //     step `run` given as an alias, `run: *cmd`, is not read);

@@ -17,15 +17,14 @@
  * (agent_source_validate, agent_source_compile) inherit the rejections
  * automatically.
  */
-import { z } from "zod";
-
 import {
-  OasCinatraLlmSchema,
+  LLM_CAPABILITIES,
+  LLM_PROVIDERS,
   allowedModelIdsFor,
   declarationSatisfiesCapability,
   findActivatedLlmProviderDeclaration,
 } from "./llm-provider-policy";
-import type { LlmProvider } from "./llm-provider-policy";
+import type { OasCinatraLlm } from "./llm-provider-policy";
 import { validateOasFlowStructural } from "./oas-compiler";
 import {
   checkOptionalSteps,
@@ -35,9 +34,12 @@ import {
 } from "./validate-oas-runtime-invariants";
 import {
   flowStructureErrors,
+  mediaInputFinding,
+  modelSettingsFindings,
   scanOasForLlmBridgeWiring,
   scanOasForUntrustedUrls,
 } from "../../extensions/check/src/agent-flow-structure.mjs";
+import { isPlainObject } from "../../extensions/check/src/agent-flow.mjs";
 
 export { scanOasForLlmBridgeWiring, scanOasForUntrustedUrls };
 
@@ -371,128 +373,48 @@ export function scanOasForLiteralSecrets(parsed: Record<string, unknown>): Revie
 // ---------------------------------------------------------------------------
 // metadata.cinatra.llm provider/model/capability scan
 //
-// Emits findings with stable codes — caller error-handling depends on them:
-//   OAS-LLM-001  structural failure inside metadata.cinatra.llm (Zod-detected:
-//                unknown provider, unknown capability, .strict() rejection,
-//                type mismatch)
+// The form of the block is read by modelSettingsFindings in the package of the
+// shared check, with a code of its own for each fault. Two rules stay here,
+// because they need the declarations of the providers that are active in this
+// instance:
 //   OAS-LLM-002  preferredModel not in the preferred provider's activated
-//                `models.allowed` (skipped when that provider has no activated
-//                declaration: its connector is not active)
-//   OAS-LLM-003  preferredModel set without preferredProvider
-//   (media input) capabilityRequired:"media_input" without a preferredProvider, or
-//                with one whose activated declaration does not declare
-//                media_input (no finding when that provider has no activated
-//                declaration)
-//
-// Zod-level violations are normalized to OAS-LLM-001 via normalizeLlmZodIssue
-// so callers never see raw Zod issue shapes.
+//                `models.allowed`
+//   (media input) capabilityRequired:"media_input" with a preferredProvider whose
+//                activated declaration does not declare media_input
+// A provider with NO activated declaration (its connector is not active in this
+// process) is not checked (cinatra#5115): the agent is accepted at validation
+// and dispatch refuses it while the provider stays unavailable.
 // ---------------------------------------------------------------------------
-
-function normalizeLlmZodIssue(issue: z.ZodIssue): ReviewFinding {
-  const pathStr = issue.path.join(".");
-  const location = pathStr ? `metadata.cinatra.llm.${pathStr}` : "metadata.cinatra.llm";
-
-  let message: string;
-  if (pathStr.endsWith("preferredProvider") && issue.code === "invalid_value") {
-    message = `Unknown preferredProvider: ${issue.message}`;
-  } else if (pathStr.endsWith("capabilityRequired") && issue.code === "invalid_value") {
-    message = `Unknown capabilityRequired: ${issue.message}`;
-  } else if (issue.code === "unrecognized_keys") {
-    message = `Unknown field in metadata.cinatra.llm: ${issue.message}`;
-  } else {
-    message = `metadata.cinatra.llm structural error: ${issue.message}`;
-  }
-
-  return {
-    code: "OAS-LLM-001",
-    severity: "blocker",
-    message,
-    location,
-    source: "deterministic",
-  };
-}
 
 /**
  * Scan the optional `metadata.cinatra.llm` declaration for provider/model/
- * capability mismatches. Absence of the block is valid.
- *
- * Layering: a `safeParse` against `OasCinatraLlmSchema` catches structural
- * failures (unknown enum values, `.strict()` unknown keys) and normalizes
- * them to `OAS-LLM-001`. When parse succeeds, three cross-field rules emit
- * the remaining stable IDs (OAS-LLM-002 / 003 / 004).
+ * capability mismatches. Absence of the block is valid. A block with a wrong
+ * form gives the findings on its form alone.
  */
 export function scanOasForLlmMetadata(parsed: Record<string, unknown>): ReviewFinding[] {
-  const findings: ReviewFinding[] = [];
-  const metadata = parsed.metadata as Record<string, unknown> | undefined;
-  const cinatra = metadata?.cinatra as Record<string, unknown> | undefined;
-  if (!cinatra || cinatra.llm === undefined) return findings;
+  const findings: ReviewFinding[] = modelSettingsFindings(parsed, { llmProviders: LLM_PROVIDERS, llmCapabilities: LLM_CAPABILITIES });
+  if (findings.length > 0) return findings;
+  const { llm } = ((parsed.metadata as { cinatra?: Record<string, unknown> } | undefined)?.cinatra ?? {}) as { llm?: OasCinatraLlm };
+  const provider = llm?.preferredProvider;
+  if (!llm || !provider) return findings;
 
-  const result = OasCinatraLlmSchema.safeParse(cinatra.llm);
-  if (!result.success) {
-    for (const issue of result.error.issues) {
-      findings.push(normalizeLlmZodIssue(issue));
-    }
-    return findings;
-  }
-
-  const llm = result.data;
-  if (!llm) return findings;
-
-  const preferredProvider = llm.preferredProvider as LlmProvider | undefined;
-  const preferredModel = llm.preferredModel;
-  const capabilityRequired = llm.capabilityRequired;
-
-  // OAS-LLM-003 — preferredModel without preferredProvider (cannot infer provider safely).
-  if (preferredModel && !preferredProvider) {
-    findings.push({
-      code: "OAS-LLM-003",
-      severity: "blocker",
-      message: "metadata.cinatra.llm.preferredModel requires preferredProvider",
-      location: "metadata.cinatra.llm.preferredModel",
-      source: "deterministic",
-    });
-  }
-
-  // OAS-LLM-002 — preferredModel not in the preferred provider's activated
-  // `models.allowed` (cinatra#5115). A provider with NO activated declaration
-  // (its connector is not active in this process) is not checked here: the
-  // agent is accepted at validation and dispatch refuses it while the provider
-  // stays unavailable.
-  if (preferredModel && preferredProvider) {
-    const allowed = allowedModelIdsFor(preferredProvider);
-    if (allowed && !allowed.includes(preferredModel)) {
+  if (llm.preferredModel) {
+    const allowed = allowedModelIdsFor(provider);
+    if (allowed && !allowed.includes(llm.preferredModel)) {
       findings.push({
         code: "OAS-LLM-002",
         severity: "blocker",
-        message: `metadata.cinatra.llm.preferredModel "${preferredModel}" is not in the allowlist for provider "${preferredProvider}". Allowed: ${allowed.join(", ")}`,
+        message: `metadata.cinatra.llm.preferredModel "${llm.preferredModel}" is not in the allowlist for provider "${provider}". Allowed: ${allowed.join(", ")}`,
         location: "metadata.cinatra.llm.preferredModel",
         source: "deterministic",
       });
     }
   }
 
-  // The media input finding: capabilityRequired:"media_input" requires a preferredProvider
-  // whose activated declaration declares media_input (cinatra#5115). A named
-  // provider with NO activated declaration (its connector is not active) gets
-  // no finding, as OAS-LLM-002 skips it. No named provider → finding.
-  const mediaProviderDeclaration = preferredProvider
-    ? findActivatedLlmProviderDeclaration(preferredProvider)
-    : undefined;
-  if (
-    capabilityRequired === "media_input" &&
-    (!preferredProvider ||
-      (mediaProviderDeclaration !== undefined &&
-        !declarationSatisfiesCapability(mediaProviderDeclaration, "media_input")))
-  ) {
-    findings.push({
-      code: "OAS-LLM-004",
-      severity: "blocker",
-      message: `metadata.cinatra.llm.capabilityRequired "media_input" requires a preferredProvider whose LLM connector declares media_input (got ${JSON.stringify(preferredProvider)})`,
-      location: "metadata.cinatra.llm.capabilityRequired",
-      source: "deterministic",
-    });
+  const declaration = findActivatedLlmProviderDeclaration(provider);
+  if (llm.capabilityRequired === "media_input" && declaration && !declarationSatisfiesCapability(declaration, "media_input")) {
+    findings.push(mediaInputFinding(provider));
   }
-
   return findings;
 }
 
@@ -516,14 +438,16 @@ export function scanOasForStartNodeInputsWithoutRequired(
 ): ReviewFinding[] {
   const findings: ReviewFinding[] = [];
   const visit = (
-    refs: Record<string, Record<string, unknown>>,
+    refs: unknown,
     locationPrefix: string,
   ) => {
+    if (!isPlainObject(refs)) return;
     for (const [id, comp] of Object.entries(refs)) {
+      if (!isPlainObject(comp)) continue;
       const compPath = `${locationPrefix}.${id}`;
       if (comp.component_type === "StartNode") {
         const inputs = Array.isArray(comp.inputs)
-          ? (comp.inputs as Array<Record<string, unknown>>)
+          ? comp.inputs.filter(isPlainObject)
           : [];
         if (inputs.length > 0) {
           const cinatraMeta =
@@ -562,18 +486,11 @@ export function scanOasForStartNodeInputsWithoutRequired(
       }
       // Recurse into nested Flow $referenced_components for lane subflows.
       if (comp.component_type === "Flow") {
-        const nested = comp.$referenced_components as
-          | Record<string, Record<string, unknown>>
-          | undefined;
-        if (nested && typeof nested === "object") {
-          visit(nested, `${compPath}.$referenced_components`);
-        }
+        visit(comp.$referenced_components, `${compPath}.$referenced_components`);
       }
     }
   };
-  const topRefs =
-    (parsed.$referenced_components as Record<string, Record<string, unknown>> | undefined) ?? {};
-  visit(topRefs, "$referenced_components");
+  visit(parsed.$referenced_components, "$referenced_components");
   return findings;
 }
 
@@ -802,11 +719,9 @@ export function runLintPolicyScan(
     findings.push(...scanAgentForRequiredLicense(packageJson));
   }
   const declaredTypeOwners = readDeclaredTypeOwners(packageJson);
-  findings.push(
-    ...scanOasForArtifactParityFindings(oas, {
-      produces: readProducesExtensions(packageJson),
-      resolveTypeOwner: (typeId) => declaredTypeOwners.get(typeId) ?? null,
-    }),
-  );
-  return findings;
+  const parity = scanOasForArtifactParityFindings(oas, {
+    produces: readProducesExtensions(packageJson),
+    resolveTypeOwner: (typeId) => declaredTypeOwners.get(typeId) ?? null,
+  });
+  return [...findings, ...parity];
 }

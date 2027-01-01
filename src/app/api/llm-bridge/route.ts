@@ -77,7 +77,7 @@ import {
 // catalog (openai|anthropic ⇔ native_mcp). The host app sits above both
 // `@cinatra-ai/agents` and `@cinatra-ai/llm`, so importing the agents policy
 // here does not invert the package layering.
-import { canProviderSatisfyCapability } from "@cinatra-ai/agents/llm-provider-policy";
+import { allowedModelIdsFor, canProviderSatisfyCapability } from "@cinatra-ai/agents/llm-provider-policy";
 import {
   deriveOboCeilingChain,
   oboCeilingContains,
@@ -174,17 +174,8 @@ const BUILT_IN_BRIDGE_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-// Cost-DoS defense: model_id must be in this allow-list. Adding a new model
-// requires a code change, which adds intentional friction against forged
-// payloads. The local name avoids collision with `ALLOWED_MODEL_IDS` from
-// @cinatra-ai/agents (per-provider policy map).
-const MODEL_ID_ALLOWLIST = new Set<string>([
-  "gpt-5.5",
-  "gpt-5.4",
-  "gpt-5.4-mini",
-  "gpt-4o",
-  "gpt-4o-mini",
-]);
+/** The most rounds of tools that one model call gets. */
+const MAX_BRIDGE_STEPS = 20;
 
 const RequestSchema = z.object({
   user: z.string(),
@@ -207,7 +198,8 @@ const RequestSchema = z.object({
   agent_id: z.string().optional(),
   package_version: z.string().optional(),
   agent_spec_version: z.string().optional(),
-  // Per-agent model override — validated against ALLOWED_MODEL_IDS below.
+  // Per-agent model override: one of the models the provider that answers the
+  // call declares (checked below, once that provider is decided).
   model_id: z.string().optional(),
   // Compiled toolbox IDs — filters MCP injection to only declared toolboxes.
   toolbox_ids: z.array(z.string()).optional(),
@@ -1390,13 +1382,6 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   }
   const body = parsed.data;
 
-  if (body.model_id !== undefined && !MODEL_ID_ALLOWLIST.has(body.model_id)) {
-    return NextResponse.json(
-      { error: "Unknown model_id", code: "UNKNOWN_MODEL_ID", model_id: body.model_id },
-      { status: 400 },
-    );
-  }
-
   // ---------------------------------------------------------------------------
   // #1193 RUN-IDENTITY GATE — runs BEFORE dispatch resolution, the media branch,
   // skill loading and any provider call.
@@ -1687,6 +1672,19 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
     return NextResponse.json(decision.refused.body, { status: decision.refused.status });
   }
   const { needs, dispatch, runtime: resolvedRuntime } = decision;
+  // Cost-DoS defense: a call may name only a model that the active connector of
+  // the provider answering it declares (cinatra#5115). The scripted test
+  // runtime is no provider and declares none.
+  if (
+    body.model_id !== undefined &&
+    resolvedRuntime.provider !== "scripted" &&
+    !allowedModelIdsFor(resolvedRuntime.provider)?.includes(body.model_id)
+  ) {
+    return NextResponse.json(
+      { error: "Unknown model_id", code: "UNKNOWN_MODEL_ID", model_id: body.model_id },
+      { status: 400 },
+    );
+  }
   // Soft fallback log: single machine-parseable warn line.
   if (dispatch.kind === "passthrough" && dispatch.requestedProvider !== null) {
     console.warn(
@@ -2038,7 +2036,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   const resolvedRuntimeProvider: LlmProvider | null =
     resolvedRuntime.provider === "scripted" ? null : resolvedRuntime.provider;
 
-  const maxSteps = Math.min(body.max_steps ?? 6, 20);
+  const maxSteps = Math.min(body.max_steps ?? 6, MAX_BRIDGE_STEPS);
 
   // ---------------------------------------------------------------------------
   // Extra tools: explicit skill_source_path takes precedence; falls back to
@@ -2386,6 +2384,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       ) {
         attachmentResolverPorts = buildBridgeAttachmentResolverPorts({
           orgId: runForPorts.orgId,
+          reader: { withoutPerson: "a step of a run opens the files of the organization of its run" },
         });
       }
       // Build the cinatra-mcp delegated-token override ONLY when the
@@ -2686,6 +2685,11 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
               read: (provider: LlmProvider) => readRunModel(runFromToken!.id, provider),
               keep: (provider: LlmProvider, currentDefault: string) => modelOfRun(provider, async () => currentDefault),
             };
+      // cinatra#5957: what was picked for the run's agent, for a step the run proved.
+      const contextItems =
+        runForPorts && verifiedExecutedSource
+          ? await (await import("@/lib/artifacts/context-item-tool")).contextItemsForModelStep(runForPorts.id)
+          : undefined;
       result = await runResolvedSkillAwareDeterministicLlmTask({
         runtime: resolvedRuntime,
         model: body.model_id,
@@ -2696,6 +2700,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         // `skillIds` / `customSkillContent` channel any more.
         injectedSkills,
         readSkillRevisionFiles: readRevisionBundleFromDatabase,
+        ...(contextItems ? { coreTools: contextItems } : {}),
         // Structured drops back to this route so they reach the efficacy ledger
         // (no new payload field crosses the provider-adapter v1 ABI).
         onInjectionDrops: (drops) => {
@@ -2711,7 +2716,8 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
         capabilityRequired: needs.adapterRequirement,
         system: body.system ?? "",
         user: envelope.text,
-        maxSteps,
+        // A long item is read in parts, one round each.
+        maxSteps: contextItems ? MAX_BRIDGE_STEPS : maxSteps,
         outputSchema: body.output_schema,
         extraTools: extraTools.length > 0 ? extraTools : undefined,
         skipExternalMcpRegistry: true,

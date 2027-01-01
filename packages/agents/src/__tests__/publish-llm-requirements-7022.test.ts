@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { x as tarExtract } from "tar";
+import ts from "typescript";
 
 vi.mock("pacote", () => {
   const notFound = async () => {
@@ -253,7 +255,41 @@ describe("the manifest schema and cinatra.llmRequirements (cinatra#7022)", () =>
     expect(parse([])).toBeUndefined();
     expect(parse([{}])).toBeUndefined();
   });
+
+  // red-first-expect: to deeply equal
+  it("takes and refuses the same structure as the type of the SDK in an entry written out in place", () => {
+    const kept = [
+      [{ preferredProvider: "gemini" }],
+      [{ capabilityRequired: "native_mcp" }],
+      [{ preferredProvider: "gemini", capabilityRequired: "media_input" }, { capabilityRequired: "function_tools" }],
+    ];
+    const dropped = [[], [{}], [{ capabilityRequired: "other" }], [{ preferredProvider: "gemini", preferredModel: "made-up" }]];
+    for (const entry of kept) expect(parse(entry)).toEqual(entry);
+    for (const entry of dropped) expect(parse(entry)).toBeUndefined();
+    expect([...kept, ...dropped].filter(acceptedBySdkType)).toEqual(kept);
+  }, 60_000);
+
+  // red-first-expect: to deeply equal
+  it("refuses a provider id in a wrong form, which is any text for the type of the SDK", () => {
+    const entries = ["Bad Provider", "{{ provider }}", "-gemini", "", "a".repeat(65)].map((preferredProvider) => [{ preferredProvider }]);
+    for (const entry of entries) expect(parse(entry)).toBeUndefined();
+    expect(entries.filter(acceptedBySdkType)).toEqual(entries);
+  }, 60_000);
 });
+
+/** Whether the compiler takes this entry for the `cinatra.llmRequirements` of the SDK's manifest type. */
+function acceptedBySdkType(entry: unknown): boolean {
+  const file = fileURLToPath(new URL("../../../sdk-extensions/src/entry-under-test.ts", import.meta.url));
+  const source = `import type { CinatraManifest } from "./manifest";\nexport const entry: CinatraManifest["llmRequirements"] = ${JSON.stringify(entry)};\n`;
+  const options: ts.CompilerOptions = { strict: true, noEmit: true, skipLibCheck: true, types: [], target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
+  const host = ts.createCompilerHost(options);
+  const { readFile, fileExists } = host;
+  host.readFile = (name) => (name === file ? source : readFile(name));
+  host.fileExists = (name) => name === file || fileExists(name);
+  const program = ts.createProgram([file], options, host);
+  expect(program.getSourceFile(file)?.text).toBe(source);
+  return program.getSemanticDiagnostics(program.getSourceFile(file)).length === 0;
+}
 
 /** The one registry write: the packument version manifest and the tarball's own package.json. */
 async function publishedManifests(): Promise<{

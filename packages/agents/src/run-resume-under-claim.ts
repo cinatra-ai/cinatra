@@ -338,6 +338,10 @@ export async function resumeWayflowUnderPauseClaim(args: {
   recheckPublishHold?: boolean;
 }): Promise<Record<string, unknown>> {
   const { run, client, resumeText, prompt, authority, readRun } = args;
+  // A run that waits for the review of its output has given its answer; only that review lets it go on. A run parked after
+  // this read has another pause generation, so the claim below refuses it.
+  const { isParkedOnProducedReview } = await import("./run-produced-review-hold");
+  if (isParkedOnProducedReview(run)) return { error: REFUSALS["moved-on"] };
   // cinatra#5290: the resume tool answers a paused step with its text alone, so
   // a step that declares a choice reads its picks from that text; the step's
   // retry answer needs its own key, which this text does not carry. Refused
@@ -422,6 +426,7 @@ export async function resumeWayflowUnderPauseClaim(args: {
     submittedValues: prompt.submittedValues,
     schemaSnapshot: null, // MCP path: the schema is not available at resume time.
     excluded: prompt.message.length === 0,
+    answeredBy: "service", // cinatra#6472: a tool call, also when a person's own assistant makes it
   }).catch((e) => {
     console.warn("[resumeWayflowUnderPauseClaim] the prompt capture failed", { runId: run.id }, e);
   });

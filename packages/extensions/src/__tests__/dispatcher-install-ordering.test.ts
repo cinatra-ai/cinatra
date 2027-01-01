@@ -1,3 +1,4 @@
+// red-first-expect: to be undefined
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // The host installer OWNS the install/update sequence (NOT a per-handler

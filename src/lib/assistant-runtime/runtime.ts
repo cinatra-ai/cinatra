@@ -1122,6 +1122,18 @@ export async function runAssistantTurn(
   // the admin stored the explicit "ordered" failover policy) and THROWS a
   // provider-naming error instead of returning null, so the operator is told
   // WHICH provider is down rather than the useless "No LLM provider configured".
+
+  // The files of the messages are opened for the person of this turn. Read here already, and not at the first file:
+  // a right that the person gets later opens nothing.
+  const anyUserAttachments = messages.some(
+    (m) =>
+      m.role === "user" && m.attachments && m.attachments.length > 0,
+  );
+  const fileReader =
+    anyUserAttachments && sessionOrgId
+      ? await (await import("@/lib/auth-session")).personOfTurn(actorContext)
+      : undefined;
+
   const { modelPrefs } = runtimeConfig;
   const pinnedProvider = selectAdapterProvider(modelPrefs);
   let adapter: Awaited<ReturnType<typeof resolveAssistantTurnAdapter>>;
@@ -1218,6 +1230,8 @@ export async function runAssistantTurn(
         return resolveAssistantAssignedSkillIds({
           agentId: assistantAgentId,
           sessionId,
+          userId,
+          platformRole,
         });
       },
     }),
@@ -1464,16 +1478,13 @@ export async function runAssistantTurn(
   // attachments. Per-message resolution happens inside stream now,
   // so we no longer need to flatten the last user's attachments into the
   // request-level field. sessionOrgId is auth-derived
-  // (session.activeOrganizationId), never caller-controlled. Without an active
+  // (session.activeOrganizationId), never caller-controlled. Each file is opened
+  // for the person of this turn. Without an active
   // org or any attachments, ports stay undefined and the stream call
   // remains byte-identical for text-only chat.
-  const anyUserAttachments = messages.some(
-    (m) =>
-      m.role === "user" && m.attachments && m.attachments.length > 0,
-  );
   const chatAttachmentResolverPorts =
-    anyUserAttachments && sessionOrgId
-      ? buildAttachmentResolverPorts({ orgId: sessionOrgId })
+    fileReader && sessionOrgId
+      ? buildAttachmentResolverPorts({ orgId: sessionOrgId, reader: { currentActor: fileReader } })
       : undefined;
 
   // exec-plane S1b (cinatra#2138 deliverable 2): the chat surface is a TRUSTED

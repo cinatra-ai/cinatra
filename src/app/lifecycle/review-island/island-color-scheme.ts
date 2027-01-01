@@ -27,14 +27,6 @@ export type IslandColorScheme = "light" | "dark";
  *  to each other by the card's own suite. */
 export const REVIEW_ISLAND_COLOR_SCHEME_PARAM = "scheme";
 
-/** The class each palette is painted with (`src/app/globals.css`: the
- *  `.cinatra` / `.dark` token blocks and `@custom-variant dark (&:is(.dark *))`).
- *  Light is `cinatra` — the app's own default palette name, not a third word. */
-const PALETTE_CLASS: Record<IslandColorScheme, string> = {
-  light: "cinatra",
-  dark: "dark",
-};
-
 /**
  * The scheme a request names, or `null` for "this host named no palette".
  *
@@ -47,20 +39,16 @@ export function parseIslandColorScheme(raw: unknown): IslandColorScheme | null {
   return null;
 }
 
-/** The palette class for a scheme; the empty string when none was named. */
-export function islandPaletteClass(scheme: IslandColorScheme | null): string {
-  return scheme ? PALETTE_CLASS[scheme] : "";
-}
-
 /**
  * The island BODY's class list.
  *
  * With no scheme named this is byte-for-byte the class list the island has
  * always carried, so a host that names nothing is left exactly where it was.
- * With one named it gains three things, and each is load-bearing:
+ * The palette itself is no class: the page writes the named scheme on this
+ * element as `data-mode`, the attribute the token blocks, the `dark:` variant
+ * and the light-mode rules read (cinatra#7928). With a scheme named the class
+ * list gains two things, and each is load-bearing:
  *
- *   • the PALETTE CLASS — the design tokens are declared on it, so they cascade
- *     to every descendant and `dark:` variants resolve against it;
  *   • `text-foreground` — RE-ANCHORING the inherited ink. `body` computes its
  *     `color` from the token as the DOCUMENT root sees it, and a descendant
  *     inherits that COMPUTED colour; redefining the token further down does not
@@ -90,7 +78,7 @@ export function islandPaletteClass(scheme: IslandColorScheme | null): string {
  */
 export function islandBodyClassName(scheme: IslandColorScheme | null): string {
   const base = "flex min-w-0 flex-col gap-3 overflow-x-auto bg-surface p-3";
-  return scheme ? `${islandPaletteClass(scheme)} min-h-dvh text-foreground ${base}` : base;
+  return scheme ? `min-h-dvh text-foreground ${base}` : base;
 }
 
 /**
@@ -129,7 +117,5 @@ export function islandDocumentGroundCss(scheme: IslandColorScheme | null): strin
 export function islandEmptyClassName(
   scheme: IslandColorScheme | null,
 ): string | undefined {
-  return scheme
-    ? `${islandPaletteClass(scheme)} min-h-dvh bg-background text-foreground`
-    : undefined;
+  return scheme ? "min-h-dvh bg-background text-foreground" : undefined;
 }
