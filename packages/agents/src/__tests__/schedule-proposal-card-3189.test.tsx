@@ -436,7 +436,7 @@ describe("the pressed half of a segmented pair keeps its fill on hover", () => {
           "bg-transparent",
           "dark:bg-transparent",
           "hover:bg-muted",
-          "dark:hover:bg-muted",
+          "dark:hover:bg-input/30",
           "aria-expanded:bg-muted",
         ]).toContain(c);
       }

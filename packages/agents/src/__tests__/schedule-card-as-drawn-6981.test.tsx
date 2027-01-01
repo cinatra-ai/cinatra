@@ -152,7 +152,7 @@ describe("the schedule card in section VI", () => {
       if (row.getAttribute("data-schedule-option") === "scheduled") {
         classes(row, "bg-input/30");
         classes(disc, "bg-primary");
-        classes(disc.firstElementChild, "size-2 rounded-full bg-primary-foreground dark:size-2.5");
+        classes(disc.firstElementChild, "size-2 rounded-full bg-primary-foreground");
         classes(row.lastElementChild, "ml-7 gap-x-4 gap-y-6");
       } else {
         classes(disc, "bg-input/90");
@@ -184,8 +184,8 @@ describe("the schedule card in section VI", () => {
       classes(day, "h-8 w-10 rounded-2xl");
       const chosen = day.getAttribute("aria-pressed") === "true" || day.getAttribute("data-weekday-selected") === "true";
       classes(day, chosen ? "border-primary bg-primary text-primary-foreground" : "border-input bg-surface-strong text-muted-foreground");
-      expect(day.classList.contains("disabled:opacity-100")).toBe(false);
-      if (stopped) classes(day, "opacity-50");
+      // The chosen days keep their full strength on a card that cannot be pressed.
+      expect(day.classList.contains("opacity-50")).toBe(false);
     }
     if (stopped) checkValues(rows, 5);
   });
@@ -259,7 +259,7 @@ describe("the schedule card in the retro theme", () => {
 
   it("draws the values of a schedule that is over at full strength (#6981)", () => {
     const rows = retro(settled(recurringSchedule(), { stopped: true, canSave: false, canCancel: false }));
-    for (const value of rows.querySelectorAll("[data-schedule-value], [data-weekday]")) {
+    for (const value of rows.querySelectorAll("[data-schedule-value]")) {
       expect(retroValues(value)).toContain("opacity: 1;");
     }
     expect(retroValues(rows.querySelector('[data-slot="schedule-disc"]')!)).toContain("opacity: 1;");

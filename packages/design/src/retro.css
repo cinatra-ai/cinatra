@@ -2885,8 +2885,6 @@
   border-color: var(--indigo-ink);
 }
 [data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option][data-chosen="true"] [data-slot="schedule-disc"] > span {
-  width: 0.5rem;
-  height: 0.5rem;
   background-color: var(--indigo-ink);
 }
 [data-theme="retro"] [data-conformance-id="schedule-option-rows"] > [data-schedule-option="scheduled"] > div:nth-child(2) {
@@ -2920,23 +2918,9 @@
 [data-theme="retro"] [data-schedule-weekdays] > button {
   padding-inline: 0.625rem;
 }
-[data-theme="retro"] [data-schedule-weekdays] > button[aria-pressed="true"]:disabled {
-  opacity: 1;
-}
-[data-theme="retro"] [data-schedule-weekdays] > button[aria-pressed="false"] {
-  background-color: var(--surface-strong);
-}
-[data-theme="retro"] [data-schedule-weekdays] > button[aria-pressed="false"]:hover {
+/* Light mode: an unpressed weekday takes the hover ground of the outline button. */
+:is(:where([data-theme="retro"]) [data-mode="light"], :where(:root[data-theme="retro"]:not([data-mode="dark"]))) [data-schedule-weekdays] > button[aria-pressed="false"]:hover {
   background-color: var(--surface-muted);
-}
-[data-theme="retro"] [data-schedule-weekdays] > button[aria-pressed="false"]:is(.dark *, [data-mode="dark"] *) {
-  background-color: color-mix(in oklab, var(--input-fill) 30%, transparent);
-}
-[data-theme="retro"] [data-schedule-weekdays] > button[aria-pressed="false"]:is(.dark *, [data-mode="dark"] *):hover {
-  background-color: color-mix(in oklab, var(--input-fill) 50%, transparent);
-}
-[data-theme="retro"] span[data-weekday-selected] {
-  opacity: 1;
 }
 [data-theme="retro"] span[data-weekday-selected="false"] {
   background-color: var(--background);

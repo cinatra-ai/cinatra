@@ -1724,10 +1724,10 @@ function ScheduleOptionRows({
                     data-weekday={i}
                     aria-pressed={recurring.weekdays.includes(i)}
                     disabled={!editable}
-                    className={`h-8 w-10 rounded-2xl border px-0 text-xs font-medium transition-colors ${
+                    className={`h-8 w-10 border px-0 text-xs font-medium transition-colors ${
                       recurring.weekdays.includes(i)
-                        ? "border-primary bg-primary text-primary-foreground hover:bg-primary"
-                        : "border-input bg-surface-strong text-muted-foreground hover:bg-muted hover:text-foreground dark:bg-surface-strong dark:hover:bg-muted"
+                        ? "border-primary bg-primary text-primary-foreground hover:bg-primary disabled:opacity-100"
+                        : "border-input bg-surface-strong text-muted-foreground hover:bg-muted"
                     }`}
                     onClick={() =>
                       updateRecurring({
@@ -1949,12 +1949,11 @@ const FREQUENCY_LABELS: Readonly<Record<RecurringSelection["frequency"], string>
  * (cinatra#2934, the fifth graded proof set).
  *
  * The ratified drawing draws a schedule that is over with its value in a plain
- * box of the field's own size and NOTHING to press: same edge, same ground,
- * the value in the muted secondary colour. It is deliberately NOT a disabled
- * input — a disabled input is the drawing's OTHER reading, the one a reader who
- * "may see but not act on" the card is owed, and drawing both the same way
- * would erase the difference between a schedule that is over and a reader who
- * is refused. See `readOnly` on `ScheduleOptionRows`.
+ * box of the field's own size and NOTHING to press. It has the look of a field
+ * that is switched off, as §VI draws it: the grey ground and no edge, the value
+ * at half strength. It is not a control, and it has no picker: the reader who
+ * "may see but not act on" the card keeps the controls, switched off. See
+ * `readOnly` on `ScheduleOptionRows`.
  */
 function ReadOnlyValue({
   field,
@@ -2016,7 +2015,7 @@ function ReadOnlyWeekday({
       data-readonly-field="recurring-weekday"
       data-weekday={weekday}
       data-weekday-selected={selected ? "true" : "false"}
-      className={`inline-flex h-8 w-10 items-center justify-center rounded-2xl border text-xs font-medium opacity-50 ${
+      className={`inline-flex h-8 w-10 items-center justify-center rounded-2xl border text-xs font-medium ${
         selected
           ? "border-primary bg-primary text-primary-foreground"
           : "border-input bg-surface-strong text-muted-foreground"
@@ -2056,10 +2055,9 @@ function OptionRow({
   children?: ReactElement;
 }): ReactElement {
   // THE EDGE AND THE TINT DO NOT CHANGE WHEN THE SCHEDULE IS OVER. The drawing's
-  // spent card carries the same border, the same ground and the same radio as
-  // the live one — measured row for row against the armed card, the ONLY
-  // difference is that the row does not take a press. So nothing here is
-  // dimmed; the control itself is what goes away.
+  // spent card carries the same border and the same ground as the live one. Its
+  // radio is the switched-off one, so the disc stands at half strength wherever
+  // the row cannot be pressed, and the label keeps its full strength.
   const marker = (
     <>
       <span
@@ -2068,7 +2066,7 @@ function OptionRow({
           chosen ? "bg-primary" : "bg-input/90"
         } ${editable ? "" : "opacity-50"}`}
       >
-        {chosen ? <span className="size-2 rounded-full bg-primary-foreground dark:size-2.5" /> : null}
+        {chosen ? <span className="size-2 rounded-full bg-primary-foreground" /> : null}
       </span>
       {icon}
       <span className="text-sm font-medium text-foreground">{label}</span>
@@ -2199,7 +2197,9 @@ export function dayOfMonthOptions(stated: number): number[] {
 /**
  * A HALF OF A SEGMENTED PAIR (Quarter Start / End, On Day / Weekday), AS THE
  * SCHEDULING STEP DRAWS IT: the pressed half is filled indigo with white ink (`indigo-ink-foreground`),
- * the other half stands on the reserved surface in the ink colour.
+ * the other half stands on the reserved surface in the ink colour. The schedule
+ * card draws two separate buttons instead (§VI), the pressed one in the primary
+ * pair; `segmentClass` below holds both forms.
  *
  * THE VARIANT CARRIES THE STATE, as it does for the weekday chips. The
  * `outline` variant brings `dark:bg-input-fill/30`, `dark:hover:bg-input-fill/50`
@@ -2250,10 +2250,10 @@ export function RecurrenceFrequencySelectors({
     : "flex rounded-control border border-input overflow-hidden text-sm";
   const segmentClass = (on: boolean) =>
     inCard
-      ? `h-8 min-w-8 rounded-2xl border px-2.5 py-0 text-sm font-medium transition-colors ${
+      ? `h-8 min-w-8 border px-2.5 py-0 text-sm font-medium transition-colors ${
           on
             ? "border-primary bg-primary text-primary-foreground hover:bg-primary"
-            : "border-input bg-transparent text-foreground hover:bg-muted dark:hover:bg-muted"
+            : "border-input bg-transparent text-foreground hover:bg-muted"
         }`
       : stepSegmentClass(on);
   const rowClass = inCard ? "flex flex-wrap items-center gap-2 gap-y-3" : "flex items-center gap-2";
