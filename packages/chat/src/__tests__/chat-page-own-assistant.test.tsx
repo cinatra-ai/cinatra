@@ -321,6 +321,21 @@ describe("an edited message in the chat of another assistant", () => {
     expect(view.queryByText("first text")).toBeNull();
   });
 
+  it("and edited again is not shown and saved once more behind the later edit", async () => {
+    // red-first-expect: to deeply equal
+    const view = await mount(THREAD, [QUESTION]);
+    const [first, last] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    savesWait = first.promise;
+    await editTo(view, "first text");
+    await editTo(view, "last text");
+    savesWait = last.promise;
+    await act(async () => { first.resolve(); await pass(200); });
+    expect(view.queryAllByText("first text")).toHaveLength(0);
+    await act(async () => { last.resolve(); await pass(200); });
+    const texts = saves.map((save) => (save.messages as { content: string }[]).map((m) => m.content).join());
+    expect([texts.slice(0, 2), texts.slice(2).filter((text) => text !== "last text"), turns()]).toEqual([["first text", "last text"], [], [["last text", undefined]]]);
+  });
+
   it("names nobody when it is not known who answers: the server takes the assistant of the chat", async () => {
     // red-first-expect: to have a length of 1
     resolveMessageRouting.mockRejectedValue(new Error("offline"));

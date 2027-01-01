@@ -309,6 +309,9 @@ export async function editAndResend(
   // then save the other thread's transcript under its id. So the resend simply
   // does not happen: the user navigated away mid-edit.
   if (!stillOnOriginThread()) return;
+  // Edited again meanwhile: the later edit says what the chat holds. Shown now, this one would be
+  // saved once more behind it.
+  if (isEditedAway(editedMessage.id)) return;
 
   setMessages(truncated);
 
