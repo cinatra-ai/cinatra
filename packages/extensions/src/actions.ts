@@ -775,7 +775,8 @@ export async function reinstallLatestExtensionPackage(
     const priorRowAnchor = await resolveRowAnchorForLifecycle(packageName, actor);
     // The new package is fetched and checked before the uninstall: a refused one leaves the installed version.
     const { withPackageReadBeforeReinstall } = await import("@/lib/extension-reinstall-check");
-    return await withPackageReadBeforeReinstall({ packageName, version: latestVersion, kind: typeId }, async () => {
+    const orgId = priorRowAnchor ? priorRowAnchor.organizationId : (actor.orgId ?? null);
+    return await withPackageReadBeforeReinstall({ packageName, version: latestVersion, kind: typeId, orgId }, async () => {
     // Step 1: uninstall (archive or hard-delete per predicate)
     await extensionRegistry.uninstall(
       typeId,

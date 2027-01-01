@@ -730,9 +730,13 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      (`agent-flow-structure.mjs`) reads the `agent_url` of each A2AAgent and the `url`
      of each MCPToolBox in the `$referenced_components` at the top: a text that is not
      empty and starts neither with `{{CINATRA_BASE_URL}}` nor with `/` is named.
-     `flow.model-step-without-agent-id` (the same file) reads each ApiNode there whose
-     `url` ends with `/api/llm-bridge`: one of `data`, `body` and `config` has to be an
-     object with a text `agent_id` that is not empty. `flow.input-step-form`
+     `flow.model-step-without-agent-id` (the same file) reads each ApiNode whose
+     `url` ends with `/api/llm-bridge`, in the `$referenced_components` at the top and in
+     those of each flow inside the flow (the `subflow` of a step, the `subflows` of a
+     ParallelFlowNode, at any depth; `walkFlowComponents`): one of `data`, `body` and
+     `config` has to be an object with a text `agent_id` that is not empty. A step written
+     in place in `nodes` is not read by this rule; `flow.model-step-not-read` names it.
+     `flow.input-step-form`
      (OAS-RUNTIME-013, its input step part, `agent-flow-runtime.mjs`) reads each object
      of the document with the `component_type` InputMessageNode or
      PluginInputMessageNode, at any depth. An InputMessageNode has one output, an
@@ -1997,7 +2001,9 @@ installation from that repository refuses it.
 
 A connector without a start file runs only from the image of the application. An uploaded
 package and a repository are refused without one, also with `"bundled-react"`; the check
-lets that form pass, because it is right for such a connector.
+lets that form pass, because it is right for such a connector. An installation from the
+registry refuses a connector whose `cinatra.uiSurface` is `"bundled-react"`, so a
+submission says `connector.setup-page-only-in-image`, a warning, for such a package.
 
 The check package names no connector whose scope is
 fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
@@ -2028,6 +2034,17 @@ install from the registry fails when the agent is built from its flow
 submission. The gate of an installation refuses nothing for it and writes it to the server
 log with its other warnings; the refusal stays where it was. The rule goes, or narrows,
 when the installation learns the form (cinatra#1876).
+
+**The context slots a composite agent fills for its parts** (cinatra#7704,
+`packages/extensions/check/src/context-slots.mjs`).
+`metadata.cinatra.parentSatisfiedContextSlots` of the published `cinatra/oas.json` says
+which slot of the agent satisfies a slot of an agent it embeds. An installation refuses a
+line that does not fit (`checkParentSatisfiedContextSlots`, called by
+`src/lib/extension-install-pipeline.ts`); the check calls the same function and says
+`manifest.context-slot-fit` for each conflict. The gate of an installation only warns of
+it, because the pipeline refuses it itself. The import of an agent file does not run this
+gate. The lines of a package with a wrong slot list are not judged: the list has its own
+finding.
 
 **Stated limits.**
 
@@ -2530,8 +2547,12 @@ was empty when the check landed.
   commit; the `cinatra/oas.json` of each pack whose pinned `package.json` says
   `cinatra.kind` "agent"; in it, the tools each step names, through the step
   tools check's reader (`namedTools`: the tool list of each model step and the
-  `data.tool` of each passthrough step); for each step that names a tool of the
-  set, the run's own reader `findPublishingAncestor` (the top-level node that
+  `data.tool` of each passthrough step); a model step without a tool list gets
+  the whole toolbox, and it names a tool of the set when the tool's exact name
+  stands in a text of its `data.system` or `data.user`, with no letter, digit
+  or underscore directly before or after it, also in a sentence that tells the
+  model not to call it (such a step declares its tool list, cinatra#7458); for
+  each step that names a tool of the set, the run's own reader `findPublishingAncestor` (the top-level node that
   holds the step must declare `publishes: true` on a node of an action kind),
   and `metadata.cinatra.publishes` and `metadata.cinatra.riskClass` of the
   step's own ApiNodes. A step that names such a tool also fails when its own
@@ -2550,8 +2571,9 @@ was empty when the check landed.
   time; no pinned manifest carries it and the generated authorization
   inventory carries no outward mark, so the connectors' tools are judged by
   the connector stage below, not here. Not read: a
-  model step without a tool list (it gets the whole toolbox), the step's
-  toolbox, the inner name of `extension_tool`, a tool name that cannot be read
+  write that the prompt of a model step without a tool list asks for without
+  naming the tool, or whose tool name comes from an input at run time or from a
+  skill delivered to the step, the step's toolbox, the inner name of `extension_tool`, a tool name that cannot be read
   (the step tools check's finding), a connector's `passthroughStep`
   declaration (at run time such a step must be the publishing node itself),
   the flags of the nodes between a nested step and its top-level node (the key
@@ -2636,9 +2658,12 @@ landed.
   connector's write tools); a tool leaves that list by stating `outward`, and
   falls under this check from then on. A tool that states `outward: "none"` and
   acts outward passes (a deliberate false statement; the review of the
-  connector covers it). Not read here, as in the first stage: a model step
-  without a tool list (the four pinned agents that write into the CRM name their
-  tools in their prompt text and declare no list on those steps), the step's
+  connector covers it). As in the first stage, a model step without a tool list
+  names the tools that its written prompt names (cinatra#7458; the four pinned
+  agents that write into the CRM name their tools so, and those tools state
+  nothing today). Not read here, as in the first stage: a write that such a
+  prompt asks for without naming the tool, or whose tool name comes from an
+  input at run time or from a skill delivered to the step, the step's
   toolbox, the inner
   name of `extension_tool`, a connector's `passthroughStep` declaration, the
   flags of nodes between a nested step and its top-level node, a child agent's
@@ -3012,7 +3037,8 @@ form. Both lists may only shrink.
     They are the steps of the pinned agents that read one approved item. No query
     and no template is parsed. An agent that changes one of them is named (see
     below); its new step is added to that file when it gives the address of the
-    approved item.
+    approved item, and an entry that no agent writes any more fails (see "The
+    list of steps is kept").
 - **Two ways through steps.** The row may also take the output of one of these
   steps, with no other step between. Both are named in the same file and read in
   this one form:
@@ -3025,6 +3051,14 @@ form. Both lists may only shrink.
     character for character, and an empty list `toolbox_ids` in its `data`. Its one
     data edge is the text of the read into the listed input, and the row takes the
     listed output. A publishing step is none.
+- **The list of steps is kept.** Each entry of
+  `card-content-row-gate.steps.json`, of every kind, is matched by a step of a
+  pinned agent with a review, recognised as above; no row has to take what the
+  step gives. An entry that no step matches fails: an agent that changed the
+  words of a step leaves its entry behind, and the check would no longer read
+  that way. An entry may say `unused` with the reason; it then passes without a
+  match and fails once a step matches it. While a pinned pack is not checked out,
+  an unmatched entry is named and not judged.
 - **What is a finding.** Such a row. The agent removes it. Only the edges from the
   read to the row prove it.
 - **Named and not judged.** Two kinds of a text or list row are listed on the run as
