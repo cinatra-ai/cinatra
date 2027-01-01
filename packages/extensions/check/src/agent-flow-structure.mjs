@@ -1,10 +1,12 @@
 // What an agent's flow document (cinatra/oas.json) must look like, read from the
 // document alone: no old fields, the fields of an AgentNode, references that
-// resolve, no double node, one StartNode and one EndNode, no outside address,
-// and an agent_id at every call of the model bridge. The app's authoring roads
+// resolve, no double node, one StartNode and one EndNode, no outside address, no
+// call of an agent of the same application over A2A, an agent_id at every call of
+// the model bridge, and the form of the model settings. The app's authoring roads
 // refuse by it (packages/agents/src/validate-agent-json.ts), and the check of a
 // file list and the CI gate give the same as warnings (cinatra#7021).
 
+import { walkComponentObjects } from "./agent-flow-graph.mjs";
 import { isLlmBridgeUrl, isPlainObject, walkFlowComponents } from "./agent-flow.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
@@ -399,5 +401,195 @@ export function scanOasForLlmBridgeWiring(parsed) {
       source: "deterministic",
     });
   });
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// Invariant 8 — Internal A2AAgent misuse (OAS-RUNTIME-008).
+//
+// A2A is the cross-instance / external agent protocol. Using `A2AAgent` for
+// INTERNAL sub-agent composition inside the same WayFlow process is wrong
+// for two reasons:
+//   1. wayflowcore's AgentExecutionStep explicitly rejects typed `outputs`
+//      on AgentNodes wrapping A2AAgent ("Only Agent, ManagerWorkers and
+//      Swarm in AgentExecutionStep supports setting outputs ... A2AAgent ...
+//      set the outputs to None"). The topology cannot return typed findings
+//      to a parent flow.
+//   2. It's wasted indirection — HTTP round-trip + serialization + another
+//      deserialization for components already loaded in the same process.
+//
+// Canonical replacement patterns (use one):
+//   - `FlowNode` with a subflow that vendors the child's Flow content with
+//     prefixed node IDs (email-outreach-agent has working examples).
+//   - A deterministic MCP primitive that orchestrates the call (TypeScript
+//     handler that invokes child agents in-process and returns a structured
+//     result). Best when the parent is a thin orchestrator with no HITL
+//     surface of its own.
+//
+// Scope: blocker fires only when the A2AAgent's `agent_url` points back into
+// the same Cinatra instance (internal composition). External / cross-
+// instance A2A is the legitimate use case and is left untouched — the
+// scanner does NOT globally ban A2AAgent.
+//
+// Internal-URL signals (any one triggers the blocker):
+//   - `{{CINATRA_BASE_URL}}` template placeholder
+//   - a host of the machine itself: `localhost`, the loopback address of IPv4 and
+//     of IPv6, and the IPv4 address that stands for every interface
+//   - `host.docker.internal` (docker-compose self-call)
+//   - the `/api/a2a/agents/...` route prefix (ANY host) — this is Cinatra's
+//     own internal A2A proxy route gated by CINATRA_BRIDGE_TOKEN; external
+//     A2A traffic NEVER reaches it (per https://docs.cinatra.ai/references/platform/cross-instance-collaboration/).
+//     A tunnel/public hostname pointing at this prefix
+//     is still same-instance internal composition.
+//   - relative URLs starting with `/api/a2a/agents/` (no scheme)
+//
+// External cross-instance A2A uses different route shapes (typically
+// `/api/a2a` at the root, not `/api/a2a/agents/<vendor>/<slug>`) — the
+// scanner does NOT touch those.
+// ---------------------------------------------------------------------------
+
+const INTERNAL_A2A_HOST_PATTERNS = [
+  /\{\{\s*CINATRA_BASE_URL\s*\}\}/,
+  /https?:\/\/localhost(?::\d+)?(?:\/|$)/i,
+  /https?:\/\/127\.0\.0\.1(?::\d+)?(?:\/|$)/i,
+  /https?:\/\/0\.0\.0\.0(?::\d+)?(?:\/|$)/i,
+  /https?:\/\/\[::1\](?::\d+)?(?:\/|$)/i,
+  /https?:\/\/host\.docker\.internal(?::\d+)?(?:\/|$)/i,
+];
+
+const CINATRA_A2A_ROUTE_PREFIX = "/api/a2a/agents/";
+
+/**
+ * @param {string} agentUrl
+ * @returns {boolean}
+ */
+function isInternalA2aUrl(agentUrl) {
+  for (const pattern of INTERNAL_A2A_HOST_PATTERNS) {
+    if (pattern.test(agentUrl)) return true;
+  }
+  // The Cinatra A2A route prefix is internal-composition plumbing regardless
+  // of host. Per https://docs.cinatra.ai/references/platform/cross-instance-collaboration/, external A2A
+  // traffic uses `/api/a2a` (no `/agents/` segment) and `/api/a2a/agents/`
+  // is gated by CINATRA_BRIDGE_TOKEN — it's an internal WayFlow proxy.
+  // A tunnel/public-host URL targeting this prefix is the realistic
+  // failure mode the scanner is meant to stop. Treat as blocker.
+  if (agentUrl.includes(CINATRA_A2A_ROUTE_PREFIX)) return true;
+  return false;
+}
+
+/**
+ * Every object of the document is read, not just the components under
+ * `$referenced_components`: an A2AAgent can be written in place under
+ * AgentNode.agent, nodes[] or a subflow.
+ * @param {Record<string, unknown>} parsed
+ * @returns {FlowFinding[]}
+ */
+export function scanForInternalA2aAgentMisuse(parsed) {
+  /** @type {FlowFinding[]} */
+  const findings = [];
+  walkComponentObjects(parsed, (node, path) => {
+    if (node.component_type !== "A2AAgent" || typeof node.agent_url !== "string" || !isInternalA2aUrl(node.agent_url)) return;
+    const id = [node.id, node.name].find((name) => typeof name === "string") ?? "<unknown>";
+    findings.push({
+      code: "OAS-RUNTIME-008",
+      severity: "blocker",
+      message:
+        `A2AAgent "${id}" at ${path} targets an internal URL in its ` +
+        `agent_url. A2A is the cross-instance/` +
+        `external protocol; internal sub-agent composition must use ` +
+        `FlowNode subflow inlining (the email-outreach-agent pattern) ` +
+        `or a deterministic MCP primitive. wayflowcore's ` +
+        `AgentExecutionStep explicitly rejects typed outputs on AgentNodes ` +
+        `wrapping A2AAgent, so this topology cannot return findings to a ` +
+        `parent flow. See packages/extensions/check/src/agent-flow-structure.mjs ` +
+        `OAS-RUNTIME-008 ` +
+        `for the architectural rule.`,
+      location: path,
+      source: "deterministic",
+    });
+  });
+  return findings;
+}
+
+// ---------------------------------------------------------------------------
+// The form of `metadata.cinatra.llm`: the provider, the model and the capability
+// a flow asks for. Whether the named provider offers the model, and whether its
+// connector declares media input, is known to an instance alone:
+// packages/agents/src/validate-agent-json.ts. The run reads the block by
+// OasCinatraLlmSchema (packages/agents/src/llm-provider-policy.ts); a test
+// compares the two (scripts/extensions/__tests__/agent-flow-parts-in-the-app.test.mjs).
+// ---------------------------------------------------------------------------
+
+/**
+ * The codes of a finding, which are stable. `form`: no object, a provider or a
+ * capability that is not known, a model that is no text or empty, or another
+ * field. `modelAlone`: a model without a provider. `mediaInput`: the capability
+ * media_input without a provider, or with one whose connector does not declare it.
+ */
+export const MODEL_SETTINGS_CODES = Object.freeze({ form: "OAS-LLM-001", modelAlone: "OAS-LLM-003", mediaInput: "OAS-LLM-004" });
+
+/** @param {unknown} value */
+const typeNameOf = (value) => (value === null ? "null" : Array.isArray(value) ? "array" : typeof value);
+/** @param {readonly string[]} values */
+const oneOf = (values) => `Invalid option: expected one of ${values.map((value) => `"${value}"`).join("|")}`;
+
+/**
+ * The sentence on media input, with the provider that the flow names.
+ * @param {unknown} preferredProvider
+ * @returns {FlowFinding}
+ */
+export const mediaInputFinding = (preferredProvider) => ({
+  code: MODEL_SETTINGS_CODES.mediaInput,
+  severity: "blocker",
+  message: `metadata.cinatra.llm.capabilityRequired "media_input" requires a preferredProvider whose LLM connector declares media_input (got ${JSON.stringify(preferredProvider)})`,
+  location: "metadata.cinatra.llm.capabilityRequired",
+  source: "deterministic",
+});
+
+/**
+ * @param {Record<string, unknown>} parsed
+ * @param {{ llmProviders?: readonly string[], llmProviderIdPattern?: string, llmCapabilities: readonly string[] }} known
+ *   the names a flow can write. The names of the providers are a list of the application, which the caller
+ *   gives; without it only the form of the name is judged, by `llmProviderIdPattern`.
+ * @returns {FlowFinding[]} with a fault in the form, nothing else is read
+ */
+export function modelSettingsFindings(parsed, { llmProviders, llmProviderIdPattern = "", llmCapabilities }) {
+  const metadata = isPlainObject(parsed.metadata) ? parsed.metadata : {};
+  const llm = isPlainObject(metadata.cinatra) ? metadata.cinatra.llm : undefined;
+  if (llm === undefined) return [];
+  /** @type {FlowFinding[]} */
+  const findings = [];
+  const place = "metadata.cinatra.llm";
+  /** @type {(message: string, field?: string) => void} */
+  const add = (message, field) =>
+    void findings.push({ code: MODEL_SETTINGS_CODES.form, severity: "blocker", message, location: field ? `${place}.${field}` : place, source: "deterministic" });
+  const wrong = "metadata.cinatra.llm structural error: ";
+  if (!isPlainObject(llm)) {
+    add(`${wrong}Invalid input: expected object, received ${typeNameOf(llm)}`);
+    return findings;
+  }
+  const { preferredProvider, preferredModel, capabilityRequired } = llm;
+  if (preferredProvider !== undefined && llmProviders && !(/** @type {readonly unknown[]} */ (llmProviders)).includes(preferredProvider)) {
+    add(`Unknown preferredProvider: ${oneOf(llmProviders)}`, "preferredProvider");
+  } else if (preferredProvider !== undefined && !(typeof preferredProvider === "string" && new RegExp(llmProviderIdPattern).test(preferredProvider))) {
+    add(`${wrong}the name of a provider has 1 to 64 characters in lowercase kebab case`, "preferredProvider");
+  }
+  if (preferredModel !== undefined && typeof preferredModel !== "string") {
+    add(`${wrong}Invalid input: expected string, received ${typeNameOf(preferredModel)}`, "preferredModel");
+  } else if (preferredModel === "") {
+    add(`${wrong}Too small: expected string to have >=1 characters`, "preferredModel");
+  }
+  if (capabilityRequired !== undefined && !(/** @type {readonly unknown[]} */ (llmCapabilities)).includes(capabilityRequired)) {
+    add(`Unknown capabilityRequired: ${oneOf(llmCapabilities)}`, "capabilityRequired");
+  }
+  const others = Object.keys(llm).filter((key) => !["preferredProvider", "preferredModel", "capabilityRequired"].includes(key));
+  if (others.length > 0) {
+    add(`Unknown field in metadata.cinatra.llm: Unrecognized key${others.length > 1 ? "s" : ""}: ${others.map((key) => `"${key}"`).join(", ")}`);
+  }
+  if (findings.length > 0 || preferredProvider !== undefined) return findings;
+  if (preferredModel !== undefined) {
+    findings.push({ code: MODEL_SETTINGS_CODES.modelAlone, severity: "blocker", message: `${place}.preferredModel requires preferredProvider`, location: `${place}.preferredModel`, source: "deterministic" });
+  }
+  if (capabilityRequired === "media_input") findings.push(mediaInputFinding(undefined));
   return findings;
 }
