@@ -134,11 +134,11 @@ async function runCard(surface: SurfaceName) {
 }
 
 describe("the run card in the conversation column (cinatra#6985)", () => {
-  it("the run card in the embedded conversation opens its result and its new run in a new tab", async () => {
+  it("the run card in the embedded conversation opens its result in a new tab and asks for the launcher in one", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const { link, button } = await runCard("widget");
     expect(link.getAttribute("target")).toBe("_blank");
-    expect(link.getAttribute("rel")).toContain("noopener");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     await act(async () => {
       fireEvent.click(button);
       // Let what the press left for later run before "nothing" is read.
@@ -156,8 +156,10 @@ describe("the run card in the conversation column (cinatra#6985)", () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const { link, button } = await runCard("chat");
     expect(link.getAttribute("target")).toBeNull();
+    expect(link.getAttribute("rel")).toBeNull();
     await act(async () => {
       fireEvent.click(button);
+      await new Promise<void>((done) => setTimeout(done, 0));
     });
     expect(createRun.mock.calls).toEqual([[{ templateSlug: "example/draft-writer-agent" }]]);
     expect(nav.push.mock.calls).toEqual([["/agents/example/draft-writer-agent/run-next"]]);
