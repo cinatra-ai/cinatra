@@ -155,6 +155,14 @@ describe("a pair in a JSON text that an error report parses", () => {
     expect(beforeSendFilter(report("one-time-code", "some-state"))).toEqual(report(FILTERED, FILTERED));
   });
 
+  it("is not kept under the name the SDK uses for its own property", async () => {
+    const { beforeSendFilter } = await import("@cinatra-ai/errors");
+    const report = (code: string, state: string) => ({
+      request: { data: JSON.stringify({ sdkProcessingMetadata: { code, state } }) },
+    });
+    expect(beforeSendFilter(report("one-time-code", "some-state"))).toEqual(report(FILTERED, FILTERED));
+  });
+
   it("is not kept in a breadcrumb as it is recorded", async () => {
     const { beforeBreadcrumbFilter } = await import("@cinatra-ai/errors");
     const crumb = (code: string, state: string) => ({ data: { body: body(code, state) } });

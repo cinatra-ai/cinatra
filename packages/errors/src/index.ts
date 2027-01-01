@@ -101,11 +101,12 @@ function isData(value: unknown): value is object {
 /**
  * Takes the values of such a pair out of a telemetry record (a span's name,
  * attributes and events, a Sentry event): every text in its plain objects and
- * arrays, however deep, in place. Returns the value. A Sentry event also holds
- * the SDK's live scope and client under its own `sdkProcessingMetadata`, which
- * is dropped before it is sent: that one property of the value is not entered.
+ * arrays, however deep, in place. Returns the value.
+ * A Sentry event (`sentryEvent`) also holds the SDK's live scope and client
+ * under its own `sdkProcessingMetadata`, which is dropped before it is sent:
+ * that one property of the event is not entered. Nothing else is left out.
  */
-export function withoutCodeAndState<T>(value: T): T {
+export function withoutCodeAndState<T>(value: T, sentryEvent = false): T {
   if (typeof value === "string") return withoutValuesOfPair(value) as T;
   // Walked with a list, not by recursion: no depth is too much for it.
   const open: unknown[] = [value];
@@ -121,7 +122,7 @@ export function withoutCodeAndState<T>(value: T): T {
       record.code = record.state = REDACTED_PLACEHOLDER;
     }
     for (const [key, entry] of Object.entries(record)) {
-      if (next === value && key === "sdkProcessingMetadata") continue;
+      if (sentryEvent && next === value && key === "sdkProcessingMetadata") continue;
       if (typeof entry !== "string") {
         open.push(entry);
         continue;
@@ -169,7 +170,7 @@ export function buildSentryClientOptions(
     sendDefaultPii: false,
     beforeSend: beforeSendFilter,
     // Sentry passes a hint as a second argument; it is not this function's.
-    beforeSendTransaction: (event: unknown) => withoutCodeAndState(event),
+    beforeSendTransaction: (event: unknown) => withoutCodeAndState(event, true),
     beforeBreadcrumb: beforeBreadcrumbFilter,
   };
 
@@ -210,7 +211,7 @@ type SentryEvent = {
 };
 
 export function beforeSendFilter<T extends SentryEvent>(event: T): T {
-  withoutCodeAndState(event);
+  withoutCodeAndState(event, true);
   if (event.request) {
     if (event.request.headers) {
       event.request.headers = redactObject(
