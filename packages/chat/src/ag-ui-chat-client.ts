@@ -460,23 +460,10 @@ export async function streamAssistantTurn(
     });
     if (!resume.ok || !resume.body) throw new Error("Chat request failed.");
     let fresh = initialConversationState();
-    let held = null as AgUiEvent | null;
     fresh = await foldSseBody(resume.body, fresh, (event, next) => {
       fresh = next;
-      // The log keeps about its last 1000 events, and each piece of text is one. So a long
-      // answer has lost its start there, and words with it. What the page shows stays until
-      // the log is read: only an error, a card or a run in it takes that place.
-      held = next.runId === null && next.status !== "error" ? event : null;
-      if (held) last ??= initialConversationState();
-      else emit(event, next);
+      emit(event, next);
     });
-    if (held) {
-      const { parts } = fresh.message;
-      const card = turnCarriesLifecycleItems({ dataParts: fresh.dataParts, parts })
-        || parts.some((part) => part.kind === "tool_call" && part.views?.length);
-      if (!card) throw new Error(GENERIC_TURN_REJECTION);
-      emit(held, fresh);
-    }
     return fresh;
   };
 
@@ -521,13 +508,20 @@ export async function streamAssistantTurn(
   // The log gave nothing either, whether it refused, broke or closed. A broken connection
   // stays what it was, so the caller asks the turn again.
   if (!runId || !read) throw broken ? broken.err : new Error(GENERIC_TURN_REJECTION);
-  // The server stops an answer whose connection broke. Its log can then have an end and nothing
-  // for the person: no words, and no card that every layout draws. That end is not an answer.
-  const ended = read.status === "finished"
-    && (!broken || turnCarriesLifecycleItems({ dataParts: read.dataParts, parts: read.message.parts }));
-  // A part with words stays as it is, like a stream that breaks after its first event: the
-  // page hides the words of a message that has an error.
-  if (ended || read.status === "error" || read.message.content.trim()) return read;
+  if (read.status === "error") return read;
+  const ended = read.status === "finished";
+  // A card that every layout draws is an answer without words.
+  if (ended && turnCarriesLifecycleItems({ dataParts: read.dataParts, parts: read.message.parts })) return read;
+  // The log keeps about its last 1000 events, and each piece of text is one. So a long answer
+  // has lost its start there, and words with it: what is left is not the answer.
+  if (read.runId) {
+    // A part with words stays as it is, like a stream that breaks after its first event: the
+    // page hides the words of a message that has an error.
+    if (read.message.content.trim()) return read;
+    // The server stops an answer whose connection broke. Its log can then have an end and
+    // nothing for the person.
+    if (ended && !broken) return read;
+  }
   // A part without words would be an empty message. A card that it holds stays beside the error.
   const failed: AgUiEvent = {
     type: "RUN_ERROR", threadId: options.threadId, runId, message: GENERIC_TURN_REJECTION, timestamp: Date.now(),
