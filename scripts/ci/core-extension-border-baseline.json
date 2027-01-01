@@ -81,7 +81,8 @@
     "vendor-name-in-raw-sql-column",
     "vendor-name-in-jsx-attribute-name",
     "vendor-name-in-function-property",
-    "vendor-name-in-single-string-type"
+    "vendor-name-in-single-string-type",
+    "vendor-name-in-constant-web-link"
   ],
   "entries": [
     {
@@ -8047,6 +8048,21 @@
       "rule": "vendor-outside-system-name-in-core",
       "key": "src/lib/register-host-connector-services.ts::function property devAttachTwentyBearer carries twenty [vendor-name-in-function-property]",
       "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7326). cinatra#4528 removes it."
+    },
+    {
+      "rule": "vendor-name-in-constant-web-link",
+      "key": "packages/llm/src/tools/anthropic-custom-skills-client.ts::web link of constant ANTHROPIC_API_BASE carries anthropic",
+      "reason": "The address that the skill sync of one LLM provider calls. It stood in core when this rule landed (cinatra#7326). cinatra#5117 removes it."
+    },
+    {
+      "rule": "vendor-name-in-constant-web-link",
+      "key": "src/app/setup/model/anthropic-provider-step.tsx::web link of constant ANTHROPIC_KEY_CONSOLE_URL carries anthropic",
+      "reason": "A page of one LLM provider that the setup step links to. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
+    },
+    {
+      "rule": "vendor-name-in-constant-web-link",
+      "key": "src/app/setup/model/openai-provider-step.tsx::web link of constant OPENAI_KEY_CONSOLE_URL carries openai",
+      "reason": "A page of one LLM provider that the setup step links to. It stood in core when this rule landed (cinatra#7326). cinatra#4519 removes it."
     }
   ]
 }

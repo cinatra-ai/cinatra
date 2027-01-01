@@ -6510,6 +6510,7 @@ export const VENDOR_HOST_SERVICE_ID_RULE = "vendor-name-in-host-service-id";
 export const VENDOR_PACKAGE_FOLDER_RULE = "vendor-name-in-package-folder";
 export const VENDOR_MODULE_IMPORT_RULE = "vendor-named-module-import";
 export const VENDOR_MODULE_CONSTANT_RULE = "vendor-name-in-module-constant";
+export const VENDOR_CONSTANT_LINK_RULE = "vendor-name-in-constant-web-link";
 export const VENDOR_LOCAL_FUNCTION_RULE = "vendor-name-in-local-function";
 export const VENDOR_PERMITTED_VALUE_RULE = "vendor-name-in-permitted-value";
 export const VENDOR_CALL_ARGUMENT_RULE = "vendor-name-in-call-argument";
@@ -6586,6 +6587,33 @@ function moduleConstantFindings(file, sf, combined, baselineKeys) {
     add(`constant ${name}`, name);
     const value = nameValue(init);
     if (value !== null) add(`value of constant ${name}`, value, { value: true });
+  }
+  return out;
+}
+
+/** The address of this product's own repository without `.git`, as the root `package.json` names it, or null. */
+function ownRepositoryLink(repoRoot) {
+  const path = join(repoRoot, "package.json");
+  const repository = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).repository : null;
+  const link = (repository?.url ?? repository)?.replace(/^git\+/, "").replace(/\.git$/, "");
+  return link && URL.canParse(link) ? new URL(link) : null;
+}
+
+/** One finding for a constant whose value is an http or web socket address with a vendor's name in its host.
+ *  An address of the product's own repository is no finding. */
+function constantLinkFindings(file, sf, combined, baselineKeys, own) {
+  const out = [];
+  for (const { decl } of moduleLevelConsts(sf)) {
+    const value = plainStringValue(unwrap(decl.initializer));
+    if (value === null || /\s/.test(value) || !URL.canParse(value)) continue;
+    const { protocol, host, hostname, pathname } = new URL(value);
+    if (!/^(?:https?|wss?):$/.test(protocol)) continue;
+    if (own && host === own.host && `${pathname}/`.replace(/\.git\/$/, "/").toLowerCase().startsWith(`${own.pathname}/`.toLowerCase())) continue;
+    const names = positionMatches(hostname, combined);
+    if (names.length) out.push(positionFinding({
+      rule: VENDOR_CONSTANT_LINK_RULE, file, line: sf.getLineAndCharacterOfPosition(decl.name.getStart(sf)).line + 1,
+      label: `web link of constant ${decl.name.text}`, message: "core writes an address of an outside vendor into a constant",
+    }, names, combined, baselineKeys));
   }
   return out;
 }
@@ -6922,11 +6950,12 @@ const CALL_OBJECT = { rule: VENDOR_CALL_OBJECT_RULE, kind: "object", holder: "an
 const CALL_LIST = { rule: VENDOR_CALL_LIST_RULE, kind: "list", holder: "a list", valuesOf: listValues };
 
 /** Read host ids throughout the file and SDK members in declarations and written types. */
-function vendorCodePositions(file, text, combined, baselineKeys) {
+function vendorCodePositions(file, text, combined, baselineKeys, ownRepository) {
   const sf = parseLiteralRuleFile(file, text);
   if (!sf) return [];
   const sdk = /^packages\/sdk-[^/]+\/src\//.test(file);
   const out = moduleConstantFindings(file, sf, combined, baselineKeys);
+  out.push(...constantLinkFindings(file, sf, combined, baselineKeys, ownRepository));
   out.push(...localFunctionFindings(file, text, sf, combined, baselineKeys));
   out.push(...permittedValueFindings(file, sf, combined, baselineKeys));
   out.push(...callArgumentFindings(file, sf, combined, baselineKeys));
@@ -7416,6 +7445,8 @@ export const KNOWN_RULES = new Set([
   "vendor-name-in-function-property",
   // cinatra#7326: a declaration whose type is one written string.
   "vendor-name-in-single-string-type",
+  // cinatra#7326: a constant that holds an address of an outside vendor.
+  "vendor-name-in-constant-web-link",
 ]);
 
 /** Rules removed from the gate on purpose (cinatra#5060: the word-based rules). A base ledger that
@@ -7712,6 +7743,7 @@ export function scanRepository({
 } = {}) {
   // `coreToolRegistrations` is passed only for a fixture tree without an authz inventory; the real run never sets it.
   const baseline = readBaseline(baselinePath);
+  const ownRepository = ownRepositoryLink(repoRoot);
   const { packs, pinnedPacks, workspacePackages, workspaceDirs } = loadPackUniverse(repoRoot, baseline.entries);
   // `declaredTypeIds` is passed only for a fixture tree with no materialized extensions; the real run never sets it.
   const typeIds = declaredTypeIds ?? loadDeclaredTypeIds(repoRoot);
@@ -7821,7 +7853,7 @@ export function scanRepository({
         if (combined.size && (file.startsWith("src/") || /^packages\/[^/]+\/src\//.test(file))) {
           positions.push(...typeUnionFindings(file, text, combined, shortNames, baseline.keys));
           if (!DECLARATION_FILE_RE.test(file)) importsByFile.set(file, vendorImportsOf(file, text, compilerOptions));
-          positions.push(...vendorCodePositions(file, text, combined, baseline.keys));
+          positions.push(...vendorCodePositions(file, text, combined, baseline.keys, ownRepository));
           positions.push(...rawSqlFindings(file, text, combined, baseline.keys));
         }
         const read = (names, readTags) => {

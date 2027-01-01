@@ -185,6 +185,7 @@ describe("the outside system a connector declares", () => {
     ["job", "vendor-short-name-in-core-job", (n) => ({ "src/lib/background-jobs-names.ts": `export const BACKGROUND_JOB_NAMES = { RUN: "${n}-sync" } as const;` })],
     ["export", "vendor-short-name-in-core-export", (n) => code(`export const ${n}Parts = () => [];`)],
     ["name of a constant", "vendor-name-in-module-constant", (n) => code(`const ${n}Limit = 3;`)],
+    ["web link of a constant", "vendor-name-in-constant-web-link", (n) => code(`const LINK = "https://${n}.example";`)],
     ["local function", "vendor-name-in-local-function", (n) => code(`function ${n}Run() {}`)],
     ["longer value of a constant", "vendor-name-in-module-constant", (n) => code(`const QUEUE = "${n}-sync";`)],
     ["member of an SDK type", "vendor-name-in-sdk-member", (n) => ({ "packages/sdk-x/src/types.ts": `interface Port { ${n}Id: string }` })],

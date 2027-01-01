@@ -2358,7 +2358,7 @@ The rule cannot tell an outside system's name in a decision from the same word a
 of a library or a share network. Six such places are recorded and stay in core. A new file uses the
 type that exists and does not write the union again; a new value of that kind in core is refused.
 
-Next stage: a template with a substitution, an intersection and an enum member.
+cinatra#9131 tracks a template with a substitution, an intersection and an enum member.
 
 ### Three more positions of a vendor name (cinatra#7326, stage 1)
 
@@ -2442,10 +2442,10 @@ own path. A recorded match anywhere on the path wins, then the part nearest the 
 longest name, then plain string order. A place that another rule also records stands in both
 lists, and goes from both when it is removed.
 
-Unresolved addresses are outside the rule. The next stage covers the rows that are not read,
+Unresolved addresses are outside the rule. cinatra#9131 tracks a loader under another name,
 `import.meta.resolve`, `new URL`, an address of `import(…)` in brackets, `declare module`,
 triple-slash references, JSDoc imports, imports past the first step, and the route entries that
-Next.js serves from a folder the walk skips.
+Next.js serves from a folder the walk skips. The other rows that are not read are stated limits.
 
 ### `vendor-name-in-raw-sql-table` (cinatra#7326)
 
@@ -2492,8 +2492,8 @@ A place is `<file>::table <name>`, with the complete table name. A name counts o
 when it carries several vendors; the message names them all, but an outside system only when no other
 vendor stands in the name.
 
-The next stage covers the rows that are not read, constraint, trigger, function, type, view and sequence
-names in raw SQL, and `.sql` files.
+A name from any other substitution is a stated limit. cinatra#9131 tracks the other rows that are not read,
+the names of constraints, triggers, functions, types, views and sequences in raw SQL, and `.sql` files.
 
 ### `vendor-name-in-raw-sql-column` (cinatra#7326)
 
@@ -2543,7 +2543,32 @@ The name and the value each give at most one finding, with the whole word and le
 above. Both point to the name's line. This rule looks at no other rule: a place that another
 rule also records stands in both lists, and goes from both when it is removed.
 
-Later stages cover web links, migrations and table names in raw SQL.
+The rule below reads a web link. The rules for raw SQL read the tables, columns and indexes.
+
+### `vendor-name-in-constant-web-link` (cinatra#7326)
+
+Core writes no address of an outside vendor into a constant. In the same product code roots, the gate reads the
+constants of the rule above whose value is an address with `http`, `https`, `ws` or `wss`. It compares the host
+of the address with the vendor names, as whole words.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| An address whose host carries the vendor's name | `const API_URL = "https://api.quill.example/v1"` | finding |
+| An address of a web socket | `const FEED_URL = "wss://quill.example/feed"` | finding |
+| A page that a person opens | `const KEYS_URL = "https://console.quill.example/keys"` | finding |
+| An address of the product's own repository | `const DOCS_URL = "https://quill.example/example-org/product/docs"` | none |
+| Another repository at the same host | `const TOOL_URL = "https://quill.example/example-org/tool"` | finding |
+| The vendor's name behind the host only | `const PAGE_URL = "https://example.org/quill"` | none |
+| A longer word | `const API_URL = "https://quilling.example"` | none |
+| A text that holds an address | `const HELP = "See https://quill.example"` | none |
+| A constant in a function, or a value in an object or a list | `const LINKS = { docs: "https://quill.example" }` | not read |
+| A template with a substitution, a joined string or `new URL(…)` | `const API_URL = new URL("https://quill.example")` | not read |
+| An address without a scheme | `const CDN_URL = "//cdn.quill.example/x.js"` | not read |
+
+The own repository is the one that the `repository` field of the root `package.json` names: the same host, and a
+path that starts with its owner and name. A place is `<file>::web link of constant <name>`, once for each
+constant. This rule looks at no other rule: the name of the constant is a place of its own. The rows that are not
+read are stated limits, and so is a name declared as an ordinary word.
 
 ### `vendor-name-in-local-function`
 
