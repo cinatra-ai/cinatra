@@ -133,13 +133,15 @@ function boundedHints(hints) {
   if (hints === undefined) return {};
   // The two brackets of the list, and one comma fewer than there are hints.
   let bytes = 1;
-  let kept = 0;
+  const kept = [];
   for (const hint of hints) {
+    // Left out by the thread that read the hints, and counted with the others.
+    if (hint === 0) continue;
     bytes += Buffer.byteLength(JSON.stringify(hint)) + 1;
-    if (kept === ANSWER_HINTS_LIMIT || bytes > ANSWER_HINTS_BYTES) break;
-    kept += 1;
+    if (kept.length === ANSWER_HINTS_LIMIT || bytes > ANSWER_HINTS_BYTES) break;
+    kept.push(hint);
   }
-  return kept === hints.length ? { hints } : { hints: hints.slice(0, kept), hintsLeftOut: hints.length - kept };
+  return kept.length === hints.length ? { hints } : { hints: kept, hintsLeftOut: hints.length - kept.length };
 }
 
 /** The server, not yet listening. A test gives `run`, `log`, `listPath` or the times. */

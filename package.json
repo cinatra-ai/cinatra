@@ -447,6 +447,7 @@
     "eslint-config-next": "16.5.3",
     "jsdom": "^30.0.0",
     "knip": "6.17.1",
+    "marked": "^18.0.5",
     "semver": "7.8.0",
     "server-only": "^0.0.1",
     "tailwindcss": "^4.3.1",
