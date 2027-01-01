@@ -355,11 +355,10 @@ export function sniffMime(head: Uint8Array, declaredRaw?: string): string {
   // declaration when it is a well-formed media type, the binary base otherwise.
   if (b.length > 0 && !b.includes(0) && isValidUtf8Window(b)) {
     if (declared && isKeptTextMime(declared)) return declared;
-    // A declared structured-syntax JSON type (for example the CMS fields
-    // snapshot's `application/vnd.cinatra.cms-fields+json`) is kept when the
-    // window opens a JSON object or array. Without this, the type's own MIME
-    // became text/plain and the write boundary's accepts check refused every
-    // such snapshot. Any other text stays text/plain.
+    // A declared structured-syntax JSON type (`application/<subtype>+json`) is
+    // kept when the window opens a JSON object or array. Without this, such a
+    // type's own MIME became text/plain and the write boundary's accepts check
+    // refused its records. Any other text stays text/plain.
     if (declared && STRUCTURED_JSON_MIME.test(declared) && opensJsonContainer(b))
       return declared;
     return "text/plain";

@@ -25,7 +25,7 @@
     {
       "packageName": "@cinatra-ai/blog-connector",
       "repo": "cinatra-ai/blog-connector",
-      "resolvedSha": "2adc20bb262063d02b1feed78c53fb78d82f5afb"
+      "resolvedSha": "c9edc60e0fd9056e3229108c042a5648540a2ce4"
     },
     {
       "packageName": "@cinatra-ai/blog-draft-writer-agent",
@@ -121,11 +121,6 @@
       "packageName": "@cinatra-ai/brand-voice-matcher-skill",
       "repo": "cinatra-ai/brand-voice-matcher-skill",
       "resolvedSha": "a489c7b58ec8c1bc02d82971a48f842e2b7beb6c"
-    },
-    {
-      "packageName": "@cinatra-ai/cms-snapshot-artifact",
-      "repo": "cinatra-ai/cms-snapshot-artifact",
-      "resolvedSha": "a51d6bceb95b6f7c181d91ff7a0551f93891afac"
     },
     {
       "packageName": "@cinatra-ai/company-discovery-agent",

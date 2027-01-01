@@ -188,8 +188,9 @@ export class A2UiAdapter implements AgentUIAdapter {
 
   /**
    * The surfaces this stream created and has not deleted. Spec 1.0
-   * (createSurface): "It is an error to try to create a surface with an
-   * existing ID without first deleting it"; its processor refuses it.
+   * (createSurface): "It is an error to create a surface with a surfaceId that
+   * is currently active without first deleting it; a surfaceId may be reused
+   * after deleteSurface"; its processor refuses it.
    */
   private readonly createdSurfaces = new Set<string>();
 

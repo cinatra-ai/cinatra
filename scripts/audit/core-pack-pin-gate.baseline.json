@@ -35,7 +35,6 @@
       "src/lib/__tests__/schema-config-generated-map-sync.test.ts",
       "src/lib/__tests__/static-extension-manifest-required-closure.test.ts",
       "src/lib/__tests__/widget-auth-provider.test.ts",
-      "src/lib/artifacts/__tests__/activated-artifact-renderer-binding.test.ts",
       "src/lib/artifacts/__tests__/artifact-kind-label.test.ts",
       "src/lib/artifacts/__tests__/artifact-pack-label-surfaces-3527.test.tsx",
       "src/lib/artifacts/__tests__/artifact-review-preparation.test.ts",
@@ -307,7 +306,6 @@
     },
     "packages/extensions/src/__tests__/w3-media-display-registration.test.ts": {
       "@cinatra-ai/audio-artifact": 1,
-      "@cinatra-ai/cms-snapshot-artifact": 1,
       "@cinatra-ai/document-artifact": 1,
       "@cinatra-ai/image-artifact": 1,
       "@cinatra-ai/json-artifact": 1,
@@ -408,7 +406,6 @@
     },
     "src/app/artifacts/[id]/__tests__/w3-display-reachability.test.ts": {
       "@cinatra-ai/audio-artifact": 1,
-      "@cinatra-ai/cms-snapshot-artifact": 2,
       "@cinatra-ai/document-artifact": 1,
       "@cinatra-ai/image-artifact": 1,
       "@cinatra-ai/json-artifact": 1,
@@ -591,11 +588,7 @@
     "src/lib/__tests__/widget-auth-provider.test.ts": {
       "@cinatra-ai/wordpress-mcp-connector": 1
     },
-    "src/lib/artifacts/__tests__/activated-artifact-renderer-binding.test.ts": {
-      "@cinatra-ai/cms-snapshot-artifact": 1
-    },
     "src/lib/artifacts/__tests__/artifact-kind-label.test.ts": {
-      "@cinatra-ai/cms-snapshot-artifact": 1,
       "@cinatra-ai/json-artifact": 1,
       "@cinatra-ai/linkedin-artifacts": 1,
       "@cinatra-ai/pdf-artifact": 1,

@@ -1,4 +1,3 @@
-// red-first-expect: Cannot read properties of undefined (reading 'git')
 /**
  * THE ROAD THE UPLOAD SCREEN TAKES (cinatra#3204 leg 3 — criteria 7, 8, 18, 19,
  * 20, 22 and the anchor half of 28).
@@ -692,9 +691,9 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
 });
 
 describe("both roads end at the SAME dispatcher (criteria 18, 19, 20)", () => {
-  it("answers with what the dispatcher says of the extension check (cinatra#7014)", async () => {
-    const check = { state: "checked", total: 1, warnings: [{ rule: "manifest.license-missing", file: "package.json", sentence: "Set license in package.json to the package’s license and include its matching text in LICENSE." }], note: "a note" };
-    registry.extensionRegistry.install.mockResolvedValueOnce(check as never);
+  // red-first-expect: to be undefined
+  it("gives no answer of the dispatcher on", async () => {
+    registry.extensionRegistry.install.mockResolvedValueOnce({ state: "made-up" } as never);
     expect(
       await installSuppliedCandidate({
         candidate: {
@@ -707,7 +706,7 @@ describe("both roads end at the SAME dispatcher (criteria 18, 19, 20)", () => {
         actor: { actorType: "human", source: "ui", userId: "u1", orgId: "org-1" },
         rowOwnership: { ownerLevel: "workspace", ownerId: null, organizationId: null },
       }),
-    ).toEqual(check);
+    ).toBeUndefined();
   });
 
   it("hands the dispatcher the declared provenance and the chosen anchor", async () => {

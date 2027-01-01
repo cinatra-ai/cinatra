@@ -12,7 +12,7 @@ import "server-only";
 //   · the byte road — a first-party reader carries a cookie and the session byte
 //     routes work; an island reader carries a broker bearer, and a subresource
 //     load carries no bearer, so its addresses have to be sealed capabilities.
-//   · the content channel — the three browser fetchers stop fetching and are
+//   · the content channel — the browser fetchers stop fetching and are
 //     handed their substance, read on the server from the pinned revision.
 //
 // SO THE ROADS ARE BUILT HERE AND HANDED IN, and the shared preparation path
