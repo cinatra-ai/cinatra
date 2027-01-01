@@ -33,9 +33,6 @@ export function namedLicenseFile(pkg) {
   return name && !name.includes("/") && !/^(?:\.env|(?:package|manifest|agent)\.json$)/i.test(name) ? name : null;
 }
 
-/** Whether the old field `licenses` names a license, as one text or as a list. */
-const namesOldLicense = (old) => (Array.isArray(old) ? old.some(licenseText) : licenseText(old) !== "");
-
 /**
  * The findings about the license entry of `pkg`. `paths` are the files of the package;
  * `readBytes` is the one way a file of it is read, and gives its bytes.
@@ -67,9 +64,9 @@ function agentImportFindings(pkg, paths, readText, bytesOf, found) {
   const entry = pkg.license;
   if (entry === undefined || entry === null || entry === "") {
     // Without "license" the import reads only the header of a license file, not the old field
-    // "licenses". So a header it accepts answers what the rules say about that field. A package
-    // that names no license in either field is still asked for one.
-    if (headerAccepts(paths, readText)) return namesOldLicense(pkg.licenses) ? [] : found;
+    // "licenses". So a header it accepts answers what the rules above say about either field.
+    // A package without any license field is still asked for one.
+    if (headerAccepts(paths, readText)) return entry === undefined && pkg.licenses === undefined ? found : [];
     return found.length > 0 ? found : refused("manifest.license-missing", NO_LICENSE_ENTRY);
   }
   const verdict = judgeLicenseEntry(entry);

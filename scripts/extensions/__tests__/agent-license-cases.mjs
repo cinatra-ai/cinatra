@@ -41,6 +41,7 @@ export const LICENSE_CASES = [
   ["the old field as a list beside a header", { licenses: ["MIT"] }, { LICENSE: HEADER }, [], ["manifest.license-list"], "takes"],
   ["the old field naming a file that is not there beside a header", { licenses: "SEE LICENSE IN terms.txt" }, { LICENSE: HEADER }, [], ["manifest.license-file-missing"], "takes"],
   ["the old field UNLICENSED beside a header in .spdx", { licenses: "UNLICENSED" }, { ".spdx": HEADER }, [], ["manifest.license-file-missing"], "takes"],
-  ["an empty license beside a header and no old field", { license: "" }, { LICENSE: HEADER }, ["manifest.license-missing"], ["manifest.license-missing"], "takes, the check asks for the entry"],
+  ["an empty license beside a header and no old field", { license: "" }, { LICENSE: HEADER }, [], ["manifest.license-missing"], "takes"],
+  ["a null license beside a header and no old field", { license: null }, { LICENSE: HEADER }, [], ["manifest.license-missing"], "takes"],
   ["no license at all beside a header", {}, { LICENSE: HEADER }, ["manifest.license-missing"], ["manifest.license-missing"], "takes, the check asks for the entry"],
 ];

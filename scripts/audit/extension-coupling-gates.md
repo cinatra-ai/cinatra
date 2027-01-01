@@ -1996,7 +1996,7 @@ older license rules let through: longer than 255 bytes, `UNLICENSED` or
 `manifest.license-missing` for a package that names its license only in the old field
 `licenses` and has no SPDX header the import accepts in a license file (a `license` that
 is empty or `null` counts as not there, so such a header answers every finding about the
-old field); `manifest.license-file-missing` where
+entry); `manifest.license-file-missing` where
 the text the entry points at is not a file the import reads. A package of another kind is
 judged as before, because no install road judges its entry. A package without any license
 field is reported by the check also where the import would take an SPDX header.
