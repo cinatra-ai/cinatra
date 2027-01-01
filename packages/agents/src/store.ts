@@ -1,6 +1,6 @@
 import { eq, ne, desc, max, asc, and, or, ilike, sql, inArray, isNull, isNotNull, type SQL } from "drizzle-orm";
 import type { AgentInstallPlace } from "./auth-policy-types";
-import { restoreGateSchema, storedPauseSchema } from "./gate-keys-not-from-run-inputs";
+import { restoreGateSchema, storedPauseSchema, type PausedDrafts } from "./gate-keys-not-from-run-inputs";
 import type { PublishRowsMap } from "./publish-decision-card";
 import type { AgentIOSpec } from "@cinatra-ai/objects";
 import { listSavedNangoConnections } from "@/lib/nango-system";
@@ -134,9 +134,11 @@ export type { AgentTemplateIdentityClaim };
 // agent_templates.agent_auth_policy and (per-run override) agent_runs.auth_policy.
 // enforceRunAccess is the policy enforcer; PrimitiveActorContext is the actor
 // envelope every MCP / route call site already constructs.
+import { AuthzError } from "@/lib/authz";
 import type { AgentAuthPolicy, ActorRoleHints, AgentTemplateVisibilityOptions } from "./auth-policy";
 import {
   enforceRunAccess,
+  runListMembershipReader,
   DEFAULT_AGENT_AUTH_POLICY,
   resolveEffectivePolicy,
   withDeterminateInstallScope,
@@ -1925,6 +1927,7 @@ export async function readAgentRunsByTemplate(
     // Resolve template policy ONCE for the whole page (most rows share the
     // template's default). Uses shared resolveEffectivePolicy helper.
     const template = await readAgentTemplateById(templateId);
+    const readMembership = runListMembershipReader();
     const filtered: AgentRunRecord[] = [];
     for (const run of items) {
       const effectivePolicy = resolveEffectivePolicy(run, template);
@@ -1957,9 +1960,11 @@ export async function readAgentRunsByTemplate(
           opts.actor,
           "list",
           opts.roles,
+          readMembership,
         );
         filtered.push(run);
-      } catch {
+      } catch (err) {
+        if (!(err instanceof AuthzError)) throw err;
         // Silent filter — denied rows are not surfaced.
       }
     }
@@ -2467,6 +2472,8 @@ export type DurableHitlGateArtifact = {
   readonly fieldName?: string;
   /** A list step only: its gate node, when the host proved it on the message `values.output` keeps (cinatra#7457). */
   readonly signedChoiceNode?: string;
+  /** The drafts the run could file when it paused (cinatra#6472). */
+  readonly draftsToFile?: PausedDrafts;
 };
 
 /** Minimal parameterized-query seam; tests inject a double. */
@@ -4050,6 +4057,7 @@ export {
 export { bindRunStepToolPolicy, readRunPauseSteps, readRunStepToolPolicy, readCurrentRunStepToolPolicy, verifyRunExecutedSource, isRunExecutedSourceCurrent, withRunActionPolicyTransaction } from "./agent-run-serde";
 export { selectWayflowRunStepToolPolicy, createRunStepToolPolicy, parseRunStepToolPolicy, readTrustedStepToolDeclaration, readTrustedOptionalModelStep, assertRunStepToolAllowed, RunStepToolPolicyRefusal } from "./agent-run-serde";
 // cinatra#3745: the single-use consumption of a person's decision; its caller is the host's guarded outward run action.
+export { DRAFT_NOT_SENT, draftSentByPerson, readDraftsToFile, spendDraftSentByPerson } from "./run-action-decision-consumption";
 export { assertPassthroughStepTool, boundRunActionRowValues, consumeRunActionDecision, filedAnswerOutputs, rememberFiledAnswer, readBoundRunActionValues, readReviewedStepArguments, readRunDecisionItemsUsed, type RunDecisionItemsUsed, type RunDecisionItemUse, type RunActionBoundRowSource, type RunActionSubject, type RunActionToolIdentity, type RunActionDecisionConsumption } from "./run-action-decision-consumption";
 export type { RunStepToolPolicy, StepToolReading } from "./agent-run-serde";
 // cinatra#6459: the decision a package job queued from an agent run carries is read again when the job acts outward.

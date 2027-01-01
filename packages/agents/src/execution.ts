@@ -20,6 +20,7 @@ import {
   updateAgentRunInputParams,
   setAgentRunTokenHash,
   writeDurableHitlGateArtifact,
+  readDraftsToFile,
 } from "./store";
 // cinatra#3002 — the run's transcript receipt (the writer this path skipped).
 import { recordRunFinalResponseMessage } from "./run-final-response-receipt";
@@ -1548,6 +1549,13 @@ export async function recoverProducedReviewHold(args: {
 }): Promise<void> {
   const { runId, run, recovery, authority } = args;
   const { withheld, attempt } = recovery;
+  const { stop } = recovery;
+  // A stop is tried again wherever the run stands now: it can be recorded already, and nobody was told.
+  if (stop) {
+    const attemptId = attempt?.executionAttemptId ?? null;
+    return recordStopOrTryLater({ runId, attemptId, attemptGeneration: stop.attemptGeneration, holdPark: args.park, holdChain: args.chain },
+      () => recordStopLater({ run: { id: runId, orgId: run.orgId }, stop, attemptId, authority: authority! }));
+  }
   // cinatra#6469: the end belongs to one attempt, and both writes below carry it. A run that waits is still at that end when
   // it waits at the same task in the same attempt: a delivery put it back there (`releaseClaimedRun`).
   const waits = run.status === "pending_approval" && attempt?.a2aTaskId !== undefined
@@ -1555,12 +1563,6 @@ export async function recoverProducedReviewHold(args: {
   if (attempt && run.status !== "running" && !waits) {
     console.log(`[produced-review-hold] run=${runId} is ${run.status} now — the later try of its attempt has nothing to do`);
     return;
-  }
-  const { stop } = recovery;
-  if (stop) {
-    const attemptId = attempt?.executionAttemptId ?? null;
-    return recordStopOrTryLater({ runId, attemptId, attemptGeneration: stop.attemptGeneration, holdPark: args.park, holdChain: args.chain },
-      () => recordStopLater({ run: { id: runId, orgId: run.orgId }, stop, attemptId, authority: authority! }));
   }
   const fence = !attempt ? {}
     : waits ? { waitGeneration: run.pauseGeneration }
@@ -2200,12 +2202,12 @@ export type HandleWayflowTaskStateArgs = {
   };
   /**
    * cinatra#3745: the gate a resume CLAIMED before it sent (its a2a task and
-   * execution attempt; the MCP resume and the resume after a stop pass it). The answer is then applied
+   * execution attempt; the MCP resume passes it). The answer is then applied
    * only while the run is still `running` at that claim (bindResumeLegToTask),
    * and every edge below carries the leg in its CAS (`resumeLeg`). Absent on
    * every other road.
    */
-  claimedGate?: { a2aTaskId: string | null; executionAttemptId: string | null };
+  claimedGate?: ResumeGateIdentity;
   /** cinatra#6469: called each time the run took an answer that is bound to its attempt, with that attempt and the task it took.
    *  A step whose review is waived takes the next answer inside this handling. */
   onAnswerTaken?: (attempt: OwingAttempt) => void;
@@ -3705,8 +3707,14 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
       // The durable fallback for this gate (cinatra#2748). The seam calls it only
       // after the read-back verified the frame, so the row mirrors a gate a human
       // really was shown. The event log expires; this row does not.
-      persistArtifact: (artifact) => {
+      persistArtifact: async (artifact) => {
+        // cinatra#6472: the draft the run holds at this pause. Without it the person's answer files nothing.
+        const draftsToFile = await (async () => readDraftsToFile(runId, run.orgId))().catch((err: unknown) => {
+          console.warn("[wayflow] the draft of a paused run could not be read", { runId }, err instanceof Error ? err.name : "error");
+          return undefined;
+        });
         const row = {
+          ...(draftsToFile ? { draftsToFile } : {}),
           runId,
           reviewTaskId: artifact.reviewTaskId,
           xRenderer: artifact.xRenderer,
