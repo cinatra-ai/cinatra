@@ -33,6 +33,7 @@ import {
   OPTIONAL_COULD_NOT_RUN_EXCEPTION,
   OPTIONAL_REPORTED_FAILURE_EXCEPTION,
   OPTIONAL_STEP_INNER_KINDS,
+  WAITING_STEP_ID_PREFIX,
   type OptionalStepToolReadings,
 } from "../validate-oas-runtime-invariants";
 
@@ -60,6 +61,23 @@ describe("cinatra#6415 — the host finds the declared step of a tolerated failu
   it("a call that could not run belongs to the innermost wrapper around it", () => {
     expect(findOptionalStepOfFailure(wrapped, "read_site", "could_not_run")).toEqual({ step: "read_site", wrapper: "cinatra_optional_read_site" });
     expect(findOptionalStepOfFailure(wrapped, "child_read", "could_not_run")).toEqual({ step: "child_read", wrapper: "cinatra_optional_child_read" });
+  });
+
+  it("cinatra#6469: the waiting step behind the wrapped AI step is not taken for the wrapped step", () => {
+    const flow = refsOf(wrapped).cinatra_optional_read_site!.flow as { nodes: Array<{ $component_ref: string }> };
+    expect(flow.nodes.map((n) => n.$component_ref)).toContain(`${WAITING_STEP_ID_PREFIX}read_site`);
+    expect(findOptionalStepOfFailure(wrapped, "read_site", "could_not_run")?.step).toBe("read_site");
+    expect(readFileSync(path.join(ROOT, "docker/wayflow/waiting_calls.py"), "utf8")).toContain(`WAITING_STEP_ID_PREFIX = "${WAITING_STEP_ID_PREFIX}"`);
+  });
+
+  // red-first-pin: a wrapper that holds a second step of the flow itself is not read
+  it("a wrapper that holds a second step of the flow itself is not read", () => {
+    for (const component_type of ["ApiNode", "InputMessageNode"]) {
+      const doc = copy(wrapped);
+      const flow = refsOf(doc).cinatra_optional_read_site!.flow as { nodes: unknown[] };
+      flow.nodes.push({ component_type, id: "second", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough" });
+      expect(findOptionalStepOfFailure(doc, "read_site", "could_not_run")).toBeNull();
+    }
   });
 
   it("a reported failure belongs to the innermost wrapper that declares it: the parent's, when the child does not", () => {

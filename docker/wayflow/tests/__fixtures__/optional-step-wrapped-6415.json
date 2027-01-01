@@ -831,6 +831,9 @@
          "$component_ref": "child_read"
         },
         {
+         "$component_ref": "cinatra_waiting_calls__child_read"
+        },
+        {
          "$component_ref": "cinatra_optional_child_read__end"
         }
        ],
@@ -850,11 +853,21 @@
          "component_type": "ControlFlowEdge",
          "name": "child_read__to__cinatra_optional_child_read__end",
          "from_node": {
-          "$component_ref": "child_read"
+          "$component_ref": "cinatra_waiting_calls__child_read"
          },
          "from_branch": null,
          "to_node": {
           "$component_ref": "cinatra_optional_child_read__end"
+         }
+        },
+        {
+         "component_type": "ControlFlowEdge",
+         "name": "child_read__to__cinatra_waiting_calls__child_read",
+         "from_node": {
+          "$component_ref": "child_read"
+         },
+         "to_node": {
+          "$component_ref": "cinatra_waiting_calls__child_read"
          }
         }
        ],
@@ -930,6 +943,18 @@
       "catch_all_exceptions": false,
       "component_plugin_name": "NodesPlugin",
       "component_plugin_version": "26.1.2"
+     },
+     "cinatra_waiting_calls__child_read": {
+      "component_type": "InputMessageNode",
+      "id": "cinatra_waiting_calls__child_read",
+      "name": "cinatra_waiting_calls__child_read",
+      "description": "Host-owned step after an AI step: the application is asked here whether that step left waiting calls (cinatra#6469).",
+      "outputs": [
+       {
+        "title": "cinatra_waiting_calls_answer",
+        "type": "string"
+       }
+      ]
      }
     }
    },
@@ -983,6 +1008,9 @@
        "$component_ref": "read_site"
       },
       {
+       "$component_ref": "cinatra_waiting_calls__read_site"
+      },
+      {
        "$component_ref": "cinatra_optional_read_site__end"
       }
      ],
@@ -1002,11 +1030,21 @@
        "component_type": "ControlFlowEdge",
        "name": "read_site__to__cinatra_optional_read_site__end",
        "from_node": {
-        "$component_ref": "read_site"
+        "$component_ref": "cinatra_waiting_calls__read_site"
        },
        "from_branch": null,
        "to_node": {
         "$component_ref": "cinatra_optional_read_site__end"
+       }
+      },
+      {
+       "component_type": "ControlFlowEdge",
+       "name": "read_site__to__cinatra_waiting_calls__read_site",
+       "from_node": {
+        "$component_ref": "read_site"
+       },
+       "to_node": {
+        "$component_ref": "cinatra_waiting_calls__read_site"
        }
       }
      ],
@@ -1220,6 +1258,18 @@
     "catch_all_exceptions": false,
     "component_plugin_name": "NodesPlugin",
     "component_plugin_version": "26.1.2"
+   },
+   "cinatra_waiting_calls__read_site": {
+    "component_type": "InputMessageNode",
+    "id": "cinatra_waiting_calls__read_site",
+    "name": "cinatra_waiting_calls__read_site",
+    "description": "Host-owned step after an AI step: the application is asked here whether that step left waiting calls (cinatra#6469).",
+    "outputs": [
+     {
+      "title": "cinatra_waiting_calls_answer",
+      "type": "string"
+     }
+    ]
    }
   },
   "agentspec_version": "26.1.2"
