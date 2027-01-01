@@ -148,16 +148,19 @@ function callOf(ts, node) {
   return ts.isCallExpression(at.parent) && at.parent.expression === at ? at.parent : null;
 }
 
+/** The name a node writes: a name, a private one (without `#`), or a text of its own. Else null. */
+function writtenName(ts, node) {
+  if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
+  return ts.isPrivateIdentifier(node) ? node.text.slice(1) : null;
+}
+
 /**
- * The one reading of a timer, for every node that writes its name (a name, a private one, or a text
- * of its own): the file counts unless that is a direct call whose first argument is written as a
- * function or a plain name, with brackets and types around it at most.
+ * The one reading of a timer, for a node that writes its name: the file counts unless that is a
+ * direct call whose first argument is written as a function or a plain name, with brackets and types
+ * around it at most.
  */
 function timerCounts(ts, node) {
-  let written = null;
-  if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) written = node.text;
-  else if (ts.isPrivateIdentifier(node)) written = node.text.slice(1);
-  if (!TIMERS.has(written)) return false;
+  if (!TIMERS.has(writtenName(ts, node))) return false;
   const given = callOf(ts, node)?.arguments[0];
   if (!given) return true;
   const value = withoutTypes(ts, given);
@@ -260,9 +263,10 @@ function readTree(ts, sf, code) {
     const inner = unwrapped(ts, node);
     if (ts.isStringLiteralLike(inner)) modules.push(inner.text);
   };
-  // `export … from "./…"`, and `export` of a name that an import of a relative file bound.
-  const reexport = (from) => {
-    if (from !== undefined && RELATIVE_RE.test(from)) reexports.push(from);
+  // `export … from "./…"`, and `export` of a name that an import of a relative file bound. Only an
+  // export at the top of the file is one: inside a namespace or a module declaration it is not.
+  const reexport = (node, from) => {
+    if (ts.isSourceFile(node.parent) && from !== undefined && RELATIVE_RE.test(from)) reexports.push(from);
   };
 
   const isExported = (node) => (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
@@ -272,12 +276,12 @@ function readTree(ts, sf, code) {
     else if (ts.isImportEqualsDeclaration(node)) {
       const required = requiredName(ts, node);
       if (required !== null) modules.push(required);
-      // `export import a = require("./…")`, `export import a = b.c`, at the top of the file.
-      if (isExported(node) && ts.isSourceFile(node.parent)) reexport(imported.get(node.name.text));
+      // `export import a = require("./…")`, `export import a = b.c`.
+      if (isExported(node)) reexport(node, imported.get(node.name.text));
     }
-    // `export const a = b`, of an import, at the top of the file.
-    else if (ts.isVariableStatement(node) && isExported(node) && ts.isSourceFile(node.parent)) {
-      for (const declaration of node.declarationList.declarations) if (declaration.initializer) reexport(importOf(ts, imported, declaration.initializer));
+    // `export const a = b`, of an import.
+    else if (ts.isVariableStatement(node) && isExported(node)) {
+      for (const declaration of node.declarationList.declarations) if (declaration.initializer) reexport(node, importOf(ts, imported, declaration.initializer));
     }
     else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) moduleName(node.argument.literal);
     else if (ts.isExportDeclaration(node)) {
@@ -286,30 +290,28 @@ function readTree(ts, sf, code) {
       const onlyTypes = node.isTypeOnly || (named !== null && named.length > 0 && named.every((e) => e.isTypeOnly));
       if (onlyTypes) typeReexports.push([node.getStart(sf), node.end]);
       else {
-        if (node.moduleSpecifier) reexport(node.moduleSpecifier.text);
-        else for (const e of named ?? []) if (!e.isTypeOnly) reexport(imported.get((e.propertyName ?? e.name).text));
+        if (node.moduleSpecifier) reexport(node, node.moduleSpecifier.text);
+        else for (const e of named ?? []) if (!e.isTypeOnly) reexport(node, imported.get((e.propertyName ?? e.name).text));
       }
-    } else if (ts.isExportAssignment(node)) reexport(importOf(ts, imported, node.expression));
+    } else if (ts.isExportAssignment(node)) reexport(node, importOf(ts, imported, node.expression));
     else if (ts.isCallExpression(node)) {
       const load = loaderCall(ts, node);
       if (load) {
         if (load.name !== null) modules.push(load.name);
         if (!load.written) runsText = true;
       }
-    } else if (ts.isIdentifier(node)) {
-      if (RUNNER_NAMES.has(node.text)) runsText = true;
     } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
       const of = lastName(ts, node.expression);
       if (of === "ctx") ports.push(node.name.text);
       if (of === "process" && node.name.text === "env") env = true;
     }
-    if (timerCounts(ts, node)) runsText = true;
+    if (RUNNER_NAMES.has(writtenName(ts, node)) || timerCounts(ts, node)) runsText = true;
     if (isText(ts, node)) {
       const [start, end] = inside(ts, sf, node);
       const written = !ts.isJsxText(node) && !ts.isRegularExpressionLiteral(node);
       // A name is a whole text; a flag or an address may stand in a piece of a template.
       const whole = ts.isStringLiteralLike(node);
-      if (whole && (RUNNER_NAMES.has(node.text) || RUNNER_MODULE_RE.test(node.text))) runsText = true;
+      if (whole && RUNNER_MODULE_RE.test(node.text)) runsText = true;
       if (written && RUN_FLAG_RE.test(node.text)) runsText = true;
       // An address may be written in pieces, so the whole that a piece belongs to is matched, once.
       const root = written ? textRoot(ts, node) : null;

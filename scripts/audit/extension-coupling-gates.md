@@ -2144,7 +2144,7 @@ pattern and the text between tags is not read. A module name in quotes after
 In a file that can run a text every text is read, as before: which text reaches
 the run cannot be told from the syntax tree. A file can run a text when it
 
-- names, as a name (in a type too) or as a text of its own, `eval`, `Function` or one of its
+- names, as a name (a private one too, and in a type too) or as a text of its own, `eval`, `Function` or one of its
   async and generator forms, `constructor` (read or bound under that name; the
   constructor that a class declares is not one, since it runs no text), `Worker`, `SharedWorker`, `Blob`,
   `Bun`, `Deno`, `runInContext`, `runInNewContext`, `runInThisContext`,
@@ -2251,8 +2251,8 @@ the run cannot be told from the syntax tree. A file can run a text when it
   `evaluate`); or kept in a name and given to a timer.
 - A start file that exports through CommonJS (`module.exports`, `exports.name`),
   or that wraps, calls or chooses between what it imports before it exports it,
-  or hands it on by a later assignment. An export inside a namespace is not
-  followed.
+  or hands it on by a later assignment. An export inside a namespace or a
+  module declaration is not followed.
 - A re-exported folder whose own `package.json` names another file in `main`:
   the release build takes that file, the rule reads the index file.
 - A name without ending that has a `.json` or `.css` file beside a `.mjs` or

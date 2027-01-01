@@ -182,6 +182,9 @@ describe("what the start file exports from", () => {
     ["a name inside a namespace that an import has too", 'import { a } from "./boot";\na();\nnamespace Demo {\n  export const a = 1;\n}'],
     ["an alias inside a namespace under a name that an import has too", 'import { a } from "./boot";\na();\nnamespace Demo {\n  export import a = Other.b;\n}'],
     ["what a namespace exports", 'import { a } from "./boot";\nnamespace Demo {\n  export const b = a;\n  export import c = a.d;\n}'],
+    ["an export inside a namespace that only declares", 'import { a } from "./boot";\ndeclare namespace Demo {\n  export { a };\n}\na();'],
+    ["a re-export inside a declared module", 'declare module "demo" {\n  export * from "./boot";\n}'],
+    ["an export assignment inside a declared module", 'import a = require("./boot");\ndeclare module "demo" {\n  export = a;\n}\na();'],
     ["a type that is imported and then exported", 'import type { T } from "./boot";\nexport type { T };'],
     ["a type imported by require and then exported", 'import type T = require("./boot");\nexport type { T };'],
   ])("stays unread: %s", (_, entry) => {
@@ -332,6 +335,7 @@ describe("a text that is run is not only shown", () => {
     ["the import of a loader given a name from a variable", 'loader.import(moduleName);\nexport const a = "process.env";', ENV],
     ["a loader given a name behind a comma", 'require((prepare(), "a"));\nexport const a = "process.env";', ENV],
     ["a loader called with nothing", 'db.import();\nexport const a = "process.env";', ENV],
+    ["a private member named eval", 'class Sandbox {\n  #eval;\n  run() { return this.#eval("process.env.HOME"); }\n}', ENV],
     ["a script address after a flag and a blank", "execSync(`node --import data:${mime},process.env.A app.js`);", ENV],
     ["a script address joined behind a flag and a blank", 'execSync("node --import data:" + mime + ",1");\nexport const a = "process.env";', ENV],
     ["a script address whose type is joined, before its parameter", 'register("data:" + mime + ";base64," + body);\nexport const a = "process.env";', ENV],
