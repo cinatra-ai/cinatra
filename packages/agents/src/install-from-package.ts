@@ -481,9 +481,8 @@ async function _installAgentFromPackageImpl(
     //   - `kind: "connector"` edges → connector_dependencies, each carrying its
     //     `requirement` (a peer edge as "optional": it is never a presence
     //     requirement) so the run-enqueue connector preflight gates on the real
-    //     requirement instead of a hardcoded one (the optional-skip BEHAVIOR is
-    //     a later wave; W1 projects the value, both requirements still fail
-    //     closed at the preflight).
+    //     requirement instead of a hardcoded one: a required connector that is
+    //     missing fails closed there, an optional one is skipped.
     //   - `kind: "agent"` edges → merged into agent_dependencies (the
     //     orchestrator-readiness source), each carrying its `requirement`.
     //     REQUIRED edges project as a BARE range string (the legacy shape — the

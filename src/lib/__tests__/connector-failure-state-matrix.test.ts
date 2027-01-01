@@ -76,6 +76,7 @@ describe.each([
   { state: "S1", label: "connector not installed / not configured", reason: "unknown_connector" },
   { state: "S3", label: "policy-denied (no_actor)", reason: "no_actor" },
 ])("$state ($label) — enqueue-layer routing", ({ reason }) => {
+  // red-first-expect: expected ConnectorNotConfiguredError
   it("REQUIRED ⇒ fail-closed at enqueue with actionable copy (settingsHref)", async () => {
     requireConnectorAuthority.mockResolvedValue({ allowed: false, reason, skipped: false });
     await expect(
