@@ -614,8 +614,6 @@ export async function reanchorInstallRow(args: {
   if (!current) {
     throw new ReanchorRefusedError("not_found", `installed_extension '${rowId}' not found`);
   }
-  const anchorMoved = !sameRowAnchor(current, destination);
-
   // The per-package install lock — the SAME lock the install dispatcher, the
   // workflow saga and the extension handler hold, so a re-anchor can never
   // interleave with an install/update/uninstall of the same package. It is
@@ -629,10 +627,14 @@ export async function reanchorInstallRow(args: {
   // cycle (the same reason the dispatcher imports it this way).
   const { withInstallLock } = await import("@cinatra-ai/agents/materialize-agent-package");
   return withInstallLock(current.packageName, async () => {
-    // cinatra#7137: where the record moves to must not have another category connector. An
-    // install or update may have run while the move waited: the record is judged as it stands now.
-    const now = anchorMoved ? await readInstalledExtensionById(rowId) : null;
-    if (now && !sameRowAnchor(now, destination) && (now.status === "active" || now.status === "locked")) {
+    // Read again inside the turn: an install, an update or a move may have run while this one waited.
+    const now = await readInstalledExtensionById(rowId);
+    if (!now) {
+      throw new ReanchorRefusedError("not_found", `installed_extension '${rowId}' not found`);
+    }
+    const anchorMoved = !sameRowAnchor(now, destination);
+    // cinatra#7137: where the record moves to must not have another category connector.
+    if (anchorMoved && (now.status === "active" || now.status === "locked")) {
       const { recordCategoryProblem } = await import("./connector-category");
       const problem = await recordCategoryProblem(now, destination.organizationId);
       if (problem) throw new ReanchorRefusedError("category_taken", `Cannot move ${now.packageName}: ${problem}`);

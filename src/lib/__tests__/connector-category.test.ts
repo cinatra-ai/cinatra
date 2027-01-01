@@ -53,6 +53,17 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async (importOriginal) => ({
   },
 }));
 
+// A second reading of a connector's package.json can fail where the first one did not.
+const secondRead = vi.hoisted(() => ({ fails: false }));
+vi.mock("@/lib/extension-install-canonical-row-deps", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/extension-install-canonical-row-deps")>();
+  return {
+    ...real,
+    readConnectorConnectionDeclarationFromStore: async (storeDir: string, expectedKind?: string) =>
+      secondRead.fails ? undefined : real.readConnectorConnectionDeclarationFromStore(storeDir, expectedKind),
+  };
+});
+
 // What the connectors built into the image declare.
 const builtIn = vi.hoisted(() => ({}) as Record<string, Record<string, unknown>>);
 vi.mock("@/lib/generated/extensions.server", async (importOriginal) => ({
@@ -82,6 +93,7 @@ beforeEach(() => {
   db.rows = [];
   db.moves = [];
   db.firstRead = null;
+  secondRead.fails = false;
   for (const name of Object.keys(builtIn)) delete builtIn[name];
 });
 
@@ -314,6 +326,13 @@ describe("a category has one category connector", () => {
     expect(both.map((one) => one.refusal?.includes("[category.one-connector]") ?? false)).toEqual([false, true]);
   });
 
+  it("a connector whose package.json cannot be read for the rule is refused", async () => {
+    secondRead.fails = true;
+    const { refusal, recorded } = await install(ONE_OF_PARCEL, undefined, null, { withoutKind: true });
+    expect(refusal).toContain("its package.json could not be read");
+    expect(recorded).toEqual([]);
+  });
+
   it("two built-in ones stop the manifest generator", async () => {
     inventory.extensions = [NAME, "@made-up/second-connector"].map((name) => ({
       name, scope: "made-up", kind: "connector", version: "1.0.0", dir: path.relative(REPO_ROOT, madeUpConnector(ONE_OF_PARCEL)),
@@ -362,6 +381,13 @@ describe("a category connector whose record moves", () => {
   it("a record that an update changed while the move waited is judged as it stands then", async () => {
     // The first read, before the move has its turn, sees the record without the field.
     db.firstRead = { ...record("mine", NAME, "org-1"), connectorConnectionDeclaration: null };
+    await expect(move(organizationRowAnchor("org-2"))).rejects.toMatchObject({ code: "category_taken" });
+    expect(db.moves).toEqual([]);
+  });
+
+  it("a record that was moved while this change waited is judged where it stands now", async () => {
+    // Before its turn the change saw the record already there; since then it stands in org-1 again.
+    db.firstRead = record("mine", NAME, "org-2");
     await expect(move(organizationRowAnchor("org-2"))).rejects.toMatchObject({ code: "category_taken" });
     expect(db.moves).toEqual([]);
   });

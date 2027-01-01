@@ -484,10 +484,15 @@ export async function enforceKindRoleRulesInertly(
     // cinatra#7137: a category has one category connector. Read only for a package
     // whose own form is right. Without an organization it counts for everybody.
     if (findings.length === 0) {
+      const declaration = await readConnectorConnectionDeclarationFromStore(input.storeDir, input.expectedKind);
+      // A connector whose package.json cannot be read here cannot be judged.
+      if (declaration === undefined && input.expectedKind === "connector") {
+        throw new Error(`cannot judge ${input.packageName}: its package.json could not be read`);
+      }
       const detail = await categoryTakenProblem({
         packageName: input.packageName,
         organizationId: input.orgId ?? null,
-        declaration: await readConnectorConnectionDeclarationFromStore(input.storeDir, input.expectedKind),
+        declaration,
       });
       if (detail) findings = [{ rule: "category.one-connector", file: "package.json", detail }];
     }

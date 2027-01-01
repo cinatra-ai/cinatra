@@ -1022,6 +1022,8 @@ async function syncCanonicalManifestInstall(
       let takeBack: (() => Promise<void>) | undefined;
       for (const row of existing) {
         if (row.status === "archived") {
+          // An upload replaces the default record only; a further version stays as it is.
+          if (suppliedSource && row.isDefault === false) continue;
           if (!suppliedSource) {
             // cinatra#7137: the category of the record must be free for it to come back.
             const { recordCategoryProblem } = await import("./connector-category");
