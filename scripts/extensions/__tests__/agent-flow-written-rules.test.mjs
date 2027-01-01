@@ -298,10 +298,10 @@ describe("a step that is named by its bare id", () => {
   it("is still read for what setup does not ask for", () => {
     const silent = named("first");
     delete silent[COMPONENTS].first.metadata;
-    expect(places(only([VISIBLE])(fromList(silent)))).toEqual([[VISIBLE, TOPIC_PLACE]]);
+    expect(only([VISIBLE])(fromList(silent)).map((f) => [f.item, f.detail])).toEqual([[TOPIC_PLACE, expect.stringContaining('visible Flow input "topic" has no default and is not declared required')]]);
     const without = named("first", review);
     without[COMPONENTS].first.inputs = [];
-    expect(places(only([REVIEW])(fromList(without)))).toEqual([[REVIEW, ASK_PLACE]]);
+    expect(only([REVIEW])(fromList(without)).map((f) => [f.item, f.detail])).toEqual([[ASK_PLACE, expect.stringContaining('Review step "ask" names its targets input "topic" (metadata.cinatra.artifactReview.targetsInput), but "topic" is not a start input of the root flow')]]);
   });
 });
 
@@ -395,7 +395,16 @@ describe("a step that saves, and its inputs without a source (OAS-RUNTIME-010)",
 describe("a large flow", () => {
   it("is read in the memory of a run when a very long text stands in place of the components", async () => {
     const files = Object.entries(filesOf({ ...flow(), [COMPONENTS]: "x".repeat(6_000_000) })).map(([path, content]) => ({ path, bytes: Buffer.from(content) }));
-    expect((await runExtensionCheck({ files })).state).toBe("checked");
+    const { state, findings } = await runExtensionCheck({ files });
+    const begin = (code) => `The application refuses this flow when an agent is written or changed there (${code}): `;
+    const gone = (id, place) => ["flow.reference-without-target", `${begin("component_ref_unresolved")}unresolved $component_ref "${id}" at ${place} (not in local ${COMPONENTS} nor a known global id)`];
+    expect([state, findings.map((f) => [f.rule, f.message])]).toEqual(["checked", [
+      ["flow.end-step-not-one", `${begin("end_node_count")}flow must have exactly one EndNode in ${COMPONENTS} (got 0)`],
+      gone("end", "nodes.1"),
+      gone("start", "nodes.0"),
+      gone("start", "start_node"),
+      ["flow.start-step-not-one", `${begin("start_node_count")}flow must have exactly one StartNode in ${COMPONENTS} (got 0)`],
+    ]]);
   }, 60_000);
 
   const many = (count, made) => Array.from({ length: count }, (_, i) => made(i));
@@ -422,7 +431,7 @@ describe("a large flow", () => {
     expect(took(() => (found = only([REVIEW])(fromList(oas))))).toBeLessThan(15_000);
     // The step "sound" asks for an input of the start step.
     // red-first-expect: to deeply equal
-    expect(places(found)).toEqual([[REVIEW, ASK_PLACE]]);
+    expect(found.map((f) => [f.item, f.detail])).toEqual([[ASK_PLACE, expect.stringContaining('Review step "ask" names its targets input "gone" (metadata.cinatra.artifactReview.targetsInput), but "gone" is not a start input of the root flow')]]);
   }, 60_000);
 
   it("with many flows that list one saving step with many inputs is read in a short time", () => {
