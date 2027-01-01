@@ -1020,7 +1020,11 @@ export async function getAssignedSkillIdsForAgent(
   let systemGlobalIds: string[] = [];
   let installed: PersistedAgent[] | undefined;
   if (actor) {
-    installed = await readAgentsForSkillMatching({ throwOnError: true }).catch(() => undefined);
+    installed = await readAgentsForSkillMatching({ throwOnError: true }).catch((err) => {
+      // Without the installed agents no second name is known.
+      console.warn("[agents-store] installed agents unreadable; assignments read under one name", { agent: agentId }, err);
+      return undefined;
+    });
     const full = agentId.includes("/");
     const short = full ? installed?.find((a) => a.packageId === agentId)?.id : agentId;
     const matches = installed?.filter((a) => a.id === short);

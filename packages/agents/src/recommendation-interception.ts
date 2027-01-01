@@ -357,12 +357,13 @@ function persistRejectedHalf(
  * WHAT THIS DOES NOT CLOSE, stated plainly rather than left to be discovered.
  *
  * TWO DIFFERENT DECISIONS on one live hold still both write. The hold-instance
- * binding is a read-and-compare, not an atomic claim (see `resolveDecisionHold`),
- * so two readers keeping different subsets can still union in the run's rows.
- * That race predates this change and is unchanged by it; removing it means
- * claiming the park before writing, which belongs with the park store's own
- * transaction. What IS closed is the substitution: whichever of them writes,
- * every row it writes carries a revision that was actually on a card.
+ * binding is a read-and-compare, not an atomic claim (see `resolveDecisionHold`).
+ * With a recorded offer the later decision replaces the earlier one within that
+ * offer. Without one, two readers keeping different subsets can still union in
+ * the run's rows; removing that means claiming the park before writing, which
+ * belongs with the park store's own transaction. What IS closed is the
+ * substitution: whichever of them writes, every row it writes carries a revision
+ * that was actually on a card.
  *
  * "BEFORE ANY WRITE" MEANS THE DECISION, NOT A LOCK. The honourability probe
  * runs before the first statement, so a refusal leaves nothing behind. It does
