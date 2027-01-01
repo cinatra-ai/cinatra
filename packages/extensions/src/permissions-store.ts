@@ -317,11 +317,18 @@ export async function addExtensionCoOwner(
 ): Promise<void> {
   const connectionString = getPostgresConnectionString();
   const schema = postgresSchema;
+  const schemaQ = schema.replaceAll('"', '""');
   runPostgresQueriesSync({
     connectionString,
+    transaction: true,
     queries: [
+      // A guarded write of a skill locks the skill's row. A new co-owner of the
+      // skill locks it too, so it waits until that write is done (cinatra#7002).
+      ...(resourceKind === "skill"
+        ? [{ text: `SELECT id FROM "${schemaQ}"."skills" WHERE id = $1 FOR KEY SHARE`, values: [resourceId] }]
+        : []),
       {
-        text: `INSERT INTO "${schema.replaceAll('"', '""')}"."extension_co_owners"
+        text: `INSERT INTO "${schemaQ}"."extension_co_owners"
                  (resource_kind, resource_id, user_id, granted_by)
                VALUES ($1, $2, $3, $4)
                ON CONFLICT (resource_kind, resource_id, user_id) DO NOTHING`,

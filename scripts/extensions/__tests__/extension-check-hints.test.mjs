@@ -246,7 +246,7 @@ describe("the hints of the service", () => {
     const hints = Array.from({ length: ANSWER_HINTS_LIMIT + more }, (_, index) => ({ code: "rights", index }));
     const answer = JSON.parse(await answerOf(sample(), { run: async () => ({ ...checked, hints }) }));
     const { version, ...rest } = answer;
-    expect(rest).toEqual({ ...checked, hints: hints.slice(0, ANSWER_HINTS_LIMIT), ...left });
+    expect(rest).toEqual({ ...checked, lists: { state: "not-run" }, hints: hints.slice(0, ANSWER_HINTS_LIMIT), ...left });
   });
 
   it.each([
@@ -258,7 +258,7 @@ describe("the hints of the service", () => {
     const hints = [padded(1_000), padded(bytes - empty - 1_000)];
     expect(Buffer.byteLength(JSON.stringify(hints))).toBe(bytes);
     const { version, ...rest } = JSON.parse(await answerOf(sample(), { run: async () => ({ ...checked, hints }) }));
-    expect(rest).toEqual({ ...checked, hints: hints.slice(0, kept), ...left });
+    expect(rest).toEqual({ ...checked, lists: { state: "not-run" }, hints: hints.slice(0, kept), ...left });
   });
 
   it("take at most their bytes, in their order, with the rest counted", async () => {
@@ -268,6 +268,6 @@ describe("the hints of the service", () => {
     const hints = [hint(0, "\u00e9"), hint(1, "\u00e9"), hint(2, "\u00e9"), { code: "rights" }];
     expect(Buffer.byteLength(JSON.stringify(hints[1])) + 1).toBe(40_000);
     const { version, ...rest } = JSON.parse(await answerOf(sample(), { run: async () => ({ ...checked, hints }) }));
-    expect(rest).toEqual({ ...checked, hints: hints.slice(0, 2), hintsLeftOut: 2 });
+    expect(rest).toEqual({ ...checked, lists: { state: "not-run" }, hints: hints.slice(0, 2), hintsLeftOut: 2 });
   });
 });
