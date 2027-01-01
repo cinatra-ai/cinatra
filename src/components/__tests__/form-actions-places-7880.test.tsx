@@ -13,7 +13,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("../../../packages/metric-cost-api/src/actions", () => ({
   upsertModelPricingAction: vi.fn(),
-  triggerLiteLlmSyncAction: vi.fn(),
+  triggerPriceListSyncAction: vi.fn(),
   saveLegacyCost: vi.fn(),
   updateLegacyCostAction: vi.fn(),
   deleteLegacyCostAction: vi.fn(),
