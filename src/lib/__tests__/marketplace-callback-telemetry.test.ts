@@ -120,6 +120,11 @@ describe.each(["beforeSend", "beforeSendTransaction"] as const)("the Sentry even
     expect(await scrubbed(live())).toEqual(live());
   });
 
+  it("enters the same name one level down", async () => {
+    const below = (code: string, state: string) => ({ extra: { sdkProcessingMetadata: { url: `/cb?code=${code}&state=${state}` } } });
+    expect(await scrubbed(below("abc", "xyz"))).toEqual(below(FILTERED, FILTERED));
+  });
+
   it("does not assign to a value it does not change", async () => {
     const read = Object.defineProperty({}, "url", { enumerable: true, get: () => "/a?page=1" });
     const event = await scrubbed({ contexts: { read } });
@@ -133,6 +138,27 @@ describe.each(["beforeSend", "beforeSendTransaction"] as const)("the Sentry even
       contexts: { trace: { data: { first: { code: "ECONNRESET" }, second: { state: "open" }, pairs: [["code", "abc"]] } } },
     });
     expect(await scrubbed(one())).toEqual(one());
+  });
+});
+
+describe("a pair in a JSON text that an error report parses", () => {
+  const body = (code: string, state: string) => JSON.stringify({ query: { code, state } });
+  /** The JSON text itself, and one inside it. */
+  const places = (code: string, state: string) => [body(code, state), JSON.stringify({ body: body(code, state) })];
+
+  it.each([0, 1])("is not kept in the request data, extra or a breadcrumb (%i)", async (place) => {
+    const { beforeSendFilter } = await import("@cinatra-ai/errors");
+    const report = (code: string, state: string) => {
+      const text = places(code, state)[place];
+      return { request: { data: text }, extra: { body: text }, breadcrumbs: [{ data: { body: text } }] };
+    };
+    expect(beforeSendFilter(report("one-time-code", "some-state"))).toEqual(report(FILTERED, FILTERED));
+  });
+
+  it("is not kept in a breadcrumb as it is recorded", async () => {
+    const { beforeBreadcrumbFilter } = await import("@cinatra-ai/errors");
+    const crumb = (code: string, state: string) => ({ data: { body: body(code, state) } });
+    expect(beforeBreadcrumbFilter(crumb("one-time-code", "some-state"))).toEqual(crumb(FILTERED, FILTERED));
   });
 });
 

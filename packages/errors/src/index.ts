@@ -74,7 +74,11 @@ export const MARKETPLACE_CALLBACK_PATH = "/configuration/marketplace/connect/cal
  * request neither can be used. The code is exchanged only together with the
  * verifier stored on the server; a state counts only for the session that
  * started the request, which a callback that passes the checks uses up.
- * A parameter name written in percent form is not recognised.
+ * A parameter name written in percent form is not recognised. A pair in a JSON
+ * text is recognised only where an error report parses that text anyway: in its
+ * request data, extra and breadcrumb data, eight levels down. A JSON text
+ * elsewhere or inside another text, and a pair in another encoding, are not
+ * recognised.
  */
 const WORD = /[^\s"'<>#]+/g;
 // A value ends at the first character that cannot stand unescaped in a query
@@ -98,8 +102,8 @@ function isData(value: unknown): value is object {
  * Takes the values of such a pair out of a telemetry record (a span's name,
  * attributes and events, a Sentry event): every text in its plain objects and
  * arrays, however deep, in place. Returns the value. A Sentry event also holds
- * the SDK's live scope and client under `sdkProcessingMetadata`, which is
- * dropped before it is sent: that is not entered.
+ * the SDK's live scope and client under its own `sdkProcessingMetadata`, which
+ * is dropped before it is sent: that one property of the value is not entered.
  */
 export function withoutCodeAndState<T>(value: T): T {
   if (typeof value === "string") return withoutValuesOfPair(value) as T;
@@ -117,7 +121,7 @@ export function withoutCodeAndState<T>(value: T): T {
       record.code = record.state = REDACTED_PLACEHOLDER;
     }
     for (const [key, entry] of Object.entries(record)) {
-      if (key === "sdkProcessingMetadata") continue;
+      if (next === value && key === "sdkProcessingMetadata") continue;
       if (typeof entry !== "string") {
         open.push(entry);
         continue;
@@ -321,7 +325,7 @@ function redactJsonLikeString(value: string, depth: number): string {
   } catch {
     return value;
   }
-  const redacted = redactValue(parsed, depth + 1);
+  const redacted = redactValue(withoutCodeAndState(parsed), depth + 1);
   try {
     return JSON.stringify(redacted);
   } catch {
