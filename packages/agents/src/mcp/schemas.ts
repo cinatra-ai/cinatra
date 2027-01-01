@@ -259,11 +259,15 @@ export const AGENT_BUILDER_TOOL_META: Record<string, ToolMeta> = {
   },
   "agent_registry_publish": {
     outward: {},
-    description: "Publish an agent template to Verdaccio as an installable Cinatra agent package. Requires a user-supplied semver and returns packageName, packageVersion, registryUrl, published/alreadyPublished flags, plus detailPath — the canonical workspace URL (e.g. `/agents/<vendor>/<slug>/new`) callers should use verbatim when linking the published agent. Never compose the URL from packageName yourself.",
+    description: "Publish an agent template to Verdaccio as an installable Cinatra agent package. Requires a user-supplied semver and returns packageName, packageVersion, registryUrl, published/alreadyPublished flags, plus detailPath — the canonical workspace URL (e.g. `/agents/<vendor>/<slug>/new`) callers should use verbatim when linking the published agent. Never compose the URL from packageName yourself. Every package needs a license: the one of its source folder, or else the `license` input. Without one the publish is refused; ask the person which license they want and never choose one for them.",
     inputSchema: z.object({
       templateId: z.string().describe("ID of the agent template to publish."),
       semver: z.string().describe("Semantic version string used as the Verdaccio package version (for example '1.0.0')."),
       changelog: z.string().optional().describe("What changed in this release. Defaults to 'Initial release'."),
+      license: z
+        .string()
+        .optional()
+        .describe("The license the person publishes this agent under: an SPDX name, or 'SEE LICENSE IN <file>' for a text in a file at the top level of the package's source folder. Needed when that folder's package.json states none; when it states one, leave this out or state the same."),
       licenseAcknowledged: z
         .boolean()
         .optional()
