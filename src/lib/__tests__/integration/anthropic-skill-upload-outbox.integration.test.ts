@@ -1082,6 +1082,30 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
     }, 120_000);
 
     it.each([
+      ["its prefill text is written", "prefilled", async (id: string) => {
+        expect(db.updateSkillPrefillTextInDatabase(id, "Write this way.")).toBe(true);
+      }],
+      ["its package row is stored again with another key order", "reordered", async () => {
+        const table = `"${chatSchema}"."skill_packages"`;
+        const { rows } = await cleanup.query(`SELECT payload FROM ${table} WHERE id = $1`, [packageId]);
+        const turned = Object.fromEntries(Object.entries(JSON.parse(rows[0].payload)).reverse());
+        await cleanup.query(`UPDATE ${table} SET payload = $2 WHERE id = $1`, [packageId, JSON.stringify(turned)]);
+      }],
+    ] as const)("updates the named skill when %s during the generation", async (_what, user, change) => {
+      const id = seed(user, privateAccess.accessPolicy);
+      const skills = readCatalog().skills.length;
+      distill.mockClear();
+      distill.mockImplementationOnce(async ({ user: prompt }: { user: string }) => {
+        await change(id);
+        return { text: JSON.stringify({ description: "Preferences", content: prompt }) };
+      });
+      const next = await save(user, id);
+      expect(next.id).toBe(id);
+      expect(stored(id)?.content).toContain("Use metric units.");
+      expect(readCatalog().skills).toHaveLength(skills);
+    }, 120_000);
+
+    it.each([
       ["the named skill", "its assignment is not written", "assignment not written"],
       ["a new skill", "its assignment is not written", "assignment not written"],
       ["the named skill", "the answer to its write is lost", "no answer"],

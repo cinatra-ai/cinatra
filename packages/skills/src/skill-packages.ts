@@ -1059,37 +1059,35 @@ export async function readAutosaveTarget(id: string, owner: string, agentId: str
     ]);
     if (others.rows.length) return null;
     if (!skills.rows.length) return newAutosaveTarget(owner, id);
-    const { payload } = skills.rows[0] as { payload: string };
-    const skill = store.normalizeStoredSkill(JSON.parse(payload));
+    const stored = JSON.parse((skills.rows[0] as { payload: string }).payload);
+    const skill = store.normalizeStoredSkill(stored);
+    // The write's check reads the stored level, not one derived from other fields.
     if (!skill?.isCustomSkill || skill.id !== id || skill.ownerUserId !== owner || skill.agentId !== agentId ||
-        skill.level !== "personal" || (skill.scope && skill.scope !== owner)) return null;
+        stored.level !== "personal" || (skill.scope && skill.scope !== owner)) return null;
 
     let pkg: PersistedSkillPackage | null = null;
-    let packagePayload: string | null = null;
     for (const row of packages.rows as StoredRow[]) {
       const raw = JSON.parse(row.payload);
       if (row.id !== skill.packageId && raw.id !== skill.packageId && raw.packageId !== skill.packageId) continue;
       if (pkg) return null;
       pkg = store.normalizeStoredSkillPackage(raw);
-      if (!pkg || pkg.id !== row.id) return null;
-      packagePayload = row.payload;
+      // The write's check reads the policy of the package row with this id.
+      if (!pkg || pkg.id !== row.id || row.id !== skill.packageId) return null;
     }
     const policy = resolveEffectiveSkillAccessPolicy(skill, pkg ? [pkg] : []);
     if (policy && ![policy.runListVisibility].flat().every((grant) => grant === "owner")) return null;
 
-    const packageId = pkg?.id ?? skill.packageId;
+    // The check of a chat save: what the skill says and who reads it. A change of
+    // anything else in the stored rows does not make a second skill.
+    const [lock, unchanged] = buildPrivateSkillUnchangedGuard(postgresSchema, {
+      id, ownerUserId: owner, agentId, name: skill.name, content: skill.content, description: skill.description,
+    });
     return {
       id, skill,
       guardWrite: async () => [
-        { text: `SELECT id FROM ${s}."skills" WHERE id = $1 FOR UPDATE`, values: [id] },
-        { text: `SELECT id FROM ${s}."skill_packages" WHERE id = $1 FOR UPDATE`, values: [packageId] },
-        {
-          text: `SELECT CASE WHEN (SELECT payload FROM ${s}."skills" WHERE id = $1) = $3
-            AND (SELECT payload FROM ${s}."skill_packages" WHERE id = $4) IS NOT DISTINCT FROM $5
-            AND NOT EXISTS (${otherSkillOwners(s)})
-            THEN 1 ELSE current_setting('${PRIVATE_SKILL_CHANGED}')::int END AS private_skill_guard`,
-          values: [id, owner, payload, packageId, packagePayload],
-        },
+        lock,
+        { text: `SELECT id FROM ${s}."skill_packages" WHERE id = $1 FOR UPDATE`, values: [skill.packageId] },
+        unchanged,
       ],
     };
   } catch {

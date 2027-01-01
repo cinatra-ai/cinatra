@@ -67,15 +67,7 @@ vi.mock("@/lib/database", () => ({
     }
     const own = next.rowGuard?.find((q) => q.text.includes("cinatra.private_skill_changed"));
     const [id, owner, agentId, name, content, description] = (own?.values ?? []) as string[];
-    if (own?.text.includes("extension_co_owners")) {
-      const [, , payload, packageId, packagePayload] = own.values ?? [];
-      const row = db.catalog.skills.find((s) => s.id === id);
-      const pkg = (db.catalog.skillPackages as { id: string }[]).find((p) => p.id === packageId);
-      if (JSON.stringify(row) !== payload || JSON.stringify(pkg) !== (packagePayload ?? undefined) ||
-          db.coOwners.some((c) => c.skill_id === id && c.user_id !== owner)) {
-        throw new Error("cinatra.private_skill_changed");
-      }
-    } else if (id) {
+    if (id) {
       const row = db.catalog.skills.find((s) => s.id === id);
       const pkg = (db.catalog.skillPackages as Array<Record<string, unknown>>).find((p) => p.id === row?.packageId);
       const policy = (row?.accessPolicy ?? pkg?.accessPolicy) as { runListVisibility?: string[] } | undefined;
@@ -84,7 +76,8 @@ vi.mock("@/lib/database", () => ({
       const mine = same && row.level === "personal" && (row.scope || owner) === owner
         && (policy?.runListVisibility ?? []).every((grant) => grant === "owner")
         && db.coOwners.every((c) => c.skill_id !== id || c.user_id === owner);
-      if (own?.values?.length === 1 ? !!row : !mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
+      // The check of a stored skill has six values; a check for a skill that is not there yet has fewer.
+      if ((own?.values?.length ?? 0) < 6 ? !!row : !mine) throw new Error('unrecognized configuration parameter "cinatra.private_skill_changed"');
     }
     db.catalog = { skillPackages: next.skillPackages, skills: next.skills };
     db.generation += 1;
