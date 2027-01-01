@@ -11,6 +11,7 @@
  *   E2E_PUBLISH_CARD_RUNS_SITE_KIND=wordpress              or drupal
  *   E2E_PUBLISH_CARD_RUNS_SITE_URL=http://localhost:8080   the test site
  *   SUPABASE_DB_URL=...                                    the instance's database
+ *   E2E_PUBLISH_CARD_RUNS_PROVIDER=1                       the instance has a working model provider
  *   E2E_PUBLISH_CARD_RUNS_SITE_CONTAINER=...               optional: the site's container
  *   pnpm exec playwright test -c tests/e2e/config/publish-card-runs.config.ts
  *
@@ -39,13 +40,15 @@ const SITE_URL = process.env.E2E_PUBLISH_CARD_RUNS_SITE_URL ?? "";
 const DATABASE_URL = process.env.SUPABASE_DB_URL ?? "";
 const SCHEMA = process.env.SUPABASE_SCHEMA ?? "cinatra";
 const CONTAINER = process.env.E2E_PUBLISH_CARD_RUNS_SITE_CONTAINER;
+// Stated by the caller: the application answers for its whole setup, not for the model provider alone.
+const HAS_PROVIDER = process.env.E2E_PUBLISH_CARD_RUNS_PROVIDER === "1";
 
-const READY = BASE_URL !== "" && SITE_URL !== "" && DATABASE_URL !== "" && (SITE_KIND === "wordpress" || SITE_KIND === "drupal");
+const READY =
+  BASE_URL !== "" && SITE_URL !== "" && DATABASE_URL !== "" && HAS_PROVIDER && (SITE_KIND === "wordpress" || SITE_KIND === "drupal");
 
 const NOT_GIVEN =
   "opt-in: set E2E_PUBLISH_CARD_RUNS_BASE_URL, E2E_PUBLISH_CARD_RUNS_SITE_KIND (wordpress or drupal), " +
-  "E2E_PUBLISH_CARD_RUNS_SITE_URL and SUPABASE_DB_URL";
-const NO_PROVIDER = "the instance has no working model provider (its setup is not done)";
+  "E2E_PUBLISH_CARD_RUNS_SITE_URL, SUPABASE_DB_URL and, for an instance with a working model provider, E2E_PUBLISH_CARD_RUNS_PROVIDER=1";
 if (!READY) console.log(`[publish-card-runs] skipped: ${NOT_GIVEN}`);
 
 test.skip(!READY, NOT_GIVEN);
@@ -95,22 +98,17 @@ const DECISIONS = [
 ] as const;
 
 for (const decision of DECISIONS) {
-  test(`publish card runs :: ${SITE_KIND || "no site"} :: ${decision.name}`, async ({ page }) => {
+  test(`publish card runs :: ${SITE_KIND || "no site"} :: ${decision.name}`, async ({ page, browser }) => {
     expect(isLoopback(BASE_URL), "this spec grants admin rights: it runs only against an instance on a loopback address").toBe(true);
     const site = testSite(SITE_KIND as SiteKind, CONTAINER);
     const agentPackage = `@cinatra-ai/${site.agentSlug}`;
 
     await signInAsNewOwner(page, agentPackage);
-    // The setup gate is complete only with a working model provider. The page redirects on it after it has loaded,
-    // so the gate is asked for its answer.
+    // Until the setup is complete, the product routes lead to /setup: that is a fault of the instance, not a skip.
     const gate = (await (await page.request.get("/api/app/route-guard-status", { timeout: 240_000 })).json()) as {
-      setupComplete: boolean;
       setupGate?: string;
     };
-    const noProvider = gate.setupGate === "incomplete";
-    if (noProvider) console.log(`[publish-card-runs] skipped: ${NO_PROVIDER}`);
-    test.skip(noProvider, NO_PROVIDER);
-    expect(gate.setupComplete, "the setup state of the instance could not be read").toBe(true);
+    expect(gate.setupGate, "the setup of the instance is not complete").toBe("complete");
 
     const marker = randomUUID().slice(0, 8);
     const before = { title: `Card run ${marker}`, body: "A made-up entry about spring gardening.", published: site.startsPublished };
@@ -168,9 +166,19 @@ for (const decision of DECISIONS) {
       expect(status).toBe("stopped");
       expect(entry).toEqual(before);
     }
-    // A visitor of the site sees a published entry and no draft.
-    const shown = await page.request.get(new URL(site.publicPath(entryId), SITE_URL).toString());
-    expect(shown.ok()).toBe(before.published);
-    if (before.published) expect(await shown.text()).toContain(decision.saved ? after : before.title);
+    // What a visitor of the site gets, without any sign-in: a published entry under its heading, and no draft.
+    const visitor = await browser.newPage();
+    try {
+      const shown = await visitor.goto(new URL(site.publicPath(entryId), SITE_URL).toString());
+      if (before.published) {
+        expect(shown?.status()).toBe(200);
+        // The heading of a WordPress post in a block theme and in a classic theme.
+        await expect(visitor.locator(".wp-block-post-title, .entry-title").first()).toHaveText(decision.saved ? after : before.title);
+      } else {
+        expect([403, 404]).toContain(shown?.status());
+      }
+    } finally {
+      await visitor.close();
+    }
   });
 }
