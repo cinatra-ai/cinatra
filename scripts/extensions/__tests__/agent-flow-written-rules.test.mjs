@@ -445,6 +445,7 @@ describe("a large flow", () => {
     const begin = (code) => `The application refuses this flow when an agent is written or changed there (${code}): `;
     const gone = (id, place) => ["flow.reference-without-target", `${begin("component_ref_unresolved")}unresolved $component_ref "${id}" at ${place} (not in local ${COMPONENTS} nor a known global id)`];
     expect([state, findings.map((f) => [f.rule, f.message])]).toEqual(["checked", [
+      ["flow.compile-refused", `An installation refuses this flow: ${COMPONENTS}: Invalid input: expected record, received string`],
       ["flow.end-step-not-one", `${begin("end_node_count")}flow must have exactly one EndNode in ${COMPONENTS} (got 0)`],
       gone("end", "nodes.1"),
       gone("start", "nodes.0"),

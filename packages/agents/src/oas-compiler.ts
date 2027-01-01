@@ -4,7 +4,19 @@ import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { z } from "zod";
 import { resolveDevExtensionSourceRoot } from "./agent-runtime-mount";
-import { agentOasPath, findAgentDefinition, OAS_AGENTSPEC_VERSION, OAS_CINATRA_TYPES } from "./agent-definition-order";
+import { agentOasPath, findAgentDefinition, OAS_CINATRA_TYPES } from "./agent-definition-order";
+// The refusals of this compile about the shape and the steps of a flow stand in
+// the common extension check, which reports them before a submission (cinatra#7704).
+import {
+  endStepId,
+  flowShapeErrors,
+  flowStepIds,
+  inputMessageOutputRefusal,
+  NO_END_STEP,
+  passthroughFormRefusal,
+  quoteNodeId,
+  triggerWaitRefusal,
+} from "../../extensions/check/src/agent-flow.mjs";
 // Operator-aware vendor dir for compile-time probes.
 // Reads the instance-identity store dynamically to avoid a hard import that
 // the unit-test transitive shim cannot stub. Missing store returns null and
@@ -59,9 +71,7 @@ import {
   describeRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
-  findOtherPassthroughUrlForms,
   forEachNestedObject,
-  HOST_PASSTHROUGH_URL,
   isHostPassthroughUrl,
   readArtifactReviewTargetsInput,
   NESTING_KEYS,
@@ -70,7 +80,6 @@ import {
   forEachValueDeep,
   readContextFlows,
   readContextMarker,
-  readFlowControlTopology,
   resolveHeldComponent,
 } from "./artifact-binding";
 import type { PersistedArtifactBindingDeclaration } from "./artifact-binding";
@@ -264,26 +273,6 @@ function readChoiceDeclaration(
 }
 
 /**
- * cinatra#5964: the id of the first `TriggerWaitNode` among the flow document's
- * components, or undefined. No run moves into a wait for a trigger or records
- * one, and nothing releases it, so such a step would park the run as a question
- * nobody can answer.
- *
- * The components are the ones `forEachNestedObject` (artifact-binding) walks:
- * the root flow's nodes, nested flows and subflows, and `$referenced_components`
- * at every level, through the component-bearing keys only. A node's payload
- * (an ApiNode's `data`, metadata, templates) is never entered, so an object that
- * only looks like a component there is not a step and is not refused.
- */
-function findTriggerWaitNode(doc: unknown): { id: unknown } | undefined {
-  let found: { id: unknown } | undefined;
-  forEachNestedObject(doc, (value) => {
-    if (!found && value["component_type"] === "TriggerWaitNode") found = { id: value["id"] };
-  });
-  return found;
-}
-
-/**
  * cinatra#5666: one plain walk over every value of the flow document, request
  * payloads included: each InputMessageNode object that declares a choice, and
  * how often each string is the value of an `id` key and of a `$component_ref`
@@ -446,133 +435,9 @@ void streamableHttpTransportSchema;
 void mcpToolBoxSchema;
 void a2aConnectionConfigSchema;
 
-const controlFlowEdgeSchema = z.object({
-  component_type: z.literal("ControlFlowEdge"),
-  name: z.string(),
-  id: z.string().optional(),
-  description: z.string().optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  from_node: componentRefSchema,
-  to_node: componentRefSchema,
-  from_branch: z.string().nullable().optional(), // missing/null are both valid default
-});
-
-const dataFlowEdgeSchema = z.object({
-  component_type: z.literal("DataFlowEdge"),
-  name: z.string(),
-  id: z.string().optional(),
-  description: z.string().optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  source_node: componentRefSchema,
-  source_output: z.string(),
-  destination_node: componentRefSchema,
-  destination_input: z.string(),
-});
-
-// ParallelFlowNode.
-// Container node that executes its `subflows[]` concurrently and joins
-// their outputs. From the OAS 26.1.0 spec; see
-// https://oracle.github.io/agent-spec/development/agentspec/language_spec_26_1_0.html
-// — `subflows` is `List[Flow]` where `Flow = BaseFlow | ComponentReference`.
-// The node itself is structural — it does NOT contribute an approvalPolicy
-// step. Each subflow's child AgentNode / InputMessageNode / FlowNode
-// contributes normally via recursive expansion (deferred to a follow-up;
-// the spike's synthetic OAS contains only ApiNodes inside subflows, which
-// are non-steppable). The runtime executes ParallelFlowNode natively via
-// wayflowcore's ParallelFlowStep in `docker/wayflow/agent_loader.py`'s
-// AgentSpecLoader path — no Cinatra-side execution translation needed.
-//
-// Defensive guard: ParallelFlowNode is NOT added to COMPONENT_TYPES_HANDLED
-// because it never appears as a steppable approval entry. If a future
-// change includes it in `steppableNodeIds`, the assertion in the map body
-// will catch it with a clear error message.
-//
-// Spec-aligned `subflows` shape: accept either component refs (the common
-// authoring pattern in Cinatra — keeps inner Flow definitions in
-// `$referenced_components`) or inline `BaseFlow` objects (for completeness
-// per the spec). The inline option uses `z.unknown()` because Zod can't
-// trivially express the recursive Flow shape without a lazy ref to
-// `flowSchema` (and Flow has required top-level fields like
-// `agentspec_version` that an inline subflow may legitimately omit).
-const parallelFlowNodeSchema = z.object({
-  component_type: z.literal("ParallelFlowNode"),
-  id: z.string().optional(),
-  name: z.string(),
-  description: z.string().nullable().optional(),
-  metadata: z.record(z.string(), z.unknown()).nullable().optional(),
-  inputs: z.array(propertySchema).nullable().optional(),
-  outputs: z.array(propertySchema).nullable().optional(),
-  subflows: z.array(z.union([componentRefSchema, z.record(z.string(), z.unknown())])).min(1),
-}).passthrough();
-
-/**
- * Post-pass validation for `$referenced_components`: walks the components
- * map and validates each entry against its discriminating `component_type`
- * where Cinatra has a strict schema. Today the only added strict component
- * is `ParallelFlowNode` — other component types remain loosely typed via
- * the parent `flowSchema.$referenced_components: z.record(string, unknown)`
- * and are validated at usage sites. This function gives Cinatra a hook
- * to tighten validation gradually without rewriting `flowSchema`.
- */
-function validateReferencedComponents(
-  parsed: Record<string, unknown>,
-): string[] {
-  const refs = parsed.$referenced_components;
-  if (refs === null || refs === undefined || typeof refs !== "object") return [];
-  const errors: string[] = [];
-  for (const [id, comp] of Object.entries(refs as Record<string, unknown>)) {
-    if (comp === null || typeof comp !== "object") continue;
-    const ct = (comp as { component_type?: unknown }).component_type;
-    if (ct === "ParallelFlowNode") {
-      const r = parallelFlowNodeSchema.safeParse(comp);
-      if (!r.success) {
-        for (const issue of r.error.issues) {
-          errors.push(
-            `$referenced_components.${id}.${issue.path.join(".")}: ${issue.message}`,
-          );
-        }
-      }
-    }
-  }
-  return errors;
-}
-
-const flowSchema = z.object({
-  agentspec_version: z.literal(OAS_AGENTSPEC_VERSION),
-  component_type: z.literal("Flow"),
-  id: z.string(),
-  name: z.string(),
-  metadata: z.object({
-    cinatra: z
-      .object({
-        // Accept both legacy ("leaf"/"orchestrator") and
-        // OAS-aligned ("node"/"flow") type values. The TS dispatch layer maps
-        // both to the same Python graphs via TYPE_TO_GRAPH.
-        type: z.enum(OAS_CINATRA_TYPES),
-        hitlScreens: z.array(z.string()).optional(),
-      })
-      .passthrough(),
-  }),
-  inputs: z.array(propertySchema),
-  outputs: z.array(propertySchema),
-  start_node: componentRefSchema,
-  nodes: z.array(componentRefSchema),
-  control_flow_connections: z.array(controlFlowEdgeSchema),
-  data_flow_connections: z.array(dataFlowEdgeSchema).optional(),
-  $referenced_components: z.record(z.string(), z.unknown()),
-});
-
+/** The shape of a flow, as the check of a package reads it too (cinatra#7704). */
 export function validateOasFlowStructural(parsed: Record<string, unknown>): string[] {
-  const result = flowSchema.safeParse(parsed);
-  const topLevel = result.success
-    ? []
-    : result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`);
-  // After top-level structural check, validate strictly-typed components
-  // inside `$referenced_components` (currently only `ParallelFlowNode`).
-  // Always run this pass — even when the top-level check fails — so authors
-  // see all structural errors at once rather than playing whack-a-mole.
-  const referenced = validateReferencedComponents(parsed);
-  return [...topLevel, ...referenced];
+  return flowShapeErrors(parsed);
 }
 
 // ---------------------------------------------------------------------------
@@ -1735,11 +1600,6 @@ function describePublishesType(value: unknown): string {
   if (value === null) return "null";
   return Array.isArray(value) ? "an array" : `a ${typeof value}`;
 }
-function quoteNodeId(id: string): string {
-  return JSON.stringify(id.length > 120 ? `${id.slice(0, 120)}...` : id)
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
-}
 
 export function collectPublishingSteps(
   parsed: Record<string, unknown>,
@@ -2251,12 +2111,9 @@ export async function compileOasAgentJson(opts: {
   }
   // cinatra#5542: a step that names the passthrough path in any other form is refused, so every reader of a step
   // (this publish check, the artifact collectors, the runtime lint) gives the same answer for every compiled flow.
-  const otherPassthroughForms = findOtherPassthroughUrlForms(parsed);
-  if (otherPassthroughForms.length > 0) {
-    return {
-      ok: false,
-      error: `PASSTHROUGH_URL_FORM_REFUSED: ${opts.packageName}: node ${otherPassthroughForms.map(quoteNodeId).join(", ")} calls the passthrough path in a form other than ${HOST_PASSTHROUGH_URL}; write that exact URL.`,
-    };
+  const passthroughForm = passthroughFormRefusal(parsed, opts.packageName);
+  if (passthroughForm) {
+    return { ok: false, error: passthroughForm };
   }
 
   // Fan out `metadata.cinatra.llm` to every
@@ -2297,13 +2154,9 @@ export async function compileOasAgentJson(opts: {
   const nodes = parsed.nodes as Array<{ "$component_ref": string }>;
   const arrayNodeIds = nodes.map((n) => n.$component_ref);
   // The shared reading (cinatra#3035): the same topology a run-time reader of
-  // the executed gates takes.
-  const { reachable } = readFlowControlTopology(parsed);
+  // the executed gates takes, then any node the edges do not reach.
   const startEntryId = (parsed.start_node as { $component_ref: string }).$component_ref;
-  const nodeIds: string[] = [...reachable];
-  const visited = new Set<string>(reachable);
-  // Safety: append any disconnected nodes in array order (structural validator should reject).
-  for (const id of arrayNodeIds) if (!visited.has(id)) nodeIds.push(id);
+  const nodeIds = flowStepIds(parsed);
 
   const nodeOrder = new Map<string, number>();
   nodeIds.forEach((id, idx) => nodeOrder.set(id, idx));
@@ -2321,15 +2174,9 @@ export async function compileOasAgentJson(opts: {
   });
 
   // Derive EndNode by graph structure — do NOT use array.last.
-  const endNodeId = nodeIds.find((id) => {
-    const comp = localRefs[id] as Record<string, unknown> | undefined;
-    return comp?.component_type === "EndNode";
-  });
-  if (!endNodeId) {
-    return {
-      ok: false,
-      error: `flow has no EndNode (expected exactly one node with component_type: "EndNode")`,
-    };
+  const endNodeId = endStepId(parsed);
+  if (endNodeId === undefined) {
+    return { ok: false, error: NO_END_STEP };
   }
 
   // 6. Build approvalPolicy.steps — StartNode step 0 (inferred) + one per AgentNode.
@@ -2371,24 +2218,14 @@ export async function compileOasAgentJson(opts: {
   });
   // cinatra#5964: a wait for a trigger inside a flow has no run side (no run
   // waits for it and nothing releases it), so a flow that holds one is refused.
-  const triggerWait = findTriggerWaitNode(parsed);
+  const triggerWait = triggerWaitRefusal(parsed);
   if (triggerWait) {
-    const nodeId = typeof triggerWait.id === "string" ? quoteNodeId(triggerWait.id) : "(no id)";
-    return {
-      ok: false,
-      error: `TRIGGER_WAIT_NOT_SUPPORTED: node ${nodeId} waits for a trigger inside the flow, which is not supported; a run is scheduled by the schedule step before the flow starts`,
-    };
+    return { ok: false, error: triggerWait };
   }
-  // Validate InputMessageNodes: must have outputs[0]; throw OasCompileError-style
-  // surface; errors flow through the discriminated result.
-  for (const id of inputMessageNodeIds) {
-    const comp = localRefs[id] as { outputs?: unknown } | undefined;
-    if (!Array.isArray(comp?.outputs) || (comp!.outputs as unknown[]).length === 0) {
-      return {
-        ok: false,
-        error: `MISSING_INPUT_MESSAGE_OUTPUT: InputMessageNode "${id}" must declare at least one output`,
-      };
-    }
+  // Every InputMessageNode declares at least one output.
+  const silentInput = inputMessageOutputRefusal(parsed);
+  if (silentInput) {
+    return { ok: false, error: silentInput };
   }
   // cinatra#5971: the declared place of a step's drawing hint. Only a gate of
   // the root flow's own steps can declare it (a gate elsewhere is no step the

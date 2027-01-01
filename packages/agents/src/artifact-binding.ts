@@ -76,7 +76,13 @@
 
 import { z } from "zod";
 
-import { forEachNestedObject, NESTING_KEYS } from "../../extensions/check/src/agent-flow.mjs";
+import {
+  forEachNestedObject,
+  HOST_PASSTHROUGH_URL,
+  isHostPassthroughUrl,
+  NESTING_KEYS,
+  readFlowControlTopology,
+} from "../../extensions/check/src/agent-flow.mjs";
 import { readArtifactMaterializeForm } from "./artifact-materialize-list-form";
 
 // The list form's grammar (cinatra#5276) reaches the host through this
@@ -788,58 +794,8 @@ const FILING_TOOL_REQUIRED_TEXT = new Map<string, readonly string[]>([
   [ARTIFACT_PAGE_CAPTURE_TOOL, ["title", "url"]],
 ]);
 
-/** cinatra#5542: the one form of a step `url` that calls the host's passthrough route. */
-export const HOST_PASSTHROUGH_URL = "{{CINATRA_BASE_URL}}/api/agents/passthrough";
-
 /** The definition file of an agent package, relative to its folder: the one flow the install compiles. */
 export const AGENT_DEFINITION_FILE = "cinatra/oas.json";
-
-/** True when a step's `url` calls the host's passthrough route: the exact string, compared whole. The publish check,
- *  the artifact collectors and the runtime lint all read a step through this one function. */
-export function isHostPassthroughUrl(url: unknown): boolean {
-  return url === HOST_PASSTHROUGH_URL;
-}
-
-const PASSTHROUGH_SEGMENT = "/agents/passthrough";
-const BASE_URL_PREFIX = "{{cinatra_base_url}}";
-
-/** True when a `url` names the passthrough path in any other form, or calls the host on a path known only at run
- *  time. The flow service sends the run's token to every call on the base host and the passthrough headers to every
- *  such call whose URL contains `/agents/passthrough` (docker/wayflow/agent_loader.py), so this reads wider:
- *  - percent-decoded until stable (at most three times), control and space characters removed, case-folded,
- *    backslashes read as slashes; the segment anywhere in that text (path, query or fragment) is refused, because the
- *    flow service's own test reads the whole URL;
- *  - the path resolved as a URL parser resolves it (`new URL`: `.` and `..` segments removed), `;` path parameters
- *    and doubled slashes folded; the segment in that path is refused;
- *  - a `{{` template in the path of a base-host or relative URL is refused: it can render to any host route.
- *  A URL whose host is a template input, or a template in the query, is read at run time only (cinatra#5686). */
-export function isOtherPassthroughUrlForm(url: unknown): boolean {
-  if (typeof url !== "string" || isHostPassthroughUrl(url)) return false;
-  let text = url;
-  for (let i = 0; i < 3; i++) {
-    let next: string;
-    try {
-      next = decodeURIComponent(text);
-    } catch {
-      break;
-    }
-    if (next === text) break;
-    text = next;
-  }
-  text = text.replace(/[\u0000-\u0020\u007f]/g, "").toLowerCase().replace(/\\/g, "/");
-  if (text.includes(PASSTHROUGH_SEGMENT)) return true;
-  const rest = text.startsWith(BASE_URL_PREFIX) ? text.slice(BASE_URL_PREFIX.length) : text;
-  const pathPart = rest.split(/[?#]/, 1)[0] ?? "";
-  const onHost = rest !== text || !/^[a-z][a-z0-9+.-]*:/.test(rest);
-  if (onHost && pathPart.includes("{{")) return true;
-  let resolved: string;
-  try {
-    resolved = new URL(pathPart, "http://host.invalid").pathname;
-  } catch {
-    return false;
-  }
-  return resolved.replace(/;[^/]*/g, "").replace(/\/{2,}/g, "/").includes(PASSTHROUGH_SEGMENT);
-}
 
 // The walk over a flow's components and the environment placeholder a flow may
 // carry live in the common extension check, which judges a flow in CI and before
@@ -847,10 +803,15 @@ export function isOtherPassthroughUrlForm(url: unknown): boolean {
 // this module's readers.
 export {
   describeRefusedEnvironmentPlaceholders,
+  findOtherPassthroughUrlForms,
   findRefusedEnvironmentPlaceholders,
   findRefusedEnvironmentPlaceholdersInDocument,
   forEachNestedObject,
+  HOST_PASSTHROUGH_URL,
+  isHostPassthroughUrl,
+  isOtherPassthroughUrlForm,
   NESTING_KEYS,
+  readFlowControlTopology,
 } from "../../extensions/check/src/agent-flow.mjs";
 
 // ---------------------------------------------------------------------------
@@ -1016,17 +977,6 @@ export function readContextMarkers(document: unknown): ContextMarker[] {
   };
   walk(document);
   return out;
-}
-
-/** The ids of the components whose `url` is another passthrough form, each once (forEachNestedObject's walk). */
-export function findOtherPassthroughUrlForms(document: unknown): string[] {
-  const ids = new Set<string>();
-  forEachNestedObject(document, (comp, path) => {
-    if (typeof comp.component_type === "string" && isOtherPassthroughUrlForm(comp.url)) {
-      ids.add(typeof comp.id === "string" ? comp.id : path);
-    }
-  });
-  return [...ids];
 }
 
 export type CollectedArtifactMaterializeNode = {
@@ -1460,43 +1410,6 @@ export function collectArtifactImageNodesFromOasDocument(
   });
 
   return { nodes };
-}
-
-/**
- * cinatra#3035: the flow's control topology as the OAS compiler reads it — the
- * `control_flow_connections` adjacency (a repeated edge listed once) and the ids
- * reachable from `start_node`, in breadth-first order. `compileOasAgentJson`
- * numbers its approval steps from this order, so a reader that asks which nodes
- * execute, and in what order, reads the same one.
- */
-export function readFlowControlTopology(doc: Record<string, unknown>): {
-  adjacency: Map<string, string[]>;
-  reachable: string[];
-} {
-  const adjacency = new Map<string, string[]>();
-  const edges = Array.isArray(doc.control_flow_connections) ? doc.control_flow_connections : [];
-  for (const edge of edges) {
-    const e = edge as { from_node?: { $component_ref?: string }; to_node?: { $component_ref?: string } } | null;
-    const fromId = e?.from_node?.$component_ref;
-    const toId = e?.to_node?.$component_ref;
-    if (!fromId || !toId) continue;
-    if (!adjacency.has(fromId)) adjacency.set(fromId, []);
-    const neighbors = adjacency.get(fromId)!;
-    if (!neighbors.includes(toId)) neighbors.push(toId);
-  }
-  const startId = (doc.start_node as { $component_ref?: unknown } | null | undefined)?.$component_ref;
-  const reachable: string[] = [];
-  if (typeof startId !== "string") return { adjacency, reachable };
-  const visited = new Set<string>();
-  const queue: string[] = [startId];
-  while (queue.length > 0) {
-    const id = queue.shift()!;
-    if (visited.has(id)) continue;
-    visited.add(id);
-    reachable.push(id);
-    for (const n of adjacency.get(id) ?? []) if (!visited.has(n)) queue.push(n);
-  }
-  return { adjacency, reachable };
 }
 
 // The artifact-review marker of a step. The common extension check judges a review

@@ -18,6 +18,7 @@ export const FIXES = Object.freeze({
   "install.lifecycle-script": "Delete the named install script from the listed package.json.",
   "install.machine-code": "Leave binding.gyp, .node files and compiled programs out of the package.",
   "connector.setup-page-only-in-image": 'Describe the setup page in the manifest: cinatra.uiSurface "schema-config" with cinatra.configSchema.',
+  "flow.compile-refused": "Correct what the message names in cinatra/oas.json: the installation compiles the flow before it takes the package.",
   "secrets.key-in-package": "Delete the token or key from the reported line of the listed file and revoke it where it was issued.",
   "check.package-unreadable": "Put a package.json that holds a JSON object at the root, correct every package.json and code file that does not parse, and flatten anything nested very deeply. The message names the cause.",
 

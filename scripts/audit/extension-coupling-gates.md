@@ -628,7 +628,17 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      root flow; `flow.review-targets-not-supplied` (OAS-RUNTIME-013, its review
      step part) reads the steps marked for artifact review. The install roads call
      the same functions (`packages/extensions/check/src/agent-flow.mjs`,
-     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse. The same
+     `agent-flow-inputs.mjs` and `agent-flow-review.mjs`) and refuse.
+     `flow.compile-refused` (cinatra#7704) names what the compile of an
+     installation refuses about the shape and the steps of the flow: the shape of
+     the document (`flowShapeErrors`), another form of the passthrough path, no end
+     step, a wait for a trigger and an `InputMessageNode` without outputs. The
+     compiler calls these functions (`compileOasAgentJson`,
+     `packages/agents/src/oas-compiler.ts`); it asks them one after another, and the
+     check lists every one once the shape passes. A submission refuses this rule and
+     the five above; a repository check and an installation give them as warnings,
+     and the installation refuses by itself. The other refusals of the compile are
+     not read. The same
      reading compares `cinatra.llmRequirements` with the flow (cinatra#7022), as
      warnings too: `manifest.agent-llm-requirements-missing` and
      `manifest.agent-llm-requirements-differs`. `flow.model-step-data-as-text`, a
