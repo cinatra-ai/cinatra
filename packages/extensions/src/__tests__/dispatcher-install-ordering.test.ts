@@ -1214,6 +1214,24 @@ describe("an archived category connector comes back only while its category is f
     expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
   });
 
+  const alone = () => {
+    const further = { ...record(ARCHIVED, "archived", declares("parcel")), id: "id-further", isDefault: false, version: "1.0.0" };
+    seed(further, record("@v/other-connector", "active", declares("parcel")));
+  };
+
+  it("a further version that stays archived does not stand in for an installation", async () => {
+    alone();
+    await extensionRegistry.install("connector", { ...makeRef(ARCHIVED), version: "2.0.0" }, orgActor);
+    expect(installExtensionManifest).toHaveBeenCalledTimes(1);
+    expect(transitionExtensionLifecycle).not.toHaveBeenCalled();
+  });
+
+  it("an installation of the very version that stays archived is refused", async () => {
+    alone();
+    expect(await refusalOf(extensionRegistry.install("connector", makeRef(ARCHIVED), orgActor))).toContain(TAKEN);
+    expect(installExtensionManifest).not.toHaveBeenCalled();
+  });
+
   it("beside a connector of another category it is restored", async () => {
     seed(record(ARCHIVED, "archived", declares("parcel")), record("@v/other-connector", "active", declares("night-mail")));
     await extensionRegistry.restore("connector", makeRef(ARCHIVED), orgActor);
