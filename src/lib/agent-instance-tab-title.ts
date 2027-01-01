@@ -192,10 +192,9 @@ async function agentInstanceRouteAnswersNotFound(
  * applies), and now reporting WHICH answer it got rather than only a name:
  *
  *   `not-found`  what the screen itself answers not-found for: no template for
- *                this actor, no run, or a refusal that HID the run's existence.
- *   `unknown`    nothing was determined: no session, a store that fell over, or
- *                a refusal that left the page standing (403, the not-authorized
- *                panel). The caller names the kind, exactly as before.
+ *                this actor, no run, or a refusal of the run read.
+ *   `unknown`    nothing was determined: no session, or a store that fell over.
+ *                The caller names the kind, exactly as before.
  *   `named`      the run resolved; `label` is its title, else the template's.
  *
  * It never throws; a metadata read must not decide whether a page renders.
@@ -230,7 +229,7 @@ async function readAgentInstanceIdentity(
       const { actor, roles } = await runReaderFromSession(session);
       run = await readAgentRunById(params.instanceId, actor, roles);
     } catch (err) {
-      return runReadHidTheRun(err) ? { kind: "not-found" } : { kind: "unknown" };
+      return runReadRefused(err) ? { kind: "not-found" } : { kind: "unknown" };
     }
     if (!run) return { kind: "not-found" };
     // The screen's own precedence, MINUS its write. The run screen auto-names a
@@ -251,15 +250,12 @@ async function readAgentInstanceIdentity(
 
 /**
  * The screens' own refusal mapping, read structurally so that this module does
- * not pull the screen bundle into a metadata read: a refusal carrying 404 HID
- * the run's existence and the screen answers not-found; 403 leaves the page
- * standing and is not a not-found reading; anything without that code is not a
- * permission answer at all.
+ * not pull the screen bundle into a metadata read: the screens answer every
+ * refusal of the run read with not-found, 403 as much as 404 (cinatra#3697);
+ * anything without one of those codes is not a permission answer at all.
  */
-function runReadHidTheRun(err: unknown): boolean {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    (err as { statusCode?: unknown }).statusCode === 404
-  );
+function runReadRefused(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const { statusCode } = err as { statusCode?: unknown };
+  return statusCode === 403 || statusCode === 404;
 }
