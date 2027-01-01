@@ -377,7 +377,7 @@ function fill(text: string, slot: RegExp, values: Values, put: (value: unknown, 
   const written = text.replace(/\{#[\s\S]*?#\}/g, "");
   if (/\{[{%#]/.test(written.replace(slot, ""))) throw new Error(`a template this test cannot fill: ${text}`);
   return written.replace(slot, (_, name: string, filters = "") => {
-    if (!(name in values)) throw new Error(`a template this test cannot fill, nothing gives ${name}: ${text}`);
+    if (!Object.hasOwn(values, name)) throw new Error(`a template this test cannot fill, nothing gives ${name}: ${text}`);
     return put(values[name], filters);
   });
 }
@@ -826,8 +826,9 @@ async function exercise(t: Trial) {
   const card = await import("../../../../packages/agents/src/publish-decision-card-core");
   expect(await card.resolvePublishDecisionCardStateForActor({ runId, who: { actor: actorContext, roleHints, orgId } }))
     .toMatchObject({ state: "pending", decisionId, mayDecide: true });
-  expect(await actions.declinePublishDecision({ runId, decisionId, actorContext, roleHints }))
-    .toEqual({ ok: true, runStopped: true });
+  // "Do not allow" as the card answers it: its own answer road reads the word and takes the decision.
+  expect(await card.decidePublishDecisionCardForActor({ runId, decisionId, answer: "decline" },
+    { actor: actorContext, roleHints, orgId })).toBe("decided");
   const decision = await admin.query(`SELECT status FROM "${schema}".agent_run_publish_decisions WHERE id=$1`, [decisionId]);
   expect(decision.rows).toEqual([{ status: "declined" }]);
   expect(await status()).toBe("stopped");
@@ -1326,6 +1327,7 @@ it("fills a template's filters in their order, and fails on any other form", () 
   }
   expect(() => render("{{ x.y }}", { x: 1 })).toThrow("cannot fill");
   expect(() => render("{{ y }}", { x: 1 })).toThrow("cannot fill");
+  expect(() => render("{{ toString }}", {})).toThrow("cannot fill");
 });
 
 it("gives each row of a publishing step its own item and value", () => {
