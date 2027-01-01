@@ -3,7 +3,7 @@
 // resolve, no double node, one StartNode and one EndNode, no outside address,
 // and an agent_id at every call of the model bridge. The app's authoring roads
 // refuse by it (packages/agents/src/validate-agent-json.ts), and the check of a
-// file list and the CI gate give the faults in the build as warnings (cinatra#7021).
+// file list and the CI gate give the same as warnings (cinatra#7021).
 
 import { isLlmBridgeUrl, isPlainObject } from "./agent-flow.mjs";
 
@@ -310,6 +310,15 @@ function isTrustedUrl(url) {
 }
 
 /**
+ * The components by their keys. A list or a long text in their place has none.
+ * @param {Record<string, unknown>} parsed
+ * @returns {[string, unknown][]}
+ */
+function componentsOf(parsed) {
+  return isPlainObject(parsed.$referenced_components) ? Object.entries(parsed.$referenced_components) : [];
+}
+
+/**
  * Flag A2AAgent.agent_url and MCPToolBox.url values that point at
  * non-allowlisted external hosts. The default allow-list accepts
  * {{CINATRA_BASE_URL}} placeholders, relative paths starting with `/`,
@@ -320,9 +329,8 @@ function isTrustedUrl(url) {
 export function scanOasForUntrustedUrls(parsed) {
   /** @type {FlowFinding[]} */
   const findings = [];
-  const refs =
-    /** @type {Record<string, Record<string, unknown>> | undefined} */ (parsed.$referenced_components) ?? {};
-  for (const [id, comp] of Object.entries(refs)) {
+  for (const [id, comp] of componentsOf(parsed)) {
+    if (!isPlainObject(comp)) continue;
     const ct = comp.component_type;
     /** @type {"agent_url" | "url" | null} */
     let field = null;
@@ -342,7 +350,8 @@ export function scanOasForUntrustedUrls(parsed) {
     findings.push({
       code: "untrusted_external_url",
       severity: "blocker",
-      message: `untrusted ${field} on ${String(ct)} ${id}: ${url}`,
+      // The address itself is not repeated: it can hold a key.
+      message: `untrusted ${field} on ${ct} ${id}: it starts neither with {{CINATRA_BASE_URL}} nor with /`,
       location: `$referenced_components.${id}.${field}`,
       source: "deterministic",
     });
@@ -374,10 +383,8 @@ function hasAgentIdField(container) {
 export function scanOasForLlmBridgeWiring(parsed) {
   /** @type {FlowFinding[]} */
   const findings = [];
-  const refs =
-    /** @type {Record<string, Record<string, unknown>> | undefined} */ (parsed.$referenced_components) ?? {};
-  for (const [id, comp] of Object.entries(refs)) {
-    if (comp.component_type !== "ApiNode") continue;
+  for (const [id, comp] of componentsOf(parsed)) {
+    if (!isPlainObject(comp) || comp.component_type !== "ApiNode") continue;
     if (!isLlmBridgeUrl(comp.url)) continue;
     const hasInBody = hasAgentIdField(comp.body);
     const hasInData = hasAgentIdField(comp.data);
