@@ -1,15 +1,15 @@
 /**
- * The code of the marketplace's answer stands in the query of the callback
- * (marketplace#519). The framework records request addresses on its
- * spans and Sentry on its events; neither may keep that query.
+ * The code of the marketplace's answer stands beside its state in the query of
+ * the callback (marketplace#519). Neither a stored span nor a Sentry event may
+ * keep the values of such a pair, wherever it stands.
  */
 import { describe, expect, it, vi } from "vitest";
 
-const stored = vi.hoisted(() => [] as { name: string; attributes: Record<string, unknown> }[]);
+const stored = vi.hoisted(() => [] as { name: string; attributes: unknown; events: { name: string; attributes?: unknown }[] }[]);
 
 vi.mock("@cinatra-ai/metric-cost-api", () => ({
   PostgresSpanExporter: class {
-    export(spans: { name: string; attributes: Record<string, unknown> }[], done: (result: { code: number }) => void) {
+    export(spans: (typeof stored)[number][], done: (result: { code: number }) => void) {
       stored.push(...spans);
       done({ code: 0 });
     }
@@ -19,59 +19,92 @@ vi.mock("@cinatra-ai/metric-cost-api", () => ({
 
 const CALLBACK = "/configuration/marketplace/connect/callback";
 const QUERY = "?code=one-time-code&state=some-state";
+const FILTERED = "[Filtered]";
 
 describe("the stored spans", () => {
-  it("keep the callback's path and not its query, and keep a neighbouring query", async () => {
+  /** Every kind of place of a span, with the two values given. */
+  const span = (code: string, state: string) => {
+    const query = `code=${code}&iss=x&state=${state}`;
+    const url = `https://cinatra.example/any/path?${query}`;
+    return {
+      name: `GET /any/path?${query}`,
+      attributes: {
+        "http.target": `/any/path?${query}`,
+        "url.query": query,
+        "http.url": url,
+        "http.request.header.referer": [url],
+      },
+      event: { name: `redirect to ${url}`, attributes: { "url.full": url, "url.query": `?${query}` } },
+    };
+  };
+
+  it("keep neither value, in the name, the attributes or an event", async () => {
     vi.stubEnv("SENTRY_DSN", "");
     const { initializeOtelTracing, flushOtelTracing } = await import("@/lib/otel-bootstrap");
     await initializeOtelTracing();
     const { trace } = await import("@opentelemetry/api");
     const tracer = trace.getTracer("test");
+    const sent = span("one-time-code", "some-state");
     tracer
-      .startSpan("GET", {
-        attributes: { "http.target": `${CALLBACK}${QUERY}`, "url.query": QUERY.slice(1), "http.method": "GET" },
-      })
+      .startSpan(sent.name, { attributes: sent.attributes })
+      .addEvent(sent.event.name, sent.event.attributes)
       .end();
-    tracer.startSpan("GET", { attributes: { "http.target": "/configuration/environment?tab=one" } }).end();
-    tracer.startSpan("GET", { attributes: { "http.target": `${CALLBACK}s?tab=two`, "url.query": "tab=two" } }).end();
-    // Neighbours on both sides of the path.
-    const neighbours = [`${CALLBACK}.json?tab=one`, `/projects${CALLBACK}?tab=one`, `https://cinatra.example/projects${CALLBACK}?tab=one`];
-    for (const target of neighbours) {
-      tracer.startSpan("GET", { attributes: { "http.target": target, "url.query": "tab=one" } }).end();
-    }
-    // The whole address and a span name with the method lose theirs.
-    tracer.startSpan("GET", { attributes: { "http.url": `https://cinatra.example${CALLBACK}${QUERY}`, name: `GET ${CALLBACK}${QUERY}` } }).end();
-    // The span's own name is stored too.
-    tracer.startSpan(`GET ${CALLBACK}${QUERY}`).end();
     await flushOtelTracing();
     vi.unstubAllEnvs();
-    expect(stored.at(-1)!.name).toBe(`GET ${CALLBACK}`);
-    expect(stored[0].name).toBe("GET");
-    expect(stored.map((span) => span.attributes)).toEqual([
-      { "http.target": CALLBACK, "http.method": "GET" },
-      { "http.target": "/configuration/environment?tab=one" },
-      { "http.target": `${CALLBACK}s?tab=two`, "url.query": "tab=two" },
-      ...neighbours.map((target) => ({ "http.target": target, "url.query": "tab=one" })),
-      { "http.url": `https://cinatra.example${CALLBACK}`, name: `GET ${CALLBACK}` },
-      {},
-    ]);
+    const [kept] = stored;
+    expect({
+      name: kept.name,
+      attributes: kept.attributes,
+      event: { name: kept.events[0].name, attributes: kept.events[0].attributes },
+    }).toEqual(span(FILTERED, FILTERED));
   });
 });
 
-describe("the Sentry events", () => {
-  it.each(["beforeSend", "beforeSendTransaction"] as const)("%s takes the query out", async (hook) => {
+describe.each(["beforeSend", "beforeSendTransaction"] as const)("the Sentry events, %s", (hook) => {
+  const scrubbed = async (event: Record<string, unknown>) => {
     const { buildSentryClientOptions } = await import("@cinatra-ai/errors");
     const scrub = buildSentryClientOptions({ runtime: "node" })[hook] as
       | ((event: Record<string, unknown>, hint: object) => Record<string, unknown>)
       | undefined;
     expect(scrub, `a ${hook} hook`).toBeDefined();
-    const event = scrub!({
-      request: { url: `https://cinatra.example${CALLBACK}${QUERY}`, query_string: QUERY.slice(1) },
-      contexts: { trace: { data: { "http.target": `${CALLBACK}${QUERY}` } } },
-      spans: [{ description: `GET ${CALLBACK}${QUERY}` }],
-    }, {});
-    expect(JSON.stringify(event)).not.toContain("one-time-code");
-    expect(JSON.stringify(event)).toContain(CALLBACK);
+    return scrub!(event, {});
+  };
+
+  /** Every kind of place of an event, with the two values given. */
+  const event = (code: string, state: string) => {
+    const query = `code=${code}&state=${state}`;
+    // The address of another page, as when the referring page replaced the request's own.
+    const url = `https://marketplace.cinatra.ai/any?${query}`;
+    return {
+      transaction: `GET /any/path?${query}`,
+      message: `failed at ${url} after one try`,
+      request: { url, query_string: query, headers: { referer: url } },
+      contexts: {
+        trace: {
+          data: {
+            "url.query": `?${query}`,
+            pairs: [["iss", "x"], ["code", code], ["state", state]],
+            query: { code, state, iss: "x" },
+            fragment: `/any#${query}`,
+          },
+        },
+      },
+      spans: [{ description: `GET /any?${query}` }],
+      breadcrumbs: [{ message: `from ${url}`, data: { to: url } }],
+    };
+  };
+
+  it("keeps neither value of the pair, wherever it stands", async () => {
+    expect(await scrubbed(event("one-time-code", "some-state"))).toEqual(event(FILTERED, FILTERED));
+  });
+
+  it("leaves a query or an object with only one of the two as it is", async () => {
+    const one = () => ({
+      message: "GET /a?code=abc&page=1 then /b?state=xyz",
+      request: { url: "https://cinatra.example/a?state=xyz", query_string: "code=abc" },
+      contexts: { trace: { data: { first: { code: "ECONNRESET" }, second: { state: "open" }, pairs: [["code", "abc"]] } } },
+    });
+    expect(await scrubbed(one())).toEqual(one());
   });
 });
 

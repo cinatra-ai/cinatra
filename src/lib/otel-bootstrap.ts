@@ -42,17 +42,17 @@ export async function initializeOtelTracing(): Promise<void> {
     "@cinatra-ai/metric-cost-api"
   );
 
-  const { withoutCallbackQuery } = await import("@cinatra-ai/errors");
+  const { withoutCodeAndState } = await import("@cinatra-ai/errors");
   // The framework records each request's address, query included, on its span.
-  // The answer of the marketplace carries a one-time code there.
+  // The answer of a sign-in carries a one-time code there.
   class StoredSpanExporter extends PostgresSpanExporter {
     override export(...[spans, done]: Parameters<InstanceType<typeof PostgresSpanExporter>["export"]>) {
       for (const span of spans) {
         // Of what is stored, the name, the attributes and the events hold free text.
         const named: { name: string } = span;
-        named.name = withoutCallbackQuery(named.name);
-        withoutCallbackQuery(span.attributes);
-        withoutCallbackQuery(span.events);
+        named.name = withoutCodeAndState(named.name);
+        withoutCodeAndState(span.attributes);
+        withoutCodeAndState(span.events);
       }
       return super.export(spans, done);
     }

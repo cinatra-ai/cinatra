@@ -67,12 +67,17 @@ function resolveDsn(): string | undefined {
 export const MARKETPLACE_CALLBACK_PATH = "/configuration/marketplace/connect/callback";
 
 /**
- * That path and no other: it begins a text or a word, or follows the origin of
- * an address, and a query, a fragment or nothing comes after it.
+ * `code` and `state` together are the answer of a sign-in: the code works once
+ * and is nobody's to read. Where a text holds a query with both, or an object or
+ * a list of pairs has both keys, their values are not kept.
  */
-const FROM_ITS_START = `(?<=^|[\\s"'=(]|://[^/\\s"'?#]+)${MARKETPLACE_CALLBACK_PATH}`;
-const NAMES_CALLBACK = new RegExp(`${FROM_ITS_START}(?=$|[?#\\s"')])`);
-const CALLBACK_WITH_QUERY = new RegExp(`(${FROM_ITS_START})\\?[^\\s"']*`, "g");
+const WORD = /[^\s"'<>#]+/g;
+const VALUE_OF_PAIR = /((?:^|[?&])(?:code|state)=)[^&]*/g;
+const hasParameter = (word: string, name: "code" | "state") => new RegExp(`(?:^|[?&])${name}=`).test(word);
+const isBoth = (names: unknown[]) => names.includes("code") && names.includes("state");
+const isPair = (entry: unknown): entry is [string, unknown] =>
+  Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string";
+
 /** An array or a plain object (of any realm), not an instance of a class. */
 function isData(value: unknown): value is object {
   if (typeof value !== "object" || value === null) return false;
@@ -80,31 +85,33 @@ function isData(value: unknown): value is object {
   return Array.isArray(value) || prototype === null || Object.getPrototypeOf(prototype) === null;
 }
 
-/** Keys that hold a query apart from its path. */
-const QUERY_KEYS = ["url.query", "http.query", "query_string"];
-
 /**
- * Takes the query of the marketplace's answer out of a telemetry record (span
- * attributes, a Sentry event): every text in its plain objects and arrays, in
- * place. Returns the value. A Sentry event also holds the SDK's live scope and
- * client under `sdkProcessingMetadata`, which is dropped before it is sent:
- * that is not entered.
+ * Takes the values of such a pair out of a telemetry record (a span's name,
+ * attributes and events, a Sentry event): every text in its plain objects and
+ * arrays, in place, as deep as the other scrubbing goes. Returns the value. A
+ * Sentry event also holds the SDK's live scope and client under
+ * `sdkProcessingMetadata`, which is dropped before it is sent: that is not
+ * entered.
  */
-export function withoutCallbackQuery<T>(value: T, seen: Set<object> = new Set()): T {
-  if (typeof value === "string") return value.replace(CALLBACK_WITH_QUERY, "$1") as T;
-  if (!isData(value) || seen.has(value)) return value;
+export function withoutCodeAndState<T>(value: T, depth = 0, seen: Set<object> = new Set()): T {
+  if (typeof value === "string") {
+    return value.replace(WORD, (word) =>
+      hasParameter(word, "code") && hasParameter(word, "state")
+        ? word.replace(VALUE_OF_PAIR, `$1${REDACTED_PLACEHOLDER}`)
+        : word,
+    ) as T;
+  }
+  if (depth > 8 || !isData(value) || seen.has(value)) return value;
   seen.add(value);
   const record = value as Record<string, unknown>;
-  const isCallback = Object.values(record).some(
-    (entry) => typeof entry === "string" && NAMES_CALLBACK.test(entry),
-  );
+  if (Array.isArray(value) && value.every(isPair) && isBoth(value.map(([name]) => name))) {
+    for (const pair of value) if (pair[0] === "code" || pair[0] === "state") pair[1] = REDACTED_PLACEHOLDER;
+  } else if (!Array.isArray(value) && isBoth(Object.keys(record))) {
+    record.code = record.state = REDACTED_PLACEHOLDER;
+  }
   for (const [key, entry] of Object.entries(record)) {
     if (key === "sdkProcessingMetadata") continue;
-    if (isCallback && QUERY_KEYS.includes(key)) {
-      delete record[key];
-      continue;
-    }
-    const next = withoutCallbackQuery(entry, seen);
+    const next = withoutCodeAndState(entry, depth + 1, seen);
     // Written only when changed: a getter without a setter must not be assigned.
     if (next !== entry) record[key] = next;
   }
@@ -137,7 +144,7 @@ export function buildSentryClientOptions(
     sendDefaultPii: false,
     beforeSend: beforeSendFilter,
     // Sentry passes a hint as a second argument; it is not this function's.
-    beforeSendTransaction: (event: unknown) => withoutCallbackQuery(event),
+    beforeSendTransaction: (event: unknown) => withoutCodeAndState(event),
     beforeBreadcrumb: beforeBreadcrumbFilter,
   };
 
@@ -178,7 +185,7 @@ type SentryEvent = {
 };
 
 export function beforeSendFilter<T extends SentryEvent>(event: T): T {
-  withoutCallbackQuery(event);
+  withoutCodeAndState(event);
   if (event.request) {
     if (event.request.headers) {
       event.request.headers = redactObject(
