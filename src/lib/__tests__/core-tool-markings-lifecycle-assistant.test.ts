@@ -9,6 +9,8 @@
  * of these registries fails until the table is changed with it.
  */
 // red-first-expect: expected undefined to be false
+import { existsSync } from "node:fs";
+
 import { describe, expect, it, vi } from "vitest";
 
 // Only the registrations are read, no handler is called: the sign-in modules, which need
@@ -95,7 +97,11 @@ describe("the markings of core's lifecycle, assistant, mention, trigger and sing
     });
   });
 
-  // The blog post update tool is gone (cinatra#4862): the blog registry registers no tool.
+  // The blog registry registered no tool and left core with its stubs (cinatra#4862).
+  it("core has no blog tool registry to mark", () => {
+    expect(existsSync(new URL("../blog/mcp/registry.ts", import.meta.url))).toBe(false);
+  });
+
   it("the trigger tools and the connector reads", () => {
     expect(markingsOf(...OTHER)).toStrictEqual({
       trigger_config_get: reads("Read a run's trigger"),

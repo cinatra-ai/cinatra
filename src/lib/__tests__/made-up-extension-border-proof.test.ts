@@ -4583,6 +4583,12 @@ describe("core keeps no email-system reader of its own (cinatra#4860)", () => {
   });
 });
 
+describe("core keeps no blog-system reader of its own (cinatra#4864)", () => {
+  it("the blog provider module is gone, so that point asks the generic chooser", () => {
+    expect(existsSync(path.join(REPO_ROOT, "src/lib/blog-system-provider.ts"))).toBe(false);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // UNINSTALL REMOVES THE WEBHOOK OF A RUN-TIME INSTALL (cinatra#5459). The teardown
 // of the platform-wide retire paths (archive, uninstall, purge) takes the made-up
