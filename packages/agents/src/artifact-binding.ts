@@ -961,7 +961,8 @@ function scopesOf(component: Record<string, unknown>, around: readonly Record<st
 
 /**
  * Where an object of the walk stands: a component, the map of a component's
- * `$referenced_components`, or anything below another key (a step's payload).
+ * `$referenced_components`, or data: anything below another key (a step's
+ * payload), and whatever a reference written there leads to.
  */
 type Place = "component" | "definitions" | "payload";
 
@@ -971,7 +972,9 @@ type Place = "component" | "definitions" | "payload";
  * `$referenced_components` first, then `outer`. A reference is followed in
  * either form: a reference object, or a bare id that a component writes under
  * one of the keys that hold components. A string in a step's payload stays a
- * string. `value` is a component.
+ * string, also below a reference written there. Everything a component holds
+ * is read first, so an object that data refers to as well is read as the
+ * component it is. `value` is a component.
  * The publishing-route check and the rewrite-step check read a flow through
  * this one walk. The first reads every object. With `heldOnly` only what a
  * component holds is read, its `$referenced_components` and those keys, so
@@ -979,13 +982,15 @@ type Place = "component" | "definitions" | "payload";
  */
 export function* walkComponents(value: unknown, outer: readonly Record<string, unknown>[], owner: string, heldOnly = false): Generator<WalkedComponent> {
   const seen = new Set<object>();
-  const stack: Array<[unknown, readonly Record<string, unknown>[], string, Place]> = [[value, outer, owner, "component"]];
-  while (stack.length > 0) {
-    const [next, around, held, place] = stack.pop()!;
+  type Entry = [unknown, readonly Record<string, unknown>[], string, Place];
+  const components: Entry[] = [[value, outer, owner, "component"]];
+  const data: Entry[] = [];
+  while (components.length > 0 || data.length > 0) {
+    const [next, around, held, place] = components.pop() ?? data.pop()!;
     if (!next || typeof next !== "object" || seen.has(next)) continue;
     seen.add(next);
     if (Array.isArray(next)) {
-      for (const item of next) stack.push([item, around, held, place]);
+      for (const item of next) (place === "payload" ? data : components).push([item, around, held, place]);
       continue;
     }
     const component = next as Record<string, unknown>;
@@ -999,12 +1004,15 @@ export function* walkComponents(value: unknown, outer: readonly Record<string, u
       target = scope ? scope[ref as string] : undefined;
     }
     yield { component, scopes, owner: who, unresolved: refers && (!target || typeof target !== "object") };
-    if (target && typeof target === "object") stack.push([target, scopes, who, "component"]);
+    if (target && typeof target === "object") {
+      if (place === "payload") data.push([target, scopes, who, "payload"]);
+      else components.push([target, scopes, who, "component"]);
+    }
     for (const [key, child] of Object.entries(component)) {
-      if (place === "definitions") stack.push([child, scopes, who, "component"]);
-      else if (place === "component" && HOLDS.has(key)) stack.push([asReferences(child), scopes, who, "component"]);
-      else if (place === "component" && key === "$referenced_components") stack.push([child, scopes, who, "definitions"]);
-      else if (!heldOnly) stack.push([child, scopes, who, "payload"]);
+      if (place === "definitions") components.push([child, scopes, who, "component"]);
+      else if (place === "component" && HOLDS.has(key)) components.push([asReferences(child), scopes, who, "component"]);
+      else if (place === "component" && key === "$referenced_components") components.push([child, scopes, who, "definitions"]);
+      else if (!heldOnly) data.push([child, scopes, who, "payload"]);
     }
   }
 }

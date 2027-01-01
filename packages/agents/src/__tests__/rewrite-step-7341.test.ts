@@ -213,6 +213,15 @@ describe("walkComponents", () => {
   it("marks a reference that resolves nowhere", () => {
     expect([...walkComponents(ref("gone"), [], "flow")].map((w) => w.unresolved)).toEqual([true]);
   });
+  it("reads no string as an id below a reference that data makes, and a held component as one", () => {
+    const inner = { component_type: "Agent", id: "inner", agent: "the writer" };
+    const use = { $component_ref: "inner" };
+    const shape = { component_type: "Flow", id: "sample" };
+    const unread = (root: unknown) => [...walkComponents(root, [{}], "n")].some((w) => w.unresolved);
+    for (const sample of [{ ...shape, $referenced_components: { inner }, use }, { ...shape, use, $referenced_components: { inner } }])
+      expect(unread({ component_type: "ApiNode", id: "n", data: { sample } })).toBe(false);
+    expect(unread({ component_type: "ApiNode", id: "n", data: { use }, $referenced_components: { inner } })).toBe(true);
+  });
 });
 
 async function compile(doc: ReturnType<typeof flow>, components = {}) {
