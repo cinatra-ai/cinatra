@@ -68,6 +68,21 @@ function fileChecker(sf) {
   return ts.createProgram([sf.fileName], options, host).getTypeChecker();
 }
 
+/** The name that a value stands under: itself, or `base` in `this.base`. */
+function idOf(e) {
+  if (ts.isIdentifier(e)) return e;
+  if (ts.isPropertyAccessExpression(e) && e.expression.kind === K.ThisKeyword) return e.name;
+}
+
+/** The text of a name that is written: `base`, `"base"` or `#base`. */
+const keyText = (name) => name && (ts.isMemberName(name) || ts.isStringLiteralLike(name)) ? name.text : undefined;
+
+/** The parameter that `function open({ siteUrl: base })` takes a name out of. */
+function takenFrom(decl) {
+  const pattern = ts.isBindingElement(decl) && !decl.dotDotDotToken ? decl.parent : undefined;
+  return pattern && ts.isObjectBindingPattern(pattern) && ts.isParameter(pattern.parent) ? pattern.parent : undefined;
+}
+
 const addition = (e) => ts.isBinaryExpression(e) && e.operatorToken.kind === K.PlusToken;
 // A template that holds values only, no text.
 const valuesOnly = (e) => ts.isTemplateExpression(e) && !e.head.text && e.templateSpans.every((s) => !s.literal.text);
@@ -141,7 +156,8 @@ function addressReader(sf, unwrap, keeping = joined) {
   let seen = new Set();
   // Set while the sides of the origin comparisons are judged: no parameter takes the arguments of its calls then.
   let inPlace = false;
-  const symbolOf = (id) => checker.getSymbolAtLocation(id);
+  const symbolOf = (id) => ts.isShorthandPropertyAssignment(id.parent)
+    ? checker.getShorthandAssignmentValueSymbol(id.parent) : checker.getSymbolAtLocation(id);
   /** The values a template of values only, or a `+` chain, holds. An empty text adds nothing. */
   const summed = (e) => (addition(e) ? [e.left, e.right] : e.templateSpans.map((s) => s.expression))
     .filter((value) => writtenText(value, unwrap, constantValue) !== "");
@@ -162,10 +178,20 @@ function addressReader(sf, unwrap, keeping = joined) {
     }
   }
 
+  /** Marks each name that a list or an object taken apart sets: `[path] = row`, `({ view: { path } } = row)`. */
+  function markTaken(target) {
+    let e = unwrap(target);
+    if (ts.isBinaryExpression(e)) e = unwrap(e.left); // A default.
+    if (ts.isIdentifier(e)) given.taken.add(symbolOf(e));
+    else if (ts.isArrayLiteralExpression(e)) e.elements.forEach(markTaken);
+    else if (ts.isObjectLiteralExpression(e)) for (const p of e.properties) markTaken(p.initializer ?? p.expression ?? p.name);
+    else if (ts.isSpreadElement(e)) markTaken(e.expression);
+  }
+
   /** For each name of the file: the values assigned to it, and the calls of it. */
   function collect() {
     checker = fileChecker(sf);
-    given = { assigned: new Map(), calls: new Map(), sameOrigin: new Map() };
+    given = { assigned: new Map(), taken: new Set(), calls: new Map(), methodCalls: new Map(), listCalls: new Map(), sameOrigin: new Map() };
     const add = (map, symbol, value) => {
       if (symbol) map.set(symbol, [...(map.get(symbol) ?? []), value]);
     };
@@ -173,10 +199,24 @@ function addressReader(sf, unwrap, keeping = joined) {
     walk(sf, (n) => {
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken) {
         const left = unwrap(n.left);
-        if (ts.isIdentifier(left)) add(given.assigned, symbolOf(left), n.right);
+        if (idOf(left)) add(given.assigned, symbolOf(idOf(left)), n.right);
         if (ts.isObjectLiteralExpression(left)) for (const [symbol, value] of taken(left, n.right)) add(given.assigned, symbol, value);
+        if (!idOf(left)) markTaken(left);
+      } else if (ts.isBinaryExpression(n) && n.operatorToken.kind >= K.FirstCompoundAssignment && n.operatorToken.kind <= K.LastCompoundAssignment) {
+        // `path += "/view"`: one more value, and not a known one. What the name held before stays.
+        if (idOf(unwrap(n.left))) add(given.assigned, symbolOf(idOf(unwrap(n.left))), n);
+      } else if (ts.isForOfStatement(n) && !ts.isVariableDeclarationList(n.initializer)) {
+        markTaken(n.initializer);
       } else if (ts.isCallExpression(n) && ts.isIdentifier(unwrap(n.expression))) {
         add(given.calls, symbolOf(unwrap(n.expression)), n);
+      } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression))) {
+        add(given.calls, symbolOf(unwrap(n.expression)), n);
+      } else if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(unwrap(n.expression))) {
+        // Kept by name: what a method belongs to is looked up only when one of its parameters is followed.
+        const callee = unwrap(n.expression);
+        add(given.methodCalls, callee.name.text, n);
+        const handed = n.arguments[0] && unwrap(n.arguments[0]);
+        if (listMethods.has(callee.name.text) && handed && ts.isIdentifier(handed)) add(given.listCalls, symbolOf(handed), callee.expression);
       } else if (equality(n)) {
         compared.push([unwrap(n.left), unwrap(n.right)]);
       }
@@ -209,7 +249,12 @@ function addressReader(sf, unwrap, keeping = joined) {
 
   // A comparison of origins counts for what is written in place. A parameter is followed neither to the arguments
   // of its calls nor to its default: one call's comparison says nothing about what another call passes.
-  const writtenHere = (symbol, decl) => ts.isParameter(decl) ? given.assigned.get(symbol) ?? [] : valuesOf(symbol, decl, []);
+  const ofParameter = (decl) => ts.isParameter(decl) || takenFrom(decl) !== undefined;
+  const writtenHere = (symbol, decl) => {
+    if (!ofParameter(decl)) return valuesOf(symbol, decl, []);
+    const named = ts.isBindingElement(decl) && fields.has(keyText(decl.propertyName ?? decl.name)) ? [ADDRESS] : [];
+    return [...named, ...(given.assigned.get(symbol) ?? [])];
+  };
   /** The one value a name holds, `null` and an empty text aside. A name with several holds none of them for sure. */
   const onlyValue = (symbol, decl) => {
     const values = writtenHere(symbol, decl).map(unwrap).filter((value) => value && value.kind !== K.NullKeyword &&
@@ -267,22 +312,53 @@ function addressReader(sf, unwrap, keeping = joined) {
     for (const value of onlyValue(symbol, decl)) yield* originSources(value, names);
   }
 
+  /** Where a function or a class expression stands, behind brackets and type wrappers. */
+  function outerOf(fn) {
+    let outer = fn.parent;
+    while (unwrap(outer) === fn) outer = outer.parent;
+    return outer;
+  }
+
+  /** The names under which a function or a class is called: its own, and the variable that holds it. */
+  function namesOf(fn) {
+    const names = [fn.name];
+    if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) || ts.isClassExpression(fn)) {
+      const outer = outerOf(fn);
+      if (ts.isVariableDeclaration(outer)) names.push(outer.name);
+    }
+    return names.filter((name) => name && ts.isIdentifier(name));
+  }
+
   /** The arguments that calls in this file pass to a parameter. */
   function passed(param) {
+    if (param.dotDotDotToken) return [];
     const fn = param.parent;
     const calls = [];
-    const names = [fn.name];
-    if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) {
-      let outer = fn.parent;
-      while (unwrap(outer) === fn) outer = outer.parent;
-      if (ts.isVariableDeclaration(outer)) names.push(outer.name);
+    // `new Kite(address)` reaches the constructor under the name of the class.
+    const callee = ts.isConstructorDeclaration(fn) ? fn.parent : fn;
+    const names = ts.isMethodDeclaration(fn) ? [] : namesOf(callee);
+    let method = ts.isMethodDeclaration(fn) ? fn : undefined;
+    if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee) || ts.isClassExpression(callee)) {
+      const outer = outerOf(callee);
+      if (ts.isPropertyAssignment(outer) || ts.isPropertyDeclaration(outer)) method = outer;
       // (function open(base) { ... })(address)
-      if (ts.isCallExpression(outer) && unwrap(outer.expression) === fn) calls.push(outer);
-    } else if (!ts.isFunctionDeclaration(fn)) return [];
-    if (param.dotDotDotToken) return [];
-    for (const name of names) if (name && ts.isIdentifier(name)) calls.push(...(given.calls.get(symbolOf(name)) ?? []));
+      if (ts.isCallExpression(outer) && unwrap(outer.expression) === callee) calls.push(outer);
+    }
+    for (const name of names) calls.push(...(given.calls.get(symbolOf(name)) ?? []));
+    for (const call of (method && given.methodCalls.get(keyText(method.name))) ?? []) {
+      if (symbolOf(unwrap(call.expression).name)?.valueDeclaration === method) calls.push(call);
+    }
     const at = fn.parameters.filter((p) => p.name.getText() !== "this").indexOf(param);
-    return calls.map((call) => call.arguments[at]);
+    // Behind a spread the place of an argument is not known.
+    return calls.map((call) => call.arguments?.slice(0, at + 1)).filter((args) => args && !args.some(ts.isSpreadElement))
+      .map((args) => args[at]);
+  }
+
+  /** What `{ key: name }` takes out of an argument: from an object literal the value under the key. */
+  function argumentPart(key, argument) {
+    const object = argument && valueBehind(argument, unwrap, constantValue);
+    if (!object || !ts.isObjectLiteralExpression(object) || fields.has(keyText(key))) return partOf(key, argument);
+    return entriesOf(object).find((entry) => entry.sure && entry.key === keyText(key))?.value;
   }
 
   /** Every value that this file gives to a name. */
@@ -290,6 +366,13 @@ function addressReader(sf, unwrap, keeping = joined) {
     const assigned = [...(given.assigned.get(symbol) ?? []), ...sameOrigin];
     if (ts.isParameter(decl) && ts.isIdentifier(decl.name)) return [decl.initializer, ...passed(decl), ...assigned];
     if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name)) return [decl.initializer, ...assigned];
+    if (ts.isPropertyDeclaration(decl)) return [decl.initializer, ...assigned];
+    // function open({ siteUrl: base }), and open({ base: address })
+    const param = takenFrom(decl);
+    if (param) {
+      const key = decl.propertyName ?? decl.name;
+      return [...[param.initializer, ...passed(param)].map((value) => argumentPart(key, value)), decl.initializer, ...assigned];
+    }
     // const { base } = parseAddress(address)
     if (ts.isBindingElement(decl) && ts.isObjectBindingPattern(decl.parent) && !decl.dotDotDotToken &&
         ts.isVariableDeclaration(decl.parent.parent)) {
@@ -306,7 +389,7 @@ function addressReader(sf, unwrap, keeping = joined) {
     if (known.has(decl)) return true;
     if (seen.has(decl)) return false; // Stop cycles.
     seen.add(decl);
-    const values = inPlace && ts.isParameter(decl) ? writtenHere(symbol, decl) : valuesOf(symbol, decl);
+    const values = inPlace && ofParameter(decl) ? writtenHere(symbol, decl) : valuesOf(symbol, decl);
     if (!values.some(isAddress)) return false;
     known.add(decl);
     return true;
@@ -339,6 +422,7 @@ function addressReader(sf, unwrap, keeping = joined) {
       return keeping.methods.has(method) && isAddress(callee.expression);
     }
     const property = nameOf(e, unwrap);
+    if (idOf(e) && !fields.has(property) && followed(idOf(e))) return true; // this.base
     if (keeping.properties.has(property)) return isAddress(e.expression);
     return fields.has(property);
   }
@@ -371,9 +455,9 @@ function addressReader(sf, unwrap, keeping = joined) {
       if (name && helper.test(name) && e.arguments.length === 1 && isOrigin(e.arguments[0], names)) return true;
       return joined.methods.has(method) && isOrigin(callee.expression, names);
     }
-    if (!ts.isIdentifier(e)) return false;
+    if (!idOf(e)) return false;
     if (!checker) collect();
-    const symbol = symbolOf(e);
+    const symbol = symbolOf(idOf(e));
     const decl = symbol?.valueDeclaration;
     if (!decl || names.has(decl)) return false;
     names.add(decl);
@@ -394,7 +478,169 @@ function addressReader(sf, unwrap, keeping = joined) {
     if (decl && ts.isVariableDeclaration(decl) && isConst(decl)) return unwrap(decl.initializer);
   }
 
+  /** The text of a key that is written: a text, or a number as its digits. */
+  const literalKey = (expr) => {
+    const e = unwrap(expr);
+    return e && ts.isNumericLiteral(e) ? e.text : literal(e);
+  };
+
+  /** The declaration of a name, if that is what an expression is. */
+  function declarationOf(expr) {
+    const e = unwrap(expr);
+    if (!e || !ts.isIdentifier(e)) return;
+    if (!checker) collect();
+    return symbolOf(e)?.valueDeclaration;
+  }
+
+  /** The texts of a list that holds written keys only, at least one. It stands there or is the start value of a `const`. */
+  function keyList(expr) {
+    const decl = declarationOf(expr);
+    const list = unwrap(decl && ts.isVariableDeclaration(decl) && isConst(decl) ? decl.initializer : expr);
+    const texts = list && ts.isArrayLiteralExpression(list) ? list.elements.map(literalKey) : [undefined];
+    return texts.length === 0 || texts.includes(undefined) ? undefined : texts;
+  }
+
+  /**
+   * The texts that a key can be, known only for a written key, a `const` with a written key as its start value, the
+   * variable of `for (const key of X)`, and the first parameter of a function written in a list method on X. X is a
+   * list of written keys. For any other key `undefined`: it can be every key.
+   */
+  function keysOf(expr) {
+    const written = literalKey(expr);
+    if (written !== undefined) return [written];
+    const decl = declarationOf(expr);
+    if (!decl) return;
+    if (ts.isVariableDeclaration(decl) && isConst(decl)) {
+      const loop = decl.parent.parent;
+      if (ts.isForOfStatement(loop)) return keyList(loop.expression);
+      const start = literalKey(decl.initializer);
+      return start === undefined ? undefined : [start];
+    }
+    return ts.isParameter(decl) ? keyList(callbackList(decl)) : undefined;
+  }
+
+  /**
+   * The values of an object literal, each with its key. A value is `sure` of its key when it stands under a name,
+   * a text, a number, a `[key]` that this file shows, or in the short form `{ view }`. A value under another key,
+   * or in a table of this file behind `...`, is not. A sure key takes the place of the same key before it.
+   */
+  function entriesOf(object, held = new Set()) {
+    const inside = new Set(held).add(object);
+    let entries = [];
+    for (const p of object.properties) {
+      if (ts.isSpreadAssignment(p)) {
+        const tables = members(p.expression, inside).filter(ts.isObjectLiteralExpression);
+        entries.push(...tables.flatMap((table) => entriesOf(table, inside)).map((entry) => ({ ...entry, sure: false })));
+        continue;
+      }
+      const keys = ts.isComputedPropertyName(p.name) ? keysOf(p.name.expression)
+        : [ts.isNumericLiteral(p.name) ? p.name.text : keyText(p.name)];
+      const key = keys?.length === 1 ? keys[0] : undefined;
+      if (key !== undefined) entries = entries.filter((entry) => entry.key !== key);
+      entries.push({ key, value: ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer, sure: key !== undefined });
+    }
+    return entries;
+  }
+
+  /** The values that can stand under one of the keys: the one that is sure of it, and those behind it that are sure of none. */
+  function valuesUnder(object, keys, held) {
+    const entries = entriesOf(object, held);
+    const places = keys?.map((key) => entries.findIndex((entry) => entry.sure && entry.key === key));
+    return entries.filter((entry, i) => !places || places.some((at) => i === at || (i > at && !entry.sure))).map((entry) => entry.value);
+  }
+
+  /** The elements of an array literal, with those of each list of this file that `...` can stand for. */
+  function elementsOf(array, held = new Set()) {
+    const inside = new Set(held).add(array);
+    return array.elements.flatMap((element) => ts.isSpreadElement(element)
+      ? members(element.expression, inside).filter(ts.isArrayLiteralExpression).flatMap((list) => elementsOf(list, inside))
+      : [element]);
+  }
+
+  /** The elements that can stand at one of the places: in front of the first `...` the one there, from it on each of the rest. */
+  function elementsAt(array, keys, held) {
+    const elements = elementsOf(array, held);
+    if (!keys) return elements;
+    const places = keys.filter((key) => /^\d+$/.test(key)).map(Number);
+    const spread = array.elements.findIndex(ts.isSpreadElement);
+    const first = spread < 0 ? elements.length : spread;
+    return elements.filter((_, i) => (i < first ? places.includes(i) : places.some((place) => place >= first)));
+  }
+
+  /** The list of `LIST.some((name) => ...)`, if the name is the first parameter of a function written there. */
+  function callbackList(param) {
+    const fn = param.parent;
+    if (param.dotDotDotToken || fn.parameters[0] !== param) return;
+    const call = outerOf(fn);
+    if (!ts.isCallExpression(call) || !call.arguments[0] || unwrap(call.arguments[0]) !== fn) return;
+    const callee = unwrap(call.expression);
+    return listMethods.has(nameOf(callee, unwrap)) ? callee.expression : undefined;
+  }
+
+  /**
+   * The lists whose members a name stands for one by one: `for (const name of LIST)`, `for (name of LIST)` in the body
+   * of the loop, and the first parameter of a function that a list method takes, written there or given by its name.
+   */
+  function listsOf(id) {
+    const decl = declarationOf(id);
+    if (!decl) return [];
+    for (let at = id.parent, from = id; at; from = at, at = at.parent) {
+      if (ts.isForOfStatement(at) && at.statement === from && declarationOf(at.initializer) === decl) return [at.expression];
+    }
+    if (ts.isVariableDeclaration(decl)) {
+      const loop = decl.parent.parent;
+      return ts.isForOfStatement(loop) ? [loop.expression] : [];
+    }
+    if (!ts.isParameter(decl) || decl.dotDotDotToken || decl.parent.parameters[0] !== decl) return [];
+    const list = callbackList(decl);
+    return [...(list ? [list] : []), ...namesOf(decl.parent).flatMap((name) => given.listCalls.get(symbolOf(name)) ?? [])];
+  }
+
+  /**
+   * What an expression can stand for: the member of a table or a list of this file that it names, all of
+   * them when the key is not known, or each member in turn. Any other expression stands for itself.
+   */
+  function members(expr, held = new Set()) {
+    const e = valueBehind(expr, unwrap, constantValue);
+    if (!e || held.has(e)) return []; // Stop circles.
+    const inside = new Set(held).add(e);
+    const read = (value) => (value ? members(value, inside) : []);
+    let found = [];
+    if (ts.isIdentifier(e)) {
+      found = listsOf(e).flatMap(read).filter(ts.isArrayLiteralExpression).flatMap((list) => elementsOf(list, inside)).flatMap(read);
+    } else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+      const keys = ts.isElementAccessExpression(e) ? keysOf(e.argumentExpression) : [nameOf(e, unwrap)];
+      found = read(e.expression).flatMap((value) => {
+        if (ts.isObjectLiteralExpression(value)) return valuesUnder(value, keys, inside);
+        return ts.isArrayLiteralExpression(value) ? elementsAt(value, keys, inside) : [];
+      }).flatMap(read);
+    }
+    return found.length > 0 ? found : [e];
+  }
+
+  /**
+   * The values that this file gives to a name: by the default of a parameter, from the start or by an assignment. A
+   * value that is no written text is `undefined`. A name that comes out of a list or an object taken apart has no
+   * text here, whatever else it gets (next stage). A later assignment adds a value and removes none, whatever stands
+   * on its right side.
+   */
+  function givenValues(expr, names = new Set()) {
+    const e = valueBehind(expr, unwrap, constantValue);
+    if (!e) return [];
+    if (literal(e) !== undefined) return [literal(e)];
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken) return givenValues(e.right, names); // a = b = "/kites"
+    const decl = declarationOf(e);
+    if (names.has(decl)) return []; // Stop circles.
+    if (!decl || ts.isBindingElement(decl) || given.taken.has(symbolOf(e))) return [undefined];
+    names.add(decl);
+    const values = [decl.initializer, ...(given.assigned.get(symbolOf(e)) ?? [])].flatMap((value) => givenValues(value, names));
+    return values.length === 0 || (ts.isParameter(decl) && !decl.initializer) ? [...values, undefined] : values;
+  }
+
   return {
+    members,
+    givenValues,
+    listed: (expr) => members(expr).filter(ts.isArrayLiteralExpression).flatMap((list) => elementsOf(list)),
     savedAddress(expr) {
       seen = new Set();
       return isAddress(expr);
@@ -449,7 +695,7 @@ function readPath(parts, joined) {
 // end: characters that stand for themselves, also `/`, `.`, `-`, `_` and `~`
 // behind a `\`, after an optional `^` and in front of an optional `$`. What an
 // expression with a group, a choice, an optional or repeated part, a class or a
-// wildcard can match is not read (next stage).
+// wildcard can match is not read (a stated limit).
 const plainExpression = /^(\^?)((?:[A-Za-z0-9_~%/-]|\\[/._~-])*)\$?$/;
 
 /** The path a plain regular expression names. `beginning` says that it stands right after `^`. */
@@ -481,6 +727,9 @@ function bare(expr, unwrap) {
   }
 }
 
+// The list methods that hand each member to their first argument.
+const listMethods = new Set(["every", "filter", "find", "findIndex", "findLast", "findLastIndex", "flatMap", "forEach", "map", "some"]);
+
 const textTests = new Set(["endsWith", "includes", "indexOf", "lastIndexOf", "replace", "replaceAll", "split", "startsWith"]);
 const regexTests = new Set(["match", "matchAll", "replace", "replaceAll", "search", "split"]);
 
@@ -488,7 +737,7 @@ const regexTests = new Set(["match", "matchAll", "replace", "replaceAll", "searc
  * The comparisons at one node: `[value, compared]`, where `compared` is
  * `{ text: expression, beginning }` or `{ regex: source }`.
  */
-function comparisons(n, unwrap, constantValue) {
+function comparisons(n, unwrap, constantValue, listed) {
   const text = (expr, beginning = false) => ({ text: expr, beginning });
   if (equality(n)) return [[n.left, text(n.right)], [n.right, text(n.left)]];
   if (ts.isCaseClause(n)) return [[n.parent.parent.expression, text(n.expression)]];
@@ -507,9 +756,8 @@ function comparisons(n, unwrap, constantValue) {
   if (regex !== undefined) found.push([value, { regex }]);
   else if (textTests.has(method)) found.push([value, text(first, method === "startsWith")]);
   // ["/a", "/b"].includes(pathname)
-  const list = valueBehind(value, unwrap, constantValue);
-  if ((method === "includes" || method === "indexOf") && list && ts.isArrayLiteralExpression(list)) {
-    for (const element of list.elements) found.push([first, text(element)]);
+  if (method === "includes" || method === "indexOf") {
+    for (const element of listed(value)) found.push([first, text(element)]);
   }
   return found;
 }
@@ -550,14 +798,61 @@ function tablePaths(n, unwrap, constantValue) {
 }
 
 export function readPaths(sf, serves, unwrap, enclosingName) {
-  const { savedAddress, constantText, constantValue, written, parts: partsOf } = addressReader(sf, unwrap);
+  const { savedAddress, constantText, givenValues, constantValue, listed, members, written, parts: partsOf } = addressReader(sf, unwrap);
   const { savedAddress: comparedAddress, isOrigin } = addressReader(sf, unwrap, compared);
-  const read = (e) => pieces(e, constantText);
+  /**
+   * The paths of a join: as it stands, and with the texts that the file gives to the names in it, all of them filled
+   * in at once. What the join gives as it stands stays a finding: another call can pass a parameter another text.
+   * When more than one name has several values, their texts are not read, for no one knows which belong together (a
+   * stated limit). `held` says that the first text is itself one of several values of a name. Then the join has a
+   * path only with every other text filled in.
+   */
+  function joinedPaths(parts, joined, held = false) {
+    const names = new Map();
+    for (const part of parts) {
+      const values = [...new Set(nameValues(part))];
+      if (values.some((text) => text !== undefined)) names.set(unwrap(part).text, values);
+    }
+    const reads = held && names.size > 0 ? [] : [parts];
+    const several = [...names.values()].filter((values) => values.length > 1).length + (held ? 1 : 0);
+    const texts = new Map([...names].map(([name, values]) => [name, values.filter((text) => text !== undefined)]));
+    const most = several > 1 ? 0 : Math.max(0, ...[...texts.values()].map((list) => list.length));
+    for (let turn = 0; turn < most; turn++) {
+      let before = "";
+      reads.push(parts.map((part) => {
+        const list = typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? texts.get(unwrap(part).text) : undefined;
+        const text = list?.[turn % list.length];
+        // An empty text in the place of a segment, as in `/agents/${id}`, only says that the name is not set yet.
+        const now = text === undefined || (text === "" && before.endsWith("/")) ? part : text;
+        before = typeof now === "string" ? before + now : "";
+        return now;
+      }));
+    }
+    return new Set(reads.map((read) => readPath(read, joined)));
+  }
   const empty = (part) => part === "" || (typeof part !== "string" && written(part) === "");
-  /** What follows the address of a join. The address can stand in parts: `${url.origin}${url.pathname}/kites/view`. */
-  function afterAddress(parts) {
-    const at = parts.findIndex((part) => !empty(part) && (typeof part === "string" || !savedAddress(part)));
-    return at < 0 ? [] : parts.slice(at);
+  // A text that begins with `&` goes on with a query, so it is no path.
+  const nameValues = (part) => (typeof part !== "string" && ts.isIdentifier(unwrap(part)) ? givenValues(part) : [])
+    .map((text) => (text?.startsWith("&") ? undefined : text));
+  /**
+   * What can follow the address of a join, as `[parts, held]` (see `joinedPaths`). The address can stand in parts:
+   * `${url.origin}${url.pathname}/kites/view`.
+   * Behind its first part, a name that holds a part of an address and also a text ends the address with that text.
+   */
+  function afterAddress(operands) {
+    // A template of values only, as in `${path}`, counts as the values in it.
+    const split = (part) => (typeof part !== "string" && valuesOnly(unwrap(part))
+      ? pieces(unwrap(part), () => undefined).flatMap(split) : [part]);
+    const parts = operands.flatMap(split);
+    const rests = [];
+    let begun = false;
+    for (const [i, part] of parts.entries()) {
+      if (empty(part)) continue;
+      if (typeof part === "string" || !savedAddress(part)) return [...rests, [parts.slice(i), false]];
+      if (begun) rests.push(...nameValues(part).filter(Boolean).map((text) => [[text, ...parts.slice(i + 1)], true]));
+      begun = true;
+    }
+    return rests;
   }
   const findings = [];
   const leftSpine = new WeakSet();
@@ -581,10 +876,10 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     if ("regex" in against) {
       return regexPaths(against.regex).map(({ parts, beginning }) => [pathOf(parts), beginning]);
     }
-    return [[pathOf(partsOf(against.text)), against.beginning]];
+    return members(against.text).map((text) => [pathOf(partsOf(text)), against.beginning]);
   }
   walk(sf, (n) => {
-    for (const [value, against] of comparisons(n, unwrap, constantValue)) {
+    for (const [value, against] of comparisons(n, unwrap, constantValue, listed)) {
       for (const [path, beginning] of comparedPaths(against)) {
         // The path comes first: most comparisons name none, and then no address is followed.
         // An origin has no path, so comparing it says nothing about one.
@@ -596,15 +891,17 @@ export function readPaths(sf, serves, unwrap, enclosingName) {
     // Find the end of the address first: the name of an address can be a constant with a text.
     const template = ts.isTemplateExpression(n) && n.parent.template !== n ? pieces(n, () => undefined) : undefined;
     if (template && beginsWithAddress(template)) {
-      const parts = afterAddress(template);
-      report(n, readPath(parts.map((part) => (typeof part === "string" ? part : constantText(part) ?? part)), true));
+      const read = (part) => (typeof part === "string" ? part : constantText(part) ?? part);
+      for (const path of new Set(afterAddress(template).flatMap(([rest, held]) => [...joinedPaths(rest.map(read), true, held)]))) report(n, path);
     } else if (addition(n) && !leftSpine.has(n)) {
       const parts = operands(n, unwrap, leftSpine);
-      if (beginsWithAddress(parts)) report(n, readPath(afterAddress(parts).flatMap(read), true));
+      if (!beginsWithAddress(parts)) return;
+      const read = (part) => (typeof part === "string" ? [part] : pieces(part, constantText));
+      for (const path of new Set(afterAddress(parts).flatMap(([rest, held]) => [...joinedPaths(rest.flatMap(read), true, held)]))) report(n, path);
     } else if (ts.isNewExpression(n) && ts.isIdentifier(unwrap(n.expression)) && unwrap(n.expression).text === "URL" &&
         savedAddress(n.arguments?.[1])) {
-      const arg = unwrap(n.arguments[0]);
-      report(n, readPath(operands(arg, unwrap, leftSpine).flatMap(read), false));
+      const parts = operands(unwrap(n.arguments[0]), unwrap, leftSpine);
+      for (const path of joinedPaths(parts.flatMap((e) => pieces(e, constantText)), false)) report(n, path);
     }
   });
   return findings;

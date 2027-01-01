@@ -14,7 +14,7 @@ const dispatch = `const dispatch = "${id}";`;
 const request = 'fetch("/api/chat");';
 const connector = { name: "@example-org/report-connector", cinatra: { kind: "connector" } };
 
-function fixture(code, { exports, serverEntry } = {}) {
+function fixture(code, { exports, serverEntry = "./src/index.ts" } = {}) {
   return {
     "package.json": JSON.stringify({
       ...connector, version: "0.1.0", license: "MIT", files: ["src/index.ts", "cinatra", "lib"], exports,
@@ -53,7 +53,7 @@ function listed(files) {
   return checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: new TextEncoder().encode(text) }))).findings;
 }
 
-const refusal = (rule, file) => ({ rule, file, detail: expect.any(String) });
+const refusal = (rule, file) => ({ rule, file, detail: expect.any(String), line: expect.any(Number) });
 
 for (const [name, check] of [["gate", gate], ["file list", listed]]) {
   it(`${name} refuses once per rule and accepts a longer path`, () => {

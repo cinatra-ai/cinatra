@@ -29,6 +29,20 @@ setTypeScriptParserLoader(() => createRequire(import.meta.url)("typescript"));
 // ---------------------------------------------------------------------------
 
 /**
+ * The agents whose caller always fills a hidden input, for `flow.hidden-input-not-supplied`:
+ * a copy of OAS_RUNTIME_014_EXEMPTIONS (scripts/extensions/platform-supplied-flow-inputs.mjs,
+ * which gives the reason of each). The check of an extension repository checks out this file
+ * and not that one; scripts/extensions/__tests__/agent-flow-written-rules.test.mjs fails when the
+ * two differ.
+ */
+export const HIDDEN_INPUTS_FILLED_BY_CALLERS = Object.freeze({
+  "@cinatra-ai/email-drafting-agent": Object.freeze(["campaignId", "confirmedRecipients"]),
+  "@cinatra-ai/email-follow-up-agent": Object.freeze(["campaignId"]),
+  "@cinatra-ai/email-test-delivery-agent": Object.freeze(["campaignId"]),
+  "@cinatra-ai/context-selection-agent": Object.freeze(["parentPackageName", "parentRunId", "slotId"]),
+});
+
+/**
  * Deny-by-default source rules (cinatra#981 node:fs ban, cinatra#982
  * process.env ban). Each entry is `"<packageName>:<posix-relative-path>"` —
  * an explicit, auditable, single-place exception list rather than a
@@ -189,6 +203,20 @@ export function extractStringConst(sourceText, constName) {
   return m ? m[2] : null;
 }
 
+/**
+ * Extract a `export const NAME: Type = Object.freeze({ ... });` literal of names,
+ * strings and objects of the same. Null when it is absent or holds anything else.
+ */
+export function extractFrozenObjectConst(sourceText, constName) {
+  const m = sourceText.match(new RegExp(`export const ${constName}\\b[^=]*=\\s*Object\\.freeze\\((\\{[\\s\\S]*?\\})\\);`, "m"));
+  if (!m) return null;
+  try {
+    return JSON.parse(m[1].replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/g, '$1"$2":').replace(/,(\s*\})/g, "$1"));
+  } catch {
+    return null;
+  }
+}
+
 /** Extract a bare numeric `export const NAME = <int>;` literal. */
 export function extractNumberConst(sourceText, constName) {
   const re = new RegExp(`export const ${constName}\\s*=\\s*(\\d+)`, "m");
@@ -254,6 +282,8 @@ export function loadLiveRules(sdkRepoRoot) {
     accessConfigSrc,
     "CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION",
   );
+  const connectorAccessScopes = extractStringArrayConst(accessConfigSrc, "CONNECTOR_ACCESS_SCOPES");
+  const protectedConnectorSlugs = extractFrozenObjectConst(accessConfigSrc, "PROTECTED_CONNECTOR_SLUGS");
   // artifact-ui (cinatra#1621): DERIVED from live source — the slot enum + the
   // `ui` ABI version from the leaf's artifact-contract.ts, and the canonical SDK
   // ABI from `packages/sdk-extensions/package.json`'s `cinatra.sdkAbiVersion`.
@@ -348,6 +378,12 @@ export function loadLiveRules(sdkRepoRoot) {
   if (connectorAccessConfigFormatVersion === null) {
     return { ok: false, missing: [], derivationFailed: "CONNECTOR_ACCESS_CONFIG_FORMAT_VERSION" };
   }
+  if (!connectorAccessScopes || connectorAccessScopes.length === 0) {
+    return { ok: false, missing: [], derivationFailed: "CONNECTOR_ACCESS_SCOPES" };
+  }
+  if (!protectedConnectorSlugs) {
+    return { ok: false, missing: [], derivationFailed: "PROTECTED_CONNECTOR_SLUGS" };
+  }
   if (!artifactUiSlots || artifactUiSlots.length === 0) {
     return { ok: false, missing: [], derivationFailed: "ARTIFACT_UI_SLOTS" };
   }
@@ -413,6 +449,8 @@ export function loadLiveRules(sdkRepoRoot) {
     hostPortNames: new Set(hostPortNames),
     artifactAllowedCinatraKeys,
     connectorAccessConfigFormatVersion,
+    connectorAccessScopes,
+    protectedConnectorSlugs,
     artifactUiSlots: new Set(artifactUiSlots),
     artifactUiReservedSlots: new Set(artifactUiReservedSlots),
     artifactUiAbiVersion,
@@ -434,6 +472,7 @@ export function loadLiveRules(sdkRepoRoot) {
     llmSkillDeliveryTransports: new Set(llmSkillDeliveryTransports),
     sdkExtensionsExports: Object.keys(sdkExtensionsPkg.exports ?? {}),
     sdkUiExports: Object.keys(sdkUiPkg.exports ?? {}),
+    hiddenInputsFilledByCallers: HIDDEN_INPUTS_FILLED_BY_CALLERS,
   };
 }
 
@@ -468,7 +507,8 @@ export function loadLiveRules(sdkRepoRoot) {
 // that accepts `..`) and packs the bundled dependencies it names. The run is not
 // started, and the consumers fall back, when the manifest declares `workspaces`,
 // `bundleDependencies` or `bundledDependencies`, or names a `files`, `main` or
-// `bin` path with a `..` segment or a drive letter (`packlistRunRefusal`).
+// `bin` path with a `..` segment or a drive letter, or has a name or version that is no
+// plain part of a file name (`packlistRunRefusal`).
 // A run takes about a second; on a busy CI runner it can take ten or more, and
 // a timeout there is a failed check, so the limit only ends a run that hangs.
 export const PACKLIST_RUN_TIMEOUT_MS = 60_000;
@@ -489,6 +529,8 @@ export function packlistRunEnv(home) {
     npm_config_audit: "false",
     npm_config_fund: "false",
     npm_config_offline: "true",
+    // Corepack takes its own default npm, not one that the package folder names.
+    COREPACK_ENABLE_PROJECT_SPEC: "0",
   };
   if (process.platform === "win32") {
     env.TEMP = home;
@@ -497,6 +539,9 @@ export function packlistRunEnv(home) {
   }
   return env;
 }
+
+// npm names the archive `<name>-<version>.tgz`: a name with at most its scope before a "/", and a version without one.
+const isPlainPart = (value, scope) => value === undefined || (typeof value === "string" && !/[\\/]/.test(value.replace(scope, "")));
 
 // npm reads a leading "/" in these paths as the package root (npm-packlist
 // joins a `files` entry to the folder and writes `!/<main>`), so only a ".."
@@ -514,6 +559,7 @@ export function packlistRunRefusal(pkgDir) {
   if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) return "package.json is not an object";
   const declared = ["workspaces", "bundleDependencies", "bundledDependencies"].filter((k) => k in pkg);
   if (declared.length > 0) return `the dry run is not started for a package that declares ${declared.join(", ")}`;
+  if (!isPlainPart(pkg.name, /^@[^\\/]+\//) || !isPlainPart(pkg.version, "")) return "the dry run is not started for a package that has no plain name and version";
   const paths = [
     ...(Array.isArray(pkg.files) ? pkg.files : []),
     pkg.main,
@@ -545,6 +591,9 @@ function packedFiles(home, run) {
   return files;
 }
 
+/** Does package.json of the folder `pkgDir` declare a script `prepare`? The file was read before (`packlistRunRefusal`). */
+const declaresPrepare = (pkgDir) => JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")).scripts?.prepare !== undefined;
+
 /** @param {{ timeoutMs?: number }} [options] */
 export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } = {}) {
   let result;
@@ -566,6 +615,12 @@ export function resolvePacklist(pkgDir, { timeoutMs = PACKLIST_RUN_TIMEOUT_MS } 
         maxBuffer: PACKLIST_RUN_MAX_OUTPUT_BYTES,
         windowsHide: true,
       });
+    // The list of a package that declares `prepare` is made with npm 11 or newer. Both runs start in
+    // the package folder, because a version manager can choose npm by the folder.
+    if (declaresPrepare(pkgDir)) {
+      const version = run("npm", ["--version", "--location=global"], pkgDir).trim();
+      if (!(Number.parseInt(version, 10) >= 11)) throw new Error(`the list of this package needs npm 11 or newer, not ${version}`);
+    }
     run("npm", [...PACKLIST_RUN_ARGS, `--pack-destination=${home}`], pkgDir);
     result = { files: packedFiles(home, run), error: null };
   } catch (err) {

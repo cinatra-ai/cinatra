@@ -35,6 +35,8 @@ Two axes apply, in order:
    three sources: implicit owned + explicit `project_access` rows +
    back-compat `project_co_owners`. Merged via `max-not-last-wins` so a
    more-permissive grant cannot be silently demoted.
+   `projects_get` also asks for the grant of the project page
+   (`actorHoldsProjectGrant`), in the organization of the call.
 
 Sealed-room read filtering and the substrate exclusion list live at the
 data layer, not the resolver — see `https://docs.cinatra.ai/references/platform/project-scoping/` for the
@@ -88,6 +90,12 @@ bindings are exposed only through the `project_agent_template_bindings_*` MCP
 primitives (create / update / delete / list) below — the dedicated
 `/projects/[projectId]/agents` route that used to manage them was removed in
 the #707 projects-detail cleanup, but the kernel primitives are unchanged.
+
+Create and update follow the access setting of the agent as well as the write
+role in the project: `assertMayBindAgent` (`@cinatra-ai/agents/agent-start-access`)
+admits a person who may start the agent themselves, and a platform administrator.
+A refusal reads as for an agent that does not exist. Delete asks for the project
+role only.
 
 ## Co-owners (legacy compatibility)
 

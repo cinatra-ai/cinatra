@@ -63,7 +63,7 @@ describe("PromptField §I primary variant (#2865)", () => {
     expect(container?.[2]).toBe(
       "rounded-control border border-line bg-surface-strong shadow-sm focus-within:border-border focus-within:shadow-md",
     );
-    expect(SOURCE).toContain("aria-label={pending ? stopAriaLabel : submitAriaLabel}");
+    expect(SOURCE).toContain("aria-label={stops ? stopAriaLabel : submitAriaLabel}");
   });
 
   it("keeps the retro look of the promoted field: the 8px corner, the strong edge, the raised ground, the shadow", () => {

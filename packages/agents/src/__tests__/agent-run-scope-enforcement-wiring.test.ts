@@ -504,7 +504,8 @@ const GUARDED_SEAMS = [
 
 describe.each([
   ["interactive: Run button / chip release", "packages/agents/src/run-actions.ts"],
-  ["interactive: registry run action", "packages/agents/src/actions.ts"],
+  // The registry run action starts its run through the coordinator: "launches through the coordinator" below.
+  ["the coordinator, which starts the registry run action's run", "packages/agents/src/lifecycle-coordinator.ts"],
   ["MCP/chat: agent_run handler", "packages/agents/src/mcp/handlers.ts"],
   ["MCP: published-agent-as-tool", "packages/agents/src/mcp/agent-tools-registry.ts"],
   ["A2A: public executor mount", "src/lib/a2a-server.ts"],
@@ -522,6 +523,27 @@ describe.each([
     expect(src).not.toMatch(/"AGENT_BUILDER_EXECUTION"/);
     // No path may write agent_runs.status directly.
     expect(src).not.toMatch(/update\(agentRuns\)/);
+  });
+});
+
+describe("enumerated path — interactive: registry run action", () => {
+  it("launches through the coordinator, and creates or dispatches no run itself", () => {
+    const src = read("packages/agents/src/actions.ts");
+    const action = src.slice(at(src, "export async function runFromRegistry("), at(src, "// PART 1"));
+    expect(action).toContain("await launchAgentRun({");
+    for (const seam of GUARDED_SEAMS) expect(action).not.toContain(`${seam}(`);
+    expect(action).not.toMatch(/BACKGROUND_JOB_NAMES\.AGENT_BUILDER_EXECUTION/);
+    expect(action).not.toMatch(/"AGENT_BUILDER_EXECUTION"/);
+    expect(action).not.toMatch(/update\(agentRuns\)/);
+  });
+});
+
+describe("the file of the registry run action", () => {
+  it("imports no function that starts, queues or moves a run without using it", () => {
+    const code = read("packages/agents/src/actions.ts").replace(/^\s*\/\/.*$/gm, "");
+    for (const name of GUARDED_SEAMS) {
+      expect(code.match(new RegExp(`\\b${name}\\b`, "g")) ?? [], name).not.toHaveLength(1);
+    }
   });
 });
 

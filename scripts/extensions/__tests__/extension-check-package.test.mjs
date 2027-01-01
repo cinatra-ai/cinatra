@@ -37,7 +37,7 @@ const connector = {
     version: "0.1.0",
     license: "MIT",
     files: ["src", "cinatra", "logo.svg"],
-    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", logo: "./logo.svg" },
+    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", serverEntry: "./src/index.ts", logo: "./logo.svg" },
   }),
   "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
   "src/index.ts": "export const made = 1;\n",
@@ -74,7 +74,11 @@ function forbiddenLoads(rel, code) {
   // `node:crypto` only for the digest of the rules.
   if (rel === join("src", "version.mjs")) allowed.add("node:crypto").add("node:util/types");
   if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
-  if (rel === join("src", "submission-rules.mjs")) allowed.add("node:util/types");
+  if (rel === join("src", "submission-rules.mjs")) for (const name of ["node:util/types", "@secretlint/core", "@secretlint/core/builtin"]) allowed.add(name);
+  // A run is a worker thread of its own, so that the time limit ends whatever it does.
+  if (rel === join("src", "run-supervisor.mjs")) allowed.add("node:worker_threads");
+  if (rel === join("src", "run-worker.mjs")) allowed.add("node:worker_threads");
+  if (rel === join("src", "run-supervisor.mjs")) allowed.add("node:util/types");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];
@@ -87,7 +91,8 @@ function forbiddenLoads(rel, code) {
     }
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const from = node.moduleSpecifier;
-      if (from && resolve(PACKAGE_DIR, dirname(rel), from.text) === join(PACKAGE_DIR, "src", "read-tarball.mjs")) refuse(node);
+      // The reader stays apart from the rules; only a run reads a tarball and then checks it.
+      if (from && rel !== join("src", "run-findings.mjs") && resolve(PACKAGE_DIR, dirname(rel), from.text) === join(PACKAGE_DIR, "src", "read-tarball.mjs")) refuse(node);
       if (from && !inside(from.text) && !allowed.has(from.text)) refuse(node);
       // Of `node:module` only `createRequire`, under its own name.
       if (from?.text === "node:module" && !/^import \{ createRequire \} from "node:module";$/.test(node.getText(sf))) refuse(node);
@@ -190,9 +195,9 @@ describe("the extension check package stands alone", () => {
     expect(forbiddenLoads("src/x.mjs", code)).toEqual([]);
   });
 
-  it("pins both parsers to the exact versions core installs", () => {
+  it("pins the parsers and the detector to the exact versions core installs", () => {
     const names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies });
-    expect(names.sort()).toEqual(["tar", "typescript"]);
+    expect(names.sort()).toEqual(["@secretlint/core", "tar", "typescript"]);
     for (const name of names) {
       const installed = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", name, "package.json"), "utf8")).version;
       expect(manifest.dependencies[name]).toBe(installed);
@@ -206,6 +211,8 @@ describe("the extension check package stands alone", () => {
     for (const [name, value] of Object.entries(written)) expect(value, name).toEqual(live[name]);
     const rules = readFileSync(join(PACKAGE_DIR, "src", "conformance-rules.mjs"), "utf8");
     for (const [, name] of rules.matchAll(/\brules\??\.([A-Za-z]+)/g)) {
+      // A record of the application, which the caller gives; without it the rule takes none.
+      if (name === "hiddenInputsFilledByCallers") continue;
       expect(Object.keys(written), name).toContain(name);
     }
   });
@@ -337,19 +344,20 @@ describe("the entry checks a package that has no folder", () => {
     expect(check).toThrow("package.json is not a JSON object");
   });
 
+  // red-first-pin: checks cinatra when it is missing with and without an accepted kind
   const missing = ["manifest.missing"];
   const unknown = ["manifest.kind-missing-or-unknown"];
-  const noConfig = ["manifest.connector-missing-access-config"];
+  const bare = ["manifest.connector-missing-access-config", "manifest.connector-start-file-missing"];
   it.each([
     ["missing", undefined, missing, missing],
     ["null", null, missing, missing],
     ["a list", [], [...unknown, ...missing], missing],
     ["text", "connector", missing, missing],
     ["a number", 7, missing, missing],
-    ["an object without a kind", { sdkAbiRange: "^2" }, unknown, noConfig],
-    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], noConfig],
+    ["an object without a kind", { sdkAbiRange: "^2" }, unknown, bare],
+    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, ["manifest.skill-not-in-package"], bare],
   ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
-    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", license: "MIT", cinatra }), "README.md": readme });
+    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", version: "0.1.0", license: "MIT", cinatra }), "README.md": readme });
     expect(rulesOf(checkExtensionFiles(files))).toEqual(original);
     expect(rulesOf(checkExtensionFiles(files, { expectedKind: "connector" }))).toEqual(accepted);
   });

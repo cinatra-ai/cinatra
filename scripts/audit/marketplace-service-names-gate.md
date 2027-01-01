@@ -17,8 +17,9 @@ node scripts/audit/marketplace-service-names-gate.mjs   # exit 0 clean, 1 findin
 
 ## What it reads
 
-Three places of `packages/marketplace-mcp-client`, as they are written. It asks
+Three places of `packages/marketplace-mcp-client`, as they are written. For these it asks
 for no type. The only name it looks up is the input type of a function, in one file.
+What the package gives core is read in a fourth way, at the end of this section.
 
 1. The names of the members in the body of `interface MarketplaceMcpClient` in
    `src/client.ts`.
@@ -72,12 +73,36 @@ And it reads which files import from a file with such a use:
    name counts for the file that TypeScript answers with the options of `tsconfig.json`,
    once with its `paths` and once without them; when the two answers differ, it counts for
    both. Where a package gives one file for types and one for the run, the answer is the one
-   for the run. An import of types only (`import type`, or each name with `type`) is none.
+   for the run. Where it gives one for `import` and one for `require`, the answer is the one
+   for the word that is written: `require` in `require("…")` and `import x = require("…")`,
+   `import` in all other forms. An import of types only (`import type`, or each name with `type`) is none.
 
-`importers` lists them: each file, the issue that removes it, and the files it imports from.
-Only the fact of the import counts, not which name is imported or what is done with it. An
-import that is not recorded fails, and so does a recorded one that is gone, also when only the
-use in the other file is gone. Against the base branch the list can only shrink.
+`importers` lists them: each file, the issue that removes it, and under `imports` each file it
+imports from with the names it takes from there, as that file gives them:
+
+- `import { a, b as c }` and `export { a, b as c } from` take `a` and `b`; a name with `type`
+  before it is none;
+- `import x` takes `default`;
+- `import * as x`, `export *`, `import("…")`, `require("…")` and `import x = require("…")` take
+  all of it, recorded as `*`, whatever is read from it afterwards;
+- `import "…"` takes none, and its list is empty.
+
+An import that is not recorded fails, and so does one more name of a recorded import, whatever
+the name stands for. A recorded import or name that is gone fails too, also when only the use in
+the other file is gone. Against the base branch the list can only shrink, in its files and in
+the names.
+
+And it reads what the client package gives core:
+
+6. The names that core can import at run time from the package. The check opens the one file
+   that each entry in the `exports` of its `package.json` names, and reads the names written out
+   there: a declaration with `export` (a constant, also one taken apart, a function, a class, an
+   enum, a namespace), `export { X }`, `export { X } from …`, `export default` and `export =`.
+   It opens no other file. An interface, a type, and a name declared, imported or exported only
+   as a type do not count. A name from another file counts unless `type` stands there.
+
+`exports` lists them: each entry with its names, and for each name the reason core needs it. A
+name that is not recorded fails, and so does a recorded one that is gone.
 
 ## What it refuses
 
@@ -100,6 +125,14 @@ use in the other file is gone. Against the base branch the list can only shrink.
 - An input interface that a function names and that extends another type or has a
   field without a written name, and such a field written in place.
 
+- `exports` of the package that do not name one file for each entry.
+- An entry that names no file, a folder for example, a file with another ending than those of an
+  ES module in TypeScript or JavaScript (so also `.json`, `.css`, `.cjs`, `.cts`), or a file that
+  cannot be parsed.
+- Every `export * from` and `export * as X from` in the file of an entry, whatever it points to:
+  its names stand in another file. Name the exports one by one. `export type * from` gives no
+  name at run time and passes.
+
 The input fields are compared with the record when every name can be read. Until
 then the check fails, and names only what it cannot read and the functions and
 services that differ.
@@ -121,6 +154,9 @@ for themselves.
   approval? Then it belongs on the marketplace. Otherwise record it with what it
   says under `fields` of its function in `stays`; a note to the reviewer is such a
   field. A function in `leaving` gets no new field.
+- **A new export of the package.** Does it set a price, describe a product or decide an
+  approval? Then it belongs on the marketplace. Otherwise record it under `exports` with the
+  reason core needs it. A person reads the reason in the review.
 - **A recorded name is gone.** Remove its entry.
 - **A new use of a function in `leaving`.** Take it out: the page or the call belongs on
   the marketplace. It is never recorded, also when it only moves to another file.
@@ -128,8 +164,9 @@ for themselves.
 - **A new import from a file with a use.** Take it out when it is for the function that has
   to leave. When the file needs something else from there, move that into a file without such
   a use, and import it from there. For types write `import type`. It is never recorded,
-  also when the importing file only gets another name.
-- **A recorded import is gone.** Remove it under `importers`.
+  also when the importing file only gets another name. So it is with one more name that a
+  recorded file takes, also when the name is only changed.
+- **A recorded import or name is gone.** Remove it under `importers`.
 - **A name cannot be read.** Write it out as the message says.
 
 ## What it does not read
@@ -147,12 +184,11 @@ for themselves.
 - Whether what the record says of a field is true: a person reads it in the review.
 - The answers of the marketplace.
 - Which files and pages of core use a function in `stays`.
-- What a file does with an import from a file with a use, and which name it takes: a recorded
-  file can use more of the same file.
+- What a file does with a name it takes from a file with a use, and whether that name reaches
+  the function that has to leave.
+- Which names are read from an import that takes all of the file.
 - A page that reaches a use over more than one file: one that draws a recorded button, or
   imports from a file that gives the function on, such as the index file of a package.
-- Whether an import is written with `import` or with `require`: a package that gives a
-  different file for each counts for the one of `import`.
 - An import whose path is put together, or that goes through another function than
   `import` and `require`.
 - A function in `leaving` whose name is put together at run time.
@@ -161,8 +197,13 @@ for themselves.
   not refused either. A value is also the function handed to another function
   or a constructor, or returned by a function, whose answer is then used.
 - A private member of that name (`#callMarketplaceTool`).
-- What the package exports, its other files, and requests that do not go through
-  `callMarketplaceTool`: the public catalog, or a direct `callTool`.
+- What an exported function outside the interface takes and does: the fields of its input, and
+  a request it sends without `callMarketplaceTool`, such as the ones for the public catalog. Its
+  name is recorded.
+- What the methods of an exported class or the members of an exported object do.
+- A file of the package that core imports by its path instead of by the name of the package,
+  and one that only `paths` of `tsconfig.json` names.
+- A direct `callTool` in the client package.
 - Another interface with functions of the client, and one that is declared inside a
   module augmentation.
 - The type under which a client is passed on.

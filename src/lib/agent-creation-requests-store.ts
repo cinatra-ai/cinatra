@@ -7,6 +7,8 @@ import {
   ensurePostgresSchema,
   postgresSchema,
 } from "@/lib/database";
+import { getPooledDb } from "@/lib/db/pooled";
+import { writeSubmission, type SubmissionLimitRefusal } from "@/lib/extension-submission-limits";
 
 // ---------------------------------------------------------------------------
 // agent_creation_request store.
@@ -168,7 +170,8 @@ function rowToRecord(row: Row): AgentCreationRequestRow {
   };
 }
 
-export function createAgentCreationRequest(input: {
+/** Store a new proposal, counted in the same transaction (cinatra#8895): the limit when one is reached, and nothing is written. */
+export async function createAgentCreationRequest(input: {
   orgId: string;
   authorId: string;
   packageSlug: string;
@@ -177,34 +180,33 @@ export function createAgentCreationRequest(input: {
   proposalSnapshot: AgentCreationRequestSnapshot;
   reviewReport?: unknown;
   resolvedApproverIds?: string[];
-}): AgentCreationRequestRow {
+}): Promise<AgentCreationRequestRow | SubmissionLimitRefusal> {
   ensurePostgresSchema();
   const schema = q();
   const id = randomUUID();
   const snapshotHash = computeSnapshotHash(input.proposalSnapshot);
-  runPostgresQueriesSync({
-    connectionString: conn(),
-    queries: [
-      {
-        text: `INSERT INTO "${schema}"."agent_creation_request" (
+  const refused = await writeSubmission(input, async (tx) => {
+    await tx.query(
+      `INSERT INTO "${schema}"."agent_creation_request" (
   id, org_id, author_id, package_slug, package_name, package_version,
   status, proposal_snapshot, review_report, snapshot_hash, resolved_approver_ids
 ) VALUES ($1, $2, $3, $4, $5, $6, 'proposed', $7, $8, $9, $10)`,
-        values: [
-          id,
-          input.orgId,
-          input.authorId,
-          input.packageSlug,
-          input.packageName,
-          input.packageVersion,
-          JSON.stringify(input.proposalSnapshot),
-          input.reviewReport ? JSON.stringify(input.reviewReport) : null,
-          snapshotHash,
-          input.resolvedApproverIds ? JSON.stringify(input.resolvedApproverIds) : null,
-        ],
-      },
-    ],
+      [
+        id,
+        input.orgId,
+        input.authorId,
+        input.packageSlug,
+        input.packageName,
+        input.packageVersion,
+        JSON.stringify(input.proposalSnapshot),
+        input.reviewReport ? JSON.stringify(input.reviewReport) : null,
+        snapshotHash,
+        input.resolvedApproverIds ? JSON.stringify(input.resolvedApproverIds) : null,
+      ],
+    );
+    return null;
   });
+  if (refused) return refused;
   return readAgentCreationRequestById(id, input.orgId)!;
 }
 
@@ -245,29 +247,28 @@ export function listAgentCreationRequests(input: {
     values.push(input.authorId);
     where.push(`author_id = $${values.length}`);
   }
-  const limit = input.limit ?? 200;
-  values.push(limit);
-  const limitParam = `$${values.length}`;
-  const [res] = runPostgresQueriesSync({
-    connectionString: conn(),
-    queries: [
-      {
-        text: `SELECT * FROM "${schema}"."agent_creation_request"
-WHERE ${where.join(" AND ")}
-ORDER BY created_at DESC
-LIMIT ${limitParam}`,
-        values,
-      },
-    ],
-  });
+  const table = `"${schema}"."agent_creation_request"`;
+  const wanted = where.join(" AND ");
+  // A named limit cuts the whole list. Without one, only the decided requests are cut, at the
+  // newest 200: more open ones than that can wait where no limit on submissions is set (cinatra#8895).
+  values.push(input.limit ?? 200);
+  const newest = `ORDER BY created_at DESC LIMIT $${values.length}`;
+  const text =
+    input.limit !== undefined
+      ? `SELECT * FROM ${table} WHERE ${wanted} ${newest}`
+      : `SELECT * FROM ${table} WHERE ${wanted} AND (status = 'proposed'
+  OR id IN (SELECT id FROM ${table} WHERE ${wanted} AND status <> 'proposed' ${newest}))
+ORDER BY created_at DESC`;
+  const [res] = runPostgresQueriesSync({ connectionString: conn(), queries: [{ text, values }] });
   return ((res?.rows ?? []) as Row[]).map(rowToRecord);
 }
 
 /** Author-edit a rejected request — re-snapshot, re-hash, transition back to
  *  proposed (reopenable). Allowed only when current status is `rejected`. The
  *  UPDATE names what the edit replaces, `basedOn`: it lands only when the row
- *  is rejected and still holds that snapshot and that review report. */
-export function editRejectedRequest(input: {
+ *  is rejected and still holds that snapshot and that review report. It is
+ *  counted in the same transaction (cinatra#8895): the limit when one is reached. */
+export async function editRejectedRequest(input: {
   id: string;
   orgId: string;
   authorId: string;
@@ -276,7 +277,7 @@ export function editRejectedRequest(input: {
   newSnapshot: AgentCreationRequestSnapshot;
   newReviewReport?: unknown;
   packageVersion?: string;
-}): AgentCreationRequestRow {
+}): Promise<AgentCreationRequestRow | SubmissionLimitRefusal> {
   const cur = readAgentCreationRequestById(input.id, input.orgId);
   if (!cur) throw new AgentCreationRequestNotFoundError(input.id);
   // The edit read a rejected request, so another status means that it changed since.
@@ -293,11 +294,9 @@ export function editRejectedRequest(input: {
   ensurePostgresSchema();
   const schema = q();
   const newHash = computeSnapshotHash(input.newSnapshot);
-  const [updated] = runPostgresQueriesSync({
-    connectionString: conn(),
-    queries: [
-      {
-        text: `UPDATE "${schema}"."agent_creation_request"
+  const answer = await writeSubmission(input, async (tx) => {
+    const { rows } = await tx.query(
+      `UPDATE "${schema}"."agent_creation_request"
 SET proposal_snapshot = $3,
     review_report = $4,
     snapshot_hash = $5,
@@ -310,23 +309,25 @@ SET proposal_snapshot = $3,
     publish_result = NULL,
     updated_at = now()
 WHERE id = $1 AND org_id = $2
-  AND status = 'rejected' AND snapshot_hash = $7 AND review_report IS NOT DISTINCT FROM $8::jsonb`,
-        values: [
-          input.id,
-          input.orgId,
-          JSON.stringify(input.newSnapshot),
-          input.newReviewReport ? JSON.stringify(input.newReviewReport) : null,
-          newHash,
-          input.packageVersion ?? null,
-          input.basedOn.snapshotHash,
-          input.basedOn.reviewReport ? JSON.stringify(input.basedOn.reviewReport) : null,
-        ],
-      },
-    ],
+  AND status = 'rejected' AND snapshot_hash = $7 AND review_report IS NOT DISTINCT FROM $8::jsonb
+RETURNING id`,
+      [
+        input.id,
+        input.orgId,
+        JSON.stringify(input.newSnapshot),
+        input.newReviewReport ? JSON.stringify(input.newReviewReport) : null,
+        newHash,
+        input.packageVersion ?? null,
+        input.basedOn.snapshotHash,
+        input.basedOn.reviewReport ? JSON.stringify(input.basedOn.reviewReport) : null,
+      ],
+    );
+    return rows.length === 1;
   });
+  if (typeof answer === "object") return answer;
   const now = readAgentCreationRequestById(input.id, input.orgId);
   if (!now) throw new AgentCreationRequestNotFoundError(input.id);
-  if ((updated?.rowCount ?? 0) === 1) return now;
+  if (answer) return now;
   throw changed(now.status);
 }
 
@@ -425,34 +426,24 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`
  *  (decision + claimedAt): a stalled cycle-1 notifier that resumes after an
  *  author edit + re-decision finds a DIFFERENT claim on the row and no-ops —
  *  it can never make the new cycle look delivered. */
-export function markAgentCreationRequestNotificationSent(input: {
+export async function markAgentCreationRequestNotificationSent(input: {
   id: string;
   orgId: string;
   decision: "approved" | "rejected";
   claimedAt: string;
-}): void {
+}): Promise<void> {
   ensurePostgresSchema();
-  const schema = q();
-  runPostgresQueriesSync({
-    connectionString: conn(),
-    queries: [
-      {
-        text: `UPDATE "${schema}"."agent_creation_request"
+  // Not over the blocking bridge: an edit of this process can hold the row while it is
+  // written, and its commit needs the process. This statement waits for the edit alone.
+  await getPooledDb({ name: "agent-creation-requests-store" }).query(
+    `UPDATE "${q()}"."agent_creation_request"
 SET notification_state = notification_state || $3::jsonb, updated_at = now()
 WHERE id = $1 AND org_id = $2
   AND notification_state IS NOT NULL
   AND notification_state->>'decision' = $4
   AND notification_state->>'claimedAt' = $5`,
-        values: [
-          input.id,
-          input.orgId,
-          JSON.stringify({ sentAt: new Date().toISOString() }),
-          input.decision,
-          input.claimedAt,
-        ],
-      },
-    ],
-  });
+    [input.id, input.orgId, JSON.stringify({ sentAt: new Date().toISOString() }), input.decision, input.claimedAt],
+  );
 }
 
 /** Promote approved → published after the gated publish has materialized the
@@ -515,15 +506,16 @@ WHERE id = $1 AND org_id = $2 AND snapshot_hash = $3 AND status IN ('proposed', 
   return (res?.rowCount ?? 0) === 1;
 }
 
-export function countPendingAgentCreationRequests(orgId: string): number {
+/** How many agent requests of the organization wait for a decision: those of one author, or of everyone but one. */
+export function countPendingAgentCreationRequests(orgId: string, author: { is: string } | { isNot: string }): number {
   ensurePostgresSchema();
   const schema = q();
   const [res] = runPostgresQueriesSync({
     connectionString: conn(),
     queries: [
       {
-        text: `SELECT COUNT(*)::int AS count FROM "${schema}"."agent_creation_request" WHERE org_id = $1 AND status = 'proposed'`,
-        values: [orgId],
+        text: `SELECT COUNT(*)::int AS count FROM "${schema}"."agent_creation_request" WHERE org_id = $1 AND status = 'proposed' AND author_id ${"is" in author ? "=" : "<>"} $2`,
+        values: [orgId, "is" in author ? author.is : author.isNot],
       },
     ],
   });

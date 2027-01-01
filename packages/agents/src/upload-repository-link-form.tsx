@@ -42,11 +42,11 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Input } from "@/components/ui/input";
 import { toast } from "@/lib/cinatra-toast";
 
+import type { SuppliedPackagePreview } from "./supplied-install-actions";
 import {
   installSuppliedRepositoryAction,
   previewSuppliedRepositoryAction,
-  type SuppliedPackagePreview,
-} from "./supplied-install-actions";
+} from "./supplied-install-server-actions";
 import {
   UploadConsentBlock,
   UploadInstallScopePanel,

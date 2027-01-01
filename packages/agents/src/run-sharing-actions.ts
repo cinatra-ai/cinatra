@@ -14,7 +14,7 @@ import {
   readRunCoOwners,
   addRunCoOwner as addRunCoOwnerStore,
   removeRunCoOwner as removeRunCoOwnerStore,
-  clearRunRunBy as clearRunRunByStore,
+  removeRunStarter,
 } from "./store";
 import { resolveEffectivePolicy } from "./auth-policy";
 import type { AgentAuthPolicy } from "./auth-policy-types";
@@ -320,6 +320,5 @@ export async function removeRunOwner(
     return { ok: false, error: "last_owner" };
   }
 
-  await clearRunRunByStore(runId);
-  return { ok: true };
+  return removeRunStarter(runId, userId);
 }

@@ -25,10 +25,10 @@ import "server-only";
 // about whether they may still act on it; that is re-resolved on every call and
 // again at Confirm.
 //
-// ABSENT SWALLOWS EVERYTHING, exactly as S1's resolver does. A malformed ref, a
-// proposal minted for someone else, a template that has since vanished, a store
-// that threw — all answer `absent`, and an `absent` card draws no DOM at all,
-// so the surface cannot be used to probe what exists.
+// A malformed ref, a proposal minted for someone else, a template that has since
+// vanished — all answer `absent`, and an `absent` card draws no DOM at all, so
+// the surface cannot be used to probe what exists. A store that threw is no
+// answer: it reaches the route, so an open card stays (cinatra#6981).
 // ---------------------------------------------------------------------------
 
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
@@ -174,7 +174,7 @@ export const ABSENT_PROPOSAL_CARD: TriggerScheduleProposalCard = {
 };
 
 /**
- * Resolve one proposal card for one reader. NEVER throws.
+ * Resolve one proposal card for one reader. Throws only when a read fails.
  *
  * The reader's identity comes from the CALLER's live session, never from the
  * ref: the token is bound to a (user, org) pair, and this call answers `absent`
@@ -493,9 +493,10 @@ export async function resolveTriggerScheduleProposalCard(params: {
       firedOnce: resolved.firedOnce,
       durationCopy: resolved.durationCopy,
     };
-  } catch {
-    // A store/transport failure must not become an existence signal either.
-    return ABSENT_PROPOSAL_CARD;
+  } catch (err) {
+    // The route answers 503 with one text for every reader.
+    console.warn("[schedule-card] could not read a schedule card:", err);
+    throw err;
   }
 }
 

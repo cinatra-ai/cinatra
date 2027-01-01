@@ -23,6 +23,13 @@ import {
 } from "@/lib/openai-partial-save-notice";
 
 export const SETUP_ERROR_MESSAGES = {
+  // The Secrets step: its provider tried the entered values at the service and stored none of them.
+  "connection-service-key-refused":
+    "The connection service did not accept this secret key. Nothing was changed. Check the key, then try again.",
+  "connection-service-unreachable":
+    "The connection service could not be reached. Nothing was changed. Check that it is running and that the server URL is right, then try again.",
+  "connection-service-failed":
+    "The connection service answered with an error. Nothing was changed. Check the server URL and the logs of the service, then try again.",
   // S6 (cinatra#2093) AI step: the provider choice + the readiness saga.
   // The saga's ACTIONABLE detail (and its fix-forward prompt) is rendered
   // inline on the step from the stored failure record — never carried in the

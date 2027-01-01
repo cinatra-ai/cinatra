@@ -101,8 +101,8 @@ import "@/lib/register-crm-providers";
 import "@/lib/register-pm-providers";
 import "@/lib/register-pm-work-store-providers";
 
-// Publish the host-side blog ROUTING services (`@cinatra-ai/host:blog-routing`)
-// and keep the SDK blog-connector slot bound; the facade self-configures at serverEntry.
+// Publish the empty `@cinatra-ai/host:blog-routing` service the pinned blog
+// connector asks for and keep the SDK blog-connector slot bound (cinatra#4864).
 import "@/lib/register-blog-providers";
 import "@/lib/register-run-wait-notifier"; // run human-wait seam (cinatra #1559 / E9); worker path in background-jobs.ts
 import "@/lib/connector-readiness.server"; // probes for the release job and the schedule card, which load no connector page

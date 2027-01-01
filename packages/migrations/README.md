@@ -29,8 +29,12 @@ host and the CLI depend on.
 - `extensionMigrationNamespace(packageName)` — the ledger namespace for an extension.
 - `validateNamespacedMigrationsDir(...)` / `validateCoreMigrationsDir(dirAbs)` —
   the filename/sequence preflight contract.
+- `migrationsFolderOf(raw)` — the folder that an extension's `cinatra.migrationsDir` names.
 - Plus the migration-contract constants and assertion helpers
   (`CORE_MIGRATIONS_DIR`, `CORE_MIGRATION_NAMESPACE`, `assertDownTargetsInNamespace`, …).
+
+The names themselves are read in `src/migration-files.mjs`. The extension check has the same
+file (`packages/extensions/check/src/migration-files.mjs`); a test compares the two.
 
 See `migrations/README.md` (repo root) for the migration-authoring convention.
 

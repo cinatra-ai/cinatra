@@ -61,7 +61,12 @@ vi.mock("../db", async () => {
     "@cinatra-ai/org-write-kernel/testing"
   );
   const tx = wrapTxWithOrgWriteKernel(
-    { update: dbMock.update, execute: async () => ({ rows: [] }) },
+    {
+      update: dbMock.update,
+      execute: async () => ({ rows: [] }),
+      // cinatra#6469: the write reads the run again under its lock; the run waits where the approval was read for.
+      select: () => ({ from: () => ({ where: () => ({ for: async () => [{ id: "locked-row", status: "pending_approval", a2aTaskId: null, pauseGeneration: 1 }] }) }) }),
+    },
     kernelAnswers,
   );
   return {
@@ -83,7 +88,10 @@ const storeMock = vi.hoisted(() => ({
   readRunCoOwners: vi.fn(async () => []),
   writeHitlPrompt: vi.fn(async () => undefined),
 }));
-vi.mock("../store", () => storeMock);
+vi.mock("../store", () => ({
+  ...storeMock,
+  readAgentRunById: async (id: string) => { const run = await storeMock.readAgentRunById(id); return run && { pauseGeneration: 1, ...run }; },
+}));
 
 const authPolicyMock = vi.hoisted(() => ({
   enforceRunAccess: vi.fn<(...args: unknown[]) => Promise<void>>(),
@@ -97,7 +105,8 @@ vi.mock("../auth-policy", async (importOriginal) => {
   return { ...actual, enforceRunAccess: authPolicyMock.enforceRunAccess };
 });
 
-vi.mock("../wayflow-url", () => ({
+vi.mock("../wayflow-url", async (orig) => ({
+  ...(await orig<typeof import("../wayflow-url")>()),
   WAYFLOW_UNDICI_TIMEOUT_MS: 60_000,
   resolveWayflowUrl: vi.fn(() => "http://wayflow.test"),
   createWayflowFetch: vi.fn(() => globalThis.fetch),

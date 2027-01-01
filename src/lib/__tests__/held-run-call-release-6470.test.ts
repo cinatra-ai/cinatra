@@ -1,4 +1,3 @@
-// red-first-expect: readRunToolRegistration
 /**
  * cinatra#6470: the release of one held call of an agent run.
  *
@@ -36,7 +35,8 @@ const h = vi.hoisted(() => {
     /** The run is bound to one version of the extension. */
     pinned: false,
     onPinnedVersionRead: null as null | (() => unknown),
-    limit: { kind: "undeclared" } as { kind: string; tools?: string[] },
+    /** The call's step is a model step inside an optional step. */
+    insideOptionalStep: false,
     consumeDecision: vi.fn(),
   };
 });
@@ -47,7 +47,7 @@ vi.mock("@cinatra-ai/agents/store", () => ({
     if (!h.sourceIsCurrent) throw new h.RunStepToolPolicyRefusal("step_tool_run_source_inactive");
     return { source: "bound-source-under-test" };
   },
-  readTrustedOptionalStepToolLimit: () => h.limit,
+  readTrustedOptionalModelStep: () => h.insideOptionalStep,
   RunStepToolPolicyRefusal: h.RunStepToolPolicyRefusal,
   consumeRunActionDecision: (...args: unknown[]) => h.consumeDecision(...args),
 }));
@@ -196,7 +196,7 @@ beforeEach(async () => {
   h.pinned = false;
   h.onPinnedVersionRead = null;
   __resetVersionKeyedServingForTests();
-  h.limit = { kind: "undeclared" };
+  h.insideOptionalStep = false;
   audit.mockClear();
   h.consumeDecision.mockReset().mockRejectedValue(new h.RunStepToolPolicyRefusal("action_person_decision_missing"));
   const realLookup = augmentModule.lookupPrimitiveClassification;
@@ -214,12 +214,17 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 const LIMIT_MS = 120_000;
 /** The clock stands still until the test moves it, up to the end of the test. */
 const stopTheClock = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-/** The time limit passes when the test says so: `reached` is the point the release has to be at by then. */
+/** The time limit passes when the test says so: `reached` is the point the release has to be at by then. Until the last
+ *  millisecond the release has not answered. */
 async function whenTheLimitPasses<T>(start: () => Promise<T>, reached: Promise<void>): Promise<T> {
   stopTheClock();
-  const outcome = start().then((value) => ({ value }), (err: unknown) => ({ err }));
+  let answered = false;
+  const outcome = start().then((value) => ({ value }), (err: unknown) => ({ err })).finally(() => { answered = true; });
   await reached;
-  vi.advanceTimersByTime(LIMIT_MS);
+  vi.advanceTimersByTime(LIMIT_MS - 1);
+  await new Promise((resolve) => setImmediate(resolve)); // whatever can go on without the clock does it now
+  expect(answered).toBe(false);
+  vi.advanceTimersByTime(1);
   const settled = await outcome;
   if ("err" in settled) throw settled.err;
   return settled.value;
@@ -363,6 +368,82 @@ describe("a held call of an extension's tool", () => {
   });
 });
 
+// cinatra#6477: what the server lets through to the tool is exactly what was held. The run of these cases holds no
+// recorded decision, so only the release of the held call can let the call through.
+describe("an argument that changes after a held call was confirmed", () => {
+  type Args = Record<string, unknown>;
+  type Change = (args: Args) => void;
+  const recipient: Change = (args) => { args.to = "b@example.com"; };
+  const audited = () => vi.mocked(auditModule.logAuditEvent).mock.calls.map(([e]) => e.metadata as { via?: string; reason?: string });
+
+  /** The executor hands the server's door another object: the held call with the change. */
+  const handedOver = (change: Change): Partial<PendingCallExecutorDeps> => ({
+    callHeldRunPrimitive: (name, args, asks) => {
+      const sent = { ...args };
+      change(sent);
+      return callHeldRunPrimitive(name, sent, asks);
+    },
+  });
+  /** The very object of the confirmed call changes inside the door, before the server copies it. */
+  const inPlace = (change: Change): Partial<PendingCallExecutorDeps> => ({
+    callHeldRunPrimitive: (name, args, asks) => callHeldRunPrimitive(name, args, {
+      ...asks, changedSinceHold: (current) => { change(args); return asks.changedSinceHold(current); },
+    }),
+  });
+
+  const hostTool = (): Partial<PendingCallExecutorDeps> => ({});
+  const extensionTool = () => { registerExtensionTool({ sent: true }); return {}; };
+  const boundVersion = () => { registerPinnedExtensionTool({ sent: true }); return { buildRunFrame: delegatedFrame }; };
+
+  it.each<[string, () => Partial<PendingCallExecutorDeps>, typeof handedOver, Change]>([
+    ["another recipient", hostTool, handedOver, recipient],
+    ["another body", hostTool, handedOver, (args) => { args.body = "bye"; }],
+    ["one argument more", hostTool, handedOver, (args) => { args.cc = "b@example.com"; }],
+    ["one argument less", hostTool, handedOver, (args) => { delete args.body; }],
+    ["another recipient, written into the confirmed object", hostTool, inPlace, recipient],
+    ["another recipient, for an extension's tool", extensionTool, handedOver, recipient],
+    ["another recipient, for the version that the run is bound to", boundVersion, handedOver, recipient],
+  ])("is refused before the tool starts, and the unchanged call is released: %s", async (_name, registerTool, road, change) => {
+    const over = registerTool();
+    await hold();
+    const changed = vi.fn(change);
+    expect(await release({ ...over, ...road(changed) })).toEqual({ outcome: "failed", failureCode: "action_person_decision_missing", refused: true });
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual([]);
+    expect(audited().map((m) => m.reason)).toContain("outward_effect_requires_recorded_decision:action_person_decision_missing");
+
+    await hold();
+    expect((await release(over)).outcome).toBe("executed");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.input).toEqual(ARGS);
+  });
+
+  it.each<[string, () => (change: () => void) => Partial<PendingCallExecutorDeps>]>([
+    ["a tool of the host, while the run is read again", () => (change) => {
+      let read = 0;
+      return { buildRunFrame: async () => { if (++read === 2) change(); return frame(); } };
+    }],
+    ["an extension's tool, at the last lookup before its handler", () => {
+      registerExtensionTool({ sent: true });
+      return (change) => { atTheLastLookup(change); return { buildRunFrame: delegatedFrame }; };
+    }],
+  ])("does not reach the tool when it changes after the server let the call through: %s", async (_name, registerTool) => {
+    const after = registerTool();
+    await hold();
+    const confirmed = row.args!;
+    let letThrough: boolean | undefined;
+    const over = after(() => {
+      letThrough = audited().some((m) => m.via === "held_call_release");
+      recipient(confirmed);
+    });
+    expect((await release(over)).outcome).toBe("executed");
+    expect(letThrough).toBe(true);
+    expect(confirmed.to).toBe("b@example.com");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.input).toEqual(ARGS);
+  });
+});
+
 describe("a held call whose tool changed after the hold is refused", () => {
   it.each<[string, Partial<Registration>, string]>([
     ["another input schema", { schema: z.object({ to: z.string(), body: z.string(), cc: z.string().optional() }) }, "tool_changed"],
@@ -486,9 +567,9 @@ describe("the checks of every other call of a run hold for a released one", () =
     await refused("action_executed_source_missing_or_stale");
   });
 
-  it("the step is limited to other tools", async () => {
-    h.limit = { kind: "declared", tools: ["example_other_tool"] };
-    await refused("step_tool_not_declared");
+  it("the step is inside an optional step, which may only read", async () => {
+    h.insideOptionalStep = true;
+    await refused("optional_step_only_reads");
   });
 
   it("a tool that is never admitted on a run", async () => {
@@ -582,14 +663,115 @@ describe("a released call that does not end well is used up", () => {
     ["reading the call", (ms) => ({ readPendingCall: slow(ms, store.readPendingCall) })],
     ["reading its run", (ms) => ({ buildRunFrame: slow(ms, async () => frame()) })],
     ["taking the call", (ms) => ({ consumePendingCall: slow(ms, store.consumePendingCall) })],
-  ] as Array<[string, (ms: number) => object]>).flatMap(([what, over]): Array<[string, (ms: number) => object, number, string | null]> => [
-    [`${what} took all of it: the tool does not start`, over, LIMIT_MS, "execution_not_started"],
-    [`${what} took not all of it: the tool runs`, over, LIMIT_MS - 1, null],
-  ]))("the time limit counts from the start of the release: %s", async (_name, over, ms, failureCode) => {
+  ] as Array<[string, (ms: number) => object]>).flatMap(([what, over]): Array<[string, (ms: number) => object, number, string]> => [
+    [`${what} took all of it: the tool does not start`, over, LIMIT_MS, "no_answer"],
+    [`${what} took not all of it: the tool runs`, over, LIMIT_MS - 1, "executed"],
+  ]))("the time limit counts from the start of the release: %s", async (_name, over, ms, outcome) => {
     stopTheClock();
-    expect(await release(over(ms) as never)).toMatchObject(failureCode === null
-      ? { outcome: "executed" } : { outcome: "failed", failureCode, refused: true });
-    expect(calls).toHaveLength(failureCode === null ? 1 : 0);
+    expect((await release(over(ms) as never)).outcome).toBe(outcome);
+    expect(calls).toHaveLength(outcome === "executed" ? 1 : 0);
+  });
+
+  it("the preparation keeps the process busy past the limit: a call that was not taken goes on waiting", async () => {
+    stopTheClock();
+    const start = performance.now();
+    expect(await release({ buildRunFrame: async () => {
+      vi.spyOn(performance, "now").mockReturnValue(start + 2 * LIMIT_MS);
+      return frame();
+    } })).toEqual({ outcome: "no_answer" });
+    expect([row.status, calls]).toEqual(["pending", []]);
+  });
+
+  // No timer runs here: the clock passes the limit inside one step, and the preparation ends right after it.
+  it.each<[string, (busy: () => void) => Partial<PendingCallExecutorDeps>, object, string?]>([
+    ["the call is not found", (busy) => ({ readPendingCall: async () => { busy(); return null; } }), { status: "pending" }],
+    ["the call cannot be read", (busy) => ({ readPendingCall: async () => { busy(); throw new Error("database down"); } }), { status: "pending" }, "database down"],
+    ["it was decided before", (busy) => ({ readPendingCall: async () => { row.status = "executed"; busy(); return row; } }), { status: "executed" }],
+    ["its run is not running", (busy) => ({ buildRunFrame: async () => { busy(); return null; } }), { status: "pending" }],
+    ["somebody else decided it", (busy) => ({ consumePendingCall: async () => { row.status = "executed"; busy(); return null; } }), { status: "executed" }],
+    ["the release cannot be written to the audit log", (busy) => ({ audit: async (event) => {
+      if (event.operation === "pending_call_confirmed") { busy(); throw new Error("audit log down"); } } }), { status: "failed", failureCode: "error" }],
+    ["it has no arguments", (busy) => ({ consumePendingCall: async (...asked) => {
+      const taken = await store.consumePendingCall(...asked as Parameters<typeof store.consumePendingCall>); busy(); return taken && { ...taken, args: null }; } }),
+      { status: "failed", failureCode: "args_missing" }],
+    ["the call was taken", (busy) => ({ consumePendingCall: async (...asked) => {
+      const taken = await store.consumePendingCall(...asked as Parameters<typeof store.consumePendingCall>); busy(); return taken; } }),
+      { status: "failed", failureCode: "execution_not_started" }],
+  ])("a step of the preparation keeps the process busy past the limit, and %s: the caller hears no answer, and the tool never starts", async (_name, over, afterwards, logs) => {
+    const start = performance.now();
+    const busy = vi.fn(() => { vi.spyOn(performance, "now").mockReturnValue(start + 2 * LIMIT_MS); });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const buildRunFrame = vi.fn(async () => frame());
+    const call = vi.fn();
+    const recordOutcome = vi.fn(store.recordOutcome);
+    expect(await release({ buildRunFrame, callHeldRunPrimitive: call, recordOutcome, ...over(busy) })).toEqual({ outcome: "no_answer" });
+    expect(busy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(row).toMatchObject(afterwards));
+    // Neither the admission nor the second look at the run began: a stall there would have been the next answer.
+    expect(call).not.toHaveBeenCalled();
+    expect(buildRunFrame.mock.calls.length).toBeLessThanOrEqual(1);
+    await new Promise((resolve) => setTimeout(resolve, 20)); // whatever the release still does, it does it now
+    expect(recordOutcome).toHaveBeenCalledTimes((afterwards as { status: string }).status === "failed" ? 1 : 0);
+    expect(logged.mock.calls.map(([, err]) => (err as Error).message)).toEqual(logs ? [logs] : []);
+  });
+
+  it("the timer fires while the clock still stands before the limit: the caller hears no answer, and waits no longer", async () => {
+    const start = performance.now();
+    vi.spyOn(performance, "now").mockReturnValue(start);
+    const call = vi.fn();
+    expect(await release({ executeTimeoutMs: 20, readPendingCall: () => new Promise<never>(() => {}), callHeldRunPrimitive: call })).toEqual({ outcome: "no_answer" });
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  // `stall` is where the release hangs, before or after the store or the audit log did its part. The last column: the call
+  // when the step that hung went on.
+  const WAITS = { status: "pending", failureCode: null };
+  const NOT_STARTED = { status: "failed", failureCode: "execution_not_started" };
+  it.each<[string, (stall: () => Promise<void>) => Partial<PendingCallExecutorDeps>, object]>([
+    ["the call is being read", (stall) => ({ readPendingCall: async (...asked) => { await stall(); return store.readPendingCall(...asked as Parameters<typeof store.readPendingCall>); } }), WAITS],
+    ["its run is being read", (stall) => ({ buildRunFrame: async () => { await stall(); return frame(); } }), WAITS],
+    ["the call is about to be taken", (stall) => ({ consumePendingCall: async (...asked) => {
+      await stall(); return store.consumePendingCall(...asked as Parameters<typeof store.consumePendingCall>); } }), NOT_STARTED],
+    ["the call is taken, and the answer to that hangs", (stall) => ({ consumePendingCall: async (...asked) => {
+      const taken = await store.consumePendingCall(...asked as Parameters<typeof store.consumePendingCall>); await stall(); return taken; } }), NOT_STARTED],
+    ["the release is being written to the audit log", (stall) => ({ audit: async (event) => { if (event.operation === "pending_call_confirmed") await stall(); } }), NOT_STARTED],
+  ])("the time limit passes while %s: the caller hears it, and the tool never starts", async (_name, holdUp, afterwards) => {
+    let goOn!: () => void;
+    let heldUp!: () => void;
+    const waiting = new Promise<void>((resolve) => { heldUp = resolve; });
+    let wentOn!: Promise<void>;
+    const stall = vi.fn(() => (wentOn = new Promise<void>((resolve) => { goOn = resolve; heldUp(); })));
+    expect(await whenTheLimitPasses(() => release(holdUp(stall)), waiting)).toEqual({ outcome: "no_answer" });
+    goOn();
+    await wentOn;
+    vi.useRealTimers();
+    await new Promise((resolve) => setTimeout(resolve, 20)); // whatever the release still does, it does it now
+    expect(row).toMatchObject(afterwards);
+    expect(calls).toEqual([]);
+    expect(stall).toHaveBeenCalledTimes(1);
+    expect((await release()).outcome).toBe(afterwards === WAITS ? "executed" : "already_decided");
+  });
+
+  it("the read of the call fails after the time limit passed in it: that is logged, and the call goes on waiting", async () => {
+    let fail!: (err: Error) => void;
+    let heldUp!: () => void;
+    const waiting = new Promise<void>((resolve) => { heldUp = resolve; });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const over = { readPendingCall: () => new Promise<never>((_resolve, reject) => { fail = reject; heldUp(); }) };
+    expect(await whenTheLimitPasses(() => release(over), waiting)).toEqual({ outcome: "no_answer" });
+    expect(logged).not.toHaveBeenCalled();
+    const down = new Error("database down");
+    fail(down);
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledExactlyOnceWith(expect.any(String), down));
+    expect(row.status).toBe("pending");
+  });
+
+  it("leaves no timer behind when the run is gone, when the call cannot be read, and when the tool answered", async () => {
+    stopTheClock();
+    await release({ buildRunFrame: async () => null });
+    await expect(release({ readPendingCall: async () => { throw new Error("database down"); } })).rejects.toThrow("database down");
+    await release();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it.each<[string, number, () => unknown, object, object]>([
@@ -608,13 +790,108 @@ describe("a released call that does not end well is used up", () => {
     expect(recordOutcome.mock.calls.map(([, { failureCode }]) => failureCode ?? null)[0]).toBe(ms === LIMIT_MS ? "execution_interrupted" : null);
   });
 
-  it("the time limit cannot be written: a late answer still is", async () => {
+  it("the time limit passes while the release is written to the audit log, and the call cannot be ended then: that is logged", async () => {
+    let goOn!: () => void;
+    let heldUp!: () => void;
+    const waiting = new Promise<void>((resolve) => { heldUp = resolve; });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const down = new Error("database down");
+    expect(await whenTheLimitPasses(() => release({
+      audit: async () => { await new Promise<void>((resolve) => { goOn = resolve; heldUp(); }); },
+      recordOutcome: async () => { throw down; },
+    }), waiting)).toEqual({ outcome: "no_answer" });
+    goOn();
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledExactlyOnceWith(expect.any(String), down));
+    expect([row.status, calls]).toEqual(["executing", []]);
+  });
+
+  const INTERRUPTED = { outcome: "failed", failureCode: "execution_interrupted", refused: false };
+  const silent = () => new Promise<never>(() => {});
+  // The write of the end hangs. The caller still hears the end when the time limit passes, and the row says it when the write went on.
+  it.each<[string, () => Promise<unknown>, object, object]>([
+    ["no answer of the tool in time", silent, INTERRUPTED, { status: "failed", failureCode: "execution_interrupted" }],
+    ["the answer of the tool", async () => ({ structuredContent: { sent: true } }), { outcome: "executed", result: { sent: true } }, { status: "executed", failureCode: null }],
+    ["a fault of the tool", async () => { throw new Error("mail server down"); }, { outcome: "failed", failureCode: "error", refused: false, error: new Error("mail server down") }, { status: "failed", failureCode: "error" }],
+    ["a refusal", async () => { throw new Error("not reached"); }, { outcome: "failed", failureCode: "target_changed", refused: true }, { status: "failed", failureCode: "target_changed" }],
+  ])("the end cannot be written, because the write hangs (%s): the caller waits no longer than the time limit", async (what, handler, heard, written) => {
+    let goOn!: () => void;
+    let started!: () => void;
+    const waiting = new Promise<void>((resolve) => { started = resolve; });
+    register(SEND, { handler: () => { if (handler === silent) started(); return handler(); }, ...(what === "a refusal" ? { version: "2.0.0" } : {}) });
+    const recordOutcome = async (...asked: Parameters<typeof store.recordOutcome>) => {
+      await new Promise<void>((resolve) => { goOn = resolve; started(); });
+      return store.recordOutcome(...asked);
+    };
+    expect(await whenTheLimitPasses(() => release({ recordOutcome }), waiting)).toEqual(heard);
+    expect(row.status).toBe("executing");
+    goOn();
+    await vi.waitFor(() => expect(row).toMatchObject(written));
+  });
+
+  // The same four ends, and no timer runs: the clock passes the limit inside the write of the end.
+  const pastTheLimit = () => { vi.spyOn(performance, "now").mockReturnValue(performance.now() + 2 * LIMIT_MS); };
+  it.each(([
+    ["an answer of the tool that comes too late", async () => { pastTheLimit(); return { structuredContent: { sent: true } }; }, INTERRUPTED],
+    ["the answer of the tool", async () => ({ structuredContent: { sent: true } }), { outcome: "executed", result: { sent: true } }],
+    ["a fault of the tool", async () => { throw new Error("mail server down"); }, { outcome: "failed", failureCode: "error", refused: false, error: new Error("mail server down") }],
+    ["a refusal", async () => { throw new Error("not reached"); }, { outcome: "failed", failureCode: "target_changed", refused: true }],
+  ] as Array<[string, () => Promise<unknown>, object]>).flatMap((end) => (["is stored", "fails"] as const).map((write) => [end[0], write, end[1], end[2]] as const)))(
+    "the write of the end keeps the process busy past the time limit (%s) and %s: the caller hears the end all the same", async (what, write, handler, heard) => {
+      const fails = write === "fails";
+      register(SEND, { handler, ...(what === "a refusal" ? { version: "2.0.0" } : {}) });
+      const down = new Error("database down");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      const recordOutcome = vi.fn(store.recordOutcome).mockImplementationOnce(async (...asked) => {
+        pastTheLimit();
+        if (fails) throw down;
+        return store.recordOutcome(...asked);
+      });
+      expect(await release({ recordOutcome })).toEqual(heard);
+      await new Promise((resolve) => setTimeout(resolve, 20)); // whatever the release still does, it does it now
+      expect(logged.mock.calls.map(([, err]) => err)).toEqual(fails ? [down] : []);
+      // Only an answer that comes too late is written twice: that no answer came in time, and how the call ended.
+      expect(recordOutcome).toHaveBeenCalledTimes(heard === INTERRUPTED ? 2 : 1);
+      expect(row.status).toBe(heard === INTERRUPTED ? "executed" : fails ? "executing" : (heard as { outcome: string }).outcome);
+    });
+
+  it("a refusal that keeps the process busy past the time limit is told as the refusal it is", async () => {
+    register(SEND, { handler: async () => { throw new Error("not reached"); } });
+    h.onSourceRead = () => { h.onSourceRead = () => {}; pastTheLimit(); };
+    expect(await release()).toEqual({ outcome: "failed", failureCode: "execution_not_started", refused: true });
+    expect(row).toMatchObject({ status: "failed", failureCode: "execution_not_started" });
+  });
+
+  it.each<[string, () => Promise<unknown>, string?]>([
+    ["a fault of the tool", async () => { throw new Error("mail server down"); }],
+    ["a refusal", async () => ({}), "2.0.0"],
+  ])("the end cannot be written in time after %s: the caller is told that", async (_name, handler, version) => {
+    register(SEND, { handler, ...(version ? { version } : {}) });
+    const down = new Error("database down");
+    await expect(release({ recordOutcome: async () => { throw down; } })).rejects.toBe(down);
+    expect(row.status).toBe("executing");
+  });
+
+  it("the write of the answer fails past the time limit: that is logged", async () => {
+    let fail!: (err: Error) => void;
+    let writing!: () => void;
+    const waiting = new Promise<void>((resolve) => { writing = resolve; });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const recordOutcome = () => new Promise<never>((_resolve, reject) => { fail = reject; writing(); });
+    expect(await whenTheLimitPasses(() => release({ recordOutcome }), waiting)).toMatchObject({ outcome: "executed" });
+    const down = new Error("database down");
+    fail(down);
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledExactlyOnceWith(expect.any(String), down));
+  });
+
+  it("the time limit cannot be written: that is logged, and a late answer still is written", async () => {
     let answer!: (value: unknown) => void;
     let started!: () => void;
     const running = new Promise<void>((resolve) => { started = resolve; });
     register(SEND, { handler: () => new Promise((resolve) => { answer = resolve; started(); }) });
     const recordOutcome = vi.fn(store.recordOutcome).mockRejectedValueOnce(new Error("database down"));
-    await expect(whenTheLimitPasses(() => release({ recordOutcome }), running)).rejects.toThrow("database down");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await whenTheLimitPasses(() => release({ recordOutcome }), running)).toEqual(INTERRUPTED);
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledExactlyOnceWith(expect.any(String), new Error("database down")));
     answer({ structuredContent: { sent: true } });
     await vi.waitFor(() => expect(row).toMatchObject({ status: "executed" }));
   });
