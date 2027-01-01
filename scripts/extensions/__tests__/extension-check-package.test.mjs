@@ -37,7 +37,7 @@ const connector = {
     version: "0.1.0",
     license: "MIT",
     files: ["src", "cinatra", "logo.svg"],
-    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", logo: "./logo.svg" },
+    cinatra: { apiVersion: "cinatra.ai/v1", kind: "connector", sdkAbiRange: "^2", serverEntry: "./src/index.ts", logo: "./logo.svg" },
   }),
   "cinatra/config.json": JSON.stringify({ formatVersion: 1, access: { scope: { default: "user" } } }),
   "src/index.ts": "export const made = 1;\n",
@@ -71,6 +71,14 @@ function forbiddenLoads(rel, code) {
   expect(sf.parseDiagnostics, rel).toEqual([]);
   // `node:module` stays: the parser is loaded through it, on demand.
   const allowed = new Set(["node:module", "node:path"]);
+  // `node:crypto` only for the digest of the rules.
+  if (rel === join("src", "version.mjs")) allowed.add("node:crypto").add("node:util/types");
+  if (rel === join("src", "read-tarball.mjs")) allowed.add("tar").add("node:zlib");
+  if (rel === join("src", "submission-rules.mjs")) for (const name of ["node:util/types", "@secretlint/core", "@secretlint/core/builtin"]) allowed.add(name);
+  // A run is a worker thread of its own, so that the time limit ends whatever it does.
+  if (rel === join("src", "run-supervisor.mjs")) allowed.add("node:worker_threads");
+  if (rel === join("src", "run-worker.mjs")) allowed.add("node:worker_threads");
+  if (rel === join("src", "run-supervisor.mjs")) allowed.add("node:util/types");
   const inside = (specifier) => specifier.startsWith(".") && resolve(PACKAGE_DIR, dirname(rel), specifier).startsWith(PACKAGE_DIR + sep);
   const constants = new Map();
   const found = [];
@@ -83,6 +91,8 @@ function forbiddenLoads(rel, code) {
     }
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const from = node.moduleSpecifier;
+      // The reader stays apart from the rules; only a run reads a tarball and then checks it.
+      if (from && rel !== join("src", "run-findings.mjs") && resolve(PACKAGE_DIR, dirname(rel), from.text) === join(PACKAGE_DIR, "src", "read-tarball.mjs")) refuse(node);
       if (from && !inside(from.text) && !allowed.has(from.text)) refuse(node);
       // Of `node:module` only `createRequire`, under its own name.
       if (from?.text === "node:module" && !/^import \{ createRequire \} from "node:module";$/.test(node.getText(sf))) refuse(node);
@@ -116,14 +126,25 @@ function forbiddenLoads(rel, code) {
   return found;
 }
 
+/** The code without the lines that only give a finding its text: such a text can mention what the package may not use. */
+const withoutFindingTexts = (code) => code.replace(/^[ \t]*detail: "(?:[^"\\\n]|\\.)*",$/gm, "");
+
 describe("the extension check package stands alone", () => {
-  it("imports no Node module for files, processes or network, and nothing from outside its folder but the parser", () => {
+  it("only the text of a finding mentions process.env in the code of the rules over the source files, comments aside", () => {
+    expect(readdirSync(join(PACKAGE_DIR, "src"))).toContain("source-rules.mjs");
+    const code = readFileSync(join(PACKAGE_DIR, "src", "source-rules.mjs"), "utf8");
+    expect(code).toContain('detail: "reads process.env directly');
+    expect(withoutFindingTexts(code)).not.toMatch(/^[^/*]*\bprocess\./m);
+    expect(withoutFindingTexts('  detail: "a",\n  detail: process.env.A,\n')).toContain("process.env.A");
+  });
+
+  it("imports no Node module for files, processes or network and keeps the tarball reader separate", () => {
     const modules = readdirSync(PACKAGE_DIR, { recursive: true })
       .map(String)
       .filter((rel) => /\.[cm]?[jt]s$/.test(rel) && !rel.split("/").includes("node_modules"));
     expect(modules.length).toBeGreaterThanOrEqual(5);
     for (const rel of modules) {
-      const code = readFileSync(join(PACKAGE_DIR, rel), "utf8");
+      const code = withoutFindingTexts(readFileSync(join(PACKAGE_DIR, rel), "utf8"));
       expect(forbiddenLoads(rel, code), rel).toEqual([]);
       expect(code.replace(/^[ \t]*(?:\/\/|\/\*|\*).*$/gm, "").match(/\bprocess\.|\bfetch\(/g), rel).toBeNull();
     }
@@ -137,6 +158,9 @@ describe("the extension check package stands alone", () => {
     ['import "node:child_process";'],
     ['import {\n  b,\n} from "@scope/w";'],
     ['import a from "../../x.mjs";'],
+    ['export * from "./read-tarball.mjs";'],
+    ['import "tar";'],
+    ['import "node:zlib";'],
     ['export * from "node:fs";'],
     ['  export { readFile } from "fs/promises";'],
     ["export * as y from '../../y.mjs';"],
@@ -171,11 +195,13 @@ describe("the extension check package stands alone", () => {
     expect(forbiddenLoads("src/x.mjs", code)).toEqual([]);
   });
 
-  it("names no other package of this repository, and the parser at one exact version, the one core installs", () => {
+  it("pins the parsers and the detector to the exact versions core installs", () => {
     const names = Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies });
-    expect(names).toEqual(["typescript"]);
-    const installed = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"), "utf8")).version;
-    expect(manifest.dependencies.typescript).toBe(installed);
+    expect(names.sort()).toEqual(["@secretlint/core", "tar", "typescript"]);
+    for (const name of names) {
+      const installed = JSON.parse(readFileSync(join(REPO_ROOT, "node_modules", name, "package.json"), "utf8")).version;
+      expect(manifest.dependencies[name]).toBe(installed);
+    }
   });
 
   it("writes in the values of the SDK sources", () => {
@@ -183,17 +209,17 @@ describe("the extension check package stands alone", () => {
     expect(live.ok).toBe(true);
     const written = builtInRules();
     for (const [name, value] of Object.entries(written)) expect(value, name).toEqual(live[name]);
-    // Every value the rules read is written, except the one the caller hands in.
     const rules = readFileSync(join(PACKAGE_DIR, "src", "conformance-rules.mjs"), "utf8");
     for (const [, name] of rules.matchAll(/\brules\??\.([A-Za-z]+)/g)) {
-      if (name !== "llmProviders") expect(Object.keys(written), name).toContain(name);
+      // A record of the application, which the caller gives; without it the rule takes none.
+      if (name === "hiddenInputsFilledByCallers") continue;
+      expect(Object.keys(written), name).toContain(name);
     }
-    expect(Object.keys(written)).not.toContain("llmProviders");
   });
 });
 
-describe("the list of known providers is handed in by the caller", () => {
-  const found = (provider, options) => {
+describe("the built-in provider id pattern", () => {
+  const found = (provider) => {
     const pkg = JSON.parse(connector["package.json"]);
     pkg.cinatra.llmProvider = {
       provider,
@@ -203,34 +229,19 @@ describe("the list of known providers is handed in by the caller", () => {
       capabilities: { function_tools: false, media_input: false, native_mcp: { status: "unsupported" } },
       models: { default: "example", allowed: ["example"] },
     };
-    return checkExtensionFiles(fileList({ ...connector, "package.json": JSON.stringify(pkg) }), options).findings;
+    return checkExtensionFiles(fileList({ ...connector, "package.json": JSON.stringify(pkg) })).findings;
   };
 
-  it("refuses a provider outside the list", () => {
-    const findings = found("another-provider", { llmProviders: ["made-up-provider"] });
-    expect(findings.map((f) => f.rule)).toEqual(["manifest.llm-provider-provider"]);
-    expect(findings[0].detail).toContain("must be one of made-up-provider");
+  it("accepts a made-up provider without options", () => {
+    expect(found("made-up-provider")).toEqual([]);
   });
 
-  it("passes a provider inside the list", () => {
-    expect(found("made-up-provider", { llmProviders: ["made-up-provider"] })).toEqual([]);
-  });
-
-  it("says that no list was given, and refuses no provider name for it", () => {
-    for (const options of [undefined, { llmProviders: [] }]) {
-      const findings = found("another-provider", options);
-      expect(findings.map((f) => f.rule)).toEqual(["manifest.llm-provider-list-not-given"]);
-      expect(findings[0].severity).toBe("advisory");
-      expect(findings[0].detail).toContain("the list of known providers was not given");
+  it("refuses a malformed provider id and a number", () => {
+    for (const provider of ["made_up", 7]) {
+      const findings = found(provider);
+      expect(findings.map((f) => f.rule)).toEqual(["manifest.llm-provider-provider"]);
+      expect(findings[0].detail).toContain("lowercase");
     }
-  });
-
-  it("still refuses a provider that is not a name, without a list", () => {
-    expect(found(7, undefined).map((f) => f.rule)).toEqual(["manifest.llm-provider-provider", "manifest.llm-provider-list-not-given"]);
-  });
-
-  it("says nothing about the list for a package that declares no provider", () => {
-    expect(rulesOf(checkExtensionFiles(fileList(connector)))).toEqual([]);
   });
 });
 
@@ -254,7 +265,7 @@ describe("license declarations", () => {
     [{ license: "MIT OR UNLICENSED" }, {}, []],
     [{ license: "SEE LICENSE INSIDE" }, {}, []],
     [{ license: "SEE LICENSE IN " }, {}, noFile],
-    [{ license: "SEE LICENSE IN terms" }, { Terms: "ok" }, noFile],
+    [{ license: "SEE LICENSE IN terms" }, { Terms: "ok" }, ["manifest.file-name-case", ...noFile]],
     [{ license: "SEE LICENSE IN dir/terms" }, { "dir/terms": "ok" }, noFile],
     [{ license: "SEE LICENSE IN terms" }, { terms: " \n" }, noFile],
     [{ license: { type: " See\tLicence  IN\n./My Terms " } }, { "My Terms": "ok" }, []],
@@ -333,19 +344,20 @@ describe("the entry checks a package that has no folder", () => {
     expect(check).toThrow("package.json is not a JSON object");
   });
 
+  // red-first-pin: checks cinatra when it is missing with and without an accepted kind
   const missing = ["manifest.missing"];
   const unknown = ["manifest.kind-missing-or-unknown"];
-  const noConfig = ["manifest.connector-missing-access-config"];
+  const bare = ["manifest.connector-missing-access-config", "manifest.connector-start-file-missing"];
   it.each([
     ["missing", undefined, missing, missing],
     ["null", null, missing, missing],
     ["a list", [], [...unknown, ...missing], missing],
     ["text", "connector", missing, missing],
     ["a number", 7, missing, missing],
-    ["an object without a kind", { sdkAbiRange: "^2" }, unknown, noConfig],
-    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, [], noConfig],
+    ["an object without a kind", { sdkAbiRange: "^2" }, unknown, bare],
+    ["an object with the wrong kind", { sdkAbiRange: "^2", kind: "skill" }, ["manifest.skill-not-in-package"], bare],
   ])("checks cinatra when it is %s with and without an accepted kind", (_, cinatra, original, accepted) => {
-    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", license: "MIT", cinatra }), "README.md": readme });
+    const files = fileList({ "package.json": JSON.stringify({ name: "@example-org/x", version: "0.1.0", license: "MIT", cinatra }), "README.md": readme });
     expect(rulesOf(checkExtensionFiles(files))).toEqual(original);
     expect(rulesOf(checkExtensionFiles(files, { expectedKind: "connector" }))).toEqual(accepted);
   });
@@ -602,7 +614,10 @@ describe("the limits of a file list", () => {
 
   it.each(["../out.ts", "/etc/out.ts", "src\\out.ts", "C:/out.ts"])("is the whole result of the entry for %j, and no other rule runs", (path) => {
     expect(rulesOf(checkExtensionFiles(fileList(missingLogo)))).toEqual(["manifest.logo-unresolved"]);
-    expect(rulesOf(checkExtensionFiles(fileList({ ...missingLogo, [path]: "" })))).toEqual(["files.unsafe-path"]);
+    const answer = checkExtensionFiles(fileList({ ...missingLogo, [path]: "" }));
+    expect(rulesOf(answer)).toEqual(["files.unsafe-path"]);
+    expect(answer.endedEarly).toBe(true);
+    expect(checkExtensionFiles(fileList(missingLogo))).not.toHaveProperty("endedEarly");
   });
 });
 
@@ -614,7 +629,7 @@ describe("a rule that reads a JSON file passes a failed read on", () => {
   const codes = ["EACCES", "ENOENT", "EISDIR"];
   const agent = {
     ...connector,
-    "package.json": JSON.stringify({ name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent" } }),
+    "package.json": JSON.stringify({ name: "@example-org/made-up-agent", version: "0.1.0", license: "MIT", files: ["cinatra"], cinatra: { apiVersion: "cinatra.ai/v1", kind: "agent", sdkAbiRange: "^2" } }),
     "cinatra/oas.json": "{}",
   };
   const unpublished = { ...agent, "package.json": JSON.stringify({ ...JSON.parse(agent["package.json"]), files: ["logo.svg"] }) };

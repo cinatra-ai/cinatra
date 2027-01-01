@@ -174,7 +174,7 @@ const producer = vi.hoisted(() => {
       hasApprovalGates: false,
       toolAccess: [],
       ownerOrgId: null,
-      produces: [{ extension: "@cinatra-ai/email-artifacts", objectTypeId: "@cinatra-ai/email:body" }],
+      produces: [{ extension: "@example/letter-artifacts", objectTypeId: "@cinatra-ai/email:body" }],
     },
   };
   const reads: Array<{ packageName: string; packageVersion: string | undefined; configOk: boolean }> = [];
@@ -238,11 +238,11 @@ const RUN_SEND = "run-3089-send";
 const RUN_OLD = "run-3089-old";
 
 /** The pack whose claim wins the body type, and the body type it declares. */
-const EMAIL_EXT = "@cinatra-ai/email-artifacts";
+const EMAIL_EXT = "@example/letter-artifacts";
 const BODY_TYPE = "@cinatra-ai/email:body";
 const RECIPIENT_TYPE = "@cinatra-ai/email:recipient";
 /** A base type a matcher associated with the email pack without retyping it. */
-const BASE_TYPE = "@cinatra-ai/text-artifact:document";
+const BASE_TYPE = "@example/plain-text-artifact:document";
 
 /** Before the cutover (the fan-out moved onto the ledger on 2026-09-28). */
 const BEFORE_CUTOVER = "2026-09-20T10:00:00.000Z";

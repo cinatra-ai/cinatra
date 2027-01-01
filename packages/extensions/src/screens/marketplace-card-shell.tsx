@@ -32,6 +32,7 @@ import type { ExtensionAccent } from "@/components/extension-card";
 
 import { CardFaceSwitcher, InstallPanelCloseButton } from "./card-face-switcher";
 import { ExtensionInstallScopePanel } from "./extension-install-scope-panel";
+import { InstallVendorLinks } from "./install-vendor-links";
 import type { MarketplaceCardData } from "./marketplace-card-model";
 import { MarketplaceListingCardInstallFace } from "./marketplace-listing-card";
 
@@ -61,6 +62,7 @@ export function MarketplaceCardInstallShell({
             packageName={card.packageName}
             packageVersion={card.packageVersion}
             displayName={card.displayName}
+            vendorLinks={<InstallVendorLinks packageName={card.packageName} />}
           />
         </MarketplaceListingCardInstallFace>
       }

@@ -124,6 +124,12 @@ export type PromptFieldProps = {
 
   /** Locks the editor and offers Stop when onStop is available. Without onStop the stop sign is grey. */
   pending?: boolean;
+  /**
+   * While `pending` is true, the editor stays open, so a person can write the next
+   * message (cinatra#7966). The button is Stop as long as there is no text, and Send as
+   * soon as there is some. Without `pending` it changes nothing. Default: false.
+   */
+  openWhilePending?: boolean;
   disabled?: boolean;
 
   /** Text rendered below the editor. */
@@ -344,7 +350,6 @@ function AttachmentMenu({ disabled, autosave, onUploadClick, uploadDisabled = fa
       <DropdownMenuContent
         side="top"
         align="start"
-        alignOffset={-8}
         sideOffset={12}
         collisionPadding={overlayCollisionPadding()}
         className="w-56"
@@ -370,14 +375,15 @@ function AttachmentMenu({ disabled, autosave, onUploadClick, uploadDisabled = fa
               onCheckedChange={(checked) => autosave.onToggle?.(checked === true)}
               onSelect={(e) => e.preventDefault()}
               disabled={!autosave.canToggle || !autosave.onToggle}
-              className="pr-1.5 [&_[data-slot='dropdown-menu-checkbox-item-indicator']]:hidden"
+              // pl-8: the words start in line with the words beside an icon in the rows above.
+              className="pr-1.5 pl-8 [&_[data-slot='dropdown-menu-checkbox-item-indicator']]:hidden"
             >
               {/* An immediate-effect setting draws a switch, not a checkbox
                   (cinatra#4297). The row itself is the control: the switch is
                   its visual only, so it is hidden from the tab order and from
                   assistive technology, which reads the row's aria-checked. */}
-              <Switch checked={autosave.enabled} tabIndex={-1} aria-hidden="true" />
               Skills autosave
+              <Switch checked={autosave.enabled} tabIndex={-1} aria-hidden="true" className="ml-auto" />
             </DropdownMenuCheckboxItem>
           )}
         </DropdownMenuGroup>
@@ -407,6 +413,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
     onStop,
     stopAriaLabel = "Stop",
     pending = false,
+    openWhilePending = false,
     disabled = false,
     statusMessage,
     showStatusMessage = true,
@@ -637,10 +644,18 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   // ---------------------------------------------------------------------------
   // Event handlers
   // ---------------------------------------------------------------------------
-  const state = disabled ? "disabled"
-    : pending ? (onStop ? "answering" : "waiting")
-    : canSubmitEmpty || !isEmpty ? "ready" : "empty";
-  const locked = disabled || pending;
+  const locked = pending && !openWhilePending;
+  const isDisabled = disabled || locked;
+  const canSubmit = canSubmitEmpty || !isEmpty;
+  // The button and its icon: Stop or Send. Spaces are no text. A field that takes no text keeps
+  // Stop also with a text in it: nobody can clear that text to get Stop back.
+  const stops = pending && (isDisabled || isEmpty);
+  // "answering" stops the answer. "waiting" is the same sign in grey: nothing can stop it.
+  const state = stops ? (onStop ? "answering" : "waiting")
+    : disabled ? "disabled"
+    : canSubmit ? "ready" : "empty";
+  // Text at half strength: a box that is not available, or one that is locked with no way to stop.
+  const dimmed = disabled || (locked && !onStop);
 
   function handleSubmit() {
     if (state === "answering") onStop?.();
@@ -659,6 +674,10 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
   }
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    // A word is still being composed, for example in Japanese: every key belongs to that, and
+    // Enter confirms the word. Safari ends the word before this Enter and marks it with 229.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+
     // @-mention flyout keyboard navigation — intercept before submit logic
     if (mentionOpen && filteredMentionables.length > 0) {
       if (event.key === "ArrowDown") {
@@ -685,7 +704,8 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
 
     if (event.key === "Enter" && !event.shiftKey && !locked) {
       event.preventDefault();
-      handleSubmit();
+      // Enter sends, and never stops.
+      if (state === "ready") onSubmit(valueRef.current);
     }
   }
 
@@ -723,7 +743,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
       return;
     }
     const editor = editorRef.current;
-    if (locked || !editor || editor.contains(target)) return;
+    if (isDisabled || !editor || editor.contains(target)) return;
     event.preventDefault();
     editor.focus();
   }
@@ -804,11 +824,11 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
 
       {hasLeftMenu && (
         <AttachmentMenu
-          disabled={state === "disabled"}
+          disabled={disabled}
           autosave={autosave}
           remoteChat={remoteChat}
           onUploadClick={onAttachmentsSelected ? () => fileInputRef.current?.click() : undefined}
-          uploadDisabled={locked}
+          uploadDisabled={isDisabled}
         />
       )}
 
@@ -820,7 +840,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
             data-slot="prompt-field-placeholder"
             className={cn(
               "pointer-events-none col-start-1 row-start-1 min-w-0 py-[var(--prompt-field-pad-y,11.5px)] text-sm leading-[21px] text-muted-foreground select-none",
-              state === "disabled" && "opacity-50",
+              disabled && "opacity-50",
             )}
           >
             {placeholder}
@@ -830,7 +850,7 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
           ref={editorRef}
           data-slot="prompt-field-text"
           {...(editorTestId ? { "data-testid": editorTestId } : {})}
-          contentEditable={locked ? "false" : "true"}
+          contentEditable={isDisabled ? "false" : "true"}
           suppressContentEditableWarning
           role="textbox"
           aria-multiline="false"
@@ -848,8 +868,8 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
           style={editorStyle}
           className={cn(
             "col-start-1 row-start-1 block min-h-[calc(var(--prompt-field-rows)*1lh+2*var(--prompt-field-pad-y,11.5px))] w-full min-w-0 overflow-y-auto py-[var(--prompt-field-pad-y,11.5px)] text-sm leading-[21px] text-foreground outline-none",
-            locked && "cursor-not-allowed",
-            (state === "disabled" || state === "waiting") && "opacity-50",
+            isDisabled && "cursor-not-allowed",
+            dimmed && "opacity-50",
           )}
         />
       </div>
@@ -877,8 +897,8 @@ export const PromptField = forwardRef<PromptFieldHandle, PromptFieldProps>(funct
         onClick={handleSubmit}
         data-slot="prompt-field-send"
         data-state={state}
-        disabled={state === "empty" || state === "disabled" || state === "waiting"}
-        aria-label={state === "answering" || state === "waiting" ? stopAriaLabel : submitAriaLabel}
+        disabled={stops ? !onStop : !canSubmit || disabled}
+        aria-label={stops ? stopAriaLabel : submitAriaLabel}
         className={cn(
           "mb-2 size-7 cursor-pointer rounded-full disabled:cursor-default disabled:data-[state=empty]:opacity-100",
           state === "waiting" && "bg-surface-muted text-muted-foreground hover:bg-surface-muted",

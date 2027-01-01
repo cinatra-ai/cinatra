@@ -13,7 +13,7 @@ aggregated token usage (delegating pricing/persistence to
 - `createMetricUsageMcpModule()` — MCP module exposing usage primitives via `registerCapabilities`
 - `UsageEvent` — union of usage event shapes (type)
 - `LlmUsageEvent` — LLM token usage event with provider, model, and token counts (type)
-- `ApolloUsageEvent` — Apollo connector usage event with request/result/credit counts (type)
+- `ServiceUsageEvent` — a billed call that an extension reports together with its cost (type)
 
 The MCP module registers two primitives:
 

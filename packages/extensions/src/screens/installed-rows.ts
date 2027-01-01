@@ -35,6 +35,7 @@ import {
   CATALOG_HYDRATION_BUDGET_MS,
 } from "@cinatra-ai/registries";
 import type { AgentPackageSummary } from "@cinatra-ai/registries";
+import { comparePluginVersions, isExactVersion } from "@cinatra-ai/registries/src/version-compare";
 import {
   discoverActiveExtensionCapabilities,
   discoverArchivedExtensionCapabilities,
@@ -57,6 +58,7 @@ import { resolveInstalledDisplayName } from "./installed-display-name";
 // resolver that maps the instance-identity registry slots to the two
 // authoritative identities the classifier compares against.
 import {
+  classifyRegistryUrl,
   resolveConfiguredRegistryIdentities,
   type ConfiguredRegistryIdentities,
 } from "./extension-source-label";
@@ -182,6 +184,8 @@ type ArtifactDescriptorLike = {
  * display fields from descriptor + registry summary.
  */
 function collapseKindRows(input: {
+  ownScope: string | null;
+  isMarketplace: boolean;
   kind: ExtensionKind;
   descriptors: unknown[];
   status: "active" | "archived";
@@ -264,7 +268,13 @@ function collapseKindRows(input: {
 
     const settingsHref = settingsHrefFor(kind, packageName);
 
-    const origin = summary?.origin ?? null;
+    const ownUpload = (kind === "artifact" || kind === "skill") &&
+      input.ownScope != null && packageName.startsWith(`${input.ownScope}/`);
+    const listed = summary?.packageVersion;
+    const published = summary != null && (!ownUpload || (
+      input.isMarketplace && rawVersion != null && isExactVersion(rawVersion) &&
+      listed != null && isExactVersion(listed) && comparePluginVersions(rawVersion, listed) !== "installed-newer"
+    ));
     byPackage.set(packageName, {
       kind,
       packageName,
@@ -293,11 +303,8 @@ function collapseKindRows(input: {
       // report, and the §V page draws the gated publish action for it.
       visibility: resolveInstalledRowVisibility({
         nativeVisibility,
-        origin,
-        // A catalog summary with no origin block is a LEGACY published package,
-        // grandfathered public by the registries contract; no summary at all
-        // means nothing ever published this extension.
-        hasCatalogSummary: summary != null,
+        origin: published ? summary?.origin : null,
+        hasCatalogSummary: published,
       }),
     });
   }
@@ -451,6 +458,7 @@ export async function loadInstalledCardRows(
   // (or legacy publish-token presence), not from the freely-editable
   // instanceNamespace, so an unapproved consumer can't impersonate a vendor.
   const identity = readInstanceIdentity();
+  const ownScope = identity ? `@${identity.instanceNamespace}` : null;
   const vendorScope = getEffectiveViewerScope(identity);
 
   // §VI source indicator (cinatra#1572): resolve the two configured registry
@@ -467,6 +475,10 @@ export async function loadInstalledCardRows(
     remoteUrl: identity?.registries?.remote?.url ?? null,
     localUrl: identity?.registries?.local?.url ?? null,
   });
+  const catalog = {
+    ownScope,
+    isMarketplace: classifyRegistryUrl(verdaccioConfig?.registryUrl, registryIdentities) === "marketplace",
+  };
 
   // Resolve the per-actor discovery context once (session → actor + visibility
   // scope). Each per-kind reader facet applies this resolved scope.
@@ -747,6 +759,7 @@ export async function loadInstalledCardRows(
   const active = sortRows([
     ...KIND_ORDER.flatMap((kind) =>
       collapseKindRows({
+        ...catalog,
         kind,
         descriptors:
           kind === "artifact"
@@ -777,6 +790,7 @@ export async function loadInstalledCardRows(
   const archived = sortRows([
     ...KIND_ORDER.flatMap((kind) =>
       collapseKindRows({
+        ...catalog,
         kind,
         descriptors:
           kind === "skill"

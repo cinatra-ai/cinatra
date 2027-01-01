@@ -43,6 +43,7 @@ import "server-only";
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
+import type { PrimitiveDispatchTarget } from "@cinatra-ai/mcp-server/capability-plan";
 import { getPooledDb } from "@/lib/db/pooled";
 import { logAuditEvent } from "@/lib/authz/audit";
 
@@ -1442,33 +1443,88 @@ type ReleaseState = {
   readonly pendingCallId: string;
   readonly toolName: string;
   readonly argsHash: string;
+  /** The run whose held call this is (cinatra#6470); absent for a call of a chat. */
+  readonly runId: string | null;
   used: boolean;
+  /** The caller's release object, marked when the handler of its tool was started. */
+  readonly source: object;
+  /** What served the tool when the confirmed call was checked; absent for a call of a run. */
+  readonly checked: PrimitiveDispatchTarget | null;
 };
+
+const startedReleases = new WeakSet<object>();
 
 const releaseStorage = new AsyncLocalStorage<ReleaseState>();
 
 /** Run `fn` with the release of one confirmed pending call in scope. */
 export function runWithOutwardHoldRelease<T>(
-  release: { pendingCallId: string; toolName: string; args: Record<string, unknown> },
+  release: {
+    pendingCallId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    runId?: string;
+    checked?: PrimitiveDispatchTarget;
+  },
   fn: () => Promise<T>,
 ): Promise<T> {
   const state: ReleaseState = {
     pendingCallId: release.pendingCallId,
     toolName: release.toolName,
     argsHash: computeArgsDigest(release.args).hash,
+    runId: release.runId ?? null,
     used: false,
+    source: release,
+    checked: release.checked ?? null,
   };
   return releaseStorage.run(state, fn);
+}
+
+/** True while the released call of `toolName` in this scope has not started its handler (cinatra#6324). */
+export function outwardHoldReleaseAwaits(toolName: string): boolean {
+  const state = releaseStorage.getStore();
+  return state !== undefined && state.toolName === toolName && !startedReleases.has(state.source);
+}
+
+/**
+ * Says that the handler of the released call of `toolName` starts now, served by `runs`; nothing for any other call.
+ * It throws, so that the handler does not start, when `runs` is not what the call was checked against: the tool is the
+ * very registration that was checked, never a later one under the same name (cinatra#6324).
+ */
+export function markOutwardHoldReleaseStarted(toolName: string, runs: PrimitiveDispatchTarget | null): void {
+  const state = releaseStorage.getStore();
+  if (!state || state.toolName !== toolName || startedReleases.has(state.source)) return;
+  const { checked } = state;
+  const same =
+    checked === null ||
+    (runs !== null &&
+      runs.kind === checked.kind &&
+      runs.packageName === checked.packageName &&
+      runs.name === checked.name &&
+      runs.version === checked.version &&
+      runs.registration === checked.registration);
+  if (!same) throw new Error(`target_changed: "${toolName}" is no longer served by the registration that was checked`);
+  startedReleases.add(state.source);
+}
+
+/** True once the handler of the released call's tool was started. */
+export function wasOutwardHoldReleaseStarted(release: object): boolean {
+  return startedReleases.has(release);
+}
+
+/** Is this the call of a confirmed held call, of a chat or of a run, or a step inside its release? */
+export function isInOutwardHoldRelease(): boolean {
+  return releaseStorage.getStore() !== undefined;
 }
 
 /**
  * Use up the release in scope for this call. Returns the released pending-call
  * id when the call is exactly the released one and the release is unused;
- * otherwise null.
+ * otherwise null. A release of a run's held call serves that run only, and only a
+ * caller that names it (`runId`); a chat's release serves no run.
  */
-export function takeOutwardHoldRelease(toolName: string, args: unknown): string | null {
+export function takeOutwardHoldRelease(toolName: string, args: unknown, runId?: string): string | null {
   const state = releaseStorage.getStore();
-  if (!state || state.used || state.toolName !== toolName) return null;
+  if (!state || state.used || state.toolName !== toolName || state.runId !== (runId ?? null)) return null;
   const record =
     args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Record<string, unknown>) : null;
   if (!record || computeArgsDigest(record).hash !== state.argsHash) return null;

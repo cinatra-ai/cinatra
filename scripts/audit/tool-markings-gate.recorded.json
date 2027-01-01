@@ -45,7 +45,6 @@
     {"item": "@cinatra-ai/linkedin-connector: linkedin_status", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/media-feeds-connector: media_feed_podcast_list", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/media-feeds-connector: media_feed_youtube_list", "issue": "cinatra#6435"},
-    {"item": "@cinatra-ai/social-media-connector: social_media_publish", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/twenty-connector: twenty_instances_list", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/twenty-connector: twenty_status", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/wordpress-mcp-connector: wordpress_site_tool_call", "issue": "cinatra#6435"},

@@ -116,7 +116,7 @@ describe("level:'agent' round-trip via readSkillsCatalog", () => {
         {
           id: "custom:email-recipient-selection",
           packageId: "custom:email-recipient-selection",
-          name: "@cinatra-ai/email-recipient-selection-agent",
+          name: "@example/guest-selection-agent",
           slug: "cinatra-agents-email-recipient-selection",
           description: "agent skills",
           isCustom: true,
@@ -130,13 +130,13 @@ describe("level:'agent' round-trip via readSkillsCatalog", () => {
           description: "",
           content: "body",
           packageId: "custom:email-recipient-selection",
-          packageName: "@cinatra-ai/email-recipient-selection-agent",
+          packageName: "@example/guest-selection-agent",
           packageSlug: "cinatra-agents-email-recipient-selection",
           sourcePath: "data/skills/~agent/cinatra-agents-email-recipient-selection/email-recipient-selection/SKILL.md",
           usedBy: [],
           isCustom: true,
           level: "agent",                                    // the value under test
-          agentId: "@cinatra-ai/email-recipient-selection-agent",
+          agentId: "@example/guest-selection-agent",
         },
       ],
     });
@@ -146,7 +146,7 @@ describe("level:'agent' round-trip via readSkillsCatalog", () => {
     const er = catalog.skills.find((s) => s.id === "custom:email-recipient-selection:email-recipient-selection");
     expect(er).toBeDefined();
     expect(er?.level).toBe("agent");
-    expect(er?.agentId).toBe("@cinatra-ai/email-recipient-selection-agent");
+    expect(er?.agentId).toBe("@example/guest-selection-agent");
   });
 });
 

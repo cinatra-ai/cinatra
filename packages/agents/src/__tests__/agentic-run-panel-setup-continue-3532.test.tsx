@@ -375,18 +375,18 @@ describe("AgenticRunPanel — a setup field whose renderer draws no control (cin
     // take its send away.
     registerFieldRendererBindings([
       {
-        id: "@cinatra-ai/email-test-delivery-agent:input",
+        id: "@example/test-mail-agent:input",
         kind: "test-delivery-input",
         priority: 80,
       },
     ]);
     const entry = fieldRendererRegistry.resolve(
       "hitl-field",
-      { type: "object", "x-renderer": "@cinatra-ai/email-test-delivery-agent:input" },
+      { type: "object", "x-renderer": "@example/test-mail-agent:input" },
       {
         runId: "run-3532",
         connectedApps: [],
-        xRenderer: "@cinatra-ai/email-test-delivery-agent:input",
+        xRenderer: "@example/test-mail-agent:input",
         allFieldValues: {},
       } as unknown as Parameters<typeof fieldRendererRegistry.resolve>[2],
     );

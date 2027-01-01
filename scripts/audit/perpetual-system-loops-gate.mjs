@@ -8,7 +8,7 @@
  *   1. graphiti-projection-repair  → "~450-job queue storm" (anonymous successor)
  *   2. artifact-provider-cache-evict → ~70× warning burst (anonymous successor)
  *   3. audit-retention-enforce     → same antipattern, daily cadence
- *   4. litellm-pricing-sync        → stable-jobId HSETNX silent-drop
+ *   4. model-price-list-sync        → stable-jobId HSETNX silent-drop
  * Each was migrated to the graphiti canonical pattern. This gate exists so a
  * fifth recurrence fails CI rather than landing.
  *

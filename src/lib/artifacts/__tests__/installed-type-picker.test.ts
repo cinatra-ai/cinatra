@@ -22,8 +22,8 @@ import * as picker from "../installed-type-picker";
 const types: RegisteredArtifactMeaningType[] = [
   { objectTypeId: "@acme/legal:contract", definer: "@acme/legal", acceptMimes: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"] },
   { objectTypeId: "@acme/sales:pricing-sheet", definer: "@acme/sales", acceptMimes: ["application/pdf"] },
-  { objectTypeId: "@cinatra-ai/pdf-artifact:pdf", definer: "@cinatra-ai/pdf-artifact", acceptMimes: ["application/pdf"] },
-  { objectTypeId: "@cinatra-ai/image-artifact:image", definer: "@cinatra-ai/image-artifact", acceptMimes: ["image/*"] },
+  { objectTypeId: "@example/paged-file-artifact:pdf", definer: "@example/paged-file-artifact", acceptMimes: ["application/pdf"] },
+  { objectTypeId: "@example/picture-artifact:image", definer: "@example/picture-artifact", acceptMimes: ["image/*"] },
   { objectTypeId: "@x/floor:object", definer: "@x/floor", acceptMimes: ["*/*"] },
   { objectTypeId: "@y/no-definer:thing", definer: null, acceptMimes: ["application/pdf"] },
   { objectTypeId: "@z/empty:thing", definer: "@z/empty", acceptMimes: [] },
@@ -36,7 +36,7 @@ describe("selectMeaningTypesAcceptingMime", () => {
     // contract + pricing-sheet + the pdf base all accept application/pdf.
     expect(ids).toContain("@acme/legal:contract");
     expect(ids).toContain("@acme/sales:pricing-sheet");
-    expect(ids).toContain("@cinatra-ai/pdf-artifact:pdf");
+    expect(ids).toContain("@example/paged-file-artifact:pdf");
   });
 
   it("humanizes the display name (local part) and the defining-extension label", () => {
@@ -62,16 +62,16 @@ describe("selectMeaningTypesAcceptingMime", () => {
 
   it("EXCLUDES a caller-supplied excludeTypeId (the artifact's own base type)", () => {
     const got = selectMeaningTypesAcceptingMime(types, "application/pdf", {
-      excludeTypeId: "@cinatra-ai/pdf-artifact:pdf",
+      excludeTypeId: "@example/paged-file-artifact:pdf",
     });
-    expect(got.map((t) => t.objectTypeId)).not.toContain("@cinatra-ai/pdf-artifact:pdf");
+    expect(got.map((t) => t.objectTypeId)).not.toContain("@example/paged-file-artifact:pdf");
     // the meaning packs still surface
     expect(got.map((t) => t.objectTypeId)).toContain("@acme/legal:contract");
   });
 
   it("is wildcard-aware on a `type/*` accept (image/* admits image/png)", () => {
     const got = selectMeaningTypesAcceptingMime(types, "image/png");
-    expect(got.map((t) => t.objectTypeId)).toEqual(["@cinatra-ai/image-artifact:image"]);
+    expect(got.map((t) => t.objectTypeId)).toEqual(["@example/picture-artifact:image"]);
   });
 
   it("normalizes MIME parameters before matching (application/pdf; charset=..)", () => {

@@ -49,7 +49,7 @@ export type SecurityContext = {
    * transport boundary: the HTTP cubejs route via `isPlatformAdmin(session)`
    * and the MCP cube tools via a DB role lookup keyed on the actor's userId
    * (the MCP identity chain carries only userId/orgId, never a role).
-   * Optional because cubes other than `llm_usage` never read it.
+   * When omitted, the `organizations` cube requires a current membership.
    */
   readonly isPlatformAdmin?: boolean;
 };

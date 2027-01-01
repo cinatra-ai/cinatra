@@ -73,7 +73,7 @@ function columns(table: Table) {
 }
 
 async function seed(db: Client) {
-  const { agentRuns } = await import("@cinatra-ai/agents/schema");
+  const { agentRuns, agentRunTriggers } = await import("@cinatra-ai/agents/schema");
   const { auditEvents } = await import("@/lib/authz/audit-schema");
   await db.query(`
     CREATE SCHEMA cinatra;
@@ -88,6 +88,7 @@ async function seed(db: Client) {
     CREATE TABLE cinatra.agent_templates (id text, name text, agent_auth_policy text);
     CREATE TABLE cinatra.agent_runs (${columns(agentRuns)});
     CREATE TABLE cinatra.run_co_owners (run_id text, user_id text);
+    CREATE TABLE cinatra.agent_run_triggers (${columns(agentRunTriggers)});
     CREATE TABLE cinatra.audit_events (${columns(auditEvents)});
     INSERT INTO public.team VALUES ('t', 'Team', 'a');
     INSERT INTO public."teamMember" VALUES ('t', 'team', 'member');

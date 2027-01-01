@@ -1,0 +1,261 @@
+{
+  "installed": {
+    "component_type": "Flow",
+    "id": "composite",
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example/composite"}},
+    "start_node": {"$component_ref":"composite-start"},
+    "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
+    "control_flow_connections": [
+      {"component_type":"ControlFlowEdge","name":"start-to-left","from_node":{"$component_ref":"composite-start"},"to_node":{"$component_ref":"run-left"}},
+      {"component_type":"ControlFlowEdge","name":"run-left-to-composite-end","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"composite-end"}}
+    ],
+    "data_flow_connections": [],
+    "$referenced_components": {
+      "composite-start": {"component_type":"StartNode","id":"composite-start"},
+      "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+      "composite-end": {"component_type":"EndNode","id":"composite-end"},
+      "left": {
+        "component_type": "Flow",
+        "id": "left",
+        "metadata": {"cinatra":{"packageName":"@example/left","contextSlots":[{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]}},
+        "start_node": {"$component_ref":"left-start"},
+        "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"}],
+        "control_flow_connections": [
+          {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"left-work"}},
+          {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}}
+        ],
+        "data_flow_connections": [],
+        "$referenced_components": {
+          "left-start": {"component_type":"StartNode","id":"left-start"},
+          "left-work": {"component_type":"ApiNode","id":"left-work","url":"{{CINATRA_BASE_URL}}/api/llm-bridge","http_method":"POST","inputs":[{"title":"detailContextSlotBindings","type":"string"}]},
+          "left-end": {"component_type":"EndNode","id":"left-end"}
+        }
+      }
+    }
+  },
+  "stored": {
+    "component_type": "Flow",
+    "id": "composite",
+    "metadata": {"madeUpFlow":true,"cinatra":{"packageName":"@example/composite"}},
+    "start_node": {"$component_ref":"composite-start"},
+    "nodes": [{"$component_ref":"composite-start"},{"$component_ref":"run-left"},{"$component_ref":"composite-end"}],
+    "control_flow_connections": [
+      {"component_type":"ControlFlowEdge","name":"start-to-left","from_node":{"$component_ref":"composite-start"},"to_node":{"$component_ref":"run-left"}},
+      {"component_type":"ControlFlowEdge","name":"run-left-to-composite-end","from_node":{"$component_ref":"run-left"},"to_node":{"$component_ref":"composite-end"}}
+    ],
+    "data_flow_connections": [],
+    "$referenced_components": {
+      "composite-start": {"component_type":"StartNode","id":"composite-start"},
+      "run-left": {"component_type":"FlowNode","id":"run-left","subflow":{"$component_ref":"left"},"metadata":{"cinatra":{"packageName":"@example/left"}}},
+      "composite-end": {"component_type":"EndNode","id":"composite-end"},
+      "left": {
+        "component_type": "Flow",
+        "id": "left",
+        "metadata": {"cinatra":{"packageName":"@example/left","contextSlots":[{"slotId":"detail","acceptedArtifactExtensions":["@example/text"],"selectionMode":"interactive","resolutionMode":"accumulate"}]}},
+        "start_node": {"$component_ref":"left-start"},
+        "nodes": [{"$component_ref":"left-start"},{"$component_ref":"left-work"},{"$component_ref":"left-end"},{"$component_ref":"context_detail"}],
+        "control_flow_connections": [
+          {"component_type":"ControlFlowEdge","name":"left-start-to-left-work","from_node":{"$component_ref":"context_detail"},"to_node":{"$component_ref":"left-work"}},
+          {"component_type":"ControlFlowEdge","name":"left-work-to-left-end","from_node":{"$component_ref":"left-work"},"to_node":{"$component_ref":"left-end"}},
+          {"component_type":"ControlFlowEdge","name":"context_detail_entry","from_node":{"$component_ref":"left-start"},"to_node":{"$component_ref":"context_detail"}}
+        ],
+        "data_flow_connections": [
+          {"component_type":"DataFlowEdge","name":"context_detail_dfe_parentRunId","source_node":{"$component_ref":"left-start"},"source_output":"cinatra_run_id","destination_node":{"$component_ref":"context_detail"},"destination_input":"parentRunId"},
+          {"component_type":"DataFlowEdge","name":"context_detail_dfe_parentPackageName","source_node":{"$component_ref":"left-start"},"source_output":"detailParentPackageName","destination_node":{"$component_ref":"context_detail"},"destination_input":"parentPackageName"},
+          {"component_type":"DataFlowEdge","name":"context_detail_dfe_slotId","source_node":{"$component_ref":"left-start"},"source_output":"detailSlotId","destination_node":{"$component_ref":"context_detail"},"destination_input":"slotId"},
+          {"component_type":"DataFlowEdge","name":"context_detail_dfe_projectId","source_node":{"$component_ref":"left-start"},"source_output":"projectId","destination_node":{"$component_ref":"context_detail"},"destination_input":"projectId"},
+          {"component_type":"DataFlowEdge","name":"context_detail_bindings_to_left-work","source_node":{"$component_ref":"context_detail"},"source_output":"contextSlotBindings","destination_node":{"$component_ref":"left-work"},"destination_input":"detailContextSlotBindings"}
+        ],
+        "$referenced_components": {
+          "left-start": {
+            "component_type": "StartNode",
+            "id": "left-start",
+            "inputs": [
+              {"title":"cinatra_run_id","type":"string","default":""},
+              {"title":"projectId","type":"string","default":""},
+              {"title":"detailParentPackageName","type":"string","default":"@example/left"},
+              {"title":"detailSlotId","type":"string","default":"detail"}
+            ],
+            "metadata": {"cinatra":{"hidden":["cinatra_run_id","projectId","detailParentPackageName","detailSlotId"]}}
+          },
+          "left-work": {"component_type":"ApiNode","id":"left-work","url":"{{CINATRA_BASE_URL}}/api/llm-bridge","http_method":"POST","inputs":[{"title":"detailContextSlotBindings","type":"string"}]},
+          "left-end": {"component_type":"EndNode","id":"left-end"},
+          "context-detail-subflow": {
+            "agentspec_version": "26.1.0",
+            "component_type": "Flow",
+            "id": "context-detail-subflow",
+            "name": "Context Agent (detail)",
+            "inputs": [{"title":"parentRunId","type":"string"},{"title":"parentPackageName","type":"string"},{"title":"slotId","type":"string"},{"title":"projectId","type":"string","default":""}],
+            "outputs": [{"title":"contextSlotBindings","type":"array","json_schema":{"items":{"type":"object"}}}],
+            "start_node": {"$component_ref":"ctx-detail-start"},
+            "nodes": [
+              {"$component_ref":"ctx-detail-start"},
+              {"$component_ref":"ctx-detail-resolve_context"},
+              {"$component_ref":"ctx-detail-select_mode"},
+              {"$component_ref":"ctx-detail-emit_context_payload"},
+              {"$component_ref":"ctx-detail-context_select_gate"},
+              {"$component_ref":"ctx-detail-finalize_interactive"},
+              {"$component_ref":"ctx-detail-finalize_autonomous"},
+              {"$component_ref":"ctx-detail-end"}
+            ],
+            "control_flow_connections": [
+              {"component_type":"ControlFlowEdge","name":"ctx-detail-start_to_resolve","from_node":{"$component_ref":"ctx-detail-start"},"to_node":{"$component_ref":"ctx-detail-resolve_context"}},
+              {"component_type":"ControlFlowEdge","name":"ctx-detail-resolve_to_select","from_node":{"$component_ref":"ctx-detail-resolve_context"},"to_node":{"$component_ref":"ctx-detail-select_mode"}},
+              {"component_type":"ControlFlowEdge","name":"ctx-detail-select_default_to_emit","from_node":{"$component_ref":"ctx-detail-select_mode"},"to_node":{"$component_ref":"ctx-detail-emit_context_payload"},"from_branch":"default"},
+              {"component_type":"ControlFlowEdge","name":"ctx-detail-emit_to_gate","from_node":{"$component_ref":"ctx-detail-emit_context_payload"},"to_node":{"$component_ref":"ctx-detail-context_select_gate"}},
+              {"component_type":"ControlFlowEdge","name":"ctx-detail-gate_to_finalize_interactive","from_node":{"$component_ref":"ctx-detail-context_select_gate"},"to_node":{"$component_ref":"ctx-detail-finalize_interactive"}},
+              {"component_type":"ControlFlowEdge","name":"ctx-detail-finalize_interactive_to_end","from_node":{"$component_ref":"ctx-detail-finalize_interactive"},"to_node":{"$component_ref":"ctx-detail-end"}},
+              {"component_type":"ControlFlowEdge","name":"ctx-detail-select_autonomous_to_finalize","from_node":{"$component_ref":"ctx-detail-select_mode"},"to_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"from_branch":"autonomous"},
+              {"component_type":"ControlFlowEdge","name":"ctx-detail-finalize_autonomous_to_end","from_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"to_node":{"$component_ref":"ctx-detail-end"}}
+            ],
+            "data_flow_connections": [
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_parentRunId_to_resolve","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"parentRunId","destination_node":{"$component_ref":"ctx-detail-resolve_context"},"destination_input":"parentRunId"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_parentPackageName_to_resolve","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"parentPackageName","destination_node":{"$component_ref":"ctx-detail-resolve_context"},"destination_input":"parentPackageName"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_slotId_to_resolve","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"slotId","destination_node":{"$component_ref":"ctx-detail-resolve_context"},"destination_input":"slotId"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_projectId_to_resolve","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"projectId","destination_node":{"$component_ref":"ctx-detail-resolve_context"},"destination_input":"projectId"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-resolve_selectionMode_to_select","source_node":{"$component_ref":"ctx-detail-resolve_context"},"source_output":"selectionMode","destination_node":{"$component_ref":"ctx-detail-select_mode"},"destination_input":"selectionMode"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-resolve_candidates_to_emit","source_node":{"$component_ref":"ctx-detail-resolve_context"},"source_output":"plannedRefs","destination_node":{"$component_ref":"ctx-detail-emit_context_payload"},"destination_input":"candidates"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-resolve_slotMeta_to_emit","source_node":{"$component_ref":"ctx-detail-resolve_context"},"source_output":"slotMeta","destination_node":{"$component_ref":"ctx-detail-emit_context_payload"},"destination_input":"slotMeta"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-resolve_selectedRefs_to_emit","source_node":{"$component_ref":"ctx-detail-resolve_context"},"source_output":"plannedRefs","destination_node":{"$component_ref":"ctx-detail-emit_context_payload"},"destination_input":"selectedRefs"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-gate_userResponse_to_finalize_interactive","source_node":{"$component_ref":"ctx-detail-context_select_gate"},"source_output":"userResponse","destination_node":{"$component_ref":"ctx-detail-finalize_interactive"},"destination_input":"userResponse"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_parentRunId_to_finalize_interactive","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"parentRunId","destination_node":{"$component_ref":"ctx-detail-finalize_interactive"},"destination_input":"parentRunId"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_parentPackageName_to_finalize_interactive","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"parentPackageName","destination_node":{"$component_ref":"ctx-detail-finalize_interactive"},"destination_input":"parentPackageName"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_slotId_to_finalize_interactive","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"slotId","destination_node":{"$component_ref":"ctx-detail-finalize_interactive"},"destination_input":"slotId"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_projectId_to_finalize_interactive","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"projectId","destination_node":{"$component_ref":"ctx-detail-finalize_interactive"},"destination_input":"projectId"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-resolve_selectionMode_to_finalize_interactive","source_node":{"$component_ref":"ctx-detail-resolve_context"},"source_output":"selectionMode","destination_node":{"$component_ref":"ctx-detail-finalize_interactive"},"destination_input":"selectionMode"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_parentRunId_to_finalize_autonomous","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"parentRunId","destination_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"destination_input":"parentRunId"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_parentPackageName_to_finalize_autonomous","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"parentPackageName","destination_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"destination_input":"parentPackageName"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_slotId_to_finalize_autonomous","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"slotId","destination_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"destination_input":"slotId"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-start_projectId_to_finalize_autonomous","source_node":{"$component_ref":"ctx-detail-start"},"source_output":"projectId","destination_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"destination_input":"projectId"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-resolve_selectionMode_to_finalize_autonomous","source_node":{"$component_ref":"ctx-detail-resolve_context"},"source_output":"selectionMode","destination_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"destination_input":"selectionMode"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-resolve_resolutionMode_to_finalize_autonomous","source_node":{"$component_ref":"ctx-detail-resolve_context"},"source_output":"resolutionMode","destination_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"destination_input":"resolutionMode"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-resolve_selectedRefs_to_finalize_autonomous","source_node":{"$component_ref":"ctx-detail-resolve_context"},"source_output":"plannedRefs","destination_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"destination_input":"plannedRefs"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-finalize_interactive_to_end","source_node":{"$component_ref":"ctx-detail-finalize_interactive"},"source_output":"contextSlotBindings","destination_node":{"$component_ref":"ctx-detail-end"},"destination_input":"contextSlotBindings"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-finalize_autonomous_to_end","source_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"source_output":"contextSlotBindings","destination_node":{"$component_ref":"ctx-detail-end"},"destination_input":"contextSlotBindings"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-resolve_allocationToken_to_finalize_interactive","source_node":{"$component_ref":"ctx-detail-resolve_context"},"source_output":"allocationToken","destination_node":{"$component_ref":"ctx-detail-finalize_interactive"},"destination_input":"allocationToken"},
+              {"component_type":"DataFlowEdge","name":"ctx-detail-resolve_allocationToken_to_finalize_autonomous","source_node":{"$component_ref":"ctx-detail-resolve_context"},"source_output":"allocationToken","destination_node":{"$component_ref":"ctx-detail-finalize_autonomous"},"destination_input":"allocationToken"}
+            ],
+            "$referenced_components": {
+              "ctx-detail-start": {
+                "component_type": "StartNode",
+                "id": "ctx-detail-start",
+                "name": "Inputs",
+                "metadata": {"cinatra":{"required":["parentRunId","parentPackageName","slotId"],"hidden":["parentRunId","parentPackageName","slotId","projectId"]}},
+                "inputs": [{"title":"parentRunId","type":"string"},{"title":"parentPackageName","type":"string"},{"title":"slotId","type":"string"},{"title":"projectId","type":"string","default":""}]
+              },
+              "ctx-detail-resolve_context": {
+                "component_type": "ApiNode",
+                "id": "ctx-detail-resolve_context",
+                "name": "Resolve context candidates",
+                "url": "{{CINATRA_BASE_URL}}/api/context-resolve",
+                "http_method": "POST",
+                "data": {"parentRunId":"{{ parentRunId }}","parentPackageName":"{{ parentPackageName }}","slotId":"{{ slotId }}","projectId":"{{ projectId }}"},
+                "inputs": [{"title":"parentRunId","type":"string"},{"title":"parentPackageName","type":"string"},{"title":"slotId","type":"string"},{"title":"projectId","type":"string","default":""}],
+                "outputs": [
+                  {"title":"candidates","type":"array","json_schema":{"items":{"type":"object"}}},
+                  {"title":"slotMeta","type":"object"},
+                  {"title":"selectedRefs","type":"array","json_schema":{"items":{"type":"object"}}},
+                  {"title":"selectionMode","type":"string"},
+                  {"title":"resolutionMode","type":"string"},
+                  {"title":"allocationToken","type":"string"},
+                  {"title":"plannedRefs","type":"array","json_schema":{"items":{"type":"object"}}}
+                ]
+              },
+              "ctx-detail-select_mode": {
+                "component_type": "BranchingNode",
+                "id": "ctx-detail-select_mode",
+                "name": "Branch on selection mode",
+                "metadata": {"cinatra":{"purpose":"route-autonomous-slots-around-the-HITL-gate"}},
+                "inputs": [{"title":"selectionMode","type":"string"}],
+                "outputs": [],
+                "branches": ["default","autonomous"],
+                "mapping": {"autonomous":"autonomous"}
+              },
+              "ctx-detail-emit_context_payload": {
+                "component_type": "OutputMessageNode",
+                "id": "ctx-detail-emit_context_payload",
+                "name": "Emit resolved context as agent message",
+                "inputs": [{"title":"candidates","type":"array","json_schema":{"items":{"type":"object"}}},{"title":"slotMeta","type":"object"},{"title":"selectedRefs","type":"array","json_schema":{"items":{"type":"object"}}}],
+                "message": "{# pyagentspec-input-hint (do not remove): {{ candidates }} {{ slotMeta }} {{ selectedRefs }} #}{\"candidates\":{{ candidates | tojson }},\"slotMeta\":{{ slotMeta | tojson }},\"selectedRefs\":{{ selectedRefs | tojson }}}"
+              },
+              "ctx-detail-context_select_gate": {
+                "component_type": "InputMessageNode",
+                "id": "ctx-detail-context_select_gate",
+                "name": "Select context",
+                "metadata": {"cinatra":{"riskClass":"read_only","requiresApproval":true,"renderer":"@example/picker:context-selector","a2uiSurfaceId":"context-selection:select"}},
+                "outputs": [{"title":"userResponse","type":"string"}]
+              },
+              "ctx-detail-finalize_interactive": {
+                "component_type": "ApiNode",
+                "id": "ctx-detail-finalize_interactive",
+                "name": "Finalize selected context (interactive)",
+                "url": "{{CINATRA_BASE_URL}}/api/context-finalize",
+                "http_method": "POST",
+                "data": {
+                  "parentRunId": "{{ parentRunId }}",
+                  "parentPackageName": "{{ parentPackageName }}",
+                  "slotId": "{{ slotId }}",
+                  "projectId": "{{ projectId }}",
+                  "selectionMode": "{{ selectionMode }}",
+                  "userResponse": "{{ userResponse }}",
+                  "allocationToken": "{{ allocationToken }}"
+                },
+                "inputs": [
+                  {"title":"parentRunId","type":"string"},
+                  {"title":"parentPackageName","type":"string"},
+                  {"title":"slotId","type":"string"},
+                  {"title":"projectId","type":"string","default":""},
+                  {"title":"selectionMode","type":"string"},
+                  {"title":"userResponse","type":"string"},
+                  {"title":"allocationToken","type":"string"}
+                ],
+                "outputs": [{"title":"contextSlotBindings","type":"array","json_schema":{"items":{"type":"object"}}}]
+              },
+              "ctx-detail-finalize_autonomous": {
+                "component_type": "ApiNode",
+                "id": "ctx-detail-finalize_autonomous",
+                "name": "Finalize selected context (autonomous)",
+                "url": "{{CINATRA_BASE_URL}}/api/context-finalize",
+                "http_method": "POST",
+                "data": {
+                  "parentRunId": "{{ parentRunId }}",
+                  "parentPackageName": "{{ parentPackageName }}",
+                  "slotId": "{{ slotId }}",
+                  "projectId": "{{ projectId }}",
+                  "selectionMode": "{{ selectionMode }}",
+                  "userResponse": "{# pyagentspec-input-hint (do not remove): {{ slotId }} {{ resolutionMode }} {{ plannedRefs }} #}{\"slotId\":{{ slotId | tojson }},\"resolutionMode\":{{ resolutionMode | tojson }},\"selectedRefs\":{{ plannedRefs | tojson }}}",
+                  "allocationToken": "{{ allocationToken }}"
+                },
+                "inputs": [
+                  {"title":"parentRunId","type":"string"},
+                  {"title":"parentPackageName","type":"string"},
+                  {"title":"slotId","type":"string"},
+                  {"title":"projectId","type":"string","default":""},
+                  {"title":"selectionMode","type":"string"},
+                  {"title":"resolutionMode","type":"string"},
+                  {"title":"allocationToken","type":"string"},
+                  {"title":"plannedRefs","type":"array","json_schema":{"items":{"type":"object"}}}
+                ],
+                "outputs": [{"title":"contextSlotBindings","type":"array","json_schema":{"items":{"type":"object"}}}]
+              },
+              "ctx-detail-end": {
+                "component_type": "EndNode",
+                "id": "ctx-detail-end",
+                "name": "Outputs",
+                "outputs": [{"title":"contextSlotBindings","type":"array","json_schema":{"items":{"type":"object"}}}],
+                "inputs": [{"title":"contextSlotBindings","type":"array","json_schema":{"items":{"type":"object"}}}]
+              }
+            }
+          },
+          "context_detail": {"component_type":"FlowNode","id":"context_detail","name":"Resolve detail","subflow":{"$component_ref":"context-detail-subflow"},"metadata":{"cinatra":{"purpose":"loader-injected-context-resolution-for-detail","templateVersion":"1"}}}
+        },
+        "inputs": [
+          {"title":"cinatra_run_id","type":"string","default":""},
+          {"title":"projectId","type":"string","default":""},
+          {"title":"detailParentPackageName","type":"string","default":"@example/left"},
+          {"title":"detailSlotId","type":"string","default":"detail"}
+        ]
+      }
+    }
+  }
+}

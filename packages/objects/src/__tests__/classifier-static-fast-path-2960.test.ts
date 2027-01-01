@@ -1,3 +1,4 @@
+// red-first-expect: No LLM provider
 /**
  * cinatra#2960 — the CREDENTIAL-FREE half of the resolution rule on the
  * passthrough save path, pinned at the classifier boundary.
@@ -56,6 +57,11 @@ describe("cinatra#2960 — the selected-idea typeHint classifies with no LLM con
         .map((d) => d.type)
         .filter((t) => t.startsWith("@cinatra-ai/blog-pipeline:")),
     ).toEqual([]);
+  });
+
+  it("refuses an unregistered type named exactly, without asking for a model", async () => {
+    await expect(classifyObject(RAW, TOMBSTONED_SELECTED_IDEA_TYPE, { exact: true })).rejects.toThrow(/is not registered/);
+    expect(resolveRuntime).not.toHaveBeenCalled();
   });
 
   it("the tombstoned id still falls through to provider resolution and fails closed", async () => {

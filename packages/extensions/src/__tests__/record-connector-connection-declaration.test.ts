@@ -70,6 +70,26 @@ describe("recordExtensionConnectorConnectionDeclaration", () => {
     expect(written).not.toBe(declared);
   });
 
+  // red-first-pin: stores sign-in methods in the declared order
+  it("stores sign-in methods in the declared order", async () => {
+    const declared = { ...DECLARED, signInMethods: ["probe", "example"] };
+    await recorder()("ext-1", declared, opts);
+    expect(_internalUpdateInstalledExtensionMetadata).toHaveBeenCalledWith("ext-1", {
+      connectorConnectionDeclaration: declared,
+    });
+  });
+
+  it("refuses malformed sign-in methods and writes nothing", async () => {
+    for (const signInMethods of [[], new Array(1), ["example"].concat(new Array(1), "probe")]) {
+      const outcome = await recorder()("ext-1", { signInMethods }, opts).then(
+        () => ({ status: "fulfilled" }),
+        (error: unknown) => ({ status: "rejected", error }),
+      );
+      expect(outcome).toMatchObject({ status: "rejected", error: { code: "INVALID_INPUT" } });
+    }
+    expect(_internalUpdateInstalledExtensionMetadata).not.toHaveBeenCalled();
+  });
+
   it("writes null for a connector that declares none of the fields", async () => {
     await recorder()("ext-1", null, opts);
     expect(_internalUpdateInstalledExtensionMetadata).toHaveBeenCalledWith("ext-1", {

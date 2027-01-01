@@ -25,14 +25,7 @@ vi.mock("@/lib/auth", () => ({
   hasAnyBetterAuthUsers: () => Promise.resolve(hasUsersState.value),
 }));
 
-// The setup-wizard module imports several connector modules whose real
-// implementations chain through @cinatra/connector-* barrels. Stub the LLM/
-// Nango status helpers so the wizard logic runs in isolation.
-// Note: connector-gemini is not imported by setup-wizard.
-vi.mock("@cinatra-ai/openai-connector", () => ({
-  isOpenAIConnectionReady: () => false,
-  getConfiguredOpenAIConnection: async () => undefined,
-}));
+// The Nango status helper is stubbed so the wizard logic runs in isolation.
 // cinatra#2502 — the SECRETS step is now unconditional, so the nango status
 // drives only its STATE (done vs upcoming), never its presence. Stateful so
 // both sides of that are exercised; default "connected" keeps every pre-existing

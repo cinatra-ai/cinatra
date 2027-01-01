@@ -91,7 +91,9 @@ const CHAT_PAGE = readFileSync(path.join(PKG_ROOT, "src", "chat-page.tsx"), "utf
  * of that file's pre-extraction conversation return, outermost first.
  */
 const CHAT_COLUMN_SKELETON = [
-  { depth: 0, className: "relative flex min-h-0 flex-1 flex-col" },
+  // `min-w-0` came after the extraction: a long address in an answer must not
+  // widen the column past the page (cinatra#6942).
+  { depth: 0, className: "relative flex min-h-0 min-w-0 flex-1 flex-col" },
   {
     depth: 1,
     // THE RESERVATION MOVED OFF THE CLASS STRING (cinatra#3044). `pb-24` was a

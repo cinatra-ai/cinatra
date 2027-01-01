@@ -111,7 +111,7 @@ const RUN = randomUUID().replaceAll("-", "").slice(0, 12);
 const TEST_SCHEMA = `cinatra_test_tpw4379_${RUN}`;
 const ORG = `org-4379-${RUN}`;
 const EXT = "@cinatra-ai/campaigns-artifact";
-const BASE_TYPE = "@cinatra-ai/text-artifact:text";
+const BASE_TYPE = "@example/plain-text-artifact:text";
 const OWN_TYPE = "@cinatra-ai/campaigns:voice";
 const USER = "user-4379";
 

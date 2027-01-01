@@ -73,7 +73,7 @@ if (
 
 const RUN_ID = "3062c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d";
 const PACKAGE = "@example/draft-writer-agent";
-const SKILL_ID = "@cinatra-ai/blog-writing-skill:blog-writing";
+const SKILL_ID = "@example/article-writing-skill:blog-writing";
 
 /** The run ROW and the authority, as the tape drove them. */
 const tape = vi.hoisted(() => ({
