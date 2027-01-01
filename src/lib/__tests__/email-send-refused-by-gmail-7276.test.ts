@@ -22,9 +22,17 @@ type GmailDeps = { registerGmailConnector: (deps: unknown) => void; _resetGmailD
 
 let deps: GmailDeps | undefined;
 
+/** What `email_send` gives for one send of a provider's connector: the email connector's rule around it. */
+async function answerOfSend(send: () => Promise<unknown>): Promise<unknown> {
+  const rule = (await import(path.join(EMAIL, "not-sent.ts"))) as Rule;
+  return rule.answerNotSent((note) => rule.askProvider(note, send));
+}
+
+const notSent = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
+const NOT_ALLOWED = "No email was sent: the mail provider does not allow this sender to send it.";
+
 /** One mail through the Gmail connector and the email connector's rule, with a send request that fails. */
 async function sendWhenGmailAnswers(status: number): Promise<unknown> {
-  const rule = (await import(path.join(EMAIL, "not-sent.ts"))) as Rule;
   const gmail = (await import(path.join(GMAIL, "email-connector.ts"))) as Gmail;
   deps = (await import(path.join(GMAIL, "deps.ts"))) as GmailDeps;
   deps.registerGmailConnector({
@@ -43,28 +51,26 @@ async function sendWhenGmailAnswers(status: number): Promise<unknown> {
     },
     requireSessionUserId: vi.fn(),
   });
-  return rule.answerNotSent((note) =>
-    rule.askProvider(note, () =>
-      gmail.gmailEmailConnector.send(
-        { to: ["ada@example.com"], subject: "Hello", textBody: "Body" },
-        { userId: "u-1" },
-      ),
-    ),
+  return answerOfSend(() =>
+    gmail.gmailEmailConnector.send({ to: ["ada@example.com"], subject: "Hello", textBody: "Body" }, { userId: "u-1" }),
   );
 }
 
 afterEach(() => deps?._resetGmailDepsForTests());
 
-// The Gmail connector is optional: without it there is no rule to hold.
+// The email connector is required, so this case runs in every tree: it holds what a provider's error has to keep.
+it("email_send answers as not sent from the status that the send's error keeps (cinatra#7276)", async () => {
+  const refused = Object.assign(new Error("the words of the provider"), { status: 403 });
+  await expect(answerOfSend(() => Promise.reject(refused))).resolves.toEqual(notSent(NOT_ALLOWED));
+});
+
+// The Gmail connector is optional: without it there is no send of its own to hold.
 describe.skipIf(!existsSync(GMAIL))("a send through Gmail that failed (cinatra#7276)", () => {
   it.each([
     [400, "No email was sent: the mail provider refused the email."],
-    [403, "No email was sent: the mail provider does not allow this sender to send it."],
+    [403, NOT_ALLOWED],
   ])("is answered as not sent after HTTP %i", async (status, text) => {
-    await expect(sendWhenGmailAnswers(status)).resolves.toEqual({
-      isError: true,
-      content: [{ type: "text", text }],
-    });
+    await expect(sendWhenGmailAnswers(status)).resolves.toEqual(notSent(text));
   });
 
   it("is not answered, and says to check the Sent folder, after HTTP 500", async () => {
