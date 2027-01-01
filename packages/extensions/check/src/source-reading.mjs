@@ -11,7 +11,7 @@ const RUNNER_NAMES = new Set([
   "eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "constructor", "Worker", "SharedWorker", "Blob", "Bun", "Deno",
   "runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile", "getBuiltinModule",
 ]);
-// or names a timer other than to call it there, or calls one with what by its look may be a text,
+// or names a timer other than to call it there, or calls one with an argument outside a short list,
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 // or writes the name of a module that runs code or writes files that can then be loaded, or of a path
 // below it,
@@ -84,6 +84,7 @@ function isNumber(ts, node) {
   const at = unwrapped(ts, node);
   const kind = ts.SyntaxKind;
   if (ts.isNumericLiteral(at) || ts.isPrefixUnaryExpression(at) || ts.isPostfixUnaryExpression(at)) return true;
+  if (ts.isConditionalExpression(at)) return isNumber(ts, at.whenTrue) && isNumber(ts, at.whenFalse);
   if (ts.isCallExpression(at)) {
     const of = unwrapped(ts, at.expression);
     if (ts.isIdentifier(of)) return NUMBER_CALLS.has(of.text);
@@ -98,19 +99,28 @@ function isNumber(ts, node) {
   ].includes(operator);
 }
 
-/** What by its look is no text to run: a function, a bound one too, a number or truth value, a name or member (`done`, `this.tick`), or a choice between these. */
+/** A name, `this` or `super`, or a member of one: what stands behind it is not written here. */
+function isName(ts, node) {
+  let at = unwrapped(ts, node);
+  while (isMember(ts, at)) at = unwrapped(ts, at.expression);
+  return ts.isIdentifier(at) || ts.isMetaProperty(at) || at.kind === ts.SyntaxKind.ThisKeyword || at.kind === ts.SyntaxKind.SuperKeyword;
+}
+
+/**
+ * What cannot carry a text to run: a function written there, a name or a member of one, a method
+ * named `bind` called, a number or truth value, or a choice between these. A timer given anything
+ * else counts its file, so shown text there is read as before.
+ */
 function isNoText(ts, node) {
   const at = unwrapped(ts, node);
   const kind = ts.SyntaxKind;
-  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isIdentifier(at) || isNumber(ts, at)) return true;
-  if (ts.isVoidExpression(at) || ts.isMetaProperty(at) || ts.isOmittedExpression(at)) return true;
-  if ([kind.ThisKeyword, kind.SuperKeyword, kind.NullKeyword, kind.TrueKeyword, kind.FalseKeyword].includes(at.kind)) return true;
-  if (isMember(ts, at)) return isHeld(ts, at.expression);
-  // A list or an object written there is no text only if none of its values is one.
-  if (ts.isArrayLiteralExpression(at)) return at.elements.every((e) => isNoText(ts, ts.isSpreadElement(e) ? e.expression : e));
-  if (ts.isObjectLiteralExpression(at)) return at.properties.every((p) => !ts.isPropertyAssignment(p) || isNoText(ts, p.initializer));
+  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at) || isName(ts, at) || isNumber(ts, at)) return true;
+  if (ts.isVoidExpression(at) || [kind.NullKeyword, kind.TrueKeyword, kind.FalseKeyword].includes(at.kind)) return true;
   if (ts.isConditionalExpression(at)) return isNoText(ts, at.whenTrue) && isNoText(ts, at.whenFalse);
-  if (ts.isCallExpression(at)) return lastName(ts, at.expression) === "bind" && isMember(ts, unwrapped(ts, at.expression));
+  if (ts.isCallExpression(at)) {
+    const of = unwrapped(ts, at.expression);
+    return isMember(ts, of) && lastName(ts, of) === "bind";
+  }
   if (!ts.isBinaryExpression(at)) return false;
   const operator = at.operatorToken.kind;
   if (operator === kind.EqualsToken) return isNoText(ts, at.right);
@@ -118,13 +128,6 @@ function isNoText(ts, node) {
   if (choices.includes(operator)) return isNoText(ts, at.left) && isNoText(ts, at.right);
   // `+` may join texts; every other operator gives a number or a truth value.
   return ![kind.PlusToken, kind.PlusEqualsToken].includes(operator);
-}
-
-/** Whether a member of `node` is no text: what a name holds or a call returns is not written there. */
-function isHeld(ts, node) {
-  const at = unwrapped(ts, node);
-  if (isMember(ts, at)) return isHeld(ts, at.expression);
-  return ts.isCallExpression(at) || ts.isNewExpression(at) || isNoText(ts, at);
 }
 
 /** Whether `node`, the name of a timer, is what is called right there (`f(…)`, `a.f(…)`, `(0, a["f"])(…)`), or stands in a type. */

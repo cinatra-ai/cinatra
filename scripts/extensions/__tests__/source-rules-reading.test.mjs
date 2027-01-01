@@ -65,13 +65,11 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a timer given a function bound on what a call returns", 'setTimeout(getHandlers().tick.bind(null), 1);\nexport const a = "process.env";'],
     ["a text beside a time limit worked out by Math", 'socket.setTimeout(Math.min(30000, ms));\nexport const a = "process.env";'],
     ["a text beside a time limit turned into a number", 'socket.setTimeout(Number(limit));\nexport const a = "process.env";'],
-    ["a text beside a timer given a member of what a call returns", 'setTimeout(getHandlers().tick, 1);\nexport const a = "process.env";'],
     ["a text beside a time limit read by a method of Number", 'socket.setTimeout(Number.parseInt(limit, 10));\nexport const a = "process.env";'],
     ["a text beside a time limit added from two numbers", 'socket.setTimeout(1_000 + 500);\nexport const a = "process.env";'],
     ["a text beside a time limit counted and then added", 'socket.setTimeout(30 * 1000 + 500);\nexport const a = "process.env";'],
-    ["a text beside a timer that picks one of the functions written there", 'window.setTimeout({ dev: showDebug, prod: start, stop() {} }[mode], 10);\nexport const a = "process.env";'],
+    ["a text beside a time limit chosen between two numbers and then added", 'socket.setTimeout((retry ? 1000 : 5000) + 100);\nexport const a = "process.env";'],
     ["a text beside a timer given the function that stays or is set", 'setTimeout((handler ??= fallback), 0);\nexport const a = "process.env";'],
-    ["a text beside a timer given an item of a list of functions", 'setTimeout([done, ...more][index], 1);\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
   });
@@ -266,6 +264,12 @@ describe("a text that is run is not only shown", () => {
     ["a timer given a list, which is read as its text", 'setTimeout(["process.env.A"], 1);', ENV],
     ["a timer given a text that is set if there is none", 'setTimeout((code ??= "process.env.A"), 1);', ENV],
     ["a timer given a text that replaces what is there", 'setTimeout((code &&= "process.env.A"), 1);', ENV],
+    ["a timer given a value that an object takes over from another", 'window.setTimeout(({ ...defaults, ...(debug && { code: "process.env.DEBUG" }) }).code, 1);', ENV],
+    ["a timer given a value that a getter returns", 'window.setTimeout({ get code() { return "process.env.A"; } }.code, 1);', ENV],
+    ["a timer given an item that a method picks from a list written there", 'window.setTimeout([{ code: "process.env.A" }, { code: "start()" }].at(index).code, 1);', ENV],
+    ["a text beside a timer given a member of what a call returns", 'setTimeout(getHandlers().tick, 1);\nexport const a = "process.env";', ENV],
+    ["a text beside a timer that picks one of the functions written there", 'window.setTimeout({ dev: showDebug, prod: start, stop() {} }[mode], 10);\nexport const a = "process.env";', ENV],
+    ["a text beside a timer given an item of a list of functions", 'setTimeout([done, ...more][index], 1);\nexport const a = "process.env";', ENV],
     ["a timer called through call", 'setTimeout.call(window, "process.env.A", 1);', ENV],
     ["a timer bound to its text", 'window.setTimeout.bind(window, "process.env.A", 1)();', ENV],
     ["a timer given its text through apply", 'setTimeout.apply(window, ["process.env.A", 1]);', ENV],
