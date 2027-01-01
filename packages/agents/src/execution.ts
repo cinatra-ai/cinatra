@@ -2429,13 +2429,14 @@ export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateA
   // generation of its attempt; every other answer goes the way below. The outputs of the finished steps are not stored
   // here yet, so the leg stays open, as behind any work that is not stored.
   // The form of the claim decides alone: a task that says h1 on any message of its list or status is recorded as
-  // the stop or refused, whatever its state and its other fields are; it is never an ordinary pause. Read is the claim of the last agent message, where the runtime puts it.
-  const { run, fromStatus, task, authority, attemptGeneration } = args;
+  // the stop or ends the run as failed, whatever its state and its other fields are; it is never an ordinary pause. Read is the claim of the last agent message, where the runtime puts it.
+  const { runId, run, fromStatus, task, authority, attemptGeneration } = args;
   const told = task as { history?: unknown; status?: { message?: unknown } };
   const history = Array.isArray(told.history) ? told.history as ReadonlyArray<GateNodeHistoryMessage> : [];
   if (attemptGeneration !== undefined && [...history, told.status?.message as GateNodeHistoryMessage | undefined]
     .some((message) => gateNodeClaimForm(rawGateNodeClaim(message)) === "h1")) {
-    await recordStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, attemptId: args.attemptId, leg: args.leg ?? run.executionLeg ?? 0, authority });
+    const error = await recordStopForHeldCalls({ run, fromStatus, task, claim: rawGateNodeClaim(lastAgentMessage(history)), attemptGeneration, attemptId: args.attemptId, leg: args.leg ?? run.executionLeg ?? 0, authority });
+    if (error) await announceFailedEnd({ runId, error, attemptGeneration });
     return;
   }
   let receiptNotStored = false;
@@ -5793,7 +5794,7 @@ async function runAgentBuilderExecutionJobInner(
       // no terminal status may be written for this run yet. Re-throwing keeps
       // the attempt a retryable failure instead of converting it into the
       // `failed` write the hold exists to prevent.
-      // cinatra#6469: the same for a stop for held calls that is not recorded: the run still stands as its dispatch left it.
+      // cinatra#6469: the same for a stop for held calls of which neither the stop nor the end of the run could be written: the run still stands as its dispatch left it.
       if (err instanceof ProducedReviewHoldUnpersistedError || err instanceof StopNotRecordedError) throw err;
       const runError = describeWayflowDispatchError(err, wayflowUrl, {
         // Read here (the single I/O point) and threaded in: the guidance
