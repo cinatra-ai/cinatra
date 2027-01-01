@@ -1073,16 +1073,24 @@ async function syncCanonicalManifestInstall(
         }
         if (failed[0]) throw failed[0];
       };
+      const giveUp = async (err: unknown): Promise<never> => {
+        await takeBack().catch((undo: Error) => {
+          throw new Error(`${err instanceof Error ? err.message : String(err)}. Afterwards ${undo.message}`, { cause: err });
+        });
+        throw err;
+      };
       // A supplied install carries its own bytes, so an archived row it takes over
       // names THEM from here on. With the old source left in place the pipeline
       // installed the old upload again, and a corrected package could never be
       // installed under the same name.
       const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
+      let refused: unknown;
       for (const row of existing) {
         if (row.status === "archived") {
           const { prepareArchivedExtensionUndo } = await import("./lifecycle-primitive");
           try {
-            takenOver.push({ id: row.id, putBack: await prepareArchivedExtensionUndo(row) });
+            const putBack = await prepareArchivedExtensionUndo(row);
+            takenOver.push({ id: row.id, putBack });
             if (suppliedSource) {
               const { sourceSwitchExtension } = await import("./lifecycle-primitive");
               await sourceSwitchExtension(row.id, suppliedSource, {
@@ -1091,18 +1099,28 @@ async function syncCanonicalManifestInstall(
                 version: ref.version || undefined,
               });
             }
-            await transitionExtensionLifecycle(row.id, "activate", {
-              actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
-              reason: "dispatcher re-install",
-            });
+            try {
+              await transitionExtensionLifecycle(row.id, "activate", {
+                actor: { source: actor.source ?? "dispatcher", userId: actor.userId },
+                reason: "dispatcher re-install",
+              });
+            } catch (err) {
+              // Only a refused transition (a lock, a race) is passed over: the row is still
+              // archived, and another one may be live. A source written above goes back.
+              const { LifecycleTransitionError } = await import("./lifecycle-primitive");
+              if (!(err instanceof LifecycleTransitionError)) throw err;
+              if (suppliedSource) await putBack();
+              takenOver.pop();
+              refused = err;
+            }
           } catch (err) {
-            // Without its live record the package is not installed, whatever the reason.
-            await takeBack().catch((undo: Error) => {
-              throw new Error(`${err instanceof Error ? err.message : String(err)}. Afterwards ${undo.message}`, { cause: err });
-            });
-            throw err;
+            await giveUp(err);
           }
         }
+      }
+      const isUp = (r: (typeof existing)[number]) => r.status !== "archived" || takenOver.some(({ id }) => id === r.id);
+      if (refused && !own.some(isUp)) {
+        await giveUp(new Error("its main version is archived and could not be brought back", { cause: refused }));
       }
       // A live row the pipeline never finalized is a broken prior attempt — RE-RUN
       // the pipeline against it. ownsRollback:true: it was never a healthy install,
@@ -1113,7 +1131,7 @@ async function syncCanonicalManifestInstall(
       let broken: (typeof existing)[number] | undefined;
       // A copy that just came back here is still the row of this run, not the default
       // of the workspace: a failed run must not delete that one.
-      const mayRetry = reactivatedArchivedRow ? own.filter((r) => existing.includes(r)) : own;
+      const mayRetry = takenOver.length > 0 ? own.filter((r) => existing.includes(r)) : own;
       for (const r of mayRetry) {
         if (await isNonFinalizedLiveRowAware(r)) {
           broken = r;
@@ -1164,8 +1182,6 @@ async function syncCanonicalManifestInstall(
       if (live && KINDS_USING_ACTIVATE_HOOK.has(kind)) {
         return { needsPipeline: true, rowId: live.id, ownsRollback: false };
       }
-      // An archived row that could not come back above leaves nothing installed.
-      if (!live) throw new Error("its main version is archived and could not be brought back");
       // INSTALL of an already-finalized live row for a NON-hot-loadable kind —
       // already installed; no runtime module to re-activate. No pipeline re-run (a
       // restore handled archived rows above). ownsRollback:false.

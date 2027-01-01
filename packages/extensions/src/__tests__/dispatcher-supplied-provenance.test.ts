@@ -64,6 +64,7 @@ vi.mock("../canonical-store", () => ({
 const undo = vi.hoisted(() => ({ failsWith: null as Error | null }));
 
 vi.mock("../lifecycle-primitive", () => ({
+  LifecycleTransitionError: class extends Error {},
   installExtensionManifest: (...a: unknown[]) => installExtensionManifest(...(a as [Row])),
   supersedeOrganizationRowsForWorkspaceInstall: vi.fn(async () => [] as string[]),
   transitionExtensionLifecycle: vi.fn(async (id: string, to: string) =>
@@ -496,6 +497,38 @@ describe("a registry install over an archived row of the same package", () => {
 
     expect(outcome).toContain("the database did not answer");
     expect(rows).toEqual([archived(), second]);
+  });
+
+  it("puts back a copy that came back when the main record is refused", async () => {
+    const copy = { ...archived(), id: "iext_copy", version: "0.9.0", isDefault: false };
+    rows = [copy, archived()];
+    const { transitionExtensionLifecycle, LifecycleTransitionError } = await import("../lifecycle-primitive");
+    vi.mocked(transitionExtensionLifecycle)
+      .mockImplementationOnce(async (id: string) => replaceRow(id, "active", {}) as never)
+      .mockRejectedValueOnce(new LifecycleTransitionError("ILLEGAL_TRANSITION", "the transition is refused"));
+    const handler = makeHandler("agent");
+    extensionRegistry.register(handler);
+
+    const outcome = await extensionRegistry.install("agent", newer, actor).then(() => "done", (err: Error) => err.message);
+
+    expect(outcome).toContain("its main version is archived and could not be brought back");
+    expect(handler.install).not.toHaveBeenCalled();
+    expect(rows).toEqual([copy, archived()]);
+  });
+
+  it("goes on with the main record when a copy is refused", async () => {
+    const copy = { ...archived(), id: "iext_copy", version: "0.9.0", isDefault: false };
+    rows = [archived(), copy];
+    pipelineAnswers({ finalized: true, activated: true });
+    const { transitionExtensionLifecycle, LifecycleTransitionError } = await import("../lifecycle-primitive");
+    vi.mocked(transitionExtensionLifecycle)
+      .mockImplementationOnce(async (id: string) => replaceRow(id, "active", {}) as never)
+      .mockRejectedValueOnce(new LifecycleTransitionError("ILLEGAL_TRANSITION", "the transition is refused"));
+    extensionRegistry.register(makeHandler("agent"));
+
+    await extensionRegistry.install("agent", newer, actor);
+
+    expect(rows).toMatchObject([{ id: "iext_archived", status: "active" }, copy]);
   });
 
   it("puts back the record it took over when the next one cannot be read", async () => {
