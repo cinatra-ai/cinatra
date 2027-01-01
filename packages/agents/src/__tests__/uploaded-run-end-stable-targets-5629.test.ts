@@ -327,6 +327,7 @@ beforeEach(async () => {
     if (sql.includes("package_name")) {
       return { rows: [{ package_name: "@tarnwick/agent", package_version: "1.0.0", has_artifact_bindings: false, artifact_bindings: null }] };
     }
+    if (sql.includes("obo_ceiling")) return { rows: [{ obo_ceiling: '[{"tier":"organization","id":"org-up"}]' }] };
     return { rows: [] };
   });
   loadVerdaccioConfigForReadsSpy.mockImplementation(async () => {

@@ -224,9 +224,9 @@ function providerServing(images: string[]) {
 
 async function seedRun(runId: string) {
   await sql(
-    `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, run_by, status, input_params)
-       VALUES ($1, $2, $3, $4, 'running', '{}')`,
-    [runId, TEMPLATE, ORG, "user-3032"],
+    `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, run_by, status, input_params, obo_ceiling)
+       VALUES ($1, $2, $3, $4, 'running', '{}', $5)`,
+    [runId, TEMPLATE, ORG, "user-3032", JSON.stringify([{ tier: "organization", id: ORG }])],
   );
 }
 
@@ -892,9 +892,9 @@ describe.skipIf(!HAS_REAL_DB)("cinatra#5559 — what an uploaded agent files is 
   async function startedRun(): Promise<string> {
     const runId = nextId("run");
     await sql(
-      `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, run_by, status, input_params)
-         VALUES ($1, $2, $3, 'user-3032', 'running', '{}')`,
-      [runId, UPLOADED, ORG],
+      `INSERT INTO "${S()}"."agent_runs" (id, template_id, org_id, run_by, status, input_params, obo_ceiling)
+         VALUES ($1, $2, $3, 'user-3032', 'running', '{}', $4)`,
+      [runId, UPLOADED, ORG, JSON.stringify([{ tier: "organization", id: ORG }])],
     );
     await sql(
       `INSERT INTO "${S()}"."agent_run_outward_action_policies" (run_id, org_id, execution_attempt_id, policy)
