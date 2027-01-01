@@ -181,15 +181,14 @@ export async function importAgentTemplateCore(
   // cinatra#6311: an archive has one entry per file. Every entry name is brought
   // to its normal form here, before anything is read or staged, and all that
   // follows reads this one map: the `package.json` whose name is checked is the
-  // `package.json` that is staged. A second entry for the same file refuses the
-  // archive, also one in another letter case, which the file system of a
-  // developer's machine does not tell apart. A name that could leave the package
+  // `package.json` that is staged. Two entries of one normal form refuse the
+  // archive; so do two names that the file system of the staging does not tell
+  // apart (see below). A name that could leave the package
   // directory is refused by the rule of the other supplied roads. The files read
   // by name stand under exactly that name, so every reader of the archive, the
   // import check too, sees the same ones.
   const readByName = [OAS_ARCHIVE_ENTRY, "package.json", "manifest.json", "agent.json"];
   const members = new Map<string, Buffer>();
-  const filesSeen = new Set<string>();
   for (const [entryName, content] of readZipBytes(zipBuf)) {
     if (entryName.endsWith("/")) continue;
     const name = posix.normalize(entryName);
@@ -197,13 +196,12 @@ export async function importAgentTemplateCore(
       suppliedEntryNameRefusal(entryName) ??
       (name === "." ? `entry ${JSON.stringify(entryName)} names no file` : null);
     if (refusal) throw new Error(`Invalid archive: ${refusal}.`);
-    if (filesSeen.has(name.toLowerCase())) {
+    if (members.has(name)) {
       throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} names a file the archive already carries.`);
     }
     if (name !== entryName && readByName.includes(name)) {
       throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} must be written as ${JSON.stringify(name)}.`);
     }
-    filesSeen.add(name.toLowerCase());
     members.set(name, content);
   }
   const textOf = (name: string) => members.get(name)?.toString("utf8");
@@ -314,15 +312,24 @@ export async function importAgentTemplateCore(
   // Staging only the definition + `package.json` would have materialized a
   // reduction of the uploaded package. No name of `members` leaves the package
   // directory. A root `agent.json` is not staged: it is not part of the package
-  // any more (cinatra#4920).
+  // any more (cinatra#4920). Each file is written once and never over another:
+  // where the file system reads two names as one (letter case, Unicode form),
+  // the second write refuses the archive.
   const stagedAgentRoot = join(tmpRoot, "agents", slug);
   for (const [name, content] of members) {
     if (name === "agent.json" || name === OAS_ARCHIVE_ENTRY || name === "package.json") {
       continue; // the definition and package.json are staged above
     }
     const stagedPath = join(stagedAgentRoot, name);
-    await mkdir(dirname(stagedPath), { recursive: true });
-    await writeFile(stagedPath, content);
+    try {
+      await mkdir(dirname(stagedPath), { recursive: true });
+      await writeFile(stagedPath, content, { flag: "wx" });
+    } catch (error) {
+      await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST" && code !== "ENOTDIR") throw error;
+      throw new Error(`Invalid archive: entry ${JSON.stringify(name)} names a file the archive already carries.`);
+    }
   }
 
   // SPDX license detection gate.

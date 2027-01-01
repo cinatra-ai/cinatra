@@ -2015,15 +2015,16 @@ async function handleAgentBuilderExport(
     const { listPackageLicenseFiles, readLicenseFile, readPackageManifest } = await import(
       "@cinatra-ai/extensions/license-files"
     );
-    // cinatra#6311: agent_import refuses an archive without a package name, so
-    // no such archive is exported. A package.json that cannot be read is refused
+    // cinatra#6311: agent_import writes the row of the package the archive
+    // names and refuses one that names none, so only an archive that names this
+    // agent's package is exported. A package.json that cannot be read is refused
     // by the reader.
-    const packageName = (await readPackageManifest(resolved.rootDir))?.name;
-    if (typeof packageName !== "string" || !STRICT_PACKAGE_NAME_RE.test(packageName)) {
+    const manifestName = (await readPackageManifest(resolved.rootDir))?.name;
+    if (manifestName !== template.packageName || !STRICT_PACKAGE_NAME_RE.test(template.packageName)) {
       return {
         error:
-          `Export unavailable: the source package of ${template.packageName} has no package.json with a ` +
-          "name of the form @vendor/slug, so agent_import would refuse the archive.",
+          `Export unavailable: the source package of ${template.packageName} has no package.json with that ` +
+          "name in the form @vendor/slug, so the archive would not restore this agent.",
       };
     }
     const licenseFiles = await listPackageLicenseFiles(resolved.rootDir);

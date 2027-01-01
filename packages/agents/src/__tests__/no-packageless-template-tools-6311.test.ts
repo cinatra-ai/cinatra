@@ -421,10 +421,11 @@ describe("every file of an archive has one entry (cinatra#6311)", () => {
     ["a nameless package.json beside ./package.json with a name", archive(undefined, ["./package.json", manifest(PKG)])],
     ["package.json beside ./package.json with another name", archive(PKG, ["./package.json", manifest(OTHER_PKG)])],
     ["two entries named package.json", archive(undefined, ["package.json", manifest(PKG)])],
-    ["package.json beside Package.json", archive(PKG, ["Package.json", manifest(OTHER_PKG)])],
     ["the definition beside ./cinatra/oas.json", archive(PKG, ["./cinatra/oas.json", OAS])],
     ["the definition beside cinatra//oas.json", archive(PKG, ["cinatra//oas.json", OAS])],
     ["another file beside a second way of writing it", archive(PKG, ["skills/a.md", "one"], ["./skills/a.md", "two"])],
+    ["a file under the name of the folder of the definition", archive(PKG, ["cinatra", "x"])],
+    ["a file and a folder of one name", archive(PKG, ["skills", "x"], ["skills/a.md", "y"])],
   ])("refuses %s and writes nothing", async (_form, zipBase64) => {
     await expectRefusal(zipBase64, /names a file the archive already carries/);
   });
