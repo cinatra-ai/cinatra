@@ -1,11 +1,11 @@
 /**
  * cinatra#7511 check 2A. A pinned writer (publishing step, named outward tool,
  * or its own artifact review plus a required outward connector) must publish
- * through a named step tool. Its card opens, and Do not allow stops the run and
- * delivers nothing.
+ * through a named step tool. Its card opens; Do not allow stops the run and
+ * delivers nothing; Allow delivers the approved call once.
  *
- * Real Postgres, pinned flow binding, signed gate and decline, MCP runtime
- * boundary and passthrough route. createSemanticArtifact stores the revision.
+ * Real Postgres, pinned flow binding, signed gate, the card's answers, MCP
+ * runtime boundary and passthrough route. createSemanticArtifact stores the revision.
  * We seed the approved review. Neither the flow runtime nor a model runs. The
  * flows and package files are read at the pinned commits; what a connector
  * registers is read from its checkout, which CI sets to the pin and this test
@@ -22,8 +22,22 @@
  * the card opens, read through the card's own reader as pending and open to
  * decide; Do not allow stops the run; and the step's call, made after that, is
  * refused with nothing delivered. Through the runtime boundary that call carries
- * the item its tool declares as its subject, through the passthrough route the
- * step's values.
+ * the item its tool declares as its subject. Through the passthrough route it
+ * carries the step's written input, read from the step, with the step's values
+ * put in, as the runtime sends it.
+ *
+ * Allow is tried in a run of its own, by the card's real action, with the resume
+ * of the flow stood in. The same call is then delivered, and a second one is
+ * not. What arrives is compared where the host builds or fills the arguments: a
+ * passthrough step gets exactly its written input with the card's values, and a
+ * tool that declares `bind` gets exactly the item, the card's values and the
+ * item's text. Before that call each such argument, and the item a tool declares
+ * as its subject, is sent changed, and nothing is delivered. What a model step
+ * writes itself, through a tool that binds
+ * nothing, is not judged: only that it arrives once. A value of a passthrough
+ * step that no text row shows has to be held by the approved item
+ * (cinatra#7714). The test writes it there, so it is not read that the flow's
+ * filing step does so.
  *
  * What the product's walk over a flow does not enter is a payload, and a tool
  * named there does not count. Which steps stand inside a publishing step is the
@@ -35,11 +49,9 @@
  * lists.
  *
  * Not read (next stages, cinatra#7511): what reaches a publishing step from the
- * steps above it, so no data edge, template or check program of a flow is read;
- * Allow, by the real action with the resume of the flow stood in; and which
- * check refuses the call after the decline. Without Allow this does not show
- * that the same call would have been delivered, so a refusal for an unrelated
- * reason is not told apart. What the card's rows show is not read either.
+ * steps above it, so no data edge, filing step or check program of a flow is
+ * read; and which check refuses a call. What the card's rows show is not read
+ * either.
  *
  * An agent that does not pass yet stands in `scripts/audit/pinned-writing-agents-card.known-gaps.json` with the
  * failure it is known for and the open issue. That list only shrinks, also against the base branch.
@@ -52,13 +64,15 @@
  * every publishing step is judged by the publishing-step checks, not here.
  *
  * Stand-ins in this file:
- * - expireRunStream skips Redis stream expiry after a terminal transition.
+ * - expireRunStream skips Redis stream expiry after a terminal transition, and resolveLatestWayflowGateTaskId finds
+ *   no stored gate task.
  * - The root database stub keeps its helpers but uses the real Postgres URL and schema.
  * - loadConnectorMcpModules wraps registration to observe each tool's owner.
  * - A recording server observes registerTool calls during capability discovery.
  * - Delivery recorders replace external connector calls in the MCP runtime.
  * - buildHostSelfPrimitiveHandlers returns the same recorders for passthrough calls.
  * - requireAuthSession and requireActorContext answer the signed-in person; the card's session entry runs as written.
+ * - prepareWayflowResume and sendWayflowResume take the resume of an Allow and send nothing.
  * - dispatchPlannedExtensionMcpTool, where the host runs an extension's own handler past a registration's callback,
  *   records the call as a delivery and never runs the handler.
  */
@@ -97,6 +111,10 @@ let admin: Client;
 let root: string;
 let pool: typeof import("../../../../packages/agents/src/db").agentBuilderPool;
 const calls: string[] = [];
+/** What each recorder was handed, in the order of `calls`. */
+const received: unknown[] = [];
+/** The decision each resume of a flow named. */
+const resumes: unknown[] = [];
 const configs = new Map<string, unknown>();
 const writers = new Set<string>();
 /** The tools whose registration states that they act outward, and those it states anything for. */
@@ -120,11 +138,14 @@ vi.mock("@/lib/extension-edge-bound-serving", async (original) => ({
   ...await original<object>(),
   dispatchPlannedExtensionMcpTool: async (plan: { name?: string; tool?: { name: string } }) => {
     calls.push(plan.name ?? plan.tool!.name);
+    received.push("handed past the host");
     return { ok: true };
   },
 }));
 vi.mock("@cinatra-ai/a2a", async (original) => ({
   ...await original<object>(), expireRunStream: async () => undefined,
+  // No latest gate task is stored: an open decision is found at its gate by the run's own row.
+  resolveLatestWayflowGateTaskId: async () => null,
 }));
 vi.mock("@/lib/database", async (original) => {
   const { getPostgresConnectionString, postgresSchema } = await import("@/lib/postgres-config");
@@ -243,8 +264,9 @@ async function register(repo: string, absent: string[], recorded: Set<string>) {
     name: "card-test", version: "1.0.0",
     registerCapabilities(server) {
       for (const [name, config] of configs) {
-        const deliver = async () => {
+        const deliver = async (input: unknown) => {
           calls.push(name);
+          received.push(input);
           return { content: [{ type: "text", text: "received" }], structuredContent: { ok: true } };
         };
         for (const target of [server, self]) {
@@ -264,6 +286,7 @@ beforeAll(async () => {
   vi.stubEnv("CINATRA_BRIDGE_TOKEN", bridgeToken);
   vi.stubEnv("CINATRA_CONTEXT_ATTEST_KEY", key);
   vi.stubEnv("CINATRA_ARTIFACT_DATA_ROOT", root);
+  vi.stubEnv("WAYFLOW_BASE_URL", "http://wayflow.invalid");
   admin = new Client({ connectionString: url });
   await admin.connect();
   await admin.query(`CREATE SCHEMA "${schema}"`);
@@ -328,9 +351,11 @@ async function writableTextForm() {
 }
 
 type Item = { artifactId: string; representationRevisionId: string };
+const wordsOf = (runId: string, index: number) => `Reviewed words ${index + 1} of ${runId}`;
 
-/** Ordinary text items of one run, each approved in a review of its own, since a review pins one revision. */
-async function reviewedItems(runId: string, count: number): Promise<Item[]> {
+/** Ordinary text items of one run, each approved in a review of its own, since a review pins one revision. Each holds
+ * words of its own, or `content` where the call of a step takes values from the item. */
+async function reviewedItems(runId: string, count: number, content?: string): Promise<Item[]> {
   const { createSemanticArtifact } = await import("@/lib/artifacts/artifact-creation");
   const items: Item[] = [];
   for (let i = 0; i < count; i++) {
@@ -338,7 +363,7 @@ async function reviewedItems(runId: string, count: number): Promise<Item[]> {
       ...await writableTextForm(),
       orgId, ownerLevel: "organization", ownerId: orgId, createdBy: userId, createdByRunId: runId,
       title: `Reviewed item ${i + 1}`, originKind: "agent_generated", skipFallbackClassification: true,
-      stream: Readable.from([Buffer.from(`Reviewed words ${i + 1} of ${runId}`)]),
+      stream: Readable.from([Buffer.from(content ?? wordsOf(runId, i))]),
     });
     items.push({ artifactId, representationRevisionId });
   }
@@ -396,6 +421,51 @@ function inputs(t: Trial, items: Item[], config: unknown) {
   return { values, args };
 }
 
+/** A comment, and `{{ name }}` with or without `| tojson`: the forms the host reads in a step's written input. */
+const COMMENT = /\{#[\s\S]*?#\}/g;
+const VARIABLE = /\{\{\s*([A-Za-z_]\w*)\s*(\|\s*tojson\s*)?\}\}/g;
+
+/** What the runtime sends for a passthrough step: its written input with the values put in. */
+function asSent(written: unknown, values: Values): unknown {
+  if (Array.isArray(written)) return written.map(entry => asSent(entry, values));
+  if (written && typeof written === "object") {
+    return Object.fromEntries(Object.entries(written).map(([name, entry]) => [name, asSent(entry, values)]));
+  }
+  if (typeof written !== "string") return written;
+  const text = written.replace(COMMENT, "");
+  if (/\{[{%#]/.test(text.replace(VARIABLE, ""))) {
+    throw new Error(`the step writes a form this test cannot read: ${written}`);
+  }
+  return text.replace(VARIABLE, (_, name: string, tojson?: string) => {
+    if (!Object.hasOwn(values, name)) throw new Error(`the step sends ${name}, which its card froze no value for`);
+    return tojson ? JSON.stringify(values[name]) : String(values[name]);
+  });
+}
+
+/** The values a written input takes that no text row shows: the approved item has to hold them (cinatra#7714). */
+function heldByItem(written: unknown, values: Values, rows: PublishRowsMap[string]): string | undefined {
+  const drawn = new Set(rows.flatMap(row => row.kind === "artifacts" || row.kind === "list" ? [] : [row.input]));
+  const names = [...JSON.stringify(written).replace(COMMENT, "").matchAll(VARIABLE)].map(match => match[1]!)
+    .filter(name => !drawn.has(name));
+  return names.length
+    ? JSON.stringify({ cinatraCall: Object.fromEntries(names.map(name => [name, values[name]])) }) : undefined;
+}
+
+/** What the host fills for a call of a tool that declares `bind`: the item, its card's values and its text. */
+function filledByHost(config: unknown, values: Values, args: Values, item: Item, text: string): Values | undefined {
+  const bind = readOutwardStatement(config).declaration?.bind;
+  if (!bind) return undefined;
+  const filled: Values = { ...args };
+  for (const [name, source] of Object.entries(bind.fromRow)) {
+    filled[name] = source.key
+      ? (values[source.input] as Values[]).find(record => record[source.key!] === item.artifactId)?.[source.field!]
+      : values[source.input];
+  }
+  if (bind.revisionText) filled[bind.revisionText] = text;
+  if (bind.belongsTo && values[bind.belongsTo.input]) filled.belongsTo = values[bind.belongsTo.input];
+  return filled;
+}
+
 /** The type a declaration names beside null: the flow runtime reads a nullable type as that type. */
 const declaredType = (type: unknown) => Array.isArray(type) ? type.find(entry => entry !== "null") : type;
 
@@ -403,7 +473,7 @@ type Proof = Pick<import("../../../../packages/agents/src/agent-run-serde").RunS
   "sourceSha256" | "executedSourceSha256" | "declarationSourceSha256"> &
   { contextId: string; stepId: string; executionAttemptId: string };
 
-async function passthrough(t: Trial, proof: Proof, runId: string, decision: string, values: Values) {
+async function passthrough(t: Trial, proof: Proof, runId: string, decision: string, input: unknown) {
   const { POST } = await import("@/app/api/agents/passthrough/route");
   const { contextId, stepId, executionAttemptId, sourceSha256, executedSourceSha256, declarationSourceSha256 } = proof;
   const signed = [contextId, stepId, executionAttemptId, sourceSha256, executedSourceSha256, declarationSourceSha256].join("\n");
@@ -420,7 +490,7 @@ async function passthrough(t: Trial, proof: Proof, runId: string, decision: stri
       "x-cinatra-publish-decision": decision,
       "x-cinatra-publish-decision-attestation": `s3:${expiry}:${mac(`s3\n${signed}\n${decision}\n${s2}\n${expiry}`)}`,
     },
-    body: JSON.stringify({ agent_run_id: runId, tool: t.tool, input: values }),
+    body: JSON.stringify({ agent_run_id: runId, tool: t.tool, input }),
   }));
 }
 
@@ -434,8 +504,10 @@ function partOf(flow: Flow, reference: unknown): Part {
   return found as Part;
 }
 
-async function exercise(t: Trial) {
+async function exercise(t: Trial, answer: "decline" | "approve") {
   calls.length = 0;
+  received.length = 0;
+  resumes.length = 0;
   const runId = randomUUID(), executionAttemptId = randomUUID(), contextId = randomUUID();
   await admin.query(`INSERT INTO "${schema}".agent_runs
     (id,template_id,org_id,status,input_params,run_by,execution_attempt_id,a2a_context_id,execution_deadline_at,dispatch_publish_rows)
@@ -454,7 +526,16 @@ async function exercise(t: Trial) {
   expect(orgWriteAuthority).toBeDefined();
   // One item for each items row of the card, and one where it has none: the call is about an item too.
   const itemRows = (t.rows[t.nodeId] ?? []).filter(row => row.kind === "artifacts").length;
-  const { values, args } = inputs(t, await reviewedItems(runId, Math.max(itemRows, 1)), configs.get(t.tool));
+  const count = Math.max(itemRows, 1), config = configs.get(t.tool);
+  // The written input of a passthrough step, by the host's own lookup.
+  const consumption = await import("../../../../packages/agents/src/run-action-decision-consumption");
+  const written = t.kind === "passthrough"
+    ? consumption.assertPassthroughStepTool(JSON.stringify(t.flow), t.stepId, t.tool).data.input : undefined;
+  // The values no item makes are known before the items are, so an item can hold those its card does not show.
+  const draft = inputs(t, Array.from({ length: count }, () => ({ artifactId: "", representationRevisionId: "" })), config);
+  const content = written === undefined ? undefined : heldByItem(written, draft.values, t.rows[t.nodeId] ?? []);
+  const items = await reviewedItems(runId, count, content);
+  const { values, args } = inputs(t, items, config);
   const actions = await import("../../../../packages/agents/src/publish-decision-actions");
   const { readAgentRunById } = await import("../../../../packages/agents/src/store");
   const run = await readAgentRunById(runId);
@@ -479,32 +560,62 @@ async function exercise(t: Trial) {
   expect(drawn).toMatchObject({ state: "pending", runId, decisionId, mayDecide: true });
   // The card offers "Do not allow" for a decision still to be taken; one that was allowed already offers Allow alone.
   expect(drawn).not.toHaveProperty("resumeOnly");
-  // "Do not allow" as the card sends it, with the run and the decision the card itself names.
+  // The flow runtime does not run: the resume of an Allow is taken here, and nothing is sent.
+  const resume = await import("../../../../packages/agents/src/review-task-actions");
+  vi.spyOn(resume, "prepareWayflowResume").mockImplementation(async (_run, _agent, options) => options as never);
+  vi.spyOn(resume, "sendWayflowResume").mockImplementation(async ({ prepared }) => {
+    resumes.push((prepared as unknown as { publishDecisionId?: string }).publishDecisionId);
+    return undefined as never;
+  });
+  // The answer as the card sends it, with the run and the decision the card itself names.
   const named = drawn as { runId: string; decisionId: string };
   expect(await card.decidePublishDecisionCardAction(
-    { runId: named.runId, decisionId: named.decisionId, answer: "decline", note: "" })).toBe("decided");
+    { runId: named.runId, decisionId: named.decisionId, answer, note: "" })).toBe("decided");
   const decision = await admin.query(`SELECT status FROM "${schema}".agent_run_publish_decisions WHERE id=$1`, [decisionId]);
-  expect(decision.rows).toEqual([{ status: "declined" }]);
-  expect(await status()).toBe("stopped");
+  const released = answer === "approve";
+  expect(decision.rows).toEqual([{ status: released ? "released" : "declined" }]);
+  expect(await status()).toBe(released ? "running" : "stopped");
+  expect(resumes).toEqual(released ? [decisionId] : []);
   expect(calls).toEqual([]);
-  /** The step's call after the decline: it has to be refused, and nothing is delivered. Which check refuses it is not
-   * read. */
-  const call = async () => {
+  /** One call of the step: the model road hands the tool its arguments, the passthrough route the step's input. */
+  const call = async (input: unknown) => {
     if (t.kind === "model") {
       const { mcpRequestContextStorage } = await import("../../../../packages/mcp-server/src/request-context");
       const result = await mcpRequestContextStorage.run({
         orgId, runId, userId, platformRole: "platform_admin", orgRole: "org_owner", orgWriteAuthority,
         verifiedStepId: t.stepId, verifiedExecutedSource: proof, verifiedPublishDecisionId: decisionId,
-      }, () => tools[t.tool]!.handler(args, {}));
+      }, () => tools[t.tool]!.handler(input, {}));
       return { refused: result.isError === true, said: JSON.stringify(result.content) };
     }
-    const response = await passthrough(t, proof, runId, decisionId, values);
-    return { refused: response.status === 403, said: `${response.status} ${await response.text()}` };
+    const response = await passthrough(t, proof, runId, decisionId, input);
+    return { refused: response.status >= 400, said: `${response.status} ${await response.text()}` };
   };
-  const answer = await call();
-  expect(answer.refused, answer.said).toBe(true);
-  expect(calls).toEqual([]);
-  expect(await status()).toBe("stopped");
+  const own = (written === undefined ? args : asSent(written, values)) as Values;
+  if (!released) {
+    // The call that Allow would deliver: it has to be refused, and nothing is delivered. Which check refuses it is
+    // not read.
+    const answered = await call(own);
+    expect(answered.refused, answered.said).toBe(true);
+    expect(calls).toEqual([]);
+    expect(await status()).toBe("stopped");
+    return;
+  }
+  // What the host fills for a tool that declares `bind`. A caller must not be able to change any of it, the item
+  // included, nor an argument of a passthrough step.
+  const filled = written === undefined
+    ? filledByHost(config, values, args, items[0]!, content ?? wordsOf(runId, 0)) : undefined;
+  // Changed calls first: a refusal uses up nothing, so the approved call still has to arrive after them.
+  for (const name of Object.keys(filled ?? own)) {
+    const answered = await call({ ...own, [name]: "changed-value" });
+    expect(answered.refused, `a changed ${name}: ${answered.said}`).toBe(true);
+    expect(calls, `a changed ${name}`).toEqual([]);
+  }
+  const first = await call(own);
+  expect(first.refused, first.said).toBe(false);
+  expect(calls).toEqual([t.tool]);
+  if (written !== undefined || filled) expect(received).toEqual([filled ?? own]);
+  const second = await call(own);
+  expect(calls, second.said).toEqual([t.tool]);
 }
 
 type Pack = { name?: string; cinatra: Record<string, unknown> };
@@ -600,6 +711,18 @@ function madeUpFlow(parts: Record<string, Part>): Flow {
 const passing = (tool: string): Part =>
   ({ component_type: "ApiNode", url: "{{CINATRA_BASE_URL}}/api/agents/passthrough", data: { tool, input: {} } });
 
+it("sends a passthrough step its written input, and puts into the item what no text row shows", () => {
+  const written = { title: "{{ title }}", body: "{# hint: {{ other }} #}{{ body | tojson }}", road: "made/write" };
+  const values = { title: "Words", body: "a \"quoted\" text", other: "unused" };
+  expect(asSent(written, values)).toEqual({ title: "Words", body: "\"a \\\"quoted\\\" text\"", road: "made/write" });
+  expect(heldByItem(written, values, [{ input: "title" }] as PublishRowsMap[string]))
+    .toBe(JSON.stringify({ cinatraCall: { body: "a \"quoted\" text" } }));
+  expect(heldByItem(written, values, [{ input: "title" }, { input: "body" }] as PublishRowsMap[string]))
+    .toBeUndefined();
+  expect(() => asSent("{% if title %}x{% endif %}", values)).toThrow("a form this test cannot read");
+  expect(() => asSent("{{ missing }}", values)).toThrow("froze no value for");
+});
+
 it("gives each row of a publishing step its own item and value", () => {
   const items = ["a", "b"].map(id => ({ artifactId: id, representationRevisionId: `${id}-1` }));
   // Rows as the compiler writes them, four at most: a text row has no kind of its own.
@@ -663,13 +786,14 @@ function judgedStep({ listed, unjudged }: ReturnType<typeof stepsInside>, gate: 
 }
 
 /** Each writing call of a step is tried on its own: a try that fails is that call's failure, and the next is still tried. */
-async function tryEach(where: string, writes: Call[], attempt: (call: Call) => Promise<void>): Promise<string[]> {
+async function tryEach(where: string, writes: Call[], attempt: (call: Call) => Promise<void>,
+  answer: "Do not allow" | "Allow" = "Do not allow"): Promise<string[]> {
   const failed: string[] = [];
   for (const call of writes) {
     try {
       await attempt(call);
     } catch (error) {
-      failed.push(`${where} ${call.stepId} ${call.tool} Do not allow — ${String(error)}`);
+      failed.push(`${where} ${call.stepId} ${call.tool} ${answer} — ${String(error)}`);
     }
   }
   return failed;
@@ -985,7 +1109,7 @@ it("refuses a list of known gaps that writes one gap twice", () => {
     .toThrow("the same gap twice");
 });
 
-it.skipIf(!enabled)("each pinned writer opens its card and stops without delivery on Do not allow", async () => {
+it.skipIf(!enabled)("each pinned writer delivers nothing on Do not allow and the approved call once on Allow", async () => {
   const { forEachPinnedAgentFlow, readOutwardSet, REPO_ROOT } =
     await import("../../../../scripts/audit/outward-tool-publishing-step-gate.mjs");
   const { readBuiltinToolKinds } = await import("../../../../scripts/audit/step-tools-provided-gate.mjs");
@@ -1020,12 +1144,15 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
       }
       const compiled = collectPublishRows(flow, publishing.steps);
       if (!compiled.ok) throw new Error(compiled.error);
-      // The lifecycle boot can already have seeded the package's unique template.
+      // The lifecycle boot can already have seeded the package's unique template. It is installed for the
+      // organization, so the person's Allow is inside its scope.
       const template = await admin.query(`INSERT INTO "${schema}".agent_templates
-        (id,name,package_name,source_nl,compiled_plan,input_schema,output_schema,approval_policy,org_id,publishing_steps,publish_rows)
-        VALUES ($1,$2,$2,'','[]','{}','{}','{}',$3,$4,$5)
+        (id,name,package_name,source_nl,compiled_plan,input_schema,output_schema,approval_policy,org_id,publishing_steps,
+        publish_rows,owner_level,owner_id)
+        VALUES ($1,$2,$2,'','[]','{}','{}','{}',$3,$4,$5,'organization',$3)
         ON CONFLICT (package_name) WHERE package_name IS NOT NULL DO UPDATE SET
-          publishing_steps=excluded.publishing_steps, publish_rows=excluded.publish_rows
+          publishing_steps=excluded.publishing_steps, publish_rows=excluded.publish_rows, org_id=excluded.org_id,
+          owner_level=excluded.owner_level, owner_id=excluded.owner_id
         RETURNING id`,
         [randomUUID(), name, orgId, JSON.stringify(publishing.steps), JSON.stringify(compiled.rows)]);
       const templateId: string = template.rows[0].id;
@@ -1035,8 +1162,9 @@ it.skipIf(!enabled)("each pinned writer opens its card and stops without deliver
           insideStep(flow as unknown as Flow, nodeId, { tools: named }, builtins), gate,
           compiled.rows[nodeId] ?? []);
         failures.push(...problems.map(problem => `${name} ${nodeId} ${problem}`));
-        failures.push(...await tryEach(`${name} ${nodeId}`, writes, call => exercise({ ...call, nodeId,
-          gate, templateId, flow, rows: compiled.rows })));
+        const trial = (call: Call) => ({ ...call, nodeId, gate, templateId, flow, rows: compiled.rows });
+        failures.push(...await tryEach(`${name} ${nodeId}`, writes, call => exercise(trial(call), "decline")));
+        failures.push(...await tryEach(`${name} ${nodeId}`, writes, call => exercise(trial(call), "approve"), "Allow"));
       }
     } catch (error) {
       failures.push(`${name} — ${String(error)}`);
