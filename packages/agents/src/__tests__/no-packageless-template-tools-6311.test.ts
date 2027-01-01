@@ -442,6 +442,9 @@ describe("every file of an archive has one entry (cinatra#6311)", () => {
     ["a file and a link of one name", asLink(TWICE_UNDER_ONE_NAME, 4)],
     ["a link and a file of one name", asLink(TWICE_UNDER_ONE_NAME, 3)],
     ["package.json beside a link named ./package.json", asLink(archive(PKG, ["./package.json", "x"]), 3)],
+    ["package.json beside a folder of that name", archive(PKG, ["package.json/", ""])],
+    ["the definition beside a folder of its name", archive(PKG, ["cinatra/oas.json/", ""])],
+    ["a folder and a link of one name", asLink(archive(PKG, ["skills/", ""], ["skills", "x"]), 4)],
   ])("refuses %s and writes nothing", async (_form, zipBase64) => {
     await expectRefusal(zipBase64, /names a file the archive already carries/);
   });
@@ -464,6 +467,13 @@ describe("every file of an archive has one entry (cinatra#6311)", () => {
     ["an absolute path", "/absolute", /is an absolute path/],
   ])("refuses a link entry that names %s and writes nothing", async (_form, entry, message) => {
     await expectRefusal(asLink(archive(PKG, [entry, "x"]), 3), message);
+  });
+
+  it.each<[string, string]>([
+    ["a link with a file below it", asLink(archive(PKG, ["skills", "x"], ["skills/a.md", "y"]), 3)],
+    ["the folder of the definition as a link", asLink(archive(PKG, ["cinatra", "x"]), 3)],
+  ])("refuses %s and writes nothing", async (_form, zipBase64) => {
+    await expectRefusal(zipBase64, /stands below the link/);
   });
 
   it("leaves a link entry of a good name out and imports the rest", async () => {

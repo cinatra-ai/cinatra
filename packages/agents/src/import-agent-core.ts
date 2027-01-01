@@ -182,30 +182,42 @@ export async function importAgentTemplateCore(
   // folders and links too, is brought to its normal form and checked here, before
   // anything is left out, read or staged, and all that follows reads this one
   // map: the `package.json` whose name is checked is the `package.json` that is
-  // staged. Two entries of one normal form refuse the
-  // archive; so do two names that the file system of the staging does not tell
-  // apart (see below). A name that could leave the package
+  // staged. Two entries that take one path refuse the archive, a folder and a
+  // file too, and nothing stands below a link; so do two names that the file
+  // system of the staging does not tell apart (see below). A name that could leave the package
   // directory is refused by the rule of the other supplied roads. The files read
   // by name stand under exactly that name, so every reader of the archive, the
   // import check too, sees the same ones.
   const readByName = [OAS_ARCHIVE_ENTRY, "package.json", "manifest.json", "agent.json"];
   const members = new Map<string, Buffer>();
-  const names = new Set<string>();
+  // Every entry by the path it takes, a folder without its trailing slash.
+  const paths = new Set<string>();
+  const links = new Set<string>();
   for (const { name: entryName, isLink, content } of readZipEntries(zipBuf)) {
     const name = posix.normalize(entryName);
+    const path = name.replace(/\/$/, "");
     const refusal =
       suppliedEntryNameRefusal(entryName) ??
       (name === "." ? `entry ${JSON.stringify(entryName)} names no file` : null);
     if (refusal) throw new Error(`Invalid archive: ${refusal}.`);
-    if (names.has(name)) {
+    if (paths.has(path)) {
       throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} names a file the archive already carries.`);
     }
     if (name !== entryName && readByName.includes(name)) {
       throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} must be written as ${JSON.stringify(name)}.`);
     }
-    names.add(name);
+    paths.add(path);
+    if (isLink) links.add(path);
     // Only now is an entry left out: a folder holds nothing, and a link holds a path, not the file.
     if (!isLink && !entryName.endsWith("/")) members.set(name, content);
+  }
+  // Nothing of a link is staged, so the staging cannot refuse an entry below one.
+  for (const path of links.size > 0 ? paths : []) {
+    for (let parent = posix.dirname(path); parent !== "."; parent = posix.dirname(parent)) {
+      if (links.has(parent)) {
+        throw new Error(`Invalid archive: entry ${JSON.stringify(path)} stands below the link ${JSON.stringify(parent)}.`);
+      }
+    }
   }
   const textOf = (name: string) => members.get(name)?.toString("utf8");
 
