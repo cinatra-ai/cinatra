@@ -389,11 +389,19 @@ export async function persistDependencyEdgesOnCanonicalRows(input: {
 /** What an install did not bring along (cinatra#7014). */
 export type NotInstalledDependencies = {
   notInstalledDependencies?: Array<
-    Pick<ExtensionDependency, "packageName" | "edgeType" | "requirement"> & { kind: string | null; version: string }
+    Pick<ExtensionDependency, "packageName" | "edgeType" | "requirement"> & {
+      kind: string | null;
+      /** The version or range the package asks for. Absent for a Git reference, and for a text that is neither or has more than 500 characters. */
+      version?: string;
+    }
   >;
   /** It could not be told what is missing; given in place of the list, never beside it. */
   dependenciesNotRead?: string;
 };
+
+// The names npm takes; only one without a scope cannot start with an underscore. A scope that
+// starts with a dot, or has a sign such as "!", is none here: it reads as a path.
+const NPM_PACKAGE_NAME_RE = /^(@[a-z0-9_~-][a-z0-9._~-]*\/[a-z0-9_~-]|[a-z0-9~-])[a-z0-9._~-]*$/;
 
 /**
  * The optional and the peer dependencies of a package that are not installed. An
@@ -406,6 +414,7 @@ export type NotInstalledDependencies = {
  * LIMIT: an agent that a workspace package can use can also stand in an organization
  * (`resolveMemberRowOwnership`), where this does not look. When such an agent, or
  * a dependency of no stated kind, is not found, the answer is `dependenciesNotRead`.
+ * So it is when the name of a missing dependency is no package name.
  */
 export async function readNotInstalledDependencies(
   packageName: string,
@@ -426,13 +435,23 @@ export async function readNotInstalledDependencies(
     const installed = makeScopedManifestLookup([...rows.values()].flat(), anchor.organizationId);
     const missing = edges.filter((edge) => !installed(edge.packageName));
     if (anchor.ownerLevel === "workspace" && missing.some((edge) => (edge.kind ?? "agent") === "agent")) return notRead;
+    // Name and version are text of the package, which can be an address with a credential or a path.
+    if (missing.some((edge) => edge.packageName.length > 214 || !NPM_PACKAGE_NAME_RE.test(edge.packageName))) throw new Error("the name of a dependency is no package name");
+    const { isExactVersion, isValidVersionRange } = await import("@cinatra-ai/registries");
+    const versionOf = (edge: ExtensionDependency) => {
+      const constraint = edge.versionConstraint;
+      const version = versionConstraintToRange(constraint);
+      // By its kind: a commit id of digits only reads as a range.
+      const valid = constraint.kind === "exact" ? isExactVersion(version) : constraint.kind === "semver-range" && isValidVersionRange(version);
+      return valid && version.length <= 500 ? { version } : {};
+    };
     return {
       notInstalledDependencies: missing.map((edge) => ({
         packageName: edge.packageName,
         kind: edge.kind ?? null,
         edgeType: edge.edgeType,
         requirement: edge.requirement,
-        version: versionConstraintToRange(edge.versionConstraint),
+        ...versionOf(edge),
       })),
     };
   } catch (error) {

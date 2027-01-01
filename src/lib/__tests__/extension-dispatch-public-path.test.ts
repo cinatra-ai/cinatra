@@ -215,7 +215,9 @@ function wireRealActivateHook(pipelineLeaves: () => Partial<InstallPipelineDeps>
         ...pipelineLeaves(),
       };
       const result = await installExtensionFromRegistry({ packageName, version, orgId: orgId ?? null }, deps);
-      return { finalized: result.installed === true, activated: result.activated, ...(result.reason ? { reason: result.reason } : {}) };
+      // Imported here, so that without the module the test below fails by its expectation.
+      const { installCheckAnswer } = await import("@cinatra-ai/extensions/install-check-answer").catch(() => ({ installCheckAnswer: () => undefined }));
+      return { finalized: result.installed === true, activated: result.activated, checkWarnings: installCheckAnswer(packageName, result.checkWarnings, result.storeDir), ...(result.reason ? { reason: result.reason } : {}) };
     } catch (err) {
       return { finalized: false, activated: false, reason: `pipeline-threw:${err instanceof Error ? err.message : String(err)}` };
     }
@@ -411,9 +413,10 @@ describe("public dispatch — connector model-B reachable / bundled-react requir
     extensionRegistry.register(createConnectorExtensionHandler({ resolveUiSurface: async () => "schema-config" }));
     wireRealActivateHook(() => ({ activateInProcess: async () => ({ activated: true }) }));
 
-    await expect(
-      extensionRegistry.install("connector", ref("@v/schema-connector"), orgActor),
-    ).resolves.toBeUndefined();
+    expect(
+      await extensionRegistry.install("connector", ref("@v/schema-connector"), orgActor),
+    // The files of this package are nowhere, so the check has nothing to read.
+    ).toEqual({ state: "could-not-run", sentence: expect.any(String) });
     expect(rows.filter((r) => r.packageName === "@v/schema-connector")[0].source?.integrity).toBe("sha512-real");
   });
 
