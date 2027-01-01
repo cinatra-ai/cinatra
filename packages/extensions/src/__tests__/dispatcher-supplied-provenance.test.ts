@@ -27,7 +27,6 @@ type Row = {
   source: Record<string, unknown> | null;
   version?: string;
   dependencies?: unknown[];
-  isDefault?: boolean;
   kind?: string;
   connectorConnectionDeclaration?: unknown;
 };
@@ -368,20 +367,6 @@ describe("an upload over an archived row of the same package", () => {
     const taken = ["active", version, "snapshots/new.tgz", NEW_DIGEST];
     expect(readByTheHook).toEqual([[taken]]);
     expect(rows.map((r) => [r.id, r.status, r.version])).toEqual([["iext_archived", "active", version]]);
-  });
-
-  it("leaves an archived further version as it is: the upload replaces the default record", async () => {
-    const further: Row = { ...archived(), id: "iext_further", version: "0.0.9", isDefault: false };
-    rows = [archived(), further];
-    hookAnswers(true);
-    extensionRegistry.register(makeHandler("agent"));
-
-    await extensionRegistry.install("agent", corrected("0.1.1"), actor);
-
-    expect(rows.map((r) => [r.id, r.status, r.version])).toEqual([
-      ["iext_archived", "active", "0.1.1"],
-      ["iext_further", "archived", "0.0.9"],
-    ]);
   });
 
   it("puts the archived row back as it was when the new file is refused", async () => {

@@ -1005,23 +1005,7 @@ async function syncCanonicalManifestInstall(
       }
       return { needsPipeline: true, rowId: replaced.id, ownsRollback: false, replaced };
     }
-    // cinatra#7137: an archived record comes back only while its category is free, whatever is
-    // installed over it, because it is live before the new package is read. Every record is asked
-    // before any of them changes. A further version of a taken category stays archived, unless the
-    // installation asks for that very version.
-    const stays = new Set<string>();
-    for (const row of existing) {
-      if (row.status !== "archived") continue;
-      const { recordCategoryProblem } = await import("./connector-category");
-      const problem = await recordCategoryProblem(row, row.organizationId);
-      if (!problem) continue;
-      if (row.isDefault !== false || row.version === ref.version) {
-        throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
-      }
-      stays.add(row.id);
-    }
-    // Records that all stay archived do not stand in for the installation.
-    if (existing.length > stays.size) {
+    if (existing.length > 0) {
       // Re-activate any archived rows (locked rows are left as-is; transition
       // refuses them). Track the re-activated row: archive tore down the package's
       // in-memory register(ctx) registrations, so a RESTORE must RE-REGISTER the
@@ -1036,11 +1020,17 @@ async function syncCanonicalManifestInstall(
       // installed under the same name.
       const suppliedSource = op === "install" ? suppliedRowSource(ref) : null;
       let takeBack: (() => Promise<void>) | undefined;
-      const hasDefault = existing.some((r) => r.isDefault !== false);
+      // cinatra#7137: no installation over a package that has an archived record of a taken
+      // category, whatever version or upload it brings: a record is live before the new package is
+      // read. Every record is asked before any of them changes.
+      for (const row of existing) {
+        if (row.status !== "archived") continue;
+        const { recordCategoryProblem } = await import("./connector-category");
+        const problem = await recordCategoryProblem(row, row.organizationId);
+        if (problem) throw new Error(`Cannot restore ${row.packageName}: ${problem}`);
+      }
       for (const row of existing) {
         if (row.status === "archived") {
-          // An upload replaces the default record only; a further version beside it stays as it is.
-          if (stays.has(row.id) || (suppliedSource && row.isDefault === false && hasDefault)) continue;
           if (suppliedSource) {
             const { sourceSwitchExtension } = await import("./lifecycle-primitive");
             await sourceSwitchExtension(row.id, suppliedSource, {
