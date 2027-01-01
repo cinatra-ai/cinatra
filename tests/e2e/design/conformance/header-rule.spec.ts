@@ -446,6 +446,23 @@ test.describe("scope and Agents tabs", () => {
     await expect.poll(aligned).toBe(true);
   });
 
+  test("in the retro look the row leaves room for the focus ring at both ends", async ({ page }) => {
+    const { scope, scroller } = await openRows(page, 360);
+    // The retro look takes the padding off the list; its ring is 2px wide.
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "retro"));
+    for (const name of ["Dashboards", "Settings"]) {
+      const tab = scope.getByRole("tab", { name });
+      await tab.focus();
+      await expect
+        .poll(async () => {
+          const area = (await scroller.boundingBox())!;
+          const box = (await tab.boundingBox())!;
+          return Math.min(box.x - area.x, area.x + area.width - (box.x + box.width));
+        })
+        .toBeGreaterThanOrEqual(2);
+    }
+  });
+
   test("a window that narrows keeps the chosen tab inside the row", async ({ page }) => {
     const { scroller, settings, inside } = await openRows(page, 1280);
     await page.setViewportSize({ width: 360, height: 900 });
@@ -456,7 +473,7 @@ test.describe("scope and Agents tabs", () => {
 
   test("a row that narrows step by step keeps the chosen tab inside it", async ({ page }) => {
     const { scroller, settings, inside } = await openRows(page, 1280);
-    const narrowed = await scroller.evaluate(el => new Promise<number>(done => {
+    const stepsLeft = await scroller.evaluate(el => new Promise<number>(done => {
       const section = el.closest<HTMLElement>("[data-testid]")!;
       const widths = [340, 320, 300, 280, 260, 240, 220];
       // Each next width comes after a report of the size and before the next
@@ -467,12 +484,13 @@ test.describe("scope and Agents tabs", () => {
         if (next) setTimeout(() => { section.style.width = `${next}px`; }, 0);
         else {
           observer.disconnect();
-          requestAnimationFrame(() => requestAnimationFrame(() => done(el.clientWidth)));
+          requestAnimationFrame(() => requestAnimationFrame(() => done(widths.length)));
         }
       });
       observer.observe(el);
     }));
-    expect(narrowed).toBeLessThanOrEqual(220);
+    // Every step of the width was taken.
+    expect(stepsLeft).toBe(0);
     await expect.poll(() => inside(settings)).toBe(true);
   });
 
@@ -492,6 +510,9 @@ test.describe("scope and Agents tabs", () => {
 
   test("at 1280px the lists align without horizontal scrolling", async ({ page }) => {
     const { scroller, aligned } = await openRows(page, 1280);
+    // The area that scrolls reaches no further right than the place of the row,
+    // so a page with no side room stays as wide as the window.
+    expect(await scroller.evaluate(el => el.getBoundingClientRect().right - el.parentElement!.getBoundingClientRect().right)).toBeLessThanOrEqual(0);
     expect(await aligned()).toBe(true);
     expect(await scroller.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
   });

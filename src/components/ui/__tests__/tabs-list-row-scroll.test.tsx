@@ -48,7 +48,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", SizeObserver);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (!rowWidth) return new DOMRect();
-    if (this.dataset.slot !== "tabs-trigger") return new DOMRect(40, 0, rowWidth, 32);
+    if (this.getAttribute("role") !== "tab") return new DOMRect(40, 0, rowWidth, 32);
     const scrolled = this.closest(".overflow-x-auto")!.scrollLeft;
     return new DOMRect(40 + starts[this.textContent!]! - scrolled, 0, 60, 32);
   });
@@ -132,6 +132,36 @@ describe.each(rows)("%s", (_name, ui) => {
     });
     expect(view.getByRole("tab", { name: "Last" }).getAttribute("data-state")).toBe("active");
     expect(scroller.scrollLeft).toBe(230);
+  });
+
+  it("follows a tab drawn as a link with a name of its own", () => {
+    const view = render(
+      <ui.Tabs value="Last">
+        <ui.TabsListRow>
+          {["First", "Middle", "Last"].map((label) => (
+            <ui.TabsTrigger key={label} value={label} asChild>
+              <a data-slot={`pane-${label}`} href={`#${label}`}>
+                {label}
+              </a>
+            </ui.TabsTrigger>
+          ))}
+        </ui.TabsListRow>
+      </ui.Tabs>,
+    );
+    const scroller = view.container.querySelector<HTMLElement>(".overflow-x-auto");
+    expect(scroller, "the row stands in an area that scrolls sideways").not.toBeNull();
+    expect(scroller!.scrollLeft).toBe(230);
+  });
+
+  // The area that scrolls clips at its edges, and a focus ring stands outside its tab.
+  it("leaves room around the tabs for a focus ring without widening the page", () => {
+    const { scroller, list } = draw({ value: "First" });
+    const area = scroller.className.split(" ");
+    expect(area).toEqual(expect.arrayContaining(["-ml-1", "pl-1", "-my-1", "py-1"]));
+    // Nothing reaches out on the right: a page with no side room would get wider.
+    expect(area.filter((name) => /^-(m|mx|mr)-/.test(name))).toEqual([]);
+    // The room on the right is an unseen stretch after the list, inside the area.
+    expect(list.className.split(" ")).toEqual(expect.arrayContaining(["relative", "after:absolute", "after:left-full", "after:w-1"]));
   });
 
   it("keeps the chosen tab in view when the row gets narrower", async () => {

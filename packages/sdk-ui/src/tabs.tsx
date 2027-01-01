@@ -45,7 +45,7 @@ function TabsListRow({
     // The widths the row and its list had when that was last looked at.
     let noted = ""
 
-    const chosen = () => list.querySelector('[data-slot="tabs-trigger"][data-state="active"]')
+    const chosen = () => list.querySelector('[role="tab"][data-state="active"]')
     // One pixel of slack covers the rounding of fractional widths.
     const inside = (tab: Element, bounds: DOMRect) => {
       const box = tab.getBoundingClientRect()
@@ -95,9 +95,13 @@ function TabsListRow({
   }, [])
 
   return (
-    <div ref={scroller} className="no-scrollbar -my-1 overflow-x-auto overflow-y-hidden py-1">
+    // The area that scrolls clips at its edges, and a focus ring stands outside
+    // its tab. On the left the area reaches 4px outward. On the right it must
+    // not, or a page with no side room gets wider than the window: an unseen
+    // 4px after the list gives the last tab its room when the tabs overflow.
+    <div ref={scroller} className="no-scrollbar -my-1 -ml-1 overflow-x-auto overflow-y-hidden py-1 pl-1">
       <div className="grid grid-cols-[auto_1fr] items-end">
-        <TabsList className={cn("border-b-0", className)} {...props}>
+        <TabsList className={cn("border-b-0 relative after:absolute after:top-0 after:left-full after:h-px after:w-1", className)} {...props}>
           {children}
         </TabsList>
         {trailingRule ? (
