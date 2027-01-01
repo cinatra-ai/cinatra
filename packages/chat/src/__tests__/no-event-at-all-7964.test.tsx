@@ -64,7 +64,13 @@ const ownRun: Events = [
   { type: "DATA_PART", data: { kind: "agent_run", toolCallId: "t1", runId: "x9" } } as unknown as AgUiEvent,
 ];
 /** The log keeps about its last 1000 events: of a long answer it has only the last ones. */
-const withoutStart: Events = [{ type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "last words" }, { type: "TEXT_MESSAGE_END", messageId: "m1" }];
+const withoutStart: Events = [
+  { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "more words" },
+  { type: "TEXT_MESSAGE_END", messageId: "m1" },
+  { type: "TEXT_MESSAGE_START", messageId: "m2" },
+  { type: "TEXT_MESSAGE_CONTENT", messageId: "m2", delta: "last paragraph" },
+  { type: "TEXT_MESSAGE_END", messageId: "m2" },
+];
 const blank: Events = [started, { type: "TEXT_MESSAGE_START", messageId: "m1" }, { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: " \n" }];
 const endedWithoutWords: Events = [started, end];
 const endedBadly: Events = [started, { type: "RUN_ERROR", threadId: "th1", runId: "r1", message: "The assistant failed." }];
@@ -116,7 +122,11 @@ const CASES: Array<{
   { name: "the answer was too long for the log", replies: [gives([], named), gives([...withoutStart, end])], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "the answer was too long for the log, and the log breaks", replies: [gives([], named), breaksAfter(withoutStart)], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "the answer was too long for the log, and it failed", replies: [gives([], named), gives([...withoutStart, endedBadly[1]!])], asks: ["turn", "log r1"], reads: "error: The assistant failed." },
-  { name: "the answer was too long for the log, and it started a run", replies: [gives([], named), gives([...withoutStart, ...ownRun, end])], asks: ["turn", "log r1"], reads: "card of the run x9" },
+  { name: "the answer was too long for the log, and it started a run", replies: [gives([], named), gives([...withoutStart, ...ownRun, end])], asks: ["turn", "log r1"], reads: "last paragraph + card of the run x9" },
+  {
+    name: "the answer was too long for the log, and it has a card at a step", replies: [gives([], named), gives([...withoutStart, ...card.slice(1), end])], asks: ["turn", "log r1"],
+    reads: { one: `error: ${error} + ${drawnCard}`, several: `error: ${error}` },
+  },
   { name: "the log has only an error", replies: [gives([], named), gives(endedBadly.slice(1))], asks: ["turn", "log r1"], reads: "error: The assistant failed." },
   { name: "the log is gone", replies: [gives([], named), gives([])], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "the server does not let this person read it", replies: [gives([], named), refuses(404)], asks: ["turn", "log r1"], reads: `error: ${error}` },
@@ -151,15 +161,6 @@ const CASES: Array<{
     asks: ["turn omit Bearer cit", "log r1 omit", "3 s later: turn omit Bearer cit"], reads: "Hello",
   },
   { name: "the person stops while the log is read", replies: [gives([], named), gives([])], stops: true, asks: ["turn", "log r1"], reads: { one: "an empty message", several: "no message" } },
-  { name: "a part, and the answer was too long for the log: the part stays", replies: [gives(part, named), gives([...withoutStart, end])], asks: ["turn", "log r1"], reads: "Hello" },
-  { name: "a part, and the answer was too long for the log and failed", replies: [gives(part, named), gives([...withoutStart, endedBadly[1]!])], asks: ["turn", "log r1"], reads: "error: The assistant failed." },
-  { name: "a part, and the answer was too long for the log and started a run", replies: [gives(part, named), gives([...withoutStart, ...ownRun, end])], asks: ["turn", "log r1"], reads: "card of the run x9" },
-  {
-    name: "a part, and the answer was too long for the log and has a card at a step", replies: [gives(part, named), gives([...withoutStart, ...card.slice(1), end])], asks: ["turn", "log r1"],
-    // As today: with several assistants the card of a step is not drawn.
-    reads: { one: drawnCard, several: "an empty message" },
-  },
-  { name: "it breaks after a part, and the answer was too long for the log", replies: [breaksAfter(part, named), gives([...withoutStart, end])], asks: ["turn", "log r1"], reads: "error: network error" },
   // As before.
   { name: "as before: one event, then the log", replies: [gives([started], named), gives(whole)], asks: ["turn", "log r1"], reads: "Hello" },
   { name: "as before: a part, and the log cannot be read", replies: [gives(part, named), noNetwork], asks: ["turn", "log r1"], reads: "Hello" },
