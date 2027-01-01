@@ -39,6 +39,7 @@ import { recordServingImplementation } from "@/lib/extension-capabilities-regist
 import {
   mintLoadedExtensionIdentity,
   promoteBundledExtensionIdentity,
+  recordBundledCopyStarted,
   type LoadedExtensionIdentity,
 } from "@/lib/extension-capabilities-registry";
 // cinatra#4893: when a load attempt counts as registered.
@@ -299,12 +300,15 @@ async function activateBundledRecords(records: readonly LoaderRecord[]): Promise
       }
     }),
   );
-  for (const [packageName, identity] of minted) {
+  for (const { packageName } of records) {
     const own = results.filter((r) => r.packageName === packageName);
     const activated =
       own.some((r) => r.status === "registered" || r.status === "bootstrapped") &&
       !own.some((r) => r.status === "failed");
-    if (activated) promoteBundledExtensionIdentity(identity);
+    if (!activated) continue;
+    recordBundledCopyStarted(packageName);
+    const identity = minted.get(packageName);
+    if (identity) promoteBundledExtensionIdentity(identity);
   }
   return results;
 }

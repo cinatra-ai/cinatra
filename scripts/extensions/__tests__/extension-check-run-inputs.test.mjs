@@ -8,6 +8,7 @@ import { applyConnectorKnownFindingsFloor, checkExtensionFiles, isInScope, model
 import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
 import { readPackageTarball, TarballError as exportedByTheReader } from "../../../packages/extensions/check/src/read-tarball.mjs";
 import { TarballError } from "../../../packages/extensions/check/src/tarball-error.mjs";
+import { compilableFlow } from "./compilable-flow.mjs";
 
 /** What `promise` rejects with; a value that it gives, also an error, fails the test. */
 const rejectionOf = (promise) => promise.then(
@@ -260,7 +261,7 @@ describe("a value of a package file that is no text is read as empty", () => {
 
   // The messages that put the name of the package into their text, each whole.
   const refusedFlow = (code, told) => `An installation refuses this flow (${code}): : ${told}`;
-  const flow = { component_type: "Flow", id: "f", inputs: [{ title: "topic" }], metadata: { made: "{{BASE_URL}}" }, $referenced_components: { start: { component_type: "StartNode" }, end: { component_type: "EndNode" } } };
+  const flow = compilableFlow({ id: "f", inputs: [{ title: "topic", type: "string" }], metadata: { made: "{{BASE_URL}}", cinatra: { type: "leaf" } } });
   const artifact = (more) => ({ kind: "artifact", artifact: { accepts: { dashboard: true }, ...more } });
 
   it.each([
@@ -269,8 +270,8 @@ describe("a value of a package file that is no text is read as empty", () => {
       (more) => files({ version: "0.1.0", cinatra: { kind: "agent" }, ...more }, { "cinatra/oas.json": flow }),
       /^flow\./,
       [
-        { rule: "flow.visible-input-not-asked", file: "cinatra/oas.json", item: `inputs[] "topic" (Flow "f")`, severity: "advisory", detail: refusedFlow("visible_input_setup_omission", `visible Flow input "topic" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`) },
-        { rule: "flow.environment-placeholder", file: "cinatra/oas.json", severity: "advisory", detail: refusedFlow("OAS-RUNTIME-017", "the flow carries {{BASE_URL}}; the only environment placeholder a flow may carry is {{CINATRA_BASE_URL}} (cinatra#5062). The flow service refuses to load it. Remove the placeholder, or pass the value as a flow input.") },
+        { rule: "flow.visible-input-not-asked", file: "cinatra/oas.json", item: `inputs[] "topic" (Flow "f")`, detail: refusedFlow("visible_input_setup_omission", `visible Flow input "topic" has no default and is not declared required in the StartNode's metadata.cinatra.required. Setup cannot ask for it as a required field. Declare it required or give the Flow and StartNode input an explicit default before installing.`) },
+        { rule: "flow.environment-placeholder", file: "cinatra/oas.json", detail: refusedFlow("OAS-RUNTIME-017", "the flow carries {{BASE_URL}}; the only environment placeholder a flow may carry is {{CINATRA_BASE_URL}} (cinatra#5062). The flow service refuses to load it. Remove the placeholder, or pass the value as a flow input.") },
       ],
     ],
     [

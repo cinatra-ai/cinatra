@@ -28,7 +28,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import type { OrgWriteAuthority } from "@cinatra-ai/org-write-kernel";
-import { captureHitlPromptForContinue, hasHitlPromptForStep, readDurableHitlGateForContinue } from "./agent-run-hitl-prompts";
+import { captureHitlPromptForContinue, readDurableHitlGateForContinue } from "./agent-run-hitl-prompts";
 import type { AgentRunRecord } from "./agent-run-record";
 import { claimPause, keepSenderAlive, PauseClaimReleaseError, releasePauseClaim, settlePauseSend } from "./run-pause-claim";
 import { PAUSE_SEND_LEASE_SECONDS, RunTransitionError, TERMINAL_RUN_STATUSES, type AgentRunStatus } from "./run-status";
@@ -39,14 +39,12 @@ import { readChoiceRows, type ChoiceRow } from "@cinatra-ai/agent-ui-protocol/ch
 import { GATE_SIGNED_CHOICE_NODE } from "./gate-keys-not-from-run-inputs";
 import {
   CHOICE_STOP_RESUME_REFUSAL,
-  DECISION_STOP_RESUME_REFUSAL,
-  decisionDeclarationFault,
   declaredDecisionRefusal,
   pausedStepSchema,
   schemaDeclaresDecision,
 } from "./hitl-gate-submit";
 
-export { CHOICE_STOP_RESUME_REFUSAL, DECISION_STOP_RESUME_REFUSAL };
+export { CHOICE_STOP_RESUME_REFUSAL };
 
 type ClaimRef = { runId: string; orgId: string; token: string };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -83,10 +81,8 @@ export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templa
 
 /**
  * cinatra#5290 — why an answer does not fit the choice the paused step declares,
- * as the text a refusal carries, or null. Shared by every road that answers a
- * paused flow step: Continue, the resume tool and the resume after a stop.
- * `resumeText` is the text the road sends into the flow, as the road made it:
- * what the flow receives is what is checked. The step is read the way the pause
+ * as the text a refusal carries, or null. After Stop, any declared choice
+ * prevents reopening. The step is read the way the pause
  * read it (execution.ts): the steps bound to the run's source, else the
  * template's; a flow with no step that declares a choice reads nothing more.
  * Then the step by the pause's verified gate node, else by the step number the
@@ -99,27 +95,13 @@ export async function emptyListRetryValue(run: ChoiceRun, taskId: string, templa
  * signed message the record marks, and none when the record marks none, or the
  * list cannot be read, or is too large to be shown. Without a record the rows
  * are not known here, and the picks are checked against the declaration only.
- *
- * `afterStop`: the resume of a stopped run, which answers whatever the run's
- * last task waits at. A task with no gate record never paused (a run stopped
- * before any pause), and a gate the run already answered (its answer is
- * recorded under the task: `hasHitlPromptForStep`) waits no more: both are
- * nothing to check. A step that still waits for a pick is refused with its own
- * sentence.
  */
 export async function choiceAnswerRefusalForPause(input: {
   run: { id: string; orgId: string | null; a2aContextId: string | null; templateId?: string | null };
   taskId: string;
-  /** The text the road sends into the flow. */
-  resumeText: string;
-  /** The submitted values, on a road that has them. */
-  values?: unknown;
-  /** The template's steps, when the caller has read the template; read here otherwise. */
   templateSteps?: unknown;
-  /** The resume of a stopped run (see above). */
-  afterStop?: boolean;
-}): Promise<string | null> {
-  const { run, taskId, resumeText, values } = input;
+} & ({ afterStop: true; values: Record<string, unknown> } | { afterStop?: false; resumeText: string; values?: unknown })): Promise<string | null> {
+  const { run, taskId } = input;
   const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
   const steps = bound
     ? (bound.approvalPolicy as { steps?: unknown }).steps
@@ -128,13 +110,13 @@ export async function choiceAnswerRefusalForPause(input: {
       : (await readAgentTemplateById(run.templateId))?.approvalPolicy?.steps;
   const declaresAChoice = Array.isArray(steps) && steps.some((s) => (s as { choice?: unknown } | null)?.choice !== undefined);
   if (!declaresAChoice) return null;
-  const gate = await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
-  if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
+  const gate = input.afterStop ? null : await readDurableHitlGateForContinue(run.id, `wayflow-${taskId}`);
+  const gateValues = input.afterStop ? input.values : gate?.values;
   const claim = await (async () => (await import("@cinatra-ai/a2a")).resolveWayflowGateNodeClaim(run.id, taskId))().catch(() => null);
   const node = verifyGateNodeClaim({ key: process.env.CINATRA_CONTEXT_ATTEST_KEY, contextId: run.a2aContextId, taskId, claim });
-  const recordedStep = gate?.values?.stepNumber;
+  const recordedStep = gateValues?.stepNumber;
   if (node === null && typeof recordedStep !== "number") {
-    if (gate?.values && isContextSelectorInterruptPayload(gate.values)) return null;
+    if (gateValues && isContextSelectorInterruptPayload(gateValues)) return null;
     return CHOICE_STEP_UNKNOWN_REFUSAL;
   }
   const choice = readPausedStepChoice(
@@ -142,6 +124,7 @@ export async function choiceAnswerRefusalForPause(input: {
     node !== null ? { node } : { stepNumber: recordedStep as number },
   );
   if (!choice) return null;
+  if (input.afterStop) return CHOICE_STOP_RESUME_REFUSAL;
   // cinatra#7457 — a pick fits only a row the screen offered. It offers the rows of the step's signed message, which the
   // record marks: none without that mark, none of a list it could not read, and none of one too large to show.
   let rows: ChoiceRow[] | undefined;
@@ -156,9 +139,8 @@ export async function choiceAnswerRefusalForPause(input: {
       if (!buildA2UiChoiceSurface(surfaceId, { declaration: choice.declaration, rows: listed.rows }).tooLarge) rows = listed.rows;
     }
   }
-  const refusal = choiceAnswerRefusal(choice.declaration, { resumeText, values }, rows);
-  if (refusal === null) return null;
-  return input.afterStop ? CHOICE_STOP_RESUME_REFUSAL : `Choice answer rejected: ${refusal}.`;
+  const refusal = choiceAnswerRefusal(choice.declaration, { resumeText: input.resumeText, values: input.values }, rows);
+  return refusal === null ? null : `Choice answer rejected: ${refusal}.`;
 }
 
 /**
@@ -166,8 +148,8 @@ export async function choiceAnswerRefusalForPause(input: {
  * answer the decision that step declares, or null; same call shape as the
  * check of a declared choice above (the pause, and the text the flow will
  * receive). Every road that answers a paused step calls it: Continue, the
- * widget submit and the A2A resume route (through the approval core), the
- * resume tool and the resume after a stop (cinatra#6455).
+ * widget submit and the A2A resume route (through the approval core), and
+ * the resume tool.
  *
  *  - The run's flow steps are read the way the pause reads them (those bound to
  *    the run's source, else the template's). A flow none of whose steps
@@ -180,12 +162,6 @@ export async function choiceAnswerRefusalForPause(input: {
  *    told from a step that declares nothing, and the flow declares a decision.
  *  - A record: its stored schema and values decide (`declaredDecisionRefusal`).
  *
- * `afterStop`: the resume of a stopped run, which answers whatever the run's
- * last task waits at, as for a declared choice. A task with no gate record
- * never paused, and a gate the run already answered waits no more: both are
- * nothing to check. A step that still waits for its decision is checked on the
- * resume's fixed text, which answers no decision.
- *
  * Stated limit: a decision declared only inside a child flow's gate is not in
  * the run's steps, so it is not checked here.
  */
@@ -196,8 +172,6 @@ export async function decisionAnswerRefusalForPause(input: {
   resumeText: string;
   /** The template's steps, when the caller has read the template; read here otherwise. */
   templateSteps?: unknown;
-  /** The resume of a stopped run (see above). */
-  afterStop?: boolean;
 }): Promise<string | null> {
   const { run, taskId, resumeText } = input;
   const bound = run.orgId ? await readRunPauseSteps(run.id, run.orgId) : null;
@@ -215,12 +189,8 @@ export async function decisionAnswerRefusalForPause(input: {
   } catch {
     return "the paused step's record cannot be read, so its decision cannot be checked; stop the run and start it again";
   }
-  if (input.afterStop && (gate === null || (await hasHitlPromptForStep(run.id, taskId)))) return null;
   if (gate === null) return "the paused step has no record, so its decision cannot be checked; stop the run and start it again";
-  const refusal = declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
-  return input.afterStop && refusal !== null && decisionDeclarationFault(gate.inputSchema) === null
-    ? DECISION_STOP_RESUME_REFUSAL
-    : refusal;
+  return declaredDecisionRefusal(gate.inputSchema, resumeText, gate.values);
 }
 
 /**

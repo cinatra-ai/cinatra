@@ -22,8 +22,10 @@ import {
   _internalUpdateInstalledExtensionMetadata as updateRowMetadata,
   _internalUpdateInstalledExtensionSource as updateRowSource,
   _internalUpdateInstalledExtensionStatus as updateRowStatus,
+  _internalUpdateInstalledExtensionStatusAndContent as putRowBack,
   readInstalledExtensionById,
   readInstalledExtensionsByPackageName,
+  readStoredContent,
 } from "./canonical-store";
 import { deleteExtensionPermissions } from "./permissions-store";
 import { isNonFinalizedLiveRowAware } from "./non-finalized-row";
@@ -118,6 +120,7 @@ const _internalFollowSourceVersion: typeof followRowVersion = (...a) =>
   signalAfter(followRowVersion(...a), (row) => row?.packageName ?? null);
 const _internalUpdateInstalledExtensionSource: typeof updateRowSource = (...a) => signalAfter(updateRowSource(...a), rowPackage);
 const _internalUpdateInstalledExtensionMetadata: typeof updateRowMetadata = (...a) => signalAfter(updateRowMetadata(...a), rowPackage);
+const _internalUpdateInstalledExtensionStatusAndContent: typeof putRowBack = (...a) => signalAfter(putRowBack(...a), rowPackage);
 const _internalReanchorInstallRowAtomic: typeof reanchorRow = (...a) => signalAfter(reanchorRow(...a));
 const _internalDeleteInstalledExtension: typeof deleteRow = (...a) => signalAfter(deleteRow(...a));
 
@@ -1052,6 +1055,19 @@ export async function sourceSwitchExtension(
   // status preserved (locked stays locked, archived stays archived).
   const updated = await _internalUpdateInstalledExtensionSource(id, newSource, opts.version);
   return updated;
+}
+
+/**
+ * The undo of an install that is about to take an archived record over: archived again,
+ * with the source, version, declarations and dependencies the record has now. The caller
+ * holds the install lock from this reading to the undo, so nobody else writes in between.
+ */
+export async function prepareArchivedExtensionUndo(row: InstalledExtension): Promise<() => Promise<void>> {
+  const stored = await readStoredContent(row.id);
+  if (!stored) throw new LifecycleTransitionError("EXT_NOT_FOUND", `installed_extension '${row.id}' not found`);
+  return async () => {
+    await _internalUpdateInstalledExtensionStatusAndContent({ ...row, status: "archived" }, stored);
+  };
 }
 
 /**

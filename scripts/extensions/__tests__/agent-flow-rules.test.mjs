@@ -1,6 +1,6 @@
 // The flow rules an installation refuses by (cinatra#7020), as the check of a
 // file list and the CI gate report them: the same place and the same sentence,
-// as a warning.
+// as an error (cinatra#7019).
 
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -78,7 +78,8 @@ function pack(oas, { kind = "agent", rel = "cinatra/oas.json" } = {}) {
 }
 // The faults in the build of a flow have their own test, agent-flow-structure-rules.test.mjs,
 // and so have four groups that the small flows here break: agent-flow-written-rules.test.mjs.
-const BUILD = ["flow.reference-without-target", "flow.start-step-not-one"];
+// What the compile refuses has its own test too, flow-compile-refusals.test.mjs.
+const BUILD = ["flow.reference-without-target", "flow.start-step-not-one", "flow.compile-refused"];
 const GROUPS = ["flow.address-outside", "flow.model-step-without-agent-id", "flow.input-step-form", "flow.hidden-input-not-supplied"];
 const ofFlow = (findings) => findings.filter((f) => f.rule.startsWith("flow.") && ![...BUILD, ...GROUPS].includes(f.rule));
 const fromList = (files) => ofFlow(checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings);
@@ -91,8 +92,8 @@ function fromGate(files) {
   }
   const result = runConformanceGate({ packageDir: root, sdkRoot: REPO_ROOT, baseline: {} });
   expect(result.infra, result.message).toBe(false);
-  expect(ofFlow(result.blocking)).toEqual([]);
-  return ofFlow(result.advisory);
+  expect(ofFlow(result.advisory)).toEqual([]);
+  return ofFlow(result.blocking);
 }
 const seen = (findings) => findings.map((f) => [f.rule, f.item]);
 
@@ -155,13 +156,13 @@ const SUPPLIED_OR_NO_REVIEW = [
   ["an object in a payload that looks like a review step", flow({ call: step({ data: { check: review() } }) })],
 ];
 
-describe("what an installation refuses in a flow is a warning of the check", () => {
+describe("what an installation refuses in a flow is an error of the check", () => {
   // red-first-expect: expected [] to deeply equal
   it.each(CASES)("%s", (_, oas, expected) => {
     const files = pack(oas);
     const listed = fromList(files);
     expect(seen(listed)).toEqual(expected);
-    for (const f of listed) expect(f).toMatchObject({ severity: "advisory", file: "cinatra/oas.json" });
+    for (const f of listed) expect([f.severity, f.file]).toEqual([undefined, "cinatra/oas.json"]);
     expect(fromGate(files)).toEqual(listed);
   });
 
@@ -254,12 +255,12 @@ const WRITTEN_WELL = [
 ];
 const ofWritten = (findings) => findings.filter((f) => Object.values(WRITTEN).includes(f.rule));
 
-describe("what is refused only where an agent is written is a warning of the check", () => {
+describe("what is refused only where an agent is written is an error of the check", () => {
   // red-first-expect: expected [] to deeply equal
   it.each(WRITTEN_CASES)("%s", (_, oas, expected) => {
     const listed = ofWritten(fromList(pack(oas)));
     expect(seen(listed)).toEqual(expected);
-    for (const f of listed) expect(f).toMatchObject({ severity: "advisory", file: "cinatra/oas.json" });
+    for (const f of listed) expect([f.severity, f.file]).toEqual([undefined, "cinatra/oas.json"]);
     expect(ofWritten(fromGate(pack(oas)))).toEqual(listed);
   });
 
@@ -430,7 +431,7 @@ const PLACEHOLDER_TEXTS = [
   ["a written backslash and n", { data: { run: "{{\\nagent_run_id}}" } }, false],
 ];
 
-describe("what the flow service does not load or run is a warning of the check", () => {
+describe("what the flow service does not load or run is an error of the check", () => {
   /** The findings of the check on this flow, once they are the same as what authoring refuses. */
   const both = (oas) => {
     const said = ofLoaded(fromList(pack(oas)));
@@ -672,7 +673,7 @@ describe("what the flow service does not load or run is a warning of the check",
   it.each(LOAD_CASES)("%s", (_, oas, expected) => {
     const listed = ofLoaded(fromList(pack(oas)));
     expect(seen(listed)).toEqual(expected);
-    for (const f of listed) expect(f).toMatchObject({ severity: "advisory", file: "cinatra/oas.json" });
+    for (const f of listed) expect([f.severity, f.file]).toEqual([undefined, "cinatra/oas.json"]);
     expect(ofLoaded(fromGate(pack(oas)))).toEqual(listed);
   });
 

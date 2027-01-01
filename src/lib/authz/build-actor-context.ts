@@ -255,6 +255,7 @@ export function primitiveActorFromVerifiedA2A(
     actorType,
     source: "a2a",
     userId: verified.principalId,
+    ...(verified.serviceAccountId ? { serviceAccountId: verified.serviceAccountId } : {}),
     orgId: verified.organizationId ?? null,
     tokenScopes: verified.tokenScopes,
   };

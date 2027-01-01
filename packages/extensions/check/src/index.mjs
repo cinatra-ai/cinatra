@@ -12,6 +12,7 @@ import { packageTree } from "./package-files.mjs";
 import { contextPortFindings, fsAndEnvFindings, importFindings } from "./source-rules.mjs";
 import {
   AGENT_FLOW_RULES,
+  COMPILE_RULES,
   INPUT_STEP_RULES,
   AGENT_MANIFEST_RULES,
   CONNECTOR_SOURCE_RULES,
@@ -70,7 +71,7 @@ export const RULES_BY_PART = Object.freeze({
   hostPeerImport: Object.freeze([MANIFEST_SHAPE_RULES.hostPeerValueImport]),
   sdkCopy: Object.freeze([MANIFEST_SHAPE_RULES.sdkCopy]),
   // More than one code of a flow finding can have the same rule.
-  agentFlow: Object.freeze([...new Set(Object.values(AGENT_FLOW_RULES)), ...Object.values(INPUT_STEP_RULES), ...Object.values(LLM_NEED_RULES)]),
+  agentFlow: Object.freeze([...new Set(Object.values(AGENT_FLOW_RULES)), ...Object.values(INPUT_STEP_RULES), ...Object.values(LLM_NEED_RULES), ...Object.values(COMPILE_RULES)]),
   finished: Object.freeze(Object.values(FINISHED_PACKAGE_RULES)),
   source: Object.freeze(Object.values(SOURCE_RULES)),
   connectorSource: Object.freeze(Object.values(CONNECTOR_SOURCE_RULES)),
@@ -80,6 +81,18 @@ export const RULES_BY_PART = Object.freeze({
   // No rule of its own: the rule about capitals reads the names in the imports below the server entry only with it.
   importedNames: Object.freeze(["manifest.file-name-case:imported-names"]),
 });
+
+/**
+ * The rules that refuse only in the check of a repository and at a submission (cinatra#7019). An installation
+ * does not run them, and the answer of an import of an agent file gives them as warnings, since it refuses
+ * nothing by them.
+ */
+export const RULES_THAT_REFUSE_ONLY_BEFORE_AN_INSTALLATION = Object.freeze([
+  ...RULES_BY_PART.agentFlow,
+  "manifest.kind-retired",
+  "manifest.dependency-kind-retired",
+  "manifest.agent-llm-requirements-malformed",
+]);
 
 /**
  * The rules that a submission does not report, each group with its reason. This is the one list of

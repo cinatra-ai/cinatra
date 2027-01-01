@@ -314,13 +314,9 @@ export function recommendationRunHasStartedForRow(
  * selected skill revisions for its ledger snapshot while the row is still
  * `queued`, BEFORE the `queued->running` CAS, so a selection written in that
  * window could miss the snapshot the run is materialized from. The store stays
- * the conservative authority there. A confirm's replace answers `false` for a
- * row that is `queued` when its probe reads it, but the probe takes no lock: a
- * run that moves into the set (the setup interrupt, `queued` to
- * `pending_approval`) between the probe and the replace's DELETE and INSERT
- * gets those writes while the answer is `false`. A skip (an all-clear Continue)
- * locks the run row and reads the same predicate from it in its own
- * transaction, and gets none of its writes when the locked row is not before
+ * the conservative authority there. A confirm's replace and a skip (an all-clear
+ * Continue) each lock the run row, read this predicate from it in their own
+ * transaction, and get none of their writes when the locked row is not before
  * its start. A `false` and a `run_started` are each answered with the
  * run-started refusal, and the card draws it.
  */
@@ -369,8 +365,8 @@ export const LEGAL_TRANSITIONS = new Set<`${AgentRunStatus}->${AgentRunStatus}`>
 
   // User-driven resets / resumes
   "failed->pending_input",        // run-actions.ts: resetAgentRun
-  "stopped->queued",              // orchestrator-actions.ts: resumeStoppedOrchestratorAction
-  "queued->stopped",              // orchestrator-actions.ts:165 (compensation) + mcp/handlers.ts + orchestrator-execution.ts cancel
+  "stopped->queued",              // run-transition.ts: resumeStoppedRun
+  "queued->stopped",              // mcp/handlers.ts: agent_run_stop + orchestrator-execution.ts cancel
 
   // Cancel paths — user-press-Stop must work from any non-terminal state (Pitfall 3)
   "pending_approval->stopped",    // mcp/handlers.ts: agent_run_stop + orchestrator-execution.ts cancel

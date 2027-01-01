@@ -80,8 +80,9 @@ function folderOf(oas, name) {
 function fromGate(oas, name) {
   const result = runConformanceGate({ packageDir: folderOf(oas, name), sdkRoot: REPO_ROOT, baseline: {} });
   expect(result.infra, result.message).toBe(false);
-  expect([result.blocking, result.conform]).toEqual([[], true]);
-  return result.advisory;
+  expect(ofGroups(result.advisory)).toEqual([]);
+  expect(result.blocking.filter((f) => !f.rule.startsWith("flow."))).toEqual([]);
+  return result.blocking;
 }
 /** The output that a finding of OAS-RUNTIME-005 names, and the input that one of OAS-RUNTIME-010 does. */
 const outputOf = (sentence) => /declares output "(\w+)"/.exec(sentence)?.[1];
@@ -181,17 +182,20 @@ const SOUND = [
   ["a component that is null", flow({ components: { gone: null } })],
 ];
 
-describe("what is refused only where an agent is written is a warning of the check", () => {
+/** What a check is given that has core's record of the inputs a known caller fills, as the gate has it. */
+const WITH_RECORD = { ...builtInRules(), hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS };
+
+describe("what is refused only where an agent is written is an error of the check", () => {
   it.each(FAULTS)("with its place, in a list of files and in the gate: %s", (_, oas, expected) => {
-    const listed = ofGroups(fromList(oas));
+    const listed = ofGroups(fromList(oas, undefined, WITH_RECORD));
     expect(places(listed)).toEqual(expected.map(([rule, place]) => [rule, place]));
     listed.forEach((f, i) => expect(f.detail).toContain(expected[i][2]));
-    for (const f of listed) expect(f).toMatchObject({ severity: "advisory", file: "cinatra/oas.json" });
+    for (const f of listed) expect([f.severity, f.file]).toEqual([undefined, "cinatra/oas.json"]);
     expect(ofGroups(fromGate(oas))).toEqual(listed);
   });
 
   it.each(FAULTS)("with the sentence of the refusal, and the scans of an installation stay silent: %s", (_, oas, expected) => {
-    const listed = ofGroups(fromList(oas));
+    const listed = ofGroups(fromList(oas, undefined, WITH_RECORD));
     expect(listed.map((f) => f.rule)).toEqual(expected.map(([rule]) => rule));
     const said = validateOasAgentJson(oas);
     const codes = Object.values(CODES);
@@ -237,7 +241,7 @@ describe("the hidden inputs that a known caller fills", () => {
     expect(gateRules.HIDDEN_INPUTS_FILLED_BY_CALLERS).toEqual(OAS_RUNTIME_014_EXEMPTIONS);
   });
 
-  it("give no warning for the agent and the input that are recorded, and one for each other", () => {
+  it("give no finding for the agent and the input that are recorded, and one for each other", () => {
     expect(ofGroups(fromGate(written(NAMED), NAMED))).toEqual([]);
     expect(places(ofGroups(fromGate(written(NAME))))).toEqual([[HIDDEN, FILLED_PLACE]]);
     expect(places(ofGroups(fromGate(written(NAMED, "topic"), NAMED)))).toEqual([[HIDDEN, TOPIC_PLACE]]);
@@ -270,12 +274,24 @@ describe("the hidden inputs that a known caller fills", () => {
   });
 
   it("are not known to a check that is given no list, which warns, and are all known to one that is", () => {
-    expect(places(ofGroups(fromList(written(NAMED), NAMED)))).toEqual([[HIDDEN, FILLED_PLACE]]);
+    const severities = (findings) => ofGroups(findings).map((f) => [f.rule, f.item, f.severity ?? "error"]);
+    expect(severities(fromList(written(NAMED), NAMED))).toEqual([[HIDDEN, FILLED_PLACE, "advisory"]]);
     const rules = { ...builtInRules(), hiddenInputsFilledByCallers: OAS_RUNTIME_014_EXEMPTIONS };
     for (const [name, titles] of Object.entries(OAS_RUNTIME_014_EXEMPTIONS)) {
       for (const title of titles) expect(ofGroups(fromList(written(name, title), name, rules)), `${name} ${title}`).toEqual([]);
     }
-    expect(places(ofGroups(fromList(written("constructor"), "constructor", { ...rules, hiddenInputsFilledByCallers: {} })))).toEqual([[HIDDEN, FILLED_PLACE]]);
+    expect(severities(fromList(written("constructor"), "constructor", { ...rules, hiddenInputsFilledByCallers: {} }))).toEqual([[HIDDEN, FILLED_PLACE, "error"]]);
+  });
+
+  it("refuse no submission of the agent that only its callers start, since a submission is given no list (cinatra#7019)", async () => {
+    const name = "@cinatra-ai/context-selection-agent";
+    const titles = OAS_RUNTIME_014_EXEMPTIONS[name];
+    const inputs = titles.map((title) => text(title));
+    const oas = flow({ inputs, start: { inputs, metadata: { cinatra: { hidden: titles } } }, metadata: { cinatra: { packageName: name, type: "leaf" } } });
+    const result = await runExtensionCheck({ files: Object.entries(filesOf(oas, name)).map(([path, content]) => ({ path, bytes: Buffer.from(content) })) });
+    expect(result.state).toBe("checked");
+    expect(result.findings.filter((f) => f.rule === HIDDEN).map((f) => f.severity)).toEqual(titles.map(() => "warning"));
+    expect(ofGroups(fromGate(oas, name))).toEqual([]);
   });
 });
 
@@ -421,6 +437,7 @@ describe("a large flow", () => {
     const begin = (code) => `The application refuses this flow when an agent is written or changed there (${code}): `;
     const gone = (id, place) => ["flow.reference-without-target", `${begin("component_ref_unresolved")}unresolved $component_ref "${id}" at ${place} (not in local ${COMPONENTS} nor a known global id)`];
     expect([state, findings.map((f) => [f.rule, f.message])]).toEqual(["checked", [
+      ["flow.compile-refused", `An installation refuses this flow: ${COMPONENTS}: Invalid input: expected record, received string`],
       ["flow.end-step-not-one", `${begin("end_node_count")}flow must have exactly one EndNode in ${COMPONENTS} (got 0)`],
       gone("end", "nodes.1"),
       gone("start", "nodes.0"),
