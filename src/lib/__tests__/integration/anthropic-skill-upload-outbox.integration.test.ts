@@ -24,8 +24,8 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, link, mkdir, mkdtemp, readdir, open as openFile, readFile, readlink, rename, rm, symlink, writeFile, type FileHandle } from "node:fs/promises";
-import { constants, renameSync, writeFileSync } from "node:fs";
+import { chmod, link, mkdir, mkdtemp, readdir, open as openFile, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { constants, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
@@ -865,6 +865,8 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
 
 type Database = typeof import("../../database");
 let beforeNextReplace: (() => void) | undefined;
+/** What happens once, right after the save of an edit. */
+let afterSave: (() => void) | undefined;
 /** What happens once, right after the stored rows were read for a second skill with the same file. */
 let afterRowsRead: (() => void) | undefined;
 /** What happens once, right after the catalog was read. */
@@ -899,7 +901,10 @@ vi.mock("@/lib/database", async () => {
       const hook = beforeNextReplace;
       beforeNextReplace = undefined;
       hook?.();
-      return db.updateSkillTextInDatabase(input);
+      db.updateSkillTextInDatabase(input);
+      const after = afterSave;
+      afterSave = undefined;
+      after?.();
     },
   };
 });
@@ -914,8 +919,18 @@ vi.mock("@cinatra-ai/llm", () => ({
   parseStructuredJson: JSON.parse,
 }));
 
-/** What happens once, right after a file was opened, and right before a text is written into it. */
-const disk = vi.hoisted((): { opened?: () => Promise<unknown>; write?: (handle: FileHandle, data: Buffer) => Promise<unknown> } => ({}));
+/** What happens once, right after a file was opened, and right after a text was written into it. `full`: the next write into an open file stops half way. */
+const disk = vi.hoisted((): { opened?: () => Promise<unknown>; written?: () => Promise<unknown>; full?: boolean } => ({}));
+vi.mock("node:fs", async (original) => {
+  const actual = await original<typeof import("node:fs")>();
+  const writeFileSync: typeof actual.writeFileSync = (file, data, options) => {
+    if (typeof file !== "number" || !disk.full) return actual.writeFileSync(file, data, options);
+    disk.full = false;
+    actual.writeSync(file, data as Buffer, 0, Math.floor((data as Buffer).length / 2), 0);
+    throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  };
+  return { ...actual, writeFileSync, default: { ...actual, writeFileSync } };
+});
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
   const open: typeof actual.open = async (...args) => {
@@ -923,12 +938,12 @@ vi.mock("node:fs/promises", async (original) => {
     const { opened } = disk;
     disk.opened = undefined;
     await opened?.();
-    const writeFile = handle.writeFile.bind(handle);
-    handle.writeFile = async (data, options) => {
-      const { write } = disk;
-      disk.write = undefined;
-      await write?.(handle, data as Buffer);
-      return writeFile(data, options);
+    const sync = handle.sync.bind(handle);
+    handle.sync = async () => {
+      const { written } = disk;
+      disk.written = undefined;
+      await written?.();
+      return sync();
     };
     return handle;
   };
@@ -1381,7 +1396,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
 
     it("says so when another writer changes the text while the last check of the file runs", async () => {
       const { id, file } = await atOwnPlace("Overtaken late");
-      disk.write = async () => {
+      disk.written = async () => {
         afterRowsRead = () => patchSkill(id, { content: "Another text." });
       };
       expect(await edit(id)).toEqual(savedBut(id, "the skill changed meanwhile"));
@@ -1393,9 +1408,9 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
     it("answers a save with the skill as the same person can read it then", async () => {
       const { id, file } = await atOwnPlace("Given after");
       patchSkill(id, personal("writer"));
-      disk.write = async () => patchSkill(id, { ...personal("someone-else"), name: "New name" });
+      disk.written = async () => patchSkill(id, { ...personal("someone-else"), name: "New name" });
       expect(await edit(id, writer)).toEqual({ error: 'The new text of the skill "Given after" was saved, but you can no longer read this skill.' });
-      expect(disk.write).toBeUndefined();
+      expect(disk.written).toBeUndefined();
       expect(stored(id)).toMatchObject({ content: text, name: "New name" });
       expect(await readFile(file, "utf8")).toBe(text);
     }, 120_000);
@@ -1408,9 +1423,9 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const share = () => patchSkill(other.id, { sourcePath: place.file });
       for (const [who, named] of [[writer, "is also the file of another skill"], [{}, alsoOf(other.id)]] as const) {
         patchSkill(other.id, { sourcePath: own });
-        disk.write = async () => share();
+        disk.written = async () => share();
         expect(await edit(place.id, who)).toEqual(savedBut(place.id, `the file ${named}`));
-        expect(disk.write).toBeUndefined();
+        expect(disk.written).toBeUndefined();
         expect(await edit(place.id, who)).toEqual({ error: `The file of the skill "Of the writer" ${named}, so the skill was not changed.` });
       }
     }, 120_000);
@@ -1491,12 +1506,9 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
 
     it("says so when the text is saved but its file cannot be written, and a second save repairs it", async () => {
       const place = await atOwnPlace("Full disk");
-      disk.write = async (handle, data) => {
-        await handle.write(data, 0, Math.floor(data.length / 2), 0);
-        throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
-      };
+      disk.full = true;
       expect(await edit(place.id)).toEqual(savedBut(place.id, "ENOSPC"));
-      expect(disk.write).toBeUndefined();
+      expect(disk.full).toBe(false);
       expect(stored(place.id).content).toBe(text);
       expect(await recorded(place.id)).toEqual({ "SKILL.md": text });
       expect(await readFile(place.file, "utf8")).not.toBe(text);
@@ -1516,23 +1528,32 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       expect(await readFile(place.file, "utf8")).toBe("Another file.");
     }, 120_000);
 
-    it("says so when another save overtakes it, and a second save repairs it", async () => {
+    it("says so when another save overtakes it, and keeps the text of that save in the catalog and in the file", async () => {
       const place = await atOwnPlace("Overtaken");
       const later = text + "Later.\n";
-      disk.write = async () => expect(await edit(place.id, { content: later })).toMatchObject({ content: later });
+      disk.written = async () => expect(await edit(place.id, { content: later })).toMatchObject({ content: later });
       expect(await edit(place.id)).toEqual(savedBut(place.id, "the skill changed meanwhile"));
       expect(stored(place.id).content).toBe(later);
-      // The file has the older text now, and that is what reading answers. Only the right text, saved again, repairs both.
-      expect(await readFile(place.file, "utf8")).toBe(text);
-      expect(await edit(place.id, { content: later })).toMatchObject({ content: later });
       expect(await readFile(place.file, "utf8")).toBe(later);
+    }, 120_000);
+
+    it("has the whole new text in the file before anything else can run after the save", async () => {
+      const place = await atOwnPlace("In one go");
+      for (const content of [text + "Long.\n".repeat(40_000), text]) {
+        let seen: string | undefined;
+        afterSave = () => process.nextTick(() => {
+          seen = readFileSync(place.file, "utf8");
+        });
+        expect(await edit(place.id, { content })).toMatchObject({ content });
+        expect(seen === content).toBe(true);
+      }
     }, 120_000);
 
     it("says so when another skill gets the file after the save", async () => {
       const [place, other] = [await atOwnPlace("Shared after"), await atOwnPlace("Shares after")];
-      disk.write = async () => patchSkill(other.id, { sourcePath: place.file });
+      disk.written = async () => patchSkill(other.id, { sourcePath: place.file });
       expect(await edit(place.id)).toEqual(savedBut(place.id, `the file ${alsoOf(other.id)}`));
-      expect(disk.write).toBeUndefined();
+      expect(disk.written).toBeUndefined();
     }, 120_000);
 
     // What another writer can change after the save and before its check.
@@ -1546,7 +1567,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
       const place = await atOwnPlace("Meanwhile " + what.replaceAll(/\W/g, "-"));
       const answer = savedBut(place.id, "the skill changed meanwhile");
       let after: unknown;
-      disk.write = async () => {
+      disk.written = async () => {
         await change(place);
         after = rows();
       };
@@ -1557,7 +1578,7 @@ describe.skipIf(!hasDb)("guarded chat saves", () => {
 
     it("answers with the owner and the access rule that the skill has by then", async () => {
       const { id, file } = await atOwnPlace("Given away");
-      disk.write = async () => patchSkill(id, { ownerUserId: "someone-else", accessPolicy: teamOnly });
+      disk.written = async () => patchSkill(id, { ownerUserId: "someone-else", accessPolicy: teamOnly });
       expect(await edit(id)).toMatchObject({ content: text, ownerUserId: "someone-else", accessPolicy: teamOnly });
       expect(stored(id)).toMatchObject({ content: text, ownerUserId: "someone-else", accessPolicy: teamOnly });
       expect(await readFile(file, "utf8")).toBe(text);

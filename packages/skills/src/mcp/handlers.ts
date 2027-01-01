@@ -1,4 +1,4 @@
-import { constants, fstatSync, realpathSync, statSync } from "node:fs";
+import { constants, fstatSync, ftruncateSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { open, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { revalidatePath } from "next/cache";
@@ -441,8 +441,9 @@ async function editStoredSkill(input: {
     let catalog: SkillsCatalogSnapshot | undefined;
     try {
       const bytes = Buffer.from(content, "utf8");
-      await handle.writeFile(bytes);
-      await handle.truncate(bytes.length);
+      // In one go with the save: two saves of this process never mix their texts.
+      writeFileSync(handle.fd, bytes);
+      ftruncateSync(handle.fd, bytes.length);
       await handle.sync();
       const isMoved = !isAtItsPlace();
       const shared = await sharedWith();
