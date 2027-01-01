@@ -682,6 +682,10 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const id = randomUUID();
     await write(id, "original", ownedBy("personal, with a team"));
     await write(ownId, "own", ownedBy("personal"));
+    // A chat in a project is listed for its owner alone, like any other chat.
+    const theirs = randomUUID();
+    await write(theirs, "a member's, in the same project", { ownerUserId: idOf("member") });
+    await db.query(`UPDATE "${schema}".assistant_threads SET project_id = 'project-1' WHERE id = ANY($1)`, [[ownId, theirs]]);
     signIn("owner");
     expect(await given("list", id, "owner")).toEqual([summaryOf("<chat>", "original"), summaryOf("<own>", "own")]);
     signIn("owner", otherOrg);
@@ -690,7 +694,9 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
 
   it("an administrator's list holds the same chats as the rule read chat by chat, newest first", async () => {
     const me = idOf("workspace administrator");
-    const chats: Array<[string, Owned, string | null]> = [
+    const chats: Array<[string, Owned, string | null, string?]> = [
+      ["mine, in a project", { ownerUserId: me }, org, "project-1"],
+      ["another person's, in a project", { ownerUserId: idOf("owner") }, org, "project-1"],
       ["mine", { ownerUserId: me }, org],
       ["mine, of another organization", { ownerUserId: me }, otherOrg],
       ["mine, of no organization", { ownerUserId: me }, null],
@@ -701,10 +707,10 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
       ["another person's", { ownerUserId: idOf("owner") }, org],
       ["mine, without a stored message", { ownerUserId: me }, org],
     ];
-    for (const [n, [title, owned, orgId]] of chats.entries()) {
+    for (const [n, [title, owned, orgId, projectId = null]] of chats.entries()) {
       const id = randomUUID();
       await write(id, title, owned);
-      await db.query(`UPDATE "${schema}".assistant_threads SET org_id = $2, created_at = $3 WHERE id = $1`, [id, orgId, `2026-02-0${n + 1}T00:00:00Z`]);
+      await db.query(`UPDATE "${schema}".assistant_threads SET org_id = $2, created_at = $3, project_id = $4 WHERE id = $1`, [id, orgId, `2026-02-${10 + n}T00:00:00Z`, projectId]);
       if (title.endsWith("message")) await db.query(`DELETE FROM "${schema}".assistant_turns WHERE thread_id = $1`, [id]);
     }
     // Every stored form of no owner and of no team: null and the empty string mean none, blanks count as somebody.
@@ -730,7 +736,7 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     const listed = (await (await handleListAssistantThreads()).json()) as Array<{ title: string }>;
     expect(listed).toEqual(oneByOne);
     expect(listed.map((t) => t.title)).toEqual([
-      "nobody's, of an organization", "nobody's", "mine, with a team", "mine, of no organization", "mine, of another organization", "mine",
+      "nobody's, of an organization", "nobody's", "mine, with a team", "mine, of no organization", "mine, of another organization", "mine", "mine, in a project",
       'owner "", team ""', 'owner "", team null', 'owner null, team ""', "owner null, team null",
     ]);
   });
@@ -739,30 +745,69 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
     ["an administrator's list", "workspace administrator"],
     ["another person's list", "owner"],
     ["the page's read of a chat by its id", "owner"],
+    ["the page's read of a chat by its title", "owner"],
+    ["the page's read of a chat without an assistant, by its id", "owner"],
+    ["the page's read of a chat without an assistant, by its title", "owner"],
+    ["the autosave setting", "owner"],
+    ["the notifications", "owner"],
   ] as const)("%s waits for a locked table, and the server goes on meanwhile (cinatra#9008)", async (what, person) => {
     const id = randomUUID();
+    const slug = `title-${id.slice(0, 8)}`;
+    const table = what === "the autosave setting" ? "metadata" : what === "the notifications" ? "notifications" : "assistant_threads";
     await write(id, "original", { ownerUserId: idOf(person) });
-    await db.query(`UPDATE "${schema}".assistant_threads SET assistant_package = '@example/helper' WHERE id = $1`, [id]);
+    // The page records an assistant for a chat without one, so this is said again before each read.
+    const asWritten = () =>
+      db.query(`UPDATE "${schema}".assistant_threads SET assistant_package = $2, title_slug = $3 WHERE id = $1`, [
+        id, what.includes("without an assistant") ? null : "@example/helper", slug,
+      ]);
+    await asWritten();
+    await db.query(
+      `INSERT INTO "${schema}".notifications (id, user_id, kind, title, body) VALUES ($1, $2, 'success', $1, 'a body')`,
+      [id, idOf(person)],
+    );
+    await db.query(
+      `INSERT INTO "${schema}".metadata (key, value) VALUES ('connector_config:skill_autosave', '{"enabled":true}'), ($1, '{"chatCaptureEnabled":false}')
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [`connector_config:skill_autosave_user:${idOf(person)}`],
+    );
     signIn(person);
     const { handleListAssistantThreads } = await import("@/lib/assistant-thread-http");
     const { DEFAULT_CHAT_ROUTE_RESOLVER_DEPS } = await import("@/lib/chat-route-resolver");
     const { fetchUserTeams } = await import("../../../packages/chat/src/actions");
-    const read = what.startsWith("the page")
-      ? () => DEFAULT_CHAT_ROUTE_RESOLVER_DEPS.resolveThreadIdById("@example/helper", null, id)
-      : async () => ((await (await handleListAssistantThreads()).json()) as Array<{ id: string }>)[0]?.id;
+    const { GET: notifications } = await import("@/app/api/notifications/route");
+    const { handleGetChatCaptureConfig } = await import("@/lib/assistant-chat-capture-http");
+    const page = DEFAULT_CHAT_ROUTE_RESOLVER_DEPS;
+    const list = async () => ((await (await handleListAssistantThreads()).json()) as Array<{ id: string }>)[0]?.id;
+    const read: () => Promise<unknown> = {
+      "an administrator's list": list,
+      "another person's list": list,
+      "the page's read of a chat by its id": () => page.resolveThreadIdById("@example/helper", null, id),
+      "the page's read of a chat by its title": () => page.resolveThreadIdBySlug("@example/helper", null, slug),
+      "the page's read of a chat without an assistant, by its id": () => page.resolveUnboundThreadIdById!(id),
+      "the page's read of a chat without an assistant, by its title": () => page.resolveUnboundThreadIdBySlug!(slug),
+      "the autosave setting": async () =>
+        (await handleGetChatCaptureConfig({ principalId: idOf(person) } as Parameters<typeof handleGetChatCaptureConfig>[0])).json(),
+      "the notifications": async () =>
+        ((await (await notifications()).json()) as { notifications: Array<{ id: string }> }).notifications.map((n) => n.id),
+    }[what];
+    const given =
+      table === "metadata"
+        ? { enabled: true, userCanConfigure: false, userCanSeeIndicator: true, userChatCaptureEnabled: false }
+        : table === "notifications" ? [id] : id;
     // Once without the lock, so every module is loaded.
-    expect(await read()).toBe(id);
+    expect(await read()).toEqual(given);
+    await asWritten();
     await fetchUserTeams();
 
     const other = new Client({ connectionString: DB_URL });
     await other.connect();
     try {
       // The database itself lets go after three seconds, also when this process stands still.
-      const locked = other.query(`BEGIN; LOCK TABLE "${schema}".assistant_threads IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(3); COMMIT`);
+      const locked = other.query(`BEGIN; LOCK TABLE "${schema}"."${table}" IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(3); COMMIT`);
       await vi.waitFor(async () => {
         const { rows } = await db.query(
           `SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND mode = 'AccessExclusiveLock' AND granted`,
-          [`"${schema}".assistant_threads`],
+          [`"${schema}"."${table}"`],
         );
         expect(rows).toHaveLength(1);
       }, 2_000);
@@ -772,12 +817,14 @@ describe.skipIf(!HAS_DB)("who reads a chat (cinatra#7807)", () => {
         new Promise((done) => setTimeout(done, 50)).then(() => finished.push("a timer")),
         fetchUserTeams().then(() => finished.push("another request")),
       ]);
-      expect(answer).toBe(id);
+      expect(answer).toEqual(given);
       expect(finished.toSorted()).toEqual(["a timer", "another request", "the read"]);
       expect(finished.at(-1)).toBe("the read");
       await locked;
     } finally {
       await other.end();
+      await db.query(`DELETE FROM "${schema}".notifications`);
+      await db.query(`DELETE FROM "${schema}".metadata WHERE key LIKE 'connector_config:skill_autosave%'`);
     }
   });
 

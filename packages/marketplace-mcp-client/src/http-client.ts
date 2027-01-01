@@ -59,6 +59,7 @@ import type {
   MarketplaceExtensionSubmissionListAdminInput,
   MarketplaceExtensionSubmissionListAdminOutput,
   MarketplaceExtensionSubmissionListSelfOutput,
+  MarketplaceRefusedAttempt,
   MarketplaceExtensionSubmissionPromotionRetryInput,
   MarketplaceExtensionSubmissionPromotionRetryOutput,
   MarketplaceExtensionSubmissionRejectInput,
@@ -595,6 +596,60 @@ export function classifyMarketplaceFailure(err: unknown): MarketplaceFailureOrig
   return "indeterminate";
 }
 
+/** Errors of the connection of {@link callMarketplaceTool}: the tool was not called. */
+const failedBeforeCall = new WeakSet<object>();
+
+/** A server fault or a timeout, also the one that the negotiator wraps. */
+function isServerFaultOrTimeout(err: unknown, depth = 0): boolean {
+  if (err instanceof SdkHttpError) return (err.status ?? 0) >= 500;
+  if (!(err instanceof SdkError)) return false;
+  if (err.code === SdkErrorCode.RequestTimeout) return true;
+  if (depth >= 4 || err.code !== SdkErrorCode.EraNegotiationFailed) return false;
+  return isServerFaultOrTimeout((err.data as { cause?: unknown } | undefined)?.cause, depth + 1);
+}
+
+/**
+ * Why nothing of a failed call arrived at the marketplace, where it is one of
+ * two reasons, else `null`. Read from the failure itself, never from a text.
+ *
+ * - `"unreachable"`: no server answered, or the connection failed with a server
+ *   fault or a timeout before the tool was called.
+ * - `"too-large"`: the server refused the request for its size (HTTP 413).
+ *
+ * `null` says nothing about what arrived: after a timeout or a lost connection
+ * the call may have arrived; after a refused token it has not.
+ */
+export function whyNothingArrived(err: unknown): "unreachable" | "too-large" | null {
+  if (err instanceof SdkHttpError && err.status === 413) return "too-large";
+  if (classifyMarketplaceFailure(err) === "unreachable") return "unreachable";
+  const beforeCall = typeof err === "object" && err !== null && failedBeforeCall.has(err);
+  return beforeCall && isServerFaultOrTimeout(err) ? "unreachable" : null;
+}
+
+/**
+ * The vendor's list with each refused attempt cut to what was sent and when;
+ * the marketplace's words about the refusal go no further than here. A list of
+ * attempts that is none stays one that is none.
+ */
+function withoutRefusalReasons(
+  answer: MarketplaceExtensionSubmissionListSelfOutput,
+): MarketplaceExtensionSubmissionListSelfOutput {
+  const attempts: unknown = (answer as { attempts?: unknown } | null | undefined)?.attempts;
+  if (attempts === undefined) return answer;
+  return {
+    ...answer,
+    attempts: (Array.isArray(attempts)
+      ? attempts.map((attempt: Partial<MarketplaceRefusedAttempt> | null) => ({
+          namespace: attempt?.namespace,
+          extension_name: attempt?.extension_name,
+          version: attempt?.version,
+          status: attempt?.status,
+          submitted_at: attempt?.submitted_at,
+        }))
+      : null) as MarketplaceRefusedAttempt[] | null,
+  };
+}
+
 /**
  * Connect, call one tool, parse the result, close. Prefers `structuredContent`
  * (clean JSON) and falls back to the first text content parsed as JSON — the
@@ -631,7 +686,12 @@ async function callMarketplaceTool<TOutput>(
     { versionNegotiation: MARKETPLACE_VERSION_NEGOTIATION },
   );
   try {
-    await client.connect(transport);
+    try {
+      await client.connect(transport);
+    } catch (err) {
+      if (typeof err === "object" && err !== null) failedBeforeCall.add(err);
+      throw err;
+    }
     const result = await client.callTool({ name: mcpToolName(abilityKey), arguments: args });
 
     if ((result as { isError?: boolean }).isError) {
@@ -694,7 +754,12 @@ function readRefusal(value: unknown): MarketplaceRefusal | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
   const { code, deps } = value as Record<string, unknown>;
   if (typeof code !== "string" || code.length > 100 || !/^(cinatra\.|ability_)[a-z0-9_]+$/.test(code)) return;
-  if (code !== "cinatra.deps_invalid" || !Array.isArray(deps) || deps.length > 32) return { code };
+  const listed: Pick<MarketplaceRefusal, "state" | "since" | "url"> = {};
+  for (const key of ["state", "since", "url"] as const) {
+    const told = (value as Record<string, unknown>)[key];
+    if (typeof told === "string") listed[key] = told;
+  }
+  if (code !== "cinatra.deps_invalid" || !Array.isArray(deps) || deps.length > 32) return { code, ...listed };
 
   const checked: NonNullable<MarketplaceRefusal["deps"]> = [];
   for (const entry of deps) {
@@ -705,7 +770,7 @@ function readRefusal(value: unknown): MarketplaceRefusal | undefined {
       checked.push({ dep, reason });
     }
   }
-  return { code, deps: checked };
+  return { code, deps: checked, ...listed };
 }
 
 /**
@@ -891,6 +956,8 @@ function mapExtensionGetWire(
     readmeMarkdown: wire.readme_markdown ?? wire.readmeMarkdown ?? null,
     marketplaceAssets: wire.marketplace_assets ?? wire.marketplaceAssets ?? [],
     license: normDetailString(wire.license),
+    termsUrl: safeDetailHttpsUrl(wire.terms_url ?? wire.termsUrl),
+    privacyUrl: safeDetailHttpsUrl(wire.privacy_url ?? wire.privacyUrl),
     versionHistory,
     sdkAbiRange: wire.sdk_abi_range ?? wire.sdkAbiRange ?? null,
     bannerUrl: wire.banner_url ?? wire.bannerUrl ?? null,
@@ -934,6 +1001,12 @@ function safeDetailHttpUrl(v: unknown): string | null {
   } catch {
     return null;
   }
+}
+
+/** A full https address without user or password, as sent; else null. */
+function safeDetailHttpsUrl(v: unknown): string | null {
+  if (typeof v !== "string" || !/^https:\/\/[^/?#\\@\s]+(?:[/?#]\S*)?$/i.test(v)) return null;
+  return safeDetailHttpUrl(v);
 }
 
 function mapDetailBadge(b: MarketplaceExtensionGetWire["badge"]): MarketplaceDetailBadge | null {
@@ -1203,11 +1276,13 @@ export function createHttpMarketplaceMcpClient(
         input as unknown as Record<string, unknown>,
         opts,
       ),
-    extensionSubmissionListSelf: (input) =>
-      callMarketplaceTool<MarketplaceExtensionSubmissionListSelfOutput>(
-        "extension_submission_list_self",
-        input ?? {},
-        opts,
+    extensionSubmissionListSelf: async (input) =>
+      withoutRefusalReasons(
+        await callMarketplaceTool<MarketplaceExtensionSubmissionListSelfOutput>(
+          "extension_submission_list_self",
+          input ?? {},
+          opts,
+        ),
       ),
     extensionSubmissionListAdmin: (input: MarketplaceExtensionSubmissionListAdminInput = {}) =>
       callMarketplaceTool<MarketplaceExtensionSubmissionListAdminOutput>(

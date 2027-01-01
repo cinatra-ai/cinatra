@@ -47,6 +47,13 @@ export class ObjectTypeDefinitionConflictError extends Error {
   }
 }
 
+/** What a save uses of a registered type, as it stood at one moment. */
+export type HeldObjectType = Readonly<{
+  definition: Readonly<Pick<ObjectTypeDefinition<unknown>, "type" | "schema" | "identityKey" | "identityKeyIsExact">>;
+  definer: string | null;
+  registration: number;
+}>;
+
 /**
  * Runtime registry of object type definitions. Mirrors the contract of
  * `fieldRendererRegistry`:
@@ -77,6 +84,9 @@ export class ObjectTypeDefinitionConflictError extends Error {
  */
 class ObjectTypeRegistryImpl {
   private entries: Map<string, ObjectTypeDefinition<unknown>> = new Map();
+  // The number of each type's standing registration: raised by every registration.
+  private registrations: Map<string, number> = new Map();
+  private lastRegistration = 0;
   // Parallel provenance index: type id -> the package that registered it. Only
   // populated when a caller passes `packageName`; built-in/host registrations
   // (no package) are absent here, so removeByPackage never touches them.
@@ -151,6 +161,7 @@ class ObjectTypeRegistryImpl {
     // storage — callers retrieve via resolve() which returns
     // ObjectTypeDefinition<unknown>.
     this.entries.set(def.type, def as ObjectTypeDefinition<unknown>);
+    this.registrations.set(def.type, ++this.lastRegistration);
     // An ordinary registration is a live definition: it is never retired.
     this.retired.delete(def.type);
     if (packageName) {
@@ -216,6 +227,7 @@ class ObjectTypeRegistryImpl {
     }
     if (this.entries.has(def.type)) return false;
     this.entries.set(def.type, def);
+    this.registrations.set(def.type, ++this.lastRegistration);
     this.packageByType.set(def.type, claimantPackage);
     this.governedByClaim.add(def.type);
     return true;
@@ -252,6 +264,7 @@ class ObjectTypeRegistryImpl {
     for (const [type, pkg] of this.packageByType) {
       if (pkg === packageName) {
         this.entries.delete(type);
+        this.registrations.delete(type);
         this.packageByType.delete(type);
         this.governedByClaim.delete(type);
         removed.push(type);
@@ -262,6 +275,27 @@ class ObjectTypeRegistryImpl {
 
   resolve(typeId: string): ObjectTypeDefinition<unknown> | null {
     return this.entries.get(typeId) ?? null;
+  }
+
+  /** The number of the type's standing registration, or null when it has none. */
+  registrationOf(typeId: string): number | null {
+    return this.registrations.get(typeId) ?? null;
+  }
+
+  /**
+   * The type as it is registered now, with the number of that registration, or null when it
+   * is not registered. The definition is the registered one, not a copy: it is not changed in
+   * place, and a new registration raises the number.
+   */
+  hold(typeId: string): HeldObjectType | null {
+    const def = this.entries.get(typeId);
+    const registration = this.registrationOf(typeId);
+    if (!def || registration === null) return null;
+    return Object.freeze({
+      definition: def,
+      definer: this.definerOf(typeId),
+      registration,
+    });
   }
 
   /**
@@ -307,6 +341,7 @@ class ObjectTypeRegistryImpl {
   /** @internal Only call this from test `beforeEach` blocks — not in production code. */
   _clearForTests(): void {
     this.entries.clear();
+    this.registrations.clear();
     this.packageByType.clear();
     this.governedByClaim.clear();
     this.retired.clear();

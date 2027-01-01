@@ -14,6 +14,7 @@
     "src/lib/__tests__/bridge-skill-set.test.ts": "cinatra#6457",
     "src/lib/__tests__/connection-saves.test.ts": "cinatra#5323",
     "src/lib/__tests__/connector-behaviour.integration.test.ts": "cinatra#7378",
+    "src/lib/__tests__/connector-coverage.test.ts": "cinatra#7378",
     "src/lib/__tests__/optional-model-price-coverage-7621.test.ts": "cinatra#7621"
   },
   "machinery": {

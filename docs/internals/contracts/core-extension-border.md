@@ -2291,7 +2291,7 @@ reads it only as a whole string literal:
 | An object key without quotes | `{ plane: 1 }` | none |
 | The word inside a longer name or text | `execution-plane.ts`, `planeParts` | none |
 | Stack files and addresses | `services.plane` | none |
-| A string in another place, such as a call argument | `open("plane")` | not read |
+| A string in another place, such as a call argument or an attribute of a component | `open("plane")` | not read |
 
 A type or kind belongs to a connector or a connection when the compared expression or the picked type says
 so: `connectorKind`, `connection.kind`, `ConnectorRow["kind"]`. Stated limit: a name around it does not count.
@@ -2583,7 +2583,8 @@ In the same product code roots, the gate reads the plain strings that core hands
 | The first argument of `literal` and `default` on a schema that starts with `z.` | no, the permitted value rule reads it |
 | The first argument of `describe` on such a schema | no, that is a text |
 | Any other call on such a schema, such as `z.string().startsWith("quill")` | yes |
-| A tagged template and an attribute of a component | no |
+| An attribute of a component | no, `vendor-name-in-jsx-attribute` reads it |
+| A tagged template | no |
 
 Parentheses, `as`, `satisfies`, `<T>` and `!` around a value or any part of the call change nothing.
 Each value gives one place per called name and file, with the whole word and ledger rules above.
@@ -2611,7 +2612,7 @@ string counts.
 | A string in a function inside the object | `connect({ run() { return "quill"; } })` | none |
 | A string in a list, also in a list inside the object | `connect({ providers: ["quill"] })` | none, `vendor-name-in-call-list` reads it |
 | An object in a list | `connect([{ provider: "quill" }])` | none, `vendor-name-in-call-list` reads it |
-| An attribute of a component | `<Connect provider="quill" />` | not read |
+| An attribute of a component | `<Connect provider="quill" />` | none, `vendor-name-in-jsx-attribute` reads it |
 | A spread, a condition, a joined string or a template with a substitution as the value | `connect({ provider: on ? "quill" : "" })` | not read |
 
 Parentheses, `as`, `satisfies`, `<T>` and `!` around a value, an object or any part of the call change
@@ -2692,8 +2693,7 @@ expression or a list, or the compiler makes them itself.
 This rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
 both when it is removed. Two recorded places name the origin of an imported agent and stay in core.
 
-The next stage covers attributes of a component, a single string type outside a union, and the
-names of indexes, constraints and columns in raw SQL. Spreads, conditions, joined strings and templates
+The next stage covers a single string type outside a union, and the names of indexes, constraints and columns in raw SQL. Spreads, conditions, joined strings and templates
 with a substitution are stated limits, and so is an object behind a condition or a fallback, such as
 `connect(on ? { provider: "quill" } : {})`.
 
@@ -2721,7 +2721,7 @@ counts with its property values. Only a value that is a plain string counts.
 | A list that is itself asked | `["quill"].includes(kind)` | none |
 | A string in a function inside the list | `connect([() => "quill"])` | none |
 | A value of an object outside every list | `connect({ provider: "quill" })` | none, `vendor-name-in-call-object` reads it |
-| An attribute of a component | `<Connect providers={["quill"]} />` | not read |
+| An attribute of a component | `<Connect providers={["quill"]} />` | none, `vendor-name-in-jsx-attribute` reads it |
 | A spread, a condition, a joined string or a template with a substitution in the list | `connect([on ? "quill" : ""])` | not read |
 | A list behind a spread, a condition, a fallback or a method | `connect(on ? ["quill"] : [])` | not read |
 
@@ -2736,8 +2736,47 @@ This rule looks at no other rule. A list that `vendor-name-in-permitted-value` o
 core: folders that core skips when it reads a repository, the host of public archives and two color themes of a
 library.
 
-The next stage covers attributes of a component. The two rows with a spread or a condition are
-stated limits, and so is a list with a method called on it, such as `connect(["quill"].filter(Boolean))`.
+The two rows with a spread or a condition are stated limits, and so is a list with a method called on it,
+such as `connect(["quill"].filter(Boolean))`.
+
+### `vendor-name-in-jsx-attribute` (cinatra#7326)
+
+In the same product code roots, the gate reads the attributes that core gives to a component or to an element
+of the page. It reads the value of the attribute, bare or in braces, and the values in an object or a list that
+is written there, at any depth. Only a value that is a plain string counts.
+
+| Written form | Example | Result |
+| --- | --- | --- |
+| The value of an attribute | `<Connect provider="quill" />` | finding |
+| The value in braces, also as a template without a substitution | `<Connect provider={"quill"} />` | finding |
+| A component with content, or at any depth of the file | `<Connect provider="quill">Local</Connect>` | finding |
+| A component that is a member | `<ui.Connect provider="quill" />` | finding |
+| A property value of an object | `<Connect provider={{ from: "quill" }} />` | finding |
+| A value of a list | `<Connect provider={["quill"]} />` | finding |
+| The name as whole word parts, in any writing | `<Connect provider="quill-not-ready" />` | finding |
+| The name beside any other character, as in an address or a reference | `<Connect provider="/run?kind=quill" />` | finding |
+| A longer word that only holds the letters | `<Connect provider="quilling" />` | none |
+| A text with whitespace or a web link | `<Connect provider="Use quill" />` | none |
+| A name in place of the string, or the name of a property | `<Connect provider={quill} />` | none |
+| A string in a function | `<Connect provider={() => "quill"} />` | none |
+| A string that is handed to a call | `<Connect provider={pick("quill")} />` | none, the rules for calls read it |
+| The content of a component | `<Connect>quill</Connect>` | not read |
+| The name of an attribute or of a component | `<Connect quillReady />` | not read |
+| A spread, a condition, a fallback, a joined string or a template with a substitution | `<Connect provider={on ? "quill" : ""} />` | not read |
+| A character reference | `<Connect provider="&#113;uill" />` | not read |
+
+Parentheses, `as`, `satisfies` and `!` around a value, an object or a list change nothing. A component inside
+an attribute is read as a component of its own. A place is the name of the attribute, the value and the name of
+the component, once per file, with the whole word and ledger rules above. Two buttons with the same attribute
+and value in one file share a place, which leaves the record when both are gone. The name of the component is
+the one that `vendor-name-in-call-object` gives to what is called: the last part of a chain.
+
+This rule looks at no other rule: a place that another rule also records stands in both lists, and goes from
+both when it is removed. Eight recorded places stay in core. They belong to the form that takes an extension
+from a repository that a person chooses, which is core's own function.
+
+The next stage covers the names of attributes, such as `quillReady`. The other rows that are not read are
+stated limits, and so is a name declared as an ordinary word.
 
 ### Vendor names in stack files (cinatra#7328, stages 1 and 3–5)
 

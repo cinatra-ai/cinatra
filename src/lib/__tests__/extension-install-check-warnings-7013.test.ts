@@ -28,9 +28,36 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const second = vi.hoisted(() => ({ run: null as null | ((tree: { readText: (path: string) => string }) => unknown) }));
 vi.mock("../../../packages/extensions/check/src/index.mjs", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../packages/extensions/check/src/index.mjs")>();
-  const packageFindings = ((tree: never, pkg: never, options?: { unusedRules?: unknown }) =>
-    second.run && options?.unusedRules === undefined ? second.run(tree) : real.packageFindings(tree, pkg, options as never)) as typeof real.packageFindings;
+  // The reading that refuses leaves many rules out, and the second one at most one.
+  const packageFindings = ((tree: never, pkg: never, options?: { unusedRules?: ReadonlySet<string> }) =>
+    second.run && (options?.unusedRules?.size ?? 0) < 2 ? second.run(tree) : real.packageFindings(tree, pkg, options as never)) as typeof real.packageFindings;
   return { ...real, packageFindings };
+});
+// A thread has modules of its own, so what a test puts in place of the rules runs here. Each other test starts the real thread.
+const thread = vi.hoisted(() => ({ limit: null as null | number, code: null as null | string, given: {} as { timeoutMs?: number; resourceLimits?: unknown } }));
+vi.mock("node:worker_threads", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:worker_threads")>();
+  const { EventEmitter } = await import("node:events");
+  class Here extends EventEmitter {
+    constructor({ workerData }: { workerData: never }) {
+      super();
+      void import("../extension-install-check-reading.mjs").then(({ readInstalledPackage }) => this.emit("message", structuredClone(readInstalledPackage(workerData))));
+    }
+    terminate() {}
+  }
+  function Worker(file: URL, options: never) {
+    thread.given.resourceLimits = (options as { resourceLimits?: unknown }).resourceLimits;
+    if (second.run) return new Here(options);
+    return new real.Worker(thread.code === null ? file : new URL(`data:text/javascript,${encodeURIComponent(thread.code)}`), options);
+  }
+  return { ...real, Worker, default: { ...real, Worker } };
+});
+vi.mock("../../../packages/extensions/check/src/supervise.mjs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../../packages/extensions/check/src/supervise.mjs")>();
+  return { ...real, superviseThread: ((prepare, { timeoutMs }) => {
+    thread.given.timeoutMs = timeoutMs;
+    return real.superviseThread(prepare, { timeoutMs: thread.limit ?? timeoutMs });
+  }) as typeof real.superviseThread };
 });
 
 import { installExtensionFromRegistry, installExtensionFromSuppliedSnapshot, makeTestInstallPipelineDeps } from "@/lib/extension-install-pipeline";
@@ -47,6 +74,7 @@ type Manifest = { name: string; version: string; license?: string; cinatra: Reco
 const root = mkdtempSync(join(tmpdir(), "check-warnings-"));
 beforeEach(() => {
   second.run = null;
+  Object.assign(thread, { limit: null, code: null, given: {} });
   Object.assign(broken, { lstat: "", readdir: "" });
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -312,6 +340,47 @@ describe("the server log", () => {
   it.each(roads)("says that the look could not run, with the file it stopped at, for a package from %s", async (_road, supplied) => {
     expect(await install(unread(), supplied)).toEqual({ state: "could-not-run" });
     expect(output.ofTheCheck()).toEqual([`${LINE}could not run at tools/a.mjs:2; this is no clean result`]);
+  });
+
+  // The thread answers nothing for as long as it runs. It is ended, and the installation goes on.
+  // red-first-expect: to deeply equal { state: 'stopped-after-20-seconds' }
+  it.each(roads)("says that the look was stopped, and installs the package from %s", async (_road, supplied) => {
+    Object.assign(thread, { limit: 200, code: "for (;;);" });
+    expect(await install(testPackage("connector-good", {}, unlicensed), supplied)).toEqual({ state: "stopped-after-20-seconds" });
+    expect(output.ofTheCheck()).toEqual([`${LINE}stopped after 20 seconds; this is no clean result`]);
+  });
+
+  // red-first-expect: to deeply equal { state: 'stopped-after-20-seconds' }
+  it("ends the real reading when its time is up", async () => {
+    thread.limit = 1;
+    expect(await install(testPackage("connector-good"))).toEqual({ state: "stopped-after-20-seconds" });
+  });
+
+  // red-first-expect: expected {} to deeply equal
+  it("gives its thread 20 seconds and 512 MB", async () => {
+    await install(testPackage("connector-good"));
+    expect(thread.given).toEqual({ timeoutMs: 20_000, resourceLimits: { maxOldGenerationSizeMb: 512 } });
+  });
+
+  // red-first-expect: to deeply equal { state: 'could-not-run' }
+  it.each([
+    ["ends without an answer", ""],
+    ["fails", 'throw new Error("a text of a file");'],
+    ["does not load", "import 'made-up:module';"],
+  ])("says that the look could not run when its thread %s", async (_what, code) => {
+    thread.code = code;
+    expect(await install(testPackage("connector-good"))).toEqual({ state: "could-not-run" });
+    expect(output.ofTheCheck()).toEqual([`${LINE}could not run; this is no clean result`]);
+    expect(output.all()).not.toContain("a text of a file");
+  });
+
+  // Only the reading that refuses knows which steps of a flow are calls. Without that, this data reads as one.
+  // red-first-pin: does not read the steps of a flow a second time
+  it("does not read the steps of a flow a second time", async () => {
+    const data = JSON.stringify({ id: "made-up", data: { tool: "extension_tool" } });
+    expect(await install(testPackage("connector-good", { "cinatra/made-up.json": data }))).toEqual({ state: "checked", warnings: [] });
+    // The file is not opened either, so it does not count for the size.
+    expect(await install(testPackage("connector-good", { "cinatra/made-up.json": JSON.stringify("a".repeat(4 * 1024 * 1024)) }))).toEqual({ state: "checked", warnings: [] });
   });
 
   const big = `//${"a".repeat(4 * 1024 * 1024)}`;
