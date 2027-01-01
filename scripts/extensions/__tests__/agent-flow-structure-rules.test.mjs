@@ -169,12 +169,7 @@ describe("a fault in the build of a flow is a warning of the check", () => {
     expect(found.map((f) => f.detail)).toEqual(
       said.map((sentence, i) => `The application refuses this flow when an agent is written or changed there (${RULES[found[i].rule]}): ${sentence}`),
     );
-    // Another rule of those roads, on outside addresses, does not read a component that is null yet:
-    // they end with an error before they give a sentence.
-    if (Object.values(oas.$referenced_components ?? {}).includes(null)) {
-      expect(() => validateOasAgentJson(oas)).toThrow(TypeError);
-      return;
-    }
+    // red-first-expect: Cannot read properties of null
     expect(validateOasAgentJson(oas)).toEqual(expect.arrayContaining(said));
   });
 
@@ -240,17 +235,19 @@ describe("a fault in the build of a flow is a warning of the check", () => {
     expect(found.map((f) => f.item)).toEqual(Array.from({ length: 100 }, (_, i) => `$.nodes[${i + 2}]`));
   });
 
-  // The warnings of another rule, which gives one for each step: more than a call takes arguments.
-  it("the command line prints each warning when there are very many", () => {
-    const steps = Object.fromEntries(Array.from({ length: 150_000 }, (_, i) => [`s${i}`, { component_type: "ApiNode", id: `s${i}`, url: "/api/llm-bridge" }]));
+  // The warnings of another rule, which finds one at each step: more than a call takes arguments.
+  it("the command line prints the first hundred of another rule and the number of the others", () => {
+    const steps = Object.fromEntries(Array.from({ length: 150_000 }, (_, i) => [`s${i}`, { component_type: "ApiNode", id: `s${i}`, url: "/api/llm-bridge", data: { agent_id: "made-up-agent" } }]));
     const root = folderOf(pack(flow({ cinatra: { llm: {} }, components: steps })));
     const run = (...more) => spawnSync(process.execPath, [join(REPO_ROOT, "scripts/extensions/conformance-gate.mjs"), "--package", root, ...more], { encoding: "utf8", maxBuffer: 2 ** 29 });
     const printed = run();
     // red-first-expect: to deeply equal
-    expect({ status: printed.status, warnings: printed.stdout.split("WARN  [flow.model-step-without-model]").length - 1, last: printed.stdout.trimEnd().split("\n").at(-1) }).toEqual({ status: 0, warnings: 150_000, last: "  conform" });
+    expect({ status: printed.status, warnings: printed.stdout.split("WARN  [flow.model-step-without-model]").length - 1, last: printed.stdout.trimEnd().split("\n").at(-1) }).toEqual({ status: 0, warnings: 101, last: "  conform" });
+    expect(printed.stdout).toContain(": 149900 more of these faults are not listed");
     const asJson = run("--json");
     expect(asJson.status).toBe(0);
-    expect(JSON.parse(asJson.stdout).advisory.filter((f) => f.rule === "flow.model-step-without-model")).toHaveLength(150_000);
+    const places = JSON.parse(asJson.stdout).advisory.filter((f) => f.rule === "flow.model-step-without-model").map((f) => f.item);
+    expect(places).toEqual([...Array.from({ length: 100 }, (_, i) => `$.$referenced_components.s${i}`), undefined]);
   }, 60_000);
 
   it("nothing for a package of another kind", () => {

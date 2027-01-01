@@ -120,8 +120,11 @@ import type { ExtensionHostContext } from "./host-context";
  * 2.29.0: a tool registration (`HostMcpToolRegistration`) may state `records`,
  * the field of its result that the host stores as records of an object type an
  * artifact dependency owns. Additive optional field.
- */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.29.0" as const;
+ *
+ * 2.30.0: added the optional `storeEnvironmentKey` on `LlmProviderSurface`: the
+ *   connector stores a key that the environment supplies, if none is stored yet.
+ *   The host does not call it yet (cinatra#5114). */
+export const SDK_EXTENSIONS_ABI_VERSION = "2.30.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

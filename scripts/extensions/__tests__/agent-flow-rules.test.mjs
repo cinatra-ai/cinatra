@@ -76,9 +76,11 @@ function pack(oas, { kind = "agent", rel = "cinatra/oas.json" } = {}) {
     [rel]: typeof oas === "string" ? oas : JSON.stringify(oas),
   };
 }
-// The faults in the build of a flow have their own test, agent-flow-structure-rules.test.mjs.
+// The faults in the build of a flow have their own test, agent-flow-structure-rules.test.mjs,
+// and so have four groups that the small flows here break: agent-flow-written-rules.test.mjs.
 const BUILD = ["flow.reference-without-target", "flow.start-step-not-one"];
-const ofFlow = (findings) => findings.filter((f) => f.rule.startsWith("flow.") && !BUILD.includes(f.rule));
+const GROUPS = ["flow.address-outside", "flow.model-step-without-agent-id", "flow.input-step-form", "flow.hidden-input-not-supplied"];
+const ofFlow = (findings) => findings.filter((f) => f.rule.startsWith("flow.") && ![...BUILD, ...GROUPS].includes(f.rule));
 const fromList = (files) => ofFlow(checkExtensionFiles(Object.entries(files).map(([path, text]) => ({ path, bytes: Buffer.from(text) }))).findings);
 function fromGate(files) {
   const root = mkdtempSync(join(tmpdir(), "agent-flow-rules-"));
@@ -410,7 +412,7 @@ const NO_STEP_OF_THE_FLOW = [
   ["a flow that the nodes list too", withSteps({ helper: { ...helper, outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("helper", "answer", "end", "answer")] }), '"helper" is not a step'],
   ["an agent", withSteps({ helper: { component_type: "Agent", id: "helper", outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("helper", "answer", "end", "answer")] }), '"helper" is not a step'],
   ["a component without a type", withSteps({ helper: { id: "helper", outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("helper", "answer", "end", "answer")] }), '"helper" is not a step'],
-  ["another end step", withSteps({ other: { component_type: "EndNode", id: "other", outputs: [input("answer")] } }, { edges: [RUN_EDGE, edge("other", "answer", "end", "answer")] }), '"other" is an end step, which gives no value to another step'],
+  ["another end step", withSteps({ other: { component_type: "EndNode", id: "other", outputs: [input("answer", { default: "" })] } }, { edges: [RUN_EDGE, edge("other", "answer", "end", "answer")] }), '"other" is an end step, which gives no value to another step'],
   ["the end step itself", sending({ edges: [RUN_EDGE, edge("end", "answer", "end", "answer")] }), '"end" is an end step, which gives no value to another step'],
   ["a step that the flow does not list", sending({ components: { other: step({ id: "other", outputs: [input("answer")] }) }, edges: [RUN_EDGE, edge("other", "answer", "end", "answer")] }), 'the flow does not list "other" in its nodes[]'],
 ];

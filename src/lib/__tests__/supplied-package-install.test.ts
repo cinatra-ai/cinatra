@@ -692,6 +692,24 @@ describe("the anonymous download is PINNED, BOUNDED and single-hosted", () => {
 });
 
 describe("both roads end at the SAME dispatcher (criteria 18, 19, 20)", () => {
+  it("answers with what the dispatcher says of the extension check (cinatra#7014)", async () => {
+    const check = { state: "checked", total: 1, warnings: [{ rule: "manifest.license-missing", file: "package.json", sentence: "Set license in package.json to the package’s license and include its matching text in LICENSE." }], note: "a note" };
+    registry.extensionRegistry.install.mockResolvedValueOnce(check as never);
+    expect(
+      await installSuppliedCandidate({
+        candidate: {
+          kind: "artifact",
+          packageName: "@acme/thing-artifact",
+          version: "2.0.0",
+          provenance: { type: "local", path: `${DIGEST}.tgz`, contentDigest: DIGEST },
+          validatorRan: true,
+        },
+        actor: { actorType: "human", source: "ui", userId: "u1", orgId: "org-1" },
+        rowOwnership: { ownerLevel: "workspace", ownerId: null, organizationId: null },
+      }),
+    ).toEqual(check);
+  });
+
   it("hands the dispatcher the declared provenance and the chosen anchor", async () => {
     await installSuppliedCandidate({
       candidate: {

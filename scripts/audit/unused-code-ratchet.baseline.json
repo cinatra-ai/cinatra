@@ -188,11 +188,6 @@
     [
       "exports",
       "packages/extensions/src/agent-context-slots-reader.ts",
-      "__test"
-    ],
-    [
-      "exports",
-      "packages/extensions/src/agent-context-slots-reader.ts",
       "readParentSatisfiedContextSlotsFromOas"
     ],
     [
@@ -752,11 +747,6 @@
     ],
     [
       "exports",
-      "src/lib/agent-creation-requests-store.ts",
-      "countPendingAgentCreationRequests"
-    ],
-    [
-      "exports",
       "src/lib/agent-package-eligibility.ts",
       "readCanonicalPackageKind"
     ],
@@ -864,11 +854,6 @@
       "exports",
       "src/lib/authz/registry.ts",
       "listRegisteredTuples"
-    ],
-    [
-      "exports",
-      "src/lib/blog/integration/asset-blog-backfill.ts",
-      "LEGACY_ASSET_BLOG_TYPES"
     ],
     [
       "exports",

@@ -2,11 +2,12 @@
 // (cinatra/oas.json), read from the document alone: OAS-RUNTIME-001 to 005 and
 // the input gates of OAS-RUNTIME-013. The app's authoring roads refuse by them
 // (packages/agents/src/validate-oas-runtime-invariants.ts, which describes each
-// code), and the check of a file list and the CI gate give 001 to 005 as warnings
+// code), and the check of a file list and the CI gate give them as warnings
 // (cinatra#7021).
 
 import { gateLabel } from "./agent-flow.mjs";
-import { brokenEdgeReaderOf, flowInputsOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, PYTHON_SPACE, shortened, startOutputsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { brokenEdgeReaderOf, flowInputsOf, GATE_INPUT_TITLE_RE, inferPlaceholderSet, isPlainObject, isPythonTruthy, listedCallsOf, PYTHON_SPACE, startOutputsOf, walkComponentObjects } from "./agent-flow-graph.mjs";
+import { shortened } from "./agent-flow-inputs.mjs";
 
 /** @typedef {import("./agent-flow.mjs").FlowFinding} FlowFinding */
 /** @typedef {import("./agent-flow-graph.mjs").FlowComponent} FlowComponent */
@@ -425,29 +426,48 @@ export function scanAgentRunIdPropagation(flow) {
 // Invariant 5 — EndNode output sources (OAS-RUNTIME-005).
 // ---------------------------------------------------------------------------
 
+/** So many end steps of the flows around it are read for a flow: each can be as large as the document. */
+const SHARED_END_STEPS_READ = 20;
+
 /**
+ * Every end step of the flow is read: the flow service refuses the whole flow for one
+ * that lacks a source, whichever way a run takes. Of those that stand with a flow around,
+ * the first SHARED_END_STEPS_READ.
  * @param {FlowComponent} flow
  * @returns {FlowFinding[]}
  */
 export function scanEndNodeOutputSources(flow) {
-  if (!flow.endNode) return [];
-  const { outputs, needed } = flow.endNode;
-  const flowInputs = flowInputsOf(flow);
-  const startOutputs = startOutputsOf(flow);
-  const location = `$referenced_components.${shortened(flow.endNodeRef)} (Flow "${flow.flowId}")`;
+  const given = { flowInputs: flowInputsOf(flow), startOutputs: startOutputsOf(flow), brokenEdge: brokenEdgeReaderOf(flow) };
+  /** @type {Map<string, FlowComponent["dfes"]>} */
+  const edges = new Map();
+  for (const edge of flow.dfes) addTo(edges, edge.destinationNodeRef, edge);
+  let shared = 0;
+  const read = flow.endNodes.filter((end) => !end.shared || ++shared <= SHARED_END_STEPS_READ);
+  return read.flatMap((end) => endStepFindings(flow, end, edges.get(end.ref) ?? [], given));
+}
+
+/**
+ * @param {FlowComponent} flow
+ * @param {FlowComponent["endNodes"][number]} end
+ * @param {FlowComponent["dfes"]} edges - the data edges into this end step
+ * @param {{ flowInputs: Set<string>, startOutputs: Set<string>, brokenEdge: ReturnType<typeof brokenEdgeReaderOf> }} given
+ * @returns {FlowFinding[]}
+ */
+function endStepFindings(flow, end, edges, { flowInputs, startOutputs, brokenEdge }) {
+  const { outputs, needed } = end.step;
+  const location = `$referenced_components.${shortened(end.ref)} (Flow "${flow.flowId}")`;
   /** @type {(message: string) => FlowFinding} */
   const finding = (message) => ({ code: "OAS-RUNTIME-005", severity: "blocker", message, location, source: "deterministic" });
 
   // (a) Each DFE into an output must name an output that its source has: pyagentspec
   // refuses the whole flow for one that does not. The first such edge of each output is named.
-  const brokenEdge = brokenEdgeReaderOf(flow);
   /** @type {Set<string>} */
   const fed = new Set();
   /** @type {Map<string, FlowFinding>} */
   const found = new Map();
-  for (const edge of flow.dfes) {
+  for (const edge of edges) {
     const output = edge.destinationInput;
-    if (edge.destinationNodeRef !== flow.endNodeRef || !outputs.has(output)) continue;
+    if (!outputs.has(output)) continue;
     fed.add(output);
     const broken = found.has(output) ? undefined : brokenEdge(edge);
     if (!broken) continue;
@@ -469,7 +489,7 @@ export function scanEndNodeOutputSources(flow) {
     named += 1;
     // Many flows can end with one step that stands with a flow around them. Each names
     // the first of its outputs only, so the report grows with the document.
-    if (flow.endNodeShared && named > 1) break;
+    if (end.shared && named > 1) break;
     const title = shortened(output);
     found.set(output, finding(
       `EndNode declares output "${title}" but no DataFlowEdge sources it ` +
@@ -632,6 +652,8 @@ function walkPropertyDescriptors(obj, visit, path = "$") {
 //   a single output whose declared `type` is not
 //     "string"                                          → REJECTED ("Expected an
 //     output of type string, given `<type>` instead")
+//   a single output that is no object                   → no description of an
+//     output; the host compiler takes it and goes on without a title
 //   `PluginInputMessageNode` authored directly          → the RUNTIME accepts it.
 //     This one rule is a HOST-contract rule rather than a mount rule: the host
 //     compiler pins the `InputMessageNode` literal, so an authored
@@ -717,14 +739,28 @@ export function inputGateMountFindings(parsed) {
       });
     } else if (Array.isArray(outputs) && outputs.length === 1) {
       const only = outputs[0];
-      const declaredType = isPlainObject(only) ? only["type"] : undefined;
-      if (typeof declaredType === "string" && declaredType !== "string") {
+      if (!isPlainObject(only)) {
+        findings.push({
+          code: "OAS-RUNTIME-013",
+          severity: "blocker",
+          message:
+            `InputMessageNode gate "${gateLabel(node)}" declares an output that is no ` +
+            `description of one. Write it as an object with a "title" and "type": "string". ` +
+            `${HITL_GATE_DOC}`,
+          location: path,
+          source: "deterministic",
+        });
+      }
+      const type = isPlainObject(only) ? only["type"] : undefined;
+      // A list of types is another type too, also one that holds "string".
+      if (type !== undefined && type !== "string") {
+        const declaredType = typeof type === "string" ? shortened(type) : Array.isArray(type) ? "a list of types" : "a value that is no text";
         findings.push({
           code: "OAS-RUNTIME-013",
           severity: "blocker",
           message:
             `InputMessageNode gate "${gateLabel(node)}" declares its single output ` +
-            `as "type":"${declaredType}". A gate output is the JSON-encoded resume ` +
+            `as "type": ${typeof type === "string" ? `"${declaredType}"` : declaredType}. A gate output is the JSON-encoded resume ` +
             `payload and must be a string; pyagentspec rejects any other type at ` +
             `mount ("Expected an output of type string, given \`${declaredType}\` ` +
             `instead"). Parse the payload in a post-resume node. ${HITL_GATE_DOC}`,
