@@ -11,7 +11,7 @@ const RUNNER_NAMES = new Set([
   "eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "constructor", "Worker", "SharedWorker", "Blob", "Bun", "Deno",
   "runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile", "getBuiltinModule",
 ]);
-// or names a timer other than to call it there, or calls one with an argument outside a short list,
+// or names a timer in any way but a direct call with a function written there or a plain name,
 const TIMERS = new Set(["setTimeout", "setInterval"]);
 // or writes the name of a module that runs code or writes files that can then be loaded, or of a path
 // below it,
@@ -107,77 +107,20 @@ function walk(ts, roots, visit) {
   }
 }
 
-// Functions whose result is a number or a truth value, and the objects whose methods give one.
-const NUMBER_CALLS = new Set(["Number", "parseInt", "parseFloat", "Boolean", "isNaN", "isFinite"]);
-const NUMBER_OBJECTS = new Set(["Math", "Number"]);
-
 const isMember = (ts, node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
 
-/** A number or a truth value by its look, which joins to no text with another: written as one, counted, or returned by `Number` or `Math`. */
-function isNumber(ts, node) {
-  const at = unwrapped(ts, node);
-  const kind = ts.SyntaxKind;
-  if (ts.isNumericLiteral(at) || ts.isPrefixUnaryExpression(at) || ts.isPostfixUnaryExpression(at)) return true;
-  if ([kind.TrueKeyword, kind.FalseKeyword, kind.NullKeyword].includes(at.kind)) return true;
-  if (ts.isConditionalExpression(at)) return isNumber(ts, at.whenTrue) && isNumber(ts, at.whenFalse);
-  if (ts.isCallExpression(at)) {
-    const of = unwrapped(ts, at.expression);
-    if (ts.isIdentifier(of)) return NUMBER_CALLS.has(of.text);
-    return isMember(ts, of) && NUMBER_OBJECTS.has(lastName(ts, of.expression));
-  }
-  if (!ts.isBinaryExpression(at)) return false;
-  const operator = at.operatorToken.kind;
-  if (operator === kind.EqualsToken) return isNumber(ts, at.right);
-  const both = [
-    kind.PlusToken, kind.QuestionQuestionToken, kind.BarBarToken, kind.AmpersandAmpersandToken,
-    kind.QuestionQuestionEqualsToken, kind.BarBarEqualsToken, kind.AmpersandAmpersandEqualsToken,
-  ];
-  if (both.includes(operator)) return isNumber(ts, at.left) && isNumber(ts, at.right);
-  return [
-    kind.AsteriskToken, kind.AsteriskAsteriskToken, kind.SlashToken, kind.PercentToken, kind.MinusToken, kind.AmpersandToken, kind.BarToken,
-    kind.CaretToken, kind.LessThanLessThanToken, kind.GreaterThanGreaterThanToken, kind.GreaterThanGreaterThanGreaterThanToken,
-    kind.AsteriskEqualsToken, kind.AsteriskAsteriskEqualsToken, kind.SlashEqualsToken, kind.PercentEqualsToken, kind.MinusEqualsToken,
-    kind.AmpersandEqualsToken, kind.BarEqualsToken, kind.CaretEqualsToken, kind.LessThanLessThanEqualsToken,
-    kind.GreaterThanGreaterThanEqualsToken, kind.GreaterThanGreaterThanGreaterThanEqualsToken,
-    // These give a truth value.
-    kind.EqualsEqualsToken, kind.EqualsEqualsEqualsToken, kind.ExclamationEqualsToken, kind.ExclamationEqualsEqualsToken,
-    kind.LessThanToken, kind.GreaterThanToken, kind.LessThanEqualsToken, kind.GreaterThanEqualsToken, kind.InstanceOfKeyword, kind.InKeyword,
-  ].includes(operator);
-}
-
-/** A name, `this` or `super`, or a member of one: what stands behind it is not written here. */
-function isName(ts, node) {
-  let at = unwrapped(ts, node);
-  while (isMember(ts, at)) at = unwrapped(ts, at.expression);
-  return ts.isIdentifier(at) || ts.isMetaProperty(at) || at.kind === ts.SyntaxKind.ThisKeyword || at.kind === ts.SyntaxKind.SuperKeyword;
-}
-
 /**
- * What cannot carry a text to run: a function written there, a name or a member of one, a method
- * named `bind` called, a number or truth value, or a choice between these. A timer given anything
- * else counts its file, so shown text there is read as before.
+ * A function written there, or a plain name: the one first argument with which a timer leaves its
+ * file's shown texts unread. Brackets and types around it are taken off. Anything else counts the
+ * file, so shown text there is read as before.
  */
-function isNoText(ts, node) {
+function isFunctionOrName(ts, node) {
   const at = unwrapped(ts, node);
-  const kind = ts.SyntaxKind;
-  if (ts.isArrowFunction(at) || ts.isFunctionExpression(at) || isName(ts, at) || isNumber(ts, at)) return true;
-  if (ts.isVoidExpression(at) || [kind.NullKeyword, kind.TrueKeyword, kind.FalseKeyword].includes(at.kind)) return true;
-  if (ts.isConditionalExpression(at)) return isNoText(ts, at.whenTrue) && isNoText(ts, at.whenFalse);
-  if (ts.isCallExpression(at)) {
-    const of = unwrapped(ts, at.expression);
-    return isMember(ts, of) && lastName(ts, of) === "bind";
-  }
-  if (!ts.isBinaryExpression(at)) return false;
-  const operator = at.operatorToken.kind;
-  if (operator === kind.EqualsToken) return isNoText(ts, at.right);
-  const choices = [kind.QuestionQuestionToken, kind.BarBarToken, kind.AmpersandAmpersandToken, kind.QuestionQuestionEqualsToken, kind.BarBarEqualsToken, kind.AmpersandAmpersandEqualsToken];
-  if (choices.includes(operator)) return isNoText(ts, at.left) && isNoText(ts, at.right);
-  // `+` may join texts; every other operator gives a number or a truth value.
-  return ![kind.PlusToken, kind.PlusEqualsToken].includes(operator);
+  return ts.isArrowFunction(at) || ts.isFunctionExpression(at) || ts.isIdentifier(at);
 }
 
-/** Whether `node`, the name of a timer, is what is called right there (`f(…)`, `a.f(…)`, `(0, a["f"])(…)`), or stands in a type. */
-function calledOrTyped(ts, node) {
+/** Whether `node`, the name of a timer, is what is called right there: `f(…)`, `a.f(…)`, `(0, a["f"])(…)`. */
+function calledRightThere(ts, node) {
   let at = node;
   const isLastAfterComma = () => ts.isBinaryExpression(at.parent) && at.parent.operatorToken.kind === ts.SyntaxKind.CommaToken && at.parent.right === at;
   const outward = () => {
@@ -186,8 +129,6 @@ function calledOrTyped(ts, node) {
   outward();
   const owner = at.parent;
   if ((ts.isPropertyAccessExpression(owner) && owner.name === at) || (ts.isElementAccessExpression(owner) && owner.argumentExpression === at)) at = owner;
-  while (ts.isQualifiedName(at.parent)) at = at.parent;
-  if (ts.isTypeQueryNode(at.parent)) return true;
   outward();
   return ts.isCallExpression(at.parent) && at.parent.expression === at;
 }
@@ -326,9 +267,9 @@ function readTree(ts, sf, code) {
         moduleName(args[0]);
         if (args[0] && !ts.isStringLiteralLike(unwrapped(ts, args[0]))) runsText = true;
       }
-      if (TIMERS.has(name) && args[0] && !isNoText(ts, args[0])) runsText = true;
+      if (TIMERS.has(name) && !(args[0] && isFunctionOrName(ts, args[0]))) runsText = true;
     } else if (ts.isIdentifier(node)) {
-      if (RUNNER_NAMES.has(node.text) || (TIMERS.has(node.text) && !calledOrTyped(ts, node))) runsText = true;
+      if (RUNNER_NAMES.has(node.text) || (TIMERS.has(node.text) && !calledRightThere(ts, node))) runsText = true;
     } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
       const of = lastName(ts, node.expression);
       if (of === "ctx") ports.push(node.name.text);
@@ -339,7 +280,7 @@ function readTree(ts, sf, code) {
       const written = !ts.isJsxText(node) && !ts.isRegularExpressionLiteral(node);
       // A name is a whole text; a flag or an address may stand in a piece of a template.
       const whole = ts.isStringLiteralLike(node);
-      if (whole && (RUNNER_NAMES.has(node.text) || RUNNER_MODULE_RE.test(node.text) || (TIMERS.has(node.text) && !calledOrTyped(ts, node)))) runsText = true;
+      if (whole && (RUNNER_NAMES.has(node.text) || RUNNER_MODULE_RE.test(node.text) || (TIMERS.has(node.text) && !calledRightThere(ts, node)))) runsText = true;
       if (written && RUN_FLAG_RE.test(node.text)) runsText = true;
       // An address may be written in pieces, so the whole that a piece belongs to is matched, once.
       const root = written ? textRoot(ts, node) : null;

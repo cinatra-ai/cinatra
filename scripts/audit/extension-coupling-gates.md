@@ -2149,12 +2149,11 @@ the run cannot be told from the syntax tree. A file can run a text when it
   `Bun`, `Deno`, `runInContext`, `runInNewContext`, `runInThisContext`,
   `compileFunction`, `Script`, `SourceTextModule`, `_compile` or
   `getBuiltinModule`;
-- names `setTimeout` or `setInterval` other than to call it right there (an alias,
-  `bind`, `call`, `apply`, an import of the name), or calls one with a first
-  argument that is none of these: a function written there; a name, `this`,
-  `super` or a member of one; a method named `bind` called; a number or truth
-  value by its look; a choice between these. Every other argument (a text, a list
-  or an object written there, what another call returns) counts;
+- names `setTimeout` or `setInterval` in any way but a direct call whose first
+  argument is written as a function (an arrow or a function expression) or is a
+  plain name, brackets and types around it aside. An alias, `bind`, `call`,
+  `apply`, an import of the name, `typeof` of it, and a first argument that is a
+  member, a bound function, a number, a choice or anything else all count;
 - loads a module whose name is not written out;
 - writes the name of `child_process`, `vm`, `worker_threads`, `module`,
   `cluster`, `inspector`, `repl` or `fs` (with or without `node:`), or of
@@ -2220,6 +2219,10 @@ the run cannot be told from the syntax tree. A file can run a text when it
   is followed by a quote or by the rest of the type. Such a text is taken as only
   shown in a file with no other sign, although the reading before cinatra#8725
   reported a use in it.
+- An expression behind `//` in a line of the text between tags: the gate removes
+  the comments before the parser reads a file, and that removal takes the two
+  signs for a comment, as before cinatra#8725. Handing the parser the file as it
+  is written reads it.
 - npm's list in four further places: the rule on ports, which follows the start
   file; the three rules on a display entry that is not published, which compare the
   names in `files` as they are written; the model rule and the program files of an
