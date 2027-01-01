@@ -74,6 +74,10 @@ describe("a text that is only shown is no use", () => {
     ["a text beside a label that only starts like a worker", 'export const label = `Worker${n}`;\nexport const a = "process.env";'],
     ["a text beside a path that only starts like the file system", 'export const path = `fs/${id}`;\nexport const a = "process.env";'],
     ["a text beside a label that only starts like a timer", 'export const late = `setTimeout${n}`;\nexport const a = "process.env";'],
+    ["a text beside a label that ends in the word for data", 'export const label = "Input data:";\nexport const a = "process.env";'],
+    ["a text beside a time limit multiplied in place and then added", 'socket.setTimeout((ms *= 2) + 10);\nexport const a = "process.env";'],
+    ["a text beside a time limit set in place and then added", 'socket.setTimeout((ms = 500) + 10);\nexport const a = "process.env";'],
+    ["a text beside a time limit added to a truth value", 'socket.setTimeout(true + 500);\nexport const a = "process.env";'],
     ["a text beside a timer given the function that stays or is set", 'setTimeout((handler ??= fallback), 0);\nexport const a = "process.env";'],
   ])("%s", (_, code) => {
     expect(found(code)).toEqual(only());
@@ -292,6 +296,9 @@ describe("a text that is run is not only shown", () => {
     ["the input of a repl", 'import repl from "node:repl";\nrepl.start({ input: Readable.from(["process.env.A"]) });', ENV],
     ["a module written and then loaded", 'await writeFile(path, "export default process.env.A");\nawait import(path);', ENV],
     ["a script address whose type is a value", "const address = `data:${mime},process.env.A`;\nregister(address);", ENV],
+    ["a script address with a blank before its type", "await import(`data: text/javascript,export default process.env.A`);", ENV],
+    ["a script address after the sign of a flag", 'register("--import=data:" + rest);\nexport const a = "process.env";', ENV],
+    ["a script address that a text starts with", 'register(" data:" + rest);\nexport const a = "process.env";', ENV],
   ])("%s", (_, code, read) => {
     expect(found(code)).toEqual(read);
   });

@@ -19,7 +19,8 @@ const RUNNER_MODULE_RE = /^(?:(?:node:)?(?:child_process|vm|worker_threads|modul
 // or writes a text with a flag by which node runs a text, or with the address of a script. It also can
 // when it loads a module whose name is not written out.
 const RUN_FLAG_RE = /(?:^|[\s"'])(?:-e|-p|-pe|--eval|--print)(?=$|[\s="'])/;
-const SCRIPT_ADDRESS_RE = /(?<![a-z0-9+.-])data:(?:$|text\/|application\/)/i;
+// The second form is an address whose type is put in behind it.
+const SCRIPT_ADDRESS_RE = /(?<![a-z0-9+.-])data:\s*(?:text\/|application\/)|(?:^\s*|[="'])data:\s*$/i;
 
 // A pattern can end in a text in quotes only right after one of these.
 const MODULE_ANCHOR_RE = /(?:from|import|(?:require|import)\()$/;
@@ -79,11 +80,12 @@ const NUMBER_OBJECTS = new Set(["Math", "Number"]);
 
 const isMember = (ts, node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
 
-/** A number by its look: written as one, counted, added from two such, or returned by `Number` or `Math`. */
+/** A number or a truth value by its look, which joins to no text with another: written as one, counted, or returned by `Number` or `Math`. */
 function isNumber(ts, node) {
   const at = unwrapped(ts, node);
   const kind = ts.SyntaxKind;
   if (ts.isNumericLiteral(at) || ts.isPrefixUnaryExpression(at) || ts.isPostfixUnaryExpression(at)) return true;
+  if ([kind.TrueKeyword, kind.FalseKeyword, kind.NullKeyword].includes(at.kind)) return true;
   if (ts.isConditionalExpression(at)) return isNumber(ts, at.whenTrue) && isNumber(ts, at.whenFalse);
   if (ts.isCallExpression(at)) {
     const of = unwrapped(ts, at.expression);
@@ -92,11 +94,18 @@ function isNumber(ts, node) {
   }
   if (!ts.isBinaryExpression(at)) return false;
   const operator = at.operatorToken.kind;
-  const either = [kind.QuestionQuestionToken, kind.BarBarToken, kind.AmpersandAmpersandToken];
-  if (operator === kind.PlusToken || either.includes(operator)) return isNumber(ts, at.left) && isNumber(ts, at.right);
+  if (operator === kind.EqualsToken) return isNumber(ts, at.right);
+  const both = [
+    kind.PlusToken, kind.QuestionQuestionToken, kind.BarBarToken, kind.AmpersandAmpersandToken,
+    kind.QuestionQuestionEqualsToken, kind.BarBarEqualsToken, kind.AmpersandAmpersandEqualsToken,
+  ];
+  if (both.includes(operator)) return isNumber(ts, at.left) && isNumber(ts, at.right);
   return [
     kind.AsteriskToken, kind.AsteriskAsteriskToken, kind.SlashToken, kind.PercentToken, kind.MinusToken, kind.AmpersandToken, kind.BarToken,
     kind.CaretToken, kind.LessThanLessThanToken, kind.GreaterThanGreaterThanToken, kind.GreaterThanGreaterThanGreaterThanToken,
+    kind.AsteriskEqualsToken, kind.AsteriskAsteriskEqualsToken, kind.SlashEqualsToken, kind.PercentEqualsToken, kind.MinusEqualsToken,
+    kind.AmpersandEqualsToken, kind.BarEqualsToken, kind.CaretEqualsToken, kind.LessThanLessThanEqualsToken,
+    kind.GreaterThanGreaterThanEqualsToken, kind.GreaterThanGreaterThanGreaterThanEqualsToken,
   ].includes(operator);
 }
 
