@@ -645,9 +645,9 @@ describe("§6 — the plan's fixtures run in CI", () => {
     // steps of this harness's real-database jobs, and direction 4 of that same
     // guard fails on the next root tier that arrives unwired anywhere. The W5b tier
     // is what that guard then held: it landed after the first three were wired,
-    // spent the interval as a ledger row, and joined them as the job's fourth
-    // tier step — which is why this table is read from `PLAN_PROOF_TIERS` and
-    // not from a sentence saying how many there are.
+    // spent the interval as a ledger row, and was then wired beside them —
+    // which is why this table is read from `PLAN_PROOF_TIERS` and not from a
+    // sentence saying how many there are.
     //
     // THIS ARM IS NOT THAT GUARD, and does not duplicate it. The guard governs
     // EVERY root tier and decides enforceability from the workflow's structure;

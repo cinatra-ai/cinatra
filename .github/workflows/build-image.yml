@@ -4499,7 +4499,7 @@ jobs:
       # `!cancelled()` so a red tier does not hide the next one, and wired on
       # arrival, because a root config that no workflow invokes runs NOWHERE
       # (direction 4 of that gate holds exactly that; it held the W5b tier when
-      # it landed unwired, and it joined as the fourth step).
+      # it landed unwired, until that tier was wired beside the others).
       #
       # These tiers run against a database the lifecycle-moment tier never
       # touched, so none of them finds the row it leaves behind in `public`.
@@ -4525,13 +4525,12 @@ jobs:
         shell: bash
         run: pnpm test:run-window
 
-      # THE FIFTH, and it arrives the way the note above says the fourth did:
-      # `test:screen-fill` (W5c, cinatra#2934) is a root package script that no
-      # workflow invoked, so direction 4 of the pinned-test gate named it the
-      # moment this branch met that gate. Its config is the run-window tier's
-      # twin — same services, same schema, the same self-skip flag turning a
-      # missing SUPABASE_DB_URL into a hard throw — so it belongs beside it
-      # rather than in a job of its own.
+      # `test:screen-fill` (W5c, cinatra#2934) arrived the way the note above
+      # says the W5b tier did: a root package script that no workflow invoked,
+      # so direction 4 of the pinned-test gate named it the moment its branch met
+      # that gate. Its config is the run-window tier's twin — same services, same
+      # schema, the same self-skip flag turning a missing SUPABASE_DB_URL into a
+      # hard throw — so it belongs beside it rather than in a job of its own.
       - name: Bound-screen fill — real-DB tier (cinatra#2934, W5c)
         if: ${{ !cancelled() && needs.detect.outputs.skip_runtime != 'true' }}
         shell: bash
