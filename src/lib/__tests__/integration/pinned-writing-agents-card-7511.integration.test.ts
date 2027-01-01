@@ -575,6 +575,8 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
     throw unread(`a value from a ${part.component_type}`);
   }
   const call = passedCall(part);
+  // Whether the output is the field the route writes the call's id over.
+  let isId = false;
   if (call) {
     const { result_input_passthrough: echoes, result_id_field: saved } = dataOf(part);
     // Where the route gives a step's input back, that settles every field but the one it writes the call's id over.
@@ -590,6 +592,7 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
         if (call.tool === "objects_save" && output !== "objectId" && answers.includes(output)) {
           throw unread("a field of the save that the route answers where the id goes");
         }
+        isId = true;
       } else {
         const echoed = call.tool === "objects_save" ? call.input?.rawData : call.input;
         if (echoed && typeof echoed === "object" && Object.hasOwn(echoed, output)) {
@@ -617,7 +620,7 @@ function made(flow: Flow, part: Part, output: string, words: string): unknown {
   if (!port) throw unread("an output the step does not declare");
   const type = declaredType(port.type);
   // A read that answered reports no error: the empty value of the type it declares.
-  if (output === "error") return EMPTY.has(type) ? EMPTY.get(type) : {};
+  if (output === "error" && !isId) return EMPTY.has(type) ? EMPTY.get(type) : {};
   if (!type || type === "string") return "42";
   return sampleOf(port, words);
 }
@@ -1108,6 +1111,7 @@ it("takes a field the route gives back from the step's own input, not from a sam
     versioned: echo("objects_save", { rawData: {}, ifAbsent: true }, { result_id_field: "version" }, text("version")),
     templated: echo("artifacts_get", { reviewedPage: [] }, { result_id_field: "{{ mode }}" }, text("reviewedPage")),
     once: echo("objects_save", { rawData: { id: "a" }, ifAbsent: "false" }, {}, text("id")),
+    failed: echo("objects_save", { rawData: {} }, { result_id_field: "error" }, text("error")),
     plain: { ...passing("note_read", { mode: "{{ mode }}" }), inputs: [{ title: "mode" }], outputs: text("mode") },
   }, [["form", "output", "gather", "mode"], ["form", "output", "saved", "mode"]]);
   const read = (step: string, output: string) => made(flow, flow.$referenced_components[step]!, output, "w");
@@ -1120,6 +1124,8 @@ it("takes a field the route gives back from the step's own input, not from a sam
   expect(() => read("shaped", "data")).toThrow("an input the route may shape before it gives it back");
   expect(() => read("templated", "reviewedPage")).toThrow("the field the id is written over is a template");
   expect(() => read("once", "id")).toThrow("not written as true or false");
+  // The id stands where the step names it, under the name of an error too.
+  expect(read("failed", "error")).toBe("42");
   for (const [step, output] of [["typed", "type"], ["versioned", "version"]] as const) {
     expect(() => read(step, output), step).toThrow("a field of the save that the route answers where the id goes");
   }
