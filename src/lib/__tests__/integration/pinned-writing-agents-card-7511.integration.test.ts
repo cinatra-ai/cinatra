@@ -971,7 +971,8 @@ it("reads the filed item of every items row, each for itself", () => {
   // The filed words are the input the filing step was handed, so two rows show two pages.
   const [first, second] = filed(made, "w");
   expect([first?.objectType, second?.objectType]).toEqual([NOTE_TYPE, `${NOTE_TYPE}-two`]);
-  expect(first?.content).not.toBe(second?.content);
+  expect([first?.content, second?.content])
+    .toEqual([JSON.stringify('{"title": "\\"a\\""}'), JSON.stringify('{"title": "b"}')]);
   refs.second = filing(`${NOTE_TYPE}-two`, "{{ page }}");
   expect(() => filed(made, "w")).toThrow("second files in a form this test cannot read");
   made.flow.data_flow_connections!.push(
