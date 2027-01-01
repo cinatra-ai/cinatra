@@ -308,6 +308,8 @@ export function createAgentRunsCube(
       const userId = readUserId(ctx);
       const accessibleOrgIds = readAccessibleOrgIds(ctx, organizationId);
       const ids = ctx.securityContext?.readableRunIds;
+      // No rows would say that there are no runs.
+      if (ids === null) throw new Error("Could not determine dashboard access");
       const validIds = Array.isArray(ids) && ids.length > 0 &&
         ids.every((id) => typeof id === "string" && id.length > 0);
       const def: BaseQueryDefinition = {

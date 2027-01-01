@@ -7,11 +7,13 @@ const agents = vi.hoisted(() => ({
   readReadableRunIds: vi.fn(),
 }));
 vi.mock("@cinatra-ai/agents", () => agents);
+// The dashboard keeps no membership list of its own; the mock shows that it asks none.
 const listAccessibleOrgIdsForUser = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/better-auth-db", () => ({ listAccessibleOrgIdsForUser }));
 
 beforeEach(() => {
   vi.resetAllMocks();
+  listAccessibleOrgIdsForUser.mockResolvedValue(["a", "b"]);
   agents.resolveCallerPlatformRole.mockImplementation(async actor => actor.platformRole);
 });
 
@@ -33,7 +35,6 @@ it("uses the caller's resolved platform role for organization and personal runs"
   const { readRunIdsForDashboard } = await import("../readable-run-ids");
   const actor = { actorType: "model", source: "agent", userId: "reader", orgId: "a" } as const;
   const resolved = { ...actor, platformRole: "platform_admin" };
-  listAccessibleOrgIdsForUser.mockResolvedValue(["a", "b"]);
   agents.resolveCallerPlatformRole.mockResolvedValue("platform_admin");
   agents.readReadableRunIds.mockResolvedValue([]);
 
@@ -53,7 +54,6 @@ it("uses each organization's standing and adds personal runs once", async () => 
   expect(loaded).not.toBeNull();
   const { readRunIdsForDashboard } = loaded!;
   const { identity, actor, active, other } = reader();
-  listAccessibleOrgIdsForUser.mockResolvedValue(["a", "b"]);
   agents.roleHintsFromActorEnvelope.mockReturnValue(active);
   agents.resolveStartProbeRoleHints.mockResolvedValue(other);
   agents.readReadableRunIds.mockImplementation(async ({ organizationId }) =>
@@ -61,7 +61,6 @@ it("uses each organization's standing and adds personal runs once", async () => 
 
   const ids = await readRunIdsForDashboard({ actor, organizationIds: ["a", "b"] });
   expect(ids.sort()).toEqual(["a", "b", "former"]);
-  expect(listAccessibleOrgIdsForUser.mock.calls).toEqual([["reader"]]);
   expect(agents.roleHintsFromActorEnvelope).toHaveBeenCalledWith(actor);
   const scoped = { ...identity, orgId: "b" };
   expect(agents.resolveStartProbeRoleHints.mock.calls).toEqual([[scoped, "b"]]);
@@ -76,30 +75,29 @@ it("uses each organization's standing and adds personal runs once", async () => 
   );
 });
 
-it("keeps personal runs when the active organization has no current membership", async () => {
-  const loaded = await import("../readable-run-ids").catch(() => null);
-  expect(loaded).not.toBeNull();
+it("asks every organization of the caller and leaves the membership to the run check", async () => {
+  const { readRunIdsForDashboard } = await import("../readable-run-ids");
   const { identity, actor, active, other } = reader();
   listAccessibleOrgIdsForUser.mockResolvedValue(["b"]);
   agents.resolveStartProbeRoleHints.mockResolvedValueOnce(active).mockResolvedValueOnce(other);
   agents.readReadableRunIds.mockImplementation(async ({ organizationId }) =>
     organizationId ? [organizationId] : ["own-a", "former"]);
 
-  const ids = await loaded!.readRunIdsForDashboard({ actor, organizationIds: ["a", "b"] });
-  expect(ids.sort()).toEqual(["b", "former", "own-a"]);
-  expect(agents.readReadableRunIds.mock.calls).toEqual([
-    [{ organizationId: "b" }, { actor: { ...identity, orgId: "b" }, roles: other, op: "read" }],
-    [{ runBy: "reader" }, { actor, roles: active, op: "read" }],
+  const ids = await readRunIdsForDashboard({ actor, organizationIds: ["a", "b"] });
+  expect(ids.sort()).toEqual(["a", "b", "former", "own-a"]);
+  expect(agents.readReadableRunIds.mock.calls.map(([filter]) => filter)).toEqual([
+    { organizationId: "a" }, { organizationId: "b" }, { runBy: "reader" },
   ]);
+  expect(agents.readReadableRunIds.mock.calls[1]![1]).toEqual({ actor: { ...identity, orgId: "b" }, roles: other, op: "read" });
+  expect(listAccessibleOrgIdsForUser).not.toHaveBeenCalled();
 });
 
-it("propagates membership lookup failures before reading runs", async () => {
-  const loaded = await import("../readable-run-ids").catch(() => null);
-  expect(loaded).not.toBeNull();
+// red-first-pin: passes on a failed read of the runs
+it("passes on a failed read of the runs", async () => {
+  const { readRunIdsForDashboard } = await import("../readable-run-ids");
   const { actor } = reader();
   const error = new Error("Membership lookup failed");
-  listAccessibleOrgIdsForUser.mockRejectedValue(error);
+  agents.readReadableRunIds.mockRejectedValue(error);
 
-  await expect(loaded!.readRunIdsForDashboard({ actor, organizationIds: ["a", "b"] })).rejects.toBe(error);
-  expect(agents.readReadableRunIds).not.toHaveBeenCalled();
+  await expect(readRunIdsForDashboard({ actor, organizationIds: ["a", "b"] })).rejects.toBe(error);
 });
