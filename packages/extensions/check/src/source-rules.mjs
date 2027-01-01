@@ -5,11 +5,13 @@
 // `readCode(rel)` gives the text of a file without its comments. `tree` is the package as in
 // ./package-files.mjs; only its `isFile` is asked for. The caller says which files are read.
 //
-// The rules are patterns over a text. What they read, and which ordinary forms they do not read,
-// stands in scripts/audit/extension-coupling-gates.md, "The rules over the source text of a package".
+// The rules are patterns over the code of a file, with the uses that its syntax tree shows beside
+// them (./source-reading.mjs). What they read, and which ordinary forms they do not read, stands in
+// scripts/audit/extension-coupling-gates.md, "The rules over the source text of a package".
 
 import { posix } from "node:path";
 import { CODE_FILE_RE, CTX_NON_PORT_KEYS, SOURCE_RULES, candidateFile, declaredServerEntry } from "./conformance-rules.mjs";
+import { readSource } from "./source-reading.mjs";
 
 // ---------------------------------------------------------------------------
 // 1. Imports — only public SDK entrypoints, no core-internal/deep-dist/
@@ -44,6 +46,19 @@ function extractImportSpecifiers(fileText) {
   return specs;
 }
 
+/** The module names of a reading: what the patterns find in its text, then what only the tree finds. */
+function specifiersOf(reading) {
+  const specs = extractImportSpecifiers(reading.text);
+  const matched = new Map();
+  for (const spec of specs) matched.set(spec, (matched.get(spec) ?? 0) + 1);
+  for (const spec of reading.modules) {
+    const left = matched.get(spec) ?? 0;
+    if (left > 0) matched.set(spec, left - 1);
+    else specs.push(spec);
+  }
+  return specs;
+}
+
 function subpathFor(specifier, pkgName) {
   if (specifier === pkgName) return ".";
   const prefix = `${pkgName}/`;
@@ -56,8 +71,7 @@ export function importFindings(pkg, relFiles, readCode, rules) {
   const ownName = pkg.name;
 
   for (const rel of relFiles) {
-    const text = readCode(rel);
-    for (const spec of extractImportSpecifiers(text)) {
+    for (const spec of specifiersOf(readSource(rel, readCode(rel)))) {
       if (spec.startsWith(".") || spec.startsWith("/")) continue; // relative/own-tree
       if (spec.startsWith("node:")) continue; // node builtins handled by the fs-ban rule
       if (spec === "@/" || spec.startsWith("@/")) {
@@ -175,7 +189,7 @@ function resolveServerEntryFile(tree, pkg) {
 /**
  * ctx-port discipline: register(ctx)/bootstrap(ctx)/destroy(ctx) may only
  * use documented `ExtensionHostContext` ports. SCOPE, deliberately narrow: a
- * static regex scan of ONLY the resolved `cinatra.serverEntry` module (the
+ * reading of ONLY the resolved `cinatra.serverEntry` module (the
  * one file the SDK ABI guarantees receives `ExtensionHostContext` — see
  * `register.ts`'s `ExtensionServerEntry`). Any other `ctx`-named parameter
  * elsewhere in the package (a webhook handler's `WebhookContext`, a devSetup
@@ -186,12 +200,14 @@ function resolveServerEntryFile(tree, pkg) {
  * type-aware call-graph analysis: a ctx-taking helper imported into
  * serverEntry and called with a RENAMED ctx parameter is not followed. It
  * DOES follow one level of local relative RE-EXPORT from the entry file
- * (`export {bootstrap} from "./bootstrap"` / `export * from "./lifecycle"`)
+ * (`export {bootstrap} from "./bootstrap"` / `export * from "./lifecycle"`,
+ * also as an import that the file then exports)
  * — the `register`/`bootstrap`/`destroy` ABI hooks are commonly split across
  * sibling files and re-exported from the declared serverEntry, and missing
  * that entirely would be a material blind spot on exactly the lifecycle
  * hooks this check exists for.
  */
+// For a file that the parser cannot read.
 const LOCAL_REEXPORT_RE = /\bexport\s+(?:\*|\{[^}]*\})\s+from\s+["'](\.\.?\/[^"']+)["']/g;
 
 export function contextPortFindings(tree, pkg, readCode, rules) {
@@ -200,8 +216,8 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
   if (!entryFile) return findings;
 
   const filesToScan = [entryFile];
-  const entryText = readCode(entryFile);
-  for (const [, written] of entryText.matchAll(LOCAL_REEXPORT_RE)) {
+  const entry = readSource(entryFile, readCode(entryFile));
+  for (const written of entry.reexports ?? [...entry.text.matchAll(LOCAL_REEXPORT_RE)].map((m) => m[1])) {
     const folder = posix.dirname(entryFile);
     // A written name that no file stands for is looked up without its query or fragment, as the
     // release build does. They are cut from the written name, never from the folder.
@@ -211,9 +227,8 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
 
   const seen = new Set();
   for (const file of filesToScan) {
-    const text = file === entryFile ? entryText : readCode(file);
-    for (const m of text.matchAll(CTX_ACCESS_RE)) {
-      const name = m[1];
+    const reading = file === entryFile ? entry : readSource(file, readCode(file));
+    for (const name of [...[...reading.text.matchAll(CTX_ACCESS_RE)].map((m) => m[1]), ...reading.ports]) {
       if (rules.hostPortNames.has(name) || CTX_NON_PORT_KEYS.has(name)) continue;
       const key = `${file}:${name}`;
       if (seen.has(key)) continue;
@@ -232,6 +247,8 @@ export function contextPortFindings(tree, pkg, readCode, rules) {
 // #981/#982 deny-by-default: node:fs and process.env.
 // ---------------------------------------------------------------------------
 
+const FS_MODULE_RE = /^(?:node:)?fs(?:\/promises)?$/;
+
 // `importFindings` skips `node:` specifiers; this rule reads those of the file
 // system: after `from`, in `require(…)` and in `import(…)`.
 const FS_IMPORT_RE = /(?:from\s+|require\(\s*|import\(\s*)["'](node:)?fs(\/promises)?["']/;
@@ -244,15 +261,15 @@ export function fsAndEnvFindings(pkg, relFiles, readCode, allowed) {
   const findings = [];
   for (const rel of relFiles) {
     const key = `${pkg.name}:${rel}`;
-    const text = readCode(rel);
-    if (FS_IMPORT_RE.test(text) && !allowed.fs.has(key)) {
+    const reading = readSource(rel, readCode(rel));
+    if ((FS_IMPORT_RE.test(reading.text) || reading.modules.some((spec) => FS_MODULE_RE.test(spec))) && !allowed.fs.has(key)) {
       findings.push({
         rule: SOURCE_RULES.fileSystem,
         file: rel,
         detail: 'imports "node:fs"/"fs" — extension source must not perform direct filesystem logging/IO; use ctx.logger.capture (or the relevant host port) instead (cinatra#981).',
       });
     }
-    if (/\bprocess\.env\b/.test(text) && !allowed.env.has(key)) {
+    if ((/\bprocess\.env\b/.test(reading.text) || reading.env) && !allowed.env.has(key)) {
       findings.push({
         rule: SOURCE_RULES.processEnv,
         file: rel,

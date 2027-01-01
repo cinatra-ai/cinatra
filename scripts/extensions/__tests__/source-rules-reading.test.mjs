@@ -1,0 +1,216 @@
+// cinatra#8725: the rules over the source text read the code of a file with its syntax tree: a text
+// that is only shown is no use, a use counts however it is written, and a text that is run counts.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { contextPortFindings, fsAndEnvFindings, importFindings } from "../../../packages/extensions/check/src/source-rules.mjs";
+import { runConformanceGate } from "../conformance-gate.mjs";
+
+const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+const RULES = {
+  sdkExtensionsExports: ["."],
+  sdkUiExports: ["."],
+  hostDesignPrimitivesModule: "@cinatra-ai/design-primitives",
+  hostDashboardCompositionModule: "@cinatra-ai/dashboards/composition",
+  hostPortNames: new Set(["logger"]),
+};
+const NAME = "@example-org/made-up-connector";
+const manifest = (file) => ({ name: NAME, exports: { "./register": `./${file}` }, cinatra: { serverEntry: "./register" } });
+
+/** What the rules find in the one file of a package: the module names, "fs" and "env", and the ports. */
+const found = (code, file = "src/register.ts") => {
+  const read = () => code;
+  const allowed = { fs: new Set(), env: new Set() };
+  return {
+    imports: importFindings(manifest(file), [file], read, RULES).map((f) => /"([^"]*)"/.exec(f.detail)[1]),
+    uses: fsAndEnvFindings(manifest(file), [file], read, allowed).map((f) => f.rule.split("-")[0]),
+    ports: contextPortFindings({ isFile: (rel) => rel === file }, manifest(file), read, RULES).map((f) => /ctx\.(\S+)/.exec(f.detail)[1]),
+  };
+};
+const only = (part = {}) => ({ imports: [], uses: [], ports: [], ...part });
+const ENV = only({ uses: ["env"] });
+const FS = only({ uses: ["fs"] });
+const PORT = only({ ports: ["seed"] });
+const CORE = only({ imports: ["@/a"] });
+
+describe("a text that is only shown is no use", () => {
+  it.each([
+    ["a string in double quotes", "export const a = \"import b from '@/b'; process.env.A; ctx.seed\";"],
+    ["a string that shows the loader", "export const a = 'require(\"node:fs\")';"],
+    ["a template", 'export const a = `import "@/b"; process.env.A; ctx.seed`;'],
+    ["the text of a template around a value", "export const a = (n) => `process.env ${n} ctx.seed`;"],
+    ["a pattern", "export const a = /process.env|ctx.seed/;"],
+    ["a type that is a text", 'export type A = "process.env";'],
+    ["a key in quotes", 'export const a = { "process.env.A": "x" };'],
+  ])("%s", (_, code) => {
+    expect(found(code)).toEqual(only());
+  });
+
+  it.each([
+    ["the text between tags", 'export const A = () => <code>process.env.A ctx.seed import "@/b"</code>;'],
+    ["an attribute of a tag", 'export const A = () => <Code value="process.env.A" />;'],
+  ])("%s", (_, code) => {
+    expect(found(code, "src/register.tsx")).toEqual(only());
+  });
+});
+
+describe("a use that is written another way is found", () => {
+  it.each([
+    ["an import without blanks", 'import{a}from"@/a";'],
+    ["an import for its effect without a blank", 'import"@/a";'],
+    ["a re-export without blanks", 'export{a}from"@/a";'],
+    ["a re-export of all without blanks", 'export*from"@/a";'],
+    ["a name with a dollar sign", 'import { $a } from "@/a";'],
+    ["a name with a letter outside a to z", 'import { é } from "@/a";'],
+    ["a name in quotes", 'import { "a b" as c } from "@/a";'],
+    ["a blank before the bracket of require", 'const a = require ("@/a");'],
+    ["a module name in a template without a value", "const a = await import(`@/a`);"],
+    ["a module name with a type", 'const a = require("@/a" as const);'],
+    ["a second argument", 'const a = await import("@/a", { with: {} });'],
+    ["brackets around the module name", 'const a = require(("@/a"));'],
+  ])("the module of %s", (_, code) => {
+    expect(found(code)).toEqual(CORE);
+  });
+
+  it.each([
+    ["an import for its effect", 'import "node:fs";'],
+    ["an import without blanks", 'import{readFile}from"fs/promises";'],
+    ["a template without a value", "await import(`node:fs`);"],
+    ["a blank before the bracket of require", 'require ("fs");'],
+  ])("the file system by %s", (_, code) => {
+    expect(found(code)).toEqual(FS);
+  });
+
+  it.each([
+    ["an optional access", "export const a = process?.env.A;"],
+    ["a value marked as there", "export const a = process!.env.A;"],
+    ["a cast", "export const a = (process as any).env.A;"],
+    ["a blank before the dot", "export const a = process .env.A;"],
+    ["a line break before the dot", "export const a = process\n  .env.A;"],
+  ])("the environment by %s", (_, code) => {
+    expect(found(code)).toEqual(ENV);
+  });
+
+  it.each([
+    ["an optional access", "ctx?.seed;"],
+    ["a value marked as there", "ctx!.seed;"],
+    ["a cast", "(ctx as any).seed;"],
+    ["a blank before the dot", "ctx .seed;"],
+    ["a line break before the dot", "ctx\n  .seed;"],
+    ["an optional access on a member", "class A { m() { return this.ctx?.seed; } }"],
+  ])("a port by %s", (_, code) => {
+    expect(found(code)).toEqual(PORT);
+  });
+});
+
+describe("what the start file exports from", () => {
+  const filesRead = (entry) => {
+    const files = { "src/register.ts": entry, "src/boot.ts": "ctx.seed;" };
+    const tree = { isFile: (rel) => Object.hasOwn(files, rel) };
+    return contextPortFindings(tree, manifest("src/register.ts"), (rel) => files[rel], RULES).map((f) => f.file);
+  };
+
+  it.each([
+    ["a re-export of all without blanks", 'export*from"./boot";'],
+    ["a re-export of all under a name", 'export * as life from "./boot";'],
+    ["a re-export of a name without blanks", 'export{a}from"./boot";'],
+    ["an import that the file then exports", 'import { a } from "./boot";\nexport { a };'],
+    ["an import exported under another name", 'import { a } from "./boot";\nexport { a as register };'],
+    ["an import exported as the default", 'import a from "./boot";\nexport default a;'],
+    ["all of a file imported and then exported", 'import * as life from "./boot";\nexport { life };'],
+  ])("is read: %s", (_, entry) => {
+    expect(filesRead(entry)).toEqual(["src/boot.ts"]);
+  });
+
+  it.each([
+    ["a re-export of types only", 'export { type T } from "./boot";'],
+    ["a re-export that is only shown", "export const a = 'export * from \"./boot\";';"],
+  ])("is not read: %s", (_, entry) => {
+    expect(filesRead(entry)).toEqual([]);
+  });
+
+  it.each([
+    ["an import that is not exported", 'import { a } from "./boot";\na();'],
+    ["a type that is imported and then exported", 'import type { T } from "./boot";\nexport type { T };'],
+  ])("stays unread: %s", (_, entry) => {
+    expect(filesRead(entry)).toEqual([]);
+  });
+});
+
+describe("a use that the text reading finds stays found", () => {
+  it.each([
+    ["a process that the file loads itself", 'var process = require("node:process");\nprocess.env.A;', ENV],
+    ["a private member named process", "class A { m() { return this.#process.env.A; } }", ENV],
+    ["a private method named require", 'class A { m() { this.#require("node:fs"); } }', FS],
+    ["a private member named ctx", "class A { m() { return this.#ctx.seed; } }", PORT],
+    ["the loader of a bundle", '__require("fs");', FS],
+    ["a module name put together", 'require("fs" + "/promises");', FS],
+    ["a parameter named require", 'export function load(require) { require("@/a"); }', CORE],
+    ["the loader of a bundle inside a template", 'export const a = `x ${__require("fs")} y`;', FS],
+    ["the code inside a template", 'export const a = `x ${process.env.A} y ${require("@/a")}`;', only({ imports: ["@/a"], uses: ["env"] })],
+  ])("%s", (_, code, read) => {
+    expect(found(code)).toEqual(read);
+  });
+
+  it("the code between tags", () => {
+    expect(found("export const A = () => <p>{process.env.A}</p>;", "src/register.tsx")).toEqual(ENV);
+  });
+});
+
+describe("a text that is run is not only shown", () => {
+  it.each([
+    ["eval", "eval('process.env.A');", ENV],
+    ["eval behind a comma", '(0, eval)("process.env.A");', ENV],
+    ["eval through call", 'eval.call(null, "process.env.A");', ENV],
+    ["a new function", 'new Function("return process.env.A")();', ENV],
+    ["a function with parameters", 'Function("a", "return ctx.seed");', PORT],
+    ["a timer that is given a text", 'setTimeout("process.env.A", 1);', ENV],
+    ["an interval that is given a text", 'window.setInterval("ctx.seed", 1);', PORT],
+    ["a call of vm", 'vm.runInNewContext("process.env.A");', ENV],
+    ["a script of vm", "new vm.Script('require(\"fs\")');", FS],
+    ["a call of vm under another name", 'import { runInThisContext as run } from "node:vm";\nrun("process.env.A");', ENV],
+    ["a worker made from a text", 'new Worker("process.env.A", { eval: true });', ENV],
+    ["a worker made from a blob", "new Worker(URL.createObjectURL(new Blob(['require(\"fs\")'])));", FS],
+    ["node with -e in a list of words", "spawn(\"node\", [\"-e\", 'require(\"fs\")']);", FS],
+    ["node with --eval= in one word", 'spawn(binary, ["--eval=process.env.A"]);', ENV],
+    ["node -e in a command", "execSync(\"node -e \\\"require('fs')\\\"\");", FS],
+    ["node -p joined from texts", 'execSync("node -p " + "process.env.A");', ENV],
+    ["node -e in a template", "execSync(`node -e \"process.env.A\" ${file}`);", ENV],
+  ])("%s", (_, code, read) => {
+    expect(found(code)).toEqual(read);
+  });
+});
+
+describe("a file that the parser cannot read is read as its text", () => {
+  it.each([
+    ["a text that is shown", 'const a = "process.env"; ((', ENV],
+    ["an import", 'import "@/a"; ((', CORE],
+    ["tags in a file of types", "const a = <p>ctx.seed</p>;", PORT],
+  ])("%s", (_, code, read) => {
+    expect(found(code)).toEqual(read);
+  });
+});
+
+it("the gate reads the code so", () => {
+  const dir = mkdtempSync(join(tmpdir(), "source-rules-reading-"));
+  const files = {
+    "package.json": JSON.stringify({ ...manifest("src/register.ts"), version: "0.0.1", files: ["src"], cinatra: { kind: "connector", serverEntry: "./register" } }),
+    "src/register.ts": 'export const note = "process.env.A";\nexport const register = (ctx) => ctx?.seed;\n',
+    "src/a.ts": 'import "node:fs";\n',
+  };
+  try {
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      writeFileSync(join(dir, rel), text);
+    }
+    const { blocking } = runConformanceGate({ packageDir: dir, sdkRoot: repoRoot, baseline: {} });
+    expect(blocking.filter((f) => /^(?:ctx-ports|fs-ban|env-ban)/.test(f.rule)).map((f) => `${f.rule} ${f.file}`).sort()).toEqual([
+      "ctx-ports.undocumented-access src/register.ts",
+      "fs-ban.direct-filesystem-access src/a.ts",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

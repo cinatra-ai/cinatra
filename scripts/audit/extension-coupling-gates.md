@@ -2039,24 +2039,57 @@ Seven rules read the source text of an extension package:
 stand in `packages/extensions/check/src/source-rules.mjs`. The gate
 `scripts/extensions/conformance-gate.mjs` asks them; an installation does not.
 
-They are patterns over a text, not a reading of the code. The gate takes the
-comments out of the text first (`scripts/audit/lib/strip-comments.mjs`, with its
-own limits). The scope of each rule is its pattern: a form that the pattern does
-not match is not read.
+The gate takes the comments out of the text of a file first
+(`scripts/audit/lib/strip-comments.mjs`, with its own limits) and parses what is
+left with the TypeScript parser
+(`packages/extensions/check/src/source-reading.mjs`, cinatra#8725). The rules
+are patterns over that text, with the inside of every text that is only shown
+made blank, and beside them the uses that the syntax tree shows. So a use that a
+pattern finds in the code stays found. A file that the parser cannot read is read
+as its text, as a whole. The scope of each rule is what stands here: a form that
+neither reading matches is not read. A run without the parser package, which a
+connector's own run may be, reads the text alone; both workflows of the check
+install the package.
+
+**A text that is only shown**
+
+The inside of a string, of a template, of a pattern and the text between tags is
+not read. These stay read:
+
+- a module name in quotes after `from`, `import`, `require(` or `import(`;
+- a text that is run: every string and template among the arguments of `eval`,
+  `Function` and its async and generator forms, `setTimeout` and `setInterval`,
+  the calls of `vm` that take code (`runInContext`, `runInNewContext`,
+  `runInThisContext`, `compileFunction`, `Script`, `SourceTextModule`, also under
+  another name that an import of `vm` gives), `_compile`, and `Worker`,
+  `SharedWorker` and `Blob`; also through `call` and `apply`. A function among
+  the arguments is code of its own;
+- a command in which `node` runs a text (`-e`, `-p`, `-pe`, `--eval`,
+  `--print`), written as one text, as a template or joined with `+`; and the
+  texts of a list, or of a call, that holds one of these flags as a word of its
+  own;
+- what stands in `${…}` of a template and in `{…}` between tags: that is code.
 
 **What they read**
 
-- **An import** (`IMPORT_PATTERNS`), with a module name in quotes:
-  `import <names> from "…"` with a blank before the names, before `from` and
-  after it; `import "…"` with a blank; `export <names> from "…"` with a blank
-  before the names and after `from`; `require("…")`; `import("…")`. Names are
-  letters from `a` to `z`, digits, `_`, `*`, `{`, `}`, commas and blanks.
-- **The file system** (`FS_IMPORT_RE`): `fs` or `fs/promises`, with or without
-  `node:`, in quotes after `from` and a blank, in `require(` or in `import(`.
-- **The environment:** the text `process.env`.
-- **A port** (`CTX_ACCESS_RE`): the text `ctx.<name>`, in the start file and in
-  each file it exports from with `export * from "./…"` or
-  `export { … } from "./…"` (`LOCAL_REEXPORT_RE`), one step.
+- **An import:** the patterns (`IMPORT_PATTERNS`), and from the tree every
+  `import` and `export … from`, `import … = require(…)`, and every `require(…)`
+  and `import(…)` (a callee whose last name is `require` or `import`), where the
+  module name is a text in quotes or a template without a value, also with
+  brackets or a type around it. A parameter named `require` counts as the loader:
+  a packed file hands the loader to a function under that name.
+- **The file system:** the pattern `FS_IMPORT_RE` (`fs` or `fs/promises`, with or
+  without `node:`, in quotes after `from`, in `require(` or in `import(`), and
+  those module names wherever the tree gives them.
+- **The environment:** the text `process.env`, and from the tree `env` read of
+  `process` with `?.`, `!`, a cast, blanks or line breaks.
+- **A port:** the text `ctx.<name>` (`CTX_ACCESS_RE`), and from the tree a name
+  read of `ctx` in the same ways; in the start file and in each file it exports
+  from, one step.
+- **What the start file exports from:** `export * from "./…"`,
+  `export * as name from "./…"` and `export { … } from "./…"`, and an import of a
+  relative file that the start file then exports (`export { a }`,
+  `export default a`). A re-export of types only is not followed.
 - **The start file:** the file that the loader takes (`declaredServerEntry`):
   the target of the `exports` key that `cinatra.serverEntry` names, from a map of
   conditions the value of `import`, else `default`, else `require`; without that
@@ -2082,27 +2115,11 @@ not match is not read.
 
 **Not read today; the next change of these rules reads them**
 
-- A form without the blank that the language does not need:
-  `import{a}from"@/lib/a"`, `import"@/a"`, `export{x}from"./boot"`,
-  `export*from"./boot"`; and one with a blank the pattern does not know:
-  `require ("…")`, `ctx .name`, a line break before `.name` or `.env`.
-- For the four import rules, a name with `$` or a letter outside `a` to `z`, or
-  in quotes, between `import` or `export` and `from`.
-- `import "node:fs"` without a name.
-- A module name in a template without a value; and, for the four import rules, one
-  with a type (`"…" as const`) and one before a second argument or a comma.
-- `ctx?.name`, `ctx!.name`, `(ctx as T).name`; the same three of `process`.
-- `export * as name from "./…"` in the start file.
 - npm's list in four further places: the rule on ports, which follows the start
   file; the three rules on a display entry that is not published, which compare the
   names in `files` as they are written; the model rule and the program files of an
   agent, which read `files` themselves because no npm runs at an installation; and
   the endings by which a test file is known.
-
-These are reported today although nothing is wrong, and the next change stops it:
-a text in quotes, in a template or between tags that mentions an import, `ctx.name`
-or `process.env`; and `export { type T } from "./…"`, which makes the other file
-a file of ports.
 
 **Not read, without a stage yet**
 
@@ -2115,8 +2132,12 @@ a file of ports.
 - A built file in a folder other than `dist/`, and `"<package>/dist"` itself.
 - `ctx["name"]`, `const { name } = ctx`, `register({ name })`, a context under
   another name, and a function of another file that is called with it.
-- A file that the start file imports and then exports, and a second step of
-  re-exports.
+- A second step of re-exports, and an import that is exported under a new
+  declaration (`export const register = a`).
+- A text that is built up or kept elsewhere and run later
+  (`const code = "…"; eval(code)`), a run under another name (`const run = eval`,
+  or a name from `require("vm")`), and a text that a page runs, such as one in a
+  script element.
 - A re-exported folder whose own `package.json` names another file in `main`:
   the release build takes that file, the rule reads the index file.
 - A name without ending that has a `.json` or `.css` file beside a `.mjs` or
@@ -2133,8 +2154,11 @@ a file of ports.
 Reported although nothing is wrong, without a stage yet: a `ctx` of another kind in
 the start file or in a file it exports from, such as the second parameter of a
 callback; `env` of another object that is named `process`; a type that names
-`process.env` or the file system; a subpath with `dist/` that a package declares; and
-`process.env` in a library that is bundled into a published file.
+`process.env` or the file system; a subpath with `dist/` that a package declares;
+`process.env` in a library that is bundled into a published file; a parameter named
+`require` that is no loader; and a text that is only shown in a file that the parser
+cannot read, also one that the removal of comments leaves unreadable (`//` in the
+text between tags).
 
 ## An agent asks a person through a surface of catalogue components (cinatra#5850)
 

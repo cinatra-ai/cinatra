@@ -2473,6 +2473,11 @@ describe("cinatra#5331 — the parser the UI imports rule reads with", () => {
     // red-first-expect: to deeply equal
     expect(bareConnector({}, { dependencies: { "@spark/sdk": "^1.0.0" } })).toEqual({ status: 1, blocking: [NO_START, ["connector.asks-model", "package.json", "dependencies @spark/sdk"]] });
   });
+  // red-first-pin: without the parser package the rules over the source text still read the text
+  it("without the parser package the rules over the source text still read the text", () => {
+    const run = bareConnector({ "src/ask.ts": 'import fs from "node:fs";\nexport const at = () => [fs, process.env.HOME];\n' });
+    expect(run.blocking.map(([rule]) => rule).sort()).toEqual(["env-ban.direct-process-env-access", "fs-ban.direct-filesystem-access", NO_START[0]]);
+  });
   // red-first-pin: without the parser package a file that names a model service fails closed with exit 2
   it("without the parser package a file that names a model service fails closed with exit 2", () => {
     const run = sparseRun("connector", false, { "src/ask.ts": 'export const id = "llm-provider-adapter";\n' });

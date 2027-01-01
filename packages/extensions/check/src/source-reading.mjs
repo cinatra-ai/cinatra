@@ -1,0 +1,224 @@
+// The code of one source file, for the rules over the source text of a package (source-rules.mjs,
+// cinatra#8725). The syntax tree says which text of a file is only shown, and finds uses that are
+// written in a way the patterns do not match. The patterns still read the text, so a use of the
+// code that they find stays found.
+
+import { loadTypeScriptParser } from "./conformance-rules.mjs";
+
+// Calls that run a text they are given: `eval`, the function constructors, a timer that is given a
+// text, the calls of the module `vm` that take code, and what makes a worker from a text.
+const TEXT_RUNNERS = [
+  "eval", "Function", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "setTimeout", "setInterval",
+  "runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule", "_compile",
+  "Worker", "SharedWorker", "Blob",
+];
+
+// A command in which node runs a text, and the word of a list of arguments that does it.
+const NODE_RUNS_TEXT_RE = /(?:^|[\s/\\"'])node(?:js)?(?:\.exe)?["']?\s(?:[^\n]*\s)?(?:-e|-p|-pe|--eval|--print)(?![\w-])/;
+const RUN_WORD_RE = /^(?:-e|-p|-pe|--eval|--print)$|^--(?:eval|print)=/;
+
+// A pattern can end in a text in quotes only right after one of these.
+const MODULE_ANCHOR_RE = /(?:from|import|(?:require|import)\()$/;
+
+const RELATIVE_RE = /^\.\.?\//;
+
+function scriptKind(ts, rel) {
+  const ending = rel.slice(rel.lastIndexOf(".") + 1).toLowerCase();
+  if (ending === "tsx") return ts.ScriptKind.TSX;
+  if (ending === "jsx") return ts.ScriptKind.JSX;
+  if (ending === "js" || ending === "mjs" || ending === "cjs") return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
+}
+
+/** `node` without the brackets, types and commas around it: `(0, x)`, `x as T`, `x!`. */
+function unwrapped(ts, node) {
+  let inner = node;
+  for (;;) {
+    if (ts.isParenthesizedExpression(inner) || ts.isAsExpression(inner) || ts.isSatisfiesExpression(inner) || ts.isNonNullExpression(inner) || ts.isTypeAssertionExpression(inner)) inner = inner.expression;
+    else if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.CommaToken) inner = inner.right;
+    else return inner;
+  }
+}
+
+/** The last name of what is called or read: `f`, `a.f`, `a?.f`, `a["f"]`, `this.#f` (without `#`). */
+function lastName(ts, node) {
+  const inner = unwrapped(ts, node);
+  if (ts.isIdentifier(inner)) return inner.text;
+  if (ts.isPropertyAccessExpression(inner)) return inner.name.text.replace(/^#/, "");
+  if (ts.isElementAccessExpression(inner) && ts.isStringLiteralLike(inner.argumentExpression)) return inner.argumentExpression.text;
+  return null;
+}
+
+/** A text of the code: a string, a piece of a template, a pattern, or the text between tags. */
+const isText = (ts, node) =>
+  ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) || ts.isRegularExpressionLiteral(node) || ts.isJsxText(node);
+
+/** A template with values, or texts joined with `+`. */
+const isJoined = (ts, node) => ts.isTemplateExpression(node) || (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken);
+
+/** Visits `roots` and every node below them. It keeps a stack of its own: a long chain of calls is deeper than the call stack. */
+function walk(ts, roots, visit) {
+  const open = [...roots].reverse();
+  while (open.length > 0) {
+    const node = open.pop();
+    if (visit(node) === false) continue;
+    const children = [];
+    ts.forEachChild(node, (child) => void children.push(child));
+    while (children.length > 0) open.push(children.pop());
+  }
+}
+
+/** Every text below `roots`, without going into a function or a class: what stands there is code of its own. */
+function textsBelow(ts, roots) {
+  const texts = [];
+  walk(ts, roots, (node) => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
+    if (isText(ts, node)) texts.push(node);
+    return true;
+  });
+  return texts;
+}
+
+/** The place of what stands inside the delimiters of a text. */
+function inside(ts, sf, node) {
+  if (ts.isJsxText(node)) return [node.pos, node.end];
+  const start = node.getStart(sf);
+  if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node)) return [start + 1, node.end - 2];
+  if (ts.isRegularExpressionLiteral(node)) return [start + 1, start + node.text.lastIndexOf("/")];
+  return [start + 1, node.end - 1];
+}
+
+function followsModuleWord(code, quote) {
+  let at = quote;
+  while (at > 0 && /\s/.test(code[at - 1])) at -= 1;
+  return MODULE_ANCHOR_RE.test(code.slice(Math.max(0, at - 8), at));
+}
+
+/** `code` with the places `spans` made blank; the ends of lines stay. */
+function blanked(code, spans) {
+  let out = "";
+  let at = 0;
+  for (const [start, end] of [...spans].sort((a, b) => a[0] - b[0])) {
+    out += code.slice(at, start) + code.slice(start, end).replace(/[^\r\n]/g, " ");
+    at = end;
+  }
+  return out + code.slice(at);
+}
+
+/** The names that `import … from "./…"` binds, without those of types, each with its module name. */
+function relativeImports(ts, sf) {
+  const bound = new Map();
+  for (const statement of sf.statements) {
+    if (!ts.isImportDeclaration(statement) || !RELATIVE_RE.test(statement.moduleSpecifier.text ?? "")) continue;
+    const clause = statement.importClause;
+    if (!clause || clause.isTypeOnly) continue;
+    const named = clause.namedBindings;
+    const names = [clause.name, ...(!named ? [] : ts.isNamespaceImport(named) ? [named.name] : named.elements.filter((e) => !e.isTypeOnly).map((e) => e.name))];
+    for (const name of names) if (name) bound.set(name.text, statement.moduleSpecifier.text);
+  }
+  return bound;
+}
+
+/** The names that run a text in this file: the list, and another name an import of `vm` gives one of them. */
+function textRunners(ts, sf) {
+  const runners = new Set(TEXT_RUNNERS);
+  for (const statement of sf.statements) {
+    if (!ts.isImportDeclaration(statement) || !/^(?:node:)?vm$/.test(statement.moduleSpecifier.text ?? "")) continue;
+    const named = statement.importClause?.namedBindings;
+    if (!named || ts.isNamespaceImport(named)) continue;
+    for (const element of named.elements) if (runners.has(element.propertyName?.text)) runners.add(element.name.text);
+  }
+  return runners;
+}
+
+function readTree(ts, sf, code) {
+  const modules = [];
+  const ports = [];
+  const reexports = [];
+  const shown = [];
+  const run = new Set();
+  const runners = textRunners(ts, sf);
+  const imported = relativeImports(ts, sf);
+  let env = false;
+
+  const moduleName = (node) => {
+    if (!node) return;
+    const inner = unwrapped(ts, node);
+    if (ts.isStringLiteralLike(inner)) modules.push(inner.text);
+  };
+  const keepRun = (roots) => {
+    for (const text of textsBelow(ts, roots)) run.add(text);
+  };
+  const isRunWord = (node) => ts.isStringLiteralLike(node) && RUN_WORD_RE.test(node.text);
+  // `export … from "./…"`, and `export` of a name that an import of a relative file bound.
+  const reexport = (from) => {
+    if (from !== undefined && RELATIVE_RE.test(from)) reexports.push(from);
+  };
+
+  walk(ts, [sf], (node) => {
+    if (ts.isImportDeclaration(node)) moduleName(node.moduleSpecifier);
+    else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) moduleName(node.moduleReference.expression);
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) moduleName(node.argument.literal);
+    else if (ts.isExportDeclaration(node)) {
+      moduleName(node.moduleSpecifier);
+      const named = node.exportClause && ts.isNamedExports(node.exportClause) ? node.exportClause.elements : null;
+      const onlyTypes = node.isTypeOnly || (named !== null && named.length > 0 && named.every((e) => e.isTypeOnly));
+      if (!onlyTypes) {
+        if (node.moduleSpecifier) reexport(node.moduleSpecifier.text);
+        else for (const e of named ?? []) if (!e.isTypeOnly) reexport(imported.get((e.propertyName ?? e.name).text));
+      }
+    } else if (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)) reexport(imported.get(node.expression.text));
+    else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const args = node.arguments ?? [];
+      const isImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const name = isImport ? "import" : lastName(ts, node.expression);
+      if (ts.isCallExpression(node) && (name === "require" || name === "import")) moduleName(args[0]);
+      // `eval.call(…)` and `Function.apply(…)` run a text too.
+      const called = unwrapped(ts, node.expression);
+      const runner = (name === "call" || name === "apply") && ts.isPropertyAccessExpression(called) ? lastName(ts, called.expression) : name;
+      if (runners.has(runner) || args.some(isRunWord)) keepRun(args);
+    } else if (ts.isArrayLiteralExpression(node)) {
+      if (node.elements.some(isRunWord)) keepRun(node.elements);
+    } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name)) {
+      const of = lastName(ts, node.expression);
+      if (of === "ctx") ports.push(node.name.text);
+      if (of === "process" && node.name.text === "env") env = true;
+    }
+    if (isJoined(ts, node) && !isJoined(ts, node.parent) && textsBelow(ts, [node]).some((t) => NODE_RUNS_TEXT_RE.test(t.text))) keepRun([node]);
+    if (isText(ts, node)) {
+      const [start, end] = inside(ts, sf, node);
+      const stays =
+        run.has(node) ||
+        (ts.isStringLiteralLike(node) && NODE_RUNS_TEXT_RE.test(node.text)) ||
+        (ts.isStringLiteral(node) && followsModuleWord(code, start - 1));
+      if (!stays) shown.push([start, end]);
+    }
+    return true;
+  });
+
+  return { text: blanked(code, shown), modules, ports, env, reexports };
+}
+
+/**
+ * The reading of the file `rel`, whose text without comments is `code`:
+ *   text       `code` with the inside of every text that is only shown made blank;
+ *   modules    the module names of `import`, `export … from`, `require(…)` and `import(…)`;
+ *   ports      the names read as `ctx.<name>`;
+ *   env        whether the environment of the process is read;
+ *   reexports  the relative module names the file exports from.
+ * A file that the parser cannot read is read as its text: `text` is `code`, the lists are empty and
+ * `reexports` is null. So is every file in a run without the parser package, which a connector's own
+ * run may be.
+ */
+export function readSource(rel, code) {
+  let ts = null;
+  let sf = null;
+  try {
+    ts = loadTypeScriptParser();
+    sf = ts.createSourceFile(rel, code, ts.ScriptTarget.Latest, true, scriptKind(ts, rel));
+  } catch {
+    // No parser package, or a file nested so deep that the parser runs out of stack.
+  }
+  if (sf === null || (sf.parseDiagnostics ?? []).length > 0) return { text: code, modules: [], ports: [], env: false, reexports: null };
+  return readTree(ts, sf, code);
+}
