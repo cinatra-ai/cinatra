@@ -62,16 +62,17 @@ describe("buildRecommendationCandidatesForAgent", () => {
     const ids = ["@x/guide:a", "@x/guide:b"];
     readSkillMatchesByAgent.mockResolvedValue([]);
     listInstalledSkills.mockResolvedValue(ids.map(id => ({ id, name: id, content: "", description: "" })));
+    const installation = { status: "active", organizationId: "A", ownerLevel: "organization", ownerId: "A", has_entries: true };
     entries.mockResolvedValueOnce([{ rows: [
-      { idx: 1, own_live: true, own: null },
-      { idx: 2, own_live: true, own: { id: ids[1] } },
+      { idx: 1, ...installation, payload: null },
+      { idx: 2, ...installation, payload: { id: ids[1] } },
     ] }]);
     const input = { agentId: "@x/agent", intent: {}, restrictToSkillIds: ids };
     const candidates = await buildRecommendationCandidatesForAgent({ ...input, runOrgId: "A" });
     expect(candidates.map(c => c.skillId)).toEqual([ids[1]]);
     expect((await buildRecommendationCandidatesForAgent(input)).map(c => c.skillId)).toEqual(ids);
     expect(entries).toHaveBeenCalledTimes(1);
-    expect(entries.mock.calls[0][0].queries[0].values[3]).toBe("A");
+    expect(entries.mock.calls[0][0].queries[0].values[1]).toEqual(ids);
   });
 
   it("without restrictToSkillIds, candidates are the matched catalog skills; pinned to the active revision, base score carried", async () => {

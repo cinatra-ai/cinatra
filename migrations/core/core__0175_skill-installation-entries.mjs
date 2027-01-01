@@ -1,11 +1,11 @@
 export function up(pgm) {
   pgm.sql(`CREATE TABLE IF NOT EXISTS skill_installation_entries (
-  package_id text NOT NULL,
-  organization_id text,
+  install_id text NOT NULL REFERENCES installed_extension(id) ON DELETE CASCADE,
   skill_id text NOT NULL,
   payload jsonb NOT NULL,
-  UNIQUE NULLS NOT DISTINCT (package_id, organization_id, skill_id)
+  PRIMARY KEY (install_id, skill_id)
 )`);
+  pgm.sql("CREATE INDEX IF NOT EXISTS skill_installation_entries_skill_id_idx ON skill_installation_entries (skill_id)");
 }
 
 export function down(pgm) {

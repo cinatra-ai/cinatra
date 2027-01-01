@@ -74,6 +74,7 @@ const {
   ),
 }));
 
+const workspaceInstallation = { status: "active", organizationId: null, ownerLevel: "workspace", ownerId: null, has_entries: true };
 const entryQuery = vi.hoisted(() => vi.fn(async () => [{ rows: [] as unknown[] }]));
 vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: entryQuery }));
 vi.mock("@/lib/database", async (importOriginal) => ({
@@ -222,7 +223,7 @@ describe("declared-edge skill mount (cinatra#2090 S3)", () => {
     mountVendors(["cinatra-ai"]);
     existOnly([PROVIDER_BUNDLE]);
     resolveDeclaredSkillEdgeMock.mockResolvedValue(PROVIDER_EDGE);
-    entryQuery.mockResolvedValueOnce([{ rows: [{ idx: 1, workspace: null }] }]);
+    entryQuery.mockResolvedValueOnce([{ rows: [{ idx: 1, ...workspaceInstallation, payload: null }] }]);
     const response = await post({ agent_id: "web-research-agent" });
     expect(response.status).toBe(422);
     expect((await response.json()).error).toContain("is not installed for this organization.");
@@ -233,7 +234,7 @@ describe("declared-edge skill mount (cinatra#2090 S3)", () => {
     mountVendors(["cinatra-ai"]);
     existOnly([PROVIDER_BUNDLE, sourcePath]);
     resolveDeclaredSkillEdgeMock.mockResolvedValue(PROVIDER_EDGE);
-    entryQuery.mockResolvedValueOnce([{ rows: [{ idx: 1, has_null_entries: true, workspace: { sourcePath }, workspace_live: true }] }]);
+    entryQuery.mockResolvedValueOnce([{ rows: [{ idx: 1, ...workspaceInstallation, payload: { sourcePath } }] }]);
     expect((await post({ agent_id: "web-research-agent" })).status).toBe(200);
     expect(createLocalSkillShellToolMock.mock.calls[0]?.[0]?.mountedSkills?.[0]?.sourcePath).toBe(sourcePath);
     expect(registerExtensionSkillMock).not.toHaveBeenCalled();

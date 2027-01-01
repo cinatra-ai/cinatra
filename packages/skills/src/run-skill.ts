@@ -32,29 +32,58 @@ export function isSkillNotInstalled(error: unknown): error is SkillNotInstalledE
   return error instanceof Error && "code" in error && error.code === "SKILL_NOT_INSTALLED";
 }
 
-type Entries = {
-  workspace: PersistedSkill | null;
-  own: PersistedSkill | null;
-  workspace_live: boolean;
-  platform_live: boolean;
-  own_live: boolean;
-  has_null_entries: boolean;
+type InstallRow = {
+  id: string;
+  status: string;
+  organizationId: string | null;
+  ownerLevel: string;
+  ownerId: string | null;
+  isDefault: boolean;
+  source: { type?: string } | null;
+  has_entries: boolean;
+  payload: PersistedSkill | null;
+  shared_from_installation: boolean;
 };
 
-// Null selects the shared row. Undefined means the required entry is missing.
-function selectEntry(orgId: string | null, entries: Entries | null) {
-  if (!entries) return null;
-  const instance = entries.has_null_entries ? entries.workspace ?? undefined : null;
-  if (entries.workspace_live) return instance;
-  if (orgId && entries.own_live) return entries.own ?? undefined;
-  if (entries.platform_live) return instance;
-  return (orgId ? entries.own : null) ?? entries.workspace ?? undefined;
+type Pickers = Pick<
+  typeof import("@/lib/extension-install-anchor"),
+  "pickSingleActiveRow" | "pickSingleWorkspaceAnchoredActiveRow"
+>;
+
+/** The installation that applies to an organization, by the order of every run-time reader:
+ * the live workspace installation, then the organization's own, then the shipped record. */
+export function applicableInstallation<T extends Omit<InstallRow, "has_entries" | "payload" | "shared_from_installation">>(
+  rows: readonly T[], orgId: string | null, pickers: Pickers,
+) {
+  return pickers.pickSingleWorkspaceAnchoredActiveRow(rows)
+    ?? (orgId ? pickers.pickSingleActiveRow(rows, orgId) : null)
+    ?? pickers.pickSingleActiveRow(rows, null);
 }
 
-export function chooseRunSkill(name: string, orgId: string | null, entries: Entries | null) {
-  const skill = selectEntry(orgId, entries);
-  if (skill === undefined) throw new SkillNotInstalledError(name);
-  return skill;
+/** The installation whose skill a person would edit, and whether that person administers it. */
+export async function installationToEdit(
+  skill: SkillKey,
+  actor: { orgId: string | null; orgRole?: "org_owner" | "org_admin" | "member"; platformRole?: string },
+) {
+  const rows = (await readInstallations([skill])).get(skill) ?? [];
+  const pickers = await import("@/lib/extension-install-anchor");
+  const installation = applicableInstallation(rows, actor.orgId, pickers);
+  const { actorHasWriteStandingOverRow } = await import("@cinatra-ai/extensions/lifecycle-target-resolver");
+  return {
+    installation,
+    entry: selectEntry(rows, actor.orgId, pickers),
+    administers: !installation || actorHasWriteStandingOverRow(actor as never, installation.organizationId),
+  };
+}
+
+/** Null selects the shared row. Undefined means that the skill is not installed here. */
+export function selectEntry(rows: readonly InstallRow[], orgId: string | null, pickers: Pickers) {
+  const row = applicableInstallation(rows, orgId, pickers);
+  if (row?.payload) return row.payload;
+  if (row ? row.has_entries : rows.some(r => r.has_entries)) return undefined;
+  // The shared row holds the text of an installation, and not of this one.
+  if (row?.shared_from_installation) return undefined;
+  return null;
 }
 
 export function overlayRunSkill<T extends SkillKey>(shared: T, entry: PersistedSkill) {
@@ -70,29 +99,36 @@ function packageFor(skill: SkillKey) {
   const prefix = skill.id.slice(0, separator);
   // A bundled registration can also carry a scoped package's stable id.
   if (skill.packageId && !skill.packageId.startsWith("verdaccio:") && !prefix.startsWith("@")) return null;
-  return skill.packageId?.startsWith("verdaccio:") ? skill.packageId : `verdaccio:${prefix}`;
+  return skill.packageId?.startsWith("verdaccio:") ? skill.packageId.slice("verdaccio:".length) : prefix;
 }
 
 export async function missingRunSkillIds(skills: SkillKey[], orgId: string | null) {
-  const missing = new Set<string>();
-  for (const [skill, entries] of await readEntries(skills, orgId)) {
-    if (selectEntry(orgId, entries) === undefined) missing.add(skill.id);
-  }
-  return missing;
+  const entries = await readEntries(skills, orgId);
+  return new Set(skills.filter(skill => entries.get(skill) === undefined).map(skill => skill.id));
 }
 
 // Null means the run uses the shared catalog.
 export async function runSkillEntry(skill: SkillKey, actorOrgId?: string | null) {
-  const orgId = runSkillOrganization(actorOrgId);
-  const rows = await readEntries([skill], orgId);
-  return chooseRunSkill(skill.name ?? skill.id, orgId, rows.get(skill) ?? null);
+  const entry = (await readEntries([skill], runSkillOrganization(actorOrgId))).get(skill);
+  if (entry === undefined) throw new SkillNotInstalledError(skill.name ?? skill.id);
+  return entry;
 }
 
 async function readEntries(skills: SkillKey[], orgId: string | null) {
-  const rows = new Map<SkillKey, Entries>();
+  const entries = new Map<SkillKey, PersistedSkill | null | undefined>();
+  const rows = await readInstallations(skills);
+  if (!rows.size) return new Map(skills.map(skill => [skill, null]));
+  const pickers = await import("@/lib/extension-install-anchor");
+  for (const skill of skills) entries.set(skill, selectEntry(rows.get(skill) ?? [], orgId, pickers));
+  return entries;
+}
+
+/** Every installation of each skill's package, with its entry for the skill. */
+export async function readInstallations(skills: SkillKey[]) {
+  const rows = new Map<SkillKey, InstallRow[]>();
   const requested = skills.flatMap(skill => {
-    const packageId = packageFor(skill);
-    return packageId ? [{ skill, packageId }] : [];
+    const packageName = packageFor(skill);
+    return packageName ? [{ skill, packageName }] : [];
   });
   if (!requested.length) return rows;
   const { getPostgresConnectionString, postgresSchema } = await import("@/lib/postgres-config");
@@ -101,34 +137,20 @@ async function readEntries(skills: SkillKey[], orgId: string | null) {
   const [result] = await runPostgresQueriesAsync({
     connectionString: getPostgresConnectionString(),
     queries: [{
-      text: `SELECT r.idx, w.payload AS workspace, o.payload AS own,
-        EXISTS (SELECT FROM ${schema}.skill_installation_entries e
-          WHERE e.package_id = r.package_id AND e.organization_id IS NULL) AS has_null_entries,
-        live.*
-      FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY
-        AS r(package_id, package_name, skill_id, idx)
-      LEFT JOIN ${schema}.skill_installation_entries w ON w.package_id = r.package_id
-        AND w.skill_id = r.skill_id AND w.organization_id IS NULL
-      LEFT JOIN ${schema}.skill_installation_entries o ON o.package_id = r.package_id
-        AND o.skill_id = r.skill_id AND o.organization_id = $4
-      CROSS JOIN LATERAL (
-        SELECT bool_or(organization_id IS NULL AND owner_level = 'workspace') AS workspace_live,
-          bool_or(organization_id IS NULL AND owner_level = 'platform') AS platform_live,
-          bool_or(organization_id = $4) AS own_live
-        FROM ${schema}.installed_extension
-        WHERE package_name = r.package_name AND status IN ('active', 'locked')
-      ) live
-      WHERE EXISTS (SELECT FROM ${schema}.skill_installation_entries e WHERE e.package_id = r.package_id)`,
-      values: [
-        requested.map(r => r.packageId),
-        requested.map(r => r.packageId.slice("verdaccio:".length)),
-        requested.map(r => r.skill.id),
-        orgId,
-      ],
+      text: `SELECT r.idx, i.id, i.status, i.organization_id AS "organizationId", i.owner_level AS "ownerLevel",
+        i.owner_id AS "ownerId", i.is_default AS "isDefault", i.source, e.payload,
+        EXISTS (SELECT FROM ${schema}.skill_installation_entries any_entry WHERE any_entry.install_id = i.id) AS has_entries,
+        EXISTS (SELECT FROM ${schema}.skills s WHERE s.id = r.skill_id
+          AND s.payload::jsonb->>'packageId' = 'verdaccio:' || r.package_name) AS shared_from_installation
+      FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS r(package_name, skill_id, idx)
+      JOIN ${schema}.installed_extension i ON i.package_name = r.package_name
+      LEFT JOIN ${schema}.skill_installation_entries e ON e.install_id = i.id AND e.skill_id = r.skill_id`,
+      values: [requested.map(r => r.packageName), requested.map(r => r.skill.id)],
     }],
   });
   for (const row of result.rows) {
-    rows.set(requested[Number(row.idx) - 1].skill, row as Entries);
+    const { skill } = requested[Number(row.idx) - 1];
+    rows.set(skill, [...(rows.get(skill) ?? []), row as InstallRow]);
   }
   return rows;
 }
@@ -149,23 +171,26 @@ export async function installedSkillAtPath(sourcePath: string) {
 }
 
 export type InstallationChange = {
-  packageId: string;
-  orgId: string | null;
+  installId: string;
   skills: readonly { id: string }[];
-} | { packageId: string; remove: true };
+} | { removePackage: string };
 
 export function installationQueries(schema: string, change?: InstallationChange) {
   if (!change) return [];
-  const table = `"${schema.replaceAll('"', '""')}"."skill_installation_entries"`;
-  if ("remove" in change) {
-    return [{ text: `DELETE FROM ${table} WHERE package_id = $1`, values: [change.packageId] }];
+  const namespace = `"${schema.replaceAll('"', '""')}"`;
+  const table = `${namespace}."skill_installation_entries"`;
+  if ("removePackage" in change) {
+    return [{
+      text: `DELETE FROM ${table} WHERE install_id IN
+        (SELECT id FROM ${namespace}."installed_extension" WHERE package_name = $1)`,
+      values: [change.removePackage],
+    }];
   }
-  const scope = [change.packageId, change.orgId];
   return [
-    { text: `DELETE FROM ${table} WHERE package_id = $1 AND organization_id IS NOT DISTINCT FROM $2`, values: scope },
+    { text: `DELETE FROM ${table} WHERE install_id = $1`, values: [change.installId] },
     ...change.skills.map(skill => ({
-      text: `INSERT INTO ${table} (package_id, organization_id, skill_id, payload) VALUES ($1,$2,$3,$4)`,
-      values: [...scope, skill.id, JSON.stringify(skill)],
+      text: `INSERT INTO ${table} (install_id, skill_id, payload) VALUES ($1,$2,$3)`,
+      values: [change.installId, skill.id, JSON.stringify(skill)],
     })),
   ];
 }
@@ -176,7 +201,7 @@ export function pruneCatalog(schema: string, table: "skills" | "skill_packages",
   return {
     text: `DELETE FROM ${namespace}."${table}" c WHERE c.id <> ALL($1::text[])
       AND NOT EXISTS (SELECT FROM ${namespace}."skill_installation_entries" e
-        WHERE e.${table === "skills" ? "skill_id" : "package_id"} = c.id)`,
+        WHERE ${table === "skills" ? "e.skill_id" : "e.payload->>'packageId'"} = c.id)`,
     values: [ids],
   };
 }

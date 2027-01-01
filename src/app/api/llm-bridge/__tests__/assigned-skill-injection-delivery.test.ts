@@ -432,7 +432,9 @@ describe("an assigned skill REACHES THE MODEL on all three run shapes (AC 1)", (
     }
     runResolvedSkillAwareDeterministicLlmTaskMock.mockImplementationOnce(async () => {
       expect(deliveredCatalogIds()).toContain(id);
-      entryQuery.mockResolvedValueOnce([{ rows: [{ idx: 1, own_live: true, own: null }] }]);
+      entryQuery.mockResolvedValueOnce([{ rows: [{
+        idx: 1, status: "active", organizationId: null, ownerLevel: "workspace", ownerId: null, has_entries: true, payload: null,
+      }] }]);
       await runSkill?.runSkillEntry({ id });
       return { text: "ok", artifacts: [] };
     });

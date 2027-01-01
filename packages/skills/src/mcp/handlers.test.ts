@@ -17,7 +17,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const selectEntry = vi.hoisted(() => vi.fn(async (skill: { id: string }, orgId?: string) =>
   skill.id === "p:s" ? { ...skill, content: orgId, sourcePath: "/test/SKILL.md" } : null,
 ));
-vi.mock("../run-skill", async importOriginal => ({ ...await importOriginal<typeof import("../run-skill")>(), runSkillEntry: selectEntry }));
+const readInstallationToEdit = vi.hoisted(() => vi.fn());
+vi.mock("../run-skill", async importOriginal => ({
+  ...await importOriginal<typeof import("../run-skill")>(), runSkillEntry: selectEntry, installationToEdit: readInstallationToEdit,
+}));
+const editInstalledSkill = vi.hoisted(() => vi.fn());
+vi.mock("../skill-packages", async importOriginal => ({
+  ...await importOriginal<typeof import("../skill-packages")>(), readSkillCatalogUnmovedGuard: async () => [],
+}));
+vi.mock("../installed-skill-edit", () => ({ editInstalledSkill }));
 vi.mock("server-only", () => ({}));
 
 // Mock the skills-store, personal-skills, skills-registry, github, and
@@ -366,6 +374,49 @@ describe("skills_installed_get — visibility filter", () => {
 
     expect(result).not.toBeNull();
     expect((result as { id: string }).id).toBe("sys-1");
+  });
+});
+
+describe("skills_installed_upsert — an edit changes one installation", () => {
+  async function edit(found: object) {
+    const { requireResourceAccess, actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
+    const { getInstalledSkillById, parseFrontmatter } = await import("../skills-registry");
+    const { upsertSkill } = await import("../skills-store");
+    vi.mocked(upsertSkill).mockClear();
+    editInstalledSkill.mockReset();
+    vi.mocked(getInstalledSkillById).mockResolvedValue({ id: "@x/guide:main", name: "Guide", level: "workspace", content: "shared" } as never);
+    vi.mocked(actorContextFromMcpRequest).mockResolvedValue({ principalId: "person", organizationId: "A", orgRole: "org_admin" } as never);
+    vi.mocked(requireResourceAccess).mockImplementation(() => undefined);
+    vi.mocked(parseFrontmatter).mockImplementation(body => ({ attributes: {}, body }));
+    readInstallationToEdit.mockResolvedValue(found);
+    editInstalledSkill.mockImplementation(async ({ content }) => ({ name: "Guide", content }));
+    const answer = await createSkillsPrimitiveHandlers().skills_installed_upsert({
+      input: { skillId: "@x/guide:main", content: "new" }, actor: { userId: "person", source: "ui", orgId: "A" },
+    } as never);
+    expect(readInstallationToEdit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "@x/guide:main" }), { orgId: "A", orgRole: "org_admin", platformRole: undefined },
+    );
+    expect(upsertSkill).not.toHaveBeenCalled();
+    return answer;
+  }
+
+  it("refuses a person who does not administer the installation that applies", async () => {
+    expect(await edit({ installation: { id: "workspace" }, entry: { name: "Guide" }, administers: false }))
+      .toEqual({ error: "Access denied. You do not have permission to update this skill." });
+    expect(editInstalledSkill).not.toHaveBeenCalled();
+  });
+
+  it("writes the installation that applies, not the shared skill", async () => {
+    const entry = { id: "@x/guide:main", name: "Guide", content: "old" };
+    expect(await edit({ installation: { id: "own", organizationId: "A" }, entry, administers: true })).toMatchObject({ body: "new" });
+    expect(editInstalledSkill).toHaveBeenCalledWith({
+      installation: { id: "own", organizationId: "A", payload: entry }, content: "new", description: undefined,
+    });
+  });
+
+  it("says that the skill is not installed when only another organization has it", async () => {
+    expect(await edit({ installation: null, entry: undefined, administers: true }))
+      .toEqual({ error: expect.stringContaining("The skill Guide is not installed for this organization.") });
   });
 });
 

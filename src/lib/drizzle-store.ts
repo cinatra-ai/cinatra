@@ -338,7 +338,7 @@ END $$` },
     { text: `CREATE INDEX IF NOT EXISTS skills_lifecycle_state_idx ON "${schemaName.replaceAll('"', '""')}"."skills" (lifecycle_state) WHERE lifecycle_state IS NOT NULL` },
     // skill_revisions (append-only immutable history) + skill_lifecycle_audit +
     // the immutability trigger — the ADDITIVE half, in a sync leaf.
-    ...skillLifecycleSchemaQueries(schemaName), ...skillInstallationSchemaQueries(schemaName),
+    ...skillLifecycleSchemaQueries(schemaName),
     // active_revision_id → skill_revisions composite FK: the active-revision
     // pointer must reference a revision that BELONGS to this skill
     // (active_revision_id = skill_revisions.id AND skills.id = skill_revisions.skill_id).
@@ -2745,7 +2745,7 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$`,
     // above — a fresh DB is born at the post-core__0025 shape; an upgraded DB
     // converges through the leaf's guarded DO block). Lives in the same
     // pure-strings leaf module (`dependencyEdgeSchemaQueries`).
-    ...dependencyEdgeSchemaQueries(schemaName),
+    ...dependencyEdgeSchemaQueries(schemaName), ...skillInstallationSchemaQueries(schemaName),
     { text: `CREATE INDEX IF NOT EXISTS installed_extension_kind_status_idx
   ON "${schemaName.replaceAll('"', '""')}"."installed_extension" (kind, status)` },
     { text: `CREATE INDEX IF NOT EXISTS installed_extension_package_name_idx

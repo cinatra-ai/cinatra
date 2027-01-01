@@ -1921,7 +1921,8 @@ export async function upsertRepositoryBackedSkillPackage(input: {
    * owner/repo road) does not pass it and is unchanged.
    */
   extensionRegistered?: boolean;
-  installationOrgId?: string | null;
+  /** The installation these skills belong to. Every other installation keeps its own. */
+  installId?: string;
 }) {
   const existingCatalog = await readSkillsCatalog();
 
@@ -2038,17 +2039,20 @@ export async function upsertRepositoryBackedSkillPackage(input: {
     };
   });
 
+  // A skill that comes with the application keeps its text for everyone without an installation.
+  const shipped = new Set(existingCatalog.skills
+    .filter((entry) => entry.packageId !== input.packageId && isExtensionRegisteredSkill(entry))
+    .map((entry) => entry.id));
+
   replaceSkillCatalogInDatabase({
-    installation: input.installationOrgId === undefined ? undefined : {
-      packageId: input.packageId, orgId: input.installationOrgId, skills: scannedSkills,
-    },
+    installation: input.installId ? { installId: input.installId, skills: scannedSkills } : undefined,
     skillPackages: sortCatalog([
       ...existingCatalog.skillPackages.filter((entry) => entry.id !== input.packageId),
       packageRecord,
     ]),
     skills: sortCatalog([
       ...existingCatalog.skills.filter((entry) => entry.packageId !== input.packageId),
-      ...scannedSkills,
+      ...scannedSkills.filter((entry) => !shipped.has(entry.id)),
     ]),
   });
 
@@ -2305,7 +2309,9 @@ export async function uninstallSkillPackage(packageId: string) {
     await deleteExtensionPermissions("skill_package", packageId);
 
     replaceSkillCatalogInDatabase({
-      installation: { packageId, remove: true },
+      installation: packageId.startsWith("verdaccio:")
+        ? { removePackage: packageId.slice("verdaccio:".length) }
+        : undefined,
       skillPackages: existingCatalog.skillPackages.filter((p) => p.id !== packageId),
       skills: existingCatalog.skills.filter((s) => s.packageId !== packageId),
     });

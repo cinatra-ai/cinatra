@@ -623,13 +623,16 @@ export function skillMatchRunContextDdl(schemaName: string): Array<{ text: strin
   ];
 }
 
+/** The skills of each installation of a package (cinatra#7281). Runs after `installed_extension` exists. */
 export function skillInstallationSchemaQueries(schemaName: string) {
-  const installationSchema = schemaName.replaceAll('"', '""');
-  return [{ text: `CREATE TABLE IF NOT EXISTS "${installationSchema}"."skill_installation_entries" (
-  package_id text NOT NULL,
-  organization_id text,
+  const q = schemaName.replaceAll('"', '""');
+  return [
+    { text: `CREATE TABLE IF NOT EXISTS "${q}"."skill_installation_entries" (
+  install_id text NOT NULL REFERENCES "${q}"."installed_extension"(id) ON DELETE CASCADE,
   skill_id text NOT NULL,
   payload jsonb NOT NULL,
-  UNIQUE NULLS NOT DISTINCT (package_id, organization_id, skill_id)
-)` }];
+  PRIMARY KEY (install_id, skill_id)
+)` },
+    { text: `CREATE INDEX IF NOT EXISTS skill_installation_entries_skill_id_idx ON "${q}"."skill_installation_entries" (skill_id)` },
+  ];
 }

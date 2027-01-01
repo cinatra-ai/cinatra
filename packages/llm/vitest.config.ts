@@ -17,6 +17,7 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: "@cinatra-ai/skills/run-skill", replacement: path.join(root, "packages/skills/src/run-skill.ts") },
+      { find: /^@cinatra-ai\/extensions\/(.+)$/, replacement: path.join(root, "packages/extensions/src") + "/$1.ts" },
       { find: "server-only", replacement: serverOnlyStub },
       { find: /^@\/(.+)$/, replacement: path.join(root, "src") + "/$1" },
       // tools/skills.ts imports @cinatra-ai/skills/mcp-client

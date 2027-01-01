@@ -34,6 +34,7 @@ import {
   type PersistedSkill,
   type PersistedSkillPackage,
 } from "./skills-store";
+import { removeEditedSkillFiles } from "./installed-skill-edit";
 import { verdaccioSkillPackageId as buildVerdaccioId } from "./skill-package-source";
 
 // Re-export the pure-fn id builder so callers that already import this
@@ -98,6 +99,10 @@ export async function installSkillPackageFromVerdaccio(
     );
   }
 
+  if (!payload.installId) {
+    throw new Error(`installSkillPackageFromVerdaccio: ${input.packageName} has no installation record.`);
+  }
+
   const manifestPath = path.join(payload.storeDir, "package.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
     name?: string;
@@ -126,7 +131,7 @@ export async function installSkillPackageFromVerdaccio(
   // packageId omits version; the installed version is captured inside the
   // persisted payload.
   const packageId = verdaccioSkillPackageId(input.packageName);
-  return await upsertRepositoryBackedSkillPackage({
+  const installed = await upsertRepositoryBackedSkillPackage({
     packageId,
     // Keep the row identifier separate from the catalog skill ID prefix.
     // Lifecycle dispatch uses `verdaccio:<packageName>`, while consumers
@@ -149,8 +154,10 @@ export async function installSkillPackageFromVerdaccio(
     // an agent; without it the rows come out shaped like user-authored ones and
     // the assignability predicate refuses them (cinatra#3204).
     extensionRegistered: true,
-    installationOrgId: input.orgId ?? null,
+    installId: payload.installId,
   });
+  await removeEditedSkillFiles(payload.installId);
+  return installed;
 }
 
 function slugifyForCatalog(packageName: string): string {

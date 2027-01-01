@@ -33,6 +33,11 @@ vi.mock("../skills-store", () => ({
     upsertRepositoryBackedSkillPackage(...(a as [unknown])),
 }));
 
+const removeEditedSkillFiles = vi.fn(async (_installId: string) => {});
+vi.mock("../installed-skill-edit", () => ({
+  removeEditedSkillFiles: (installId: string) => removeEditedSkillFiles(installId),
+}));
+
 import { installSkillPackageFromVerdaccio } from "../verdaccio";
 
 const tmpBase = mkdtempSync(path.join(os.tmpdir(), "cinatra-skill-store-payload-"));
@@ -62,6 +67,7 @@ describe("installSkillPackageFromVerdaccio (unified store payload)", () => {
       cinatra: { kind: "skill" },
     });
     resolveFinalizedStorePayload.mockResolvedValue({
+      installId: "install-1",
       storeDir,
       digest: "a".repeat(128),
       version: "1.2.0",
@@ -85,11 +91,13 @@ describe("installSkillPackageFromVerdaccio (unified store payload)", () => {
       expect.objectContaining({
         packageId: "verdaccio:@acme/skills",
         catalogSkillIdPrefix: "@acme/skills",
-        installationOrgId: "org-1",
+        installId: "install-1",
         repositoryPath: storeDir,
         license: "MIT",
       }),
     );
+    // The new version replaces what was edited in this installation.
+    expect(removeEditedSkillFiles).toHaveBeenCalledWith("install-1");
   });
 
   // cinatra#3204 — a `cinatra.kind: "skill"` package installed from the
@@ -104,6 +112,7 @@ describe("installSkillPackageFromVerdaccio (unified store payload)", () => {
       cinatra: { kind: "skill" },
     });
     resolveFinalizedStorePayload.mockResolvedValue({
+      installId: "install-1",
       storeDir,
       digest: "c".repeat(128),
       version: "1.2.0",
@@ -136,6 +145,7 @@ describe("installSkillPackageFromVerdaccio (unified store payload)", () => {
       cinatra: { kind: "skill" },
     });
     resolveFinalizedStorePayload.mockResolvedValue({
+      installId: "install-1",
       storeDir,
       digest: "b".repeat(128),
       version: "9.9.9",
@@ -154,6 +164,7 @@ describe("installSkillPackageFromVerdaccio (unified store payload)", () => {
       cinatra: { kind: "agent" },
     });
     resolveFinalizedStorePayload.mockResolvedValue({
+      installId: "install-1",
       storeDir,
       digest: "c".repeat(128),
       version: "1.0.0",

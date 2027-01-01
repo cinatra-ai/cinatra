@@ -1998,7 +1998,7 @@ class ExtensionRegistryImpl {
     //      handler never leaves a live-but-non-anchorable row.
     try {
       if (op === "update") {
-        await handler.update(ref, actor);
+        await handler.update(ref, actor, { rowOwnership: rowAnchor });
       } else {
         await handler.install(ref, actor, options);
       }

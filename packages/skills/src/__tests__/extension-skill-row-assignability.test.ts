@@ -110,7 +110,7 @@ describe("a skill EXTENSION's catalog rows are assignable", () => {
     expect(isGloballyVisibleCatalogRow(row!)).toBe(true);
   });
 
-  it.each(["org-1", null])("writes full extension rows in the catalog transaction for scope %s", async orgId => {
+  it("writes full extension rows of the installation in the catalog transaction", async () => {
     const dir = makePackageDir("upload-walk-two");
     await upsertRepositoryBackedSkillPackage({
       packageId: "verdaccio:@acme/two-skill",
@@ -119,13 +119,13 @@ describe("a skill EXTENSION's catalog rows are assignable", () => {
       slug: "acme-two-skill",
       description: "d",
       repositoryUrl: "verdaccio:@acme/two-skill@1.0.0",
-      installationOrgId: orgId,
+      installId: "install-1",
       repositoryPath: dir,
       extensionRegistered: true,
     });
 
     const write = written[written.length - 1];
-    expect(write.installation).toEqual({ packageId: "verdaccio:@acme/two-skill", orgId, skills: write.skills });
+    expect(write.installation).toEqual({ installId: "install-1", skills: write.skills });
     const row = persistedSkillRow("@acme/two-skill:upload-walk-two");
     expect(row?.isCustom).toBe(false);
     expect(row?.level).toBe("workspace");

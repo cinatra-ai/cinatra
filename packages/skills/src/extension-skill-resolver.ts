@@ -162,6 +162,8 @@ export async function registerColocatedWorkspaceSkills(input: {
   pkgDir: string;
   pkgName: string;
   pkgDirName: string;
+  /** The folder is an installed version in the package store, see the descriptor. */
+  installed?: boolean;
 }): Promise<string[]> {
   const skillsRoot = path.join(input.pkgDir, "skills");
   if (!existsSync(skillsRoot)) return [];
@@ -187,7 +189,8 @@ export async function registerColocatedWorkspaceSkills(input: {
         input.pkgDirName,
         slug,
       );
-      await registerExtensionSkill({ skillId, packageName, skillMdPath });
+      // The install wrote these skills, each installation's own. The shared row stays the shipped text.
+      if (!input.installed) await registerExtensionSkill({ skillId, packageName, skillMdPath });
       registered.push(skillId);
     } catch (err) {
       console.warn(
@@ -297,6 +300,8 @@ export type SkillExtensionDescriptor = {
   pkgDirName: string;
   /** `cinatra.kind`. */
   kind: string;
+  /** True for a version in the package store, which belongs to the installations of that version. */
+  installed?: boolean;
   /**
    * `cinatra.skillRole` — the manifest-declared role of a `kind:"skill"`
    * package (`injectable` | `matcher` | `internal`, the #2089 taxonomy).
@@ -557,7 +562,7 @@ export async function scanSkillExtensions(
   // ONE admission rule for every road a package can arrive by: dedupe by the
   // package dir's realpath (first root wins), read the manifest, keep what
   // declares a `cinatra.kind`.
-  const admit = async (pkgDir: string, pkgDirName: string): Promise<void> => {
+  const admit = async (pkgDir: string, pkgDirName: string, installed = false): Promise<void> => {
     let realPkgDir: string;
     try {
       realPkgDir = realpathSync(pkgDir);
@@ -569,7 +574,7 @@ export async function scanSkillExtensions(
     const descriptor = await readSkillExtensionDescriptor(pkgDir, pkgDirName, strict);
     if (!descriptor) return;
     seenPkgDir.add(realPkgDir);
-    out.push(descriptor);
+    out.push(installed ? { ...descriptor, installed } : descriptor);
   };
 
   for (const root of roots) {
@@ -611,7 +616,7 @@ export async function scanSkillExtensions(
   // skill the catalog is listing. Walked LAST so a package that is also present
   // in the authoring tree keeps its authoring descriptor.
   for (const entry of await listStoreInstalledSkillPackageDirs(strict)) {
-    await admit(entry.dir, entry.pkgDirName);
+    await admit(entry.dir, entry.pkgDirName, true);
   }
   return out;
 }
@@ -925,6 +930,7 @@ export function ensureInstalledSkillRegistered(
         pkgDir: ext.pkgDir,
         pkgName: ext.pkgName,
         pkgDirName: ext.pkgDirName,
+        installed: ext.installed,
       });
       // Keep the memo ONLY if the SPECIFIC requested skill registered — a
       // sibling succeeding while this one's upsert failed must NOT be cached as
@@ -1008,6 +1014,7 @@ export async function ensureInstalledSkillsRegistered(
           pkgDir: ext.pkgDir,
           pkgName: ext.pkgName,
           pkgDirName: ext.pkgDirName,
+          installed: ext.installed,
         });
         for (const id of registered) registeredAll.add(id);
       }

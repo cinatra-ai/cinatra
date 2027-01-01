@@ -3,7 +3,8 @@ import { open, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { isSkillNotInstalled, overlayRunSkill, runSkillEntry, runSkillOptions, SkillNotInstalledError } from "../run-skill";
+import { editInstalledSkill } from "../installed-skill-edit";
+import { installationToEdit, isSkillNotInstalled, overlayRunSkill, runSkillEntry, runSkillOptions, SkillNotInstalledError } from "../run-skill";
 import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
 import type { PrimitiveInvocationRequest } from "@cinatra-ai/mcp-client";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
@@ -1210,6 +1211,27 @@ export function createSkillsPrimitiveHandlers(options?: { metadataOnly?: boolean
           return { error: "Access denied. You do not have permission to update this skill." };
         }
         throw err;
+      }
+
+      // An edit changes the installation that applies to this person and no other, so
+      // this person has to administer that one. A person's own skill has no installation.
+      if (!existing.ownerUserId) {
+        const { installation, entry, administers } = await installationToEdit(existing, {
+          orgId: actorCtx.organizationId ?? null,
+          orgRole: actorCtx.orgRole,
+          platformRole: actorCtx.platformRole,
+        });
+        if (!administers) {
+          return { error: "Access denied. You do not have permission to update this skill." };
+        }
+        if (entry === undefined) return { error: new SkillNotInstalledError(existing.name).message };
+        if (entry && installation) {
+          const edited = await editInstalledSkill({
+            installation: { ...installation, payload: entry }, content, description,
+          });
+          if (!edited) return { error: `The skill "${existing.name}" changed meanwhile, so it was not saved. Open it again and repeat the edit.` };
+          return { ...overlayRunSkill(existing, edited), body: parseFrontmatter(edited.content).body.trim() };
+        }
       }
 
       // What this person is told about a skill after the check above is what this person may read then.

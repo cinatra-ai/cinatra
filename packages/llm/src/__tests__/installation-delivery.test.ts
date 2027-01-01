@@ -10,9 +10,12 @@ import { setAnthropicSkillSyncMap, resetAnthropicSkillSyncMap } from "../tools/a
 
 vi.mock("@/lib/postgres-config", () => ({ postgresSchema: "example", getPostgresConnectionString: () => "" }));
 vi.mock("@/lib/postgres-async", () => ({
-  runPostgresQueriesAsync: async ({ queries }: { queries: { values: string[] }[] }) => {
-    const org = queries[0].values[3];
-    return [{ rows: [{ idx: 1, own: org === "A" || org === "B" ? row(org) : org === "no-file" ? { ...row("A"), sourcePath: undefined } : null, own_live: true }] }];
+  runPostgresQueriesAsync: async ({ queries }: { queries: { values: string[][] }[] }) => {
+    expect(queries[0].values[1]).toEqual([id]);
+    return [{ rows: ["A", "B", "no-file"].map(org => ({
+      idx: 1, status: "active", organizationId: org, ownerLevel: "organization", ownerId: org, has_entries: true,
+      payload: org === "no-file" ? { ...row("A"), sourcePath: undefined } : row(org),
+    })) }];
   },
 }));
 vi.mock("@/lib/postgres-schema-init", () => ({}));

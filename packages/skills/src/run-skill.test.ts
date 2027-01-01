@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { PersistedSkill } from "./skills-store";
+import * as pickers from "@/lib/extension-install-anchor";
 
 // Loaded in a hook so that a tree without the module fails by an assertion.
 let loaded: typeof import("./run-skill") | null = null;
@@ -8,15 +9,62 @@ beforeAll(async () => {
   loaded = await import(/* @vite-ignore */ specifier).catch(() => null);
 });
 function runSkill(): typeof import("./run-skill") {
-  expect(loaded?.chooseRunSkill, "the run-skill module").toBeTypeOf("function");
+  expect(loaded?.selectEntry, "the run-skill module").toBeTypeOf("function");
   return loaded!;
 }
 
-const own = { content: "mine" } as PersistedSkill;
-const workspace = { content: "workspace" } as PersistedSkill;
-const entries = { own, workspace, has_null_entries: true, platform_live: false, workspace_live: false, own_live: false };
+function row(level: "organization" | "workspace" | "platform", organizationId: string | null, text: string | null, more = {}) {
+  return {
+    id: `${level}-${organizationId}`,
+    status: "active",
+    organizationId,
+    ownerLevel: level,
+    ownerId: organizationId ?? "__platform__",
+    isDefault: true,
+    source: { type: level === "platform" ? "bundled" : "verdaccio" },
+    has_entries: text !== null,
+    payload: text === null ? null : { content: text } as PersistedSkill,
+    shared_from_installation: false,
+    ...more,
+  };
+}
+const shipped = row("platform", null, null);
+const A = row("organization", "A", "text of A");
+const B = row("organization", "B", "text of B");
+const workspace = row("workspace", null, "text of the workspace");
 
-describe("run skill selection", () => {
+describe("the installation a run reads", () => {
+  // red-first-expect: the run-skill module
+  it("gives each organization its own installation", () => {
+    const { selectEntry } = runSkill();
+    expect(selectEntry([A, B, shipped], "A", pickers)?.content).toBe("text of A");
+    expect(selectEntry([A, B, shipped], "B", pickers)?.content).toBe("text of B");
+  });
+
+  // red-first-expect: the run-skill module
+  it("gives the workspace installation to everyone, also beside a locked one of an organization", () => {
+    const { selectEntry } = runSkill();
+    const rows = [{ ...A, status: "locked" }, workspace, shipped];
+    for (const org of ["A", "B", null]) expect(selectEntry(rows, org, pickers)?.content).toBe("text of the workspace");
+  });
+
+  // red-first-expect: the run-skill module
+  it("gives the shipped text to an organization without an installation", () => {
+    const { selectEntry } = runSkill();
+    expect(selectEntry([A, shipped], "B", pickers)).toBeNull();
+    expect(selectEntry([A, shipped], null, pickers)).toBeNull();
+    expect(selectEntry([], "B", pickers)).toBeNull();
+  });
+
+  // red-first-expect: the run-skill module
+  it("gives no text of another installation", () => {
+    const { selectEntry } = runSkill();
+    expect(selectEntry([A], "B", pickers)).toBeUndefined();
+    expect(selectEntry([{ ...A, status: "archived" }], "A", pickers)).toBeUndefined();
+    expect(selectEntry([A, { ...workspace, payload: null }], "A", pickers)).toBeUndefined();
+    expect(selectEntry([A, { ...shipped, shared_from_installation: true }], "B", pickers)).toBeUndefined();
+  });
+
   // red-first-expect: the run-skill module
   it("keeps all shared metadata outside the five content fields", () => {
     const { overlayRunSkill } = runSkill();
@@ -24,59 +72,6 @@ describe("run skill selection", () => {
     const content = { name: "Guide", description: "New", sourcePath: "/new", source: null, content: "updated" };
     const entry = { ...content, id: "other", level: "system", allowAnthropicUpload: true } as PersistedSkill;
     expect(overlayRunSkill(shared, entry)).toEqual({ ...shared, ...content });
-  });
-
-  // red-first-expect: the run-skill module
-  it("prefers a live organization over platform and platform over retained entries", () => {
-    const { chooseRunSkill, SkillNotInstalledError } = runSkill();
-    const platform = { ...entries, platform_live: true };
-    expect(chooseRunSkill("Guide", "A", { ...platform, own_live: true })).toBe(own);
-    expect(chooseRunSkill("Guide", "A", platform)).toBe(workspace);
-    expect(() => chooseRunSkill("Guide", "A", { ...platform, workspace: null })).toThrow(SkillNotInstalledError);
-  });
-
-  // red-first-expect: the run-skill module
-  it.each(["workspace_live", "platform_live"])("uses shared content before a %s update", level => {
-    const { chooseRunSkill } = runSkill();
-    const live = { ...entries, [level]: true, workspace: null, has_null_entries: false };
-    expect(chooseRunSkill("Guide", "A", live)).toBeNull();
-    expect(chooseRunSkill("Guide", null, live)).toBeNull();
-  });
-
-  // red-first-expect: the run-skill module
-  it("uses the shared row until the first installation entry", () => {
-    const { chooseRunSkill } = runSkill();
-    expect(chooseRunSkill("Guide", "A", null)).toBeNull();
-  });
-
-  // red-first-expect: the run-skill module
-  it("gives a live workspace installation precedence, including a missing skill", () => {
-    const { chooseRunSkill, SkillNotInstalledError } = runSkill();
-    const live = { ...entries, workspace_live: true, own_live: true };
-    expect(chooseRunSkill("Guide", "A", live)).toBe(workspace);
-    expect(() => chooseRunSkill("Guide", "A", { ...live, workspace: null })).toThrow(SkillNotInstalledError);
-  });
-
-  // red-first-expect: the run-skill module
-  it("requires the live organization's entry when the workspace is inactive", () => {
-    const { chooseRunSkill } = runSkill();
-    const live = { ...entries, own_live: true };
-    expect(chooseRunSkill("Guide", "A", live)).toBe(own);
-    expect(() => chooseRunSkill("Guide", "A", { ...live, own: null })).toThrow("The skill Guide is not installed");
-  });
-
-  // red-first-expect: the run-skill module
-  it("prefers the organization's retained entry when neither installation is live", () => {
-    const { chooseRunSkill } = runSkill();
-    expect(chooseRunSkill("Guide", "A", entries)).toBe(own);
-    expect(chooseRunSkill("Guide", "A", { ...entries, own: null })).toBe(workspace);
-  });
-
-  // red-first-expect: the run-skill module
-  it("requires a workspace entry without an organization", () => {
-    const { chooseRunSkill, SkillNotInstalledError } = runSkill();
-    expect(chooseRunSkill("Guide", null, entries)).toBe(workspace);
-    expect(() => chooseRunSkill("Guide", null, { ...entries, workspace: null })).toThrow(SkillNotInstalledError);
   });
 
   // red-first-expect: the run-skill module

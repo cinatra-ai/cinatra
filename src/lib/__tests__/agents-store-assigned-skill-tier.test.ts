@@ -19,8 +19,10 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const query = vi.hoisted(() => vi.fn(async ({ queries }: { queries: { values: unknown[] }[] }) => {
-  const ids = queries[0].values[2] as string[];
-  return [{ rows: ids.map((_, i) => ({ idx: i + 1, own_live: true, own: null })) }];
+  const ids = queries[0].values[1] as string[];
+  return [{ rows: ids.map((_, i) => ({
+    idx: i + 1, status: "active", organizationId: null, ownerLevel: "workspace", ownerId: null, has_entries: true, payload: null,
+  })) }];
 }));
 vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: query }));
 vi.mock("server-only", () => ({}));
