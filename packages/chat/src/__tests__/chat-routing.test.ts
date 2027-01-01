@@ -8,7 +8,6 @@ import {
   countMentions,
   shouldEnterSlackModeOnSend,
   applyExternalMentionsToMessages,
-  applyHostRuntimeMentionToMessages,
   attachRoutingMentionsToMessage,
   collectNewlyTaggedIds,
   resolveDispatchPlan,
@@ -57,19 +56,21 @@ describe("mention transforms", () => {
     expect(next[1].mentionState).toBeUndefined();
   });
 
-  it("attaches the host-runtime assistant mention without mentionState", () => {
-    const m = mention({ handle: "openai" });
-    const next = applyHostRuntimeMentionToMessages([userMsg()], "u1", m);
-    expect(next[0].mentions).toEqual([m]);
-    expect(next[0].mentionState).toBeUndefined();
-  });
-
-  it("writes with the names who sent the message", () => {
+  it("writes who sent the message for an outside assistant, and not for one that answers in the chat: a later save would ask that one again once it answers from outside", () => {
     // red-first-expect: to deeply equal
     const m = mention();
-    const routed = [{ externalMentions: [m] }, { hostRuntimeMention: m }].map((names) =>
-      attachRoutingMentionsToMessage([userMsg()], "u1", { shouldCallLlm: false, askedBy: "bea", ...names })[0]);
-    expect(routed.map((message) => message.askedBy)).toEqual([{ "au-1": "bea" }, { "au-1": "bea" }]);
+    const routed = [{ externalMentions: [m] }, { hostRuntimeMention: m }, { hostRuntimeMention: m, answersForChat: "au-1" }].map((names) =>
+      attachRoutingMentionsToMessage([userMsg()], "u1", { shouldCallLlm: true, askedBy: "bea", ...names })[0]);
+    expect(routed.map((message) => [message.mentions, message.askedBy])).toEqual([[[m], { "au-1": "bea" }], [[m], undefined], [[m], undefined]]);
+  });
+
+  it("writes the outside assistants and the one that answers in the chat together", () => {
+    // red-first-expect: to deeply equal
+    const [message] = attachRoutingMentionsToMessage([userMsg()], "u1", {
+      shouldCallLlm: true, askedBy: "bea", externalMentions: [mention({ handle: "outside" })], hostRuntimeMention: mention({ handle: "inside", assistantUserId: "au-2" }),
+    });
+    expect(message.mentions?.map((m) => m.handle)).toEqual(["outside", "inside"]);
+    expect(message.askedBy).toEqual({ "au-1": "bea" });
   });
 
   it("collects only non-empty assistantUserIds", () => {
