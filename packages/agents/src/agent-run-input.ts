@@ -1,6 +1,8 @@
 import { startAtInputRefusal } from "./later-start";
 import { startKeyInputRefusal } from "./run-start-creation-preflight";
+import { statedTimeIsAhead } from "./trigger-schedule-propose";
 import { AGENT_RUN_TIMEOUT_MAX_SECONDS } from "./wayflow-url";
+import { proposedScheduleSchema, type ProposedSchedule } from "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view";
 
 /** What a caller of `agent_run` passes. */
 export type AgentRunInput = {
@@ -10,7 +12,35 @@ export type AgentRunInput = {
   timeoutSeconds?: number;
   idempotencyKey?: string;
   startAt?: string;
+  schedule?: ProposedSchedule;
 };
+
+/**
+ * The refusal of a time this caller cannot state this way (cinatra#7454), or null.
+ *
+ * A person who is present decides about their schedule: `schedule` opens the
+ * schedule step with their time, and `startAt`, which sets a schedule at once, is
+ * refused. A caller without a person has nobody who could confirm, so for it
+ * `startAt` stays and `schedule` is refused.
+ */
+export function statedTimeRefusal(
+  input: Pick<AgentRunInput, "schedule" | "startAt">,
+  personPresent: boolean,
+): { error: string } | null {
+  const { schedule, startAt } = input;
+  if (personPresent && startAt !== undefined) {
+    return { error: "A person is present, so the time goes into `schedule`, not into `startAt`. Nothing was started." };
+  }
+  if (schedule === undefined) return null;
+  if (!personPresent) {
+    return { error: "`schedule` needs a person who confirms it, and none is present. A start without a person takes `startAt`. Nothing was started." };
+  }
+  const read = proposedScheduleSchema.safeParse(schedule);
+  if (!read.success) return { error: "`schedule` is not a schedule the schedule form can show. Nothing was started." };
+  return statedTimeIsAhead(read.data)
+    ? null
+    : { error: "The time in `schedule` is over or does not exist in its timezone. Nothing was started." };
+}
 
 /**
  * Every rule of an `agent_run` input that needs no store read: the refusal, or the

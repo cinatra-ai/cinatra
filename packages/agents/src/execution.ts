@@ -41,7 +41,7 @@ import { runSkillAutosaveOnRunCompletion } from "./skill-autosave";
 import { isTriggerReleased } from "./trigger-gate";
 // cinatra#2523, cinatra#6940: the setup-success hand-off asks, under the trigger
 // claim, whether the user has already answered "When should this run?".
-import type { TriggerRecord } from "./trigger-store";
+import { readRunTriggerByRunId, type TriggerRecord } from "./trigger-store";
 import { withTriggerClaim, TriggerClaimUnavailableError } from "./trigger-claim";
 // cinatra#2484: the declared-type guard rides the resolver module — same
 // import, no extra first-party module in the locked routes' reachable graph.
@@ -49,7 +49,10 @@ import {
   resolveTemplateInputSchema,
   assertValuesMatchDeclaredObjectTypes,
   assertUnsatisfiableHiddenInputs,
+  isEmptyDeclaredValue,
+  openRequiredInputs,
 } from "./input-schema-resolver";
+export { setupFieldIsAlreadyAnswered } from "./input-schema-resolver";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
 // cinatra#1939 wave 2 (§2b): the worker + WayFlow state handler drive a run's
@@ -2413,14 +2416,6 @@ function lastAgentResponseText(
  * The value is returned with surrounding whitespace trimmed and nothing else
  * changed: no label is invented around it.
  */
-function isEmptyDeclaredValue(value: unknown): boolean {
-  if (value === null || value === undefined) return true;
-  if (typeof value === "string") return value.trim().length === 0;
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "object") return Object.keys(value as object).length === 0;
-  return false;
-}
-
 export function declaredOutputsResponseText(
   endNodeOutputs: Record<string, unknown> | null,
 ): string {
@@ -4283,29 +4278,6 @@ export async function assertOrchestratorReady(
 // ---------------------------------------------------------------------------
 
 /**
- * cinatra#3582 — IS THIS REQUIRED FIELD ALREADY ANSWERED?
- *
- * The setup loop used to read KEY PRESENCE alone, so a run created with
- * `brief: ""` had nothing pending: it never parked, never asked, and dispatched
- * with an empty brief that failed at the agent's first step. Presence is not an
- * answer — a blank value is the same silence an absent key is, read with the
- * file's own `isEmptyDeclaredValue`.
- *
- * A field that declares a `default` IS answered, by that default: the run
- * carries it and the loop must not ask (the same ruling the approval road takes
- * in review-task-actions.ts, cinatra#3452).
- */
-export function setupFieldIsAlreadyAnswered(
-  fieldSchema: Record<string, unknown>,
-  inputParams: Record<string, unknown>,
-  fieldName: string,
-): boolean {
-  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
-  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
-  return !isEmptyDeclaredValue(inputParams[fieldName]);
-}
-
-/**
  * Does the trigger a run holds when setup ends let the run start now? (cinatra#6940)
  *
  * A disabled or stopped trigger starts nothing, and neither does a recurring
@@ -4967,20 +4939,7 @@ async function runAgentBuilderExecutionJobInner(
   // fields. (GROUPED_SETUP_FORM_RENDERER_ID is imported from ./agent-builder-ids
   // — the single id authority — rather than re-declared locally.)
 
-  const pendingFields = segmentPlan ? [] : requiredFields.filter((fieldName) => {
-    const fieldSchema = properties[fieldName] ?? {};
-    if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) return false;
-    if (
-      setupFieldIsAlreadyAnswered(
-        fieldSchema as Record<string, unknown>,
-        run.inputParams as Record<string, unknown>,
-        fieldName,
-      )
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const pendingFields = segmentPlan ? [] : openRequiredInputs(inputSchema, (run.inputParams ?? {}) as Record<string, unknown>);
 
   const agentOptsIntoGrouped = pendingFields.some((fieldName) => {
     const fieldSchema = properties[fieldName] ?? {};
@@ -5266,6 +5225,11 @@ async function runAgentBuilderExecutionJobInner(
   // orchestrator children, the Run button) reaches this point without it and
   // dispatches byte-identically.
   //
+  // ONE MORE RUN OWES THE STEP (cinatra#7454): one that carries a stated time and
+  // has no trigger row. Nobody has confirmed that time, so the run never starts
+  // without the step, also when no input was missing. Once a row exists the
+  // schedule has been answered, and its fire goes past this hand-off.
+  //
   // THE ROW DECIDES, AND ONLY UNDER THE TRIGGER CLAIM (cinatra#6940). A schedule can
   // be set while the setup form is still open. The run is `pending_approval` then,
   // so nothing arms it, and skipping this hand-off because "a row exists" started
@@ -5273,7 +5237,9 @@ async function runAgentBuilderExecutionJobInner(
   // beside it can show a time that is already replaced. A save, a delete, a stop and
   // the schedule's own fire all decide under the same claim, so each comes wholly
   // before this hand-off, and the row it left decides, or wholly after it.
-  if (data.resumedFromSetup === true) {
+  const owesStatedSchedule =
+    !segmentPlan && run.statedSchedule != null && (await readRunTriggerByRunId(runId)) === null;
+  if (data.resumedFromSetup === true || owesStatedSchedule) {
     const setupEnd: { runGoesOn?: boolean } = {};
     try {
       await withTriggerClaim(runId, async (live) => {

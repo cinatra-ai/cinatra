@@ -1,0 +1,7 @@
+{
+  "seq": "0173",
+  "file": "core/core__0173_run-stated-schedule.mjs",
+  "summary": "Add nullable agent_runs.stated_schedule jsonb: the time a person stated for a run, until they confirm a schedule. No backfill. Down drops the column.",
+  "destructive": false,
+  "tables": ["agent_runs"]
+}

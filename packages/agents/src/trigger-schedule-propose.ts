@@ -87,6 +87,8 @@ export type ProposeScheduleResult =
   | { ok: true; token: string; expiresAt: number }
   /** The assistant of the turn cannot start this agent; `sentence` says so. */
   | { ok: false; reason: "assistant_refused"; sentence: string }
+  /** The agent asks for fields, so its form comes before any schedule (cinatra#7454). */
+  | { ok: false; reason: "needs_inputs"; agent: string; open: string[] }
   | { ok: false; reason: ProposeRefusalReason };
 
 /**
@@ -140,17 +142,21 @@ async function mintProposal(
   const refused = await refuseAssistantAgentStart(mcpRequestContextStorage.getStore(), template);
   if (refused) return { ok: false, reason: "assistant_refused", sentence: refused.error };
 
+  // AN AGENT THAT STILL ASKS FOR SOMETHING HAS NO SCHEDULE WITHOUT A FORM
+  // (cinatra#7454): its run would stop at the form when the time comes, and nobody
+  // is there then. The fields are named only to a person who may start the agent;
+  // anyone else gets the card as before, and Confirm decides about them.
+  const { resolveTemplateInputSchema, inputsWithoutAForm } = await import("./input-schema-resolver");
+  const { open } = inputsWithoutAForm(await resolveTemplateInputSchema(template));
+  if (open.length > 0 && (await mayStart(template, input))) {
+    return { ok: false, reason: "needs_inputs", agent: template.packageName ?? template.name, open };
+  }
+
   // A schedule with a past `runAt` would be refused at Confirm by the trigger
   // service's own future check; refusing it HERE instead means the assistant
   // re-reads the user's intent rather than drawing a card that cannot be
   // pressed.
-  if (input.schedule.kind === "scheduled") {
-    const { runAt, timezone } = input.schedule;
-    const ms = naiveDatetimeToUtcMs(runAt, timezone);
-    if (Number.isNaN(ms) || runAt.endsWith("Z") || ms <= Date.now()) {
-      return { ok: false, reason: "past_time" };
-    }
-  }
+  if (!statedTimeIsAhead(input.schedule)) return { ok: false, reason: "past_time" };
 
   const minted = mintTriggerScheduleProposalToken(
     {
@@ -166,6 +172,31 @@ async function mintProposal(
   );
   if (!minted) return { ok: false, reason: "mint_failed" };
   return { ok: true, token: minted.token, expiresAt: minted.expiresAt };
+}
+
+/** Is a stated one-off time still to come? A day or an hour that does not exist is not. Other kinds have no single time. */
+export function statedTimeIsAhead(schedule: ProposalSchedule): boolean {
+  if (schedule.kind !== "scheduled") return true;
+  const { runAt, timezone } = schedule;
+  const ms = naiveDatetimeToUtcMs(runAt, timezone);
+  return !Number.isNaN(ms) && !runAt.endsWith("Z") && ms > Date.now();
+}
+
+/** May this person start the agent? The two checks the launch itself makes. One that cannot answer says no. */
+async function mayStart(
+  template: NonNullable<Awaited<ReturnType<typeof readAgentTemplateById>>>,
+  person: { userId: string; orgId: string },
+): Promise<boolean> {
+  const { assertAgentStartAllowed } = await import("./agent-start-access");
+  const { assertAgentRunScopeAuthorized } = await import("./agent-run-serde");
+  const { userId, orgId } = person;
+  try {
+    await assertAgentStartAllowed({ template, templateId: template.id, userId, orgId });
+    await assertAgentRunScopeAuthorized({ stage: "create", templateId: template.id, runBy: userId, orgId });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

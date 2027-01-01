@@ -2904,6 +2904,7 @@ export async function SetupScreen({
               {runDetailPanel === "trigger" ? (
                 <AgentPanelBody role="narrow">
                   <TriggerScreenClient
+                    statedSchedule={run?.statedSchedule ?? null}
                     agentId={agentId}
                     instanceId={instanceId}
                     templateId={template.id}
@@ -4299,6 +4300,7 @@ export async function TriggerScreen({
         schedule they cannot currently see.
       */}
       <TriggerScreenClient
+        statedSchedule={run?.statedSchedule ?? null}
         agentId={agentId}
         instanceId={instanceId}
         templateId={template.id}

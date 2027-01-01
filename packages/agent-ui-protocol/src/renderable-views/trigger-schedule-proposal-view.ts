@@ -64,8 +64,10 @@ export const TRIGGER_SCHEDULE_PROPOSAL_VIEW_VERSION = 1 as const;
 export const recurringSelectionSchema = z
   .object({
     frequency: z.enum(["daily", "weekly", "monthly", "quarterly", "yearly"]),
-    interval: z.number().int().min(1).max(52),
-    weekdays: z.array(z.number().int().min(0).max(6)),
+    interval: z.number().int().min(1).max(52).describe("Repeat every N periods."),
+    weekdays: z
+      .array(z.number().int().min(0).max(6))
+      .describe("For weekly: 0=Sunday … 6=Saturday. Weekdays Mon–Fri is [1,2,3,4,5]."),
     dayOfMonth: z.number().int().min(1).max(31),
     monthlyMode: z.enum(["date", "weekday"]),
     nthWeek: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
@@ -94,8 +96,13 @@ export const proposedScheduleSchema = z.discriminatedUnion("kind", [
       /** Timezone-NAIVE wall clock, exactly as the form's datetime-local emits
        *  it ("2026-07-14T09:00"). Interpreted in `timezone`, never in the
        *  server's local zone — the same rule the trigger service enforces. */
-      runAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/),
-      timezone: z.string().min(1).max(64),
+      runAt: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/)
+        .describe(
+          "Local wall-clock date/time in `timezone`, e.g. '2026-07-14T09:00'. NOT UTC and NOT an ISO offset.",
+        ),
+      timezone: z.string().min(1).max(64).describe("IANA timezone, e.g. 'Europe/Berlin'."),
     })
     .strict(),
   // "Recurring" — Repeat every N …, On <days>, At HH:MM, Timezone
@@ -103,7 +110,7 @@ export const proposedScheduleSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("recurring"),
       selection: recurringSelectionSchema,
-      timezone: z.string().min(1).max(64),
+      timezone: z.string().min(1).max(64).describe("IANA timezone, e.g. 'Europe/Berlin'."),
     })
     .strict(),
 ]);

@@ -32,7 +32,8 @@ import {
   readAgentRunByIdempotencyKey,
   type AgentRunRecord,
 } from "../store";
-import { readAgentRunInput, type AgentRunInput } from "../agent-run-input";
+import { readAgentRunInput, statedTimeRefusal, type AgentRunInput } from "../agent-run-input";
+import { verifiedHumanPresence } from "../lifecycle-coordinator";
 import { startKeyFlow } from "../run-start-creation-preflight";
 import { answerLaterStart, startAtPastRefusal, starterProjectForLaterStart } from "../later-start";
 import { resumeMessageFromInput } from "./resume-message";
@@ -482,8 +483,13 @@ export type PrimitiveRequest<T = Record<string, unknown>> = {
 async function handleAgentBuilderRun(
   request: PrimitiveRequest<AgentRunInput>,
 ): Promise<unknown> {
-  const { templateId, packageName, timeoutSeconds, idempotencyKey, startAt } = request.input;
+  const { templateId, packageName, timeoutSeconds, idempotencyKey, startAt, schedule } = request.input;
   // Every rule that needs no store read, before any store read.
+  const timeRefusal = statedTimeRefusal(
+    request.input,
+    verifiedHumanPresence({ frame: request.actor, runBy: request.actor?.userId }),
+  );
+  if (timeRefusal) return timeRefusal;
   const read = readAgentRunInput(request.input, request.actor?.userId);
   if ("error" in read) return read;
   const inputParamsParsed = read.inputParams;
@@ -764,6 +770,7 @@ async function handleAgentBuilderRun(
         templateId: resolvedTemplateId,
         versionId: latestVersionId,
         inputParams: inputParamsParsed,
+        ...(schedule ? { statedSchedule: schedule } : {}),
         timeoutSeconds: timeoutSeconds ?? null,
         runBy: request.actor?.userId,
         orgId: organizationId,
@@ -792,7 +799,7 @@ async function handleAgentBuilderRun(
       runId: run.id,
     });
 
-    return settleLater({ runId: run.id, status: launched.status, message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) });
+    return settleLater({ runId: run.id, status: launched.status, ...(schedule ? { scheduleConfirmed: false } : {}), message: describeStartedRun({ packageName: template.packageName ?? identifierForError, runId: run.id, status: launched.status }) });
   } catch (err) {
     const failure = oboCeilingStartFailure(err) ?? startFailureAnswer(err, identifierForError);
     return startFlow.refuse(failure).then(settleLater).catch(() => failure);

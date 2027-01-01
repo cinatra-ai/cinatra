@@ -1007,6 +1007,12 @@ export const RUN_START_REPLY_RULE =
   "print the answer itself. When it refuses, relay the refusal the same way and do not try " +
   "another way.";
 
+/** What a stated time does, for the two tools that start an agent for a person (cinatra#7454). */
+export const STATED_SCHEDULE_RULE =
+  "When the person states a later or a repeating time, put it in `schedule` and the inputs they gave in `inputParams`. " +
+  "The run first asks for required inputs that are missing, then its schedule card opens with that time chosen; " +
+  "nothing is scheduled before the person confirms there (`scheduleConfirmed` is false). Leave `schedule` out when they named no time. ";
+
 /** The clause for a start that parked on its recommendation checkpoint. */
 export const RUN_START_PARKED_CLAUSE =
   "The run paused for a decision on the recommended skills.";
