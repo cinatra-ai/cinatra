@@ -49,6 +49,8 @@ function TabsListRow({
     // the row stays there until another tab is chosen or they move back to it.
     let placed: Element | null = null
     let inView = false
+    // The widths the row and its list had when that was last looked at.
+    let noted = ''
 
     const chosen = () => list.querySelector('[data-slot="tabs-trigger"][data-state="active"]')
     // One pixel of slack covers the rounding of fractional widths.
@@ -56,15 +58,22 @@ function TabsListRow({
       const box = tab.getBoundingClientRect()
       return box.left >= bounds.left - 1 && box.right <= bounds.right + 1
     }
+    const widths = () => `${row.clientWidth} ${list.clientWidth}`
     const note = () => {
-      const bounds = row.getBoundingClientRect()
-      // A hidden row has no width and says nothing about what a person sees.
-      if (!bounds.width) return
       const tab = chosen()
-      inView = !!tab && inside(tab, bounds)
+      inView = !!tab && inside(tab, row.getBoundingClientRect())
+      noted = widths()
+    }
+    // A browser reports a scroll before the sizes of the same frame, so a scroll
+    // can arrive after the row or its list changed width and before that is
+    // reported. It is the row's own last move, not a person's: leave it to the
+    // report of the size. A hidden row, which has no width, teaches nothing too.
+    const moved = () => {
+      if (widths() === noted) note()
     }
     const place = () => {
       const bounds = row.getBoundingClientRect()
+      // A hidden row has no width and says nothing about what a person sees.
       if (!bounds.width) return
       const tab = chosen()
       if (tab && (tab !== placed || inView) && !inside(tab, bounds)) {
@@ -76,7 +85,7 @@ function TabsListRow({
     }
 
     place()
-    row.addEventListener('scroll', note, { passive: true })
+    row.addEventListener('scroll', moved, { passive: true })
     // Another tab is chosen, or a tab is added or taken away.
     const tabs = new MutationObserver(place)
     tabs.observe(list, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-state'] })
@@ -86,7 +95,7 @@ function TabsListRow({
     sizes?.observe(list)
 
     return () => {
-      row.removeEventListener('scroll', note)
+      row.removeEventListener('scroll', moved)
       tabs.disconnect()
       sizes?.disconnect()
     }

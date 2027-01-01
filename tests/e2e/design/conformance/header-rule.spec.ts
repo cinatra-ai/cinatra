@@ -454,6 +454,28 @@ test.describe("scope and Agents tabs", () => {
     expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
   });
 
+  test("a row that narrows step by step keeps the chosen tab inside it", async ({ page }) => {
+    const { scroller, settings, inside } = await openRows(page, 1280);
+    const narrowed = await scroller.evaluate(el => new Promise<number>(done => {
+      const section = el.closest<HTMLElement>("[data-testid]")!;
+      const widths = [340, 320, 300, 280, 260, 240, 220];
+      // Each next width comes after a report of the size and before the next
+      // frame, as while a window edge is dragged. This observer is newer than
+      // the row's own, so the row has placed its tab when the width changes.
+      const observer = new ResizeObserver(() => {
+        const next = widths.shift();
+        if (next) setTimeout(() => { section.style.width = `${next}px`; }, 0);
+        else {
+          observer.disconnect();
+          requestAnimationFrame(() => requestAnimationFrame(() => done(el.clientWidth)));
+        }
+      });
+      observer.observe(el);
+    }));
+    expect(narrowed).toBeLessThanOrEqual(220);
+    await expect.poll(() => inside(settings)).toBe(true);
+  });
+
   test("a row moved away from the chosen tab stays there when the window narrows again", async ({ page }) => {
     const { scroller } = await openRows(page, 360);
     await expect.poll(() => scroller.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);

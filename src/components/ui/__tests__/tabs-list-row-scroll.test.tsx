@@ -52,6 +52,11 @@ beforeEach(() => {
     const scrolled = this.closest(".overflow-x-auto")!.scrollLeft;
     return new DOMRect(40 + starts[this.textContent!]! - scrolled, 0, 60, 32);
   });
+  // The list is as wide as its tabs; the row is as wide as its place.
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(function (this: Element) {
+    if (!rowWidth) return 0;
+    return this.getAttribute("data-slot") === "tabs-list" ? Math.max(...Object.values(starts)) + 60 : rowWidth;
+  });
 });
 
 afterEach(() => {
@@ -139,6 +144,24 @@ describe.each(rows)("%s", (_name, ui) => {
   it("keeps the chosen tab in view when a late font or a longer label widens the list", async () => {
     const { scroller, list } = draw({ value: "Last" });
     starts.Last = 400;
+    await resized(list);
+    expect(scroller.scrollLeft).toBe(330);
+  });
+
+  // A browser reports a scroll before the sizes of the same frame, so the report
+  // of the row's own last move can arrive after the next change of size.
+  it("keeps the chosen tab in view when a scroll is reported before the new width of the row", async () => {
+    const { scroller } = draw({ value: "Last" });
+    rowWidth = 120;
+    fireEvent.scroll(scroller);
+    await resized(scroller);
+    expect(scroller.scrollLeft).toBe(270);
+  });
+
+  it("keeps the chosen tab in view when a scroll is reported before the new width of the list", async () => {
+    const { scroller, list } = draw({ value: "Last" });
+    starts.Last = 400;
+    fireEvent.scroll(scroller);
     await resized(list);
     expect(scroller.scrollLeft).toBe(330);
   });
