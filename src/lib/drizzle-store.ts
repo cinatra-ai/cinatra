@@ -3673,8 +3673,8 @@ END $$` },
       PRIMARY KEY (api_key_fingerprint, environment, catalog_skill_id, anthropic_version, lease_id)
     )` },
     { text: `CREATE INDEX IF NOT EXISTS anthropic_skill_lease_skill_idx ON "${schemaName.replaceAll('"', '""')}"."anthropic_skill_lease" (api_key_fingerprint, environment, anthropic_skill_id)` },
-    { text: `CREATE INDEX IF NOT EXISTS anthropic_skill_lease_expires_idx ON "${schemaName.replaceAll('"', '""')}"."anthropic_skill_lease" (expires_at)` }, ...skillBundleSchemaQueries(schemaName), ...skillUploadConsentSchemaQueries(schemaName), // cinatra#2088 bundle authority + cinatra#2092 S5 consent ledger / reconcile outbox — spread HERE: needs skill_revisions (above) AND anthropic_skill_sync (just created)
-
+    { text: `CREATE INDEX IF NOT EXISTS anthropic_skill_lease_expires_idx ON "${schemaName.replaceAll('"', '""')}"."anthropic_skill_lease" (expires_at)` },
+    ...skillBundleSchemaQueries(schemaName), ...skillUploadConsentSchemaQueries(schemaName), // cinatra#2088 bundle authority + cinatra#2092 S5 consent ledger / reconcile outbox — spread HERE: needs skill_revisions (above) AND anthropic_skill_sync (just created)
     // authoring_step_artifacts — linkage from a committed ledger step to every
     // artifact representation it emitted. FK ON DELETE CASCADE so a ledger
     // rollback also unlinks. No FK on artifact_id: object lifecycle is owned

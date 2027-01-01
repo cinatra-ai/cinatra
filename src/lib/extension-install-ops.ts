@@ -276,6 +276,8 @@ export type BeginInstallOpInput = {
    * side-by-side finalize can never supersede the default install's anchor.
    */
   version?: string;
+  /** cinatra#7137: the `cinatra.category` of the version being installed; none where it states none. */
+  category?: unknown;
 };
 
 /**
@@ -312,16 +314,18 @@ export async function beginInstallOp(
     );
   }
   const rows = await query<InstallOpRow>(
-    `INSERT INTO ${table} (install_op_id, package_name, org_id, phase, digest, version)
-     VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO ${table} (install_op_id, package_name, org_id, phase, digest, version, category)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
      ON CONFLICT (install_op_id) DO UPDATE
        SET phase = EXCLUDED.phase,
            digest = EXCLUDED.digest,
+           category = EXCLUDED.category,
            started_at = now(),
            updated_at = now()
        WHERE ${table}.phase NOT IN ('finalized', 'superseded', 'failed', 'rolled_back')
      RETURNING ${SELECT_COLUMNS}`,
-    [input.installOpId, input.packageName, input.orgId, phase, input.digest ?? null, input.version ?? "0.0.0"],
+    [input.installOpId, input.packageName, input.orgId, phase, input.digest ?? null, input.version ?? "0.0.0",
+      input.category ? JSON.stringify(input.category) : null],
   );
   if (rows[0]) return rowToInstallOp(rows[0]);
   // No RETURNING row: either the conflict hit a TERMINAL row (the WHERE skipped the
@@ -537,6 +541,23 @@ export async function readInstallOp(
   return row
     ? { phase: row.phase as InstallOpPhase, installOpId: row.install_op_id, digest: row.digest }
     : null;
+}
+
+/**
+ * The `cinatra.category` of the version of a package with this digest, `null` where it states none
+ * (cinatra#7137). The digest names the bytes, so the organization that journaled them does not matter:
+ * a record that was moved keeps its statement.
+ */
+export async function readInstallCategory(packageName: string, digest: string, deps?: InstallOpsDeps): Promise<unknown> {
+  const { query, schema } = await resolveDeps(deps);
+  const rows = await query<{ category: unknown }>(
+    `SELECT category FROM ${qualifiedTable(schema)}
+      WHERE package_name = $1 AND digest = $2
+      ORDER BY updated_at DESC, started_at DESC
+      LIMIT 1`,
+    [packageName, digest],
+  );
+  return rows[0]?.category ?? null;
 }
 
 /**

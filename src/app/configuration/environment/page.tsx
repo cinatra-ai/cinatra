@@ -43,6 +43,7 @@ import { MarketplaceConnectionCard } from "./marketplace-connection-card";
 import { BecomeAVendorCard } from "./become-a-vendor-card";
 import { VendorApplicationStatusCard } from "./vendor-application-status-card";
 import { InstanceSaveButton } from "./instance-save-button";
+import { connectionCardIdentity, statusCardIdentity, vendorCardIdentity } from "./card-identity";
 import { getMarketplaceTermsAcceptance } from "@/lib/marketplace-terms";
 
 export const dynamic = "force-dynamic";
@@ -417,11 +418,11 @@ async function RegistriesTabContent({
       <Suspense fallback={null}>
         <SearchParamToast toasts={REGISTRIES_FLASH_TOASTS} />
       </Suspense>
-      <MarketplaceConnectionCard identity={identity} catalogCount={catalogCount} />
+      <MarketplaceConnectionCard identity={connectionCardIdentity(identity)} catalogCount={catalogCount} />
       {showBecomeAVendor ? (
         marketplaceWired ? (
           <BecomeAVendorCard
-            identity={identity}
+            identity={vendorCardIdentity(identity)}
             termsVersion={termsAcceptance.termsVersion}
             termsDigest={termsAcceptance.termsDigest}
             termsUrl={termsAcceptance.termsUrl}
@@ -440,7 +441,7 @@ async function RegistriesTabContent({
           </Card>
         )
       ) : null}
-      {vendorState === "applied" ? <VendorApplicationStatusCard identity={identity} /> : null}
+      {vendorState === "applied" ? <VendorApplicationStatusCard identity={statusCardIdentity(identity)} /> : null}
       {vendorState === "approved" ? <MarketplacePublishCard /> : null}
     </div>
   );

@@ -1559,6 +1559,51 @@ export type LlmProviderSurface = {
     model: string; inputPerMillion?: number; outputPerMillion?: number;
     cachedInputPerMillion?: number; perImageUsd?: number; batchMultiplier?: number; asOf: string;
   }>;
+  /**
+   * KEY FROM THE ENVIRONMENT (ABI 2.30.0, cinatra#5114). OPTIONAL: stores this
+   * key as the provider's connection if none is stored yet. The host calls it
+   * at boot, outside a request and without a signed-in person.
+   *
+   *  - `"stored"`: no key was stored; this one now is.
+   *  - `"kept"`: a key was stored already. Neither the key nor the ids were
+   *    written. A stored key that cannot be read (it does not decrypt) counts as
+   *    stored: the environment never replaces it silently. A key that the
+   *    connector holds elsewhere, and that its calls use before this one, is
+   *    kept also with `replace`.
+   *  - `"replaced"`: a key was stored and `replace` was true; this one took its
+   *    place. Only an operator's explicit setting makes the host pass `replace`.
+   *
+   * An id that is not given leaves the stored one as it is. The connector seals
+   * the key at rest as it does for a key saved in the interface. It may ask the
+   * provider about the key and note the result; a failed check changes no answer
+   * and is not thrown. It throws when the write fails; neither the error nor a
+   * log line may contain the key.
+   */
+  storeEnvironmentKey?(input: {
+    apiKey: string;
+    projectId?: string;
+    organizationId?: string;
+    replace?: boolean;
+  }): Promise<"stored" | "replaced" | "kept">;
+
+  /**
+   * STORED SETTINGS (ABI 2.31.0, cinatra#5114). OPTIONAL: what the connector
+   * has stored for its connection, for a page that shows it. The answer never
+   * carries the key, and the key need not be readable for it.
+   *
+   * `keyStored` says whether a key is stored. A key that cannot be read counts,
+   * and so does one that the connector holds elsewhere for its calls. A setting
+   * that is not stored is left out, or given with the connector's default.
+   */
+  readStoredSettings?(): Promise<{
+    keyStored: boolean;
+    projectId?: string;
+    organizationId?: string;
+    defaultModel?: string;
+    serviceTier?: string;
+    availableModels?: string[];
+    lastValidatedAt?: string;
+  }>;
 };
 
 /**

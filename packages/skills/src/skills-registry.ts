@@ -9,7 +9,7 @@ import {
   readAgentsForSkillMatching,
 } from "@/lib/agents-store";
 import { createSkillFromTemplate, readSkillsCatalog, resolveEffectiveSkillAccessPolicy, type SkillLevel } from "./skills-store";
-import { orderCatalogSnapshot, readSkillsCatalogSnapshot } from "./skill-packages";
+import { orderCatalogSnapshot, readSkillsCatalogSnapshot, type SkillsCatalogSnapshot } from "./skill-packages";
 import type { AgentAuthPolicy } from "@cinatra-ai/agents/auth-policy";
 
 export type SkillManifest = {
@@ -142,12 +142,13 @@ export function parseFrontmatter(content: string) {
  * job queued. A
  * caller that must not write (an MCP read tool) passes it. The default is the
  * syncing read the not yet migrated callers still use
- * (config/skills-catalog-read-inventory.json).
+ * (config/skills-catalog-read-inventory.json). `catalog` is a snapshot that the
+ * caller already has, for a caller that needs all it reads from one moment.
  */
-export type SkillCatalogReadOptions = { snapshot?: boolean };
+export type SkillCatalogReadOptions = { snapshot?: boolean; catalog?: SkillsCatalogSnapshot };
 
 async function readCatalog(options: SkillCatalogReadOptions) {
-  return options.snapshot ? orderCatalogSnapshot(await readSkillsCatalogSnapshot()) : readSkillsCatalog();
+  return options.snapshot ? orderCatalogSnapshot(options.catalog ?? (await readSkillsCatalogSnapshot())) : readSkillsCatalog();
 }
 
 export async function listInstalledSkills(options: SkillCatalogReadOptions = {}): Promise<SkillManifest[]> {

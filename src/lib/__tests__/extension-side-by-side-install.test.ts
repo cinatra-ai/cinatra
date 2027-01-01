@@ -245,7 +245,8 @@ describe("installExtensionVersionSideBySide — pipeline wiring", () => {
       const good = join(__dirname, "../../../packages/extensions/check/test-packages/skill-good");
       cpSync(good, storeDir, { recursive: true });
       const { license: _license, ...manifest } = JSON.parse(readFileSync(join(good, "package.json"), "utf8"));
-      writeFileSync(join(storeDir, "package.json"), JSON.stringify({ ...manifest, name: PKG, version: INPUT.version }));
+      // With a `files` list the package says what it publishes, so no rule asks for one.
+      writeFileSync(join(storeDir, "package.json"), JSON.stringify({ ...manifest, name: PKG, version: INPUT.version, files: ["skills"] }));
       pipelineImpl = async () => ({ storeDir, checkWarnings: await enforceKindRoleRulesInertly({}, { storeDir, packageName: PKG, packageVersion: INPUT.version, isLiveDigest: () => false, expectedKind: INPUT.typeId, wholeTree: true }) });
       expect((await installExtensionVersionSideBySide(INPUT)).checkWarnings).toMatchObject({
         state: "checked",
