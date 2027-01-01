@@ -83,7 +83,10 @@ vi.mock("@/lib/chat-thread-store", () => ({
   readChatThreadOwnershipById: (id: string) => readChatThreadOwnershipById(id),
   isActorTeamMemberForChat: (t: string, u: string) => isActorTeamMemberForChat(t, u),
 }));
-vi.mock("@/lib/assistant-thread-store", () => ({
+vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
+  // The real rule of which assistant a chat belongs to.
+  CINATRA_SELECTOR: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).CINATRA_SELECTOR,
+  ownAssistantPackageOfChat: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).ownAssistantPackageOfChat,
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
   appendAssistantTurn: (...a: unknown[]) => appendAssistantTurn(...a),
@@ -178,6 +181,7 @@ beforeEach(() => {
 // its OWN persisted config resolved through assistant_user_id — under the SAME
 // authorization policy as @cinatra.
 describe("POST /api/assistants/chat — the assistant selector (cinatra#1823)", () => {
+  // red-first-pin: ABSENT selector keeps the @cinatra binding
   it("ABSENT selector keeps the @cinatra binding (runChatTurn), never the resolver", async () => {
     const res = await POST(chatReq({ threadId: "th1", messages: [{ role: "user", content: "hi" }] }));
     expect(res.status).toBe(200);

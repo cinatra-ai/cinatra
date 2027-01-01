@@ -22,8 +22,7 @@ import type { WidgetPrincipal } from "@/lib/assistant-runtime/widget-principal";
 import { WIDGET_BROKER_ROUTE_PATH } from "@/lib/widget-broker-route";
 import { WIDGET_LIFECYCLE_READ_SCOPE } from "@/lib/widget-lifecycle-scope";
 import { resolveAssistantWidgetBinding, listAssistantWidgetBindings } from "@/lib/assistant-widget-handles";
-import { getAssistantThread, listPausedParticipants } from "@/lib/assistant-thread-store";
-import { CINATRA_SELECTOR, ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
+import { CINATRA_SELECTOR, getAssistantThread, listPausedParticipants, ownAssistantPackageOfChat } from "@/lib/assistant-thread-store";
 import {
   findVisibleAssistantByPackage,
   isSelectedAssistantVisible,

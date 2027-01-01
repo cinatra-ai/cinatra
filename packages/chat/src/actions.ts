@@ -16,11 +16,11 @@ import { loadChatThreadForActorAccess, readChatThreadOwnershipById } from "@/lib
 import {
   getAssistantThread,
   getAssistantThreadByTeamId,
+  ownAssistantPackageOfChat,
   renameAssistantThread,
   setAssistantThreadPauseParticipant,
   type ThreadOwnership,
 } from "@/lib/assistant-thread-store";
-import { ownAssistantPackageOfChat } from "@/lib/chat-own-assistant";
 import { listAssistantThreadSummariesForOwnerInOrg } from "@/lib/assistant-thread-snapshot";
 import { betterAuthDb } from "@/lib/better-auth-db";
 import { sql } from "drizzle-orm";

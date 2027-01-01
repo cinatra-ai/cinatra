@@ -30,8 +30,8 @@ vi.mock("@/lib/chat-thread-store", () => ({
 }));
 vi.mock("@/lib/better-auth-db", () => ({ betterAuthDb: {}, readTeamsForUser: vi.fn(), readProjectGrantsForUser: vi.fn() }));
 vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
-  // The real reading of whether a stored chat can take a home.
-  classifyThreadContainerBind: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).classifyThreadContainerBind,
+  // The real rule of which assistant a chat belongs to.
+  ownAssistantPackageOfChat: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).ownAssistantPackageOfChat,
   getAssistantThread: (id: string) => getAssistantThread(id),
   getAssistantThreadByTeamId: vi.fn(),
   setAssistantThreadPauseParticipant: vi.fn(),

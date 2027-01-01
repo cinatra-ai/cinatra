@@ -84,8 +84,9 @@ vi.mock("@/lib/chat-thread-store", () => ({
   isActorTeamMemberForChat: () => false,
 }));
 vi.mock("@/lib/assistant-thread-store", async (importOriginal) => ({
-  // The real reading of whether a stored chat can take a home.
-  classifyThreadContainerBind: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).classifyThreadContainerBind,
+  // The real rule of which assistant a chat belongs to.
+  CINATRA_SELECTOR: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).CINATRA_SELECTOR,
+  ownAssistantPackageOfChat: ((await importOriginal()) as typeof import("@/lib/assistant-thread-store")).ownAssistantPackageOfChat,
   listPausedParticipants: () => paused,
   createAssistantThread: (...a: unknown[]) => createAssistantThread(...a),
   getAssistantThread: (id: string) => getAssistantThread(id),
