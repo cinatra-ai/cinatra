@@ -13,7 +13,7 @@
     {"file":"packages/chat/src/pending-tool-confirmation-card.tsx","what":"<pre>","count":1,"issue":"cinatra#7909"}
   ],
   "flows": [
-    {"pack":"@cinatra-ai/drupal-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
+    {"pack":"@cinatra-ai/drupal-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909","reason":"Kept for now: the page snapshot of an edit does not yet show a change of markup only, nor a field it leaves out, so the card still lists the values as they are sent (a list row draws up to 50 records)."},
     {"pack":"@cinatra-ai/email-delivery-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
     {"pack":"@cinatra-ai/email-outreach-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"},
     {"pack":"@cinatra-ai/email-test-delivery-agent","file":"cinatra/oas.json","count":1,"issue":"cinatra#7909"}
@@ -24,9 +24,15 @@
     {"pack":"@cinatra-ai/blog-wordpress-publish-agent","file":"cinatra/oas.json","first":"create_draft","second":"publish","issue":"cinatra#7909","reason":"Not parts: the first step sends the whole post, title and HTML, to the site once, as a draft that is not public. The second sends no content, only the id of that draft and the status that makes it public."}
   ],
   "notSent": [
-    { "pack": "@cinatra-ai/drupal-agent", "file": "cinatra/oas.json", "step": "publish_page", "input": "reviewedPage", "issue": "cinatra#7909", "reason": "The step sends no content: it makes the draft that is on the site public. Its call names the page and the state of the page that the snapshot on the card records, and the site refuses a page that changed since. The snapshot itself stands beside the arguments of the call, where the host does not read it." }
+    { "pack": "@cinatra-ai/drupal-agent", "file": "cinatra/oas.json", "step": "publish_page", "input": "reviewedPage", "issue": "cinatra#7909", "reason": "The step sends no content: it makes the draft that is on the site public. Its call names the page and the state of the page that the snapshot on the card records, and the site refuses a page that changed since. The snapshot itself stands beside the arguments of the call, where the host does not read it." },
+    {
+      "pack": "@cinatra-ai/wordpress-agent",
+      "file": "cinatra/oas.json",
+      "step": "edit",
+      "input": "changedPost",
+      "issue": "cinatra#7909",
+      "reason": "The call does not name the item. It sends the site id and the arguments of the save, which the snapshot on the card records in its member cinatraCall, and core sends them only when they are equal to the ones in the approved snapshot."
+    }
   ],
-  "withoutItem": [
-    { "pack": "@cinatra-ai/drupal-agent", "file": "cinatra/oas.json", "step": "load_node", "issue": "cinatra#7909", "reason": "To be changed: the step is handed the filed page and its revision, but its card shows the new field values as a list row." }
-  ]
+  "withoutItem": []
 }

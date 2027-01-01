@@ -3,7 +3,7 @@
 
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Gunzip, gunzipSync, gzipSync } from "node:zlib";
-import { Parser, ReadEntry, Header } from "tar";
+import { Parser, Header } from "tar";
 import { applyConnectorKnownFindingsFloor, checkExtensionFiles, isInScope, modelFactsOf, NODE_IMPORT_CONDITIONS, nodePackageExportsResolve, partitionAgainstBaseline } from "../../../packages/extensions/check/src/index.mjs";
 import { checkSubmissionFiles } from "../../../packages/extensions/check/src/submission-rules.mjs";
 import { readPackageTarball, TarballError as exportedByTheReader } from "../../../packages/extensions/check/src/read-tarball.mjs";
@@ -90,10 +90,11 @@ describe("what the tarball reader calls a damaged archive", () => {
     expect((await readPackageTarball(packed())).map((file) => file.path)).toEqual(["a.txt"]);
   });
 
+  // red-first-expect: is not defined on the object
   it.each([
-    ["an error event of the parser", Parser.prototype, "write", function (failure) { this.emit("error", failure); }],
-    ["an error that the parser hands on", Parser.prototype, "write", function (failure) { this.warn("TAR_ENTRY_INVALID", failure); }],
-    ["a listener of the parser", ReadEntry.prototype, "resume", function (failure) { throw failure; }],
+    ["the parser when it takes a block", Parser.prototype, "push", function (failure) { throw failure; }],
+    ["an error that the parser hands on", Parser.prototype, "push", function (failure) { this.warn("TAR_ENTRY_INVALID", failure); }],
+    ["the parser when it gives an entry", Parser.prototype, "next", function (failure) { throw failure; }],
     ["the unpacking stream", Gunzip.prototype, "_transform", function (failure, _chunk, _encoding, done) { done(failure); }],
   ])("is not a fault of the machine that comes out of %s", async (_label, target, method, fail) => {
     const input = packed();
@@ -107,8 +108,8 @@ describe("what the tarball reader calls a damaged archive", () => {
   const zlibCoded = (code) => Object.assign(new Error("made-up fault"), { code });
 
   it.each([
-    ["an error event of the parser with zlib's code for bad data", Parser.prototype, "write", "Z_DATA_ERROR", function (failure) { this.emit("error", failure); }],
-    ["a listener of the parser with zlib's code for bad data", ReadEntry.prototype, "resume", "Z_DATA_ERROR", function (failure) { throw failure; }],
+    ["the parser when it takes a block, with zlib's code for bad data", Parser.prototype, "push", "Z_DATA_ERROR", function (failure) { throw failure; }],
+    ["the parser when it gives an entry, with zlib's code for bad data", Parser.prototype, "next", "Z_DATA_ERROR", function (failure) { throw failure; }],
     ["the unpacking stream when it has no memory", Gunzip.prototype, "_transform", "Z_MEM_ERROR", function (failure, _chunk, _encoding, done) { done(failure); }],
   ])("is not what comes out of %s", async (_label, target, method, code, fail) => {
     const input = packed();
@@ -128,7 +129,7 @@ describe("what the tarball reader calls a damaged archive", () => {
     const input = packed();
     const failure = make();
     const fields = { ...failure };
-    vi.spyOn(Parser.prototype, "write").mockImplementation(function () {
+    vi.spyOn(Parser.prototype, "push").mockImplementation(function () {
       this.warn("TAR_ENTRY_INVALID", failure);
     });
     expect(await rejectionOf(readPackageTarball(input))).toBe(failure);
@@ -140,7 +141,7 @@ describe("what the tarball reader calls a damaged archive", () => {
     const blocks = ["package/a.txt", "package/b.txt"].flatMap((path) => {
       const header = new Header({ path, type: "File", size: 1, mtime: new Date(0) });
       header.encode();
-      return [header.block, Buffer.from("a".padEnd(512, "\0"))];
+      return [Buffer.from(header.block), Buffer.from("a".padEnd(512, "\0"))];
     });
     spoil(blocks[2]);
     return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
@@ -203,11 +204,11 @@ describe("what the tarball reader calls a damaged archive", () => {
 
   it("is what the parser itself says of what it reads", async () => {
     const input = packed();
-    const write = Parser.prototype.write;
-    // The writes go on, so that the archive is refused for the complaint or not at all.
-    vi.spyOn(Parser.prototype, "write").mockImplementation(function (...args) {
+    const push = Parser.prototype.push;
+    // The blocks go on, so that the archive is refused for the complaint or not at all.
+    vi.spyOn(Parser.prototype, "push").mockImplementation(function (...args) {
       this.warn("TAR_BAD_ARCHIVE", "made-up complaint", { entry: { path: "package/only-the-complaint" } });
-      return write.apply(this, args);
+      return push.apply(this, args);
     });
     const error = await rejectionOf(readPackageTarball(input));
     expect(error).toBeInstanceOf(TarballError);

@@ -40,11 +40,11 @@ import {
 } from "./assistant-declaration.mjs";
 import { contextSlotProblemsInFlow, SCOPED_PACKAGE_NAME_RE } from "./context-slots.mjs";
 import { authoredCatchFindings, environmentPlaceholderFindings, modelStepPlaceFindings } from "./agent-flow.mjs";
-import { visibleInputFindings } from "./agent-flow-inputs.mjs";
+import { agentLabelOf, packageNameOf, unsatisfiableHiddenInputFindings, visibleInputFindings } from "./agent-flow-inputs.mjs";
 import { scanForCinatraLlmInSource, scanForStepToolDeclarations, scanForToolboxIdsInSource } from "./agent-flow-model-steps.mjs";
 import { iterFlowComponents } from "./agent-flow-graph.mjs";
-import { scanApiNodePlaceholderInputsParity, scanForFloatPropertyIntegerDefault, scanForJsTernaryPlaceholders } from "./agent-flow-runtime.mjs";
-import { flowStructureFindings } from "./agent-flow-structure.mjs";
+import { inputGateMountFindings, scanAgentRunIdPropagation, scanApiNodePlaceholderInputsParity, scanEndNodeOutputSources, scanForFloatPropertyIntegerDefault, scanForJsTernaryPlaceholders } from "./agent-flow-runtime.mjs";
+import { flowStructureFindings, scanOasForLlmBridgeWiring, scanOasForUntrustedUrls } from "./agent-flow-structure.mjs";
 import { itemRowFaults, listRows, readSteps, stepsWithoutItem } from "./agent-flow-steps.mjs";
 import { reviewTargetFindings } from "./agent-flow-review.mjs";
 import { builtInRules } from "./constants.mjs";
@@ -426,6 +426,14 @@ export const RULE_DAYS = Object.freeze({
     "manifest.skill-more-than-one",
     "manifest.skill-not-in-package",
   ],
+  "2027-01-01": [
+    "flow.address-outside",
+    "flow.hidden-input-not-supplied",
+    "flow.input-step-form",
+    "flow.model-step-without-agent-id",
+    "flow.output-without-source",
+    "flow.run-id-not-supplied",
+  ],
 });
 
 /** The rules for a submitted package; their names stand here, beside their day. */
@@ -540,7 +548,12 @@ export function connectorConnectionProblems(declaration, ownName) {
 // A category's name is an opaque key: a lower-case letter first, then lower-case
 // letters and digits in groups joined by one hyphen. No list of names stands anywhere in core.
 const CATEGORY_NAME_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
-const CATEGORY_KEYS = Object.freeze(["is", "label", "needsProvider", "provides"]);
+const CATEGORY_KEYS = Object.freeze(["is", "label", "needsProvider", "providers", "provides"]);
+const PROVIDER_KEYS = Object.freeze(["capability", "functions"]);
+// A provider's function is a method of the object the connector registers, so its
+// name is what JavaScript accepts as a method name: a letter of any alphabet, and
+// also a reserved word such as `delete`.
+const PROVIDER_FUNCTION_RE = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
 const CATEGORY_NAME_FORM = "a lower-case letter first, then lower-case letters and digits, with single hyphens between them";
 
 /**
@@ -551,7 +564,7 @@ const CATEGORY_NAME_FORM = "a lower-case letter first, then lower-case letters a
  */
 function connectorCategoryProblems(category) {
   if (category === null || typeof category !== "object" || Array.isArray(category)) {
-    return [`cinatra.category must be an object, such as { "is": "example", "label": "Example" } or { "provides": ["example"] }; it is ${JSON.stringify(category)}.`];
+    return [`cinatra.category must be an object, such as { "is": "example", "label": "Example", "needsProvider": false } or { "provides": ["example"] }; it is ${JSON.stringify(category)}.`];
   }
   const block = /** @type {Record<string, unknown>} */ (category);
   /** @param {string} key */
@@ -577,8 +590,13 @@ function connectorCategoryProblems(category) {
     if (has("needsProvider") && typeof block.needsProvider !== "boolean") {
       problems.push(`cinatra.category.needsProvider must be true or false; it is ${JSON.stringify(block.needsProvider)}.`);
     }
+    if (block.needsProvider === false) {
+      if (has("providers")) problems.push('Leave out cinatra.category.providers when "needsProvider" is false.');
+    } else {
+      problems.push(...categoryProvidersProblems(block.providers));
+    }
   } else {
-    for (const key of ["label", "needsProvider"]) {
+    for (const key of ["label", "needsProvider", "providers"]) {
       if (has(key)) problems.push(`cinatra.category.${key} belongs to a category connector; write it only beside "is".`);
     }
   }
@@ -594,6 +612,28 @@ function connectorCategoryProblems(category) {
         problems.push(`A connector cannot be the category connector and a provider of the same category; take ${JSON.stringify(block.is)} out of cinatra.category.is or out of cinatra.category.provides.`);
       }
     }
+  }
+  return problems;
+}
+
+/** @param {unknown} providers */
+function categoryProvidersProblems(providers) {
+  if (providers === null || typeof providers !== "object" || Array.isArray(providers)) {
+    return [`cinatra.category.providers must be an object, such as { "capability": "example-provider", "functions": ["findItem"] }; it is ${JSON.stringify(providers)}.`];
+  }
+  const { capability, functions } = /** @type {Record<string, unknown>} */ (providers);
+  const problems = [];
+  const unknown = Object.keys(providers).filter((key) => !PROVIDER_KEYS.includes(key));
+  if (unknown.length > 0) {
+    problems.push(`cinatra.category.providers may only declare ${PROVIDER_KEYS.join(", ")}; unexpected: ${unknown.join(", ")}.`);
+  }
+  if (typeof capability !== "string" || !/^\S+$/.test(capability)) {
+    problems.push(`cinatra.category.providers.capability must be a non-empty string without whitespace, such as "example-provider"; it is ${JSON.stringify(capability)}.`);
+  }
+  if (!Array.isArray(functions) || functions.length === 0 || !functions.every((name) => typeof name === "string" && PROVIDER_FUNCTION_RE.test(name))) {
+    problems.push(`cinatra.category.providers.functions must be a list of at least one plain JavaScript function name, such as ["findItem", "saveItem"]; it is ${JSON.stringify(functions)}.`);
+  } else if (new Set(functions).size !== functions.length) {
+    problems.push(`cinatra.category.providers.functions must name each function once; it is ${JSON.stringify(functions)}.`);
   }
   return problems;
 }
@@ -1906,18 +1946,25 @@ export const AGENT_FLOW_RULES = Object.freeze({
   "duplicate_node_reference": "flow.node-listed-twice",
   "start_node_count": "flow.start-step-not-one",
   "end_node_count": "flow.end-step-not-one",
+  "untrusted_external_url": "flow.address-outside",
+  "llm_bridge_missing_agent_id": "flow.model-step-without-agent-id",
   "visible_input_setup_omission": "flow.visible-input-not-asked",
   "OAS-RUNTIME-001": "flow.step-inputs-not-as-used",
   "OAS-RUNTIME-002": "flow.placeholder-condition-form",
   "OAS-RUNTIME-003": "flow.number-default-whole",
+  "OAS-RUNTIME-004": "flow.run-id-not-supplied",
+  "OAS-RUNTIME-005": "flow.output-without-source",
   "OAS-RUNTIME-006": "flow.model-step-without-model",
   "OAS-RUNTIME-007": "flow.model-step-without-toolboxes",
   "OAS-RUNTIME-013": "flow.review-targets-not-supplied",
+  "OAS-RUNTIME-014": "flow.hidden-input-not-supplied",
   "OAS-RUNTIME-015": "flow.step-tools-invalid",
   "OAS-RUNTIME-016": "flow.model-step-not-read",
   "OAS-RUNTIME-017": "flow.environment-placeholder",
   "OAS-RUNTIME-018": "flow.catch-node-or-reserved-name",
 });
+/** The input steps that the flow service does not load. The app shows them by the code of the review targets (OAS-RUNTIME-013). */
+export const INPUT_STEP_RULES = Object.freeze({ form: "flow.input-step-form" });
 
 /** So many faults of one kind in the build of a flow are listed, and so many characters of each text. */
 const LISTED_FLOW_FAULTS = 100;
@@ -1934,7 +1981,9 @@ const cutText = (text) => (text.length > LISTED_FLOW_TEXT ? `${text.slice(0, LIS
  * @param {any} pkg
  * @param {readonly string[]} files
  * @param {(rel: string) => string} readText
- * @param {any} [rules] the values the rules compare with; the written ones by default
+ * @param {any} [rules] the values the rules compare with; the written ones by default.
+ *   `hiddenInputsFilledByCallers`, the hidden inputs that a known caller gives an agent, by the
+ *   package name that its document states, is not written in: a caller that has core's list adds it.
  */
 export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) {
   if (kindOf(pkg) !== "agent") return [];
@@ -1957,21 +2006,37 @@ export function agentFlowFindings(pkg, files, readText, rules = builtInRules()) 
       ...environmentPlaceholderFindings([text, document], textOrEmpty(pkg.name)),
       ...authoredCatchFindings(document),
     ];
+    const flows = [...iterFlowComponents(document)];
+    const filled = rules.hiddenInputsFilledByCallers ?? {};
+    // The name that the document states, as where an agent is written.
+    const name = packageNameOf(document);
+    const filledHere = Object.hasOwn(filled, name) ? filled[name] : [];
     const whereWritten = [
       ...flowStructureFindings(document, LISTED_FLOW_FAULTS, LISTED_FLOW_TEXT).map((f) => ({ ...f, message: cutText(f.message), location: cutText(f.location) })),
+      ...scanOasForUntrustedUrls(document),
+      ...scanOasForLlmBridgeWiring(document),
       ...scanForJsTernaryPlaceholders(document),
       ...scanForFloatPropertyIntegerDefault(document),
       ...scanForCinatraLlmInSource(document),
       ...scanForToolboxIdsInSource(document),
       ...scanForStepToolDeclarations(document),
-      // This one reads one flow at a time: the root flow and each flow inside it.
-      ...[...iterFlowComponents(document)].flatMap(scanApiNodePlaceholderInputsParity),
+      ...inputGateMountFindings(document).map((f) => ({ ...f, inputStep: true })),
+      // These three read one flow at a time: the root flow and each flow inside it.
+      ...flows.flatMap((flow) => [
+        ...scanApiNodePlaceholderInputsParity(flow),
+        ...scanAgentRunIdPropagation(flow),
+        ...scanEndNodeOutputSources(flow),
+      ]),
+      // A start message goes to the root flow only, which is the first of them.
+      ...(document.component_type === "Flow" ? flows.slice(0, 1) : []).flatMap((flow) =>
+        unsatisfiableHiddenInputFindings(flow, agentLabelOf(document), (title) => filledHere.includes(title)),
+      ),
     ];
     const refused = [
       ...atInstall.map((f) => ({ ...f, by: "An installation refuses this flow" })),
       ...whereWritten.map((f) => ({ ...f, by: "The application refuses this flow when an agent is written or changed there" })),
     ].map((f) => ({
-      ...finding(AGENT_FLOW_RULES[f.code], rel, `${f.by} (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
+      ...finding(f.inputStep ? INPUT_STEP_RULES.form : AGENT_FLOW_RULES[f.code], rel, `${f.by} (${f.code}): ${f.message}`, f.location === "$" ? undefined : f.location),
       severity: "advisory",
     }));
     const unread = templateTextDataPlaces(document).map((place) => ({

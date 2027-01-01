@@ -99,16 +99,20 @@ export async function GET(request: Request) {
       cleanups.push(() => clearTimeout(lifetimeTimer));
 
       // Subscribe to the in-process emitter. Use a synchronous handler that
-      // schedules the DB lookup so we don't block the listener loop.
+      // schedules the DB lookup so we don't block the listener loop. One lookup at
+      // a time: the events arrive in the order they were raised, and a slow
+      // database is not asked again while it still answers (cinatra#9008).
+      let lastPush: Promise<void> = Promise.resolve();
       const unsubscribe = subscribeUserNotifications(userId, (event) => {
-        Promise.resolve()
+        lastPush = lastPush
           .then(async () => {
+            if (closed) return;
             // Re-read scoped to the session's user_id. This is defence in
             // depth: the trigger payload already carries our userId, but
             // the DB read is the single source of truth and prevents any
             // cross-user mis-attribution if the in-process emitter ever
             // misroutes (e.g. due to a refactor bug).
-            const records = listNotificationsForUser(userId);
+            const records = await listNotificationsForUser(userId);
             const found = records.find((r) => r.id === event.id);
             if (!found) return;
             const payload = JSON.stringify(found);

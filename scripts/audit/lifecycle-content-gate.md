@@ -300,11 +300,11 @@ The same rules hold as for `returns`. There are two today.
 
 Under `withoutItem` stand the publish steps that show no item. An entry names the
 `pack`, the `file`, the `step` by its name in `$referenced_components`, an `issue` and
-a `reason`. The same rules hold as for `returns`. There is one today.
+a `reason`. The same rules hold as for `returns`. The part is empty today.
 
 Under `notSent` stand the item rows whose item the call of the step does not hand on. An entry names
 the `pack`, the `file`, the `step`, the `input` of the row, an `issue` and a `reason`. The same
-rules hold as for `returns`. There is one today.
+rules hold as for `returns`. There are two today.
 
 An entry of these four parts may have `"ahead": true`: core records the step before the pin
 that brings it. The order is:
