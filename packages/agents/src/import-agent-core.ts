@@ -183,8 +183,8 @@ export async function importAgentTemplateCore(
   // anything is left out, read or staged, and all that follows reads this one
   // map: the `package.json` whose name is checked is the `package.json` that is
   // staged. Two entries that take one path refuse the archive, a folder and a
-  // file too, and nothing stands below a link; so do two names that the file
-  // system of the staging does not tell apart (see below). A name that could leave the package
+  // file too, and nothing stands below a file or a link; so do two names that the
+  // file system of the staging does not tell apart (see below). A name that could leave the package
   // directory is refused by the rule of the other supplied roads. The files read
   // by name stand under exactly that name, so every reader of the archive, the
   // import check too, sees the same ones.
@@ -192,7 +192,7 @@ export async function importAgentTemplateCore(
   const members = new Map<string, Buffer>();
   // Every entry by the path it takes, a folder without its trailing slash.
   const paths = new Set<string>();
-  const links = new Set<string>();
+  const notFolders = new Set<string>();
   for (const { name: entryName, isLink, content } of readZipEntries(zipBuf)) {
     const name = posix.normalize(entryName);
     const path = name.replace(/\/$/, "");
@@ -207,15 +207,18 @@ export async function importAgentTemplateCore(
       throw new Error(`Invalid archive: entry ${JSON.stringify(entryName)} must be written as ${JSON.stringify(name)}.`);
     }
     paths.add(path);
-    if (isLink) links.add(path);
+    if (isLink || !entryName.endsWith("/")) notFolders.add(path);
     // Only now is an entry left out: a folder holds nothing, and a link holds a path, not the file.
     if (!isLink && !entryName.endsWith("/")) members.set(name, content);
   }
-  // Nothing of a link is staged, so the staging cannot refuse an entry below one.
-  for (const path of links.size > 0 ? paths : []) {
+  // A file or a link is no folder. The staging cannot see this where an entry is
+  // not staged, so it is settled here, over all entries.
+  for (const path of paths) {
     for (let parent = posix.dirname(path); parent !== "."; parent = posix.dirname(parent)) {
-      if (links.has(parent)) {
-        throw new Error(`Invalid archive: entry ${JSON.stringify(path)} stands below the link ${JSON.stringify(parent)}.`);
+      if (notFolders.has(parent)) {
+        throw new Error(
+          `Invalid archive: entry ${JSON.stringify(path)} stands below ${JSON.stringify(parent)}, which is not a folder.`,
+        );
       }
     }
   }

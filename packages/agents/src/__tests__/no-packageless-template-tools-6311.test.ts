@@ -23,6 +23,21 @@ import { createZipBuffer } from "../zip-helpers";
 const PKG = "@quillbrook-labs/tally-sketch-agent";
 const OTHER_PKG = "@quillbrook-labs/ledger-sketch-agent";
 
+// A test can have a name standing in the staging directory before the import writes it.
+const { staging } = vi.hoisted(() => ({ staging: { already: undefined as string | undefined } }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const mkdir = (async (...args: Parameters<typeof actual.mkdir>) => {
+    const made = await actual.mkdir(...args);
+    const directory = String(args[0]);
+    if (staging.already && directory.endsWith("cinatra")) {
+      await actual.writeFile(`${directory}/../${staging.already}`, "");
+    }
+    return made;
+  }) as typeof actual.mkdir;
+  return { ...actual, default: { ...actual, mkdir }, mkdir };
+});
+
 vi.mock("server-only", () => ({}));
 // The registry's other registrations (a run tool per published agent, the
 // discovery surfaces) read the database; the tool maps are what is checked.
@@ -437,8 +452,6 @@ describe("every file of an archive has one entry (cinatra#6311)", () => {
     ["the definition beside ./cinatra/oas.json", archive(PKG, ["./cinatra/oas.json", OAS])],
     ["the definition beside cinatra//oas.json", archive(PKG, ["cinatra//oas.json", OAS])],
     ["another file beside a second way of writing it", archive(PKG, ["skills/a.md", "one"], ["./skills/a.md", "two"])],
-    ["a file under the name of the folder of the definition", archive(PKG, ["cinatra", "x"])],
-    ["a file and a folder of one name", archive(PKG, ["skills", "x"], ["skills/a.md", "y"])],
     ["a file and a link of one name", asLink(TWICE_UNDER_ONE_NAME, 4)],
     ["a link and a file of one name", asLink(TWICE_UNDER_ONE_NAME, 3)],
     ["package.json beside a link named ./package.json", asLink(archive(PKG, ["./package.json", "x"]), 3)],
@@ -470,10 +483,25 @@ describe("every file of an archive has one entry (cinatra#6311)", () => {
   });
 
   it.each<[string, string]>([
+    ["a file under the name of the folder of the definition", archive(PKG, ["cinatra", "x"])],
+    ["a file and a folder of one name", archive(PKG, ["skills", "x"], ["skills/a.md", "y"])],
+    ["package.json with a folder entry below it", archive(PKG, ["package.json/child/", ""])],
+    ["the definition with a folder entry below it", archive(PKG, ["cinatra/oas.json/child/", ""])],
+    ["a root agent.json with a file below it", archive(PKG, ["agent.json", OAS], ["agent.json/extra.txt", "x"])],
     ["a link with a file below it", asLink(archive(PKG, ["skills", "x"], ["skills/a.md", "y"]), 3)],
     ["the folder of the definition as a link", asLink(archive(PKG, ["cinatra", "x"]), 3)],
   ])("refuses %s and writes nothing", async (_form, zipBase64) => {
-    await expectRefusal(zipBase64, /stands below the link/);
+    await expectRefusal(zipBase64, /stands below .* which is not a folder/);
+  });
+
+  it("writes no staged file over another, where the file system reads two names as one", async () => {
+    // The name is there already when the file is staged, as on such a file system.
+    staging.already = "README.md";
+    try {
+      await expectRefusal(archive(PKG, ["README.md", "notes"]), /names a file the archive already carries/);
+    } finally {
+      staging.already = undefined;
+    }
   });
 
   it("leaves a link entry of a good name out and imports the rest", async () => {
