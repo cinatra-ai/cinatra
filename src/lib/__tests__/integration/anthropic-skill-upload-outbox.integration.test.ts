@@ -46,6 +46,8 @@ import { buildBumpSkillCatalogGenerationQuery, buildSkillCatalogUnmovedGuardQuer
 import * as skillPackages from "../../../../packages/skills/src/skill-packages";
 import { skillUploadConsentSchemaQueries } from "@/lib/skill-lifecycle-schema";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { runPostgresQueriesSync } from "@/lib/postgres-sync";
+import type { McpRequestContext } from "@cinatra-ai/mcp-server/request-context";
 
 // database-metadata loads postgres-config through the static imports above.
 // The other suites pass their own schemas explicitly to the query builders.
@@ -789,6 +791,7 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
 
   it.each([
     ["has no access policy", {}, {}, undefined],
+    ["names its owner in its scope only", { ownerUserId: undefined, scope: "u1" }, {}, undefined],
     ["names its owner as scope and grant", { scope: "u1", accessPolicy: policy("owner") }, {}, undefined],
     ["has its own owner-only policy over a shared package", { accessPolicy: policy("owner") }, { accessPolicy: policy("workspace") }, undefined],
     ["lists only its owner as co-owner", {}, {}, "u1"],
@@ -803,6 +806,9 @@ describe.skipIf(!hasDb)("catalog write guards on the personal skill and the gene
     ["has another name", { name: "Other" }, {}, undefined],
     ["has another agent", { agentId: "other-agent" }, {}, undefined],
     ["has another owner", { ownerUserId: "u2" }, {}, undefined],
+    ["has another owner than its scope names", { ownerUserId: "u2", scope: "u1" }, {}, undefined],
+    ["names another owner in its scope only", { ownerUserId: undefined, scope: "u2" }, {}, undefined],
+    ["names no owner", { ownerUserId: undefined }, {}, undefined],
     ["is at team level", { level: "team" }, {}, undefined],
     ["is scoped elsewhere", { scope: "t1" }, {}, undefined],
     ["grants a team", { accessPolicy: policy("owner", "team:t1") }, {}, undefined],
@@ -1398,12 +1404,14 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
     }
     /** What happens once, at the next check of the rights after that of `atRightsCheck`. */
     let atNextCheck: (() => void) | undefined;
-    async function edit(skillId: string, input: { userId?: string; platformRole?: string; content?: string; description?: string; atRightsCheck?: () => void } = {}) {
+    type Caller = { userId?: string; platformRole?: string; frame?: McpRequestContext; oboCeiling?: unknown };
+    async function edit(skillId: string, input: Caller & { content?: string; description?: string; atRightsCheck?: () => void } = {}) {
       const { createSkillsPrimitiveHandlers } = await import("../../../../packages/skills/src/mcp/handlers");
-      const { userId = "admin", platformRole = "platform_admin", content = text, description } = input;
+      const { userId = "admin", platformRole = "platform_admin", content = text, description, frame = {}, oboCeiling } = input;
+      const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
       let { atRightsCheck } = input;
       const actor = {
-        actorType: "human", source: "ui", userId, principalId: userId, platformRole,
+        actorType: "human", source: "ui", userId, principalId: userId, platformRole, oboCeiling,
         // The rights check reads the organization after it has read the skill.
         get orgId() {
           const change = atRightsCheck ?? atNextCheck;
@@ -1412,9 +1420,9 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
           return "org";
         },
       };
-      return createSkillsPrimitiveHandlers().skills_installed_upsert({
+      return mcpRequestContextStorage.run(frame, () => createSkillsPrimitiveHandlers().skills_installed_upsert({
         primitiveName: "skills_installed_upsert", actor: actor as never, mode: "deterministic", input: { skillId, content, description },
-      });
+      }));
     }
     /** A skill that an extension brings, registered as at a start. */
     async function fromExtension(directory: string, skillId: string, root = "extensions") {
@@ -1432,7 +1440,7 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
      * text and the right description at the same place, with all the rest as it
      * was, right after each edit and after a rebuild.
      */
-    async function expectOnlyTextChanged(id: string, others: Record<string, string>) {
+    async function expectOnlyTextChanged(id: string, others: Record<string, string>, caller: Caller = {}) {
       await sync();
       const before = untouched(id);
       const recordedBefore = await recorded(id);
@@ -1440,7 +1448,7 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
       if (Object.keys(others).length > 0) expect(recordedBefore).toEqual(others);
       for (const [content, description] of [[text, undefined], [text + "Once more.\n", "Described in the edit"]] as const) {
         const expected = description ?? before.row.description;
-        expect(await edit(id, { content, description })).toMatchObject({ id, content, description: expected });
+        expect(await edit(id, { ...caller, content, description })).toMatchObject({ id, content, description: expected });
         expect(await recorded(id)).toEqual({ ...recordedBefore, "SKILL.md": content });
         expect(await modes(id)).toEqual(modesBefore);
         for (const rebuild of [async () => undefined, sync]) {
@@ -2157,6 +2165,166 @@ describe.skipIf(!hasDb)("guarded personal skill saves", () => {
       expect(await edit(alsoDeleted.id, { ...writer, atRightsCheck: () => patchSkill(alsoDeleted.id, null) })).toMatchObject({ error: expect.stringContaining("not found") });
       expect(rows().skills.some((row) => [deleted.id, alsoDeleted.id].includes(String(row.id)))).toBe(false);
     }, 120_000);
+
+    describe("by a run", () => {
+      const oboCeiling: McpRequestContext["oboCeiling"] = [{ tier: "organization", id: "org" }];
+      const token = (userId: string, platformRole: "member" | "platform_admin") => ({ delegation: "agent_run", userId, orgId: "org", runId: "run", platformRole, oboCeiling }) as const;
+      const run = { frame: { runId: "run" } };
+      const ofWriter = { frame: { runId: "run", oboCeiling, delegatedActor: token("writer", "member") }, oboCeiling, userId: "writer", platformRole: "member" };
+      const callers: [string, Caller][] = [["its owner", ofWriter], ["an administrator", run]];
+      const notPersonal = { error: "This skill was not changed, because a run can change only a personal skill, not a skill of a package." };
+      const notPrivate = { error: "This skill was not changed, because a run can change a personal skill only while its owner alone reads it." };
+      const changed = { error: "This skill was not changed, because it or its access changed during the save. Load it again, then save." };
+      const readBy = (...tokens: string[]) => ({ runListVisibility: tokens, runDataVisibility: tokens, runExecuteVisibility: tokens, allowRunSharing: false });
+      const personalSkill = async (name: string) =>
+        (await store()).upsertCustomSkill({ ownerUserId: "writer", agentId: "@acme/notes-agent", name, content: "Mine." });
+
+      beforeAll(() => addUsers("writer", "reader"));
+
+      /** Expects this refusal, with the catalog, the revisions and every file as `change` left them. */
+      async function expectNothingWritten(id: string, caller: Caller, refusal: { error: string }, change?: () => void) {
+        let left: Awaited<ReturnType<typeof stateOf>> | undefined;
+        if (change) {
+          const before = await stateOf(id);
+          beforeNextReplace = () => {
+            change();
+            left = { ...before, ...rows() };
+          };
+        } else left = await stateOf(id);
+        expect(await edit(id, caller)).toEqual(refusal);
+        expect(beforeNextReplace).toBeUndefined();
+        expect(await stateOf(id)).toEqual(left);
+      }
+
+      it.each(callers)("saves a personal skill that its owner alone reads, for %s, and changes only its text", async (who, caller) => {
+        const { id } = await personalSkill("Private for " + who);
+        await expectOnlyTextChanged(id, {}, caller);
+        expect(stored(id)).toMatchObject({ ownerUserId: "writer", scope: "writer", level: "personal", agentId: "@acme/notes-agent", packageId: "custom:personal-skills", isCustomSkill: true });
+        expect(await (await store()).writeSkillAccessPolicy(id, readBy("owner") as never)).toEqual({ ok: true });
+        await expectOnlyTextChanged(id, {}, caller);
+        expect(stored(id)).toMatchObject({ accessPolicy: readBy("owner"), level: "personal", scope: "writer" });
+      }, 120_000);
+
+      it.each(callers)("saves a personal skill that names its owner in its scope only, for %s", async (who, caller) => {
+        const { id } = await personalSkill("In scope for " + who);
+        patchSkill(id, { ownerUserId: undefined, agentId: undefined });
+        await expectOnlyTextChanged(id, {}, caller);
+        expect(stored(id)).toMatchObject({ scope: "writer", level: "personal", isCustomSkill: true });
+        expect(stored(id).ownerUserId).toBeUndefined();
+      }, 120_000);
+
+      const shares: [string, (id: string) => unknown][] = [
+        ...["team:group", "project:plan", "org:org", "workspace"].map((grant): [string, (id: string) => unknown] => [
+          grant, async (id) => (await store()).writeSkillAccessPolicy(id, readBy("owner", grant) as never),
+        ]),
+        ["a team by its level only", (id) => patchSkill(id, { level: "team", scope: "group" })],
+        ["a co-owner", async (id) => (await store()).addSkillCoOwner(id, "reader", "writer")],
+        ["a co-owner in the shared table", async (id) => {
+          const { addExtensionCoOwner } = await import("../../../../packages/extensions/src/permissions-store");
+          await addExtensionCoOwner("skill", id, "reader", "writer");
+        }],
+      ];
+      it.each(shares)("refuses a personal skill shared with %s, also for an administrator, and a person still saves it", async (who, share) => {
+        const { id } = await personalSkill("Shared with " + who);
+        await share(id);
+        for (const [, caller] of callers) await expectNothingWritten(id, caller, notPrivate);
+        await expectOnlyTextChanged(id, {}, { userId: "writer", platformRole: "member" });
+      }, 120_000);
+
+      it("refuses a personal skill when two people are named as its owner or nobody is", async () => {
+        const { id } = await personalSkill("Unclear owner");
+        for (const owner of [{ ownerUserId: "writer", scope: "reader" }, { ownerUserId: undefined, scope: undefined }]) {
+          patchSkill(id, owner);
+          await expectNothingWritten(id, run, notPrivate);
+        }
+      }, 120_000);
+
+      const team = async (packageName: string) => (await (await store()).createSkillFromTemplate({ name: "Team " + packageName, packageName, content: delivered })).id;
+      const ofPackages: [string, () => Promise<string>][] = [
+        ["an extension", async () => (await fromExtension("acme/run-refused", "@acme/run-refused:outline")).id],
+        ["an agent", async () => {
+          const { id } = await (await store()).upsertSkill({
+            type: "agent", packageName: "@acme/run-agent", agentId: "@acme/run-agent", name: "outline", content: delivered, prefillText: "-", skillId: "custom:acme-run-agent:outline",
+          });
+          return id;
+        }],
+        ["a team", () => team("Run team")],
+        ["a team in a package named like that of the personal skills", () => team("Personal Skills")],
+      ];
+      it.each(ofPackages)("refuses a skill of %s, also when its owner alone reads it, and leaves it a skill of its package", async (_what, make) => {
+        const id = await make();
+        await expectNothingWritten(id, run, notPersonal);
+        // The level of such a skill is then that of a personal one.
+        patchSkill(id, { ownerUserId: "writer" });
+        expect(await (await store()).writeSkillAccessPolicy(id, readBy("owner") as never)).toEqual({ ok: true });
+        expect(stored(id)).toMatchObject({ level: "personal", scope: "writer", isCustomSkill: false });
+        for (const [, caller] of callers) await expectNothingWritten(id, caller, notPersonal);
+        // A person saves it as before: only the text changes.
+        await expectOnlyTextChanged(id, {});
+        expect(stored(id)).toMatchObject({ level: "personal", scope: "writer", isCustomSkill: false });
+      }, 120_000);
+
+      it("refuses a skill of a folder on disk, of a repository and of a registry", async () => {
+        await writeFiles(join(storePath + "-data", "run-refused", "skills", "outline"), files);
+        await sync();
+        const onDisk = "installed:run-refused:outline";
+        for (const packageId of ["installed:run-refused", "github:acme/run-refused", "verdaccio:@acme/run-refused"]) {
+          patchSkill(onDisk, { packageId });
+          await expectNothingWritten(onDisk, run, notPersonal);
+        }
+        await sync();
+      }, 120_000);
+
+      it("refuses a personal skill whose file is not in the store, where a save would give it another file", async () => {
+        const { id, name } = await personalSkill("Filed elsewhere");
+        const file = join(outside(), "filed-elsewhere", "SKILL.md");
+        await writeFiles(dirname(file), { "SKILL.md": "Mine." });
+        for (const sourcePath of [file, undefined]) {
+          patchSkill(id, { sourcePath });
+          await expectNothingWritten(id, ofWriter, { error: `The file of the skill "${name}" is not in the skill store, so a run cannot change the skill.` });
+        }
+      }, 120_000);
+
+      const inDatabase = (text: string, values: unknown[]) => void runPostgresQueriesSync({ connectionString: dbUrl!, queries: [{ text, values }] });
+      it.each<[string, (id: string) => void, { error: string }]>([
+        ["shared with a team", (id) => patchSkill(id, { accessPolicy: readBy("owner", "team:group"), level: "team", scope: "group" }), notPrivate],
+        ["given to another package", (id) => patchSkill(id, { packageId: "custom:own-place" }), notPersonal],
+        ["deleted", (id) => patchSkill(id, null), { error: expect.stringContaining("not found") as unknown as string }],
+        // These writers leave the generation of the catalog as it is.
+        ["given a co-owner", (id) => inDatabase(`INSERT INTO "${chatSchema}"."skill_co_owners" (skill_id, user_id, granted_by) VALUES ($1, 'reader', 'writer')`, [id]), changed],
+        ["shared by a write of its row alone", (id) => inDatabase(
+          `UPDATE "${chatSchema}"."skills" SET payload = (payload::jsonb || $2::jsonb)::text WHERE id = $1`, [id, JSON.stringify({ accessPolicy: readBy("workspace") })],
+        ), changed],
+        ["given another text by a write of its row alone", (id) => inDatabase(
+          `UPDATE "${chatSchema}"."skills" SET payload = (payload::jsonb || $2::jsonb)::text WHERE id = $1`, [id, JSON.stringify({ content: "Theirs." })],
+        ), changed],
+      ])("writes nothing when the skill is %s between the check and the write", async (what, change, refusal) => {
+        for (const [who, caller] of callers) {
+          const { id } = await personalSkill(`Meanwhile ${what} for ${who}`);
+          await expectNothingWritten(id, caller, refusal, () => change(id));
+        }
+      }, 120_000);
+
+      it.each<[string, Caller]>([
+        ["the id of the run", { frame: { runId: "run" } }],
+        ["the verified id of the run", { frame: { verifiedRunScopeId: "run" } }],
+        ["the attempt of the run", { frame: { runAttempt: { runId: "run", resetGeneration: 0 } } }],
+        ["the ceiling of the run", { frame: { oboCeiling } }],
+        ["the token of the run", { frame: { delegatedActor: token("admin", "platform_admin") } }],
+        ["the ceiling of the caller", { oboCeiling }],
+      ])("knows a run by %s", async (by, caller) => {
+        const { id } = await personalSkill("Known by " + by);
+        await (await store()).writeSkillAccessPolicy(id, readBy("owner", "workspace") as never);
+        await expectNothingWritten(id, caller, notPrivate);
+      }, 120_000);
+
+      it("takes the call of a person in the chat for that of a person", async () => {
+        const { id } = await personalSkill("From the chat");
+        await (await store()).writeSkillAccessPolicy(id, readBy("owner", "workspace") as never);
+        const frame: McpRequestContext = { delegatedActor: { delegation: "chat", userId: "writer", orgId: "org", platformRole: "member" } };
+        expect(await edit(id, { userId: "writer", platformRole: "member", frame })).toMatchObject({ id, content: text });
+      }, 120_000);
+    });
   });
 
   afterAll(async () => {
