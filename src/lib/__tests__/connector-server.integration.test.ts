@@ -84,9 +84,16 @@ vi.mock("@/lib/nango-system", async (original) => ({
     h.keys.set(input.connectionId, input.credentials.apiKey);
   },
   getNangoCredentials: async (_provider: string, id: string) => ({ apiKey: h.keys.get(id) }),
-  deleteNangoConnection: async (_provider: string, id: string) => {
+  deleteNangoConnectionStrict: async (_provider: string, id: string) => {
     await h.beforeDelete(id);
     h.keys.delete(id);
+  },
+  // As the real one: a deletion that fails says nothing.
+  deleteNangoConnection: async (_provider: string, id: string) => {
+    try {
+      await h.beforeDelete(id);
+      h.keys.delete(id);
+    } catch {}
   },
 }));
 

@@ -389,8 +389,8 @@ describe("built-in connector readiness probes", () => {
   });
 
   // cinatra#2073: WORKSPACE-scoped connectors resolve the grid badge from the
-  // scope the connection actually lives in — an instance-global workspace row —
-  // NOT the viewer's personal Nango scope. These behavioral cases pin AC1 (a
+  // scope the connection actually lives in — for Twenty what a call of this person
+  // takes, for Plane an instance-global row — NOT the viewer's personal Nango scope. These behavioral cases pin AC1 (a
   // healthy workspace connection → Connected even when the viewer has no
   // personal connection row) and AC2 (no connection in any applicable scope →
   // Not connected).

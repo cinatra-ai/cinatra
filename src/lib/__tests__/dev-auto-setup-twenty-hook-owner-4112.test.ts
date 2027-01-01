@@ -209,7 +209,7 @@ vi.mock("@/lib/nango-system", async (importOriginal) => ({
     const apiKey = h.nango.get(connectionId);
     return apiKey ? { type: "API_KEY", apiKey } : null;
   },
-  deleteNangoConnection: async (_key: string, connectionId: string) => {
+  deleteNangoConnectionStrict: async (_key: string, connectionId: string) => {
     h.nango.delete(connectionId);
   },
 }));

@@ -508,13 +508,9 @@ type ServersOfConnector = Required<Pick<HostExternalMcpRegistryService, "getServ
     organizationId: string | null;
     managesConnection: boolean;
   }>;
-  /** DEV-ONLY (cinatra#1238): attach a freshly dev-minted Twenty workspace API
-   * key through the SANCTIONED save so the bearer RESOLVER can mint it. The
-   * twenty-connector's raw Nango import alone leaves `resolveBearer` failing
-   * closed (`gateExternalMcpConnectionUse` needs an `externalMcp` connection
-   * identity + grant that only the sanctioned path seeds). Runs
-   * `saveTwentyConnection` bound to the seeded dev actor, then verifies the gated
-   * resolver returns a bearer. Never throws; `resolved:false` on any failure.
+  /** DEV-ONLY (cinatra#1238): save a key that was made for a development instance,
+   * in the way the setup page saves one, for the owner of the install's
+   * connections. Then it reads the key back as a call would. Never throws; `resolved:false` on any failure.
    * Dev-gated host-side (`assertDevSetupHostOnly`). SECRET BOUNDARY: the key is
    * never logged/returned. */
   devAttachTwentyBearer(input: {
@@ -1252,9 +1248,7 @@ export function registerHostConnectorServices(): void {
     // Private-URL guard (LLM providers cannot reach localhost/private IPs).
     isPrivateUrl,
     // The shared external-MCP Nango provider-config key, published as DATA so a
-    // dev-boot hook (the Twenty `dev-setup.ts`) imports its minted bearer under
-    // the SAME key the row's `resolveBearer` reads — never hardcoded
-    // connector-side (cinatra#976, epic #978 W-D).
+    // connector never writes it down itself (cinatra#976, epic #978 W-D).
     nangoProviderConfigKey: EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY,
   } satisfies HostExternalMcpRegistrySetupSurface);
 

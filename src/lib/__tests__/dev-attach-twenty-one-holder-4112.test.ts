@@ -76,7 +76,7 @@ vi.mock("@/lib/nango-system", () => ({
   ensureNangoIntegration: (...a: unknown[]) => ensureNangoIntegration(...(a as [])),
   importNangoConnection: (...a: unknown[]) => importNangoConnection(...(a as [])),
   getNangoCredentials: (...a: unknown[]) => getNangoCredentials(...(a as [])),
-  deleteNangoConnection: (...a: unknown[]) => deleteNangoConnection(...(a as [])),
+  deleteNangoConnectionStrict: (...a: unknown[]) => deleteNangoConnection(...(a as [])),
 }));
 
 // ---- the identity seam and the use gate --------------------------------------

@@ -38,7 +38,7 @@ const isNangoConfigured = vi.fn();
 vi.mock("@/lib/nango-system", () => ({
   ensureNangoIntegration: (...a: unknown[]) => ensureNangoIntegration(...a),
   importNangoConnection: (...a: unknown[]) => importNangoConnection(...a),
-  deleteNangoConnection: (...a: unknown[]) => deleteNangoConnection(...a),
+  deleteNangoConnectionStrict: (...a: unknown[]) => deleteNangoConnection(...a),
   getNangoCredentials: (...a: unknown[]) => getNangoCredentials(...a),
   isNangoConfigured: (...a: unknown[]) => isNangoConfigured(...a),
 }));

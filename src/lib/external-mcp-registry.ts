@@ -15,6 +15,7 @@ import {
   ensureNangoIntegration,
   importNangoConnection,
   deleteNangoConnection,
+  deleteNangoConnectionStrict,
 } from "@/lib/nango-system";
 import { getMcpPublicBaseUrl } from "@cinatra-ai/mcp-server/credentials";
 import type { LlmMcpServerTool } from "@cinatra-ai/llm";
@@ -1447,7 +1448,8 @@ async function deleteUnusedKey(connectionId: string): Promise<void> {
     ]);
     if (inUse.length > 0) return;
     unused = true;
-    await deleteNangoConnection(EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY, connectionId);
+    // The strict deletion: the other one keeps silent when the key store refuses or is away.
+    await deleteNangoConnectionStrict(EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY, connectionId);
   } catch {
     console.error(
       unused
