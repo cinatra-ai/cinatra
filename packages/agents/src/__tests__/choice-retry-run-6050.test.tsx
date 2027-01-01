@@ -504,7 +504,7 @@ describe("cinatra#7457: reading an empty list again", () => {
 
   beforeEach(async () => {
     vi.doMock("@/lib/artifacts/run-artifact-materializer", () => ({ materializeRunArtifacts: async () => [] }));
-    vi.doMock("../run-produced-review-hold", () => ({ holdRunForProducedReview: async () => ({ held: false, reason: "no-review" }) }));
+    vi.doMock("../run-produced-review-hold", () => ({ isParkedOnProducedReview: vi.fn(() => false), holdRunForProducedReview: async () => ({ held: false, reason: "no-review" }) }));
     vi.spyOn(await import("../run-send-fence"), "writeFencedHitlGateArtifact").mockImplementation(async (gate) => {
       await storeGate(gate);
       Object.assign(world.gates[gate.reviewTaskId]!, { materializedAt: new Date().toISOString() });
@@ -603,6 +603,8 @@ describe("cinatra#7457: reading an empty list again", () => {
     age();
     await expectRefused(NO_LIST);
     expect(world.sent).toEqual([]);
+    const { isParkedOnProducedReview } = await import("../run-produced-review-hold");
+    expect(isParkedOnProducedReview).toHaveBeenCalled();
   });
 
   it("takes the host's mark off a schema when the verified node has no message text", async () => {
