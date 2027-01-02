@@ -3,8 +3,9 @@ import "server-only";
 // cinatra#7756: the context items a person chose when a run is started. They are
 // checked before the run exists and kept with it. The check plans the context of
 // the coming run with the functions of the context card, so an item is taken
-// exactly when the card will offer it: the starting person may read it, it lies
-// inside the limits stored with the run, and it fits the slot.
+// exactly when the card will offer it: the starting person may read it, the place
+// of the run may read it (the reading rule over the limits stored with the run),
+// and it fits the slot.
 
 import type { AgentRunRecord } from "@cinatra-ai/agents";
 import { probeInstalledOasPathForRead } from "@cinatra-ai/agents/installed-oas-path";

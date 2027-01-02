@@ -104,7 +104,7 @@ const SLOTS = [
   { slotId: "ideas", acceptedArtifactExtensions: [IDEA], selectionMode: "autonomous", resolutionMode: "accumulate", maxItems: 2 },
 ];
 
-type Owner = { level: "user" | "team" | "organization" | "workspace"; id: string; project?: string; org?: string };
+type Owner = { level: "user" | "team" | "organization" | "workspace"; id: string; project?: string; org?: string; open?: boolean };
 type Answer = { runId?: string; status?: string; error?: string };
 type Refs = { artifactId: string }[];
 type Resolved = Record<string, unknown> & { selectionMode: string; allocationToken: string };
@@ -130,7 +130,9 @@ async function item(extension: string, owner: Owner): Promise<string> {
      VALUES ($1,$2,$3,$4,1,'file','someone')`,
     [revision, org, id, `res-${id}`],
   );
-  const visibility = { user: "private", team: "team", organization: "organization", workspace: "public" }[owner.level];
+  const visibility = owner.open
+    ? "organization"
+    : { user: "private", team: "team", organization: "organization", workspace: "public" }[owner.level];
   await admin.query(
     `INSERT INTO ${S}."objects" (id, type, data, org_id, created_by, owner_level, owner_id, visibility, project_id, source)
      VALUES ($1,$2,$3::jsonb,$4,'someone',$5,$6,$7,$8,'test')`,
@@ -448,5 +450,41 @@ describeDb("items chosen for an agent when it is started (cinatra#7756)", () => 
     await expectRefused(await start([{ slotId: "ideas", artifactId: outside }]), `Item ${outside} cannot be used`, await runs());
     const started = await start([{ slotId: "ideas", artifactId: inside }]);
     expect(ticked(await card(started.runId!, "ideas"))).toEqual([inside]);
+  });
+
+  it("takes for a personal, a team and an organization agent what its run may read, and refuses the rest", async () => {
+    directory.teams = [TEAM, SECOND_TEAM];
+    const items = {
+      own: await item(IDEA, { level: "user", id: PERSON }),
+      team: await item(IDEA, { level: "team", id: TEAM }),
+      secondTeam: await item(IDEA, { level: "team", id: SECOND_TEAM }),
+      secondTeamOpen: await item(IDEA, { level: "team", id: SECOND_TEAM, open: true }),
+      organization: await item(IDEA, { level: "organization", id: ORG }),
+      workspace: await item(IDEA, { level: "workspace", id: "workspace" }),
+      ofOthers: await item(IDEA, { level: "user", id: "someone-else" }),
+    };
+    const table: { level: Owner["level"]; id: string; takes: (keyof typeof items)[] }[] = [
+      { level: "user", id: PERSON, takes: ["own", "team", "secondTeam", "secondTeamOpen", "organization", "workspace"] },
+      { level: "team", id: TEAM, takes: ["team", "secondTeamOpen", "organization", "workspace"] },
+      { level: "organization", id: ORG, takes: ["own", "team", "secondTeam", "secondTeamOpen", "organization", "workspace"] },
+    ];
+    for (const { level, id, takes } of table) {
+      await admin.query(`UPDATE ${S}."agent_templates" SET owner_level = $1, owner_id = $2`, [level, id]);
+      const taken: string[] = [];
+      for (const [name, artifactId] of Object.entries(items)) {
+        const before = await runs();
+        const started = await start([{ slotId: "ideas", artifactId }]);
+        enqueued.length = 0;
+        if (started.error) {
+          await expectRefused(started, `Item ${artifactId} cannot be used`, before);
+          continue;
+        }
+        taken.push(name);
+        const shown = await card(started.runId!, "ideas");
+        expect(ticked(shown), `${level}: ${name}`).toEqual([artifactId]);
+        expect(await itemsAfterContinue(started.runId!, "ideas", shown), `${level}: ${name}`).toEqual([artifactId]);
+      }
+      expect(taken, `an agent of the scope ${level}`).toEqual(takes);
+    }
   });
 });
