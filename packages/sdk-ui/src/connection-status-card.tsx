@@ -3,6 +3,7 @@ import {
   ConnectionStatusBadge,
   type ConnectionStatus,
 } from "./connection-status-badge";
+import { cn } from "./lib/utils";
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "./ui/card";
 
 // ---------------------------------------------------------------------------
@@ -10,8 +11,9 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "./ui/card"
 // page (design/specs/app-connectors.html §II).
 //
 // Two variants, ONE box: the stock small Card. Its corners, ring, shadow, inner
-// space and title are those of the stock parts; retro.css draws the box of the
-// retro theme on the same slots (cinatra#8163).
+// space and title are those of the stock parts; the spaces between the title, the
+// line, the status and the action are those of the drawing. retro.css draws the box
+// of the retro theme on the same slots (cinatra#8163).
 //
 //   ConnectionStatusCard  (single connection): heading "Connection status", a
 //     status badge or unknown-status message, and the Check action.
@@ -29,27 +31,49 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "./ui/card"
 // status row.
 // ---------------------------------------------------------------------------
 
-/** The box of both variants: the title, a line, the status, and the action at the bottom right. */
+/**
+ * The box of both variants: the title, a line, the status, and the action at the
+ * bottom right. An arrow at the end of the action ends at the edge of the content:
+ * the 3.67px are the border of the Button and the empty part of the 16px icon.
+ */
 function StatusBox({
   heading,
   action,
   children,
+  className,
+  "data-variant": variant,
   ...props
 }: Omit<React.ComponentProps<typeof Card>, "size"> & {
   heading: string;
   action?: React.ReactNode;
+  "data-variant": "single" | "multi";
 }) {
   return (
-    <Card data-slot="connection-status-card" size="sm" {...props}>
-      <CardHeader>
+    <Card
+      data-slot="connection-status-card"
+      data-variant={variant}
+      size="sm"
+      className={cn("gap-0", className)}
+      {...props}
+    >
+      <CardHeader className="pb-[11px]">
         <CardTitle>{heading}</CardTitle>
       </CardHeader>
       <CardContent>
-        <div className="flex flex-wrap gap-2 border-t pt-(--card-spacing)">
+        <div className="flex flex-wrap gap-2 border-t pt-3.5">
           {children}
         </div>
       </CardContent>
-      {action ? <CardFooter className="justify-end">{action}</CardFooter> : null}
+      {action ? (
+        <CardFooter
+          className={cn(
+            "justify-end has-data-[icon=inline-end]:-mr-[3.67px]",
+            variant === "single" ? "pt-[15px]" : "pt-3.5",
+          )}
+        >
+          {action}
+        </CardFooter>
+      ) : null}
     </Card>
   );
 }

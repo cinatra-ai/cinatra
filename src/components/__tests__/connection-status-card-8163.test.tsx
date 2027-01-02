@@ -87,13 +87,13 @@ const MULTI = <ConnectionsStatusCard counts={{ connected: 2, disconnected: 1 }} 
 const VARIANTS: Array<[string, ReactElement, ReactElement]> = [["single", SINGLE, CHECK], ["multi", MULTI, ALL]];
 
 describe.each(VARIANTS)("the box of the variant %s", (variant, element, action) => {
-  it("has the classes of the stock parts, and adds one: the footer puts the action at the end", () => {
+  it("has the classes of the stock parts, and adds only its spaces and the place of the action", () => {
     const box = draw(element);
     const stock = draw(
-      <Card size="sm">
-        <CardHeader><CardTitle>Title</CardTitle></CardHeader>
+      <Card size="sm" className="gap-0">
+        <CardHeader className="pb-[11px]"><CardTitle>Title</CardTitle></CardHeader>
         <CardContent>Content</CardContent>
-        <CardFooter className="justify-end">Footer</CardFooter>
+        <CardFooter className={`justify-end has-data-[icon=inline-end]:-mr-[3.67px] ${variant === "single" ? "pt-[15px]" : "pt-3.5"}`}>Footer</CardFooter>
       </Card>,
     );
     expect([box.dataset.slot, box.dataset.variant, box.dataset.size]).toEqual(["connection-status-card", variant, "sm"]);
@@ -108,7 +108,7 @@ describe.each(VARIANTS)("the box of the variant %s", (variant, element, action) 
 
   it("puts the status in one row that wraps, under a line, at the line height of the Card", () => {
     const rows = [...(slot(draw(element), "card-content")?.children ?? [])].map((row) => row.className);
-    expect(rows).toEqual(["flex flex-wrap gap-2 border-t pt-(--card-spacing)"]);
+    expect(rows).toEqual(["flex flex-wrap gap-2 border-t pt-3.5"]);
   });
 
   it("draws the action itself at the bottom right, and gives no width to it", async () => {
@@ -119,6 +119,26 @@ describe.each(VARIANTS)("the box of the variant %s", (variant, element, action) 
     expect(await valuesOf(footer.className, "justify-content")).toEqual(["flex-end"]);
     expect(await valuesOf(footer.className, "width")).toEqual([]);
   });
+});
+
+it.each<[string, ReactElement, string]>([
+  ["one connection", SINGLE, "15px"],
+  ["several connections", MULTI, "14px"],
+])("%s: the spaces are those of the drawing", async (_name, element, overTheAction) => {
+  const box = draw(element);
+  const first = async (part: Element, property: string) =>
+    (await valuesOf(part.className, property))[0]?.replace(/^calc\(var\(--spacing\) \* ([\d.]+)\)$/, (_, steps) => `${Number(steps) * 4}px`);
+  expect({
+    between: await first(box, "gap"),
+    underTheTitle: await first(slot(box, "card-header")!, "padding-bottom"),
+    overTheStatus: await first(slot(box, "card-content")!.firstElementChild!, "padding-top"),
+    overTheAction: await first(slot(box, "card-footer")!, "padding-top"),
+  }).toEqual({ between: "0", underTheTitle: "11px", overTheStatus: "14px", overTheAction });
+});
+
+it("only an action with an icon at its end goes 3.67px past the edge, so that the arrow ends there", () => {
+  const PAST = "has-data-[icon=inline-end]:-mr-[3.67px]";
+  for (const element of [SINGLE, MULTI]) expect(slot(draw(element), "card-footer")!.className.split(" ").filter((name) => /(?:^|:)-?m[a-z]?-/.test(name))).toEqual([PAST]);
 });
 
 it("a class and an attribute of the caller reach the box", () => {
