@@ -35,6 +35,7 @@ vi.mock("@cinatra-ai/skills", () => ({
   ensureInstalledSkillsRegistered: vi.fn(async () => undefined),
   resolveInstalledSkillSourcePath: vi.fn(async () => null),
   retireSupersededChatSkillsOnce: vi.fn(async () => undefined),
+  readSkillFileContent: async () => "The text of the skill.",
 }));
 vi.mock("@/lib/wizard-staging-store", () => ({ getAllStagedByType: () => [] }));
 vi.mock("@/lib/wizard-manifest-registry", () => ({
@@ -327,39 +328,60 @@ describe("a turn that FAILS after fabricating is still marked (codex round)", ()
 });
 
 describe("cinatra#7964: a tool asks before it starts", () => {
-  /** One turn whose provider lets core run a skill tool and the sandbox. */
-  const turn = async (mayGoOn?: () => Promise<void>) => {
-    const ran: string[] = [];
-    const skillTool = { type: "function", name: "skill_file_read", execute: async () => void ran.push("skill") };
+  const COMMANDS = ["cat /skills/house-style/SKILL.md", "cat /skills/house-style/SKILL.md"];
+  const TEXT = { stdout: "The text of the skill.", stderr: "", outcome: { type: "exit", exitCode: 0 } };
+  const refusal = { stdout: "", stderr: "Please try again.", outcome: { type: "exit", exitCode: 1 } };
+
+  /** One turn whose provider lets core run its reader of skill files and the sandbox: what
+   *  each gives back to the provider, or the error that reaches it. */
+  const turn = async (mayGoOn?: () => Promise<void>, stopSignal?: AbortSignal) => {
+    const got: unknown[] = [];
+    const sandbox = vi.fn(async () => []);
+    const { createLocalSkillShellTool } = await import("../../../../packages/llm/src/tools/skills");
+    const reader = createLocalSkillShellTool({
+      mountedSkills: [{ id: "s1", slug: "house-style", name: "House style", description: "", directoryPath: "/tmp/house-style", sourcePath: "/tmp/house-style/SKILL.md" }] as never,
+    });
     const { selectSkillDeliveryAdapter } = await import("@cinatra-ai/llm");
     vi.mocked(selectSkillDeliveryAdapter).mockReturnValueOnce({
       provider: "openai",
-      deliver: async () => ({ tools: [skillTool], systemContext: "", exposure: [] }),
+      deliver: async () => ({ tools: [reader], systemContext: "", exposure: [] }),
     } as never);
-    registerExecutionExecutorFactory(() => async () => (ran.push("sandbox"), []) as never);
+    registerExecutionExecutorFactory(() => sandbox as never);
     streamBehaviour = async (input) => {
-      const tools = input.tools as { type: string; name?: string; execute?: (args: object) => Promise<unknown> }[];
+      const tools = input.tools as { type: string; execute?: (action: object) => Promise<unknown> }[];
       // The provider starts the tools of the platform by itself.
       expect(tools.filter((tool) => tool.type === "mcp")).toEqual([{ type: "mcp", name: "cinatra", serverLabel: "cinatra" }]);
-      await tools.find((tool) => tool.name === "skill_file_read")!.execute!({}).catch(() => {});
-      await (input.executionExecutor as (call: object) => Promise<unknown>)({ commands: [] }).catch(() => {});
+      const error = (err: Error) => `error: ${err.message}`;
+      got.push(await tools.find((tool) => tool.type === "shell")!.execute!({ commands: COMMANDS }).catch(error));
+      got.push(await (input.executionExecutor as (call: object) => Promise<unknown>)({ commands: [] }).catch(error));
     };
-    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), { ...makeArgs(vi.fn()), mayGoOn });
-    return ran;
+    await runAssistantTurn(buildCinatraAssistantRuntimeConfig(), { ...makeArgs(vi.fn()), mayGoOn, stopSignal });
+    expect(sandbox).toHaveBeenCalledTimes(got[1] instanceof Array ? 1 : 0);
+    return got;
   };
+  /** Yes before the model, and no before each tool. */
+  const no = () => vi.fn(async (): Promise<void> => { throw new Error("Please try again."); }).mockImplementationOnce(async () => {});
 
-  it("starts no tool when the answer has to end", async () => {
-    let asked = 0;
-    // The model could still be asked.
-    expect(await turn(async () => { if ((asked += 1) > 1) throw new Error("assistant answer closed"); })).toEqual([]);
-    expect(asked).toBe(3);
+  it("tells the assistant that the reader did not start, and the sandbox fails", async () => {
+    const mayGoOn = no();
+    expect(await turn(mayGoOn)).toEqual([[refusal, refusal], "error: Please try again."]);
+    expect(mayGoOn).toHaveBeenCalledTimes(3);
+  });
+
+  it("ends an answer that was ended, in front of the reader too", async () => {
+    const ended = new AbortController();
+    const mayGoOn = no().mockImplementationOnce(async () => {
+      ended.abort(new Error("assistant answer closed"));
+      ended.signal.throwIfAborted();
+    });
+    expect((await turn(mayGoOn, ended.signal))[0]).toBe("error: assistant answer closed");
   });
 
   it("starts each tool when the answer may go on, and when nobody has to be asked", async () => {
     const mayGoOn = vi.fn(async () => {});
-    expect(await turn(mayGoOn)).toEqual(["skill", "sandbox"]);
+    expect(await turn(mayGoOn)).toEqual([[TEXT, TEXT], []]);
     expect(mayGoOn, "once before the model, and before each tool").toHaveBeenCalledTimes(3);
-    expect(await turn()).toEqual(["skill", "sandbox"]);
+    expect(await turn()).toEqual([[TEXT, TEXT], []]);
   });
 });
 

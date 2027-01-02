@@ -886,11 +886,16 @@ function mintTurnActorToken(issue: () => string): TurnActorToken {
  * that is about to start. `mayGoOn` rejects when the answer has to end; then the tool does
  * not start.
  *
+ * The reader of skill files is a shell tool, and a provider need not catch what such a tool
+ * throws. So a refusal is its output there, as its own failures are: the assistant reads it.
+ * An answer that has to end (`stopSignal`) still ends.
+ *
  * NOT COVERED: a tool that the provider calls by itself (`type: "mcp"`). It does
  * not start in this process.
  */
 function askBeforeTools(
   mayGoOn: () => Promise<void>,
+  stopSignal: AbortSignal | undefined,
   offered: { tools: LlmTool[]; binding: SurfaceExecutionBinding },
 ): { tools: LlmTool[]; binding: SurfaceExecutionBinding } {
   const asking =
@@ -899,11 +904,25 @@ function askBeforeTools(
       await mayGoOn();
       return run(...args);
     };
+  type RunShell = Extract<LlmTool, { type: "shell" }>["execute"];
+  const askingShell =
+    (run: RunShell): RunShell =>
+    async (action) => {
+      try {
+        await mayGoOn();
+      } catch (error) {
+        if (stopSignal?.aborted) throw error;
+        const stderr = error instanceof Error ? error.message : String(error);
+        return action.commands.map(() => ({ stdout: "", stderr, outcome: { type: "exit" as const, exitCode: 1 } }));
+      }
+      return run(action);
+    };
   const { executionExecutor } = offered.binding;
   return {
-    tools: offered.tools.map((tool) =>
-      "execute" in tool ? ({ ...tool, execute: asking(tool.execute as (...args: unknown[]) => Promise<unknown>) } as LlmTool) : tool,
-    ),
+    tools: offered.tools.map((tool) => {
+      if (tool.type === "shell") return { ...tool, execute: askingShell(tool.execute) };
+      return "execute" in tool ? ({ ...tool, execute: asking(tool.execute as (...args: unknown[]) => Promise<unknown>) } as LlmTool) : tool;
+    }),
     binding: executionExecutor
       ? { ...offered.binding, executionExecutor: asking(executionExecutor) }
       : offered.binding,
@@ -1788,7 +1807,7 @@ export async function runAssistantTurn(
   };
 
   const offered = { tools, binding: chatExecutionObserver.binding };
-  const asking = args.mayGoOn ? askBeforeTools(args.mayGoOn, offered) : offered;
+  const asking = args.mayGoOn ? askBeforeTools(args.mayGoOn, stopSignal, offered) : offered;
 
   try {
     await args.mayGoOn?.();
