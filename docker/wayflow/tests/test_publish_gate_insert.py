@@ -32,11 +32,14 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 import agent_loader  # type: ignore[import-not-found]
+
+from . import run_scenario
 
 try:
     from wayflowcore.agentspec import AgentSpecLoader  # type: ignore[import-not-found]
@@ -903,3 +906,90 @@ def test_the_publish_gate_renders_falsy_values_exactly_with_the_pinned_renderer(
     gate = _load(doc).steps[gid]
     assert sorted(d.name for d in gate.input_descriptors) == sorted(titles)
     assert all(d.has_default for d in gate.input_descriptors)
+
+
+# --- the whole run of each pack that carries one (cinatra#7511, stage B; run_scenario.py) ----------------------------
+
+_RUN = {
+    "answers": ["yes"],
+    "steps": {"compose": {"answer": {}}, "file": {"tool": "made_up_file", "answer": {}}},
+    "outsideCalls": [{"step": "send", "tool": "made_up_send", "input": {"to": "room", "body": {"title": "New"}}}],
+}
+_SENT = {"to": "room", "body": '{"title": "New"}'}
+_WRITTEN = {"send": {"to": "room", "body": "{{ body }}"}}
+_PUT_TOGETHER = {"send": {"to": "room", "body": '{"title": {{ title | tojson }}}'}}
+_STOP = json.dumps(_SENT)
+
+
+def _call(step: str = "send", tool: str = "made_up_send", sent: dict = _SENT) -> tuple:
+    return ("call", step, tool, sent)
+
+
+def _record(before=(), stop=_STOP, after=(_call(),), end="completed") -> list:
+    inside = [("call", "compose", None, None), ("call", "file", "made_up_file", {})]
+    return [*inside, *before, ("stop", stop), *after, ("end", end)]
+
+
+def _body(text: str) -> tuple:
+    return (_call(sent={"to": "room", "body": text}),)
+
+
+_WITH_STATUS = '{"title": "New", "status": "draft"}'
+_STATUS_RUN = {**_RUN, "outsideCalls": [{**_RUN["outsideCalls"][0], "input": {"to": "room", "body": json.loads(_WITH_STATUS)}}]}
+
+
+@pytest.mark.parametrize(
+    ("scenario", "record", "written", "problem"),
+    [
+        pytest.param(_RUN, _record(), _WRITTEN, None, id="as the scenario says"),
+        pytest.param(_RUN, _record(stop='{"title": "New"}'), _PUT_TOGETHER, None, id="a text the step puts together"),
+        pytest.param(_STATUS_RUN, _record(stop=json.dumps({"body": _WITH_STATUS}), after=_body(_WITH_STATUS)),
+                     _WRITTEN, None, id="a status field the scenario expects"),
+        pytest.param(_RUN, _record(before=(_call(),), after=()), _WRITTEN, "before a person's answer",
+                     id="the write before the stop"),
+        pytest.param(_RUN, _record(before=(_call(step="early"),)), _WRITTEN, "before a person's answer",
+                     id="the tool from another step before the stop"),
+        pytest.param(_RUN, _record(stop='{"pageTitle": "New"}'), _WRITTEN, "does not carry",
+                     id="the stop does not show a value"),
+        pytest.param(_RUN, _record(stop='{"title": "Other"}'), _PUT_TOGETHER, "does not carry",
+                     id="a text put together around a value not shown"),
+        pytest.param(_RUN, _record(after=_body('{"title": "Other"}')), _WRITTEN, "does not carry",
+                     id="a value other than the one shown"),
+        pytest.param(_RUN, _record(after=_body('{"title": "Other"}')), _PUT_TOGETHER, "expected send",
+                     id="a value other than the expected one"),
+        pytest.param(_RUN, _record(after=(_call(), _call())), _WRITTEN, "made: 2, expected: 1", id="a second call"),
+        pytest.param(_RUN, _record(after=()), _WRITTEN, "made: 0, expected: 1", id="no outside call"),
+        pytest.param(_RUN, _record(after=_body(_WITH_STATUS)), _WRITTEN, "status field body.status",
+                     id="a status field"),
+        pytest.param(_RUN, _record(before=(_call("other", "made_up_other", {}),)), _WRITTEN, "does not expect",
+                     id="a step the scenario does not answer"),
+        pytest.param(_RUN, _record(before=(_call("file", "made_up_other", {}),)), _WRITTEN, "does not expect",
+                     id="another tool at a known step"),
+        pytest.param(_RUN, _record(after=(("stop", _STOP), _call())), _WRITTEN, "stops of the run: 2",
+                     id="a stop the scenario does not answer"),
+        pytest.param(_RUN, _record(end="failed"), _WRITTEN, "not completed", id="the run does not complete"),
+        pytest.param({**_RUN, "outsideCalls": []}, _record(), _WRITTEN, "names no outside call",
+                     id="a scenario without an outside call"),
+    ],
+)
+def test_the_reading_of_a_recorded_run(scenario, record, written, problem):
+    problems = run_scenario.judge(scenario, record, written)
+    if problem is None:
+        assert problems == []
+    else:
+        assert any(problem in found for found in problems), problems
+
+
+@pytest.mark.skipif(
+    AgentSpecLoader is None or not os.environ.get("CINATRA_AGENTS_DIR"),
+    reason="needs wayflowcore and the packs (the mount guard has both)",
+)
+def test_the_whole_run_of_each_carried_scenario_calls_out_only_after_the_answer(monkeypatch, tmp_path):
+    packs = run_scenario.carriers(Path(os.environ["CINATRA_AGENTS_DIR"]))
+    assert packs, f"no pack carries {run_scenario.SCENARIO.as_posix()}, so no whole run was read"
+    problems = [
+        f"{pack.parent.name}/{pack.name}: {problem}"
+        for number, pack in enumerate(packs)
+        for problem in run_scenario.check(pack, monkeypatch, tmp_path / str(number))
+    ]
+    assert not problems, "\n".join(problems)
