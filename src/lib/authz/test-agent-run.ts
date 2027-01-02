@@ -36,28 +36,48 @@ export function runOfCall(named: string | null | undefined): string | undefined 
   return named || packageJobAgentRun()?.runId;
 }
 
+async function firstRow(text: (schema: string) => string, values: unknown[]): Promise<Record<string, unknown> | undefined> {
+  const [{ runPostgresQueriesAsync }, { getPostgresConnectionString, postgresSchema }] = await Promise.all([
+    import("@/lib/postgres-async"),
+    import("@/lib/postgres-config"),
+  ]);
+  const [found] = await runPostgresQueriesAsync({
+    connectionString: getPostgresConnectionString(),
+    queries: [{ text: text(`"${postgresSchema.replaceAll('"', '""')}"`), values }],
+  });
+  return found?.rows[0] as Record<string, unknown> | undefined;
+}
+
 /**
  * Whether a run is limited as a test run. Only a run that is found, with its agent, and whose agent carries no mark is
  * an ordinary one: an unknown run, a run without its agent and a failed look answer true. Never throws.
  */
 export async function isTestAgentRun(runId: string): Promise<boolean> {
   try {
-    const [{ runPostgresQueriesAsync }, { getPostgresConnectionString, postgresSchema }] = await Promise.all([
-      import("@/lib/postgres-async"),
-      import("@/lib/postgres-config"),
-    ]);
-    const schema = postgresSchema.replaceAll('"', '""');
-    const [found] = await runPostgresQueriesAsync({
-      connectionString: getPostgresConnectionString(),
-      queries: [{
-        text: `SELECT t.test_of_request IS NULL AS ordinary
-                 FROM "${schema}"."agent_runs" r JOIN "${schema}"."agent_templates" t ON t.id = r.template_id
-                WHERE r.id = $1`,
-        values: [runId],
-      }],
-    });
-    return found?.rows[0]?.ordinary !== true;
+    const row = await firstRow((schema) => `SELECT t.test_of_request IS NULL AS ordinary
+      FROM ${schema}."agent_runs" r JOIN ${schema}."agent_templates" t ON t.id = r.template_id
+      WHERE r.id = $1`, [runId]);
+    return row?.ordinary !== true;
   } catch {
     return true;
+  }
+}
+
+/**
+ * Whether the object is this run's own: the run created it, every recorded change of it names this run, and the content
+ * that the caller read is what the last of them wrote. The object's row does not answer this: its `run_id` stays when
+ * somebody else changes the object. An object without a recorded creation and a failed look answer false. Never throws.
+ *
+ * The caller's write pins the version it read (`collisionGuard`), so a change after that read refuses the write.
+ */
+export async function objectWrittenOnlyByRun(object: { id: string; data: unknown }, runId: string): Promise<boolean> {
+  try {
+    const row = await firstRow((schema) => `SELECT bool_or(operation = 'create') AND bool_and(run_id IS NOT DISTINCT FROM $2)
+        AND (SELECT after_snapshot->'data' FROM ${schema}."object_change_event"
+              WHERE object_id = $1 ORDER BY result_version DESC LIMIT 1) = $3::jsonb AS own
+      FROM ${schema}."object_change_event" WHERE object_id = $1`, [object.id, runId, JSON.stringify(object.data)]);
+    return row?.own === true;
+  } catch {
+    return false;
   }
 }

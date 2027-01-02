@@ -79,12 +79,13 @@ setObjectsProvider({
     // caller's ALS frame —
     // `mcpRequestContextStorage` propagates across this await — so the inline
     // request-path actor/run/projectContext fallback resolves; the worker path
-    // passes an explicit actor with orgId/userId in `request.actor`.
+    // passes an explicit actor with orgId/userId in `request.actor`. The run of
+    // the save is the one the host's own frame names, never one the actor names.
     const handlers = createObjectsPrimitiveHandlers();
     const result = await handlers.objects_save({
       primitiveName: "objects_save",
       input: { typeHint: request.typeHint, rawData: request.rawData },
-      actor: request.actor as never,
+      actor: { ...(request.actor as object), runId: undefined } as never,
       mode: request.mode,
     });
     return result as {

@@ -189,6 +189,8 @@ export default defineConfig({
     // tests and hooks the same 30s headroom as the root suite.
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    // The run of a unit test is an ordinary one, as in the root suite.
+    setupFiles: [path.join(__dirname, "../../tests/mock-ordinary-agent-run.ts")],
     environment: "node",
     // The UNIT tier. `src/**/*.test.ts` is the discovery set the whole-package
     // CI runner executes (cinatra#2439); every non-unit tier below is carved

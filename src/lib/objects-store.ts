@@ -899,6 +899,8 @@ export function buildSoftDeleteObjectQuery(input: {
  */
 export type UpsertAndEnqueueInput = {
   upsertInput: UpsertObjectInput;
+  /** The run that makes this write, for its history event, when the row keeps another (`upsertInput.runId`, the default). */
+  eventRunId?: string | null;
   operation: "upsert" | "delete";
   payloadHash?: string;
   /**
@@ -1105,7 +1107,7 @@ export function upsertObjectAndEnqueue(
                         (SELECT version FROM base_row),
                         upserted.version, 'v1',
                         true, NULL, NULL, NULL,
-                        $20, 'system', upserted.run_id, NULL,
+                        $20, 'system', $28::text, NULL,
                         upserted.org_id, upserted.project_id, upserted.owner_level, upserted.owner_id, upserted.visibility,
                         $23, $24, now()
                  FROM upserted
@@ -1180,6 +1182,7 @@ export function upsertObjectAndEnqueue(
           input.collisionGuard !== undefined,             // $25 — guard armed?
           input.collisionGuard?.expectedVersion ?? null,  // $26 — expected version
           input.collisionGuard?.expectedProjectId ?? null, // $27 — expected project
+          input.eventRunId === undefined ? legacyRunId : input.eventRunId, // $28 — run of the event
         ],
       },
     ],

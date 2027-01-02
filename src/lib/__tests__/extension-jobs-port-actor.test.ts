@@ -401,6 +401,22 @@ describe("extension jobs port — a package queues only its own job names (cinat
     expect(lastAdd()?.name).toBe("crm-pointer-repair");
   });
 
+  // A core job carries no run; an ordinary run's queues as before (cinatra#6310).
+  it.each(["runId", "runAttempt"])("a test run queues no core job (run named by %s)", async (by) => {
+    alsCurrent = hostActor;
+    registerCapabilityProvider(CRM_POINTER_WRITER_CAPABILITY, { packageName: PKG, impl: { writePointer: async () => {} } });
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server/request-context");
+    const { isTestAgentRun } = await import("@/lib/authz/test-agent-run");
+    const frame = { orgId: "org-host", ...(by === "runId" ? { runId: "run-1" } : { runAttempt: { runId: "run-1", resetGeneration: 0 } }) };
+    const enqueue = () => mcpRequestContextStorage.run(frame as never, () =>
+      jobs().enqueue("crm-pointer-repair", { orgId: "org-host", userId: "u-host-frame" }));
+    vi.mocked(isTestAgentRun).mockResolvedValueOnce(true);
+    expect(String(await enqueue().catch((refusal: unknown) => refusal))).toMatch(/being tried out before its approval/);
+    expect(queueAddMock).not.toHaveBeenCalled();
+    await enqueue();
+    expect(lastAdd()?.data).not.toHaveProperty("__agentRun");
+  });
+
   it("the pointer-repair job opts in through its capability; the maintenance and run jobs do not", () => {
     const handlers = BACKGROUND_JOB_REGISTRY as unknown as Record<string, { queueableByPackage?: unknown }>;
     expect(handlers[BACKGROUND_JOB_NAMES.CRM_POINTER_REPAIR]?.queueableByPackage).toEqual({

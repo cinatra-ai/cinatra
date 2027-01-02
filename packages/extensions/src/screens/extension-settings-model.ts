@@ -91,7 +91,9 @@ export type SettingsUpdateRow =
  * verdict the installed card's chip renders from) to the §V Maintenance ·
  * Update row. Per-state wording from the design spec:
  *   • update-available → "Currently on version X — version Y is available."
- *     (the only live-button state);
+ *     (the only live-button state); where the update would be refused it is greyed
+ *     and says why, for example "Version Y is available. Activate the extension to
+ *     update it." (`refusal`, from ../update-target);
  *   • incompatible     → "Newer version needs a newer Cinatra.";
  *   • non-comparable   → "No registry version to compare." (github/dev/local
  *     sources — `installedVersion` may be null here);
@@ -114,6 +116,7 @@ export function resolveUpdateRow(input: {
   installedVersion: string | null;
   latestVersion: string | null;
   servingVersion?: string | null;
+  refusal?: string | null;
 }): SettingsUpdateRow {
   const { state, installedVersion, latestVersion } = input;
   const servingVersion = input.servingVersion ?? null;
@@ -122,11 +125,21 @@ export function resolveUpdateRow(input: {
     ? `Version ${installedVersion} is installed but not in service (version ${servingVersion} is serving)`
     : `Currently on version ${installedVersion}`;
   switch (state) {
-    case "update-available":
+    case "update-available": {
+      // The row says itself why the update would be refused (cinatra#9267): a greyed
+      // button shows its `title` to nobody.
+      if (input.refusal) {
+        return {
+          enabled: false,
+          description: `Version ${latestVersion} is available. ${input.refusal}`,
+          disabledReason: input.refusal.replace(/\.$/, ""),
+        };
+      }
       return {
         enabled: true,
         description: `${installedLabel} — version ${latestVersion} is available.`,
       };
+    }
     case "incompatible":
       return {
         enabled: false,

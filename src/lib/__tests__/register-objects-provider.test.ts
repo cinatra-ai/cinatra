@@ -78,6 +78,17 @@ describe("register-objects-provider (host objects DI binder)", () => {
     objectsSaveMock.mockReset();
   });
 
+  it("saveObject takes the run from the host's frame, not from the actor it is given", async () => {
+    objectsSaveMock.mockResolvedValue({});
+    await provider.saveObject({
+      typeHint: "t", rawData: {}, mode: "agentic",
+      actor: { actorType: "model", source: "agent", orgId: "org-1", userId: "u-1", runId: "run-named" },
+    });
+    const { actor } = objectsSaveMock.mock.calls[0]![0];
+    expect(actor).toMatchObject({ orgId: "org-1", userId: "u-1" });
+    expect(actor.runId).toBeUndefined();
+  });
+
   it("addGraphitiEpisodeForObject derives the org group-id, OMITS uuid (EPISODE-UUID-EMPTY), sets source:json", async () => {
     const { episodeUuid } = await provider.addGraphitiEpisodeForObject({
       objectId: "obj-1",
