@@ -60,6 +60,7 @@ import {
 } from "./ui/alert-dialog";
 
 import { AccessCombobox } from "./access-combobox";
+import { FormActions } from "./form-actions";
 import { resolveAccessSummary, type AvailableScopes } from "./access/scope";
 import type { AllowedScopes } from "./access/containment";
 import {
@@ -556,7 +557,7 @@ export function PermissionsPanel({
                       <CommandEmpty>No matches.</CommandEmpty>
                     )}
                     {searching && (
-                      <CommandItem disabled className="italic text-muted-foreground">
+                      <CommandItem disabled data-hint="" className="text-muted-foreground">
                         <Loader2 className="size-4 animate-spin mr-2" /> Searching…
                       </CommandItem>
                     )}
@@ -578,7 +579,7 @@ export function PermissionsPanel({
                       </CommandGroup>
                     )}
                     {loadingMore && (
-                      <div className="flex items-center justify-center gap-2 px-3 py-2 text-xs italic text-muted-foreground">
+                      <div data-hint="" className="flex items-center justify-center gap-2 px-3 py-2 text-xs text-muted-foreground">
                         <Loader2 className="size-3 animate-spin" /> Loading more…
                       </div>
                     )}
@@ -671,14 +672,16 @@ export function PermissionsPanel({
 
       {/* Save bar */}
       {canEdit && (
-        <div className="flex justify-end">
-          <Button type="submit" disabled={isSavingPolicy}>
-            {isSavingPolicy && (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-            )}
-            {isSavingPolicy ? "Saving…" : "Save changes"}
-          </Button>
-        </div>
+        <FormActions
+          main={
+            <Button type="submit" disabled={isSavingPolicy}>
+              {isSavingPolicy && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+              )}
+              {isSavingPolicy ? "Saving…" : "Save changes"}
+            </Button>
+          }
+        />
       )}
 
       {/* Self-removal confirm */}

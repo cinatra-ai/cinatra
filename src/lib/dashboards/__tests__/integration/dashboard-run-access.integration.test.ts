@@ -126,9 +126,9 @@ function wireQuery(query: QuerySpec) {
   };
 }
 
-async function postCube(userId: string, endpoint: "load" | "batch", body: unknown) {
+async function requestCube(userId: string, endpoint: "load" | "batch", body: unknown, orgId = active(userId)) {
   http.userId = userId;
-  http.orgId = active(userId);
+  http.orgId = orgId;
   const { POST } = await import("@/app/api/dashboards/cubejs-api/v1/[...endpoint]/route");
   const request = new NextRequest(`http://localhost/api/dashboards/cubejs-api/v1/${endpoint}`, {
     method: "POST",
@@ -136,8 +136,12 @@ async function postCube(userId: string, endpoint: "load" | "batch", body: unknow
     body: JSON.stringify(body),
   });
   const response = await POST(request, { params: Promise.resolve({ endpoint: [endpoint] }) });
-  const payload = await response.json();
-  expect(response.status, JSON.stringify(payload)).toBe(200);
+  return { status: response.status, payload: await response.json() };
+}
+
+async function postCube(userId: string, endpoint: "load" | "batch", body: unknown, orgId?: string) {
+  const { status, payload } = await requestCube(userId, endpoint, body, orgId);
+  expect(status, JSON.stringify(payload)).toBe(200);
   return payload;
 }
 
@@ -336,6 +340,132 @@ describe.skipIf(!enabled)("dashboard run access", () => {
       const result = await tools.get("agent_run_list")!({});
       expect(result.structuredContent).toMatchObject({ total: 1, items: [{ id: "leftown" }] });
     });
+  });
+
+  it("answers with an error, not as for a member, when the platform role cannot be read", async () => {
+    const db = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+    await db.connect();
+    try {
+      await db.query('ALTER TABLE public."user" RENAME COLUMN role TO role_away');
+      try {
+        expect(await requestCube("platform", "load", wireQuery(detail)))
+          .toMatchObject({ status: 500, payload: { error: "Could not determine dashboard access" } });
+      } finally {
+        await db.query('ALTER TABLE public."user" RENAME COLUMN role_away TO role');
+      }
+    } finally {
+      await db.end();
+    }
+  });
+
+  // A token of a person with no single organization names none and states no platform
+  // role, also for an administrator: the boundary in front of every tool refuses it.
+  it("refuses an administrator's token without an organization for the list and the dashboard tool alike", async () => {
+    const { enforceMcpBoundary } = await import("@/lib/authz/mcp-boundary");
+    for (const primitiveName of ["agent_run_list", "dashboards_cube_load"]) {
+      expect(await enforceMcpBoundary({ primitiveName, ctx: { userId: "platform" }, delegatedRestricted: false }))
+        .toMatchObject({ allowed: false, reason: "not_org_member", shouldBlock: true });
+    }
+  });
+
+  it("gives a platform administrator who is no member the runs that agent_run_list gives", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    useOtherBrowserSession("platform");
+    await mcpRequestContextStorage.run({ userId: "platform", orgId: "b", userIsCaller: true }, async () => {
+      const listed = await listRuns();
+      expect(listed).toEqual(["second"]);
+      const both = [...expected.platform!, ...listed].sort();
+      expect(ids(await loadMcpCube(detail))).toEqual(both);
+      expect(ids((await postCube("platform", "load", wireQuery(detail), "b")).data)).toEqual(both);
+    });
+  });
+
+  it("shows a former member the co-owned run that agent_run_list shows", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const db = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+    await db.connect();
+    try {
+      await db.query("INSERT INTO cinatra.run_co_owners VALUES ('leftshared', 'leaver')");
+      useOtherBrowserSession("leaver");
+      await mcpRequestContextStorage.run({ userId: "leaver", orgId: "left", userIsCaller: true }, async () => {
+        const listed = (await listRuns()).sort();
+        expect(listed).toEqual(["leftown", "leftshared"]);
+        expect(ids(await loadMcpCube(detail))).toEqual(listed);
+      });
+    } finally {
+      await db.query("DELETE FROM cinatra.run_co_owners WHERE user_id = 'leaver'");
+      await db.end();
+    }
+  });
+
+  it("answers with an error, not with no runs, when the run access cannot be read", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const db = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+    await db.connect();
+    try {
+      await db.query("ALTER TABLE cinatra.run_co_owners RENAME TO run_co_owners_away");
+      try {
+        const webAnswer = await requestCube("owner", "load", wireQuery(detail));
+        expect(webAnswer).toMatchObject({ status: 500, payload: { error: "Could not determine dashboard access" } });
+        useOtherBrowserSession("owner");
+        const result = await mcpRequestContextStorage.run({ userId: "owner", orgId: "a", userIsCaller: true }, () =>
+          tools.get("dashboards_cube_load")!({ query: wireQuery(detail) }));
+        expect(result.isError, result.content[0]?.text).toBe(true);
+      } finally {
+        await db.query("ALTER TABLE cinatra.run_co_owners_away RENAME TO run_co_owners");
+      }
+    } finally {
+      await db.end();
+    }
+  });
+
+  it("answers the list and the dashboard alike for a run of each of the five scopes", async () => {
+    const { mcpRequestContextStorage } = await import("@cinatra-ai/mcp-server");
+    const db = new Client({ connectionString: process.env.SUPABASE_DB_URL });
+    await db.connect();
+    const scopes = { workspace: "workspace", organization: "org:left", team: "team:tl", project: "project:pl", personal: "owner" };
+    const added = Object.keys(scopes).map(scope => `scope-${scope}`);
+    try {
+      // Another person started the runs. The former member keeps a team and a project row.
+      await db.query(`
+        INSERT INTO public.team VALUES ('tl', 'Left team', 'left');
+        INSERT INTO public."teamMember" VALUES ('tl', 'stayer', 'member'), ('tl', 'leaver', 'member');
+        INSERT INTO cinatra.projects VALUES ('pl', 'user', 'creator-b', 'left');
+        INSERT INTO cinatra.project_access VALUES
+          ('pl', 'read', 'user', 'stayer', 'stayer', NULL, NULL), ('pl', 'read', 'user', 'leaver', 'leaver', NULL, NULL);
+      `);
+      for (const [scope, token] of Object.entries(scopes)) {
+        await db.query(`INSERT INTO cinatra.agent_runs
+          (id, org_id, template_id, auth_policy, status, run_by, title, created_at, input_params)
+          VALUES ($1, 'left', 'unset', $2, 'completed', 'creator-b', $1, now(), '{}')`, [`scope-${scope}`, policy(token)]);
+      }
+      const wanted = {
+        stayer: ["leftshared", "scope-organization", "scope-project", "scope-team", "scope-workspace"],
+        leaver: ["leftown"],
+        platform: ["former", "leftown", "leftshared", ...added].sort(),
+      };
+      for (const [userId, runIds] of Object.entries(wanted)) {
+        // The browser session is another person's, so the request frame decides.
+        http.userId = "admin";
+        http.orgId = "a";
+        await mcpRequestContextStorage.run({ userId, orgId: "left", userIsCaller: true }, async () => {
+          expect((await listRuns()).sort(), userId).toEqual(runIds);
+          // The administrator is a member of another organization, whose runs the dashboard reads too.
+          const dashboard = userId === "platform" ? [...expected.platform!, ...runIds].sort() : runIds;
+          expect(ids(await loadMcpCube(detail)), userId).toEqual(dashboard);
+          expect(ids((await postCube(userId, "load", wireQuery(detail), "left")).data), userId).toEqual(dashboard);
+        });
+      }
+    } finally {
+      await db.query("DELETE FROM cinatra.agent_runs WHERE id = ANY($1::text[])", [added]);
+      await db.query(`
+        DELETE FROM cinatra.project_access WHERE project_id = 'pl';
+        DELETE FROM cinatra.projects WHERE id = 'pl';
+        DELETE FROM public."teamMember" WHERE "teamId" = 'tl';
+        DELETE FROM public.team WHERE id = 'tl';
+      `);
+      await db.end();
+    }
   });
 
   it("uses member access for a service account with the platform administrator's user id", async () => {

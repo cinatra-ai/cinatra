@@ -74,7 +74,8 @@ export async function buildDashboardCubeMcpSecurityContext(
     try {
       return { ...sc, readableRunIds: await options?.getReadableRunIds?.(sc) };
     } catch {
-      return sc;
+      // Only the agent runs data set reads this; it answers with an error.
+      return { ...sc, readableRunIds: null };
     }
   }
 

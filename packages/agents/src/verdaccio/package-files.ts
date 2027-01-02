@@ -109,7 +109,7 @@ const OAS_AGENTSPEC_VERSION = "26.1.0";
 
 /**
  * Map the 8-value template `type` enum onto the 4 values the OAS Flow schema
- * (oas-compiler.ts `flowSchema.metadata.cinatra.type`) accepts. The OAS Flow
+ * (`OAS_CINATRA_TYPES` of the extension check, which the compiler reads) accepts. The OAS Flow
  * document is a WayFlow artifact and only models leaf / orchestrator / node /
  * flow topologies; proxy / parallel / supervisor / iterative agents collapse
  * onto their closest WayFlow-runnable equivalent so the synthesized doc stays

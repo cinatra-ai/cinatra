@@ -3,10 +3,13 @@ import { open, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { editInstalledSkill, installationToEdit } from "../installed-skill-edit";
+import { isSkillNotInstalled, overlayRunSkill, runSkillEntry, runSkillOptions, SkillNotInstalledError } from "../run-skill";
 import { decodeCursor, buildListPage } from "@/lib/mcp-pagination";
 import type { PrimitiveInvocationRequest } from "@cinatra-ai/mcp-client";
 import type { PrimitiveActorContext } from "@cinatra-ai/mcp-client";
 import { PrimitiveInvocationError } from "@cinatra-ai/mcp-client";
+import { mcpRequestContextStorage } from "@cinatra-ai/mcp-server/request-context";
 import {
   readSkillContent,
   uninstallSkillPackage,
@@ -18,13 +21,14 @@ import {
   listCustomSkillsForAgent,
   resolveEffectiveSkillAccessPolicy,
   getSkillStoreRootPath,
+  DEFAULT_CUSTOM_SKILL_PACKAGE_ID,
   type PersistedSkill,
 } from "../skills-store";
 // Catalog read/rebuild split (cinatra#1364): list/lookup handlers use the PURE
 // snapshot read; the install/uninstall handlers trigger the EXPLICIT rebuild.
 // A read tool passes `{ snapshot: true }` to every registry and assignment read
 // it makes, so it writes no row and queues no job (cinatra#6471).
-import { readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, rebuildSkillsCatalog, retryWhileSkillCatalogMoves, type SkillsCatalogSnapshot } from "../skill-packages";
+import { PRIVATE_SKILL_CHANGED, readAutosaveTarget, readSkillCatalogUnmovedGuard, readSkillsCatalogSnapshot, rebuildSkillsCatalog, retryWhileSkillCatalogMoves, type SkillsCatalogSnapshot } from "../skill-packages";
 // LOCAL_USER_ID stays out of production paths; dev-bypass fallback resolves
 // dynamically inside guarded blocks below.
 import {
@@ -324,6 +328,33 @@ export const skillMatchBatchCancelSchema = z.object({
 // batch, and admin re-evaluate paths so all compute the same SkillForMatching
 // shape, including `matchWhenRaw`.
 
+/** Whether an agent's run makes the call, and not a person. */
+function isCallOfRun(actor: PrimitiveActorContext | undefined): boolean {
+  const frame = mcpRequestContextStorage.getStore();
+  return Boolean(
+    frame?.runId || frame?.verifiedRunScopeId || frame?.runAttempt || frame?.oboCeiling ||
+    frame?.delegatedActor?.delegation === "agent_run" || actor?.oboCeiling,
+  );
+}
+
+/**
+ * What the save of a run rests on besides the rights: the skill is a personal
+ * one that its owner alone reads. The statements check it again under the lock of
+ * the write, as they do for the automatic save.
+ */
+async function guardSaveOfRun(skill: PersistedSkill & { id: string }) {
+  // The mark and the package decide: the level alone also says who reads a skill of a package.
+  if (!skill.isCustomSkill || skill.packageId !== DEFAULT_CUSTOM_SKILL_PACKAGE_ID) {
+    throw new SkillEditError("This skill was not changed, because a run can change only a personal skill, not a skill of a package.");
+  }
+  const owner = skill.ownerUserId || (skill.level === "personal" ? skill.scope : undefined);
+  const target = owner ? await readAutosaveTarget(skill.id, owner, skill.agentId ?? "") : null;
+  if (!target?.skill) {
+    throw new SkillEditError("This skill was not changed, because a run can change a personal skill only while its owner alone reads it.");
+  }
+  return target.guardWrite();
+}
+
 /** An edit that was refused, or whose file was not written. The message is for the person who edits. */
 class SkillEditError extends Error {}
 
@@ -527,7 +558,7 @@ async function readInstalledSkillAs(actor: PrimitiveInvocationRequest<unknown>["
   return skill;
 }
 
-export function createSkillsPrimitiveHandlers() {
+export function createSkillsPrimitiveHandlers(options?: { metadataOnly?: boolean }) {
   return {
     "skills_catalog_list": async (request: PrimitiveInvocationRequest<unknown>) => {
       try {
@@ -890,6 +921,23 @@ export function createSkillsPrimitiveHandlers() {
       const { skillId } = installedSkillIdSchema.parse(request.input);
       let skill = await readInstalledSkillAs(request.actor, skillId);
       if (!skill) return null;
+      if (options?.metadataOnly) {
+        const { id, name, slug, description, packageName } = skill;
+        return { id, name, slug, description, packageName };
+      }
+      let installationEntry = false;
+      try {
+        const orgId = await resolveOrgIdFromSession(request.actor as { orgId?: string | null } | undefined);
+        const entry = await runSkillEntry(skill, orgId);
+        if (entry) {
+          if (!entry.sourcePath) throw new SkillNotInstalledError(skill.name);
+          installationEntry = true;
+          skill = overlayRunSkill(skill, entry);
+        }
+      } catch (err) {
+        if (!isSkillNotInstalled(err)) throw err;
+        throw new PrimitiveInvocationError({ code: err.code, message: err.message, retryable: false });
+      }
 
       // A row without a sourcePath is answered from its stored content. Every
       // catalog writer records a sourcePath, so such a row gets one the next
@@ -906,7 +954,7 @@ export function createSkillsPrimitiveHandlers() {
           skill = { ...skill, content: diskContent };
         } catch (err) {
           const code = (err as NodeJS.ErrnoException)?.code;
-          if (code === "ENOENT") {
+          if (code === "ENOENT" && !installationEntry) {
             return {
               error: `Skill file missing at ${skill.sourcePath}, so the skill cannot be used now. An administrator of the server can put the file back at this path. ` +
                 "For a skill that comes with a skill or artifact extension, a restart of the application also writes the file again, with the text of the extension, if the extension still has its own copy of it.",
@@ -917,7 +965,7 @@ export function createSkillsPrimitiveHandlers() {
       }
 
       const { body } = parseFrontmatter(skill.content);
-      return { ...skill, body: body.trim() };
+      return { ...skill, body: body.trim(), ...(installationEntry ? { installationEntry } : {}) };
     },
 
     "skills_installed_list": async (request: PrimitiveInvocationRequest<unknown>) => {
@@ -1020,6 +1068,7 @@ export function createSkillsPrimitiveHandlers() {
       );
       const rawSkillIds = await getAssignedSkillIdsForAgent(agentId, actorCtx, undefined, {
         snapshot: true,
+        ...runSkillOptions(),
       });
       // getAssignedSkillIdsForAgent unconditionally unions all
       // `level === "system"` skill ids, so non-admin chat OBO callers could
@@ -1082,6 +1131,10 @@ export function createSkillsPrimitiveHandlers() {
             customSkillContent = skill.content;
           } catch {
             customSkillContent = undefined;
+          }
+          if (customSkillContent !== undefined) {
+            const entry = await runSkillEntry(skill, orgId);
+            if (entry) customSkillContent = entry.content;
           }
         }
       }
@@ -1189,16 +1242,45 @@ export function createSkillsPrimitiveHandlers() {
         throw err;
       }
 
+      // An edit changes the installation that applies to this person and no other, so
+      // this person has to administer that one. A person's own skill has no installation,
+      // and a run changes no other skill: its save is refused below.
+      const inRun = isCallOfRun(request.actor as PrimitiveActorContext | undefined);
+      if (!existing.ownerUserId && !inRun) {
+        const { installation, entry, administers } = await installationToEdit(existing, {
+          orgId: actorCtx.organizationId ?? null,
+          orgRole: actorCtx.orgRole,
+          platformRole: actorCtx.platformRole,
+        });
+        if (!administers) {
+          return { error: "Access denied. You do not have permission to update this skill." };
+        }
+        if (entry === undefined) return { error: new SkillNotInstalledError(existing.name).message };
+        if (entry && installation) {
+          const edited = await editInstalledSkill({
+            installation: { ...installation, payload: entry }, content, description,
+          });
+          if (!edited) return { error: `The skill "${existing.name}" changed meanwhile, so it was not saved. Open it again and repeat the edit.` };
+          return { ...overlayRunSkill(existing, edited), body: parseFrontmatter(edited.content).body.trim() };
+        }
+      }
+
       // What this person is told about a skill after the check above is what this person may read then.
       const read: ReadSkill = (id, then) => readInstalledSkillAs(request.actor, id, then);
       try {
-        const saved = await editStoredSkill({ stored: existing, content, description, read, rowGuard });
+        const guards = inRun ? [...rowGuard, ...(await guardSaveOfRun(existing))] : rowGuard;
+        const saved = await editStoredSkill({ stored: existing, content, description, read, rowGuard: guards });
         if (saved) {
           if (!saved.skill) return { error: `The new text of the skill "${existing.name}" was saved, but you can no longer read this skill.` };
           return { ...saved.skill, body: parseFrontmatter(saved.skill.content).body.trim() };
         }
+        // The save below would give the skill another file.
+        if (inRun) throw new SkillEditError(`The file of the skill "${existing.name}" is not in the skill store, so a run cannot change the skill.`);
       } catch (err) {
         if (err instanceof SkillEditError) return { error: err.message };
+        if (err instanceof Error && err.message.includes(PRIVATE_SKILL_CHANGED)) {
+          return { error: "This skill was not changed, because it or its access changed during the save. Load it again, then save." };
+        }
         throw err;
       }
       // A skill whose file lies outside the store gets a file in the store.

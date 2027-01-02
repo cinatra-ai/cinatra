@@ -49,6 +49,7 @@ const {
 }));
 
 vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: runPgMock }));
+vi.mock("@cinatra-ai/skills/run-skill", () => ({ runSkillEntry: async () => null }));
 vi.mock("@/lib/database", () => ({
   getPostgresConnectionString: () => "postgres://test",
   ensurePostgresSchema: () => {},

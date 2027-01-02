@@ -95,6 +95,10 @@ export const agentTemplates = cinatraSchema.table("agent_templates", {
   // by the registry install. A later change of the access leaves it.
   // NULL: no place was chosen, and the owner tier above says whose agent it is.
   installedFor:   jsonb("installed_for").$type<AgentInstallPlace>(),
+  // The id of the proposal's request this agent is tried out for (cinatra#6310).
+  // Written by the INSERT of the row only, no update touches it. Its runs are
+  // limited (src/lib/authz/test-agent-run.ts). NULL: an ordinary agent.
+  testOfRequest:  text("test_of_request"),
   // first_run_at is set by an AFTER-INSERT trigger on agent_runs
   // (drizzle-store.ts migration block). Used by updateAgentTemplate to gate
   // ownership reassignment: once non-null, owner_level/owner_id are locked.
@@ -513,6 +517,8 @@ export const agentRuns = cinatraSchema.table("agent_runs", {
   // row is the shipped signal for "no schedule chosen yet".
   // Migration: src/lib/drizzle-store.ts entry + core__0107.
   launchProducer: text("launch_producer"),
+  // The time a person stated for this run. It sets nothing: only a trigger row does.
+  statedSchedule: jsonb("stated_schedule"),
   // Persisted agent-run OBO scope-ceiling chain (JSON-as-text). Derived at run
   // creation from the LOCKED template owner anchor + org + project launch, and
   // re-derived + containment-checked at MCP-token mint. NULL only for a corrupt

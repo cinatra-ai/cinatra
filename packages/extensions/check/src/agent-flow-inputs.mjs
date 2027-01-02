@@ -2,9 +2,10 @@
 // document they need. The app's compile and install roads, the CI gate and the
 // check of a file list read the rule about the visible inputs from here
 // (cinatra#3759, cinatra#7020). By the rule about the hidden inputs
-// (OAS-RUNTIME-014) the app's authoring roads refuse; the check and the gate
-// report it as an error (cinatra#7019). Each function takes its values from the caller
-// and reads nothing else.
+// (OAS-RUNTIME-014) the app's authoring roads refuse. The check and the gate
+// report it as an error where the caller gives core's record of the inputs that a
+// known caller fills, and as a warning where it does not (cinatra#7019). Each
+// function takes its values from the caller and reads nothing else.
 
 /**
  * @param {unknown} value

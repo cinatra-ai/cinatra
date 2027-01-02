@@ -2625,6 +2625,26 @@ export function createObjectsPrimitiveHandlers() {
           "object.update",
         );
       }
+      // cinatra#6310: a test run saves onto an object of its own only. An
+      // `ifAbsent` save writes nothing onto the row it finds. A package job names
+      // no run, and its rows keep none. A job that a test run queued records that
+      // run on its rows, so that it finds its own again.
+      const { TEST_RUN_REFUSED, isTestAgentRun, runOfCall } = await import("@/lib/authz/test-agent-run");
+      const callRunId = runOfCall(actorExt.runId);
+      const ontoForeignRow = existingRow ? !ifAbsent && existingRow.runId !== callRunId : false;
+      let rowRunId = actorExt.runId;
+      if (callRunId && (ontoForeignRow || !actorExt.runId) && (await isTestAgentRun(callRunId))) {
+        rowRunId = callRunId;
+        if (ontoForeignRow) {
+          throw new PrimitiveInvocationError({
+            code: TEST_RUN_REFUSED,
+            message:
+              "This agent is being tried out before its approval. Its runs save only objects of their own, so this existing object was not changed.",
+            retryable: false,
+            details: { objectId },
+          });
+        }
+      }
       if (existingRow) {
         // A tombstoned row is refused outright. This writer's `ON CONFLICT` arm
         // would rewrite its data, bump its version and emit the outbox + change
@@ -2847,7 +2867,7 @@ export function createObjectsPrimitiveHandlers() {
             : {
                 createdBy: actorExt.userId,
                 source: actorExt.storedSource ?? null,
-                runId: actorExt.runId,
+                runId: rowRunId,
                 agentId: actorExt.agentId,
                 packageVersion: actorExt.packageVersion,
                 agentSpecVersion: actorExt.agentSpecVersion,

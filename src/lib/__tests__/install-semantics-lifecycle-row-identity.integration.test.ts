@@ -806,6 +806,9 @@ describe.skipIf(!HAS_DB)("a registry install over an archived record that fails 
     await lifecycle.recordExtensionDependencies(dependent, [edge(PKG_BUNDLED)] as never, by);
     const waiting = async (writers: number) =>
       vi.waitFor(async () => {
+        // `client` is in a transaction here, and there Postgres keeps the first list of
+        // connections it read. A connection opened since would never be counted.
+        await client.query("SELECT pg_stat_clear_snapshot()");
         const { rows } = await client.query(
           `SELECT count(DISTINCT l.pid)::int AS n FROM pg_locks l JOIN pg_stat_activity USING (pid)
             WHERE NOT granted AND datname = current_database()`,

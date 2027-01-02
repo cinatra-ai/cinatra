@@ -36,9 +36,10 @@ import { parseManifestDependencyEdges, versionConstraintToRange } from "./manife
  * payload. The tarball comes from the instance's private registry, where the
  * version was published before.
  *
- * The marketplace login is the one the vendor application steps use: the
- * environment token first, then the stored login of an attached instance
- * (`resolveConsumerOrVendorMarketplaceToken`).
+ * The marketplace login is the key of the instance's connection when it is
+ * connected (`submissionLogin`). Else it is the one the vendor application steps
+ * use: the environment token first, then the stored login of an attached
+ * instance (`resolveConsumerOrVendorMarketplaceToken`).
  */
 
 export type MarketplaceSubmitInput = {
@@ -83,7 +84,8 @@ export type MarketplaceSubmitResult =
 
 export type MarketplaceSubmitTokenResult =
   | { ok: true; token: string }
-  | { ok: false; code: "identity-not-configured" | "credentials-missing" };
+  | { ok: false; code: "identity-not-configured" | "credentials-missing" }
+  | { ok: false; code: "submit-failed"; message: string };
 
 export type MarketplaceSubmitRegistry =
   | {
@@ -248,11 +250,16 @@ export const marketplaceSubmitDefaultDeps: MarketplaceSubmitDeps = {
     const { readInstanceIdentity } = await import("@/lib/instance-identity-store");
     const { resolveConsumerOrVendorMarketplaceToken, VendorCredentialsMissingError } =
       await import("@/lib/marketplace-credentials");
+    const { submissionLogin, MarketplaceConnectionUnusableError } = await import("@/lib/marketplace-connection");
     const identity = readInstanceIdentity();
     if (!identity) return { ok: false, code: "identity-not-configured" };
     try {
-      return { ok: true, token: resolveConsumerOrVendorMarketplaceToken(identity) };
+      return { ok: true, token: submissionLogin(() => resolveConsumerOrVendorMarketplaceToken(identity)) };
     } catch (err) {
+      if (err instanceof MarketplaceConnectionUnusableError) {
+        console.error("[marketplace-submit] the marketplace connection cannot be used");
+        return { ok: false, code: "submit-failed", message: projectSubmitFailure(err).message };
+      }
       if (err instanceof VendorCredentialsMissingError) {
         return { ok: false, code: "credentials-missing" };
       }

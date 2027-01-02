@@ -34,6 +34,7 @@ import { Readable } from "node:stream";
 // compare-and-set aborts that whole transaction, so a refused append leaves no
 // ledger row and no produced event behind.
 
+import { parseOboCeilingChain, resourceWithinCeiling, type CeilingResource } from "@cinatra-ai/mcp-server/obo-ceiling";
 import { objectTypeRegistry } from "@cinatra-ai/objects/registry";
 
 import {
@@ -72,6 +73,59 @@ const APPEND_BLOB_MAX_BYTES = 100 * 1024 * 1024;
 /** The table the satisfaction rule keys on — one revision names exactly one
  *  satisfying gate (item 0.30). */
 export const REVISION_GATE_SATISFACTION_TABLE = "artifact_revision_review_satisfaction";
+
+/**
+ * cinatra#7659 — the abort of an append whose artifact changed its owner or its
+ * project after the place check: the guard casts this text to integer, so Postgres
+ * raises an error that names it, as the in-flight fence of a publishing call does.
+ */
+const PLACE_CHANGED_SENTINEL = "cinatra_artifact_place_changed";
+
+/**
+ * cinatra#7659: a run revises what lies in the scope that is stored with it, and what
+ * lies exactly at the place where this run files its own results. That place can lie
+ * outside the stored scope: a run in a project can file for a team or a person without
+ * the project. A run whose scope is missing or cannot be read revises nothing.
+ */
+async function runMayRevise(run: { runId: string; orgId: string }, artifact: Row): Promise<boolean> {
+  const scope = parseOboCeilingChain((artifact.obo_ceiling ?? null) as string | null);
+  if (!scope) return false;
+  const resource = {
+    orgId: run.orgId,
+    owner: { tier: artifact.owner_level, id: artifact.owner_id },
+    projectId: artifact.project_id,
+  } as CeilingResource;
+  if (resourceWithinCeiling(resource, scope)) return true;
+  // Imported at the call, as the artifact tool does: that module is large, and most runs do not ask it.
+  const { findRunScopeOwnership } = await import("./run-artifact-materializer");
+  const own = await findRunScopeOwnership({ runId: run.runId, orgId: run.orgId });
+  return (
+    own !== null &&
+    own.ownerLevel === artifact.owner_level &&
+    own.ownerId === artifact.owner_id &&
+    own.projectId === (artifact.project_id ?? null)
+  );
+}
+
+/** The artifact's row locked, and its owner and project still the ones that were checked. */
+function sameOwnerAndProjectOps(schema: string, checked: {
+  artifactId: string; orgId: string; ownerLevel: unknown; ownerId: unknown; projectId: unknown;
+}) {
+  return [
+    {
+      text: `SELECT id FROM "${schema}"."objects" WHERE id = $1::text AND org_id = $2::text FOR UPDATE`,
+      values: [checked.artifactId, checked.orgId],
+    },
+    {
+      text: `SELECT (CASE WHEN EXISTS (
+  SELECT 1 FROM "${schema}"."objects" WHERE id = $1::text AND org_id = $2::text
+     AND owner_level IS NOT DISTINCT FROM $3::text AND owner_id IS NOT DISTINCT FROM $4::text
+     AND project_id IS NOT DISTINCT FROM $5::text
+) THEN '1' ELSE '${PLACE_CHANGED_SENTINEL}' END)::integer`,
+      values: [checked.artifactId, checked.orgId, checked.ownerLevel, checked.ownerId, checked.projectId],
+    },
+  ];
+}
 
 export type ArtifactRevisionAppendRefusal =
   | "artifact_not_found"
@@ -124,6 +178,19 @@ async function sql(text: string, values: unknown[]): Promise<Record<string, unkn
     queries: [{ text, values }],
   });
   return (res?.rows?.[0] as Record<string, unknown> | undefined) ?? null;
+}
+
+/**
+ * cinatra#6310: whether the artifact exists and this run wrote its every revision. A revision another writer adds
+ * afterwards moves the base, so the append's compare-and-set refuses.
+ */
+export async function artifactWrittenOnlyByRun(input: { orgId: string; artifactId: string; runId: string }): Promise<boolean> {
+  const row = await sql(
+    `SELECT bool_and(created_by_run_id IS NOT DISTINCT FROM $3) AS own
+       FROM "${schemaId()}"."representation" WHERE org_id = $1 AND artifact_id = $2`,
+    [input.orgId, input.artifactId, input.runId],
+  );
+  return row?.own === true;
 }
 
 /**
@@ -235,10 +302,12 @@ export async function appendArtifactRevision(input: {
   // byte is written, so a refusal costs nothing.
   // ------------------------------------------------------------------
   const objectRow = await sql(
-    `SELECT type FROM "${schema}"."objects" WHERE id = $1 AND org_id = $2 LIMIT 1`,
-    [input.artifactId, input.orgId],
+    `SELECT type, owner_level, owner_id, project_id,
+            (SELECT obo_ceiling FROM "${schema}"."agent_runs" WHERE id = $3 AND org_id = $2) AS obo_ceiling
+       FROM "${schema}"."objects" WHERE id = $1 AND org_id = $2 LIMIT 1`,
+    [input.artifactId, input.orgId, input.runId],
   );
-  if (!objectRow || typeof objectRow.type !== "string") {
+  if (!objectRow || typeof objectRow.type !== "string" || !(await runMayRevise(input, objectRow))) {
     return {
       ok: false,
       reason: "artifact_not_found",
@@ -453,7 +522,10 @@ SELECT r.id AS resource_id, r.is_new AS is_new, r.metadata->>'storageKey' AS sto
   }
 
   /**
-   * A REFUSAL LEAVES NO BYTES AND NO ROWS (convergence round, cinatra#3030).
+   * These refusals take back the resource this call created (convergence round,
+   * cinatra#3030): a stale or unknown base, and a publishing call in flight. A refusal
+   * because the artifact moved does not (cinatra#7659, see below), and neither does an
+   * attempt that follows a move: it finds the resource of the first attempt.
    *
    * The content-addressed resource and its blob row commit BEFORE the append's
    * transaction, so a refusal after them would leave a resource no
@@ -526,8 +598,18 @@ SELECT r.id AS resource_id, r.is_new AS is_new, r.metadata->>'storageKey' AS sto
       // write, held to commit, so a Publish's locked fence read never runs
       // while this revision is written but its event (below) is not. Empty when
       // no event is spliced or no run is named (see `producerRunLockOps`).
+      // cinatra#7659: then the artifact's own row, held to commit: the artifact can
+      // move while the file is being stored.
       leadingOps: (representationRevisionId) =>
-        producerRunLockOps(schema, input.runId, producedEventOpFor(representationRevisionId)),
+        producerRunLockOps(schema, input.runId, producedEventOpFor(representationRevisionId)).concat(
+          sameOwnerAndProjectOps(schema, {
+            artifactId: input.artifactId,
+            orgId: input.orgId,
+            ownerLevel: objectRow.owner_level,
+            ownerId: objectRow.owner_id,
+            projectId: objectRow.project_id,
+          }),
+        ),
       additionalOps: (representationRevisionId) => {
         const producedEventOp = producedEventOpFor(representationRevisionId);
         return [
@@ -615,6 +697,16 @@ ON CONFLICT (org_id, artifact_id, representation_revision_id) DO NOTHING`,
           `a publishing call of run ${input.runId} is in flight; append the ` +
           "revision again once it has ended",
       };
+    }
+    if (err instanceof Error && err.message.includes(PLACE_CHANGED_SENTINEL)) {
+      // The transaction rolled back whole, so no row of the revision stays. The append
+      // starts again and reads the artifact as it is now: it refuses, or this time writes.
+      // The stored file and its resource are not taken back. They are shared by content,
+      // and another write may be about to use them. The next write of the same bytes
+      // finds them again; until then they stay, because the clean-up of old files takes
+      // only what a revision once used.
+      await releaseClaim();
+      return appendArtifactRevision(input);
     }
     // The bytes are (probably) unreferenced now; the reachability-guarded delete
     // keeps anything a live row still points at.

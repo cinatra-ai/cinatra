@@ -34,6 +34,7 @@ const row = vi.hoisted(() => ({
   denied: false,
   templateType: "orchestrator" as string,
   noTrigger: false,
+  stated: null as unknown,
 }));
 
 // The run panel the watcher mounts, reduced to the props it is handed.
@@ -129,6 +130,7 @@ function makeRun() {
     lifecycleCardRef: null,
     executionAttemptId: null,
     launchScopeAnchor: row.anchor,
+    statedSchedule: row.stated,
   };
 }
 
@@ -360,6 +362,7 @@ beforeEach(() => {
   row.denied = false;
   row.templateType = "orchestrator";
   row.noTrigger = false;
+  row.stated = null;
   panelProps.last = null;
   nav.pathname = `/agents/${AGENT_ID}/new/trigger`;
 });
@@ -386,5 +389,28 @@ describe("/trigger with `new`: the schedule form stands inside the run page chro
     expect(chromes).toHaveLength(1);
     const inside = elementsOf((chromes[0].props as { children?: unknown }).children);
     expect(inside.filter((el) => el.type === TriggerScreenClient)).toHaveLength(1);
+  });
+});
+
+describe("/trigger of a run with a stated time (cinatra#7454)", () => {
+  const stated = { kind: "scheduled", runAt: "2099-01-01T10:00", timezone: "UTC" };
+  const formOf = async () => {
+    row.stated = stated;
+    const page = await TriggerScreen({ agentId: AGENT_ID, instanceId: RUN_ID });
+    const form = elementsOf(page).find((el) => el.type === TriggerScreenClient);
+    return form?.props as { statedSchedule?: unknown; readOnly?: boolean } | undefined;
+  };
+
+  it("opens the schedule form with that time while no schedule is on file", async () => {
+    row.noTrigger = true;
+    row.status = "pending_trigger";
+    expect(await formOf()).toMatchObject({ statedSchedule: stated });
+  });
+
+  it("does not show that time as the schedule of a run that was started right after setup", async () => {
+    row.status = "completed";
+    const form = await formOf();
+    expect(form?.readOnly).toBe(true);
+    expect(form?.statedSchedule).toBeNull();
   });
 });

@@ -37,6 +37,16 @@ vi.mock("@/lib/marketplace-credentials", () => ({
     resolveConsumerOrVendorMarketplaceToken(identity),
   VendorCredentialsMissingError,
 }));
+// The connection of the instance has its own tests; here what the submit road does with its answer.
+class MarketplaceConnectionUnusableError extends Error {}
+const connection = { key: null as string | null, unusable: false };
+vi.mock("@/lib/marketplace-connection", () => ({
+  MarketplaceConnectionUnusableError,
+  submissionLogin: (without: () => string) => {
+    if (connection.unusable) throw new MarketplaceConnectionUnusableError("cannot be used");
+    return connection.key ?? without();
+  },
+}));
 
 function entry(path: string, body: Buffer) {
   const header = Buffer.alloc(512);
@@ -637,6 +647,45 @@ describe("the default marketplace login of the submit road", () => {
       ok: false,
       code: "identity-not-configured",
     });
+  });
+});
+
+describe("the login of the submit road on a connected instance", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    connection.key = null;
+    connection.unusable = false;
+    readInstanceIdentity.mockReturnValue({ instanceNamespace: "acme" });
+    resolveConsumerOrVendorMarketplaceToken.mockReturnValue("stored-login-token");
+  });
+  afterEach(() => {
+    connection.key = null;
+    connection.unusable = false;
+  });
+
+  it("takes the key of the connection and reads no stored login", async () => {
+    const { marketplaceSubmitDefaultDeps } = await import("../marketplace-submit");
+    connection.key = "key-of-the-connection";
+
+    expect(await marketplaceSubmitDefaultDeps.resolveToken()).toEqual({
+      ok: true,
+      token: "key-of-the-connection",
+    });
+    expect(resolveConsumerOrVendorMarketplaceToken).not.toHaveBeenCalled();
+  });
+
+  it("fails like a failed call for a connection that cannot be used, and takes no other login", async () => {
+    const { marketplaceSubmitDefaultDeps } = await import("../marketplace-submit");
+    connection.unusable = true;
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await marketplaceSubmitDefaultDeps.resolveToken()).toEqual({
+      ok: false,
+      code: "submit-failed",
+      message: "The marketplace submit failed.",
+    });
+    expect(resolveConsumerOrVendorMarketplaceToken).not.toHaveBeenCalled();
+    errSpy.mockRestore();
   });
 });
 

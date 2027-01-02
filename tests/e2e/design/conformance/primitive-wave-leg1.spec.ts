@@ -329,7 +329,16 @@ for (const { name: palette, theme } of PALETTES) {
 
         // Left of the text, with its middle on the first line of the text.
         const expectBeside = async (icon: Locator, text: Locator, name: string) => {
-          const [mark, words] = [(await icon.boundingBox())!, (await text.boundingBox())!];
+          // Both boxes in one step: what stands above the alert can still change height after
+          // loading, and a change between two separate readings would move only one of them.
+          const [mark, words] = await icon.evaluate(
+            (first, second) =>
+              [first, second!].map((element) => {
+                const { x, y, width, height } = element.getBoundingClientRect();
+                return { x, y, width, height };
+              }),
+            await text.elementHandle(),
+          );
           const line = parseFloat(await style(text, "line-height"));
           const middle = mark.y + mark.height / 2;
           expect(mark.x + mark.width, `${name}: left of the text`).toBeLessThan(words.x);

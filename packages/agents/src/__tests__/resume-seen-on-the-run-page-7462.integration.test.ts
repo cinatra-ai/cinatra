@@ -141,6 +141,13 @@ describe.skipIf(!HAS_DB)("the run page after a stopped run was resumed", () => {
     expect(words(await read(runId, "", (frame) => atQuestion(frame) && ++questions === 2))).toEqual(["RUN_STARTED", "RUN_STARTED", "INTERRUPT", "RUN_STARTED", "INTERRUPT"]);
   });
 
+  it("a page loaded after a resume of which nothing reached the log reads on behind the old stop", async () => {
+    const runId = await stoppedRun();
+    await admin.query(`UPDATE ${T("agent_runs")} SET status = 'pending_approval' WHERE id = $1`, [runId]);
+    await publishAgUiEvent(runId, { type: "STATE_SNAPSHOT", snapshot: {} } as never);
+    expect(words(await read(runId, "", (frame) => frame.type === "STATE_SNAPSHOT"))).toEqual(["RUN_STARTED", "STATE_SNAPSHOT"]);
+  });
+
   it("every end that a start follows is passed over, a failed one too", async () => {
     const runId = await stoppedRun();
     for (const type of ["RUN_STARTED", "RUN_ERROR", "RUN_STARTED", "RUN_FINISHED"]) await publishAgUiEvent(runId, { type, threadId: runId, runId } as never);
