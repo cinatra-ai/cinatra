@@ -73,7 +73,7 @@ function ExpandedSidebar() {
       <SidebarProvider defaultOpen className="min-h-[320px]">
         <Sidebar collapsible="none" className="static h-[320px] border-r border-line">
           <SidebarHeader className="px-3 py-3">
-            <div className="font-display text-base font-extrabold italic tracking-tight text-foreground">
+            <div data-slot="fixture-wordmark" className="font-sans text-base font-semibold tracking-tight text-foreground">
               cinatra
             </div>
           </SidebarHeader>
@@ -96,7 +96,7 @@ function CollapsedSidebar() {
         <Sidebar collapsible="icon" className="static h-[320px] border-r border-line">
           <SidebarHeader className="px-1 py-3">
             <div className="grid h-8 w-8 place-items-center rounded-md bg-sidebar-accent text-sidebar-accent-foreground">
-              <span className="font-display text-sm font-extrabold italic">c</span>
+              <span data-slot="fixture-wordmark" className="font-sans text-sm font-semibold">c</span>
             </div>
           </SidebarHeader>
           <SidebarSeparator />
@@ -116,7 +116,7 @@ function MobileSheetSidebar() {
       <SidebarProvider defaultOpen className="min-h-[360px]">
         <Sidebar collapsible="none" className="static h-[360px] border-0 bg-sidebar text-sidebar-foreground">
           <SidebarHeader className="px-3 py-3">
-            <div className="font-display text-base font-extrabold italic tracking-tight">
+            <div data-slot="fixture-wordmark" className="font-sans text-base font-semibold tracking-tight">
               cinatra
             </div>
           </SidebarHeader>

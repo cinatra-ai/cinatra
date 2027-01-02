@@ -57,8 +57,8 @@ vi.mock("@cinatra-ai/agents", () => ({
     hold(async () => undefined, { decisionId: "decision-1" });
     return true;
   },
-  readAgentRunById: async (id: string) => ({ id, orgId: "org-1", runBy: "user-1", templateId: "tpl-author", packageVersion: null, oboCeiling: null }),
-  readAgentRunByContextId: async () => ({ id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-author", packageVersion: null, oboCeiling: null }),
+  readAgentRunById: async (id: string) => ({ id, orgId: "org-1", runBy: "user-1", templateId: "tpl-author", packageVersion: null, oboCeiling: [{ tier: "organization", id: "org-1" }] }),
+  readAgentRunByContextId: async () => ({ id: "run-1", orgId: "org-1", runBy: "user-1", templateId: "tpl-author", packageVersion: null, oboCeiling: [{ tier: "organization", id: "org-1" }] }),
   checkAuthorRunProposal: async (input: { draft: unknown }) => {
     h.checked.push(input.draft);
     return h.check.ok ? { ok: true, draft: {} } : h.check;

@@ -655,6 +655,7 @@ import type { SendFence } from "./run-status";
 import {
   persistStepSnapshots,
   writeStepSnapshotRow,
+  type StepSnapshotRow,
   scrubWayflowHistoryCredentials,
   snapshotNodesMetadata,
   stripStepSnapshotClaims,
@@ -2485,7 +2486,7 @@ export function runAnswerText(
  * started (its `onLegStarted`). Besides that caller only `handleResumedLegTaskState` below uses
  * this function, for the resume roads that record; every other road calls `handleWayflowTaskState` itself and records nothing. When `leg` is present, the answer is final and the handler
  * RETURNS, this records that the leg ended (`recordExecutionLegEnded`); a throw records nothing.
- * A stop for held calls ends no leg (cinatra#6469): the outputs of its finished steps are not stored yet.
+ * A stop for held calls records no end of its leg yet (cinatra#6469).
  */
 export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { mayRecordEnd?: () => boolean }): Promise<void> {
   let receiptNotStored = false;
@@ -2554,6 +2555,8 @@ export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs
  * cinatra#6469: the one place that reads a stop for held calls, for every road that hands over an answer. The stop is recorded
  * for the leg and the attempt the answer belongs to, or the run ends as failed; it is never an ordinary pause. Read is the
  * claim of the last agent message, where the runtime puts it. The caller is told what became of the stop (`onStopForHeldCalls`).
+ * What the finished steps handed over is stored first, as at every pause: also when the run ends here or a person has ended it,
+ * but not from a late report. An answer whose leg is not known cannot be told from a late one and stores nothing.
  */
 async function handleStopForHeldCalls(args: HandleWayflowTaskStateArgs): Promise<void> {
   const { runId, run, fromStatus, task, authority } = args;
@@ -2563,6 +2566,11 @@ async function handleStopForHeldCalls(args: HandleWayflowTaskStateArgs): Promise
   // A first dispatch made its attempt itself: when it names none, none was sent. A resume sent the one it claimed or read.
   const attemptId = args.attemptGeneration !== undefined ? args.attemptId ?? null : args.claimedGate?.executionAttemptId ?? run.executionAttemptId ?? null;
   const attemptGeneration = args.attemptGeneration ?? run.resetGeneration ?? 0;
+  if (leg !== null) {
+    const outputs = { runId, orgId: run.orgId, history, write: (row: StepSnapshotRow) => writeStepSnapshotRow(row, { stop: { attemptGeneration, leg } }) };
+    await persistStepSnapshots(outputs);
+    await persistSegmentReceipt(outputs);
+  }
   let became = "recorded" as HeldCallsStopOutcome;
   try {
     await recordStopOrTryLater({ runId, attemptId, attemptGeneration },
@@ -4758,7 +4766,9 @@ async function runAgentBuilderExecutionJobInner(
     // computed fallback the snapshot uses when no authoritative set exists.
     let assignedSkillIds: string[] = [];
     try {
-      assignedSkillIds = await getAssignedSkillIdsForAgent(template.packageName);
+      assignedSkillIds = await getAssignedSkillIdsForAgent(template.packageName, undefined, undefined, {
+        runOrgId: run.orgId ?? null,
+      });
     } catch (err) {
       console.warn(
         `[agent-builder] assigned-skill resolve failed for run ${runId}:`,

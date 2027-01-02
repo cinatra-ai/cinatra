@@ -226,7 +226,11 @@ export function createSkillExtensionHandler(): ExtensionTypeHandler {
       await matchAgentsToSkills();
     },
 
-    async update(ref: PackageRef, actor: Actor): Promise<void> {
+    async update(
+      ref: PackageRef,
+      actor: Actor,
+      options?: { rowOwnership?: InstallRowOwnershipInput },
+    ): Promise<void> {
       // upsert semantics — same as install per source kind.
       const source = resolveSkillPackageSource(ref);
       if (takesLegacyGitHubRoad(ref, source.kind)) {
@@ -235,7 +239,7 @@ export function createSkillExtensionHandler(): ExtensionTypeHandler {
         await installSkillPackageFromVerdaccio({
           packageName: ref.packageName,
           packageVersion: ref.version,
-          orgId: actor.orgId ?? null,
+          orgId: await resolveSkillInstallAnchorOrgId(actor, options?.rowOwnership ?? null),
         });
       }
       await rebuildSkillsCatalog({ reason: "skill-extension-update" });
