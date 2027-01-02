@@ -1,5 +1,5 @@
 /**
- * cinatra#6470: "Allow" on a run that waits for a person's answer about held calls, against a real Postgres and Redis. The stop, the
+ * cinatra#6470: "Allow" and "Do not allow" on a run that waits for a person's answer about held calls, against a real Postgres and Redis. The stop, the
  * decision, the pause claim and the calls' rows are the real ones. The flow runtime, the tool and the reading of the
  * person's rights are doubles.
  *
@@ -15,6 +15,7 @@ import { Client } from "pg";
 
 import { CINATRA_PUBLISH_DECISION_MESSAGE_KEY as PUBLISH_KEY } from "@/lib/agent-run-token";
 import { isPlaceholderDbUrl } from "@/lib/test-support/placeholder-db-url";
+import { hasApiNodeStep } from "../validate-oas-runtime-invariants";
 import { endPublishDecisionSuite } from "./__fixtures__/publish-decision-suite-teardown";
 
 type Sent = { contextId: string; parts: Array<{ text: string }>; metadata: Record<string, unknown> };
@@ -42,6 +43,7 @@ vi.mock("../run-wait-notifier", async (orig) => ({
 vi.mock("@/lib/auth-session", async (orig) => ({
   ...(await orig<typeof import("@/lib/auth-session")>()),
   resolveOrgRoleForUser: vi.fn(async () => "org_owner"),
+  getAuthSession: vi.fn(async () => ({ user: { id: "user-6470" } })),
 }));
 vi.mock("../auth-policy", async (orig) => ({
   ...(await orig<typeof import("../auth-policy")>()),
@@ -72,9 +74,28 @@ const AUTHORITY = { orgId: ORG, can: () => true } as never;
 const PERSON = { actorType: "human", source: "ui", userId: PERSON_ID } as never;
 const KEY = "attest-key-6470";
 const STEP = "call_llm_bridge";
-/** What the decision of a stop after the step is found under, computed here once more. */
-const NODE = `held_calls:${createHash("sha256").update(STEP).digest("hex")}`;
+/** What the decision of a stop after a step is found under, computed here once more. */
+const nodeOf = (step: string) => `held_calls:${createHash("sha256").update(step).digest("hex")}`;
 const SOURCE = readFileSync(join(__dirname, "fixtures", "synthetic-gemini-agent.json"), "utf-8");
+type Flow = Record<string, unknown> & { nodes: unknown[]; control_flow_connections: unknown[]; $referenced_components: Record<string, Record<string, unknown>> };
+const ref = (name: string) => ({ $component_ref: name });
+const [INNER_STEP, LATER_STEP] = ["ask_in_sub_agent", "a_later_step"];
+/** The made-up agent with one more AI step at its end. `sub`: its sub-agent stands between the two, the same agent once more as a flow inside the flow, whose AI step has an id of its own. */
+const withLaterStep = (sub: boolean) => {
+  const flow = JSON.parse(SOURCE) as Flow;
+  const parts = flow.$referenced_components;
+  parts[LATER_STEP] = { ...parts[STEP], id: LATER_STEP, name: LATER_STEP };
+  if (sub) {
+    const inner = JSON.parse(SOURCE) as Flow;
+    inner.$referenced_components[STEP]!.id = INNER_STEP;
+    parts.sub_agent = { component_type: "FlowNode", id: "sub_agent", name: "Sub-agent", subflow: { ...inner, id: "sub-agent-flow" }, inputs: inner.inputs, outputs: inner.outputs };
+  }
+  const chain = ["start", STEP, ...(sub ? ["sub_agent"] : []), LATER_STEP, "end"];
+  flow.nodes = chain.map(ref);
+  flow.control_flow_connections = chain.slice(1).map((to, i) =>
+    ({ component_type: "ControlFlowEdge", name: `${chain[i]}_to_${to}`, from_node: ref(chain[i]!), to_node: ref(to) }));
+  return JSON.stringify(flow);
+};
 const OWNER = { kind: "extension-default", packageName: "@acme/made-up-connector", version: "1.2.0", name: "record_update" };
 const REGISTRATION = { inputSchema: { type: "object" }, markings: { readOnlyHint: false }, declaredOutward: { subject: null } };
 
@@ -89,47 +110,54 @@ let dbMod: typeof import("../db");
 let admin: Client;
 let templateId: string;
 
-type Waiting = { runId: string; contextId: string; attemptId: string; ids: string[] };
+type Waiting = { runId: string; contextId: string; attemptId: string; ids: string[]; step: string };
 const one = async (text: string, values: unknown[]) => (await admin.query(text, values)).rows[0] as Record<string, unknown>;
 const runStatus = async (run: Waiting) => (await one(`SELECT status FROM ${T("agent_runs")} WHERE id = $1`, [run.runId])).status;
-const callRows = async (run: Waiting) =>
-  (await admin.query(`SELECT status, args, decided_by, failure_code FROM ${T("connector_instance_pending_call")} WHERE run_id = $1 ORDER BY created_at, id`, [run.runId])).rows;
+const callRows = async (run: Waiting, preview = false) =>
+  (await admin.query(`SELECT status, args, decided_by, failure_code${preview ? ", args_preview" : ""} FROM ${T("connector_instance_pending_call")} WHERE run_id = $1 ORDER BY created_at, id`, [run.runId])).rows;
 const statuses = async (run: Waiting) => (await callRows(run)).map((row) => row.status);
-const decisionOf = (run: Waiting) => one(`SELECT * FROM ${T("agent_run_publish_decisions")} WHERE run_id = $1 AND node_id = $2`, [run.runId, NODE]);
+const decisionOf = (run: Waiting) => one(`SELECT * FROM ${T("agent_run_publish_decisions")} WHERE run_id = $1 AND node_id = $2`, [run.runId, nodeOf(run.step)]);
+
+/** Leaves one more call of a step of the run, and answers what became of it. */
+const leaveCall = (run: Waiting, n: number, stepId = run.step) =>
+  calls.parkRunToolCall({ toolName: "record_update", args: { n }, owner: OWNER, userId: USER, ...REGISTRATION,
+    visit: { orgId: ORG, runId: run.runId, generation: 0, attemptId: run.attemptId, stepId, stepCallId: "visit-1" } });
+/** An answer of the flow to the message that started the run. */
+const report = async (run: Waiting, task: Record<string, unknown>) => execution.handleFirstDispatchTaskState({
+  runId: run.runId, authority: AUTHORITY, fromStatus: "running", leg: 1, attemptGeneration: 0, attemptId: run.attemptId,
+  run: { ...(await store.readAgentRunById(run.runId))!, resetGeneration: 0 },
+  task: { id: `task-${run.runId}`, contextId: run.contextId, metadata: {}, history: [], ...task } as never,
+});
 
 /** A run that waits at the stop its AI step's two calls brought about. `before`: what happened in the run earlier. */
-async function waitingRun(before: (run: Waiting) => Promise<unknown> = async () => {}): Promise<Waiting> {
-  const run: Waiting = { runId: `run-${randomUUID()}`, contextId: `ctx-${randomUUID()}`, attemptId: `attempt-${randomUUID()}`, ids: [] };
+async function waitingRun(before: (run: Waiting) => Promise<unknown> = async () => {}, { source, step } = { source: SOURCE, step: STEP }): Promise<Waiting> {
+  const run: Waiting = { runId: `run-${randomUUID()}`, contextId: `ctx-${randomUUID()}`, attemptId: `attempt-${randomUUID()}`, ids: [], step };
   await admin.query(
     `INSERT INTO ${T("agent_runs")} (id, template_id, org_id, status, input_params, run_by, execution_attempt_id, a2a_context_id, execution_leg, package_version)
      VALUES ($1, $2, $3, 'running', '{}', $4, $5, $6, 1, '1.0.0')`, [run.runId, templateId, ORG, USER, run.attemptId, run.contextId]);
   await serde.bindRunStepToolPolicy({ orgId: ORG, runId: run.runId, executionAttemptId: run.attemptId,
-    policy: serde.createRunStepToolPolicy({ contextId: run.contextId, rawSource: SOURCE }), authority: AUTHORITY });
+    policy: serde.createRunStepToolPolicy({ contextId: run.contextId, rawSource: source }), authority: AUTHORITY });
   await before(run);
   for (const n of [1, 2]) {
-    const parked = await calls.parkRunToolCall({ toolName: "record_update", args: { n }, owner: OWNER, userId: USER, ...REGISTRATION,
-      visit: { orgId: ORG, runId: run.runId, generation: 0, attemptId: run.attemptId, stepId: STEP, stepCallId: "visit-1" } });
+    const parked = await leaveCall(run, n);
     if (parked.outcome !== "parked") throw new Error(parked.outcome);
     run.ids.push(parked.id);
   }
   const taskId = `task-${run.runId}`;
-  const signature = createHmac("sha256", KEY).update(`h1\n${run.contextId}\n${taskId}\n${STEP}\n${run.attemptId}`).digest("hex");
-  await execution.handleFirstDispatchTaskState({
-    runId: run.runId, authority: AUTHORITY, fromStatus: "running", leg: 1, attemptGeneration: 0, attemptId: run.attemptId,
-    run: { ...(await store.readAgentRunById(run.runId))!, resetGeneration: 0 },
-    task: { id: taskId, contextId: run.contextId, status: { state: "input-required", message: { parts: [] } }, metadata: {},
-      history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: STEP, attestation: `h1:${signature}` } } }] } as never,
-  });
+  const signature = createHmac("sha256", KEY).update(`h1\n${run.contextId}\n${taskId}\n${step}\n${run.attemptId}`).digest("hex");
+  await report(run, { status: { state: "input-required", message: { parts: [] } },
+    history: [{ role: "agent", parts: [], metadata: { cinatra_gate_node: { node: step, attestation: `h1:${signature}` } } }] });
   expect(await runStatus(run)).toBe("pending_approval");
   return run;
 }
 const allow = (run: Waiting, heldCallIds: readonly string[] | undefined = run.ids) =>
   gate.approvePublishDecision({ runId: run.runId, actorContext: PERSON, heldCallIds });
-const decline = (run: Waiting) => gate.declinePublishDecision({ runId: run.runId, actorContext: PERSON });
-/** The two other roads on which a person or a tool sends a waiting run on. */
+const decline = (run: Waiting, more: { note?: string; heldCallIds?: string[] } = {}) => gate.declinePublishDecision({ runId: run.runId, actorContext: PERSON, ...more });
+/** The other roads on which a person or a tool sends a run on: the first two a waiting one, the last a stopped one. */
 const continueRun = async ({ runId }: Waiting) => (await import("../review-task-actions")).approveReviewTaskInternal(`wayflow-task-${runId}`, USER, { userResponse: "Go on." });
 const resumeTool = async ({ runId }: Waiting) => (await import("../mcp/handlers")).createAgentBuilderPrimitiveHandlers().agent_run_resume({
   primitiveName: "agent_run_resume", input: { runId, userResponse: "Go on." }, actor: { actorType: "user", source: "mcp", userId: USER }, mode: "deterministic" } as never);
+const resumeStopped = async ({ runId }: Waiting) => (await import("../orchestrator-actions")).resumeStoppedOrchestratorAction(runId);
 const NOT_SHOWN = { ok: false, code: "publish_decision_items_not_shown", message: expect.any(String) };
 
 /** A gate the test opens by hand: `reached` resolves when somebody stands at it. */
@@ -371,6 +399,46 @@ describe.skipIf(!HAS_DB)("Allow on a stop for held calls", () => {
     });
     expect(await allow(run)).toEqual({ ok: true, resumed: true });
     expect((world.sent.at(-1) as Sent).metadata[PUBLISH_KEY]).toBe(published);
+  });
+});
+
+describe.skipIf(!HAS_DB)("Do not allow on a stop for held calls", () => {
+  /** A closed call: its arguments are gone, the preview column stays. */
+  const cancelled = (n: number) => ({ status: "cancelled", args: null, args_preview: JSON.stringify({ n }, null, 2), decided_by: null, failure_code: null });
+
+  /** The run's row, and of the calls and the decision the columns named here. */
+  const kept = async (run: Waiting) => {
+    const { status, decided_by, decided_at, decision_note } = await decisionOf(run);
+    return { run: await one(`SELECT * FROM ${T("agent_runs")} WHERE id = $1`, [run.runId]), calls: await callRows(run, true), decision: { status, decided_by, decided_at, decision_note } };
+  };
+  const ended = (note: string | null) => ({
+    run: expect.objectContaining({ status: "stopped" }), calls: [cancelled(1), cancelled(2)],
+    decision: { status: "declined", decided_by: PERSON_ID, decided_at: expect.any(Date), decision_note: note },
+  });
+
+  it.each([
+    ["the agent's own step", { source: withLaterStep(false), step: STEP }],
+    ["a step of its sub-agent", { source: withLaterStep(true), step: INNER_STEP }],
+  ])("reaches no tool and ends the run as stopped, and nothing sends it on afterwards: the calls of %s", async (_, flow) => {
+    for (const step of [flow.step, LATER_STEP]) expect(hasApiNodeStep(JSON.parse(flow.source), step)).toBe(true);
+    const run = await waitingRun(undefined, flow);
+    expect(await decline(run, { note: "Not these." })).toEqual({ ok: true, runStopped: true });
+    const stood = await kept(run);
+    expect(stood).toEqual(ended("Not these."));
+
+    expect(await allow(run)).toMatchObject({ ok: false, code: "publish_decision_not_open", currentStatus: "declined" });
+    expect(await resumeTool(run)).toEqual({ error: expect.stringContaining("not pending approval (status: stopped)") });
+    await expect(continueRun(run)).rejects.toThrow("is not pending_approval (status: stopped)");
+    expect(await resumeStopped(run)).toEqual({ ok: false, error: "publish_decision_required" });
+    // Should the flow go on all the same: no call of the step behind the stop is taken.
+    expect(await leaveCall(run, 3, LATER_STEP)).toEqual({ outcome: "run_not_running" });
+    expect([await kept(run), reachedWith(tool), world.sent]).toEqual([stood, [], []]);
+  });
+
+  it("answers for every call of the step at once, also when it names only one of them", async () => {
+    const run = await waitingRun();
+    expect(await decline(run, { heldCallIds: [run.ids[0]!] })).toEqual({ ok: true, runStopped: true });
+    expect([await kept(run), reachedWith(tool), world.sent]).toEqual([ended(null), [], []]);
   });
 });
 
