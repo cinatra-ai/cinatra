@@ -759,9 +759,10 @@ async function handleAgentBuilderRun(
     const starterRunId = runStartedByFromFrame(mcpRequestContextStorage.getStore());
     // The gates above take time: a start time that came too near meanwhile is refused before a run exists.
     const tooLate = startAtPastRefusal(startAt); if (tooLate) return settleLater(await startFlow.refuse(tooLate));
+    // A run started by another run is never wider than that run (see starterRunCeiling).
+    const parentOboCeiling = await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling);
     const create = {
-      // A run started by another run is never wider than that run (see starterRunCeiling).
-      id: runId, startedByRunId: starterRunId, parentOboCeiling: await starterRunCeiling(starterRunId, organizationId, actor.oboCeiling),
+      id: runId, startedByRunId: starterRunId,
       templateId: resolvedTemplateId,
       versionId: latestVersionId,
       inputParams: inputParamsParsed,
@@ -776,12 +777,12 @@ async function handleAgentBuilderRun(
       scopeActor: request.actor?.userId ? (scopeActorFromFrame as unknown as ActorContext) : null,
     };
     // cinatra#7756: a chosen context item is checked before a run exists; a wrong one refuses the start and is named.
-    const items = await checkContextItems(contextItems, template.packageName, create);
+    const items = await checkContextItems(contextItems, template.packageName, { ...create, parentOboCeiling });
     if ("error" in items) return settleLater(await startFlow.refuse(items));
     const launched = await createAgentRunForLaunchFrame({
       frame: request.actor,
       waitsForItsTime: laterStart !== null,
-      create: { ...create, contextPicks: items.contextPicks },
+      create: { ...create, parentOboCeiling, contextPicks: items.contextPicks },
       template,
       // cinatra#1056 connector edges + cinatra#1062 LLM-provider package identity.
       enqueueOptions: enqueueDepsForTemplate(template),
