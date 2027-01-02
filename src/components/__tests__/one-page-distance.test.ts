@@ -9,7 +9,8 @@ import { PAGE_GUTTER } from "@/components/layout/main";
 /**
  * A page has ONE distance from the sidebar: `PAGE_GUTTER`, which `Main` puts on
  * it. Before, `Main` had 16px and the parts inside added their own, so a page
- * stood 36, 48 or 16px from the edge, and pages with a frame of their own 24px.
+ * stood 36, 48 or 16px from the edge, and the pages with a frame of their own
+ * 20, 32, and from `lg` on 24px.
  */
 const root = path.resolve(__dirname, "../../..");
 const sources = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "src", "packages"], { cwd: root, encoding: "utf8" })
@@ -67,12 +68,17 @@ function classLists(file: string): ClassList[] {
   return lists;
 }
 
-/** A class that says a distance at the side, also none (`lg:px-0`), with or without a variant (`sm:`). */
-const saysSide = (name: string) => /^(?:[^\s[\]:]+:)*!?-?(?:p|px|pl|pr|ps|pe|m|mx|ml|mr|ms|me)-(?!auto\b)/.test(name);
+/** A class in two: its variants (`sm:`, `max-[640px]:`, `has-[[data-x]]:`) and what it sets. A colon in brackets ends no variant. */
+function split(name: string): { variants: string[]; sets: string } {
+  const parts = name.match(/(?:\[(?:[^[\]]|\[[^[\]]*\])*\]|\((?:[^()]|\([^()]*\))*\)|[^:])+/g) ?? [];
+  return { variants: parts.slice(0, -1), sets: parts.at(-1) ?? "" };
+}
+/** A class that says a distance at the side, also none (`lg:px-0`), with or without variants. */
+const saysSide = (name: string) => /^!?-?(?:p|px|pl|pr|ps|pe|m|mx|ml|mr|ms|me)-(?!auto\b)/.test(split(name).sets);
 /** The same, but more than none. */
-const isSide = (name: string) => saysSide(name) && !/^(?:[^\s[\]:]+:)*!?-?[a-z]+-0(?![.\d])/.test(name);
-/** The same, already on a phone: no `sm:` or wider in front. */
-const isSideOnPhone = (name: string) => isSide(name) && !/(?:^|:)(?:sm|md|lg|xl|2xl|@[^:]+):/.test(name);
+const isSide = (name: string) => saysSide(name) && !/^!?-?[a-z]+-0(?![.\d])/.test(split(name).sets);
+/** The same, already on a phone: no variant that begins at 640px or wider. */
+const isSideOnPhone = (name: string) => isSide(name) && !split(name).variants.some((one) => /^(?:sm|md|lg|xl|2xl|@.+|min-\[(?:6[4-9]|[7-9]\d|\d{3,})\dpx\])$/.test(one));
 const isCentredColumn = ({ classes }: ClassList) => classes.includes("mx-auto") && classes.some((name) => /^max-w-/.test(name));
 
 type Definition = { file: string; node: ts.Node };
@@ -188,7 +194,18 @@ describe("one distance between a page and the sidebar", () => {
     expect(own.sort()).toEqual(Object.keys(OWN_MAIN).sort());
   });
 
-  // The parts hold no side distance at all, on no element and in no argument of cn().
+  it("is found behind each variant, also one in brackets", () => {
+    const onPhone = ["px-4", "!px-4", "-mx-2", "max-[640px]:px-4", "min-[320px]:px-4", "has-[[data-x]]:-mx-8", "data-[state=open]:px-4", "[&>div:first-child]:pl-2", "pl-[calc(1rem-2px)]", "ps-(--gap)"];
+    const wider = ["sm:px-8", "min-[900px]:px-4", "data-[state=open]:sm:px-4"];
+    const none = ["p-0", "lg:px-0", "max-[640px]:px-0", "has-[[data-x]]:mx-0"];
+    const noSide = ["mx-auto", "sm:mx-auto", "gap-4", "pt-0", "has-[.px-4]:gap-2"];
+    const all = [...onPhone, ...wider, ...none, ...noSide];
+    expect(all.filter(saysSide)).toEqual([...onPhone, ...wider, ...none]);
+    expect(all.filter(isSide)).toEqual([...onPhone, ...wider]);
+    expect(all.filter(isSideOnPhone)).toEqual(onPhone);
+  });
+
+  // These seven files hold no side distance at all, on no element and in no argument of cn(). Not seen: any other part inside Main.
   it.each([
     ["src/components/page-content.tsx", true],
     ["src/components/page-header.tsx", true],
@@ -206,6 +223,7 @@ describe("one distance between a page and the sidebar", () => {
   });
 
   it("is on the sharing section only under a page with a Main of its own", () => {
+    expect(classLists("src/components/extensions/connection-sharing-section.tsx").flatMap(({ classes }) => classes.filter(isSide))).toEqual([]);
     const route = read("src/app/connectors/[vendor]/[slug]/[subroute]/page.tsx");
     expect(route.match(/variant="under-page"/g)).toHaveLength(1);
     expect(route).toMatch(/\{setupPage\}\s+\{sharingUnderPage\}\s+<\/div>/);
@@ -214,7 +232,6 @@ describe("one distance between a page and the sidebar", () => {
 
   // Not seen: a distance that comes through a constant, a wrapper or a prop (`<Main className={FRAME}>`, `mainClassName`).
   it("is not changed by a class that a page writes on Main, PageHeader or PageContent, also not to none", () => {
-    expect(["lg:px-0", "p-0", "-mx-2", "px-0.5", "mx-auto", "gap-4", "pt-0"].filter(saysSide)).toEqual(["lg:px-0", "p-0", "-mx-2", "px-0.5"]);
     const changed = sources.flatMap((file) =>
       /<(?:Main|PageHeader|PageContent)\b/.test(read(file))
         ? classLists(file)
