@@ -16,8 +16,9 @@
  *     mirror the scope's vantage — so the scope guard is verified against real
  *     SQL, not merely against its own evaluator.
  *
- * Gated by CINATRA_DB_INTEGRATION_TESTS=1 + a live SUPABASE_DB_URL (the same
- * contract as the other integration/** suites; excluded from the default run).
+ * Runs in the real-database tier of vitest/integration/3031.config.ts
+ * (`pnpm test:extension-tables`, with a live SUPABASE_DB_URL); excluded from the
+ * default run.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";

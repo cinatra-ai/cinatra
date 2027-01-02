@@ -316,9 +316,9 @@ const ORGANIZATION_OPEN_VISIBILITIES = ["organization", "public"] as const;
  * The history of an object follows the same rule for each state it stored: a run
  * reads a state only if the rule opens the object as it was then.
  *
- * This never answers whether the run may CHANGE the resource: every write asks
- * `resourceWithinCeiling`. `buildCeilingClause` is the SQL form of this rule; the
- * lockstep suite compares the two.
+ * This never answers whether the run may CHANGE the resource: every write of an
+ * object asks `resourceWithinCeiling`. `buildCeilingClause` is the SQL form of
+ * this rule; the lockstep suite compares the two.
  */
 export function resourceReadableInCeiling(
   resource: ReadableResource,
@@ -404,10 +404,10 @@ function ceilingFacets(row: OwnershipEvalRow): ReadableResource {
 }
 
 /**
- * Is the row inside the place of the run? The strict rule every WRITE asks; a
- * surface that decides a write by "may the actor see this row" asks this too,
- * because a run reads more than it may change. An actor without a ceiling (a
- * person's own call) is not narrowed.
+ * Is the row inside the place of the run? The strict rule every write of an
+ * object asks; a surface that decides a write by "may the actor see this row"
+ * asks this too, because a run reads more than it may change. An actor without a
+ * ceiling (a person's own call) is not narrowed.
  */
 export function rowWithinRunPlace(actor: ActorContext, row: OwnershipEvalRow): boolean {
   return !actor.oboCeiling || resourceWithinCeiling(ceilingFacets(row), actor.oboCeiling);

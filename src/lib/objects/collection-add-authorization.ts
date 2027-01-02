@@ -7,7 +7,10 @@
  *
  *   1. actor-may-see(R)          — the acting principal can already open the
  *                                  row (the SAME visibility the read filter
- *                                  compiles: `actorMaySeeRow`).
+ *                                  compiles: `actorMaySeeRow`). For a run the
+ *                                  row must also lie inside its own place
+ *                                  (`rowWithinRunPlace`), because a run reads
+ *                                  more than it may hand over.
  *   2. actor-may-write-scope     — the acting principal may write the scope's
  *                                  collection surface. This is the CONSUMER's
  *                                  authorization (the junction/collection
