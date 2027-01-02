@@ -3,9 +3,15 @@
 // turns into a perf issue we can switch to dynamic import later.
 import katex from "katex";
 
-// A formula never holds the line of a code fence, so a `$$` in one code block
-// does not reach to a `$$` behind that block.
-const DISPLAY_RE = /\$\$((?:(?!\$\$|\n[ \t>]*(?:```|~~~))[\s\S])+?)\$\$/g;
+/** What can stand before the text of a line: spaces, quote marks and list markers. */
+export const LINE_START = "(?:[ \\t>]|[-*+•][ \\t]|\\d+[.)][ \\t])*";
+/**
+ * Put before each character of a pattern over several lines: the match never
+ * reaches over the line of a code fence, so what stands in one code block does
+ * not join with what stands behind that block.
+ */
+export const NO_FENCE = `(?!\\n${LINE_START}(?:\`\`\`|~~~))`;
+const DISPLAY_RE = new RegExp(`\\$\\$((?:(?!\\$\\$)${NO_FENCE}[\\s\\S])+?)\\$\\$`, "g");
 // Conservative inline pattern: requires a boundary char before $, non-space
 // inner content containing at least one LaTeX-ish char, and a boundary char after.
 const INLINE_RE = /(^|[\s(\[{,>])\$(?=\S)([^\n$]{1,500}?[\\_^{}][^\n$]{0,500}?)(?<=\S)\$(?=$|[\s)\].,!?:;<])/g;

@@ -33,7 +33,7 @@ export {
   resolveColumnRightAligned,
 } from "@cinatra-ai/agents/markdown-render-core";
 import { getHighlightedSync, type ThemeName } from "./syntax-highlight";
-import { preprocessMath } from "./math-render";
+import { LINE_START, NO_FENCE, preprocessMath } from "./math-render";
 // The chart PAYLOAD schema + validator are host-owned and live in the shared
 // protocol contract (epic #1620 AC2); the `chart` renderable-view COMPONENT is
 // extension-provided (@cinatra-ai/chart-artifact via the generated cinatra.views
@@ -43,26 +43,42 @@ import type { DetectedWidget } from "./widget-runtime";
 
 const APP_ROUTES = "campaigns|content|sources|accounts|contacts|transcript-generators";
 
+const LINE_START_RE = new RegExp(`^${LINE_START}`);
+
+type Line = { start: string; added: number; text: string };
+
 /**
  * Cut a text that begins at `offset` of `source` into lines. Each line after
  * the first is split into its start (its spaces, and as many `>` as the line has
- * on which the text begins) and its own text. An empty line takes the start of
- * the line before it.
+ * on which the text begins) and its own text. An empty line gets spaces added up
+ * to the start of the line before it, so that a list item goes on; `added` is
+ * their number.
  */
-function cutLines(text: string, offset: number, source: string): { starts: string[]; texts: string[] } {
+function cutLines(text: string, offset: number, source: string): Line[] {
   const [first, ...rest] = text.split("\n");
-  if (rest.length === 0) return { starts: [""], texts: [first] };
+  const lines: Line[] = [{ start: "", added: 0, text: first }];
+  if (rest.length === 0) return lines;
   const before = source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset);
-  const lead = /^(?:[ \t>]|[-*+•][ \t]|\d+[.)][ \t])*/.exec(before)?.[0] ?? "";
-  const start = new RegExp(`^(?:[ \\t]*>){0,${lead.split(">").length - 1}}[ \\t]*`);
+  const lead = LINE_START_RE.exec(before)?.[0] ?? "";
+  const startRe = new RegExp(`^(?:[ \\t]*>){0,${lead.split(">").length - 1}}[ \\t]*`);
   let last = lead.replace(/[^>\s]/g, " ");
-  const lines = rest.map((line) => {
-    const own = start.exec(line)?.[0] ?? "";
-    const ownText = line.slice(own.length);
-    if (ownText !== "" || own.length > last.length) last = own;
-    return { start: last, text: ownText };
-  });
-  return { starts: ["", ...lines.map((line) => line.start)], texts: [first, ...lines.map((line) => line.text)] };
+  for (const line of rest) {
+    const start = startRe.exec(line)?.[0] ?? "";
+    const own = line.slice(start.length);
+    const spaces = own === "" ? (/^[ \t]*/.exec(last.slice(start.length))?.[0] ?? "") : "";
+    lines.push({ start: start + spaces, added: spaces.length, text: own });
+    if (own !== "") last = start;
+  }
+  return lines;
+}
+
+const ownText = (lines: Line[]) => lines.map((line) => line.text).join("\n");
+
+/** `text` without the last `count` characters, as far as they are white space. */
+function withoutLastSpaces(text: string, count: number): string {
+  let end = text.length;
+  while (end > text.length - count && (text[end - 1] === " " || text[end - 1] === "\t")) end -= 1;
+  return text.slice(0, end);
 }
 
 /**
@@ -80,12 +96,7 @@ function cutLines(text: string, offset: number, source: string): { starts: strin
 function createMarkers() {
   const name = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const pattern = new RegExp(`%%M${name}x(\\d+)%%`, "g");
-  const marks: { html: string | null; label: string; written: string }[] = [];
-
-  function keep(html: string | null, label: string, written: string): string {
-    marks.push({ html, label, written });
-    return `%%M${name}x${marks.length - 1}%%`;
-  }
+  const marks: { html: string | null; label: string; written: string; added: number }[] = [];
 
   /** Give each marker back in one form. The markup of a further line is none, its line break included. */
   function replaced(text: string, form: "html" | "label" | "written"): string {
@@ -96,8 +107,7 @@ function createMarkers() {
       if (!mark) continue;
       const between = text.slice(from, match.index);
       if (form === "html") out += mark.html === null ? between.trimEnd() : between + mark.html;
-      // The start that an empty line took from the line before it is not its own.
-      else out += mark.html === null && mark.written === "" ? between.replace(/\n[ \t]*$/, "\n") : between + mark[form];
+      else out += withoutLastSpaces(between, mark.added) + mark[form];
       from = match.index + match[0].length;
     }
     return out + text.slice(from);
@@ -117,10 +127,15 @@ function createMarkers() {
     source: string,
     prepare: (written: string, plain: (part: string) => string) => { html: string; label: string },
   ): string {
-    const { starts, texts } = cutLines(toWritten(match), offset, source);
-    const { html, label } = prepare(texts.join("\n"), (part) => cutLines(toLabel(part), offset, source).texts.join("\n"));
+    const lines = cutLines(toWritten(match), offset, source);
+    const { html, label } = prepare(ownText(lines), (part) => ownText(cutLines(toLabel(part), offset, source)));
     const labels = label.split("\n");
-    return texts.map((text, i) => starts[i] + keep(i === 0 ? html : null, labels[i] ?? "", text)).join("\n");
+    return lines
+      .map(({ start, added, text }, i) => {
+        marks.push({ html: i === 0 ? html : null, label: labels[i] ?? "", written: text, added });
+        return `${start}%%M${name}x${marks.length - 1}%%`;
+      })
+      .join("\n");
   }
 
   return { mark, toHtml: (text: string) => replaced(text, "html"), toLabel, toWritten };
@@ -227,7 +242,7 @@ export function renderMarkdown(
       return start + markers.mark(line.slice(start.length), offset + start.length, source, () => appLink(path, path));
     })
     // Convert markdown links to app routes into placeholders.
-    .replace(new RegExp(`\\[([^\\]]*)\\]\\([#/]*(?:${APP_ROUTES})\\/[^)]+\\)`, "g"), (match: string, label: string, offset: number, source: string) => {
+    .replace(new RegExp(`\\[((?:${NO_FENCE}[^\\]])*)\\]\\([#/]*(?:${APP_ROUTES})\\/(?:${NO_FENCE}[^)])+\\)`, "g"), (match: string, label: string, offset: number, source: string) => {
       const hrefMatch = match.match(/\(([^)]+)\)/);
       if (!hrefMatch) return match;
       const href = hrefMatch[1].replace(/^#/, "");

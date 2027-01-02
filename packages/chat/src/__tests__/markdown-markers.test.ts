@@ -133,6 +133,25 @@ describe("a prepared part over several lines", () => {
     });
   });
 
+  it.each([
+    ["at top level", "```sh\n> echo $$\n\n> kill $$\n> > a $$\n>\n  \n> > b $$\n```"],
+    ["in a quote", "> ```sh\n> > echo $$\n>\n> > kill $$\n> ```"],
+    ["in a list", "- a\n\n  ```sh\n  > echo $$\n\n  > kill $$\n  ```\n- b"],
+  ])("leaves a code block %s with lines that begin with a quote mark as it was written", (_where, text) => {
+    const plain = code(text.replaceAll("$$", "@@"));
+    expect(plain).toHaveLength(1);
+    expect(code(text)).toEqual(
+      plain.map(({ kept, shown }) => ({ kept: kept.replaceAll("@@", "$$$$"), shown: shown?.replaceAll("@@", "$$$$") })),
+    );
+  });
+
+  it.each([
+    ["a fence", "```sh\nls [a\n```\n\n```sh\nb](/campaigns/7)\n```", ["ls [a", "b](/campaigns/7)"]],
+    ["a fence behind a list marker", "a $$ b\n\n- ```sh\n  echo $$\n  ```\n1. ```sh\n   kill $$\n   ```", ["echo $$", "kill $$"]],
+  ])("does not reach over the line of %s", (_name, text, blocks) => {
+    expect(code(text).map(({ kept }) => kept)).toEqual(blocks);
+  });
+
   it("leaves two code blocks with `$$` two blocks", () => {
     const text = "```sh\necho $$\n```\n\nthen\n\n```sh\nkill $$\n```";
     expect(code(text).map(({ kept }) => kept)).toEqual(["echo $$", "kill $$"]);
