@@ -4,6 +4,7 @@
 // cinatra#5102: it moves again to the commit whose registration declares its chat step.
 // cinatra#3828: the nango and linkedin-oauth pins move to the commits that carry the conformance caller.
 // cinatra#5500: the nango pin moves to the commit that registers its connection-service setup step.
+// cinatra#3828: the pin moves again to the commit whose caller pins the newer shared check.
 // cinatra#5317: the linkedin and linkedin-oauth pins move to the commits that declare their tool prefixes and connection.
 // cinatra#5317: they move again to the commits that declare their connection keys and setup pages.
 // cinatra#4520: the linkedin pin moves to the commit whose publish says whether the post went out.
@@ -32,7 +33,7 @@ describe("connector pins for the Community Management change (cinatra#4248)", ()
     // cinatra#5114: and a late save does not overwrite a newer change.
     // cinatra#7324: and a new A2A server connection can be saved.
     expect(shaOf(readLock("cinatra-required-extensions.lock.json"), "@cinatra-ai/nango-connector")).toBe(
-      "d2ccbf0d99df5c08385a36d80a56cacb8dac6855",
+      "0c652459f79ace238030e634391c8de6f460241e",
     );
   });
 
