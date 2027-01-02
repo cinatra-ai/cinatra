@@ -23,6 +23,7 @@ import "server-only";
 // adapts are published before the chat turn runs (the registry is
 // globalThis-anchored, so one publication serves every bundle). This is
 // a core->core edge: the registrar is host code, no extension is named here.
+import { runSkillEntry, isSkillNotInstalled, withRunSkillOrganization } from "@cinatra-ai/skills/run-skill";
 import "@/lib/register-host-connector-services";
 
 import { existsSync, readFileSync } from "node:fs";
@@ -64,7 +65,7 @@ import type { TurnSkillDeliveryRow } from "./skill-delivery-record";
 // CONTRACT.md section 5.2 ("One source"): the turn's tool assembly, the one
 // function this turn calls and the later tool-manifest report is to call.
 import {
-  assembleAssistantTurnTools,
+  assembleAssistantTurnTools, turnSkillOrganization,
   type AssistantTurnToolAssembly,
   type AssistantTurnToolAssemblyResume,
   type TurnActorToken,
@@ -402,6 +403,11 @@ function deriveResultLabel(
 // id), never the providing extension package or its disk path.
 async function loadSystemPromptFromDisk(systemSkillId: string): Promise<string | null> {
   try {
+    const entry = await runSkillEntry({ id: systemSkillId });
+    if (entry) {
+      const { readSkillContent } = await import("@cinatra-ai/skills/store");
+      return (await readSkillContent(entry)).replace(/^---[\s\S]*?\n---\n/, "").trim();
+    }
     const skillMdPath = await resolveInstalledSkillSourcePath(systemSkillId);
     if (skillMdPath && existsSync(skillMdPath)) {
       const raw = readFileSync(skillMdPath, "utf8");
@@ -409,6 +415,7 @@ async function loadSystemPromptFromDisk(systemSkillId: string): Promise<string |
       return stripped.trim();
     }
   } catch (err) {
+    if (isSkillNotInstalled(err)) throw err;
     console.warn("[assistant-runtime] disk SKILL.md fallback failed:", (err as Error).message);
   }
   return null;
@@ -466,8 +473,8 @@ async function loadSystemPrompt(
     if (skill?.body) {
       return skill.body;
     }
-  } catch {
-    // fall through
+  } catch (err) {
+    if (isSkillNotInstalled(err)) throw err;
   }
   const onDisk = await loadSystemPromptFromDisk(systemSkillId);
   if (onDisk) return onDisk;
@@ -1394,7 +1401,8 @@ export async function runAssistantTurn(
       resume = { kind: "self_mcp_admitted", admission };
     }
   };
-  const assembly = await runAssembly();
+  const skillOrgId = turnSkillOrganization(actorContext, widgetPrincipal?.orgId, sessionOrgId);
+  const assembly = await withRunSkillOrganization(skillOrgId, runAssembly);
   // The probe refused the turn and has already said so.
   if (assembly === null) return;
   if (assembly.kind === "delivery_refused") {
@@ -1424,9 +1432,8 @@ export async function runAssistantTurn(
   const { tools, skillSystemContext, selfMcpCapabilityRequired, platformMcpLabel } = assembly;
   const turnSkillDeliveryRows = assembly.deliveryRows;
 
-  const systemPrompt = await loadSystemPrompt(
-    runtimeConfig.systemSkillId,
-    runtimeConfig.fallbackPersona,
+  const systemPrompt = await withRunSkillOrganization(skillOrgId, () =>
+    loadSystemPrompt(runtimeConfig.systemSkillId, runtimeConfig.fallbackPersona),
   );
   const userContext = await buildUserContext(userId);
   // Surface the operator's instance namespace + freeze state to the LLM so
