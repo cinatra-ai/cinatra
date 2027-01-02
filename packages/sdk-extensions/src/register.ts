@@ -133,10 +133,14 @@ import type { ExtensionHostContext } from "./host-context";
  *   type). A blog site connector registers under the `blog-provider` capability
  *   (cinatra#4864).
  *
- * 2.33.0: removed the two provider connection host services and their two types.
+ * 2.33.0: added the optional `getServerForCall` on the host service of the
+ *   outside MCP servers: the server of the calling connector whose connection
+ *   the call takes (cinatra#7174).
+ *
+ * 2.34.0: removed the two provider connection host services and their two types.
  *   A connector keeps its connection in its own settings (cinatra#5114).
  */
-export const SDK_EXTENSIONS_ABI_VERSION = "2.33.0" as const;
+export const SDK_EXTENSIONS_ABI_VERSION = "2.34.0" as const;
 
 /**
  * The package `exports` subpaths every extension package must expose.

@@ -1007,8 +1007,8 @@ export type ExternalMcpServerRowShape = {
 
 /** Global external-MCP server registry: mutation (apify-style first-party
  * registration of an externally-hosted MCP server) + the registry READ and
- * bearer-mint surface (cinatra#172 Stage H4) the twenty transport resolves
- * its live workspace row through.
+ * bearer-mint surface (cinatra#172 Stage H4) a connector resolves
+ * the server of a call through.
  *
  * TRUST (cinatra#172 Stage H4): read and write members share this ONE
  * in-process capability id — the registry is server-side only, never
@@ -1027,8 +1027,19 @@ export type HostExternalMcpRegistryService = {
   // --- registry READ + bearer-mint surface (cinatra#172 Stage H4) ----------
   /** One registry row by id (null when unknown). */
   getServerById(id: string): ExternalMcpServerRowShape | null;
-  /** Every registry row (cached host-side, createdAt ASC). */
+  /** Every registry row (cached host-side, createdAt ASC), without the servers
+   * that a connector saved. */
   listServers(): ExternalMcpServerRowShape[];
+  /** The server of the calling connector whose connection the current call takes,
+   * or null when the person of the call may use none. The connections are those
+   * saved for this connector in the organization of the call, each with its own
+   * sharing: the person's own first, else the only one shared with them. Rejects
+   * with an error that carries `severalSharedConnections: true` when several are
+   * shared and none is their own. `userId` is the person who saved it.
+   * `resolveBearer` gives the key of such a server only to this connector, and
+   * only when the call may use the connection. OPTIONAL + pure-additive
+   * (ABI 2.33.0, cinatra#7174). */
+  getServerForCall?(): Promise<ExternalMcpServerRowShape | null>;
   /** Upstream bearer mint for a row via its Nango binding (null when Nango
    * is unconfigured, the row has no connection, or resolution fails —
    * callers treat null as "no auth header"). */

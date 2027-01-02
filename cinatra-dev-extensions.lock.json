@@ -405,7 +405,7 @@
     {
       "packageName": "@cinatra-ai/twenty-connector",
       "repo": "cinatra-ai/twenty-connector",
-      "resolvedSha": "07a18a67b15bc3a337acf83ea12f0d22fc3e4071"
+      "resolvedSha": "a01bc3519f4e23a18a277fee3add0a148b9f5566"
     },
     {
       "packageName": "@cinatra-ai/web-research-agent",

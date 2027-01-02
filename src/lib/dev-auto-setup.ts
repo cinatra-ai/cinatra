@@ -291,7 +291,6 @@ const DEV_SETUP_HELPERS: ExtensionDevSetupHelpers = {
   probeHttpReachableWithRetry,
   isLocalhostUrl,
   trimTrailingSlashes,
-  reownRefusedFixtureConnection: handOverRefusedFixtureConnection,
 };
 
 // ---------------------------------------------------------------------------
@@ -374,10 +373,19 @@ function buildDevSetupContext(packageName: string): ExtensionDevSetupContext {
   return {
     capabilities: {
       // cinatra#5317: a hook changes connections only under a key its connector owns.
+      // A boot has no signed-in person, so a hook acts for the owner of the install's connections.
       resolveProviders: (capability: string) =>
-        providersForCaller(capability, resolveCapabilityProviders(capability), packageName),
+        providersForCaller(
+          capability,
+          resolveCapabilityProviders(capability),
+          packageName,
+          getDevInstallConnectionOwner() ?? { userId: null, organizationId: null },
+        ),
     },
-    helpers: DEV_SETUP_HELPERS,
+    helpers: {
+      ...DEV_SETUP_HELPERS,
+      reownRefusedFixtureConnection: (input) => handOverRefusedFixtureConnection(packageName, input),
+    },
     log: (message: string) => console.log(`${logPrefix} ${message}`),
     // Host-gated `cnx_` mint (strictly dev + loopback; see the impl below).
     // `client` is opaque to the shell — the connector names its own CMS client.
@@ -1275,25 +1283,23 @@ export function adoptFirstAdministratorAsConnectionOwner(): InstallConnectionOwn
 /**
  * The hand-over a connector's devSetup hook asks for through its context
  * (`helpers.reownRefusedFixtureConnection`, cinatra#4112 and cinatra#4137):
- * the install-made connection of the external-MCP server row the hook names,
- * owned by the fixture account THIS boot refused, goes to the first
- * administrator THIS boot adopted. The host resolves both accounts itself; the
- * hook names only its row and answers the key check for its own service, so
+ * the install-made connection of the hook's own connector, saved by the fixture
+ * account THIS boot refused, goes to the first administrator THIS boot adopted.
+ * The host resolves the connector and both accounts itself; the hook answers the key check for its own service, so
  * this shell names no connector. A boot that refused no fixture account, or
  * adopted no administrator, hands nothing over ("no-owner") and reads nothing.
  * Never throws; the hook logs the outcome in its own words.
  */
-async function handOverRefusedFixtureConnection(input: {
-  serverId: string;
+async function handOverRefusedFixtureConnection(packageName: string, input: {
   checkKey: (input: { apiKey: string; serverUrl: string }) => Promise<"ok" | "unauthorized" | "unreachable">;
 }): Promise<"no-owner" | "no-connection" | "not-fixture-owned" | "deferred" | "reowned" | "cleared" | "failed"> {
   const fixtureUserId = refusedFixtureUserId;
   if (!adoptedConnectionOwner || !fixtureUserId) return "no-owner";
-  if (!input || typeof input.serverId !== "string" || !input.serverId || typeof input.checkKey !== "function") {
+  if (!input || typeof input.checkKey !== "function") {
     return "failed";
   }
   return devReownRefusedFixtureConnection({
-    serverId: input.serverId,
+    packageName,
     refusedFixtureUserId: fixtureUserId,
     checkKey: input.checkKey,
   });

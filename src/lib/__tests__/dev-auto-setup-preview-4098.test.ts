@@ -39,7 +39,7 @@ const h = vi.hoisted(() => ({
   resolveDevFixturePassword: vi.fn(() => ({ password: "unit-only", source: "generated" })),
   setDevActorForExternalMcp: vi.fn(),
   devReownRefusedFixtureConnection: vi.fn<
-    (input: { serverId: string; refusedFixtureUserId: string; checkKey: unknown }) => Promise<"reowned">
+    (input: { packageName: string; refusedFixtureUserId: string; checkKey: unknown }) => Promise<"reowned">
   >(async () => "reowned"),
   checkKey: vi.fn(async () => "ok" as const),
   rotateDevFixturePassword: vi.fn(),
@@ -103,7 +103,7 @@ vi.mock("@/lib/external-mcp-registry", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getDevInstallConnectionOwner: () => h.setDevActorForExternalMcp.mock.calls.at(-1)?.[0] ?? null,
   setDevActorForExternalMcp: (...args: unknown[]) => h.setDevActorForExternalMcp(...args),
-  devReownRefusedFixtureConnection: (input: { serverId: string; refusedFixtureUserId: string; checkKey: unknown }) =>
+  devReownRefusedFixtureConnection: (input: { packageName: string; refusedFixtureUserId: string; checkKey: unknown }) =>
     h.devReownRefusedFixtureConnection(input),
 }));
 
@@ -552,7 +552,7 @@ describe("runDevAutoSetup by install (cinatra#4098)", () => {
     expect(outcome).toBe("reowned");
     expect(devReownRefusedFixtureConnection).toHaveBeenCalledTimes(1);
     expect(devReownRefusedFixtureConnection).toHaveBeenCalledWith({
-      serverId: "fake-row",
+      packageName: FAKE_PACKAGE,
       refusedFixtureUserId: "fixture-1",
       checkKey: h.checkKey,
     });

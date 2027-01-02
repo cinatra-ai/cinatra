@@ -75,9 +75,9 @@ vi.mock("@cinatra-ai/extensions/canonical-store", async () => {
 
 import {
   registerSavedConnectionIdentity,
-  revokeConnection,
   ConnectionIdentityConflictError,
   connectorPackageForKey,
+  SHARED_CONNECTION_SEED,
 } from "@/lib/connection-identity-seam";
 import { __resetInstalledConnectorViewForTests, loadInstalledConnectorView } from "@/lib/static-bundle-lifecycle";
 import { GENERATED_CONNECTOR_CONNECTION_DECLARATIONS } from "@/lib/generated/extensions.server";
@@ -331,38 +331,22 @@ describe("registerSavedConnectionIdentity", () => {
     ).rejects.toBeInstanceOf(ConnectionIdentityConflictError);
     expect(insertNangoConnection).not.toHaveBeenCalled();
   });
-});
 
-describe("revokeConnection ordering (revocation-next-use)", () => {
-  it("soft-deletes the identity row BEFORE the upstream token + blob pointer", async () => {
-    const order: string[] = [];
-    readNangoConnectionByNaturalKey.mockResolvedValue(baseRow);
-    softDeleteNangoConnection.mockImplementation(async () => {
-      order.push("identity");
+  it("shares a connection for everybody with the one first setting that every save takes", async () => {
+    expect(SHARED_CONNECTION_SEED).toEqual({
+      runListVisibility: ["workspace"],
+      runDataVisibility: ["workspace"],
+      runExecuteVisibility: ["workspace"],
+      allowRunSharing: false,
+      seededDefault: true,
     });
-    deleteNangoConnection.mockImplementation(async () => {
-      order.push("upstream");
-    });
-    removeNangoConnectionRecord.mockImplementation(async () => {
-      order.push("blob");
-    });
-    await revokeConnection({
+    await registerSavedConnectionIdentity({
       connectorKey: "github",
       connectionId: "c-1",
-      providerConfigKey: "cinatra-github",
+      ownerUserId: "user-1",
+      organizationId: "org-1",
+      seed: "workspace",
     });
-    expect(order).toEqual(["identity", "upstream", "blob"]);
-  });
-
-  it("skips the blob removal for record-less connections (external-MCP)", async () => {
-    readNangoConnectionByNaturalKey.mockResolvedValue(baseRow);
-    await revokeConnection({
-      connectorKey: "externalMcp",
-      connectionId: "c-x",
-      providerConfigKey: "cinatra-external-mcp",
-      hasBlobRecord: false,
-    });
-    expect(removeNangoConnectionRecord).not.toHaveBeenCalled();
-    expect(deleteNangoConnection).toHaveBeenCalled();
+    expect(seedExtensionAccessPolicyIfAbsent).toHaveBeenCalledWith("connection", "conn-uuid", SHARED_CONNECTION_SEED, "user-1");
   });
 });

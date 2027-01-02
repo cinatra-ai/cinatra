@@ -89,8 +89,9 @@ export function connectionSubjectUserId(actor: ActorContext): string | undefined
 // Declaration resolution (W1 cache; never the file).
 // ---------------------------------------------------------------------------
 
-/** Sentinel `connector_package_id` for external-MCP identity rows — external
- * MCP servers are host rows, not marketplace connector packages, so they have
+/** Sentinel `connector_package_id` for the identity rows of servers that people
+ * add themselves (a server that a connector saved carries the connector's package).
+ * They are host rows, not marketplace connector packages, so they have
  * no canonical `installed_extension` row and NO access declaration (default
  * semantics; grants govern). */
 export const EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL = "@cinatra-ai/host:external-mcp";
@@ -112,8 +113,8 @@ const EXTERNAL_MCP_SETUP_CONNECTOR_SLUG = "mcp-server-connector";
  *
  * Every row maps to its own package, with ONE exception. A server registered
  * on the MCP Servers connector's OWN Setup tab writes an identity row homed to
- * the sentinel above (external MCP servers are host rows, not marketplace
- * packages), yet §II of the ratified drawing says the Sharing tab "lists your
+ * the sentinel above (servers that people add themselves are host rows, not
+ * marketplace packages), yet §II of the ratified drawing says the Sharing tab "lists your
  * own saved connections for this connector" — and that form IS that
  * connector's, so the row is one of its saved connections. The function is
  * TOTAL and single-valued, so a sentinel-homed row resolves to exactly one
@@ -296,19 +297,18 @@ function sameSelection(
  * has no owner, so none of its rows is usable; when another connector is the
  * only declarer, the rows of the earlier one are not usable through the key. A
  * key no installed connector declares leaves its rows with the package they name.
- * Read from the install records on each call. External-MCP rows are host rows:
- * their key is the host's, whatever a connector declares.
+ * Read from the install records on each call. The key of the outside MCP servers
+ * is the host's, whatever a connector declares, also for a connection that a
+ * connector saved under it.
  */
 export async function rowsNoOtherConnectorClaims(
   connectorKey: string,
   rows: readonly NangoConnectionIdentity[],
 ): Promise<NangoConnectionIdentity[]> {
-  const isHostRow = (row: NangoConnectionIdentity) =>
-    row.connectorPackageId === EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL;
-  if (rows.every(isHostRow)) return [...rows];
+  if (rows.length === 0 || connectorKey === "externalMcp") return [...rows];
   const { readConnectionKeyDeclarers } = await import("@/lib/static-bundle-lifecycle");
   const declarers = await readConnectionKeyDeclarers(connectorKey);
-  return rows.filter((row) => isHostRow(row) || declarers.every((p) => p === row.connectorPackageId));
+  return rows.filter((row) => declarers.every((p) => p === row.connectorPackageId));
 }
 
 // ---------------------------------------------------------------------------
@@ -741,7 +741,10 @@ async function connectionAccessGivers(ownerUserId: string | null): Promise<strin
 }
 
 // Shared run-start presence and legacy-resolver identity/audit contracts.
-export class AmbiguousSharedConnectionError extends AuthzError {}
+export class AmbiguousSharedConnectionError extends AuthzError {
+  /** A connector tells this refusal by the mark: it cannot import the class. */
+  readonly severalSharedConnections = true as const;
+}
 
 export async function auditSentinelDeny(input: {
   connectorKey: string;
@@ -877,6 +880,11 @@ function rowsNotRemoved(
   });
 }
 
+/** An outside server serves the organization it was saved in, also for the person who saved it. */
+export function servesOrganization(row: NangoConnectionIdentity, organizationId: string | null): boolean {
+  return row.connectorKey !== "externalMcp" || row.organizationId === organizationId;
+}
+
 /**
  * The ONE connection of a connector's OWN package that a start would use for this
  * person: their own first, else the only one that is shared with them. It asks no provider.
@@ -897,8 +905,10 @@ async function selectConnectionForStart(packageId: string, actor: ActorContext):
   const discovered = await listNangoConnectionsForScopeFilter(actor.organizationId ?? null,subjectUserId ?? "");
   // Only the package's OWN rows: a connection saved for another package never
   // counts, also when both declare its key (the decision below then refuses it).
-  const rows = [...new Map(discovered.filter(row => !row.deletedAt && row.connectorPackageId === packageId).map(row => [row.id,row])).values()];
   const needsRecord = (row: NangoConnectionIdentity) => row.connectorKey !== "externalMcp";
+  const isOffered = (row: NangoConnectionIdentity) =>
+    !row.deletedAt && row.connectorPackageId === packageId && servesOrganization(row, actor.organizationId ?? null);
+  const rows = [...new Map(discovered.filter(isOffered).map(row => [row.id,row])).values()];
   const reading = rows.some(needsRecord)
     ? await readStoredConnectionRecords().then(records => ({ records, failed: false }), () => ({ records: undefined, failed: true }))
     : { records: undefined, failed: false };
@@ -926,6 +936,26 @@ async function selectConnectionForStart(packageId: string, actor: ActorContext):
   if (!selected) return { state: "none" };
   if (reading.failed && needsRecord(selected)) throw new ConnectionAvailabilityUnknownError();
   return { state: "selected", selected, records };
+}
+
+/** Several connections are shared with this person and none is their own: no one of them is taken. */
+async function refuseSeveralShared(packageId: string, actor: ActorContext, candidateCount: number): Promise<never> {
+  await auditSentinelDeny({connectorKey:packageId,actor,subjectUserId:connectionSubjectUserId(actor),reason:"ambiguous_shared_candidates",candidateCount});
+  throw new AmbiguousSharedConnectionError({statusCode:403,reason:"forbidden",message:"More than one shared connection is available. Ask its owners to narrow the grants."});
+}
+
+/**
+ * The ONE connection of a connector's own package that a call takes: the same choice
+ * as for a start, for the person and the organization of the call as they are now.
+ * Null when the call names none, when the person is not a member, or when they may use none.
+ */
+export async function selectConnectionForCall(packageId: string, call: ConnectionCall): Promise<NangoConnectionIdentity | null> {
+  if (!call.userId || !call.organizationId) return null;
+  const actor = await connectionPerson({ userId: call.userId, organizationId: call.organizationId, authSource: call.authSource ?? "worker" });
+  if (!actor) return null;
+  const selection = await selectConnectionForStart(packageId, actor);
+  if (selection.state === "ambiguous") return refuseSeveralShared(packageId, actor, selection.candidateCount);
+  return selection.state === "selected" ? selection.selected : null;
 }
 
 /**
@@ -1016,8 +1046,7 @@ export async function hasRequiredConnectorConnectionForUse(input: {packageId:str
     const selection = await selectConnectionForStart(packageId, actor);
     if (selection.state === "none") return await missing();
     if (selection.state === "ambiguous") {
-      await auditSentinelDeny({connectorKey:packageId,actor,subjectUserId,reason:"ambiguous_shared_candidates",candidateCount:selection.candidateCount});
-      throw new AmbiguousSharedConnectionError({statusCode:403,reason:"forbidden",message:"More than one shared connection is available. Ask its owners to narrow the grants."});
+      return await refuseSeveralShared(packageId, actor, selection.candidateCount);
     }
     // One usable connection is enough to start, and this is the one that counts.
     // Another one decides nothing here, also when its record cannot be read.

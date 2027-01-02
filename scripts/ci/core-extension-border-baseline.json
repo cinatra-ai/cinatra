@@ -987,16 +987,6 @@
     },
     {
       "rule": "pack-slug-in-core",
-      "key": "src/app/campaigns/actions.ts::twenty-connector (@cinatra-ai/twenty-connector)",
-      "reason": "The campaign actions name connector packages by their unscoped names, also as the fallback setup path. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
-      "key": "src/app/campaigns/actions.ts::twenty-connector (@cinatra-ai/twenty-connector) (occurrence 2)",
-      "reason": "The campaign actions name connector packages by their unscoped names, also as the fallback setup path. It stood in core when this rule landed. cinatra#4519 removes it."
-    },
-    {
-      "rule": "pack-slug-in-core",
       "key": "src/app/configuration/development/tunnel-tab.tsx::tailscale-connector (@cinatra-ai/tailscale-connector)",
       "reason": "The tunnel tab names the tunnel connector by its unscoped package name. It stood in core when this rule landed. cinatra#4519 removes it."
     },
@@ -2187,41 +2177,6 @@
     },
     {
       "rule": "vendor-outside-system-name-in-core",
-      "key": "src/app/campaigns/actions.ts::argument twenty-connector of getConnectorSetupHref carries twenty [vendor-name-in-call-argument]",
-      "reason": "A call for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "src/app/campaigns/actions.ts::export disconnectTwentyConnectionAction carries twenty [vendor-short-name-in-core-export]",
-      "reason": "A core action that saves or removes the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "src/app/campaigns/actions.ts::export saveTwentyConnectionAction carries twenty [vendor-short-name-in-core-export]",
-      "reason": "A core action that saves or removes the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "src/app/campaigns/actions.ts::function requireTwentyConnectManager carries twenty [vendor-name-in-local-function]",
-      "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "src/app/campaigns/actions.ts::function twentyConnectorSetupHref carries twenty [vendor-name-in-local-function]",
-      "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "src/app/campaigns/connector-setup-actions.ts::export disconnectTwentyConnectionAction carries twenty [vendor-short-name-in-core-export]",
-      "reason": "A core action that saves or removes the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "src/app/campaigns/connector-setup-actions.ts::export saveTwentyConnectionAction carries twenty [vendor-short-name-in-core-export]",
-      "reason": "A core action that saves or removes the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
       "key": "src/components/connector-brand-icons.tsx::function TwentyIcon carries twenty [vendor-name-in-local-function]",
       "reason": "The brand mark of one CRM drawn by core. It stood in core when this rule landed (cinatra#7560). cinatra#4517 removes it."
     },
@@ -2233,11 +2188,6 @@
     {
       "rule": "vendor-outside-system-name-in-core",
       "key": "src/lib/external-mcp-registry.ts::constant TWENTY_ROW_LABEL carries twenty [vendor-name-in-module-constant]",
-      "reason": "A constant for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "src/lib/external-mcp-registry.ts::constant TWENTY_WORKSPACE_ROW_ID carries twenty [vendor-name-in-module-constant]",
       "reason": "A constant for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
     },
     {
@@ -2257,11 +2207,6 @@
     },
     {
       "rule": "vendor-outside-system-name-in-core",
-      "key": "src/lib/external-mcp-registry.ts::export TWENTY_WORKSPACE_ROW_ID carries twenty [vendor-short-name-in-core-export]",
-      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
       "key": "src/lib/external-mcp-registry.ts::export TwentyConnectionError carries twenty [vendor-short-name-in-core-export]",
       "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
     },
@@ -2273,11 +2218,6 @@
     {
       "rule": "vendor-outside-system-name-in-core",
       "key": "src/lib/external-mcp-registry.ts::export devAttachTwentyBearerFromMintedKey carries twenty [vendor-short-name-in-core-export]",
-      "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "src/lib/external-mcp-registry.ts::export disconnectTwentyConnection carries twenty [vendor-short-name-in-core-export]",
       "reason": "A name core exports for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
     },
     {
@@ -2294,16 +2234,6 @@
       "rule": "vendor-outside-system-name-in-core",
       "key": "src/lib/external-mcp-registry.ts::function probeTwentyKey carries twenty [vendor-name-in-local-function]",
       "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "src/lib/external-mcp-registry.ts::function twentyConnectionIdFor carries twenty [vendor-name-in-local-function]",
-      "reason": "A function for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
-    },
-    {
-      "rule": "vendor-outside-system-name-in-core",
-      "key": "src/lib/external-mcp-registry.ts::value of constant TWENTY_WORKSPACE_ROW_ID carries twenty [vendor-name-in-module-constant]",
-      "reason": "A constant for the connection of one CRM. It stood in core when this rule landed (cinatra#7560). cinatra#4528 removes it."
     },
     {
       "rule": "vendor-outside-system-name-in-core",
@@ -2663,11 +2593,6 @@
     {
       "rule": "vendor-named-module-import",
       "key": "src/lib/connection-credential-resolver.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
-      "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-named-module-import",
-      "key": "src/lib/connection-identity-seam.ts::imports src/lib/nango-system.ts (file nango-system carries nango)",
       "reason": "Core imports the client of the connection service by its name. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
@@ -3368,11 +3293,6 @@
     {
       "rule": "vendor-name-in-module-constant",
       "key": "src/lib/external-mcp-registry.ts::constant EXTERNAL_MCP_NANGO_PROVIDER_CONFIG_KEY carries nango",
-      "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-name-in-module-constant",
-      "key": "src/lib/external-mcp-registry.ts::constant TWENTY_NANGO_INTEGRATION_PROVIDER carries nango",
       "reason": "A constant named after the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
@@ -4308,11 +4228,6 @@
     {
       "rule": "vendor-name-in-call-argument",
       "key": "src/lib/external-mcp-registry.ts::argument nango-config of at carries nango",
-      "reason": "A call that names the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
-    },
-    {
-      "rule": "vendor-name-in-call-argument",
-      "key": "src/lib/external-mcp-registry.ts::argument nango-import of at carries nango",
       "reason": "A call that names the connection service. It stood in core when this rule landed (cinatra#7326). cinatra#7254 removes it."
     },
     {
