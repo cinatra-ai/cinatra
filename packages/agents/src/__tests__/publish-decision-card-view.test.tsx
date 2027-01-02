@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 // The publish card (cinatra#4150 part 7a-1b): design 635da007, specs/app-lifecycle-cards.html XV and IV.1.
 // Red first: at the base the module under test does not exist, so this file fails at its import.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 
+import { FieldLabel } from "@/components/ui/field";
+import { Textarea } from "@/components/ui/textarea";
 import type { LifecycleCardHost } from "@cinatra-ai/agent-ui-protocol/renderable-views";
 
 const stateMock = vi.fn();
@@ -91,7 +95,67 @@ async function rootOf(mounted: ReturnType<typeof render>): Promise<HTMLElement> 
 const okDoor = (): PublishDecisionDecide => vi.fn(async () => "decided" as const);
 
 describe("the drawn card", () => {
+  it("puts only the two normal-size decisions in the footer", async () => {
+    const root = await rootOf(mountOn("chat_thread", okDoor()));
+    const footer = root.querySelector('[data-slot="publish-footer"]');
+    // red-first-expect: publish footer holds only the decisions
+    expect(Array.from(footer?.childNodes ?? []), "publish footer holds only the decisions").toEqual([
+      root.querySelector('[data-action="decline-publish -> declined"]'),
+      root.querySelector('[data-action="approve-publish -> released"]'),
+    ]);
+    expect(Array.from(footer!.children, (button) => button.getAttribute("data-size"))).toEqual(["default", "default"]);
+    expect(Array.from(root.querySelectorAll("dd"), (value) => value.classList.contains("text-sm"))).toEqual([true, true]);
+  });
+
+  it("uses muted sans labels and a medium question by default", async () => {
+    const root = await rootOf(mountOn("chat_thread", okDoor()));
+    const rows = [...root.querySelectorAll("dt")];
+    const noteLabel = root.querySelector("textarea")!.labels![0]!;
+    // red-first-expect: decision label slots
+    expect([...rows, noteLabel].map((label) => label.dataset.slot), "decision label slots").toEqual([
+      "publish-row-label", "publish-row-label", "field-label",
+    ]);
+    // The shared field draws the label of the note; only the words in brackets are muted.
+    const shared = render(<FieldLabel />).container.querySelector("label")!;
+    expect(noteLabel.className).toBe(shared.className);
+    expect(noteLabel.querySelector("span span")?.className).toContain("font-normal");
+    for (const label of rows) {
+      expect(label.className).toBe("mb-0.5 font-sans text-xs text-muted-foreground");
+    }
+    const question = root.querySelector('[data-slot="publish-question"]');
+    expect(question?.textContent).toBe("Allow this change outside Cinatra?");
+    expect(question?.className).toBe("text-sm font-medium text-foreground");
+  });
+
+  it("keeps the retro label faces, spacing and bold question", () => {
+    const css = readFileSync(join(__dirname, "../../../design/src/retro.css"), "utf8");
+    const slot = (name: string) => `:where([data-theme="retro"]) [data-slot="${name}"]`;
+    const note = (box: string) => `${box}[data-note="decision"] > [data-slot="field-label"]`;
+    const retro = ':where([data-theme="retro"]) ';
+    // red-first-expect: retro label rules
+    expect(css, "retro label rules").toContain(`${slot("publish-row-label")},
+:where([data-theme="retro"]) :where([data-note="decision"]) > [data-slot="field-label"] {
+  font-family: var(--font-mono);
+  font-size: var(--badge-text-2xs);
+  line-height: inherit;
+  text-transform: uppercase;
+  letter-spacing: var(--kicker-tracking);`);
+    // Only the note of the review card has its own spacing; the note of the publish card keeps that of the rows.
+    expect(css).toContain(`${note(`${retro}[data-conformance-id="review-decision-bar"] `)} {
+  letter-spacing: var(--tracking-widest, 0.1em);`);
+    // The marker below a settled card keeps its own corner; only the frames of the card take the corner of a retro card.
+    expect(css).toContain(`${retro}:is([data-slot="publish-frame"], [data-slot="publish-loading"], [data-slot="publish-closed"]) {
+  border-radius: var(--r-card);`);
+    expect(css).toContain(`${slot("publish-closed")} > div {
+  display: none;`);
+    expect(css).toContain(`${slot("publish-question")} {
+  font-size: var(--text-row-title);
+  line-height: inherit;
+  font-weight: var(--font-weight-bold, 700);`);
+  });
+
   it("the root carries its identity, host and state, and draws the question, the rows and both controls", async () => {
+    const sharedClass = render(<Textarea />).container.querySelector("textarea")!.className;
     for (const host of HOSTS) {
       const mounted = mountOn(host, okDoor());
       await settle();
@@ -105,7 +169,9 @@ describe("the drawn card", () => {
       const values = Array.from(root.querySelectorAll("dd")).map((el) => el.textContent);
       expect(labels).toEqual(["Title", "Site"]);
       expect(values).toEqual(["Spring launch", "Company blog"]);
-      expect(root.querySelector("textarea")).not.toBeNull();
+      const note = root.querySelector("textarea")!;
+      expect(note.className).toBe(sharedClass);
+      expect(note.parentElement!.querySelector('button, [role="button"], input[type="submit"]')).toBeNull();
       expect(root.textContent).toContain("recorded with Do not allow");
       const decline = root.querySelector<HTMLButtonElement>('[data-action="decline-publish -> declined"]');
       const approve = root.querySelector<HTMLButtonElement>('[data-action="approve-publish -> released"]');
@@ -205,6 +271,7 @@ describe("the drawn card", () => {
     expect(Array.from(root.querySelectorAll("dt")).map((el) => el.textContent)).toEqual(["Title", "Recipients"]);
     const value = root.querySelector('[data-publish-row-kind="list"]');
     expect(value?.tagName).toBe("DD");
+    expect(value!.querySelector("table")!.classList.contains("text-xs")).toBe(false);
     expect(Array.from(value!.querySelectorAll("th")).map((el) => el.textContent)).toEqual(["Name", "Email"]);
     expect(Array.from(value!.querySelectorAll("tbody tr")).map((tr) => Array.from(tr.querySelectorAll("td")).map((td) => td.textContent))).toEqual([
       ["Ada", "ada@example.test"],
@@ -267,7 +334,7 @@ describe("the drawn card", () => {
       const mounted = mountOn("chat_thread", okDoor());
       await settle();
       const root = await rootOf(mounted);
-      expect(root.querySelector("span.font-bold")?.textContent).toBe("Allow this change outside Cinatra?");
+      expect(root.querySelector("span.font-medium")?.textContent).toBe("Allow this change outside Cinatra?");
       expect(root.querySelector(`[data-conformance-id="publish-card-${answer.state}"]`)?.textContent).toBe(marker);
       expect(root.textContent).not.toMatch(/published|publishing|Publish this/i);
       cleanup();
@@ -822,6 +889,21 @@ describe("the decide door", () => {
     expect(root.textContent).toContain("Allow again to let it go on.");
   });
 
+  it("the Allow-again button keeps its space above when the card has no rows", async () => {
+    for (const [shown, space] of [[[], true], [ROWS, false]] as const) {
+      stateMock.mockImplementation(async () => ({ ...PENDING, rows: [...shown], resumeOnly: true }));
+      const mounted = mountOn("run_card", okDoor());
+      const root = await waitFor(() => {
+        const found = mounted.container.querySelector<HTMLElement>('[data-conformance-id="publish-card-allow-again"]');
+        if (!found) throw new Error("no Allow-again card");
+        return found;
+      });
+      // red-first-expect: space above the button
+      expect(root.querySelector(`[data-slot="publish-footer"]`)?.classList.contains("pt-3") ?? false, "space above the button").toBe(space);
+      mounted.unmount();
+    }
+  });
+
   it("the Allow-again card carries the anchor the approved design names for it (app-lifecycle-cards.html XV)", async () => {
     stateMock.mockImplementation(async () => ({ ...PENDING, resumeOnly: true }));
     const root = await rootOf(mountOn("run_card", okDoor()));
@@ -908,6 +990,25 @@ describe("the decide door", () => {
     expect(mounted.container.querySelector('[data-conformance-id^="publish-state-"]')).toBeNull();
   });
 
+  it("the closed card and the loading card are drawn as the design draws them", async () => {
+    const mounted = mountOn("chat_thread", vi.fn<PublishDecisionDecide>(async () => "not_open"));
+    const root = await rootOf(mounted);
+    await act(async () => {
+      fireEvent.click(root.querySelector(APPROVE)!);
+    });
+    await settle();
+    const closed = (await rootOf(mounted)).querySelector('[data-conformance-id="publish-state-no-longer-open"]')!;
+    // red-first-expect: the mark above the closed card
+    expect(closed.firstElementChild?.querySelector("svg")?.getAttribute("aria-hidden"), "the mark above the closed card").toBe("true");
+    expect(closed.textContent).toBe("This request is no longer openIt was already answered, or the run moved on. Refresh");
+    stateMock.mockImplementation(() => new Promise(() => undefined));
+    await act(async () => {
+      fireEvent.click(closed.querySelector("button")!);
+    });
+    const loading = (await rootOf(mounted)).querySelector('[data-conformance-id="publish-state-loading"]')!;
+    expect(loading.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(4);
+  });
+
   it("a Refresh whose re-read FAILS ends loading and keeps the last answer on screen", async () => {
     const mounted = mountOn("chat_thread", vi.fn<PublishDecisionDecide>(async () => "not_open"));
     const root = await rootOf(mounted);
@@ -950,22 +1051,29 @@ describe("the artifacts row (C1b)", () => {
     return new URL(root.querySelector("iframe")!.getAttribute("src")!, "https://app.example");
   };
 
-  it("names several items above their one preview inside one panel, under the row's label", async () => {
+  it("leaves the items to their document: one panel while they load, and no frame and no name of the card's own", async () => {
     const header = (title: string, revisionId: string) => ({ title, typeLabel: "Email", objectType: "email", revisionId, facts: [] });
     const row = { ...ARTIFACTS, headers: [header("First item", "rev-1"), header("Second item", "rev-2")] };
     stateMock.mockImplementation(async () => ({ ...PENDING, rows: [row] }));
     const root = await rootOf(mountOn("chat_thread", okDoor()));
     await settle();
     await frameSrc(root);
-    const panel = root.querySelector('[data-publish-row-kind="artifacts"] > div')!;
-    // red-first-expect: no card root
-    expect(panel.className, "one panel holds both headers").toContain("border");
-    const names = panel.querySelectorAll('[data-conformance-id="review-target-header"]');
-    expect(Array.from(names, (name) => name.querySelector("span")?.textContent)).toEqual(["First item", "Second item"]);
-    expect(names[0]!.className).toContain("border-b");
+    const island = root.querySelector<HTMLElement>('[data-conformance-id="review-target-island"]')!;
+    // red-first-expect: names drawn by the card
+    expect(root.querySelectorAll('[data-conformance-id="review-target-header"]'), "names drawn by the card").toHaveLength(0);
     expect(root.querySelectorAll("iframe")).toHaveLength(1);
-    expect(panel.querySelector("iframe")).not.toBeNull();
-    expect(names[1]!.compareDocumentPosition(panel.querySelector("iframe")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(island.classList.contains("rounded-2xl")).toBe(true);
+    const skeleton = island.querySelector('[data-conformance-id="review-target-island-skeleton"]')!;
+    expect(skeleton.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(2);
+    // The two lines size the panel; the frame behind them takes no space.
+    expect(skeleton.parentElement!.style.height).toBe("");
+    expect(root.querySelector("iframe")!.style.position).toBe("absolute");
+    await act(async () => {
+      fireEvent.load(root.querySelector("iframe")!);
+    });
+    expect(island.getAttribute("data-island-load-state")).toBe("loaded");
+    expect(island.classList.contains("border")).toBe(false);
+    expect(root.querySelector("iframe")!.style.position).toBe("");
   });
 
   it("draws the island for the row's ref under its label, read only, beside the card's controls", async () => {
@@ -1060,7 +1168,11 @@ describe("the artifacts row (C1b)", () => {
     const root = await rootOf(mountOn("site_widget", okDoor()));
     await settle();
     const value = root.querySelector('[data-publish-row-kind="artifacts"]');
-    expect(value?.querySelector('[data-conformance-id="review-target-island"]')?.getAttribute("data-island-load-state")).toBe("empty");
+    // red-first-expect: the row says it, with no empty panel
+    expect(value?.textContent, "the row says it, with no empty panel").toBe("These items could not be shown.");
+    expect(root.querySelector('[data-conformance-id="publish-row-items-refused"]')).not.toBeNull();
+    expect(root.querySelector('[data-conformance-id="review-target-island"]')).toBeNull();
+    expect(root.querySelector(APPROVE)?.hasAttribute("disabled")).toBe(true);
     expect(root.querySelector("iframe")).toBeNull();
     expect(root.innerHTML).not.toContain("sealed-credential");
   });
@@ -1209,8 +1321,37 @@ describe("the XV.1 empty items panel", () => {
       });
       expect(root.querySelector('[data-conformance-id="review-target-island-timeout"]')).not.toBeNull();
       expect(root.textContent).toContain("The preview did not load");
+      // red-first-expect: publish cannot continue without the preview
+      expect(root.textContent, "publish cannot continue without the preview").not.toContain("This does not block your decision below");
+      expect(root.querySelector('button[data-action="retry-review-target-island -> reload"]')?.textContent).toBe("Try again");
+      expect(root.querySelector<HTMLButtonElement>(APPROVE)?.disabled).toBe(true);
       expect(root.querySelector('[data-conformance-id="publish-row-items-empty"]')).toBeNull();
       expect(root.querySelector('[data-conformance-id="publish-row-items"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["an open card", {}, false],
+    ["the Allow-again card", { resumeOnly: true }, true],
+  ])("the line that Allow waits stands clear of the buttons after a failed preview: %s", async (_name, card, spaceAbove) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      stateMock.mockImplementation(async () => ({ ...PENDING, ...card, rows: [ITEMS] }));
+      const { container } = mountOn("run_card", okDoor());
+      const frame = await waitFor(() => container.querySelector("iframe") ?? Promise.reject(new Error("no frame")));
+      expect(frame).not.toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(13_000);
+      });
+      const line = [...container.querySelectorAll("p")].find((p) => p.textContent === "Allow waits until the items are shown.")!;
+      const footer = container.querySelector('[data-slot="publish-footer"]');
+      // The space is either below the footer or above the line, never both and never none.
+      // red-first-expect: space between the buttons and the line
+      expect([footer?.classList.contains("pb-3.25"), line.classList.contains("mt-2.5")], "space between the buttons and the line")
+        .toEqual([!spaceAbove, spaceAbove]);
+      expect(line.previousElementSibling).toBe(footer);
     } finally {
       vi.useRealTimers();
     }

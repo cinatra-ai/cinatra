@@ -104,8 +104,8 @@ export function ReviewTargetPanel({
           `ReviewTargetHeader`, in the card, draws it in every one of those
           states — so what stays here is the part that genuinely needs the
           server: the provenance reading and the representation itself. Exactly
-          one header per pinned target, and the card is the only place one can
-          come from. */}
+          one header per pinned target: the card draws it, and for the items of a
+          publish card the island page draws it round this panel. */}
       {/* §V — THE FLOOR'S REGION, AND NO OTHER. A target that rendered says
           nothing about what rendered it; a target that did NOT render is the one
           reading the drawing keeps on screen, over the generic read-only view of
