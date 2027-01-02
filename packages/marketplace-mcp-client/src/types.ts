@@ -513,8 +513,8 @@ export interface MarketplaceExtensionInstallAuthorizeOutput {
   broker_base_url: string;
   /** Transitive dependency closure, exact-version-pinned. */
   closure: MarketplaceInstallClosureEntry[];
-  /** Grant expiry (ISO-8601 UTC) — short TTL; presentational/audit only here. */
-  expires_at: string;
+  /** Grant expiry as Unix epoch SECONDS (an integer) — short TTL. */
+  expires_at: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -526,13 +526,12 @@ export interface MarketplaceExtensionInstallAuthorizeOutput {
 // refused (409 closure_changed). The presented grant is the CURRENT (opaque)
 // install grant; the refreshed `grant` is opaque too (never parsed here).
 //
-// WIRE-SHAPE CAUTION: unlike `extension_install_authorize` (whose `expires_at`
-// is an ISO-8601 STRING), the refresh ability's `expires_at` is an INTEGER —
-// Unix epoch SECONDS (PHP `time() + GRANT_TTL_SECONDS`). The host MUST convert
-// it (`new Date(expires_at * 1000).toISOString()`) before populating the
-// ISO-typed `GatekeptInstallAuthorizeMetadata.expiresAt`, or the batch saga's
-// `Date.parse(...)` near-expiry check yields `NaN` and silently skips refresh.
-// The refresh output also has NO `kind` (authorize does) — the host preserves
+// WIRE SHAPE: as in `extension_install_authorize`, `expires_at` is an INTEGER —
+// Unix epoch SECONDS (PHP `time() + GRANT_TTL_SECONDS`). The host MUST check and
+// convert it before populating the ISO-typed
+// `GatekeptInstallAuthorizeMetadata.expiresAt`, which the batch saga reads with
+// `Date.parse(...)`.
+// The refresh output has NO `kind` (authorize does) — the host preserves
 // the kind from the current authorize metadata.
 // ---------------------------------------------------------------------------
 
