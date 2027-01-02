@@ -271,7 +271,8 @@ export type StreamAssistantTurnOptions = {
    *  never defaulted to `authHeaders` (that would present the wrong audience and
    *  a CORS-disallowed header). */
   resumeAuthHeaders?: () => Record<string, string>;
-  /** Several assistants: the page draws a card of the message there, and none of a step. */
+  /** Several assistants: the page draws a card of the message there, and a card of a step only
+   *  where the step started a run. */
   slackMode?: boolean;
 };
 
@@ -474,8 +475,10 @@ export async function streamAssistantTurn(
     await foldSseBody(resume.body, initialConversationState(), (event, next) => {
       log = next;
       // The log lost the step of this card. With several assistants it has to be a card of the
-      // message, also when the page knows the step: a card of a step is not drawn there.
-      const lost = options.slackMode && event.type === "DATA_PART" && !log.message.parts.some((p) => p.kind === "tool_call" && p.id === event.toolCallId);
+      // message, also when the page knows the step: a card of a step is not drawn there. The step
+      // of a run draws its cards, so a card of such a step stays at it.
+      const lost = options.slackMode && event.type === "DATA_PART" &&
+        ![...log.message.parts, ...lifecycleSlotParts(fresh.message.parts)].some((p) => p.kind === "tool_call" && p.id === event.toolCallId);
       if (log.runId && words) fresh = next;
       else if (!words || !event.type.startsWith("TEXT_MESSAGE_")) fresh = agUiReduce(fresh, lost ? { ...event, toolCallId: undefined } : event);
       emit(event, fresh);
@@ -532,8 +535,10 @@ export async function streamAssistantTurn(
   if (ended && turnCarriesLifecycleItems({ dataParts: read.dataParts, parts: read.message.parts })) return read;
   // A part with words stays as it is, like a stream that breaks after its first event, and so do
   // the sources of a step when the log was read: the page hides both in a message that has an error.
+  // With several assistants it draws no sources without words, so there only those of the log count.
   if (read.message.content.trim()) return read;
-  if (log.message.citations.length && log.message.parts.length && !(broken && unread)) return read;
+  const cited = options.slackMode ? log.message : read.message;
+  if (cited.citations.length && cited.parts.length && !(broken && unread)) return read;
   // The server stops an answer whose connection broke. Its log can then have an end and
   // nothing for the person.
   if (log.runId && ended && !broken) return read;

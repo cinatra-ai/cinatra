@@ -111,6 +111,7 @@ const refuses = (status: number): Reply => () => new Response("No", { status });
 const noNetwork: Reply = () => { throw new TypeError("Failed to fetch"); };
 
 const error = "Chat request failed.";
+const ERR = `error: ${error}`;
 const used = "Used 1 tool";
 const refreshedOnce = "1 widget refreshed";
 const SOURCE = "source: Page A(a.example)";
@@ -190,6 +191,7 @@ const CASES: Array<{
   { name: "only the start came, and the log breaks after a step with sources", replies: [gives([started]), breaksAfter([...tool.slice(1), sources])], asks: ["turn", "log r1"], reads: { one: SOURCE, several: used } },
   { name: "it breaks after the start, and so does the log after a step with sources", replies: [breaksAfter([started]), breaksAfter([...tool.slice(1), sources])], asks: ["turn", "log r1"], reads: `${used} + error: network error` },
   { name: "a step with sources came, and the log is gone", replies: [gives([...tool, sources]), gives([])], asks: ["turn", "log r1"], reads: { one: SOURCE, several: used } },
+  { name: "a step with sources came, and the log breaks before the sources", replies: [gives([...tool, sources]), breaksAfter(tool)], asks: ["turn", "log r1"], reads: { one: SOURCE, several: `${used} + ${ERR}` } },
   {
     name: "the log has only the end of a step that changes a widget", replies: [gives([started, changesWidget[0]!]), gives([changesWidget[1]!, end])],
     asks: ["turn", "log r1"], reads: `${used} + error: ${error} + ${refreshedOnce}`,
@@ -271,7 +273,6 @@ describe("a turn whose stream gives no event (cinatra#7964)", () => {
 const logCard = { type: "DATA_PART", data: { viewType: "log_card" } } as unknown as AgUiEvent;
 const cardAtStep: Events = [...tool.slice(1), { ...logCard, toolCallId: "t1" } as AgUiEvent];
 const LAST = "last paragraph";
-const ERR = `error: ${error}`;
 const BROKE = "error: network error";
 const FAILED = "error: The assistant failed.";
 const RUN = "card of the run x9";
@@ -279,8 +280,20 @@ const LOG_CARD = drawnCard.replace("a_card", "log_card");
 type Cell = (typeof CASES)[number]["reads"];
 /** What the page had when the response closed or broke. The last one has words of its own. */
 const PAGE: Events[] = [[], [started, { type: "TEXT_MESSAGE_START", messageId: "m1" }], tool, ownCard, part];
+/** Two more pages without words, for the logs that say something about them. */
+const MORE = {
+  /** A step that started a run, and a card at this step. Both layouts draw the run and the card. */
+  run: [
+    started, { type: "TOOL_CALL_START", toolCallId: "t1", toolCallName: "agent_run" }, ...cardAtStep.slice(1),
+    { type: "DATA_PART", data: { kind: "agent_run", toolCallId: "t1", runId: "x9" } } as unknown as AgUiEvent,
+  ] as Events,
+  sources: [...tool, sources],
+};
 /** What the log of a long answer has after its lost start. */
-const LOST_START: Array<{ name: string; log: Reply; reads: [nothing: Cell, start: Cell, step: Cell, card: Cell, wordsClosed: Cell, wordsBroke: Cell] }> = [
+const LOST_START: Array<{
+  name: string; log: Reply; reads: [nothing: Cell, start: Cell, step: Cell, card: Cell, wordsClosed: Cell, wordsBroke: Cell];
+  run?: Cell; sources?: [closed: Cell, broke: Cell];
+}> = [
   { name: "its end", log: gives([...withoutStart, end]), reads: [LAST, LAST, { one: LAST, several: `${used} + ${LAST}` }, `${LAST} + ${drawnCard}`, "Hello", "Hello"] },
   { name: "nothing more, and it breaks", log: breaksAfter(withoutStart), reads: [LAST, LAST, { one: LAST, several: `${used} + ${LAST}` }, `${LAST} + ${drawnCard}`, "Hello", BROKE] },
   { name: "an error", log: gives([...withoutStart, endedBadly[1]!]), reads: [FAILED, FAILED, `${used} + ${FAILED}`, `${FAILED} + ${drawnCard}`, FAILED, FAILED] },
@@ -315,6 +328,8 @@ const LOST_START: Array<{ name: string; log: Reply; reads: [nothing: Cell, start
       `${LAST} + ${LOG_CARD}`, `${LAST} + ${LOG_CARD}`, { one: `${LOG_CARD} + ${LAST}`, several: `${used} + ${LAST} + ${LOG_CARD}` },
       `${LAST} + ${drawnCard} + ${LOG_CARD}`, `Hello + ${LOG_CARD}`, `Hello + ${LOG_CARD}`,
     ],
+    // The page has this card at the step of a run already: it stands there once.
+    run: { one: `${RUN} + ${LOG_CARD} + ${LAST}`, several: `${used} + ${LAST} + ${RUN} + ${LOG_CARD}` },
   },
   {
     name: "a run", log: gives([...withoutStart, ...ownRun, end]),
@@ -331,8 +346,15 @@ const LOST_START: Array<{ name: string; log: Reply; reads: [nothing: Cell, start
     ],
   },
   // The middle of a message is never shown: nobody can say what stood before it.
-  { name: "no whole paragraph, and its end", log: gives([...middle, end]), reads: [ERR, ERR, `${used} + ${ERR}`, drawnCard, "Hello", "Hello"] },
-  { name: "no whole paragraph, and it breaks", log: breaksAfter(middle), reads: [ERR, ERR, `${used} + ${ERR}`, `${ERR} + ${drawnCard}`, "Hello", BROKE] },
+  {
+    name: "no whole paragraph, and its end", log: gives([...middle, end]), reads: [ERR, ERR, `${used} + ${ERR}`, drawnCard, "Hello", "Hello"],
+    // With several assistants the list draws no sources without words, so the error stands there.
+    sources: [{ one: SOURCE, several: `${used} + ${ERR}` }, { one: SOURCE, several: `${used} + ${BROKE}` }],
+  },
+  {
+    name: "no whole paragraph, and it breaks", log: breaksAfter(middle), reads: [ERR, ERR, `${used} + ${ERR}`, `${ERR} + ${drawnCard}`, "Hello", BROKE],
+    sources: [{ one: SOURCE, several: `${used} + ${ERR}` }, `${used} + ${BROKE}`],
+  },
   {
     name: "no whole paragraph, a card, and it breaks", log: breaksAfter([...middle, logCard]),
     reads: [`${ERR} + ${LOG_CARD}`, `${ERR} + ${LOG_CARD}`, `${used} + ${ERR} + ${LOG_CARD}`, `${ERR} + ${drawnCard} + ${LOG_CARD}`, `Hello + ${LOG_CARD}`, `${BROKE} + ${LOG_CARD}`],
@@ -342,16 +364,16 @@ const LOST_START: Array<{ name: string; log: Reply; reads: [nothing: Cell, start
     name: "no whole paragraph, and a step with its sources", log: gives([...middle, ...tool.slice(1), sources, end]),
     reads: [{ one: SOURCE, several: used }, { one: SOURCE, several: used }, { one: SOURCE, several: used }, { one: `${drawnCard} + ${SOURCE}`, several: `${used} + ${drawnCard}` }, { one: `Hello + ${SOURCE}`, several: `${used} + Hello + ${SOURCE}` }, { one: `Hello + ${SOURCE}`, several: `${used} + Hello + ${SOURCE}` }],
   },
-  { name: "no whole paragraph, and sources without their step", log: gives([...middle, sources, end]), reads: [ERR, ERR, `${used} + ${ERR}`, drawnCard, `Hello + ${SOURCE}`, `Hello + ${SOURCE}`] },
+  { name: "no whole paragraph, and sources without their step", log: gives([...middle, sources, end]), reads: [ERR, ERR, { one: SOURCE, several: `${used} + ${ERR}` }, drawnCard, `Hello + ${SOURCE}`, `Hello + ${SOURCE}`] },
 ];
 
 describe("a long answer whose log lost its start (cinatra#7964)", () => {
   it.each(LAYOUTS)("adds the log to what the page has, and its words to a page without words: $layout", async ({ layout, several }) => {
     vi.useFakeTimers();
     const found: unknown[] = [];
-    for (const { name, log } of LOST_START) for (const [how, response] of [["closed", gives], ["broke", breaksAfter]] as const) {
+    for (const { name, log, run, sources: cited } of LOST_START) for (const [how, response] of [["closed", gives], ["broke", breaksAfter]] as const) {
       const reads: string[] = [];
-      for (const had of PAGE) {
+      for (const had of [...PAGE, ...(run ? [MORE.run] : []), ...(cited ? [MORE.sources] : [])]) {
         // The header names the run only for the page that has no event.
         const turn = await play([response(had, had.length ? {} : named), log], several);
         expect(turn.asks).toEqual(["turn", "log r1"]);
@@ -362,9 +384,9 @@ describe("a long answer whose log lost its start (cinatra#7964)", () => {
     const cells = (reads: Cell[]) => reads.map((cell) => (typeof cell === "string" ? cell : cell[layout]));
     // After an event the page names the error of the connection, and not its own.
     const broken = (read: string, page: number) => (page ? read.replace(ERR, BROKE) : read);
-    expect(found).toEqual(LOST_START.flatMap(({ name, reads: [nothing, start, step, card, closed, broke] }) => [
-      { name, how: "closed", reads: cells([nothing, start, step, card, closed]) },
-      { name, how: "broke", reads: cells([nothing, start, step, card, broke]).map(broken) },
+    expect(found).toEqual(LOST_START.flatMap(({ name, reads: [nothing, start, step, card, closed, broke], run, sources: cited = [] }) => [
+      { name, how: "closed", reads: cells([nothing, start, step, card, closed, ...(run ? [run] : []), ...cited.slice(0, 1)]) },
+      { name, how: "broke", reads: cells([nothing, start, step, card, broke, ...(run ? [run] : []), ...cited.slice(1)]).map(broken) },
     ]));
   });
 });
