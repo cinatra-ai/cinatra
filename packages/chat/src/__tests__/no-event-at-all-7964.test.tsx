@@ -74,6 +74,7 @@ const withoutStart: Events = [
   { type: "TEXT_MESSAGE_END", messageId: "m2" },
 ];
 const longer: Events = [...part, { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: " and more" }];
+const otherWords: Events = [started, { type: "TEXT_MESSAGE_START", messageId: "m1" }, { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "Good morning to you" }];
 const changesWidget: Events = [{ type: "TOOL_CALL_START", toolCallId: "t3", toolCallName: "change_widget" }, { type: "TOOL_CALL_END", toolCallId: "t3" }];
 const sources = { type: "DATA_PART", data: { kind: "citations", citations: [{ url: "https://a.example/x", title: "Page A" }] } } as unknown as AgUiEvent;
 const blank: Events = [started, { type: "TEXT_MESSAGE_START", messageId: "m1" }, { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: " \n" }];
@@ -114,6 +115,8 @@ const error = "Chat request failed.";
 const ERR = `error: ${error}`;
 const used = "Used 1 tool";
 const refreshedOnce = "1 widget refreshed";
+/** The page took words away at some time, or put others in their place. */
+const otherNow = "other words than before";
 const SOURCE = "source: Page A(a.example)";
 const drawnCard = "card: This assistant view (a_card) can’t be displayed on this surface.";
 const publicWindow = { authHeaders: () => ({ Authorization: "Bearer cit" }), credentialsMode: "omit" as const };
@@ -138,6 +141,8 @@ const CASES: Array<{
   },
   // The answer is over, and it has no words. A stream that reaches the page shows the same.
   { name: "the log says that the answer ended without words", replies: [gives([], named), gives(endedWithoutWords)], asks: ["turn", "log r1"], reads: { one: "an empty message", several: "no message" } },
+  { name: "the log says that the answer ended after a step with sources", replies: [gives([], named), gives([...tool, sources, end])], asks: ["turn", "log r1"], reads: { one: SOURCE, several: used } },
+  { name: "the log has a step with sources and no end", replies: [gives([], named), gives([...tool, sources])], asks: ["turn", "log r1"], reads: { one: SOURCE, several: `${used} + ${ERR}` } },
   { name: "the log has only an error", replies: [gives([], named), gives(endedBadly.slice(1))], asks: ["turn", "log r1"], reads: "error: The assistant failed." },
   { name: "the log is gone", replies: [gives([], named), gives([])], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "the server does not let this person read it", replies: [gives([], named), refuses(404)], asks: ["turn", "log r1"], reads: `error: ${error}` },
@@ -180,7 +185,18 @@ const CASES: Array<{
   { name: "it breaks after the start, and the answer ended without words", replies: [breaksAfter([started]), gives(endedWithoutWords)], asks: ["turn", "log r1"], reads: "error: network error" },
   { name: "a part, and the log is gone", replies: [gives(part), gives([])], asks: ["turn", "log r1"], reads: "Hello" },
   { name: "it breaks after a part, and the log is gone", replies: [breaksAfter(part), gives([])], asks: ["turn", "log r1"], reads: "Hello" },
-  { name: "the page has more than the log, which breaks", replies: [gives(longer), breaksAfter(part)], asks: ["turn", "log r1"], reads: { one: "Hello", several: "Hello and more" } },
+  // The log has its start, and is cut short: the page keeps what it has.
+  { name: "the page has more than the log, which breaks", replies: [gives(longer), breaksAfter(part)], asks: ["turn", "log r1"], reads: "Hello and more" },
+  { name: "the page has more than the log, which closes without its end", replies: [gives(longer), gives(part)], asks: ["turn", "log r1"], reads: "Hello and more" },
+  { name: "it breaks, and the page has more than the log, which closes without its end", replies: [breaksAfter(longer), gives(part)], asks: ["turn", "log r1"], reads: "Hello and more" },
+  { name: "the page has words, and the log breaks right after its start", replies: [gives(part), breaksAfter([started])], asks: ["turn", "log r1"], reads: "Hello" },
+  { name: "the page has words, and the person stops right after the start of the log", replies: [gives(part), stopsAfter([started])], asks: ["turn", "log r1"], reads: "Hello" },
+  { name: "the page has words and a card, and the log breaks before the card", replies: [gives([...part, ownCard[1]!]), breaksAfter(part)], asks: ["turn", "log r1"], reads: `Hello + ${drawnCard}` },
+  { name: "the log has a card more, and breaks", replies: [gives(part), breaksAfter([...part, ownCard[1]!])], asks: ["turn", "log r1"], reads: `Hello + ${drawnCard}` },
+  { name: "the log has more words and a card, and breaks", replies: [gives(part), breaksAfter([...longer, ownCard[1]!])], asks: ["turn", "log r1"], reads: `Hello and more + ${drawnCard}` },
+  // A log with its start and its end is the answer of the server, also when it says other words.
+  { name: "the log says other words, and breaks", replies: [gives(longer), breaksAfter(otherWords)], asks: ["turn", "log r1"], reads: "Hello and more" },
+  { name: "the log says other words, and has its end", replies: [gives(longer), gives([...otherWords, end])], asks: ["turn", "log r1"], reads: { one: `Good morning to you + ${otherNow}`, several: "Good morning to you" } },
   { name: "white space came, and the log cannot be read", replies: [gives(blank), refuses(404)], asks: ["turn", "log r1"], reads: `error: ${error}` },
   { name: "it breaks after white space, and so does the log after a part", replies: [breaksAfter(blank), breaksAfter(part)], asks: ["turn", "log r1"], reads: "Hello" },
   { name: "a card came, and the log breaks before it", replies: [gives(ownCard), breaksAfter([started])], asks: ["turn", "log r1"], reads: `error: ${error} + ${drawnCard}` },
@@ -188,9 +204,9 @@ const CASES: Array<{
   { name: "a step came, and the log cannot be read", replies: [gives(tool), refuses(404)], asks: ["turn", "log r1"], reads: `${used} + error: ${error}` },
   { name: "it breaks after a step, and the log cannot be read", replies: [breaksAfter(tool), refuses(404)], asks: ["turn", "log r1"], reads: `${used} + error: network error` },
   // Sources stay without words where a finished answer shows them, and not beside two readings that broke.
-  { name: "only the start came, and the log breaks after a step with sources", replies: [gives([started]), breaksAfter([...tool.slice(1), sources])], asks: ["turn", "log r1"], reads: { one: SOURCE, several: used } },
+  { name: "only the start came, and the log breaks after a step with sources", replies: [gives([started]), breaksAfter([...tool.slice(1), sources])], asks: ["turn", "log r1"], reads: { one: SOURCE, several: `${used} + ${ERR}` } },
   { name: "it breaks after the start, and so does the log after a step with sources", replies: [breaksAfter([started]), breaksAfter([...tool.slice(1), sources])], asks: ["turn", "log r1"], reads: `${used} + error: network error` },
-  { name: "a step with sources came, and the log is gone", replies: [gives([...tool, sources]), gives([])], asks: ["turn", "log r1"], reads: { one: SOURCE, several: used } },
+  { name: "a step with sources came, and the log is gone", replies: [gives([...tool, sources]), gives([])], asks: ["turn", "log r1"], reads: { one: SOURCE, several: `${used} + ${ERR}` } },
   { name: "a step with sources came, and the log breaks before the sources", replies: [gives([...tool, sources]), breaksAfter(tool)], asks: ["turn", "log r1"], reads: { one: SOURCE, several: `${used} + ${ERR}` } },
   {
     name: "the log has only the end of a step that changes a widget", replies: [gives([started, changesWidget[0]!]), gives([changesWidget[1]!, end])],
@@ -243,11 +259,16 @@ async function play(replies: Reply[], several: boolean, { options, stops }: { op
   });
   let messages: UiMessage[] = [];
   let refreshed = 0;
+  let other = false;
   const typing: boolean[] = [];
   const turn = driveAssistantChatTurn({
     threadId: "th1", assistantId: "a1", messages: [], slack: several, signal: stop.signal, ...options,
     ui: {
-      updateMessages: (change) => { messages = change(messages); },
+      updateMessages: (change) => {
+        const before = messages[0]?.content ?? "";
+        messages = change(messages);
+        other ||= !messages[0]!.content.startsWith(before);
+      },
       setTypingIndicator: (on) => { typing.push(on); },
       isWidgetRefreshTool: (name) => name === "change_widget",
       onWidgetRefresh: () => { refreshed += 1; },
@@ -256,7 +277,7 @@ async function play(replies: Reply[], several: boolean, { options, stops }: { op
   await vi.advanceTimersByTimeAsync(3000);
   await turn;
   expect(typing).toEqual(several ? [true, false] : []);
-  return { asks, reads: readPage(messages, several) + (refreshed === 1 ? ` + ${refreshedOnce}` : "") };
+  return { asks, reads: readPage(messages, several) + (refreshed === 1 ? ` + ${refreshedOnce}` : "") + (other ? ` + ${otherNow}` : "") };
 }
 
 const LAYOUTS = [{ layout: "one", several: false }, { layout: "several", several: true }] as const;
@@ -360,9 +381,8 @@ const LOST_START: Array<{
     reads: [`${ERR} + ${LOG_CARD}`, `${ERR} + ${LOG_CARD}`, `${used} + ${ERR} + ${LOG_CARD}`, `${ERR} + ${drawnCard} + ${LOG_CARD}`, `Hello + ${LOG_CARD}`, `${BROKE} + ${LOG_CARD}`],
   },
   {
-    // With several assistants the list draws no sources without words, also in a finished answer.
     name: "no whole paragraph, and a step with its sources", log: gives([...middle, ...tool.slice(1), sources, end]),
-    reads: [{ one: SOURCE, several: used }, { one: SOURCE, several: used }, { one: SOURCE, several: used }, { one: `${drawnCard} + ${SOURCE}`, several: `${used} + ${drawnCard}` }, { one: `Hello + ${SOURCE}`, several: `${used} + Hello + ${SOURCE}` }, { one: `Hello + ${SOURCE}`, several: `${used} + Hello + ${SOURCE}` }],
+    reads: [{ one: SOURCE, several: `${used} + ${ERR}` }, { one: SOURCE, several: `${used} + ${ERR}` }, { one: SOURCE, several: `${used} + ${ERR}` }, { one: `${drawnCard} + ${SOURCE}`, several: `${used} + ${drawnCard}` }, { one: `Hello + ${SOURCE}`, several: `${used} + Hello + ${SOURCE}` }, { one: `Hello + ${SOURCE}`, several: `${used} + Hello + ${SOURCE}` }],
   },
   { name: "no whole paragraph, and sources without their step", log: gives([...middle, sources, end]), reads: [ERR, ERR, { one: SOURCE, several: `${used} + ${ERR}` }, drawnCard, `Hello + ${SOURCE}`, `Hello + ${SOURCE}`] },
 ];

@@ -452,24 +452,26 @@ export async function streamAssistantTurn(
   if (!response.ok) throw new Error(await turnRejectionMessage(response));
   if (!response.body) throw new Error("No response stream.");
 
-  // One-shot durable-log resume: a FULL replay folded into a FRESH state
-  // (replay into fresh state cannot duplicate — the reducer's
-  // completed-segment idempotence covers the overlap).
-  //
-  // The log keeps about its last 1000 events, and each piece of text is one. So a long answer
-  // has lost its start there, and words with it. Such a log is added to what the page has, and
-  // its words only to a page without words: nobody can say what is missing between them
-  // (cinatra#7964).
-  let log = state; // The log alone, or the page when the log gave no event. No run id: no start.
+  // One-shot durable-log resume: the log is added to what the page has, so the page never takes
+  // away what the person has (cinatra#7964). Nothing stands twice: the reducer knows a step, a
+  // card and a source again. The words of the log need more:
+  //   - The log keeps about its last 1000 events, and each piece of text is one. So a long answer
+  //     has lost its start there, and words with it. The words of such a log come only to a page
+  //     without words: nobody can say what is missing between them.
+  //   - A log with its start can close or break before it has the words of the page. The page
+  //     keeps its own until the log goes on from them. Then the log alone has all that the page has.
+  //   - A log with its start can say other words. The page keeps its own until the log has its
+  //     end too: then it is the whole answer of the server.
+  let log = initialConversationState(); // The log alone. No run id: it has no start, or no event.
   const resumeOnce = async (runId: string): Promise<ConversationViewState> => {
-    log = state;
     const resume = await fetch(resumeFor(runId), {
       headers: resumeHeaders,
       credentials,
       signal: options.signal,
     });
     if (!resume.ok || !resume.body) throw new Error("Chat request failed.");
-    const words = state.message.content.trim() !== "";
+    const had = state.message.content;
+    const words = had.trim() !== "";
     // No message of the page is open for the log: its first words can be the middle of one.
     let fresh: ConversationViewState = { ...state, openTextMessageId: null };
     await foldSseBody(resume.body, initialConversationState(), (event, next) => {
@@ -479,7 +481,9 @@ export async function streamAssistantTurn(
       // of a run draws its cards, so a card of such a step stays at it.
       const lost = options.slackMode && event.type === "DATA_PART" &&
         ![...log.message.parts, ...lifecycleSlotParts(fresh.message.parts)].some((p) => p.kind === "tool_call" && p.id === event.toolCallId);
-      if (log.runId && words) fresh = next;
+      const says = log.message.content;
+      const goesOn = log.runId && !had.startsWith(says) && (says.startsWith(had) || log.status === "finished");
+      if (words && goesOn) fresh = next;
       else if (!words || !event.type.startsWith("TEXT_MESSAGE_")) fresh = agUiReduce(fresh, lost ? { ...event, toolCallId: undefined } : event);
       emit(event, fresh);
     });
@@ -493,20 +497,15 @@ export async function streamAssistantTurn(
     });
     // A clean close WITHOUT a terminal frame is still a broken wire (the
     // server closes only after the terminal, a synthetic error, or an abort):
-    // attempt the same one-shot resume rather than silently truncating. If
-    // the resume itself fails — or replays another nonterminal log — fall
-    // back to the ACCUMULATED state (legacy parity: render what arrived; a
-    // one-shot policy never loops).
+    // attempt the same one-shot resume, below, rather than silently truncating.
+    // If the resume itself fails — or replays another nonterminal log — the
+    // page keeps what arrived (a one-shot policy never loops).
     if (
-      state.status !== "finished" &&
-      state.status !== "error" &&
-      state.runId &&
-      !options.signal.aborted
-    ) {
-      if (state.message.content.trim()) {
-        return await resumeOnce(state.runId).catch(() => (log.runId || !last ? state : last));
-      }
-    } else if (last || options.signal.aborted) return state;
+      state.status === "finished" ||
+      state.status === "error" ||
+      options.signal.aborted ||
+      (last && !state.runId)
+    ) return state;
   } catch (err) {
     if (options.signal.aborted) throw err; // user abort / thread switch
     // Mid-run transport drop — resume from the durable run-stream tail.
@@ -519,9 +518,9 @@ export async function streamAssistantTurn(
     if (!runId && (last || !response.headers.has(RUN_ID_HEADER))) throw err;
     broken = { err };
   }
-  // NO WORDS, AND OFTEN NO EVENT AT ALL (cinatra#7964). A response that names its run says that
-  // the server took the turn. To ask again would start a second answer, so the page reads the
-  // log of that run first.
+  // The response closed before its end, or it broke before a word, often WITHOUT ANY EVENT
+  // (cinatra#7964). A response that names its run says that the server took the turn. To ask
+  // again would start a second answer, so the page reads the log of that run first.
   const runId = state.runId ?? response.headers.get(RUN_ID_HEADER);
   let unread = false;
   const read = runId ? await resumeOnce(runId).then(() => last, () => { unread = true; return last; }) : null;
@@ -535,10 +534,9 @@ export async function streamAssistantTurn(
   if (ended && turnCarriesLifecycleItems({ dataParts: read.dataParts, parts: read.message.parts })) return read;
   // A part with words stays as it is, like a stream that breaks after its first event, and so do
   // the sources of a step when the log was read: the page hides both in a message that has an error.
-  // With several assistants it draws no sources without words, so there only those of the log count.
+  // With several assistants it draws no sources without words, so there they take no error away.
   if (read.message.content.trim()) return read;
-  const cited = options.slackMode ? log.message : read.message;
-  if (cited.citations.length && cited.parts.length && !(broken && unread)) return read;
+  if (!options.slackMode && read.message.citations.length && read.message.parts.length && !(broken && unread)) return read;
   // The server stops an answer whose connection broke. Its log can then have an end and
   // nothing for the person.
   if (log.runId && ended && !broken) return read;
