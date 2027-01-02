@@ -44,36 +44,92 @@ import type { DetectedWidget } from "./widget-runtime";
 const APP_ROUTES = "campaigns|content|sources|accounts|contacts|transcript-generators";
 
 /**
+ * Cut a text that begins at `offset` of `source` into lines. Each line after
+ * the first is split into its start (its spaces, and as many `>` as the line has
+ * on which the text begins) and its own text. An empty line takes the start of
+ * the line before it.
+ */
+function cutLines(text: string, offset: number, source: string): { starts: string[]; texts: string[] } {
+  const [first, ...rest] = text.split("\n");
+  if (rest.length === 0) return { starts: [""], texts: [first] };
+  const before = source.slice(source.lastIndexOf("\n", offset - 1) + 1, offset);
+  const lead = /^(?:[ \t>]|[-*+•][ \t]|\d+[.)][ \t])*/.exec(before)?.[0] ?? "";
+  const start = new RegExp(`^(?:[ \\t]*>){0,${lead.split(">").length - 1}}[ \\t]*`);
+  let last = lead.replace(/[^>\s]/g, " ");
+  const lines = rest.map((line) => {
+    const own = start.exec(line)?.[0] ?? "";
+    const ownText = line.slice(own.length);
+    if (ownText !== "" || own.length > last.length) last = own;
+    return { start: last, text: ownText };
+  });
+  return { starts: ["", ...lines.map((line) => line.start)], texts: [first, ...lines.map((line) => line.text)] };
+}
+
+/**
  * The markers that stand for prepared markup (an app link, a formula) while
  * marked parses the text. A marker becomes markup only in element content; in
  * every other place it becomes plain text, and that place escapes it like any
  * other text. The name is random for each render, so text that looks like a
  * marker is ordinary text.
+ *
+ * A marker never hides a line break or the start of a line: a match over
+ * several lines gets one marker for each line, behind the spaces and the `>` of
+ * that line. So marked reads the same quotes, lists and code blocks as without
+ * markers. The first marker holds the markup, the others hold text only.
  */
 function createMarkers() {
   const name = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const pattern = new RegExp(`%%M${name}x(\\d+)%%`, "g");
-  const marks: { html: string; label: string; written: string }[] = [];
-  const replaced = (form: "html" | "label" | "written") => (text: string) =>
-    text.replace(pattern, (marker, index: string) => marks[Number(index)]?.[form] ?? marker);
-  return {
-    /** Keep the markup, its plain label and the text as it was written. */
-    mark(html: string, label: string, written: string): string {
-      marks.push({ html, label, written });
-      return `%%M${name}x${marks.length - 1}%%`;
-    },
-    toHtml: replaced("html"),
-    toLabel: replaced("label"),
-    toWritten: replaced("written"),
-  };
+  const marks: { html: string | null; label: string; written: string }[] = [];
+
+  function keep(html: string | null, label: string, written: string): string {
+    marks.push({ html, label, written });
+    return `%%M${name}x${marks.length - 1}%%`;
+  }
+
+  /** Give each marker back in one form. The markup of a further line is none, its line break included. */
+  function replaced(text: string, form: "html" | "label" | "written"): string {
+    let out = "";
+    let from = 0;
+    for (const match of text.matchAll(pattern)) {
+      const mark = marks[Number(match[1])];
+      if (!mark) continue;
+      const between = text.slice(from, match.index);
+      if (form === "html") out += mark.html === null ? between.trimEnd() : between + mark.html;
+      // The start that an empty line took from the line before it is not its own.
+      else out += mark.html === null && mark.written === "" ? between.replace(/\n[ \t]*$/, "\n") : between + mark[form];
+      from = match.index + match[0].length;
+    }
+    return out + text.slice(from);
+  }
+
+  const toLabel = (text: string) => replaced(text, "label");
+  const toWritten = (text: string) => replaced(text, "written");
+
+  /**
+   * Put markers in the place of `match`, which stands at `offset` of `source`.
+   * `prepare` gets the match as it was written, without the starts of its lines,
+   * and a function that gives the plain text of a part of it.
+   */
+  function mark(
+    match: string,
+    offset: number,
+    source: string,
+    prepare: (written: string, plain: (part: string) => string) => { html: string; label: string },
+  ): string {
+    const { starts, texts } = cutLines(toWritten(match), offset, source);
+    const { html, label } = prepare(texts.join("\n"), (part) => cutLines(toLabel(part), offset, source).texts.join("\n"));
+    const labels = label.split("\n");
+    return texts.map((text, i) => starts[i] + keep(i === 0 ? html : null, labels[i] ?? "", text)).join("\n");
+  }
+
+  return { mark, toHtml: (text: string) => replaced(text, "html"), toLabel, toWritten };
 }
 
 function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTab = false) {
   const markers = createMarkers();
 
-  function appLinkPlaceholder(markedHref: string, markedLabel: string, written: string): string {
-    const href = markers.toLabel(markedHref);
-    const label = markers.toLabel(markedLabel);
+  function appLink(href: string, label: string): { html: string; label: string } {
     // href/label are derived from untrusted markdown captures; scheme-allowlist
     // the href and escape both before writing into the anchor markup. (#269)
     const safe = safeHref(href);
@@ -82,7 +138,7 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
       safe === null
         ? `<span class="${LINK_CLASSES}">${safeLabel}</span>`
         : `<a href="${escapeHtml(safe)}"${appLinksInNewTab ? APP_LINK_NEW_TAB : ""} class="${LINK_CLASSES}">${safeLabel}</a>`;
-    return markers.mark(html, label, markers.toWritten(written));
+    return { html, label };
   }
 
   const md = createCoreMarked({
@@ -131,7 +187,7 @@ function createMarkedInstance(theme: ThemeName = "github-light", appLinksInNewTa
     },
   });
 
-  return { md, markers, appLinkPlaceholder };
+  return { md, markers, appLink };
 }
 
 // `detectWidgets` is REQUIRED (no default): every caller must pass the live
@@ -144,7 +200,7 @@ export function renderMarkdown(
   /** The embedded conversation: an app page must not open inside the frame. */
   appLinksInNewTab = false,
 ) {
-  const { md, markers, appLinkPlaceholder } = createMarkedInstance(theme, appLinksInNewTab);
+  const { md, markers, appLink } = createMarkedInstance(theme, appLinksInNewTab);
 
   // Strip mermaid fenced blocks so marked never sees them — they are rendered
   // separately as MermaidBlock React components beside the markdown HTML.
@@ -162,24 +218,25 @@ export function renderMarkdown(
     .replace(/\[confirm-[a-z_-]+:[a-f0-9-]{36}\]/gi, "")
     // Strip bare URL lines only if they match a widget detector (rendered as embed).
     // Also handles lines inside blockquotes ("> /campaigns/...").
-    .replace(new RegExp(`^(?:>\\s*)*[#"']*\\/?(?:${APP_ROUTES})\\/[^\\s"']*["']?$`, "gm"), (line) => {
+    .replace(new RegExp(`^(?:>\\s*)*[#"']*\\/?(?:${APP_ROUTES})\\/[^\\s"']*["']?$`, "gm"), (line: string, offset: number, source: string) => {
       const trimmed = line.replace(/^[>\s#"']+|["']+$/g, "").trim();
       const hasWidget = detectWidgets(trimmed).length > 0;
       if (hasWidget) return "";
       const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-      return appLinkPlaceholder(path, path, line);
+      const start = /^(?:>\s*)*/.exec(line)?.[0] ?? "";
+      return start + markers.mark(line.slice(start.length), offset + start.length, source, () => appLink(path, path));
     })
     // Convert markdown links to app routes into placeholders.
-    .replace(new RegExp(`\\[([^\\]]*)\\]\\([#/]*(?:${APP_ROUTES})\\/[^)]+\\)`, "g"), (match, label) => {
+    .replace(new RegExp(`\\[([^\\]]*)\\]\\([#/]*(?:${APP_ROUTES})\\/[^)]+\\)`, "g"), (match: string, label: string, offset: number, source: string) => {
       const hrefMatch = match.match(/\(([^)]+)\)/);
       if (!hrefMatch) return match;
       const href = hrefMatch[1].replace(/^#/, "");
-      return appLinkPlaceholder(href, label, match);
+      return markers.mark(match, offset, source, (_written, plain) => appLink(plain(href), plain(label)));
     });
 
   // Pre-process math: replace $$...$$ and $...$ with placeholders before marked
   // parses, so marked does not interfere with $ or \ escaping inside LaTeX.
-  cleaned = preprocessMath(cleaned, markers.mark, markers.toWritten);
+  cleaned = preprocessMath(cleaned, markers.mark);
 
   // The model-output shape fixes are the same on every surface, so they are
   // stated once beside the renderer.

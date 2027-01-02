@@ -55,10 +55,12 @@ describe("a prepared part of the text in an attribute", () => {
     expect(attributes(`![a $$x + 1$$ c](${PICTURE})`, "img")).toEqual({ ...IMG, alt: "a $$x + 1$$ c" });
   });
 
+  // red-first-pin: a prepared part of the text in an attribute is the source of a formula in the address of a link
   it("is the source of a formula in the address of a link", () => {
     expect(attributes("[l](<https://example.com/ $a_b$>)", "a").href).toBe("https://example.com/$a_b$");
   });
 
+  // red-first-pin: a prepared part of the text in an attribute is checked as part of an address before the address is written
   it("is checked as part of an address before the address is written", () => {
     const box = draw("[l]([ftp://example.com/x](/campaigns/7))");
     expect(box.querySelectorAll("a")).toHaveLength(0);
@@ -93,6 +95,88 @@ describe("a prepared part of the text in element content", () => {
   it("keeps an app link inside a formula and inside a label as text", () => {
     expect(draw("[a\n/campaigns/1\nb](/content/2)").querySelector("a")?.textContent).toBe("a\n/campaigns/1\nb");
     expect(draw("$$\n/campaigns/1\n$$").textContent).not.toContain("%%");
+  });
+});
+
+/** The source of each code block, as the block keeps it for a copy and as it shows it. */
+function code(text: string): { kept: string; shown: string | null | undefined }[] {
+  return [...draw(text).querySelectorAll("[data-shiki-code]")].map((block) => ({
+    kept: decodeURIComponent(block.getAttribute("data-shiki-code") ?? ""),
+    shown: block.querySelector("pre")?.textContent,
+  }));
+}
+
+/** The lines of a text, each behind `start`. An empty line has no start of spaces. */
+const behind = (start: string, text: string) => text.split("\n").map((line) => (start + line).trimEnd()).join("\n");
+
+describe("a prepared part over several lines", () => {
+  const SQL = "```sql\nCREATE FUNCTION f() AS $$\n  BEGIN\n\n    RETURN 1;\n  END\n$$ LANGUAGE plpgsql;\n```";
+
+  it.each([
+    ["at top level", SQL],
+    ["in a quote", behind("> ", `Run:\n\n${SQL}\n\nDone.`)],
+    ["in a numbered list", `1. Run:\n\n${behind("   ", SQL)}\n2. Done.`],
+    ["in a list in a quote", behind("> ", `- Run:\n\n${behind("  ", SQL)}\n- Done.`)],
+  ])("leaves a code block %s as it was written", (_where, text) => {
+    const plain = code(text.replaceAll("$$", "@@"));
+    expect(plain).toHaveLength(1);
+    expect(plain[0].kept).toContain("\n  BEGIN\n\n    RETURN 1;\n");
+    expect(code(text).map(({ kept, shown }) => [kept, shown])).toEqual(
+      plain.map(({ kept, shown }) => [kept.replaceAll("@@", "$$$$"), shown?.replaceAll("@@", "$$$$")]),
+    );
+  });
+
+  it("leaves a link label over two lines in a code block as it was written", () => {
+    expect(code("> ```text\n> a [b\n>   c](/campaigns/7) d\n> ```")[0]).toEqual({
+      kept: "a [b\n  c](/campaigns/7) d",
+      shown: "a [b\n  c](/campaigns/7) d",
+    });
+  });
+
+  it("leaves two code blocks with `$$` two blocks", () => {
+    const text = "```sh\necho $$\n```\n\nthen\n\n```sh\nkill $$\n```";
+    expect(code(text).map(({ kept }) => kept)).toEqual(["echo $$", "kill $$"]);
+  });
+
+  it("draws the link with a label over two lines in a quote without the quote mark", () => {
+    const box = draw("> a [b\n> c](/campaigns/7) d");
+    expect(box.querySelector("blockquote a")?.textContent).toBe("b\nc");
+    expect(box.textContent).toBe("a b\nc d");
+  });
+
+  // red-first-pin: a prepared part over several lines draws one formula at top level, an empty line in it included
+  // red-first-pin: a prepared part over several lines draws one formula in a list, an empty line in it included
+  it.each([
+    ["at top level", "$$\nx +\n\ny\n$$"],
+    ["in a list", "- a\n  $$\n  x +\n\n  y\n  $$\n- b"],
+    ["in a quote", "> a\n> $$\n> x +\n>\n> y\n> $$"],
+  ])("draws one formula %s, an empty line in it included", (_where, text) => {
+    const box = draw(text);
+    expect([...box.querySelectorAll(".katex-html")].map((formula) => formula.textContent)).toEqual(["x+y"]);
+    expect(box.textContent).not.toMatch(/[%$>]/);
+  });
+});
+
+describe("a formula with a character that markdown reads", () => {
+  // red-first-pin: a formula with a character that markdown reads is drawn with a bar in a table cell
+  // red-first-pin: a formula with a character that markdown reads is drawn with a line with an equals sign
+  // red-first-pin: a formula with a character that markdown reads is drawn with a star inside emphasis
+  // red-first-pin: a formula with a character that markdown reads is drawn with a line with a minus sign, begun inside a line
+  // red-first-pin: a formula with a character that markdown reads is drawn with an empty line, with text before and behind
+  // Each of these drawings is the one from before this rule.
+  it.each([
+    ["a bar in a table cell", "| a | b |\n| --- | --- |\n| $|x|_1$ | y |", "td:first-child", "∣x∣1"],
+    ["a line with an equals sign", "where\n$$\nx\n=\ny\n$$\nend", "div", "x=y"],
+    ["a star inside emphasis", "*x $a*b_c$ y*", "em", "a∗bc"],
+    ["a line with a minus sign, begun inside a line", "where $$x\n- y$$ end", "div", "x−y"],
+    ["an empty line, with text before and behind", "so $$\nx +\n\ny\n$$ end", "div", "x+y"],
+  ])("is drawn with %s", (_name, text, place, formula) => {
+    const box = draw(text);
+    const found = box.querySelectorAll(`${place} .katex-html`);
+    expect(box.querySelectorAll(".katex-html")).toHaveLength(1);
+    expect(found).toHaveLength(1);
+    expect(found[0].textContent?.replace(/\u200b/g, "")).toBe(formula);
+    expect(box.querySelectorAll("h2, h3")).toHaveLength(0);
   });
 });
 

@@ -3,7 +3,9 @@
 // turns into a perf issue we can switch to dynamic import later.
 import katex from "katex";
 
-const DISPLAY_RE = /\$\$([\s\S]+?)\$\$/g;
+// A formula never holds the line of a code fence, so a `$$` in one code block
+// does not reach to a `$$` behind that block.
+const DISPLAY_RE = /\$\$((?:(?!\$\$|\n[ \t>]*(?:```|~~~))[\s\S])+?)\$\$/g;
 // Conservative inline pattern: requires a boundary char before $, non-space
 // inner content containing at least one LaTeX-ish char, and a boundary char after.
 const INLINE_RE = /(^|[\s(\[{,>])\$(?=\S)([^\n$]{1,500}?[\\_^{}][^\n$]{0,500}?)(?<=\S)\$(?=$|[\s)\].,!?:;<])/g;
@@ -27,22 +29,25 @@ function renderMath(src: string, displayMode: boolean): string {
 
 /**
  * Replace each formula with a marker, before marked parses the text. `mark`
- * keeps the drawn formula with its label and the text as it was written;
- * `written` gives the written text back for markers that stand in a formula.
+ * hands back the text of the match as it was written and keeps the drawing.
  */
 export function preprocessMath(
   text: string,
-  mark: (html: string, label: string, written: string) => string,
-  written: (text: string) => string,
+  mark: (match: string, offset: number, source: string, prepare: (written: string) => { html: string; label: string }) => string,
 ): string {
   // Display math first (greedier marker), so $$ does not interfere with $ inline.
   return text
-    .replace(DISPLAY_RE, (match: string, src: string) => {
-      const source = written(match);
-      return mark(`<div class="my-3 overflow-x-auto">${renderMath(written(src).trim(), true)}</div>`, source, source);
-    })
-    .replace(INLINE_RE, (_m, pre: string, src: string) => {
-      const source = written(`$${src}$`);
-      return `${pre}${mark(renderMath(written(src).trim(), false), source, source)}`;
-    });
+    .replace(DISPLAY_RE, (match: string, _src: string, offset: number, source: string) =>
+      mark(match, offset, source, (written) => ({
+        html: `<div class="my-3 overflow-x-auto">${renderMath(written.slice(2, -2).trim(), true)}</div>`,
+        label: written,
+      })),
+    )
+    .replace(INLINE_RE, (match: string, pre: string, _src: string, offset: number, source: string) =>
+      pre +
+      mark(match.slice(pre.length), offset + pre.length, source, (written) => ({
+        html: renderMath(written.slice(1, -1).trim(), false),
+        label: written,
+      })),
+    );
 }
