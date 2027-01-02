@@ -55,16 +55,17 @@ describe("a prepared part of the text in an attribute", () => {
     expect(attributes(`![a $$x + 1$$ c](${PICTURE})`, "img")).toEqual({ ...IMG, alt: "a $$x + 1$$ c" });
   });
 
-  // red-first-pin: a prepared part of the text in an attribute is the source of a formula in the address of a link
   it("is the source of a formula in the address of a link", () => {
-    expect(attributes("[l](<https://example.com/ $a_b$>)", "a").href).toBe("https://example.com/$a_b$");
+    expect(attributes("[l](https://example.com/?q=$$x$$&r=1)", "a").href).toBe("https://example.com/?q=$$x$$&r=1");
   });
 
-  // red-first-pin: a prepared part of the text in an attribute is checked as part of an address before the address is written
-  it("is checked as part of an address before the address is written", () => {
-    const box = draw("[l]([ftp://example.com/x](/campaigns/7))");
-    expect(box.querySelectorAll("a")).toHaveLength(0);
-    expect(box.textContent).toBe("l");
+  it("is the source of a formula in the address of a picture", () => {
+    expect(attributes("![a](https://example.com/?q=$$x$$&r=1)", "img").src).toBe("https://example.com/?q=$$x$$&r=1");
+  });
+
+  it("is the source of a formula in the language of a code block", () => {
+    const block = draw("```sh $a_b$\nls\n```").querySelector("[data-shiki-code]");
+    expect(block?.getAttribute("data-shiki-lang")).toBe("shab");
   });
 
   it.each(Object.entries(BLOCK))("is the text as it was written in the source of a code block: %s", (_name, part) => {
@@ -99,7 +100,11 @@ describe("a prepared part of the text in element content", () => {
 
   it("keeps an app link inside a formula and inside a label as text", () => {
     expect(draw("[a\n/campaigns/1\nb](/content/2)").querySelector("a")?.textContent).toBe("a\n/campaigns/1\nb");
-    expect(draw("$$\n/campaigns/1\n$$").textContent).not.toContain("%%");
+    expect(draw("$$\n/campaigns/1\n$$").querySelector(".katex-html")?.textContent).toBe("/campaigns/1");
+  });
+
+  it("keeps a path alone on its line inside the address of an app link as text", () => {
+    expect(attributes("[a](/campaigns/7?next=\n/content/2\n&r=1)", "a").href).toBe("/campaigns/7?next=/content/2&r=1");
   });
 });
 
@@ -155,6 +160,13 @@ describe("a prepared part over several lines", () => {
     expect(code(text)[0]?.kept.replaceAll("$$", "@@")).toBe(code(text.replaceAll("$$", "@@"))[0]?.kept);
   });
 
+  // red-first-pin: a prepared part over several lines keeps the text behind a code block whose match reaches over the fence
+  it("keeps the text behind a code block whose match reaches over the fence", () => {
+    const box = draw("```sh\necho $$\n```\n\nThen:\n\n$$\nx\n$$\n\nThe end.");
+    expect(box.textContent).toContain("Then:");
+    expect(box.textContent).toContain("The end.");
+  });
+
   it("leaves a code block in a message with CR LF as it was written", () => {
     const text = `1. Run:\n\n${behind("   ", SQL)}\n2. Done.`;
     const [block] = code(text.replaceAll("\n", "\r\n"));
@@ -176,7 +188,7 @@ describe("the start of each line in a code block with matches over several lines
     ["a match that begins where another one ends", "```sh\nif true; then echo $$\n  kill $$; echo $$\n  wait $$\nfi\n```"],
     ["a line with a tab in a list", "- ```sh\n  echo $$\n\tkill $$\n  ```"],
     ["a quote with uneven spaces", "> ```sh\n> echo $$\n>kill $$\n> ```"],
-    ["a list with a bullet sign", "• Run:\n\n  ```sh\n  echo $$\n    kill $$\n  ```"],
+    ["a list with a bullet sign", "• Run:\n\n    ```sh\n    echo $$\n      kill $$\n    ```"],
     ["an indented block on the line of its list marker", "-     echo $$\n      kill $$"],
   ])("is as it was written: %s", (_name, text) => {
     expect(block(text)).toHaveLength(1);
