@@ -77,7 +77,7 @@ export type AssignedSkillTierDegradation =
  *  it was asked about — treated as a refusal, never as an approval. */
 export type WithheldAssignedSkill = {
   skillId: string;
-  reason: AssignabilityRefusal | "no-verdict" | "agent-unresolved";
+  reason: AssignabilityRefusal | "no-verdict";
 };
 
 export type AssignedSkillTierOutcome = {
@@ -157,12 +157,6 @@ export type AssignedSkillTierDeps = {
    * checks a choice.
    */
   strictScan?: boolean;
-  /**
-   * For a caller that checks a choice: an agent that resolves to no installed
-   * package is read under the name given, and every assignment found is
-   * withheld as `agent-unresolved`, so none of them is taken for unassigned.
-   */
-  keepUnresolved?: boolean;
   /**
    * Rows from the OLDER custom-assignment store, already carrying their scope
    * as (`scopeKind`, `scopeId`), per cinatra#2815 S3.
@@ -265,7 +259,7 @@ function degraded(
  * the conjuncts are untouched, and the predicate stays fail-closed end to end —
  * a snapshot read that THROWS still refuses every id rather than approving one.
  */
-function revalidateAgainstCatalogSnapshot(
+export function revalidateAgainstCatalogSnapshot(
   skillIds: readonly string[],
   strictScan?: boolean,
 ): Promise<Map<string, SkillAssignability>> {
@@ -310,8 +304,7 @@ export async function resolveAssignedSkillTier(
       forLog(rawId),
       err instanceof Error ? err.message : err,
     );
-    if (!deps.keepUnresolved) return degraded("agent-unresolved", null, deps);
-    resolution = { ok: false, reason: "unknown" };
+    return degraded("agent-unresolved", null, deps);
   }
   if (!resolution.ok) {
     // Both are configuration hazards a person cannot see from the outside: what
@@ -333,9 +326,9 @@ export async function resolveAssignedSkillTier(
         forLog(rawId),
       );
     }
-    if (!deps.keepUnresolved) return degraded("agent-unresolved", null, deps);
+    return degraded("agent-unresolved", null, deps);
   }
-  const agentPackageName = resolution.ok ? resolution.packageName : rawId;
+  const agentPackageName = resolution.packageName;
 
   // ---- (2) the stored assignment rows ----------------------------------
   let rows: ReadonlyArray<AssignedSkillScopeRow>;
@@ -428,16 +421,6 @@ export async function resolveAssignedSkillTier(
     scopeUsedFallback: effective.usedFallback,
     droppedOverEffectiveCap: effective.droppedOverCap,
   };
-  if (!resolution.ok) {
-    return {
-      skillIds: [],
-      customSkillIds,
-      agentPackageName: null,
-      withheld: orderedIds.map((skillId) => ({ skillId, reason: "agent-unresolved" })),
-      degraded: null,
-      ...scopeReport,
-    };
-  }
   if (orderedIds.length === 0) {
     return {
       skillIds: [],

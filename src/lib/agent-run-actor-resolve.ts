@@ -205,15 +205,18 @@ export type VerifiedRunForAssignedSkills = {
  * The skills a choice recorded on the run may use: every skill assigned in the
  * scopes recorded with the run, not only the ones the limit per run would keep.
  * Rejects when a source cannot be read, so an unread assignment never drops a
- * choice. `onRefused` hears of each skill that is still assigned and cannot be
- * delivered; it is in the list, and a caller that delivers has to refuse it.
+ * choice. A chosen skill that may not leave the choice is in the list too (see
+ * `chosen-skill-departure`); `onStopped` hears of it, and a caller that delivers
+ * has to refuse it.
  */
-export function resolveSkillIdsForRecordedChoice(
+export async function resolveSkillIdsForRecordedChoice(
   run: VerifiedRunForAssignedSkills,
   agentId: string,
-  onRefused?: (skillId: string, reason: string) => void,
+  onStopped?: (skillId: string, reason: string) => void,
 ) {
-  return resolveAssignedSkillIdsForRun(run, agentId, { failOnReadError: true, beforeRunLimit: true, onRefused });
+  const ids = await resolveAssignedSkillIdsForRun(run, agentId, { failOnReadError: true, beforeRunLimit: true });
+  const { keepChosenSkills } = await import("@/lib/chosen-skill-departure");
+  return keepChosenSkills(ids, run, agentId, onStopped);
 }
 
 /**
@@ -223,11 +226,7 @@ export function resolveSkillIdsForRecordedChoice(
 export async function resolveAssignedSkillIdsForRun(
   run: VerifiedRunForAssignedSkills,
   agentId: string,
-  options: {
-    failOnReadError?: boolean;
-    beforeRunLimit?: boolean;
-    onRefused?: (skillId: string, reason: string) => void;
-  } = {},
+  options: { failOnReadError?: boolean; beforeRunLimit?: boolean } = {},
 ) {
   const actor = await resolveAssignedSkillsActorForRun(run, options);
   const { getAssignedSkillIdsForAgent } = await import("@/lib/agents-store");

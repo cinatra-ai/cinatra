@@ -24,7 +24,7 @@ import {
 // Actor filter shape used by the read-path union below.
 // Includes `platformRole` so the visibility predicate
 // (`filterMatchRowsByVisibility`) can short-circuit for platform admins.
-type AssignedSkillsActorContext = {
+export type AssignedSkillsActorContext = {
   principalId: string;
   principalType?: string;
   organizationId?: string;
@@ -975,12 +975,7 @@ export async function writeManualSkillMatchRemove(args: {
  * rank-and-truncate-to-8 keep/drop set stays a pure function of the surviving
  * tiers.
  */
-function filterToRuntimeDeliverableSkillIds(
-  ids: string[],
-  onUnread: (what: string) => void,
-  // Set by the check of a choice: a skill the gate refuses is reported and stays.
-  refuse?: (skillId: string, reason: string) => void,
-): string[] {
+function filterToRuntimeDeliverableSkillIds(ids: string[], onUnread: (what: string) => void): string[] {
   if (ids.length === 0) return ids;
   const lifecycle = readSkillLifecycleStates(ids);
   if (!lifecycle.ok) {
@@ -990,18 +985,86 @@ function filterToRuntimeDeliverableSkillIds(
     );
     return [];
   }
-  return ids.filter((id) => {
-    const state = lifecycle.states.has(id) ? lifecycle.states.get(id) : undefined;
-    if (isRuntimeDeliverableLifecycleState(state)) return true;
-    refuse?.(id, `lifecycle-state-${state}`);
-    return refuse !== undefined;
-  });
+  return ids.filter((id) =>
+    isRuntimeDeliverableLifecycleState(
+      lifecycle.states.has(id) ? lifecycle.states.get(id) : undefined,
+    ),
+  );
 }
 
-// The reasons for which an assigned skill may leave the list of a check of a
-// choice without a word: it is no longer assigned in the run's scope or role.
-// Every other reason, one added later too, keeps it for the caller to refuse.
-const MAY_LEAVE_A_CHOICE: ReadonlySet<string> = new Set(["not-injectable"]);
+export type ResolverCatalog = {
+  skills: Array<{
+    id: string;
+    level?: string;
+    agentId?: string;
+    scope?: string;
+    packageId?: string;
+    accessPolicy?: import("@cinatra-ai/agents/auth-policy").AgentAuthPolicy | null;
+    /** Durable owner of user-authored skills (cinatra#1416). */
+    ownerUserId?: string;
+    /** True for user-authored (personal/custom) skills. */
+    isCustomSkill?: boolean;
+  }>;
+  skillPackages?: Array<{
+    id?: string;
+    packageId?: string;
+    accessPolicy?: import("@cinatra-ai/agents/auth-policy").AgentAuthPolicy | null;
+  }>;
+};
+
+/** What the visibility rule reads of a catalog skill. */
+export function visibilitySkillMeta(
+  skill: ResolverCatalog["skills"][number],
+  skillPackages: ResolverCatalog["skillPackages"],
+): VisibilitySkillMeta {
+  return {
+    // Skills without an explicit level use system visibility semantics.
+    level: skill.level ?? "system",
+    scope: skill.scope,
+    agentId: skill.agentId,
+    // Canonical effective policy (W4): skill override else parent package's.
+    // When present the visibility filter enforces its union any-match.
+    accessPolicy: resolveEffectiveSkillAccessPolicy(skill, skillPackages ?? []),
+    // Durable owner identity (cinatra#1416): the owner of a shared personal
+    // skill keeps delivery regardless of the projected tuple/policy union.
+    ownerUserId: skill.ownerUserId,
+  };
+}
+
+/** Whom the visibility rule asks for. */
+export function visibilityActorOf(actor?: AssignedSkillsActorContext) {
+  // No actor context — treat as the most restrictive non-admin caller
+  // so scoped-level rows are filtered out (defense-in-depth).
+  return actor
+    ? {
+        userId: actor.principalId,
+        teamIds: actor.teamIds ?? [],
+        projectIds: actor.projectIds ?? [],
+        orgId: actor.organizationId,
+        platformRole: actor.platformRole,
+      }
+    : { userId: undefined, teamIds: [], projectIds: [], orgId: undefined, platformRole: "member" as const };
+}
+
+/** The scopes of a run as the older table of assignments is asked for them. */
+export function customRowsFilter(snapshot: ReturnType<typeof resolveAssignmentScopeChain>["snapshot"]) {
+  return {
+    principalId: snapshot.originatingHumanUserId ?? "",
+    teamIds: [...(snapshot.teamIds ?? [])],
+    projectIds: snapshot.projectId ? [snapshot.projectId] : [],
+    organizationId: snapshot.orgId ?? "",
+    // The workspace layer needs EVIDENCE of a real workspace principal. The
+    // reader's historical guard took a resolved organization as that
+    // evidence, because it had nothing better. The chain has something
+    // better and states it here: a frozen snapshot, or the legacy fallback
+    // that named the instance's durable organization. Both leave the
+    // chain's own organization non-empty. What is left is the narrowed
+    // fallback of a resolution that can name neither, and that one is no
+    // evidence at all, so the layer is refused rather than granted for
+    // having an actor object.
+    includeWorkspace: (snapshot.orgId ?? "") !== "",
+  };
+}
 
 export async function getAssignedSkillIdsForAgent(
   agentId: string,
@@ -1015,26 +1078,15 @@ export async function getAssignedSkillIdsForAgent(
   // cannot parse, and it scans the extensions strict.
   // `beforeRunLimit: true` keeps every assignment of the scopes, for the same
   // caller: the limit per run only shapes what is delivered without a choice.
-  // `onRefused` hears of each skill such a caller's list keeps although it cannot
-  // be delivered. A caller that delivers has to refuse it.
-  options: {
-    snapshot?: boolean;
-    failOnReadError?: boolean;
-    beforeRunLimit?: boolean;
-    runOrgId?: string | null;
-    onRefused?: (skillId: string, reason: string) => void;
-  } = {},
+  options: { snapshot?: boolean; failOnReadError?: boolean; beforeRunLimit?: boolean; runOrgId?: string | null } = {},
 ) {
   const tierReads = {
     ...(options.beforeRunLimit ? { cap: Number.POSITIVE_INFINITY } : {}),
-    ...(options.failOnReadError ? { strictScan: true, keepUnresolved: true } : {}),
+    ...(options.failOnReadError ? { strictScan: true } : {}),
   };
   const onUnread = (what: string, cause?: unknown) => {
     if (options.failOnReadError) throw new Error(`Assigned skills: ${what} could not be read.`, { cause });
   };
-  const refuse = options.failOnReadError
-    ? (skillId: string, reason: string) => options.onRefused?.(skillId, reason)
-    : undefined;
   // cinatra#2815 S3 (epic #2812) — WHICH assigned skills this resolution
   // receives is decided by the scopes the run FROZE at creation. The surface
   // that holds the vetted run row passes that immutable payload; a caller with
@@ -1074,7 +1126,7 @@ export async function getAssignedSkillIdsForAgent(
     tier: { skillIds: string[]; customSkillIds: string[] },
     skills: Array<{ id: string; packageId?: string }> = [],
   ) {
-    const visible = filterToRuntimeDeliverableSkillIds(ids, onUnread, refuse);
+    const visible = filterToRuntimeDeliverableSkillIds(ids, onUnread);
     // The check of a recorded choice keeps a skill that is not installed, so a
     // chosen one stops the step by name at its read instead of being left out.
     if (options.failOnReadError || (!runScope && options.runOrgId === undefined)) return visible;
@@ -1101,37 +1153,13 @@ export async function getAssignedSkillIdsForAgent(
       return undefined;
     });
     const full = agentId.includes("/");
-    // For the check of a choice, an agent that is no longer installed keeps its
-    // short name while no installed agent has it.
-    const gone = options.failOnReadError && full && !installed?.some((a) => a.packageId === agentId);
-    const short = !full
-      ? agentId
-      : gone
-        ? agentId.slice(agentId.indexOf("/") + 1)
-        : installed?.find((a) => a.packageId === agentId)?.id;
+    const short = full ? installed?.find((a) => a.packageId === agentId)?.id : agentId;
     const matches = installed?.filter((a) => a.id === short);
-    const unclaimed = gone && matches?.length === 0;
-    const single = !gone && matches?.length === 1;
-    const other = unclaimed ? short : single ? (full ? short : matches[0].packageId) : undefined;
+    const other = matches?.length === 1 ? (full ? short : matches[0].packageId) : undefined;
     const unique = new Map<string, AssignedSkillScopeRow>();
     for (const name of new Set([agentId, other])) {
       if (name === undefined) continue;
-      const filter = {
-        principalId: scopeChain.snapshot.originatingHumanUserId ?? "",
-        teamIds: [...(scopeChain.snapshot.teamIds ?? [])],
-        projectIds: scopeChain.snapshot.projectId ? [scopeChain.snapshot.projectId] : [],
-        organizationId: scopeChain.snapshot.orgId ?? "",
-        // The workspace layer needs EVIDENCE of a real workspace principal. The
-        // reader's historical guard took a resolved organization as that
-        // evidence, because it had nothing better. The chain has something
-        // better and states it here: a frozen snapshot, or the legacy fallback
-        // that named the instance's durable organization. Both leave the
-        // chain's own organization non-empty. What is left is the narrowed
-        // fallback of a resolution that can name neither, and that one is no
-        // evidence at all, so the layer is refused rather than granted for
-        // having an actor object.
-        includeWorkspace: (scopeChain.snapshot.orgId ?? "") !== "",
-      };
+      const filter = customRowsFilter(scopeChain.snapshot);
       try {
         for (const row of await readCustomSkillAssignmentsForAgent(name, filter)) {
           const key = JSON.stringify([row.skillId, row.ownerType, row.ownerId]);
@@ -1164,25 +1192,7 @@ export async function getAssignedSkillIdsForAgent(
   // Use a `skill_matches` table read plus per-actor visibility filter.
   // level=agent self-match and level=system global injection are direct catalog
   // passes (no DB read).
-  let catalog: {
-    skills: Array<{
-      id: string;
-      level?: string;
-      agentId?: string;
-      scope?: string;
-      packageId?: string;
-      accessPolicy?: import("@cinatra-ai/agents/auth-policy").AgentAuthPolicy | null;
-      /** Durable owner of user-authored skills (cinatra#1416). */
-      ownerUserId?: string;
-      /** True for user-authored (personal/custom) skills. */
-      isCustomSkill?: boolean;
-    }>;
-    skillPackages?: Array<{
-      id?: string;
-      packageId?: string;
-      accessPolicy?: import("@cinatra-ai/agents/auth-policy").AgentAuthPolicy | null;
-    }>;
-  };
+  let catalog: ResolverCatalog;
   let agents: PersistedAgent[];
   let matchRows: SkillMatchRow[];
   try {
@@ -1275,37 +1285,10 @@ export async function getAssignedSkillIdsForAgent(
   // rows whose skillId is no longer in `skillsById`.
   const skillsById = new Map<string, VisibilitySkillMeta>();
   for (const skill of catalog.skills) {
-    skillsById.set(skill.id, {
-      // Skills without an explicit level use system visibility semantics.
-      level: skill.level ?? "system",
-      scope: skill.scope,
-      agentId: skill.agentId,
-      // Canonical effective policy (W4): skill override else parent package's.
-      // When present the visibility filter enforces its union any-match.
-      accessPolicy: resolveEffectiveSkillAccessPolicy(skill, catalog.skillPackages ?? []),
-      // Durable owner identity (cinatra#1416): the owner of a shared personal
-      // skill keeps delivery regardless of the projected tuple/policy union.
-      ownerUserId: skill.ownerUserId,
-    });
+    skillsById.set(skill.id, visibilitySkillMeta(skill, catalog.skillPackages));
   }
 
-  const visibilityActor = actor
-    ? {
-        userId: actor.principalId,
-        teamIds: actor.teamIds ?? [],
-        projectIds: actor.projectIds ?? [],
-        orgId: actor.organizationId,
-        platformRole: actor.platformRole,
-      }
-    : {
-        // No actor context — treat as the most restrictive non-admin caller
-        // so scoped-level rows are filtered out (defense-in-depth).
-        userId: undefined,
-        teamIds: [],
-        projectIds: [],
-        orgId: undefined,
-        platformRole: "member" as const,
-      };
+  const visibilityActor = visibilityActorOf(actor);
 
   const visibleRows = filterMatchRowsByVisibility(
     positiveRows,
@@ -1371,22 +1354,6 @@ export async function getAssignedSkillIdsForAgent(
   }
   const assignedSkillIds = assignedTier.skillIds;
   const customAssignmentIds = assignedTier.customSkillIds;
-  const keptToRefuse = refuse
-    ? assignedTier.withheld.filter((skill) => !MAY_LEAVE_A_CHOICE.has(skill.reason))
-    : [];
-  // Reported unless another tier grants the same skill.
-  const granted = new Set([
-    ...directAgentMatches,
-    ...assignedSkillIds,
-    ...customAssignmentIds,
-    ...matchedSkillIds,
-    ...systemSkillIds,
-    ...sortedSystemGlobalIds,
-  ]);
-  for (const { skillId, reason } of keptToRefuse) {
-    if (!granted.has(skillId)) refuse?.(skillId, reason);
-  }
-
   // Deduplicated union — agent self-matches first (most specific), then the
   // DIRECTLY ASSIGNED skills, then custom assignments (the older table of the
   // same choice), then skill_matches results (recommender score DESC), then
@@ -1415,7 +1382,6 @@ export async function getAssignedSkillIdsForAgent(
   for (const id of [
     ...directAgentMatches,
     ...assignedSkillIds,
-    ...keptToRefuse.map((skill) => skill.skillId),
     ...customAssignmentIds,
     ...matchedSkillIds,
     ...systemSkillIds,

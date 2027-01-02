@@ -123,8 +123,12 @@ vi.mock("@/lib/agent-run-actor-resolve", () => {
     resolveAssignedSkillsActorForRun,
     // As core asks it: with the run's person and the scopes recorded with the run.
     resolveAssignedSkillIdsForRun: assignedFor,
-    resolveSkillIdsForRecordedChoice: (run: typeof RUN | null, agentId: string) =>
-      assignedFor(run, agentId, { failOnReadError: true, beforeRunLimit: true }),
+    // The strict list, and the real decision about each chosen skill it lacks.
+    resolveSkillIdsForRecordedChoice: async (run: typeof RUN | null, agentId: string, onStopped?: (skillId: string, reason: string) => void) => {
+      const ids = await assignedFor(run, agentId, { failOnReadError: true, beforeRunLimit: true });
+      const { keepChosenSkills } = await import("@/lib/chosen-skill-departure");
+      return keepChosenSkills(ids, run, agentId, onStopped);
+    },
     resolveAgentRunMcpActor: async () => null,
   };
 });

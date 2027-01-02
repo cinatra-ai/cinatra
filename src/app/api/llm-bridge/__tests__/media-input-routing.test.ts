@@ -135,6 +135,9 @@ const {
     skillReads: {
       assigned: vi.fn<(...args: unknown[]) => Promise<string[]>>(async () => []),
       chosen: vi.fn<(runId: string) => Array<{ skillId: string; skillRevisionId: string }>>(() => []),
+      keep: vi.fn<(ids: readonly string[], run: unknown, agentId: string, onStopped?: (skillId: string, reason: string) => void) => Promise<string[]>>(
+        async (ids) => [...ids],
+      ),
       actor: vi.fn<(run: unknown) => Promise<unknown>>(async () => undefined),
       runByTokenHash: vi.fn<(hash: string) => Promise<unknown>>(async () => null),
       runById: vi.fn<(id: string) => Promise<unknown>>(async () => null),
@@ -245,6 +248,9 @@ vi.mock("@/lib/skill-bundle-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/skill-bundle-store")>()),
   readRevisionBundleFromDatabase: skillReads.files,
 }));
+
+// What may leave a recorded choice is decided elsewhere; here it all may.
+vi.mock("@/lib/chosen-skill-departure", () => ({ keepChosenSkills: skillReads.keep }));
 
 vi.mock("@/lib/agents-store", () => ({
   getAssignedSkillIdsForAgent: skillReads.assigned,
@@ -1857,8 +1863,23 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
     expect(system).not.toContain(ASSIGNED);
     expect(skillReads.chosen).toHaveBeenCalledWith(RUN.id);
     expect(skillReads.assigned.mock.calls.at(-1)?.at(3)).toEqual({
-      failOnReadError: true, beforeRunLimit: true, onRefused: expect.any(Function),
+      failOnReadError: true, beforeRunLimit: true,
     });
+  });
+
+  it.each(ROADS)("$road: a chosen skill that may not leave the choice stops the step with 422", async ({ url, call }) => {
+    skillReads.chosen.mockReturnValue([{ skillId: CHOSEN, skillRevisionId: "rev-7" }]);
+    skillReads.keep.mockImplementationOnce(async (ids, _run, _agent, onStopped) => {
+      onStopped?.(CHOSEN, "could not be confirmed");
+      return [...ids, CHOSEN];
+    });
+    const res = await post(url);
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({
+      code: "SKILL_NOT_DELIVERABLE",
+      error: `The chosen skill ${CHOSEN} cannot be delivered to this run (reason: could not be confirmed).`,
+    });
+    expect(call()).not.toHaveBeenCalled();
   });
 
   it.each(ROADS)("$road: a call that proves no run gets neither", async ({ url, call }) => {

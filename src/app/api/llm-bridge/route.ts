@@ -921,19 +921,7 @@ export function buildAgentRunInjectionPorts(
       if (selected === null) return withoutExcluded(assigned.map((skillId) => ({ skillId })));
 
       const permitted = new Set(assigned);
-      const omitted: string[] = [];
-      const kept = selected.filter(({ skillId }) => {
-        if (permitted.has(skillId)) return true;
-        omitted.push(skillId);
-        return false;
-      });
-      if (omitted.length) {
-        console.warn(
-          `[skill-injection] run ${runId} left out chosen skills that are no longer assigned ` +
-            `in its scope or role: ${omitted.join(", ")}`,
-        );
-      }
-      return withoutExcluded(kept);
+      return withoutExcluded(selected.filter(({ skillId }) => permitted.has(skillId)));
     },
 
     async resolvePersonalDelta({ agentId, userId }) {
@@ -983,25 +971,20 @@ export function bridgeAssignments(
     }
     // Both ports derive the owner from this same vetted run. No owner resolves actor-less.
     // "run" checks a recorded choice; "dispatch" is the list of a run without one.
-    const refused = new Map<string, string>();
+    const stopped: [skillId: string, reason: string][] = [];
     const ids = !agentId
       ? []
       : scope === "run"
-        ? await resolveSkillIdsForRecordedChoice(run, agentId, (skillId, reason) => refused.set(skillId, reason))
+        ? await resolveSkillIdsForRecordedChoice(run, agentId, (...skill) => void stopped.push(skill))
         : await resolveAssignedSkillIdsForRun(run, agentId, { failOnReadError: false });
-    if (scope === "run") {
+    if (stopped[0]) {
       // A chosen skill that cannot be delivered stops the step by name.
-      const stopped = refused.size
-        ? runSelectedSkills({ runId: run?.id })?.find(({ skillId }) => refused.has(skillId))
-        : undefined;
-      if (stopped) {
-        const reason = refused.get(stopped.skillId)!;
-        console.warn(`[skill-injection] run ${run?.id} stops: chosen skill ${stopped.skillId} is ${reason}`);
-        if (reason === "archived" || reason === "not-installed") throw new SkillNotInstalledError(stopped.skillId);
-        throw new ChosenSkillNotDeliverableError(stopped.skillId, reason);
-      }
-      permitted = ids;
+      const [skillId, reason] = stopped[0];
+      console.warn(`[skill-injection] run ${run?.id} stops: chosen skill ${skillId} (${reason})`);
+      if (reason === "archived" || reason === "not-installed") throw new SkillNotInstalledError(skillId);
+      throw new ChosenSkillNotDeliverableError(skillId, reason);
     }
+    if (scope === "run") permitted = ids;
     return ids;
   };
 }
@@ -2071,6 +2054,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
       // code. The run context isn't set until later in the route, so no
       // cleanup is needed here.
       console.error("[llm-bridge] media branch failed:", err);
+      if (isSkillNotInstalled(err) || err instanceof ChosenSkillNotDeliverableError) return NextResponse.json({ code: err.code, error: err.message }, { status: 422 });
       if (err instanceof BridgeUrlError) {
         return NextResponse.json(
           { error: err.message, code: err.code, url: body.media?.url ?? null },

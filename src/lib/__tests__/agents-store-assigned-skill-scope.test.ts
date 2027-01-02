@@ -75,11 +75,6 @@ vi.mock("@cinatra-ai/skills/run-skill", () => ({
   missingRunSkillIds: vi.fn(async () => new Set<string>()),
 }));
 
-vi.mock("@cinatra-ai/skills/agent-skill-assignability", async (importOriginal) => ({
-  ...await importOriginal<object>(),
-  resolveSkillAssignability: vi.fn(async () => new Map()),
-}));
-
 vi.mock("@/lib/instance-identity-store", () => ({
   readInstanceIdentity: vi.fn(() => null),
 }));
@@ -122,7 +117,6 @@ vi.mock("@cinatra-ai/skills", async () => {
 
 import { getAssignedSkillIdsForAgent } from "../agents-store";
 import { missingRunSkillIds } from "@cinatra-ai/skills/run-skill";
-import { resolveSkillAssignability } from "@cinatra-ai/skills/agent-skill-assignability";
 import { resolveAgentRuntimeMountDir } from "@cinatra-ai/agents/agent-runtime-mount";
 import { readInstalledAgentTemplates } from "@cinatra-ai/agents/store";
 import {
@@ -254,29 +248,6 @@ describe("personal assignments under either agent name", () => {
     seedAssignments([personal(full, "own"), personal(short, "unknown")]);
     expect(await getAssignedSkillIdsForAgent(full, WIDE_ACTOR, scope)).toEqual(["own"]);
     expect(readCustomSkillAssignmentsForAgent).toHaveBeenCalledOnce();
-  });
-});
-
-describe("the short name of an agent that is no longer installed", () => {
-  const full = "@example/quill";
-  const scope = { snapshot: snapshot({ originatingHumanUserId: "user-1" }) };
-  const personal = (agentId: string, skillId: string) => ({
-    ...assignment(skillId, "user", "user-1"), agentId,
-  });
-
-  it("is read for the check of a choice", async () => {
-    vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([] as never);
-    seedAssignments([personal(full, "a-full"), personal("quill", "b-short")]);
-    expect(await getAssignedSkillIdsForAgent(full, WIDE_ACTOR, scope, { failOnReadError: true }))
-      .toEqual(["a-full", "b-short"]);
-  });
-
-  // red-first-pin: is not read while another installed agent has it
-  it("is not read while another installed agent has it", async () => {
-    vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([{ packageName: "@example-other/quill" }] as never);
-    seedAssignments([personal(full, "a-full"), personal("quill", "b-short")]);
-    expect(await getAssignedSkillIdsForAgent(full, WIDE_ACTOR, scope, { failOnReadError: true }))
-      .toEqual(["a-full"]);
   });
 });
 
@@ -588,76 +559,5 @@ describe("an EXPLICITLY absent durable organization stays absent", () => {
     // only thing that can name the instance's organization, exactly as before.
     const ids = await resolve({ snapshot: "not-a-snapshot" });
     expect(ids).toContain("sk-org");
-  });
-});
-
-describe("an assigned skill that cannot be delivered, in the check of a choice", () => {
-  const scope = { snapshot: snapshot({}), durableOrgId: "org-1" };
-  const pinned = "sk-pinned";
-
-  function refusedAs(reason: string | null) {
-    vi.mocked(resolveSkillAssignability).mockResolvedValue(new Map(
-      reason === "no-verdict" ? [] : [[pinned, { assignable: reason === null, reason }]],
-    ) as never);
-  }
-  async function read(failOnReadError: boolean) {
-    const refused: Array<[string, string]> = [];
-    const ids = await getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope, {
-      failOnReadError, onRefused: (skillId, reason) => refused.push([skillId, reason]),
-    });
-    return { ids, refused };
-  }
-
-  beforeEach(() => {
-    vi.mocked(readInstalledAgentTemplates).mockResolvedValue([{ packageName: AGENT }] as never);
-    vi.mocked(readAssignedSkillsForAgentPackage).mockResolvedValue([{ skillId: pinned, position: 1 }] as never);
-  });
-  afterEach(() => {
-    vi.mocked(readInstalledAgentTemplates).mockResolvedValue([]);
-    vi.mocked(readAssignedSkillsForAgentPackage).mockResolvedValue([]);
-    vi.mocked(resolveSkillAssignability).mockResolvedValue(new Map());
-  });
-
-  // Every reason of today, and one that does not exist yet.
-  it.each([
-    "unknown-skill", "not-globally-visible", "no-owning-extension", "not-installed", "archived",
-    "no-verdict", "a-reason-added-later",
-  ])("stays in the list and is reported: %s", async (reason) => {
-    refusedAs(reason);
-    expect(await read(true)).toEqual({ ids: [pinned], refused: [[pinned, reason]] });
-    expect(await read(false)).toEqual({ ids: [], refused: [] });
-  });
-
-  // red-first-pin: leaves the list when its role is no longer one that is delivered
-  it("leaves the list when its role is no longer one that is delivered", async () => {
-    refusedAs("not-injectable");
-    expect(await read(true)).toEqual({ ids: [], refused: [] });
-  });
-
-  it("rejects when the state of its package cannot be read", async () => {
-    refusedAs("lifecycle-read-failed");
-    await expect(read(true)).rejects.toThrow("could not be read");
-  });
-
-  it("stays and is reported when the agent is no longer installed", async () => {
-    vi.mocked(readInstalledAgentTemplates).mockResolvedValue([]);
-    refusedAs(null);
-    expect(await read(true)).toEqual({ ids: [pinned], refused: [[pinned, "agent-unresolved"]] });
-    expect(await read(false)).toEqual({ ids: [], refused: [] });
-  });
-
-  it("stays and is reported when its own state is not delivered", async () => {
-    refusedAs(null);
-    vi.mocked(readSkillLifecycleStates).mockReturnValueOnce(
-      { ok: true, states: new Map([[pinned, "archived"]]) } as never,
-    );
-    expect(await read(true)).toEqual({ ids: [pinned], refused: [[pinned, "lifecycle-state-archived"]] });
-  });
-
-  // red-first-pin: is not reported when another source grants the same skill
-  it("is not reported when another source grants the same skill", async () => {
-    refusedAs("archived");
-    vi.mocked(readSystemGlobalSkillIdsForAgent).mockReturnValueOnce([pinned]);
-    expect(await read(true)).toEqual({ ids: [pinned], refused: [] });
   });
 });
