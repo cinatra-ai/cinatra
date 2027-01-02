@@ -23,6 +23,7 @@ import {
   type DerivedPalette,
   type InputProblem,
 } from "./derive-palette";
+import { isFontRoleToken } from "./operator-fonts";
 import type { OperatorThemeSet } from "./operator-theme";
 import { packValues, resolveTokenValue } from "./theme-pack-values";
 import type { Measurement, MeasurementLevel, Refusal, Warning } from "./validate-overrides";
@@ -258,14 +259,16 @@ export function describeAdjustment(adjustment: Adjustment): string {
 }
 
 /**
- * The derived diff becomes the draft's diff; the branding slot and nothing
- * else is kept. A second apply replaces the first, so no stale accent lingers.
+ * The derived diff becomes the draft's diff; the branding slot and the font
+ * choice (cinatra#6708) are kept, because the builder derives neither. A second
+ * apply replaces the first, so no stale accent lingers.
  */
 export function applyDerivedToDraft(draft: OperatorThemeSet, derived: Pick<DerivedPalette, "set">): OperatorThemeSet {
+  const fonts = Object.entries(draft.overrides.shared).filter(([token]) => isFontRoleToken(token));
   return {
     pack: derived.set.pack,
     overrides: {
-      shared: { ...derived.set.overrides.shared },
+      shared: { ...Object.fromEntries(fonts), ...derived.set.overrides.shared },
       light: { ...derived.set.overrides.light },
       dark: { ...derived.set.overrides.dark },
     },

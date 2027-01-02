@@ -2,9 +2,9 @@
 //
 // An operator may set the family of each of the three font roles:
 //
-//   --font-sans     body text
-//   --font-display  headlines, the wordmark
-//   --font-mono     code, IDs, table headers
+//   --font-sans     body text (in the default pack also the headings)
+//   --font-display  headlines of the retro pack, the price on a marketplace card
+//   --font-mono     code, IDs (in the retro pack also the table headers)
 //
 // The allowed families are ONLY the families the application already bundles
 // and serves from its own origin (`src/app/layout.tsx`, `next/font/local`,

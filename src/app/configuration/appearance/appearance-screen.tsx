@@ -112,10 +112,18 @@ function writePersonPack(pack: (typeof THEME_PACKS)[number] | null, instancePack
 /** The picker value for "no choice": the role keeps the face of the pack. */
 const PACK_DEFAULT_FONT = "pack-default";
 
-const FONT_ROLE_HINT: Record<FontRoleToken, string> = {
-  "--font-sans": "Body text, labels and controls.",
-  "--font-display": "Headlines and the wordmark.",
-  "--font-mono": "Code, IDs and table headers.",
+/** Where each pack draws the role. */
+const FONT_ROLE_HINT: Record<(typeof THEME_PACKS)[number], Record<FontRoleToken, string>> = {
+  neutral: {
+    "--font-sans": "Body text, headings, labels and controls.",
+    "--font-display": "The price on a marketplace card.",
+    "--font-mono": "Code and IDs.",
+  },
+  retro: {
+    "--font-sans": "Body text, labels and controls.",
+    "--font-display": "Headlines.",
+    "--font-mono": "Code, IDs and table headers.",
+  },
 };
 
 const SCOPE_LABEL: Record<OverrideScope, string> = { shared: "both modes", light: "light", dark: "dark" };
@@ -445,7 +453,7 @@ export function AppearanceScreen({ initialSet, initialMeasurements }: Props) {
                       ))}
                     </BoundedSelectContent>
                   </Select>
-                  <FieldDescription>{FONT_ROLE_HINT[token]}</FieldDescription>
+                  <FieldDescription>{FONT_ROLE_HINT[draft.pack][token]}</FieldDescription>
                 </Field>
               );
             })}
