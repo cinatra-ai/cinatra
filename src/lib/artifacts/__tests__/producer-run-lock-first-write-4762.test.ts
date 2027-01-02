@@ -21,6 +21,9 @@ vi.mock("@/lib/postgres-sync", () => ({ runPostgresQueriesSync: vi.fn() }));
 const db: { publishCallInFlight: boolean; abort: unknown; finalizedWinner: string | null; claimsInFlight: string[] } = {
   publishCallInFlight: false, abort: null, finalizedWinner: null, claimsInFlight: [],
 };
+// The artifact as each read of it finds it, with the scope stored with the run; the last one stays.
+const IN_SCOPE = { type: "post", obo_ceiling: '[{"tier":"organization","id":"org-1"}]' };
+const artifactReads: Record<string, unknown>[] = [];
 // What the fence's EXISTS finds for one event statement: `publishCallInFlight` is a claim no write runs under;
 // `claimsInFlight` holds one entry per call in flight, named by its decision (a decision named twice has two calls,
 // its row's calls_in_flight = 2). A statement that binds its own claim as $14 does not count that decision's row
@@ -43,11 +46,11 @@ vi.mock("@/lib/postgres-async", () => ({
       // One read or write of the append API before its transaction: the artifact, its base revision, the
       // content-addressed resource. Any other statement (a claim's release) finds nothing.
       const text = input.queries[0]?.text ?? "";
-      const row = text.includes('FROM "cinatra"."objects"') ? { type: "post" }
+      const row = text.includes('FROM "cinatra"."objects"') ? (artifactReads.length > 1 ? artifactReads.shift()! : artifactReads[0])
         : text.includes("phase = 'finalized'")
           ? (db.finalizedWinner ? { artifact_id: "art-1", representation_revision_id: db.finalizedWinner } : null)
         : text.includes('SELECT revision FROM "cinatra"."representation"') ? { revision: 1 }
-          : text.includes("resource_op") ? { resource_id: "res-1", is_new: false, storage_key: "blob-key" }
+          : text.includes("resource_op") ? { resource_id: "res-1", is_new: true, storage_key: "blob-key" }
             : null;
       return [{ rows: row ? [row] : [], rowCount: row ? 1 : 0 }];
     }
@@ -88,6 +91,9 @@ vi.mock("../local-disk-blob-store", () => ({
 }));
 // The claim a test sets: fresh by default, or the revision an earlier attempt finalized.
 const ledger: { claim: Record<string, unknown> } = { claim: { kind: "claimed", ledgerId: "ledger-1" } };
+// cinatra#7659: the place where the run files its own results; null for a run that has none.
+const ownPlace: { value: Record<string, unknown> | null } = { value: null };
+vi.mock("../run-artifact-materializer", () => ({ findRunScopeOwnership: async () => ownPlace.value }));
 vi.mock("../materialization-ledger", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../materialization-ledger")>()),
   claimMaterialization: async () => ledger.claim,
@@ -118,6 +124,53 @@ beforeEach(() => {
   db.finalizedWinner = null;
   db.claimsInFlight = [];
   ledger.claim = { kind: "claimed", ledgerId: "ledger-1" };
+  artifactReads.splice(0, artifactReads.length, IN_SCOPE);
+  ownPlace.value = null;
+});
+
+describe("cinatra#7659: a run revises only an artifact inside the scope that is stored with it", () => {
+  const ofTeam = (owner_id: string) => ({
+    type: "post", owner_level: "team", owner_id, project_id: null,
+    obo_ceiling: '[{"tier":"team","id":"team-a"},{"tier":"organization","id":"org-1"}]',
+  });
+  const append = async () => {
+    const { appendArtifactRevision } = await import("../artifact-revision-append");
+    return appendArtifactRevision({
+      orgId: "org-1", runId: "run-1", nodeId: "draft", artifactId: "art-1", baseRepresentationRevisionId: "rev-1",
+      content: "hello", mime: "text/markdown", createdBy: null, extension: "@cinatra-ai/post",
+    });
+  };
+  const writes = () => asyncCalls.flat().map((q) => q.text).filter((text) => /\b(INSERT|UPDATE|DELETE)\b/.test(text));
+
+  it.each([
+    ["of another team", ofTeam("team-b")],
+    ["of a run without a stored scope", { type: "post" }],
+  ])("an artifact %s is refused before anything is written", async (_name, artifact) => {
+    artifactReads.splice(0, artifactReads.length, artifact);
+    expect(await append()).toMatchObject({ ok: false, reason: "artifact_not_found" });
+    expect(writes()).toEqual([]);
+  });
+
+  it("an artifact outside the stored scope is revised only exactly at the place where the run files its results", async () => {
+    ownPlace.value = { ownerLevel: "team", ownerId: "team-b", projectId: null };
+    artifactReads.splice(0, artifactReads.length, ofTeam("team-b"));
+    expect(await append()).toMatchObject({ ok: true, representationRevisionId: "rev-new" });
+    for (const other of [{ owner_id: "team-c" }, { owner_level: "user" }, { project_id: "project-1" }, { obo_ceiling: null }]) {
+      artifactReads.splice(0, artifactReads.length, { ...ofTeam("team-b"), ...other });
+      asyncCalls.length = 0;
+      expect([other, await append()]).toMatchObject([other, { ok: false, reason: "artifact_not_found" }]);
+      expect(writes()).toEqual([]);
+    }
+  });
+
+  it("a refusal because the artifact moved releases its claim and deletes no shared resource", async () => {
+    artifactReads.splice(0, artifactReads.length, ofTeam("team-a"), ofTeam("team-b"));
+    db.abort = Object.assign(new Error('invalid input syntax for type integer: "cinatra_artifact_place_changed"'), { code: "22P02" });
+    expect(await append()).toMatchObject({ ok: false, reason: "artifact_not_found" });
+    const deletes = writes().filter((text) => text.trimStart().startsWith("DELETE"));
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]).toContain('DELETE FROM "cinatra"."artifact_materializations"');
+  });
 });
 
 describe("cinatra#4762: a write refused by the in-flight publishing-call fence says so", () => {

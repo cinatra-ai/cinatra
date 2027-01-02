@@ -51,6 +51,14 @@ describe("the skill handler installs at the PLANNED anchor", () => {
     );
   });
 
+  it("an update resolves its payload at the anchor of the installation it updates", async () => {
+    const handler = createSkillExtensionHandler();
+    await handler.update(suppliedRef as never, actor as never, {
+      rowOwnership: { ownerLevel: "workspace", ownerId: null, organizationId: null },
+    });
+    expect(verdaccioMock).toHaveBeenCalledWith(expect.objectContaining({ orgId: null }));
+  });
+
   it("an ORGANIZATION-anchored install resolves at the anchor's own org", async () => {
     const handler = createSkillExtensionHandler();
     await handler.install(suppliedRef as never, actor as never, {

@@ -45,7 +45,7 @@ import {
   type ReviewGateRow,
 } from "./artifact-review-gate-store";
 import { readLifecycleDecisionsForRun } from "./lifecycle-policy-store";
-import { buildRunStepRail, electCurrentReviewGate, type RailGate, type RailMessage } from "./run-step-rail";
+import { buildRunStepRail, electCurrentReviewGate, type RailGate, type RailMessage, type RunStepRailEntry } from "./run-step-rail";
 import { reviewSettledOutcomeFromDisposition } from "@/lib/artifacts/review-surface-model";
 import { RunStepRailPanel } from "./run-step-rail-panel";
 import { readRecommendationParkForRun } from "./recommendation-hold";
@@ -112,7 +112,7 @@ import { canRespondInRunWindow } from "@/lib/lifecycle/run-window-turn";
 import { TriggerStepWatcher } from "./trigger-step-watcher";
 import { type SerializedAgentRunMessage } from "./agentic-run-panel";
 import { AgentPageLayout, AgentPanelBody } from "./agent-page-layout";
-import { OrchestratorStepperPanel } from "./orchestrator-stepper-panel";
+import { OrchestratorStepperPanel, type StepperStep, type DeclaredStepReplay } from "./orchestrator-stepper-panel";
 import { TriggerScreenClient } from "./trigger-screen-client";
 import { estimateRunDuration } from "./trigger-duration-estimate";
 // §VI's card on the `run_card` host (cinatra#2788, epic #2784 S9d), reached
@@ -141,6 +141,7 @@ import { RunStopFollower, RunSurfaceRail, RunSurfaceRailRow } from "./run-surfac
 // answer (`instance-screens-client-boundary.test.ts`).
 import {
   isRunSurfaceStepSelectable,
+  visibleReplayEntries,
   runSurfaceRailNumberedCount,
   runSurfaceRailNumerals,
   runSurfaceStepDrawsGlyph,
@@ -155,7 +156,7 @@ import {
 } from "./run-surface-rail-step";
 // cinatra#6415: the steps a run's agents declared optional that failed and were skipped.
 import { readOptionalStepFailuresForRun } from "./optional-step-failure-store";
-import { OptionalStepFailureDetail } from "./run-step-rail-extra-entry";
+import { HiddenWhileStepReplayOpen, OptionalStepFailureDetail } from "./run-step-rail-extra-entry";
 import { buildSetupRailSteps, type SetupRailStep } from "./setup-run-surface-steps";
 // The labels come from a module with NO "use client" directive, deliberately:
 // this screen is a server component, and a constant imported from the rail's own
@@ -283,6 +284,19 @@ export function runScheduleAdapterFor(input: {
 /** Terminal run statuses — no dispatch left (cinatra#2482). */
 export function isTerminalRunStatus(status: string | null | undefined): boolean {
   return status === "completed" || status === "failed" || status === "stopped";
+}
+
+/**
+ * What the answers say to the rail. A step is done only when none of its
+ * questions waits (cinatra#7474); a run that is over waits for nothing.
+ */
+export function railSubmissions(submissions: SubmissionMapEntries, runStatus: string | null | undefined) {
+  const waiting = new Set(
+    isTerminalRunStatus(runStatus) ? [] : submissions.filter(([, e]) => e.awaitsAnswer).map(([index]) => index),
+  );
+  return submissions
+    .filter(([index]) => !waiting.has(index))
+    .map(([stepIndex, entry]) => ({ stepIndex, answered: entry.submittedValues != null }));
 }
 
 /**
@@ -583,6 +597,70 @@ export function screenDrawsPageRail(params: {
     stepperStepCount: params.stepperStepCount,
   });
 }
+
+// Only the output belongs in the replay. A result can also hold history and task ids.
+function stepOutput(result: unknown): Record<string, unknown> | null {
+  if (!result || typeof result !== "object") return null;
+  const { kind, output_data, output } = result as Record<string, unknown>;
+  // These responses belong to the whole run.
+  if (kind === "wayflow_response" || kind === "external_a2a_response") return null;
+  const fields = output_data && typeof output_data === "object" && !Array.isArray(output_data)
+    ? output_data as Record<string, unknown>
+    : null;
+  if (output == null || (typeof output === "string" && !output.trim())) return fields;
+  if (typeof output === "object" && !Object.keys(output).length) return fields;
+  return { output, ...fields };
+}
+
+/** Whether the rail leads back from an opened step: by the run's record row once
+ *  it is reached, by the row of a pending review, or by the row where a waiting
+ *  or working run stands. A run that works past its last question has none. */
+export function stepRailLeadsBack(
+  runStatus: string,
+  recordReached: boolean,
+  rail: { entries: readonly RunStepRailEntry[]; activeOrdinal: number | null },
+): boolean {
+  if (recordReached) return true;
+  if (rail.entries.some((entry) => entry.kind === "gate" && entry.status === "pending" && entry.gate != null)) return true;
+  if (runStatus !== "pending_approval" && runStatus !== "running") return false;
+  return rail.entries.find((entry) => entry.ordinal === rail.activeOrdinal)?.kind === "step";
+}
+
+export function buildDeclaredStepReplays(
+  entries: RunStepRailEntry[],
+  steps: readonly StepperStep[],
+  submissions: SubmissionMapEntries,
+  results: readonly unknown[],
+  leadsBack = true,
+) {
+  const answers = new Map(submissions);
+  const selections: RunSurfaceRailStep[] = [];
+  const replays: Record<string, DeclaredStepReplay> = {};
+  const rows = entries.map((entry) => {
+    if (entry.kind !== "step" || entry.status !== "completed") return entry;
+    const step = steps[entry.ordinal - 1];
+    if (!step || entry.key !== `step:${step.stepNumber}`) return entry;
+    const answer = answers.get(step.index);
+    const values = answer ? answer.submittedValues : stepOutput(results[step.index - 1]);
+    // A step opens only where the reader can get back to the run.
+    if (!leadsBack || !values || visibleReplayEntries(values).length === 0) return { ...entry, openable: false };
+    const schema = answer?.schemaSnapshot ?? undefined;
+    const renderer = schema?.["x-renderer"];
+    const replayKey = `step:${step.stepNumber}` as const;
+    // No surface of its own: the frame keeps the run detail, and the step panel
+    // there draws this replay while the step is the selected one.
+    selections.push({ key: replayKey, row: null, reached: true, settled: true, surface: undefined });
+    replays[replayKey] = {
+      submittedValues: values,
+      replayFacts: answer?.replayFacts,
+      schema,
+      xRenderer: typeof renderer === "string" ? renderer : step.xRenderer,
+    };
+    return { ...entry, replayKey };
+  });
+  return { rows, selections, replays };
+}
+
 /**
  * The statuses that ARE an execution: the run fired and is in it, or died in it.
  *
@@ -2185,10 +2263,7 @@ export async function SetupScreen({
   const rail = run
     ? buildRunStepRail({
         templateSteps: railTemplateSteps,
-        submissions: submissionMap.map(([stepIndex, entry]) => ({
-          stepIndex,
-          answered: entry.submittedValues != null,
-        })),
+        submissions: railSubmissions(submissionMap, run?.status),
         submissionsStoppedAtStep: submissionWalkReport.stoppedAtStepNumber,
         messages: railMessages,
         stepResults: railStepResults,
@@ -2396,11 +2471,6 @@ export async function SetupScreen({
       />
     ),
   }));
-  const reviewSelectionSteps: RunSurfaceRailStep[] = [
-    ...settledGateSelectionSteps,
-    ...auditSelectionSteps,
-    ...optionalStepFailureSelectionSteps,
-  ];
   // cinatra#2739 — the merged rail's NON-SPINE entries: review gates, their
   // verifications, lifecycle policy decisions, and any surplus stepResult row
   // past the policy spine. On the stepper branch the panel's own LIVE column is
@@ -2466,6 +2536,30 @@ export async function SetupScreen({
     held: recommendationHeld,
   });
   const hasRecommendationStep = recommendationEntry !== "none";
+
+  // The run's record row is reached once the run is past its work and no review
+  // holds it (cinatra#3046).
+  const recordReached =
+    run != null &&
+    (isTerminalRunStatus(run.status) || initialReviewGate?.producedReviewPark === true) &&
+    !railGates.some((g) => g.status === "pending") &&
+    initialReviewGate?.awaiting !== true;
+
+  // THE FINISHED DECLARED STEPS (cinatra#7474). Only the step panel can draw
+  // their stored answer, so no other panel gets a row that opens.
+  const {
+    rows: pageRailEntries,
+    selections: declaredSelectionSteps,
+    replays: stepReplays,
+  } = run && runDetailPanel === "stepper"
+    ? buildDeclaredStepReplays(rail.entries, stepperSteps, submissionMap, railStepResults,
+        stepRailLeadsBack(run.status, recordReached, rail))
+    : { rows: rail.entries, selections: [], replays: {} };
+  const reviewSelectionSteps: RunSurfaceRailStep[] = [
+    ...settledGateSelectionSteps,
+    ...auditSelectionSteps,
+    ...optionalStepFailureSelectionSteps,
+  ];
 
   /**
    * IS THE TWO-COLUMN RUN FRAME DRAWN BESIDE THE DETAIL COLUMN?
@@ -2876,6 +2970,8 @@ export async function SetupScreen({
                   One per verification record this run carries; none at all when
                   it carries none, and none for a reader the resolver answers
                   `absent`. */}
+              {/* An opened finished step is a page of its own (cinatra#7474). */}
+              <HiddenWhileStepReplayOpen>
               {verificationCardRefs.length > 0 ? (
                 <LifecycleCardSurfaceProvider host="run_card">
                   {verificationCardRefs.map((entry) => (
@@ -2906,9 +3002,11 @@ export async function SetupScreen({
                   shown with it — a run that has not executed has no progress to
                   show. It declares its own body role: a single column of form
                   controls is Narrow (Agents §III). */}
+              </HiddenWhileStepReplayOpen>
               {runDetailPanel === "trigger" ? (
                 <AgentPanelBody role="narrow">
                   <TriggerScreenClient
+                    statedSchedule={run?.statedSchedule ?? null}
                     agentId={agentId}
                     instanceId={instanceId}
                     templateId={template.id}
@@ -2968,6 +3066,7 @@ export async function SetupScreen({
                     templateId={template.id}
                     templateName={template.name}
                     submissionMap={submissionMap}
+                    stepReplays={stepReplays}
                     initialReviewGate={initialReviewGate}
                     policySteps={policySteps as ReadonlyArray<{ stepNumber: number; gateCount?: number; hitlOwnedBy?: string; xRenderer?: string; firesRendererGate?: boolean }>}
                     // cinatra#2739: this panel's column is THE step rail on this
@@ -3475,10 +3574,7 @@ export async function SetupScreen({
               // the withheld terminal status, and once no gate holds it any more it has
               // reached its record.
               const runHeldByProducedReviewPark = initialReviewGate?.producedReviewPark === true;
-              const runReachedItsRecord =
-                run != null &&
-                (isTerminalRunStatus(run.status) || runHeldByProducedReviewPark) &&
-                !runParkedAtReviewGate;
+              const runReachedItsRecord = recordReached;
               const railCarriesMadeStep =
                 run != null &&
                 (isTerminalRunStatus(run.status) ||
@@ -3503,7 +3599,7 @@ export async function SetupScreen({
               });
               const railNode = railDraws ? (
                 <RunStepRailPanel
-                  entries={rail.entries}
+                  entries={pageRailEntries}
                   activeOrdinal={rail.activeOrdinal}
                   reviewHrefBase={reviewHrefBase}
                   // AND THE WORK STEPS START AFTER THE NUMBERED GATE ROWS
@@ -3512,8 +3608,8 @@ export async function SetupScreen({
                   // step "1" — the drawing's own rail — instead of the "2" the
                   // re-shoot photographed.
                   stepOffset={runSurfaceRailNumberedCount(railSteps.map((step) => step.key))}
-                  // Only a run waiting on a person opens its active row (cinatra#3035).
                   runPaused={run.status === "pending_approval"}
+                  runRunning={run.status === "running"}
                 />
               ) : null;
               // Review is a forecast after the work, never a head row above
@@ -3593,6 +3689,10 @@ export async function SetupScreen({
               // rows a reader can see would be numbered around an entry that
               // shows no number.
               railSteps.push(...reviewSelectionSteps);
+              // A finished step opens in a frame that stands anyway and never
+              // makes one: without a frame the step panel draws its own list,
+              // which follows the run and opens its finished steps itself.
+              if (railSteps.length > 0) railSteps.push(...declaredSelectionSteps);
               // THE TWO COLUMNS. With a gate step, the frame owns them: the
               // steps head the rail and they open ON THE RIGHT, in the run
               // detail, never under their own row (plan (A) §6.2 and §7.2 step 5,
@@ -4300,9 +4400,12 @@ export async function TriggerScreen({
         not mint a card ref lands. That run HAS a schedule — the step's other
         reading would have drawn it — so the first-step form is drawn as a
         reading here too. Offering Continue would let a person replace a
-        schedule they cannot currently see.
+        schedule they cannot currently see. That schedule is not the time that
+        was stated at the start, so the form gets the stated time only while the
+        run has none (cinatra#7454).
       */}
       <TriggerScreenClient
+        statedSchedule={trigger === null ? (run?.statedSchedule ?? null) : null}
         agentId={agentId}
         instanceId={instanceId}
         templateId={template.id}

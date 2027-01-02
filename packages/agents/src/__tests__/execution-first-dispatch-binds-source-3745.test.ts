@@ -805,13 +805,17 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     expect(job.producedReviewHold.attempt).toEqual(attempt(started()!));
   });
 
-  /** Between the answer of the runtime and the recording of the stop, and after it, the worker calls no stand-in of this
-   *  suite: no write of a run, no word to its log, no job. Vitest numbers the calls of all stand-ins in one order. */
-  const onlyRecords = (recording: { mock: { invocationCallOrder: number[] } }) => {
+  /** Between the answer of the runtime and the recording of the stop, the worker stores what the finished steps handed over and
+   *  calls no other stand-in of this suite, and none after it: no write of a run, no word to its log, no job. Vitest numbers
+   *  the calls of all stand-ins in one order. */
+  const storesAndRecords = async (recording: { mock: { invocationCallOrder: number[] } }) => {
+    const { persistStepSnapshots } = await import("../step-snapshots");
+    const { persistSegmentReceipt } = await import("../regenerate-segment");
     const after = vi.fn();
     after();
     const sent = sendTask.mock.invocationCallOrder.at(-1)!;
-    expect([recording.mock.invocationCallOrder, after.mock.invocationCallOrder]).toEqual([[sent + 1], [sent + 2]]);
+    const last = (stores: unknown) => vi.mocked(stores as () => void).mock.invocationCallOrder.slice(-1);
+    expect([last(persistStepSnapshots), last(persistSegmentReceipt), recording.mock.invocationCallOrder, after.mock.invocationCallOrder]).toEqual([[sent + 1], [sent + 2], [sent + 3], [sent + 4]]);
   };
 
   // red-first-expect: recordStopForHeldCalls
@@ -834,7 +838,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     told.mockRestore();
   });
 
-  // red-first-expect: recordStopForHeldCalls
+  // red-first-expect: to deeply equal
   it.each([null, "ctx-stored"])("a stop for held calls is recorded from the answer as it came, and with the conversation, the leg and the attempt of this dispatch. The run has the conversation %j before it", async (stored) => {
     const heldCalls = await import("../publish-decision-actions");
     const told = vi.spyOn(heldCalls, "recordStopForHeldCalls").mockResolvedValueOnce(null);
@@ -847,7 +851,7 @@ describe("cinatra#5961 - the first dispatch records that its leg ended only when
     sendTask.mockResolvedValueOnce(answer as never);
     await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-6469-context");
     expect(told).toHaveBeenCalledTimes(1);
-    onlyRecords(told);
+    await storesAndRecords(told);
     const { contextId: sent, metadata } = (sendTask.mock.calls.at(-1)![0] as { message: { contextId: string; metadata: Record<string, unknown> } }).message;
     expect(sent).toMatch(stored ?? /./);
     const attemptId = metadata.__cinatra_execution_attempt__;

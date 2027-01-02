@@ -65,6 +65,12 @@ export type AgentRunEnqueueOptions = Pick<
    */
   softPreflight?: boolean;
   /**
+   * For a start of its own that uses the run's fixed job id: a finished job of an
+   * earlier start makes room, or the queue would drop this one in silence. A run
+   * with a stated time can end such a job back at its schedule step (cinatra#7454).
+   */
+  overwriteIfStale?: boolean;
+  /**
    * Agent package identity so the LLM-provider availability preflight
    * (cinatra#1062) can read the agent's declared OAS `metadata.cinatra.llm`
    * requirement from the runtime mount and gate the run on provider

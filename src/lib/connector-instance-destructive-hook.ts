@@ -36,6 +36,7 @@ import "server-only";
 // AUDIT HYGIENE: audit metadata carries ids/hashes/sizes only — NEVER the raw
 // `args` or the `endpointUrl` verbatim.
 
+import { TEST_RUN_REFUSED_SENTENCE, isTestAgentRun, runOfCall } from "@/lib/authz/test-agent-run";
 import { logAuditEvent } from "@/lib/authz/audit";
 import {
   InvokerError,
@@ -193,6 +194,12 @@ export function buildConnectorInstanceDestructiveHook(
   return {
     enabled: deps.enabled ?? (() => true),
     fire: async (input: DestructiveHookFireInput) => {
+      // cinatra#6310 — neither the surface default nor the organization's override
+      // below is a consent for a test run, and a run has no card to show.
+      const runId = runOfCall(deps.getForensicsContext?.()?.runId);
+      if (runId && (await isTestAgentRun(runId))) {
+        throw new InvokerError("confirmation_unavailable", TEST_RUN_REFUSED_SENTENCE);
+      }
       // Matrix leg 1 — surface default (D7). OFF surfaces continue WITHOUT a
       // policy read or an audit row (§7.3: the absent park row is the signal;
       // step-5's execution audit already records `derivedClass`).

@@ -319,6 +319,12 @@ describe("canonical lifecycle status reachability guard", () => {
         // test's own schema, so the real use decision reads them. The code under
         // test never writes installed_extension.
         "src/lib/__tests__/connector-server.integration.test.ts",
+        // Skill installations integration test (cinatra#7281): its FIXTURE seeds,
+        // moves and archives install rows with raw SQL in a per-test schema of its
+        // own, so the real install, read and edit of a skill meet them there. That
+        // schema is dropped in afterAll; the code under test never writes
+        // installed_extension.
+        "src/lib/__tests__/integration/skill-installations.integration.test.ts",
       ]);
       const offenders = hits.filter((f) => !allowed.has(f));
       expect(

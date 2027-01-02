@@ -36,7 +36,7 @@ async function callSkills<T>(
   input: Record<string, unknown>,
   actor: PrimitiveActorContext = ACTOR,
 ): Promise<T> {
-  const transport = createInProcessPrimitiveTransport(createSkillsPrimitiveHandlers());
+  const transport = createInProcessPrimitiveTransport(createSkillsPrimitiveHandlers({ metadataOnly: true }));
   return invokePrimitive<Record<string, unknown>, T>(transport, {
     primitiveName,
     input,

@@ -432,7 +432,7 @@ async function dispatchImmediateNow(
   // flag opens first: the worker can ask for it before the row below is written.
   try {
     await openTriggerGateFlag(runId);
-    await enqueueAgentRun({ runId }, { jobId: `agent-builder-${runId}` });
+    await enqueueAgentRun({ runId }, { jobId: `agent-builder-${runId}`, overwriteIfStale: true });
   } catch (err) {
     // The run is already `queued` at this point; leaving it there with no job is
     // the exact stranding this function exists to stop. EVERY enqueue failure is

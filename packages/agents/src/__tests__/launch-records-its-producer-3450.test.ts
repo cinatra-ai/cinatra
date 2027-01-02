@@ -199,6 +199,13 @@ describe("the attestation a reader of a child run gets", () => {
       ...overrides,
     }) as unknown as Parameters<typeof deserializeRun>[0];
 
+  it("reads a stated time back, and nothing for an absent or malformed one -7454", () => {
+    const statedSchedule = { kind: "scheduled", runAt: "2001-01-01T10:00", timezone: "UTC" };
+    expect(deserializeRun(row({ statedSchedule })).statedSchedule).toEqual(statedSchedule);
+    expect(deserializeRun(row({ statedSchedule: { kind: "scheduled" } })).statedSchedule).toBeNull();
+    expect(deserializeRun(row({})).statedSchedule).toBeNull();
+  });
+
   it("names the task, the attempt, the parent AND what started it", () => {
     // The Measured, with the one reading it lacked: task and attempt were
     // already there, and the fourth is what tells the reader where the run

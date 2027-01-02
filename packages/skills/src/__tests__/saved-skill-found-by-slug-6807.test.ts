@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { writeFile } from "fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 
 const FULL = "@example-org/note-agent";
 const SLUG = "note-agent";
@@ -137,6 +137,12 @@ vi.mock("../llm-matching/skill-matches-store", async (orig) => ({
 }));
 
 import { runResolvedDeterministicLlmTask } from "@cinatra-ai/llm";
+// Loaded in a hook so that a tree without the module fails by an assertion.
+let runSkill: typeof import("../run-skill") | null = null;
+beforeAll(async () => {
+  const specifier = "../run-skill";
+  runSkill = await import(/* @vite-ignore */ specifier).catch(() => null);
+});
 import { runSkillAutosaveOnRunCompletion } from "../../../agents/src/skill-autosave";
 import { createOrUpdateChatCaptureSkill, getCustomSkillForCurrentUserAndAgent } from "../personal-skills";
 import { upsertCustomSkill } from "../skills-store";
@@ -223,6 +229,18 @@ describe("the skill the person made on the skills page", () => {
   const personal = () => db.catalog.skills.filter((s) => s.id !== BASE);
   const row = (id: string) => personal().find((s) => s.id === id)!;
   const autosave = () => runSkillAutosaveOnRunCompletion("run-1");
+
+  // red-first-expect: the run-skill module
+  it("uses the completed run's organization while generating a personal skill", async () => {
+    expect(runSkill?.runSkillOrganization, "the run-skill module").toBeTypeOf("function");
+    const seen: Array<string | null> = [];
+    vi.mocked(runResolvedDeterministicLlmTask).mockImplementationOnce(async () => {
+      seen.push(runSkill?.runSkillOrganization() as string | null);
+      return { text: JSON.stringify({ name: "Note", description: "Note", content: "Short sentences." }) } as never;
+    });
+    await autosave();
+    expect(seen).toEqual(["org-1"]);
+  });
   const policy = (...grants: string[]) => ({
     runListVisibility: grants, runDataVisibility: ["owner"], runExecuteVisibility: ["owner"], allowRunSharing: false,
   });

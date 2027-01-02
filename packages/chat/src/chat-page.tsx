@@ -1071,12 +1071,12 @@ export function ChatPage({ initialProjectId, initialThreadId, initialThreadName,
   if (!hasMessages && !activeThreadId) {
     return (
       <div className="flex h-full">
-          <main className="flex flex-1 flex-col items-center justify-center px-5 pb-[80px]">
+          <main className="flex flex-1 flex-col items-center justify-center px-4 pb-[80px]">
             <div className="flex w-full max-w-2xl flex-col items-center gap-8 -mt-[30px]">
               <div className="-translate-y-[30px]"><DancingRobot /></div>
               <div className="flex w-full flex-col items-center gap-8 -mt-[120px]">
               <div className="flex flex-col items-center gap-3">
-                <h1 className="text-center font-display italic font-extrabold text-balance text-hero-title text-foreground">
+                <h1 data-slot="chat-greeting" className="text-center font-sans font-semibold text-balance text-hero-title text-foreground">
                   {chatEmptyStateCaption(initialMode, greeting)}
                 </h1>
               </div>

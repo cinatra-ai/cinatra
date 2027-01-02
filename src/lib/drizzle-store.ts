@@ -1,10 +1,9 @@
-import { eq, notInArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 // SQL-TEXT-ONLY driver (cinatra#104): pg-proxy builds queries WITHOUT importing `pg`,
 // so this module + every static importer up to database.ts stays SYNC (a `pg` import goes async via Turbopack's dynamic import() and breaks the sync `require()`
 // composition; real pg in extension-destinations-store.ts; enforced by postgres-sync-leaf-imports.test.ts).
 import { drizzle } from "drizzle-orm/pg-proxy";
 import { jsonb, pgSchema, text, timestamp } from "drizzle-orm/pg-core";
-
 import {
   capabilityOwnershipGrantSchemaQueries,
   dependencyEdgeSchemaQueries,
@@ -20,7 +19,7 @@ import { assistantRegistrySchemaQueries, assistantPauseSchemaQueries } from "@/l
 import { orgWriteSchemaQueries } from "@/lib/org-write-schema";
 import { extensionUpdateReadModelSchemaQueries, extensionCreationRequestSchemaQueries } from "@/lib/extension-update-read-model-schema"; import { connectorInstanceToolPolicySchemaQueries } from "@/lib/connector-instance-tool-policy-schema"; import { connectorInstanceServerSchemaQueries } from "@/lib/connector-instance-server-schema"; import { connectorInstancePendingCallSchemaQueries } from "@/lib/connector-instance-pending-call-schema"; import { connectorInstanceConfirmationPolicySchemaQueries } from "@/lib/connector-instance-confirmation-policy-schema"; import { connectorInstanceNativeInjectionSchemaQueries } from "@/lib/connector-instance-native-injection-schema"; import { reviewIslandGrantSchemaQueries } from "@/lib/review-island-grant-schema"; import { lentActionGrantSchemaQueries } from "@/lib/lent-action-grant-schema"; import { everyNewProcess, type SchemaStatement, setupRecordSchemaQueries, agentRunCreatedAtSchemaQueries, agentRunStartedBySchemaQueries, agentRunPauseClaimSchemaQueries, agentRunConnectorInstanceBindingSchemaQueries, agentRunPauseSendAliveSchemaQueries, agentRunExecutionSecondsLeftSchemaQueries, agentRunWaitingConversationSchemaQueries, agentRunOptionalStepFailureSchemaQueries, agentRunModelSchemaQueries } from "@/lib/agent-run-created-at-schema"; import { agentRunLifecycleMomentSchemaQueries } from "@/lib/agent-run-lifecycle-moment-schema"; import { memoryPromotionRequestSchemaQueries } from "@/lib/objects/memory-promotion-request-schema"; import { agentRunAssignmentScopeSchemaQueries, agentRunWriteConsentSchemaQueries } from "@/lib/assignment-scope"; import { agentAssignedContextSchemaQueries } from "@/lib/agent-assigned-context-schema"; import { agentTemplateRunGateSchemaQueries } from "@/lib/extension-grant-schema"; // cinatra#2754 — the island credential's NET-NEW single-use ledger, born in its leaf; the import RIDES this line because the file-size ratchet's ceiling may only shrink
 import { agentRunOwnerSchemaQueries } from "@/lib/agent-run-created-at-schema";
-import { skillLifecycleSchemaQueries, skillEfficacySchemaQueries, skillBundleSchemaQueries, skillUploadConsentSchemaQueries, agentAssignedSkillsSchemaQueries, skillMatchRunContextDdl } from "@/lib/skill-lifecycle-schema";
+import { skillLifecycleSchemaQueries, skillInstallationSchemaQueries, skillEfficacySchemaQueries, skillBundleSchemaQueries, skillUploadConsentSchemaQueries, agentAssignedSkillsSchemaQueries, skillMatchRunContextDdl } from "@/lib/skill-lifecycle-schema";
 import { chatCaptureSchemaQueries } from "@/lib/chat-capture-schema";
 import {
   artifactClaimSchemaQueries,
@@ -1599,6 +1598,7 @@ END $$`,
     // human_present: cinatra#2067 run-start presence discriminator (additive nullable; NULL=headless). No migration — schema-migration-gate scopes a new nullable column additive (timeout_seconds/streamed_text precedent).
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS human_present boolean` }, { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS delegated_actor_snapshot text` }, ...agentRunAssignmentScopeSchemaQueries(schemaName), // delegated_actor_snapshot: the requesting user's ActorContext, captured at instantiate and replayed at run-start re-authz + mid-run authz checks (nullable JSON text; legacy rows fall back to live-session derivation). assignment_scope_snapshot (cinatra#2813 S1, epic #2812): the IMMUTABLE scopes a run was created under, decided ONCE at creation because the scope a run's assignments come from must not be able to move under it; absent / malformed / unknown-version resolves to workspace plus the durable org and nothing else. Its statement moved into src/lib/assignment-scope.ts — the leaf that already owns this slice's SQL and that this composition already reaches — because THIS module is at its file-size ceiling, which may only ever shrink; the spread rides this line for the same reason as the import, and the leaf carries the reasoning in full. Operator-upgrade twin = migrations/core/core__0100.
     ...agentRunWaitingConversationSchemaQueries(schemaName), ...agentRunOptionalStepFailureSchemaQueries(schemaName), ...agentRunModelSchemaQueries(schemaName), // cinatra#5989: a waiting run's paused conversation, encrypted (core__0144). cinatra#6415: the tolerated failures of a run's optional steps (core__0149). cinatra#6978: the models a run keeps.
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS stated_schedule jsonb` }, // cinatra#7454: the time a person stated when the run was started; it sets nothing. Twin: core__0173.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS launch_producer text` }, // launch_producer (cinatra#3450, epic #3248): WHAT STARTED THE RUN — the producer key the launch fence received, from the inventory RUN_PRODUCERS records — so a run's record names its origin instead of leaving a child run attested with a task and an attempt only. Stamped ONCE at creation from the key every product road already hands the fence, never inferred from another column, never backfilled and never updated; NULL on a pre-migration row reads as a start nobody wrote down. NOT a trigger record: the ABSENCE of an agent_run_triggers row is the shipped signal for "no schedule chosen yet", so a row written at launch would skip the schedule step for everyone. It takes a LINE OF ITS OWN for the same reason the anchor below does — extending a line that already carries an ADD COLUMN reads to the schema-migration gate as a column REMOVED from the idempotent DDL, and this change removes nothing. The parity suite pins this statement against the drizzle declaration and the migration. Operator-upgrade twin = migrations/core/core__0107.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS launch_scope_anchor jsonb` }, // launch_scope_anchor (cinatra#2809, epic #2806): the IMMUTABLE vantage the run was LAUNCHED from, which decides its ONE canonical address; absent / malformed resolves to unanchored and the flat bare route, with no backfill and no inference from another column. Written INLINE rather than in a shared builder beside the rule: a new leaf module would enter four LOCKED route graphs (every route reaches this DDL owner) whose module counts may only ever shrink. It takes a LINE OF ITS OWN rather than riding the composition line above, because extending a line that already carries an ADD COLUMN reads to the schema-migration gate as a column REMOVED from the idempotent DDL, and this change removes nothing; the file's line ceiling is paid instead by the stray second blank line dropped further down. The parity suite pins this statement against its assistant_threads twin and the migration. Operator-upgrade twin = migrations/core/core__0102.
     ...agentRunOwnerSchemaQueries(schemaName), // cinatra#7661: whom a run belongs to and its second limit, fixed at its creation (core__0172).
@@ -2199,6 +2199,7 @@ $body$` },
     // authPolicy on agent_runs: per-run override (JSON-as-text; nullable = use template's agentAuthPolicy or DEFAULT_AGENT_AUTH_POLICY).
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS agent_auth_policy text` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS installed_for jsonb` },
+    { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS test_of_request text` },
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_runs" ADD COLUMN IF NOT EXISTS auth_policy text` },
     // Interaction axis (#1037 P1): agent_kind ('assistant'|'executor', default 'executor', ORTHOGONAL to `type`) + typed assistant_config sidecar; invariant CHECKs (assistant⇒config, executor⇒none). Shape + write-time twin in src/lib/assistant-config.ts; transformational half in migration core__0019.
     { text: `ALTER TABLE "${schemaName.replaceAll('"', '""')}"."agent_templates" ADD COLUMN IF NOT EXISTS agent_kind text NOT NULL DEFAULT 'executor', ADD COLUMN IF NOT EXISTS assistant_config text` },
@@ -2748,7 +2749,7 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$`,
     // above — a fresh DB is born at the post-core__0025 shape; an upgraded DB
     // converges through the leaf's guarded DO block). Lives in the same
     // pure-strings leaf module (`dependencyEdgeSchemaQueries`).
-    ...dependencyEdgeSchemaQueries(schemaName),
+    ...dependencyEdgeSchemaQueries(schemaName), ...skillInstallationSchemaQueries(schemaName),
     { text: `CREATE INDEX IF NOT EXISTS installed_extension_kind_status_idx
   ON "${schemaName.replaceAll('"', '""')}"."installed_extension" (kind, status)` },
     { text: `CREATE INDEX IF NOT EXISTS installed_extension_package_name_idx
@@ -4319,34 +4320,6 @@ export function buildDeleteJsonRowQuery(
   const table = getPayloadTable(store.tables, tableName);
   return toQueryInput(
     store.db.delete(table).where(eq(table.id, id)),
-  );
-}
-
-/**
- * DELETE every row whose `id` is NOT in the given
- * keep set. Used by `replaceSkillCatalogInDatabase()` to drop catalog rows
- * that vanished from the new catalog without wiping rows that are still
- * present (the latter would cascade-/restrict-delete sibling tables like
- * `skill_package_co_owners`).
- *
- * If `keepIds` is empty, deletes every row in the table.
- *
- * The DELETE is one statement; with FK ON DELETE RESTRICT, the database
- * rejects (and the entire transaction rolls back) any DELETE that would
- * orphan a sibling-table row — surfacing a clear error to the caller.
- */
-export function buildDeleteRowsNotInQuery(
-  schemaName: string,
-  tableName: Exclude<TableName, "metadata" | "extension_lifecycle_audit" | "extension_destinations">,
-  keepIds: ReadonlyArray<string>,
-): QueryInput {
-  const store = getStore(schemaName);
-  const table = getPayloadTable(store.tables, tableName);
-  if (keepIds.length === 0) {
-    return toQueryInput(store.db.delete(table));
-  }
-  return toQueryInput(
-    store.db.delete(table).where(notInArray(table.id, keepIds as string[])),
   );
 }
 

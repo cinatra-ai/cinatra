@@ -23,6 +23,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The bridge is `import "server-only"` (fs); neutralise the RSC guard for node.
 vi.mock("server-only", () => ({}));
+// No installation keeps its own version here, so the matcher reads the shared skill.
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: async () => [{ rows: [] }] }));
 
 // `vi.mock` factories are hoisted above these declarations, so the mock fns
 // they close over must be created via `vi.hoisted` (vitest only exempts names
