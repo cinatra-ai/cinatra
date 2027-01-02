@@ -1,7 +1,7 @@
 // cinatra#7756: what a choice made at the start of a run changes in the plan of its
 // context slots and in the mode of a slot. The ticks of the card are set where core
-// makes the card's values (withStartChoiceTicked in @cinatra-ai/agents/context-start-choice).
-import { startChoiceBySlot } from "@cinatra-ai/agents/context-start-choice";
+// makes the card's values (withStartChoiceTicked in @cinatra-ai/agents/orchestrator-gate-predicate).
+import { startChoiceBySlot } from "@cinatra-ai/agents/orchestrator-gate-predicate";
 
 /**
  * The choice that counts for the slot a context step asks for. Items are chosen
