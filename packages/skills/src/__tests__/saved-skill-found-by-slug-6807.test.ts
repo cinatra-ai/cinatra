@@ -6,7 +6,8 @@
  * agent list and the package resolver are real. The database, the model and the
  * run are doubled.
  */
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { symlinkSync } from "node:fs";
 import { writeFile } from "fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
