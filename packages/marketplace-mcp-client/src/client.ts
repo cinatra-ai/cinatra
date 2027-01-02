@@ -91,10 +91,9 @@ export interface MarketplaceMcpClient {
    * a changed closure is refused (409). The presented `grant` is the CURRENT
    * opaque grant; the returned `grant` is opaque too.
    *
-   * NOTE the wire-shape differences vs `extensionInstallAuthorize`: refresh has
-   * NO `kind`, and its `expires_at` is an INTEGER (Unix epoch SECONDS), not an
-   * ISO string. Callers (gatekept-install) reconcile both before mapping into a
-   * `GatekeptInstallResolution`.
+   * NOTE the wire-shape difference vs `extensionInstallAuthorize`: refresh has
+   * NO `kind`. In both, `expires_at` is an INTEGER (Unix epoch SECONDS); the
+   * caller (gatekept-install) converts it into a `GatekeptInstallResolution`.
    */
   extensionInstallGrantRefresh(
     input: MarketplaceExtensionInstallGrantRefreshInput,
@@ -340,7 +339,7 @@ export function createMockMarketplaceMcpClient(fixtures: MockFixtures = {}): Mar
         resolved_version: input.version,
         broker_base_url: "https://marketplace.cinatra.ai/install/v1",
         closure: [],
-        expires_at: new Date(now + 120_000).toISOString(),
+        expires_at: Math.floor(now / 1000) + 120,
       };
     },
     async extensionInstallGrantRefresh(input) {

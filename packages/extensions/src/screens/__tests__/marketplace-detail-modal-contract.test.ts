@@ -60,7 +60,7 @@ describe("marketplace-detail-modal source contract (cinatra#948)", () => {
     expect(price).toContain("self-start");
   });
 
-  it("gives the price its own line below sm and keeps it beside the name from sm up", () => {
+  it("gives the price its own line in a narrow dialog and keeps it beside the name in a wide one", () => {
     const hero = SOURCE.match(/data-slot="marketplace-modal-hero" className="([^"]*)"/)?.[1].split(" ");
     const price = SOURCE.match(
       /data-slot="marketplace-modal-price"\s+className="([^"]*)"/,
@@ -68,15 +68,15 @@ describe("marketplace-detail-modal source contract (cinatra#948)", () => {
     // Narrow: the header wraps and the price takes the whole width of a line.
     expect(hero).toContain("flex-wrap");
     expect(price).toContain("w-full");
-    // From sm up: one row again, the price only as wide as its text.
-    expect(hero).toContain("sm:flex-nowrap");
-    expect(price).toContain("sm:w-auto");
+    // From sm up, where the dialog has the width: one row again, the price only as wide as its text.
+    expect(hero).toContain("sm:@min-[540px]/marketplace-detail:flex-nowrap");
+    expect(price).toContain("sm:@min-[540px]/marketplace-detail:w-auto");
   });
 
   it("draws the price line at 16px and weight 500, and the retro pack keeps 14px bold", () => {
     const price = SOURCE.match(/\{detail\.cost && \([\s\S]{0,300}?\)\}/)?.[0];
     expect(price).toContain('data-slot="marketplace-modal-price"');
-    expect(price).toMatch(/className="w-full shrink-0 self-start pt-1 text-base font-medium text-foreground sm:w-auto"/);
+    expect(price).toMatch(/className="w-full shrink-0 self-start pt-1 text-base font-medium text-foreground sm:@min-\[540px\]\/marketplace-detail:w-auto"/);
     const retro = readFileSync(
       path.resolve(__dirname, "../../../../design/src/retro.css"),
       "utf8",

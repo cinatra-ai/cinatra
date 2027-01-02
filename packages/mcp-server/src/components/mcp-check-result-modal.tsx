@@ -33,7 +33,7 @@ export function McpCheckResultModal({
       onOpenChange={(isOpen) => { if (!isOpen) handleClose(); }}
       maxWidth="max-w-2xl"
       showCloseButton={false}
-      className="max-h-[85vh] overflow-y-auto p-0"
+      className="max-h-[min(85vh,calc(100%-var(--app-header-edge,0px)-2rem))] overflow-y-auto p-0"
     >
       <div className="sticky top-0 bg-background border-b px-6 py-4 flex items-center justify-between gap-4">
         <h2 className="text-base font-semibold text-foreground">Reachability check result</h2>

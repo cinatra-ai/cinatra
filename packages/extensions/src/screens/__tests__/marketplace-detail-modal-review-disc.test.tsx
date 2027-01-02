@@ -9,9 +9,9 @@
  * opaque white ink, and every other surface that draws it already pins that
  * pair and its ratio (src/components/__tests__/extension-card.test.tsx and
  * src/lib/__tests__/extension-accent-guard.test.ts). This file pins the same
- * pair and the same floor on this disc. The initials are 14px
- * text, ordinary text by the contrast rule, so the floor is 4.5 in the retro
- * pack. The default pack draws the stock grey pair; the palette guard records
+ * pair and the same floor on this disc. The initials are 17.5px text, the stock
+ * size in a circle of 40px: still ordinary text by the contrast rule, also in
+ * bold, so the floor is 4.5 in the retro pack. The default pack draws the stock grey pair; the palette guard records
  * its ratio. The disc is the shared Avatar with its own two marks, so its size,
  * its ring and, in the retro pack, its corners and its type are the ones of
  * each other avatar.

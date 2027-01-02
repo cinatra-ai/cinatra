@@ -88,7 +88,9 @@ describe('clause: "Overlay top: 4rem so it doesn\'t cover the navbar"', () => {
     // The sheet is the stock shadcn file (cinatra#5902): its scrim covers the
     // window. The host stylesheet starts it below the app header, in each pack.
     expect(overlay.className).toContain("inset-0");
-    expect(hostRule('[data-slot="sheet-overlay"]:where([data-state])')).toBe("top: 4rem;");
+    expect(hostRule('[data-slot="sheet-overlay"]:where([data-state])')).toBe(
+      "top: var(--app-header-edge);",
+    );
   });
 });
 
@@ -110,7 +112,7 @@ describe('clause: "right-side sheets sit at full-height"', () => {
     // `top-16` to `bottom-0` with no intrinsic height of its own.
     const { content } = renderSheet("right");
     expect(content.className).toContain("data-[side=right]:inset-y-0");
-    expect(hostRule(SIDE_PANEL)).toBe("top: 4rem; height: auto;");
+    expect(hostRule(SIDE_PANEL)).toBe("top: var(--app-header-edge); height: auto;");
     // The stock panel states a height (`h-full`). The host rule above sets it
     // back to auto, so the panel runs from the navbar to the bottom edge.
     expect(content.className).toContain("data-[side=right]:h-full");
@@ -120,7 +122,7 @@ describe('clause: "right-side sheets sit at full-height"', () => {
     const { content } = renderSheet("left");
     expect(content.className).toContain("data-[side=left]:inset-y-0");
     expect(SIDE_PANEL).toContain('[data-side="left"]');
-    expect(hostRule(SIDE_PANEL)).toBe("top: 4rem; height: auto;");
+    expect(hostRule(SIDE_PANEL)).toBe("top: var(--app-header-edge); height: auto;");
   });
 });
 

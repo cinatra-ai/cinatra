@@ -67,8 +67,10 @@ function classLists(file: string): ClassList[] {
   return lists;
 }
 
-/** A class that moves the content to the side, with or without a variant (`sm:`). */
-const isSide = (name: string) => /^(?:[^\s[\]:]+:)*!?-?(?:p|px|pl|pr|ps|pe|mx|ml|mr|ms|me)-(?!auto\b|0(?![.\d]))/.test(name);
+/** A class that says a distance at the side, also none (`lg:px-0`), with or without a variant (`sm:`). */
+const saysSide = (name: string) => /^(?:[^\s[\]:]+:)*!?-?(?:p|px|pl|pr|ps|pe|m|mx|ml|mr|ms|me)-(?!auto\b)/.test(name);
+/** The same, but more than none. */
+const isSide = (name: string) => saysSide(name) && !/^(?:[^\s[\]:]+:)*!?-?[a-z]+-0(?![.\d])/.test(name);
 /** The same, already on a phone: no `sm:` or wider in front. */
 const isSideOnPhone = (name: string) => isSide(name) && !/(?:^|:)(?:sm|md|lg|xl|2xl|@[^:]+):/.test(name);
 const isCentredColumn = ({ classes }: ClassList) => classes.includes("mx-auto") && classes.some((name) => /^max-w-/.test(name));
@@ -210,12 +212,14 @@ describe("one distance between a page and the sidebar", () => {
     expect(route.match(/\{sharingUnderPage\}/g)).toHaveLength(1);
   });
 
-  it("is not changed by a page that uses Main, PageHeader or PageContent", () => {
+  // Not seen: a distance that comes through a constant, a wrapper or a prop (`<Main className={FRAME}>`, `mainClassName`).
+  it("is not changed by a class that a page writes on Main, PageHeader or PageContent, also not to none", () => {
+    expect(["lg:px-0", "p-0", "-mx-2", "px-0.5", "mx-auto", "gap-4", "pt-0"].filter(saysSide)).toEqual(["lg:px-0", "p-0", "-mx-2", "px-0.5"]);
     const changed = sources.flatMap((file) =>
       /<(?:Main|PageHeader|PageContent)\b/.test(read(file))
         ? classLists(file)
             .filter(({ tag }) => /^(?:Main|PageHeader|PageContent)$/.test(tag))
-            .flatMap(({ tag, classes }) => classes.filter(isSide).map((name) => `${file} <${tag}> ${name}`))
+            .flatMap(({ tag, classes }) => classes.filter(saysSide).map((name) => `${file} <${tag}> ${name}`))
         : [],
     );
     expect(changed).toEqual([]);
