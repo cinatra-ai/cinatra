@@ -48,7 +48,10 @@ describe("the pinned names", () => {
     expect(tokenKind("--kicker-tracking")).toBe("type");
     expect(tokenKind("--color-accent")).toBe("binding");
     expect(tokenKind("--text-base")).toBe("binding");
-    expect(tokenKind("--font-sans")).toBe("binding");
+    expect(tokenKind("--font-sans")).toBe("font");
+    expect(tokenKind("--font-display")).toBe("font");
+    expect(tokenKind("--font-mono")).toBe("font");
+    expect(tokenKind("--font-weight-bold")).not.toBe("font");
     expect(tokenKind("--brand-gold")).toBe("unknown");
   });
 
@@ -68,11 +71,79 @@ describe("the pinned names", () => {
   });
 
   it("refuses the type scale in every scope, in expert mode too", () => {
-    for (const token of ["--page-title-md", "--listing-title-size", "--badge-tracking", "--text-base", "--tracking-kicker", "--font-mono"]) {
+    for (const token of ["--page-title-md", "--listing-title-size", "--badge-tracking", "--text-base", "--tracking-kicker"]) {
       const result = validateOperatorTheme(candidate({ shared: { [token]: "12px" } }), { expert: true });
       expect(result.ok, token).toBe(false);
       expect(result.refusals[0].rule, token).toBe("not-settable");
     }
+  });
+});
+
+describe("the font roles (cinatra#6708)", () => {
+  it("accepts each bundled family the role allows, in shared", () => {
+    const cases: Array<[string, string]> = [
+      ["--font-sans", "var(--font-geist)"],
+      ["--font-sans", "var(--font-inter)"],
+      ["--font-sans", "var(--font-archivo)"],
+      ["--font-display", "var(--font-geist)"],
+      ["--font-display", "var(--font-inter)"],
+      ["--font-display", "var(--font-archivo)"],
+      ["--font-mono", "var(--font-geist-mono)"],
+      ["--font-mono", "var(--font-jetbrains-mono)"],
+    ];
+    for (const [token, value] of cases) {
+      const result = validateOperatorTheme(candidate({ shared: { [token]: value } }));
+      expect(result.ok, `${token}: ${value}`).toBe(true);
+      expect(result.value?.overrides.shared[token]).toBe(value);
+    }
+  });
+
+  it("accepts all three roles in one write, without expert mode", () => {
+    const result = validateOperatorTheme(
+      candidate({ shared: { "--font-sans": "var(--font-inter)", "--font-display": "var(--font-archivo)", "--font-mono": "var(--font-jetbrains-mono)" } }),
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it("refuses a family the instance does not bundle", () => {
+    for (const value of ["Comic Sans MS", "var(--font-roboto)", "serif", "ui-sans-serif", "var(--font-pack-sans)"]) {
+      const result = validateOperatorTheme(candidate({ shared: { "--font-sans": value } }));
+      expect(result.ok, value).toBe(false);
+      expect(rulesOf(result.refusals), value).toEqual(["bad-value"]);
+      expect(result.refusals[0].message, value).toContain("Inter (var(--font-inter))");
+    }
+  });
+
+  it("refuses a bundled family on a role that does not allow it", () => {
+    expect(validateOperatorTheme(candidate({ shared: { "--font-sans": "var(--font-jetbrains-mono)" } })).ok).toBe(false);
+    expect(validateOperatorTheme(candidate({ shared: { "--font-display": "var(--font-geist-mono)" } })).ok).toBe(false);
+    expect(validateOperatorTheme(candidate({ shared: { "--font-mono": "var(--font-inter)" } })).ok).toBe(false);
+  });
+
+  it("refuses a font host, a URL and a value that could leave the declaration", () => {
+    for (const value of [
+      "url(https://fonts.googleapis.com/css2?family=Inter)",
+      "var(--font-inter);color:red",
+      "var(--font-inter)}</style><script>alert(1)</script>",
+      "'Inter', sans-serif",
+      "",
+    ]) {
+      const result = validateOperatorTheme(candidate({ shared: { "--font-sans": value } }));
+      expect(result.ok, value).toBe(false);
+      expect(result.refusals[0].rule, value).toBe("bad-value");
+    }
+  });
+
+  it("refuses a font role in one mode only: a font holds in both modes", () => {
+    for (const scope of ["light", "dark"] as const) {
+      const result = validateOperatorTheme(candidate({ [scope]: { "--font-sans": "var(--font-inter)" } }));
+      expect(result.refusals).toEqual([expect.objectContaining({ rule: "not-settable", token: "--font-sans", scope })]);
+    }
+  });
+
+  it("still refuses the other font tokens of the type scale", () => {
+    const result = validateOperatorTheme(candidate({ shared: { "--font-pack-sans": "var(--font-inter)" } }));
+    expect(result.ok).toBe(false);
   });
 });
 
