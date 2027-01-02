@@ -49,6 +49,8 @@ export default defineConfig({
     include: [
       "src/lib/__tests__/notification-delete-async-seam.integration.test.ts",
       "src/lib/__tests__/agent-run-wait-notifications-async-clear.integration.test.ts",
+      // The pool of the sessions has the same limits (cinatra#7965).
+      "src/lib/__tests__/session-pool-limits.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

@@ -49,7 +49,7 @@ describe("projects-store typed Drizzle declaration", () => {
     // live in @/lib/db/pooled (covered by src/lib/db/__tests__/pooled.test.ts).
     // This store must delegate to it rather than hand-roll the boilerplate.
     expect(SOURCE).toContain('from "@/lib/db/pooled"');
-    expect(SOURCE).toContain('getPooledDb({ name: "projects-store" })');
+    expect(SOURCE).toContain('getPooledDb({ name: "projects-store", poolConfig: poolTimeLimits() })');
     expect(SOURCE).not.toContain("new Pool(");
   });
 });

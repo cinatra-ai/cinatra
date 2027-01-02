@@ -2,7 +2,7 @@ import "server-only";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { pgSchema, text, timestamp, index, primaryKey } from "drizzle-orm/pg-core";
 import type { Pool } from "pg";
-import { getPooledDb } from "@/lib/db/pooled";
+import { getPooledDb, poolTimeLimits } from "@/lib/db/pooled";
 
 const cinatraSchema = pgSchema(process.env.SUPABASE_SCHEMA?.trim() ?? "cinatra");
 
@@ -72,7 +72,8 @@ export type ProjectCoOwnerRecord = typeof projectCoOwners.$inferSelect;
 // SUPABASE_DB_URL — does not throw, and an idle-error listener keeps the process
 // alive when Supabase drops idle connections.
 function getProjectsPool(): Pool {
-  return getPooledDb({ name: "projects-store" });
+  // With time limits: every read of a person's rights asks here for the projects.
+  return getPooledDb({ name: "projects-store", poolConfig: poolTimeLimits() });
 }
 
 function createProjectsDb() {

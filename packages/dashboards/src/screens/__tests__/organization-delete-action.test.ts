@@ -155,6 +155,12 @@ describe("deleteOrganizationAction — fail-closed write gate", () => {
     expect(logAuditEvent).not.toHaveBeenCalled();
   });
 
+  it("a database that gives no answer: a sentence for a person, and not the statement", async () => {
+    deleteOrganizationReferenceGuarded.mockRejectedValue(new Error("Failed query: rollback\nparams: "));
+    expect(await deleteOrganizationAction(form({ organizationId: ORG, confirmName: "Acme" })))
+      .toEqual({ ok: false, error: "Could not delete the organization." });
+  });
+
   it("allowed path: transactional delete → audit record → revalidate → /organizations redirect", async () => {
     const result = await deleteOrganizationAction(
       form({ organizationId: ORG, confirmName: "Acme" }),
