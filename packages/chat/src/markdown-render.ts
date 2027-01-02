@@ -121,7 +121,7 @@ function createMarkedInstance(plain: string, theme: ThemeName = "github-light", 
   let plainBlocks: string[] | undefined;
   function readPlainBlocks(): string[] {
     const blocks: string[] = [];
-    md.walkTokens(md.lexer(plain), (token) => {
+    md.walkTokens(md.lexer(normalizeCoreMarkdown(plain)), (token) => {
       if (token.type === "code") blocks.push(token.text);
     });
     return blocks;

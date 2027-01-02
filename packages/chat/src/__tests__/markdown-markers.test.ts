@@ -176,6 +176,7 @@ describe("the start of each line in a code block with matches over several lines
     ["a match that begins where another one ends", "```sh\nif true; then echo $$\n  kill $$; echo $$\n  wait $$\nfi\n```"],
     ["a line with a tab in a list", "- ```sh\n  echo $$\n\tkill $$\n  ```"],
     ["a quote with uneven spaces", "> ```sh\n> echo $$\n>kill $$\n> ```"],
+    ["a list with a bullet sign", "• Run:\n\n  ```sh\n  echo $$\n    kill $$\n  ```"],
     ["an indented block on the line of its list marker", "-     echo $$\n      kill $$"],
   ])("is as it was written: %s", (_name, text) => {
     expect(block(text)).toHaveLength(1);
