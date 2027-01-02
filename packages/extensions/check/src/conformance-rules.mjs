@@ -941,8 +941,8 @@ function nodePatternKeyCompare(a, b) {
 // The outcome of one resolution (see the header): a result of Node's functions, or the error they throw.
 function nodeOutcome(resolve, key, exact) {
   try {
-    const result = resolve();
-    return { outcome: result === null || result === undefined ? "not-exported" : "served", key, exact };
+    const url = resolve();
+    return url === null || url === undefined ? { outcome: "not-exported", key, exact } : { outcome: "served", key, exact, url };
   } catch (e) {
     // A stack that runs out is no outcome of the resolution: it goes on to the caller.
     if (e instanceof RangeError) throw e;
@@ -954,7 +954,8 @@ function nodeOutcome(resolve, key, exact) {
  * Node's packageExportsResolve over the map of subpath keys `exportsMap` for the request
  * `packageSubpath` (`"./setup-page"`), with the condition sets `conditions` (anything with `has(key)`):
  * `{ outcome, key, exact }`, `key` being the key of the map Node selects (null when none), `exact`
- * whether it is an exact key and not a pattern.
+ * whether it is an exact key and not a pattern. A served one also has the `url` of the target, below
+ * `file:///package/`.
  */
 export function nodePackageExportsResolve(exportsMap, packageSubpath, conditions) {
   if (Object.prototype.hasOwnProperty.call(exportsMap, packageSubpath) && !packageSubpath.includes("*") && !packageSubpath.endsWith("/")) {
@@ -3131,7 +3132,8 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading, modelFacts
 //     whose value is the text written whole; as such a `const` of another file of
 //     the package, declared there with `export const` and imported by its name
 //     (also under another name) over a relative path that names exactly one file of
-//     the package (`onlyFileNamed`), read as Node reads it; or as the SDK's constant
+//     the package (`onlyFileNamed`), read as Node reads it, or over the package's own
+//     name, through the path `exports` gives it (`ownNamePath`); or as the SDK's constant
 //     imported the same way from `@cinatra-ai/sdk-extensions` or a subpath of it.
 //     Which declaration a name stands for is the parser's own scope reading of that
 //     one file. The id, the name and the call are read through parentheses, type
@@ -3150,7 +3152,7 @@ export function checkMoreRoleRules(pkg, files, readText, stepReading, modelFacts
 // Not read yet: an id behind a member, a `let` or `var`, a name taken out of a
 // value or got by `require`, a `const` whose value is another name; a `const` of
 // another file that is exported apart from its declaration, passed on by a file in
-// between or taken as the default; an import over the package's own name or its
+// between or taken as the default; an import over a name of the package's
 // `imports`; a path that names no file exactly and can name two (`./ids` for `ids.ts`
 // beside `ids.tsx`, `ids.json` or `ids/index.ts`), that names the folder itself or
 // ends in a slash (`"."`, `"./"`, `"./ids/"`), that holds two slashes in a row, a
@@ -3328,7 +3330,9 @@ export function assistantChatFindings(pkg, files, readText) {
   const all = new Set(files);
   for (const rel of [...new Set(read)].sort()) {
     const readImported = (spec) => {
-      const target = onlyFileNamed(all, rel, spec);
+      // The own name stands for the path `exports` gives it, looked up as a relative path of the package root.
+      const own = ownNamePath(pkg, all, rel, spec, /\.cts$/i.test(rel) ? NODE_REQUIRE_CONDITIONS : NODE_IMPORT_CONDITIONS);
+      const target = own === undefined ? onlyFileNamed(all, rel, spec) : own && onlyFileNamed(all, "package.json", `./${own}`);
       return target !== null && CODE_FILE_RE.test(target) ? { rel: target, text: readText(target) } : null;
     };
     const uses = new Map(refusedRegistrations(rel, readText(rel), readImported).reverse().map(({ id, line }) => [id, line]));
@@ -3775,14 +3779,18 @@ export function runtimeModuleSpecifiers(rel, text, options) {
   return [...runtimeModuleLines(rel, text, options).keys()].sort();
 }
 
-/** The same specifiers, each with the first line that loads it. */
-function runtimeModuleLines(rel, text, { byRequire = true } = {}) {
+/** The same specifiers, each with the first line that loads it. `loadedBy` is given the condition sets of each. */
+function runtimeModuleLines(rel, text, { byRequire = true, loadedBy } = {}) {
   const ts = loadTypeScriptParser();
   const sf = parseCodeFile(ts, rel, text, rel);
   const found = new Map();
-  const take = (written) => {
+  // A static import of a .cts file is built to require().
+  const declared = /\.cts$/i.test(rel) ? NODE_REQUIRE_CONDITIONS : NODE_IMPORT_CONDITIONS;
+  const take = (written, conditions) => {
     const node = unwrapped(ts, written);
-    if (node && ts.isStringLiteralLike(node)) keepFirst(found, node.text, lineOf(sf, node));
+    if (!node || !ts.isStringLiteralLike(node)) return;
+    keepFirst(found, node.text, lineOf(sf, node));
+    loadedBy?.set(node.text, (loadedBy.get(node.text) ?? new Set()).add(conditions));
   };
   const staticallyRead = byRequire || !/\.cts$/i.test(rel);
   const isRequire = (callee) =>
@@ -3790,12 +3798,14 @@ function runtimeModuleLines(rel, text, { byRequire = true } = {}) {
     (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "module" && callee.name.text === "require");
   const visit = (node) => {
     if (ts.isImportDeclaration(node)) {
-      if (staticallyRead && !node.importClause?.isTypeOnly) take(node.moduleSpecifier);
+      if (staticallyRead && !node.importClause?.isTypeOnly) take(node.moduleSpecifier, declared);
     } else if (ts.isExportDeclaration(node)) {
-      if (staticallyRead && !node.isTypeOnly) take(node.moduleSpecifier);
+      if (staticallyRead && !node.isTypeOnly) take(node.moduleSpecifier, declared);
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      if (byRequire && !node.isTypeOnly) take(node.moduleReference.expression);
-    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (byRequire && isRequire(node.expression)))) take(node.arguments[0]);
+      if (byRequire && !node.isTypeOnly) take(node.moduleReference.expression, NODE_REQUIRE_CONDITIONS);
+    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (byRequire && isRequire(node.expression)))) {
+      take(node.arguments[0], node.expression.kind === ts.SyntaxKind.ImportKeyword ? NODE_IMPORT_CONDITIONS : NODE_REQUIRE_CONDITIONS);
+    }
   };
   walkTree(ts, sf, visit);
   return found;
@@ -3811,16 +3821,37 @@ function fileTried(files, path, { anyCapitals = false } = {}) {
   return [path, ...sources, ...RUNTIME_EXTENSIONS.map((ext) => path + ext), ...RUNTIME_EXTENSIONS.map((ext) => `${path}/index${ext}`)].find((p) => files.has(p)) ?? null;
 }
 
-/** The file of the package a specifier of `from` loads, or null: a relative path, or the package's own name through `exports`. */
-function packageFileOf(pkg, files, from, spec) {
-  let path = null;
-  if (/^\.\.?\//.test(spec)) path = normalizePackagePath(`${from}/../${spec}`);
-  else if (nonEmptyStr(pkg.name) && (spec === pkg.name || spec.startsWith(`${pkg.name}/`)) && isPlainObject(pkg.exports)) {
-    const target = loaderExportsTarget(pkg.exports, `.${spec.slice(pkg.name.length)}`);
-    path = target === null ? null : normalizePackagePath(target);
+/**
+ * The path in the package that the file `from` means by `spec`, the package's OWN name or a path below it:
+ * what `exports` gives for it under `conditions`, as Node resolves it (cinatra#7704). Node knows the own
+ * name only through `exports` of the package.json nearest to the file. Null where that gives none, undefined
+ * where `spec` is not the own name. Each rule that follows a package's own files reads the path as it
+ * reads a relative one.
+ */
+export function ownNamePath(pkg, files, from, spec, conditions = NODE_IMPORT_CONDITIONS) {
+  const name = pkg?.name;
+  if (!nonEmptyStr(name) || (spec !== name && !spec.startsWith(`${name}/`))) return undefined;
+  const folders = from.split("/").slice(0, -1);
+  if (folders.some((_, at) => files.has(`${folders.slice(0, at + 1).join("/")}/package.json`))) return null;
+  const { exports } = pkg;
+  if (exports === undefined || exports === null) return null;
+  // A text, a list or a map of conditions stands for the root alone; a map with keys of both kinds gives nothing.
+  const keys = isPlainObject(exports) ? Object.keys(exports) : [];
+  const subpaths = keys.filter((key) => key.startsWith("."));
+  if (subpaths.length > 0 && subpaths.length !== keys.length) return null;
+  const { url } = nodePackageExportsResolve(subpaths.length > 0 ? exports : { ".": exports }, `.${spec.slice(name.length)}`, conditions);
+  if (!url || /%2f|%5c/i.test(url.pathname)) return null;
+  try {
+    return normalizePackagePath(decodeURIComponent(url.pathname.slice("/package/".length)));
+  } catch {
+    return null; // a "%" that is no code of a character
   }
-  if (path === null) return null;
-  return fileTried(files, path);
+}
+
+/** The files of the package a specifier of `from` loads: by a relative path, or by the own name under each of the condition sets `loadedBy`. */
+function packageFilesOf(pkg, files, from, spec, loadedBy) {
+  const paths = /^\.\.?\//.test(spec) ? [normalizePackagePath(`${from}/../${spec}`)] : [...loadedBy].map((conditions) => ownNamePath(pkg, files, from, spec, conditions) ?? null);
+  return paths.filter((path) => path !== null).map((path) => fileTried(files, path)).filter((file) => file !== null);
 }
 
 /**
@@ -3847,12 +3878,13 @@ export function importedFile(files, path, options) {
 }
 
 /**
- * What the files `start` import by a relative name, followed through the package's own code files: each
- * `spec` of a file `rel`, and the `path` in the package it names. `filesAt(path)` gives the files that are
- * read there. Each file stands under the name `as` that it should have: its own imports are looked up from that name.
+ * What the files `start` import by a relative name or by the own name of the package `pkg`, whose files are
+ * `files`, followed through the package's own code files: each `spec` of a file `rel`, and the `path` in the
+ * package it names. `filesAt(path)` gives the files that are read there. Each file stands under the name `as`
+ * that it should have: its own imports are looked up from that name.
  * No file below node_modules is read. `require()` is not read.
  */
-export function* serverEntryImports(start, filesAt, readText) {
+export function* serverEntryImports(start, filesAt, readText, { pkg, files } = {}) {
   const queue = new Map();
   const follow = (files) => {
     for (const { rel, as } of files) if (CODE_FILE_RE.test(rel) && !rel.split("/").includes("node_modules")) queue.set(JSON.stringify([rel, as]), { rel, as });
@@ -3860,7 +3892,7 @@ export function* serverEntryImports(start, filesAt, readText) {
   follow(start);
   for (const { rel, as } of queue.values()) {
     for (const spec of runtimeModuleSpecifiers(rel, readText(rel), { byRequire: false })) {
-      const path = importedPath(as, spec);
+      const path = ownNamePath(pkg, files, as, spec) ?? importedPath(as, spec);
       if (path === null) continue;
       yield { rel, spec, path };
       follow(filesAt(path));
@@ -3877,13 +3909,13 @@ export function hostPeerValueImportFindings(pkg, files, readText) {
   const found = [];
   for (const rel of queue) {
     if (!CODE_FILE_RE.test(rel)) continue;
-    const lines = runtimeModuleLines(rel, readText(rel));
+    const loadedBy = new Map();
+    const lines = runtimeModuleLines(rel, readText(rel), { loadedBy });
     for (const spec of [...lines.keys()].sort()) {
       if (HOST_PEER_PACKAGES.some((p) => spec === p || spec.startsWith(`${p}/`))) {
         found.push(finding(MANIFEST_SHAPE_RULES.hostPeerValueImport, rel, `${rel} loads ${spec} at run time, from the server entry. The host keeps this package to itself: import types only ("import type"), and take values from the register context.`, spec, lines.get(spec)));
       }
-      const next = packageFileOf(pkg, all, rel, spec);
-      if (next !== null && !queue.includes(next)) queue.push(next);
+      for (const next of packageFilesOf(pkg, all, rel, spec, loadedBy.get(spec))) if (!queue.includes(next)) queue.push(next);
     }
   }
   return found;
