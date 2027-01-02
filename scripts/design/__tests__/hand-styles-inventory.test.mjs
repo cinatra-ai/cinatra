@@ -60,6 +60,9 @@ describe("the counting method", () => {
     ["one entry of a constant with a type", `${STOCK}const LOOKS = { on: "bg-card", off: "shadow-sm" } as const;\nconst EDGES = ({ "on": "border", off: "font-bold" } as const) satisfies Record<string, string>;\n<Button className={cn(LOOKS.on, EDGES.on)} />`, ["restyle: <Button> bg-card border"]],
     ["all entries when the code selects one", `${STOCK}const LOOKS = { on: "bg-card", off: "shadow-sm" };\n<Button className={LOOKS[state]} />`, ["restyle: <Button> bg-card shadow-sm"]],
     ["a function of the file", `${STOCK}const look = (on) => cn("p-2", on && "font-bold");\nfunction edge() { return "rounded-md"; }\n<Button className={cn(look(true), edge())} />`, ["restyle: <Button> font-bold rounded-md"]],
+    ["capitals beside a token that can only be a class", 'const a = "uppercase tracking-wide"; const b = ["md:uppercase"]; const c = open ? "uppercase [&_p]:mt-1" : "";', ["letters: uppercase", "letters: md:uppercase", "letters: uppercase"]],
+    ["each class list in a text of HTML, with its last class", 'const a = `<div class="p-1">Copy the text, uppercase</div><div class="my-3 rounded-lg border bg-card"><p class="uppercase"></p>${rows}</div>`; const b = \'<b class="text-[11px]">\';', ["frame: my-3 rounded-lg border bg-card", "letters: uppercase", "size: text-[11px]"]],
+    ["the words of a style value", 'const a = { textTransform: "capitalize", fontSize: "x-small" };', ['letters: textTransform: "capitalize"', 'size: fontSize: "x-small"']],
     ["the same component under another name", 'import { Badge as Pill } from "../ui/badge";\n<Pill className="text-xs" />', ["restyle: <Pill> text-xs"]],
   ])("counts %s", (_name, source, found) => {
     expect(kinds(source)).toEqual(found);
@@ -73,6 +76,10 @@ describe("the counting method", () => {
     ["a text that is no class list", '<Field label="uppercase text-[11px]" />'],
     ["such a text in an expression", '<Field label={"uppercase text-[11px]"} hint={open ? `uppercase ${name}` : "rounded-[10px]"} names={["uppercase"]} />'],
     ["a sentence", 'const a = "Use uppercase letters"; toast("Write it in uppercase."); toast("Use uppercase letters!");'],
+    ["a word in an error", 'throw new Error("packageName must not contain uppercase letters");'],
+    ["a word in the text of an element", '<p>{open ? "uppercase letters only" : ""}</p>'],
+    ["a label with the name of a style property", 'const LABELS = { borderRadius: "Corner radius", fontSize: "Font size" };'],
+    ["a frame from two elements of HTML", 'const a = `<div class="rounded-lg border"><pre class="bg-muted p-4">text-[11px]</pre></div>`;'],
     ["the type of a value", 'type Case = "uppercase" | "lowercase";'],
     ["a name that is no type size", `${STOCK}<Button className="text-center text-foreground text-balance text-[length:inherit]" />`],
     ["a constant with a place and room, and the question of a condition", `${STOCK}const FIELD = "mt-1 w-40";\nconst kind = "border";\n<Button className={cn(FIELD, kind === "shadow-sm" && "p-2")} />`],
