@@ -135,7 +135,7 @@ const {
     skillReads: {
       assigned: vi.fn<(...args: unknown[]) => Promise<string[]>>(async () => []),
       chosen: vi.fn<(runId: string) => Array<{ skillId: string; skillRevisionId: string }>>(() => []),
-      keep: vi.fn<(ids: readonly string[], run: unknown, agentId: string, onStopped?: (skillId: string, reason: string) => void) => Promise<string[]>>(
+      keep: vi.fn<(ids: readonly string[], run: unknown, agentId: string, readActor: unknown, onStopped?: (skillId: string, reason: string) => void) => Promise<string[]>>(
         async (ids) => [...ids],
       ),
       actor: vi.fn<(run: unknown) => Promise<unknown>>(async () => undefined),
@@ -249,10 +249,9 @@ vi.mock("@/lib/skill-bundle-store", async (importOriginal) => ({
   readRevisionBundleFromDatabase: skillReads.files,
 }));
 
-// What may leave a recorded choice is decided elsewhere; here it all may.
-vi.mock("@/lib/chosen-skill-departure", () => ({ keepChosenSkills: skillReads.keep }));
-
 vi.mock("@/lib/agents-store", () => ({
+  // What may leave a recorded choice is decided elsewhere; here it all may.
+  keepChosenSkills: skillReads.keep,
   getAssignedSkillIdsForAgent: skillReads.assigned,
 }));
 
@@ -1869,7 +1868,7 @@ describe("/api/llm-bridge media-input branch: the skills a person set", () => {
 
   it.each(ROADS)("$road: a chosen skill that may not leave the choice stops the step with 422", async ({ url, call }) => {
     skillReads.chosen.mockReturnValue([{ skillId: CHOSEN, skillRevisionId: "rev-7" }]);
-    skillReads.keep.mockImplementationOnce(async (ids, _run, _agent, onStopped) => {
+    skillReads.keep.mockImplementationOnce(async (ids, _run, _agent, _readActor, onStopped) => {
       onStopped?.(CHOSEN, "could not be confirmed");
       return [...ids, CHOSEN];
     });

@@ -126,8 +126,8 @@ vi.mock("@/lib/agent-run-actor-resolve", () => {
     // The strict list, and the real decision about each chosen skill it lacks.
     resolveSkillIdsForRecordedChoice: async (run: typeof RUN | null, agentId: string, onStopped?: (skillId: string, reason: string) => void) => {
       const ids = await assignedFor(run, agentId, { failOnReadError: true, beforeRunLimit: true });
-      const { keepChosenSkills } = await import("@/lib/chosen-skill-departure");
-      return keepChosenSkills(ids, run, agentId, onStopped);
+      const { keepChosenSkills } = await import("@/lib/agents-store");
+      return keepChosenSkills(ids, run, agentId, async () => (await resolveAssignedSkillsActorForRun(run)) as never, onStopped);
     },
     resolveAgentRunMcpActor: async () => null,
   };

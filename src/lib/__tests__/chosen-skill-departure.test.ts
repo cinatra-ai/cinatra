@@ -1,8 +1,9 @@
 // A run's recorded skill choice and the strict list of what the run may use:
 // a chosen skill that list lacks leaves only on a fact that was read. The table
-// here follows the one in `chosen-skill-departure.ts` row by row. The strict
-// list is handed over without the skill, which is what any filter on the way
-// that removes it without saying anything looks like.
+// here follows the one above `keepChosenSkills` row by row. The strict list is
+// handed over without the skill, which is what any filter on the way that
+// removes it without saying anything looks like.
+// red-first-expect: keepChosenSkills is not a function
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -36,16 +37,11 @@ vi.mock("@/lib/run-selected-skill-revisions", () => ({
       ? { kind: "selected", selections: facts.now.chosen.map((skillId) => ({ skillId, skillRevisionId: "rev-1" })) }
       : { kind: "unanswered" },
 }));
-vi.mock("@/lib/agent-run-actor-resolve", () => ({
-  resolveAssignedSkillsActorForRun: async () =>
-    facts.now.person
-      ? { principalId: PERSON, organizationId: RUN.orgId, teamIds: [], projectIds: [], platformRole: "member" }
-      : undefined,
+vi.mock("@cinatra-ai/agents/store", () => ({
+  readInstalledAgentTemplates: async () =>
+    facts.now.agents.map((agent) => ({ packageName: agent.packageId, name: agent.id, description: "" })),
 }));
-vi.mock("@/lib/agents-store", async () => ({
-  ...(await vi.importActual<Record<string, unknown>>("../agents-store")),
-  readAgentsForSkillMatching: async () => facts.now.agents,
-}));
+vi.mock("@/lib/instance-identity-store", () => ({ readInstanceIdentity: () => null }));
 vi.mock("@/lib/database", async () => ({
   ...(await vi.importActual<Record<string, unknown>>("@/lib/database")),
   readCustomSkillAssignmentsForAgent: (agent: string) =>
@@ -83,12 +79,8 @@ vi.mock("@cinatra-ai/skills", async () => {
   };
 });
 
-// Loaded this way, so the file also loads where the module is missing and each case fails by itself.
-const loaded = await import("@/lib/chosen-skill-departure").catch((error: Error) => error);
-const keepChosenSkills = (...args: Parameters<(typeof import("@/lib/chosen-skill-departure"))["keepChosenSkills"]>) => {
-  if (loaded instanceof Error) throw loaded;
-  return loaded.keepChosenSkills(...args);
-};
+// The real module: the root alias points `@/lib/agents-store` at a stub.
+import * as store from "../agents-store";
 
 const WORKSPACE = { scopeKind: "workspace", scopeId: "" };
 const OTHER_PROJECT = { scopeKind: "project", scopeId: "project-other" };
@@ -164,8 +156,12 @@ const TABLE: Array<[row: string, outcome: "stops" | "leaves", cases: Array<[stri
 ];
 
 const onStopped = vi.fn();
+const actor = async () =>
+  facts.now.person
+    ? { principalId: PERSON, organizationId: RUN.orgId, teamIds: [], projectIds: [], platformRole: "member" as const }
+    : undefined;
 let warn: ReturnType<typeof vi.spyOn>;
-const keep = () => keepChosenSkills(["another-skill"], RUN, AGENT, onStopped);
+const keep = () => store.keepChosenSkills(["another-skill"], RUN, AGENT, actor, onStopped);
 
 beforeEach(() => {
   facts.now = nothing();
@@ -191,7 +187,7 @@ describe.each(TABLE)("a chosen skill the strict list lacks: %s", (_row, outcome,
 
 describe("no second look is taken", () => {
   it("when the strict list has every chosen skill", async () => {
-    expect(await keepChosenSkills([SKILL], RUN, AGENT, onStopped)).toEqual([SKILL]);
+    expect(await store.keepChosenSkills([SKILL], RUN, AGENT, actor, onStopped)).toEqual([SKILL]);
     expect(catalogReads).not.toHaveBeenCalled();
   });
 
