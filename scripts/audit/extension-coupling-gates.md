@@ -563,7 +563,9 @@ Where the two checks of cinatra#3968 run (read on main at bde721622):
      `SKILL.md` unless it is `skills/<name>/SKILL.md` and a value of
      `cinatra.capabilities` is that `<name>`. It reads file paths only, outside
      `node_modules`, `__tests__` and `__fixtures__`. It runs in CI and at the
-     installation; no pinned package breaks it.
+     installation; no pinned package breaks it. A submission refuses a declared
+     `SKILL.md` of a connector too (`manifest.skill-in-another-kind`), because the
+     installation does.
    - The connector model rule (`connector.asks-model`, cinatra#7999,
      `connectorModelFindings`): a connector asks no model unless its manifest
      declares `cinatra.llmProvider`. `checkMoreRoleRules` runs it over one
@@ -2029,10 +2031,9 @@ those that npm publishes. The installation, core's CI gate for skills and the ch
 function (`packages/extensions/check/src/skill-folders.mjs`). None of them enters a folder named
 `dist`, `build`, `coverage`, `node_modules`, `.next`, `.turbo` or `.git`: a skill with such a name
 counts as missing, and a `SKILL.md` in such a folder is not reported. The content of the file, the
-name of its folder, `cinatra.skillRole` and the form of the package name are not judged; an
-installation refuses these with its own reading of the packaging. A second skill, or a
-`SKILL.md` at another place, that a repository holds and does not publish is not reported, and an
-installation from that repository refuses it.
+name of its folder, `cinatra.skillRole` and the form of the package name are judged at a
+submission alone (below). A second skill, or a `SKILL.md` at another place, that a repository keeps
+and does not publish is not reported, and an installation from that repository refuses it.
 
 A connector without a start file runs only from the image of the application. An uploaded
 package and a repository are refused without one, also with `"bundled-react"`; the check
@@ -2043,7 +2044,30 @@ submission says `connector.setup-page-only-in-image`, a warning, for such a pack
 The check package names no connector whose scope is
 fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
 hands it over in `rules`. Without it, that rule does not run. The form of a version and of a range is not judged, and neither is the
-form of the name of an agent or a skill.
+form of the name of an agent.
+
+**What an installation refuses about the skills of a package** (cinatra#7704,
+`packages/extensions/check/src/skill-packaging.mjs`). These rules run at a submission alone. They
+hand the files of the package to the installation's verdict, as
+`src/lib/skill-packaging-install-gate.ts` does, and report one finding for each reason it gives. The
+verdict is `scripts/audit/_lib/skill-packaging-verdict.mjs`; the check package has a copy of it,
+byte for byte, at `src/vendor/skill-packaging-verdict.mjs`, compared by a test. The first stays
+where it is, because new extensions copy it from there, and the check package imports nothing
+outside its folder.
+
+| What is refused | Rule |
+|---|---|
+| a skill package: a `SKILL.md` whose head is missing or does not give what the verdict asks | `manifest.skill-head-invalid` |
+| a skill package: a name in the head other than the name of the folder | `manifest.skill-name-mismatch` |
+| a skill package: a `SKILL.md` of more than 500 lines, a final line feed counting as one more | `manifest.skill-too-long` |
+| a skill package: a reference in `SKILL.md` to a file that is not in the folder of the skill | `manifest.skill-reference-missing` |
+| a skill package: a folder of the skill of 30 MiB or more | `manifest.skill-too-large` |
+| a skill package: a `cinatra.skillRole` other than "injectable", "matcher" or "internal" | `manifest.skill-role-invalid` |
+| a skill package: a name that is not `@<vendor>/<name>` | `manifest.skill-package-name` |
+| a package of another kind: any `SKILL.md`, in a connector also a declared one | `manifest.skill-in-another-kind` |
+
+The folders that the installation does not enter are not entered here either. A package whose
+`cinatra.kind` is none of the four kinds gets none of these; the kind has its own finding.
 
 **What an installation asks of the manifest of an agent** (cinatra#7704,
 `packages/extensions/check/src/agent-manifest.mjs`). An installation refuses these with

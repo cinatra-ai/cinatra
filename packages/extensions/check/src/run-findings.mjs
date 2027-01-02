@@ -7,6 +7,7 @@ import { fileListFindings } from "./list-limits.mjs";
 import { lastOfEachPath } from "./package-files.mjs";
 import { readPackageTarball } from "./read-tarball.mjs";
 import { readEntry } from "./run-supervisor.mjs";
+import { skillPackagingFindings } from "./skill-packaging.mjs";
 import { checkSubmissionFiles, FAILED_AT, FOUND_BEFORE, SearchError } from "./submission-rules.mjs";
 import { TarballError } from "./tarball-error.mjs";
 
@@ -107,7 +108,7 @@ async function ruleFindings({ bytes, files }, checks = {}) {
     // No rule about the package ran, so none for a submission runs either.
     if (endedEarly) return findings;
     const submitted = (await checkSubmission(data)).findings;
-    const all = [...findings, ...submitted];
+    const all = [...findings, ...skillPackagingFindings(data), ...submitted];
     return submitted.some(isKeyFinding) ? all.map(withoutDetails) : all;
   } catch (error) {
     // A finding made from a package that cannot be read can quote the text of a file
