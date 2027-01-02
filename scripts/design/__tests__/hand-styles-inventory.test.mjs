@@ -115,6 +115,19 @@ describe("the counting method", () => {
     expect(kinds(`${STOCK}import { ROW } from "./round";\n<Button className={cn(ROW, ROW.on, STYLES.on)} />`, files)).toEqual([]);
   });
 
+  // A `.ts` file cannot write JSX.
+  it.each([
+    ["a class list", 'createElement(Button, { variant: "outline", className: "p-2 rounded-md border-warning bg-warning/10 font-bold" }, "On")', ["restyle: <Button> rounded-md border-warning bg-warning/10 font-bold"]],
+    ["a constant, a condition and `cn()`", 'const EDGE = "border";\nReact.createElement<Props>(Button, { ...props, "className": cn(EDGE, on ? "bg-card" : "p-2") } as Props)', ["restyle: <Button> border bg-card"]],
+    ["the constant `className`", 'const className = "shadow-sm";\ncreateElement(Button, { className })', ["restyle: <Button> shadow-sm"]],
+    ["one in another", 'createElement("div", { className: "flex" }, createElement(Button, { className: "text-xs" }))', ["restyle: <Button> text-xs"]],
+    ["no look", 'createElement(Button, { className: "capitalize text-warning" })', []],
+    ["no class list", "createElement(Button, { variant });\ncreateElement(Button, null);\ncreateElement(Button)", []],
+    ["an own element", 'createElement("div", { className: "border" })', []],
+  ])("reads `createElement` of a stock component like JSX: %s", (_name, source, found) => {
+    expect(scan.findHandStyles(`${STOCK}${source};`, "sample.ts").map((f) => `${f.kind}: ${f.literal}`)).toEqual(found);
+  });
+
   it("does not read the stock components, the fixtures and stylesheets", () => {
     expect(["src/components/ui/card.tsx", "packages/sdk-ui/src/ui/card.tsx", "src/app/design-fixtures/a.tsx", "src/app/globals.css"].filter(scan.isScanned)).toEqual([]);
     expect(["src/components/page-header.tsx", "src/lib/a.ts"].filter(scan.isScanned)).toHaveLength(2);

@@ -47,21 +47,28 @@
 //     it another look: a ground, an edge, a corner, a shadow, a type size, a
 //     weight or a typeface, also behind a variant (`hover:bg-...`). Its place
 //     and its room (width, height, margin, padding, flex, gap), its text colour,
-//     `ring-...`, line height, tracking, italic and opacity do not count. The
+//     `ring-...`, line height, tracking, italic, opacity, `capitalize` and
+//     `border-0` do not count. The
 //     type sizes are those of Tailwind and each `--text-...` name of theme.css
 //     (`text-micro`). A class list that the attribute names is read too: a
 //     constant or a function of the file, or one that it imports from a file of
 //     this repository. A stock component is one that the file imports from a `ui`
-//     folder. `Skeleton` does not count: its shape is given where it is used.
+//     folder, in JSX or in `createElement(Badge, { className: "..." })`, which a
+//     .ts file writes. `Skeleton` does not count: its shape is given where it is used.
 //     Here `shadow-none`, `border-none` and `rounded-[inherit]` count, because
 //     they change the look of the component.
 //   Not seen:
 //     - a class list that a component gets as a property and hands on, or that
-//       it gets through a spread (`<Alert {...status}>`);
+//       it gets through a spread or a constant of properties
+//       (`<Alert {...status}>`, `createElement(Alert, status)`);
 //     - a value that the code puts together from parts, and a negative number in
 //       a style object;
 //     - a class that stands as a name in an object (`cn({ "bg-card": open })`);
 //     - a size with a line height in brackets (`text-[11px]/[1.4]`);
+//     - one entry (`LOOKS.on`) of a constant in `Object.freeze(...)`;
+//     - a shadow as `drop-shadow-[...]` or `inset-shadow-[...]`;
+//     - `style="..."` in a text of HTML, and the CSS in a `<style>` element;
+//     - the stock tabs that come from `@cinatra-ai/sdk-ui/tabs`;
 //     - a name behind `export * from` or `import * as`;
 //     - a frame whose ground is none of the five above (`bg-destructive/10`,
 //       `bg-logo-tile`);
@@ -354,12 +361,13 @@ export function findHandStyles(source, fileName = "sample.tsx", load = () => nul
     if (!scopes.has(one.fileName)) scopes.set(one.fileName, { file: one, values: valuesOf(one), imports: importsOf(one, load) });
     return scopes.get(one.fileName);
   };
-  const readRestyle = (node) => {
-    const name = node.tagName.getText(file);
+  const readRestyle = (node, tag, properties = []) => {
+    const name = tag?.getText(file);
     if (!stock.has(name)) return;
-    const attribute = node.attributes.properties.find((one) => ts.isJsxAttribute(one) && one.name.getText(file) === "className");
-    if (!attribute?.initializer) return;
-    const looks = looksOf(attribute.initializer);
+    const attribute = properties.find((one) => one.name && /^["']?className["']?$/.test(one.name.getText(file)));
+    const value = attribute && ts.isShorthandPropertyAssignment(attribute) ? attribute.name : attribute?.initializer;
+    if (!value) return;
+    const looks = looksOf(value);
     if (looks.length > 0) add(node, "restyle", `<${name}> ${looks.join(" ")}`);
   };
 
@@ -368,7 +376,10 @@ export function findHandStyles(source, fileName = "sample.tsx", load = () => nul
   const visit = (node, reads) => {
     if (ts.isTypeNode(node)) return undefined;
     let inside = reads;
-    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) readRestyle(node);
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) readRestyle(node, node.tagName, node.attributes.properties);
+    if (ts.isCallExpression(node) && /^(?:React\.)?createElement$/.test(node.expression.getText(file))) {
+      readRestyle(node, node.arguments[0], plain(node.arguments[1])?.properties);
+    }
     if (ts.isJsxAttribute(node) || (ts.isPropertyAssignment(node) && !ts.isComputedPropertyName(node.name))) {
       const name = cssName(node.name.getText(file));
       if (STYLE_KINDS[name] && node.initializer) return readStyle(name, node.initializer);
