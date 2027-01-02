@@ -247,6 +247,8 @@ describe("the one-off fire and a lost armed → queued race", () => {
     expect(enqueue.enqueueAgentRun.mock.calls[0][0]).toEqual({ runId: RUN_ID });
     expect(enqueue.enqueueAgentRun.mock.calls[0][1]).toEqual({
       jobId: `agent-builder-${RUN_ID}`,
+      // a finished job of an earlier start that did not run the agent (cinatra#7454)
+      overwriteIfStale: true,
     });
     expect(row?.status).toBe("queued");
   });

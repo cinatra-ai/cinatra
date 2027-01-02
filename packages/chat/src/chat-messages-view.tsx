@@ -1570,7 +1570,9 @@ function OrderedPartsSection({
         const part = parts[idx]!;
         // Filter in place: keeping the original index and component key retains
         // the last answered lifecycle state across a terminal stream error.
-        if (lifecycleOnly && !isLifecycleSlotPart(part)) return null;
+        // A card that stands at its step stays too: an error does not answer it (cinatra#7964).
+        const holdsCard = part.kind === "tool_call" && !!part.views?.length;
+        if (lifecycleOnly && !isLifecycleSlotPart(part) && !holdsCard) return null;
         if (part.kind === "text") {
           // §VI: the authorized schedule reading owns this turn's one prose
           // sentence. Neither a lead-in nor a follow-up accompanies it; the

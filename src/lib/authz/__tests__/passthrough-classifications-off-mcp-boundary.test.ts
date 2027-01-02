@@ -35,8 +35,8 @@ describe("passthrough classifications stay off the MCP boundary", () => {
       | Record<string, unknown>
       | undefined;
     // It reads and writes no resource: it acts inside the run's execution, as extension_tool does.
-    expect(map?.run_refuse).toEqual({ resourceType: "agent_run", action: "execute", status: "passthrough_route" });
-    expect(map?.run_refuse).toEqual(map?.extension_tool);
+    expect(map?.run_refuse).toEqual({ resourceType: "agent_run", action: "execute", status: "passthrough_route", onlyOwnRun: true });
+    expect(map?.run_refuse).toEqual({ ...(map?.extension_tool as object), onlyOwnRun: true });
     expect(lookupPrimitiveClassification("run_refuse")).toBeUndefined();
   });
 

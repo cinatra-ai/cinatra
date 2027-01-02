@@ -130,6 +130,7 @@ export interface RunStepRailEntry {
    * unchanged.
    */
   openable?: boolean;
+  replayKey?: `step:${number}`;
   /**
    * Present only on a gate entry that stands in a declared step's place, and on
    * that gate's verification: that step's policy step number (cinatra#3035).

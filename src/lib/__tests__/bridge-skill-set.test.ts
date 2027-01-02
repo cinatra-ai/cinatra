@@ -55,6 +55,8 @@ const bridge = vi.hoisted(() => ({
   handed: [] as Array<{ injectedSkills: unknown }>,
 }));
 
+// No installation keeps its own version here, so every reader takes the shared skill.
+vi.mock("@/lib/postgres-async", () => ({ runPostgresQueriesAsync: async () => [{ rows: [] }] }));
 vi.mock("server-only", () => ({}));
 
 // --- the run ----------------------------------------------------------------
@@ -62,7 +64,7 @@ vi.mock("server-only", () => ({}));
  * those the run was started with (`assignmentScopeSnapshot`), whose assignments count. */
 const { RUN, sent, hashOf, isRun } = vi.hoisted(() => {
   const RUN = {
-    id: "run-0", orgId: "org-1", runBy: "user-2", sourceType: null, templateId: null, projectId: "project-2", dependentInstallId: null,
+    id: "run-0", orgId: "org-1", runBy: "user-2", oboCeiling: [{ tier: "organization", id: "org-1" }], sourceType: null, templateId: null, projectId: "project-2", dependentInstallId: null,
     assignmentScopeSnapshot: { v: 1, orgId: "org-1", projectId: "project-1", teamIds: ["team-1"], originatingHumanUserId: "user-1" },
   };
   const { createHash } = process.getBuiltinModule("node:crypto");

@@ -321,12 +321,22 @@ export type StepSnapshotWriter = (row: StepSnapshotRow) => Promise<StepSnapshotW
 /** The store write: insert once per (run, node); a different second value marks the row ambiguous.
  *  cinatra#5983: with `sendFence` (the row of a sender's reply), the write runs in one transaction that first holds the
  *  run row while the run still holds that sender's token (lockSendFenceInTx); a lost token throws SendFenceLostError
- *  with nothing written. */
+ *  with nothing written.
+ *  cinatra#6469: with `stop` (the row of an answer that reports a stop for held calls), the same for a run that still stands
+ *  where the message of that answer left it (stopMayStoreOutputsInTx). */
 export async function writeStepSnapshotRow(
   row: StepSnapshotRow,
-  opts?: { sendFence?: import("./run-status").SendFence },
+  opts?: { sendFence?: import("./run-status").SendFence; stop?: { attemptGeneration: number; leg: number } },
 ): Promise<StepSnapshotWriteOutcome> {
   const { db } = await import("./db");
+  const stop = opts?.stop;
+  if (stop) {
+    const { stopMayStoreOutputsInTx } = await import("./publish-decision-store");
+    return db.transaction(async (tx) => {
+      if (!(await stopMayStoreOutputsInTx(tx, { runId: row.runId, orgId: row.orgId, ...stop }))) throw new Error("the run has gone on since the message of this answer");
+      return writeStepSnapshotRowVia(tx, row);
+    });
+  }
   const fence = opts?.sendFence;
   if (!fence) return writeStepSnapshotRowVia(db, row);
   const { lockSendFenceInTx } = await import("./run-send-fence");

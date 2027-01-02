@@ -73,7 +73,7 @@ const SAVED = {
   isNew: true,
 } satisfies Partial<ObjectsSaveResult> & Pick<ObjectsSaveResult, "objectId">;
 
-const RUN = { id: "run-3035", orgId: "org-1", runBy: "user-1", oboCeiling: null };
+const RUN = { id: "run-3035", orgId: "org-1", runBy: "user-1", oboCeiling: [{ tier: "organization", id: "org-1" }] };
 
 // The two retired values are spelled from parts so the passthrough guard
 // (src/__tests__/blog-pipeline-passthrough-shaper.test.ts) keeps reading no

@@ -38,6 +38,8 @@ describe("the counting method", () => {
   it.each([
     ["a class list", '<p className="text-[11px] md:uppercase tracking-[0.12em]" />', ["size: text-[11px]", "letters: md:uppercase", "letters: tracking-[0.12em]"]],
     ["a cn() list and a constant", 'const a = cn("rounded-[10px]", open && "hover:shadow-[0_1px_2px_#000]"); const b = "rounded-t-[4px]";', ["corner: rounded-[10px]", "shadow: hover:shadow-[0_1px_2px_#000]", "corner: rounded-t-[4px]"]],
+    ["a class with `!` at its end, before others", '<p className="resize-none! uppercase border-0" title={cn("rounded-lg! text-[11px]")} />; const a = "in-data-[slot=dialog-content]:rounded-none! tracking-[1px] " + b;', ["letters: uppercase", "size: text-[11px]", "letters: tracking-[1px]"]],
+    ["a counted class with `!` at its end", '<p className="uppercase! text-[11px]! md:rounded-[3px]!" />', ["letters: uppercase!", "size: text-[11px]!", "corner: md:rounded-[3px]!"]],
     ["a template text", "const a = `text-[0.7rem] ${size}`;", ["size: text-[0.7rem]"]],
     ["style properties", '<p style={{ fontSize: 11, textTransform: "uppercase", boxShadow: "0 1px 2px #000", borderRadius: "10px" }} />', ["size: fontSize: 11", 'letters: textTransform: "uppercase"', 'shadow: boxShadow: "0 1px 2px #000"', 'corner: borderRadius: "10px"']],
     ["a card frame", '<div className="rounded-lg border border-line bg-surface-strong p-4" />', ["frame: rounded-lg border border-line bg-surface-strong p-4"]],
@@ -55,8 +57,12 @@ describe("the counting method", () => {
     ["each type size of the theme", `${STOCK}<Button className="text-micro md:text-hero-title text-sm/6 text-2xl text-[length:var(--x)]" />`, ["restyle: <Button> text-micro md:text-hero-title text-sm/6 text-2xl text-[length:var(--x)]"]],
     ["a constant on a stock component", `${STOCK}const FIELD = "mt-1 border bg-surface";\n<Button className={FIELD} />`, ["restyle: <Button> border bg-surface"]],
     ["one entry of a constant, and a constant in a constant", `${STOCK}const EDGE = "border";\nconst LOOKS = { on: cn(EDGE, "bg-card"), off: "shadow-sm" };\n<Button className={open ? LOOKS.on : "p-2"} />`, ["restyle: <Button> border bg-card"]],
+    ["one entry of a constant with a type", `${STOCK}const LOOKS = { on: "bg-card", off: "shadow-sm" } as const;\nconst EDGES = ({ "on": "border", off: "font-bold" } as const) satisfies Record<string, string>;\n<Button className={cn(LOOKS.on, EDGES.on)} />`, ["restyle: <Button> bg-card border"]],
     ["all entries when the code selects one", `${STOCK}const LOOKS = { on: "bg-card", off: "shadow-sm" };\n<Button className={LOOKS[state]} />`, ["restyle: <Button> bg-card shadow-sm"]],
     ["a function of the file", `${STOCK}const look = (on) => cn("p-2", on && "font-bold");\nfunction edge() { return "rounded-md"; }\n<Button className={cn(look(true), edge())} />`, ["restyle: <Button> font-bold rounded-md"]],
+    ["capitals beside a token that can only be a class", 'const a = "uppercase tracking-wide"; const b = ["md:uppercase"]; const c = open ? "uppercase [&_p]:mt-1" : "";', ["letters: uppercase", "letters: md:uppercase", "letters: uppercase"]],
+    ["each class list in a text of HTML, with its last class", 'const a = `<div class="p-1">Copy the text, uppercase</div><div class="my-3 rounded-lg border bg-card"><p class="uppercase"></p>${rows}</div>`; const b = \'<b class="text-[11px]">\';', ["frame: my-3 rounded-lg border bg-card", "letters: uppercase", "size: text-[11px]"]],
+    ["the words of a style value", 'const a = { textTransform: "capitalize", fontSize: "x-small" };', ['letters: textTransform: "capitalize"', 'size: fontSize: "x-small"']],
     ["the same component under another name", 'import { Badge as Pill } from "../ui/badge";\n<Pill className="text-xs" />', ["restyle: <Pill> text-xs"]],
   ])("counts %s", (_name, source, found) => {
     expect(kinds(source)).toEqual(found);
@@ -69,7 +75,11 @@ describe("the counting method", () => {
     ["inherit, none, normal and 0", '<p className="rounded-[inherit]" style={{ boxShadow: "none", letterSpacing: "normal", borderRadius: 0 }} />'],
     ["a text that is no class list", '<Field label="uppercase text-[11px]" />'],
     ["such a text in an expression", '<Field label={"uppercase text-[11px]"} hint={open ? `uppercase ${name}` : "rounded-[10px]"} names={["uppercase"]} />'],
-    ["a sentence", 'const a = "Use uppercase letters"; toast("Write it in uppercase.");'],
+    ["a sentence", 'const a = "Use uppercase letters"; toast("Write it in uppercase."); toast("Use uppercase letters!");'],
+    ["a word in an error", 'throw new Error("packageName must not contain uppercase letters");'],
+    ["a word in the text of an element", '<p>{open ? "uppercase letters only" : ""}</p>'],
+    ["a label with the name of a style property", 'const LABELS = { borderRadius: "Corner radius", fontSize: "Font size" };'],
+    ["a frame from two elements of HTML", 'const a = `<div class="rounded-lg border"><pre class="bg-muted p-4">text-[11px]</pre></div>`;'],
     ["the type of a value", 'type Case = "uppercase" | "lowercase";'],
     ["a name that is no type size", `${STOCK}<Button className="text-center text-foreground text-balance text-[length:inherit]" />`],
     ["a constant with a place and room, and the question of a condition", `${STOCK}const FIELD = "mt-1 w-40";\nconst kind = "border";\n<Button className={cn(FIELD, kind === "shadow-sm" && "p-2")} />`],
@@ -92,6 +102,30 @@ describe("the counting method", () => {
     };
     expect(kinds(`${STOCK}import { ROW } from "./a";\n<Button className={ROW} />`, files)).toEqual(["restyle: <Button> bg-card border"]);
     expect(kinds(`${STOCK}import { ROW } from "elsewhere";\n<Button className={ROW} />`, files)).toEqual([]);
+  });
+
+  it("reads one entry of a constant that the file imports, with the names of the file it stands in", () => {
+    const files = {
+      "./a": 'export { LOOKS as STYLES } from "./b";',
+      "./b": 'const EDGE = "border";\nexport const LOOKS = { on: `${EDGE} bg-card`, off: "shadow-sm" } as const;',
+      "./round": 'export { ROW } from "./round";',
+    };
+    expect(kinds(`${STOCK}import { LOOKS } from "./b";\n<Button className={LOOKS.on} />`, files)).toEqual(["restyle: <Button> bg-card border"]);
+    expect(kinds(`${STOCK}import { STYLES } from "./a";\n<Button className={STYLES.off} />`, files)).toEqual(["restyle: <Button> shadow-sm"]);
+    expect(kinds(`${STOCK}import { ROW } from "./round";\n<Button className={cn(ROW, ROW.on, STYLES.on)} />`, files)).toEqual([]);
+  });
+
+  // A `.ts` file cannot write JSX.
+  it.each([
+    ["a class list", 'createElement(Button, { variant: "outline", className: "p-2 rounded-md border-warning bg-warning/10 font-bold" }, "On")', ["restyle: <Button> rounded-md border-warning bg-warning/10 font-bold"]],
+    ["a constant, a condition and `cn()`", 'const EDGE = "border";\nReact.createElement<Props>(Button, { ...props, "className": cn(EDGE, on ? "bg-card" : "p-2") } as Props)', ["restyle: <Button> border bg-card"]],
+    ["the constant `className`", 'const className = "shadow-sm";\ncreateElement(Button, { className })', ["restyle: <Button> shadow-sm"]],
+    ["one in another", 'createElement("div", { className: "flex" }, createElement(Button, { className: "text-xs" }))', ["restyle: <Button> text-xs"]],
+    ["no look", 'createElement(Button, { className: "capitalize text-warning" })', []],
+    ["no class list", "createElement(Button, { variant });\ncreateElement(Button, null);\ncreateElement(Button)", []],
+    ["an own element", 'createElement("div", { className: "border" })', []],
+  ])("reads `createElement` of a stock component like JSX: %s", (_name, source, found) => {
+    expect(scan.findHandStyles(`${STOCK}${source};`, "sample.ts").map((f) => `${f.kind}: ${f.literal}`)).toEqual(found);
   });
 
   it("does not read the stock components, the fixtures and stylesheets", () => {

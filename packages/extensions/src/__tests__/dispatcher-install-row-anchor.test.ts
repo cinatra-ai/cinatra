@@ -174,6 +174,23 @@ describe("cinatra#2696 — the dispatcher writes the row at the THREADED anchor"
     expect(rows.filter((r) => r.packageName === "@v/ws-artifact")).toHaveLength(1);
   });
 
+  it("an update tells the handler which installation it updates, not the organization of the session", async () => {
+    const handler = makeHandler("skill");
+    extensionRegistry.register(handler);
+    fireExtensionActivate.mockResolvedValue({ finalized: true, activated: false });
+    rows = [{
+      id: "ws", packageName: "@v/ws-skill", status: "active", ...WORKSPACE_ANCHOR_ROW_OWNERSHIP,
+      source: { type: "verdaccio", integrity: "sha512-real" },
+    }];
+
+    const actor = { ...orgActor("org-1"), platformRole: "platform_admin" } as Actor;
+    await extensionRegistry.update("skill", makeRef("@v/ws-skill"), actor);
+
+    expect(handler.update).toHaveBeenCalledWith(expect.anything(), actor, {
+      rowOwnership: expect.objectContaining({ ownerLevel: "workspace", organizationId: null }),
+    });
+  });
+
   it("REGRESSION: with NO threaded tuple the row is org-anchored exactly as before", async () => {
     extensionRegistry.register(makeHandler("artifact"));
     fireExtensionActivate.mockResolvedValue({ finalized: true, activated: false });

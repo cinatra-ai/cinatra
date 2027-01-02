@@ -605,6 +605,42 @@ export function isHostPassthroughUrl(url) {
   return url === HOST_PASSTHROUGH_URL;
 }
 
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+function isFlowRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Every ApiNode on the host's passthrough path, at every depth of components and subflows.
+ * @param {Record<string, unknown>} doc
+ * @param {(node: Record<string, any>, refKey: string, path: string) => void} visit
+ */
+export function walkPassthroughApiNodes(
+  doc,
+  visit,
+) {
+  function go(value, refKey, path) {
+    if (!isFlowRecord(value)) return;
+    if (value.component_type === "ApiNode") {
+      const url = value.url;
+      if (isHostPassthroughUrl(url)) {
+        visit(value, refKey, path);
+      }
+    }
+    const refs = value.$referenced_components;
+    if (isFlowRecord(refs)) {
+      for (const [k, v] of Object.entries(refs)) {
+        go(v, k, `${path}.$referenced_components.${k}`);
+      }
+    }
+    // Subflow on a FlowNode.
+    if (isFlowRecord(value.subflow)) {
+      go(value.subflow, refKey, `${path}.subflow`);
+    }
+  }
+  go(doc, "$", "$");
+}
+
 const PASSTHROUGH_SEGMENT = "/agents/passthrough";
 const BASE_URL_PREFIX = "{{cinatra_base_url}}";
 

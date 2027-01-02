@@ -129,6 +129,24 @@ beforeEach(() => {
 });
 
 describe("Confirm is LAUNCH, not advance", () => {
+  const needs = (inputSchema: object) =>
+    readAgentTemplateById.mockResolvedValue({ id: TEMPLATE, orgId: ORG, name: "Sample", inputSchema });
+
+  it("gives the run the declared default of a required field -7454", async () => {
+    needs({ properties: { count: { type: "integer", default: 0 } }, required: ["count"] });
+    await confirmTriggerScheduleProposal(actor, "held-token");
+    expect(launchAgentRun.mock.calls[0]?.[0]).toMatchObject({ create: { input: { inputParams: { count: 0 } } } });
+  });
+
+  it.each([
+    ["a required field", { properties: { topic: { type: "string" } }, required: ["topic"] }],
+    ["a required field that only the list `hidden` names", { properties: { topic: { type: "string" } }, required: ["topic"], hidden: ["topic"] }],
+  ])("refuses a card whose agent now asks for %s -7454", async (_name, schema) => {
+    needs(schema);
+    expect(await confirmTriggerScheduleProposal(actor, "held-token")).toEqual({ ok: false, error: PROPOSAL_REFUSALS.invalid });
+    expect(launchAgentRun).not.toHaveBeenCalled();
+  });
+
   it("creates the run through the coordinator's launch entry", async () => {
     const result = await confirmTriggerScheduleProposal(actor, "held-token");
 

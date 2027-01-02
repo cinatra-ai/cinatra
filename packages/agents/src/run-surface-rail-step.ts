@@ -21,6 +21,12 @@
 
 import type { ReactNode } from "react";
 
+const internalReplayKeys = new Set(["approved", "approvedAt", "stepNumber", "approvalNote"]);
+
+export function visibleReplayEntries(values: Record<string, unknown>) {
+  return Object.entries(values).filter(([key]) => !internalReplayKeys.has(key));
+}
+
 /**
  * WHICH step the run detail is showing: one of the steps that head the rail, or
  * the run's own detail (its steps and their progress, the gate the review page
@@ -140,6 +146,7 @@ export function runReviewAuditStepKey(reviewTaskId: string): RunReviewAuditStepK
 export type RunStepSelection =
   | RunSurfaceRailLabelledKey
   | RunInputStepKey
+  | `step:${number}`
   | RunParkedGateStepKey
   | RunAnsweredContextStepKey
   | RunMadeStepKey
@@ -374,6 +381,7 @@ export function parseRunStepSelection(
   if (value === "detail") return "detail";
   if (value === "gate" || value === "made") return value;
   if (value === "recommendation" || value === "schedule" || value === "review") return value;
+  if (/^step:\d+$/.test(value)) return value as `step:${number}`;
   if (/^input:\d+$/.test(value)) return value as RunInputStepKey;
   // A review task id is an opaque identifier; the only rule is that there IS
   // one, so a bare `review:` names no gate and is refused with the rest.

@@ -55,7 +55,7 @@ const storeMock = vi.hoisted(() => ({
 vi.mock("../store", () => storeMock);
 
 const triggerStoreMock = vi.hoisted(() => ({
-  readRunTriggerByRunId: vi.fn(async (_runId: string): Promise<{ triggerType: string; enabled?: boolean } | null> => null),
+  readRunTriggerByRunId: vi.fn(async (_runId: string): Promise<{ triggerType: string; enabled?: boolean; releasedAt?: Date | null; scheduledAt?: Date | null } | null> => null),
 }));
 vi.mock("../trigger-store", () => triggerStoreMock);
 // The setup hand-off decides under the trigger claim (cinatra#6940); here nobody else asks for it.
@@ -257,6 +257,36 @@ describe("execution.ts — setup-success hand-off (cinatra#2523)", () => {
 
     expect(edges()).toEqual(["queued->pending_trigger", "pending_trigger->armed"]);
     expect(edges()).not.toContain("queued->failed");
+  });
+
+  // cinatra#7454: a stated time waits for the person, also when no input was missing.
+  const STATED = { statedSchedule: { kind: "scheduled", runAt: "2099-01-01T10:00", timezone: "UTC" } };
+
+  it("takes a run with a stated time to its schedule step, and does not run it -7454", async () => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun(STATED));
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ sourceType: "external", agentUrl: null }));
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-stated");
+    expect(edges()).toEqual(["queued->pending_trigger"]);
+  });
+
+  // red-first-pin: starts a run with a stated time when its confirmed schedule fires (immediate)
+  // red-first-pin: starts a run with a stated time when its confirmed schedule fires (scheduled)
+  it.each(["immediate", "scheduled"])("starts a run with a stated time when its confirmed schedule fires (%s) -7454", async (triggerType) => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun(STATED));
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ sourceType: "external", agentUrl: null }));
+    triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({ triggerType, enabled: true, releasedAt: new Date() });
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-fire");
+    expect(edges()).toEqual(["queued->failed"]); // it reached the dispatch, which has no address here
+  });
+
+  it.each(["scheduled", "recurring"])("arms a run with a stated time for a %s schedule that was set before the worker took it -7454", async (triggerType) => {
+    storeMock.readAgentRunById.mockResolvedValue(makeRun(STATED));
+    storeMock.readAgentTemplateById.mockResolvedValue(makeTemplate({ sourceType: "external", agentUrl: null }));
+    triggerStoreMock.readRunTriggerByRunId.mockResolvedValue({
+      triggerType, enabled: true, releasedAt: null, scheduledAt: triggerType === "scheduled" ? new Date("2099-01-01T10:00:00Z") : null,
+    });
+    await runAgentBuilderExecutionJob({ runId: RUN_ID }, "job-early");
+    expect(edges()).toEqual(["queued->pending_trigger", "pending_trigger->armed"]);
   });
 
   it("leaves every non-setup producer untouched — no flag, no hand-off", async () => {

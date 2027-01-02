@@ -97,6 +97,7 @@ import {
 } from "./trigger-store";
 import { scheduleTrigger } from "./trigger-schedule";
 import { missedItsStart, setRunTriggerForActor } from "./trigger-service";
+import { inputsWithoutAForm, resolveTemplateInputSchema } from "./input-schema-resolver";
 import { assertAgentPackageRunnable } from "./runtime-install-gate";
 import {
   ProposalAlreadyConsumedError,
@@ -221,6 +222,12 @@ export async function confirmTriggerScheduleProposal(
   );
   if (notRunnable) return { ok: false, error: notRunnable.error };
 
+  // The run below is made without a form (cinatra#7454). It carries the declared
+  // defaults, or it would stop and ask for them at its time. The agent can have got
+  // a new required field since the card was drawn: then it needs its form first.
+  const { inputParams, open } = inputsWithoutAForm(await resolveTemplateInputSchema(template));
+  if (open.length > 0) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
+
   const install = installIntentFor(proposal.schedule);
   if (!install) return { ok: false, error: PROPOSAL_REFUSALS.invalid };
 
@@ -262,7 +269,7 @@ export async function confirmTriggerScheduleProposal(
         input: {
           templateId: proposal.templateId,
           runBy: actor.userId,
-          inputParams: {},
+          inputParams,
           orgId: actor.orgId,
           // `scopeActor` is deliberately left to the default, as every other
           // interactive create does: the #2485 C scope guard resolves the run's
@@ -743,8 +750,9 @@ export type ProposalResolution =
    * `absent` was one: the run is there, the person is waiting on it, and the
    * card in their conversation is the surface that asks.
    *
-   * IT CARRIES NO ROWS, deliberately. What the form opens on is the schedule
-   * moment's own default, turned into a row by the one mapping the tier-neutral
+   * It carries the time the person stated at the start, if any (cinatra#7454),
+   * and no rows. What the form opens on is the schedule
+   * moment's own decision, turned into a row by the one mapping the tier-neutral
    * card registry states — the mapping both surfaces that draw a schedule
    * already read, and which the card body on the conversation side applies for
    * this phase too. Answering rows from HERE would be a second statement of that
@@ -754,6 +762,7 @@ export type ProposalResolution =
    */
   | {
       phase: "run_pending";
+      statedSchedule: ProposalSchedule | null;
       runId: string;
       agentName: string;
       /** The estimated-duration line, already rendered — see
@@ -1215,6 +1224,7 @@ export async function resolveProposalForRun(
         access?.roles?.platformRole === "platform_admin";
       return {
         phase: "run_pending",
+        statedSchedule: run.statedSchedule ?? null,
         runId,
         agentName: template.name ?? template.packageName ?? "this agent",
         durationCopy: await templateDurationCopy(template),

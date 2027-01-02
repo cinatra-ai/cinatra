@@ -1608,3 +1608,66 @@ describe("the address of a vendor's own license text in the public detail", () =
     expect(await licenseUrlOf(wire)).toBeNull();
   });
 });
+
+describe("one repeat of a call with the key of a connection", () => {
+  // Built from parts: the client only looks at how it begins.
+  const KEY = ["cmk", "connection", "part"].join("_");
+  const refused = (status: number, body: unknown, code: SdkErrorCode = SdkErrorCode.ClientHttpNotImplemented) =>
+    new SdkHttpError(code, `Error POSTing to endpoint (HTTP ${status})`, { status, text: JSON.stringify(body) });
+  const unknownSession = () => refused(404, { jsonrpc: "2.0", id: 1, error: { code: -32005, message: "Session not found" } });
+  const tryAgain = () => refused(503, { code: "cinatra.temporarily_unavailable", data: { status: 503 } });
+  const DONE = { structuredContent: { submission_id: "sub-1" } };
+
+  beforeEach(() => {
+    connectMock.mockReset().mockResolvedValue(undefined);
+    callToolMock.mockReset();
+  });
+
+  async function submit(token: string) {
+    const client = createHttpMarketplaceMcpClient({ baseUrl: "https://mk.test", token });
+    const outcome = await client
+      .extensionSubmitForReview({} as never)
+      .then(() => "sent", () => "failed");
+    return [outcome, connectMock.mock.calls.length, callToolMock.mock.calls.length];
+  }
+
+  it.each([
+    ["the session is not known", unknownSession],
+    ["the marketplace says to try again", tryAgain],
+  ])("repeats the call once when %s", async (_what, failure) => {
+    callToolMock.mockRejectedValueOnce(failure()).mockResolvedValue(DONE);
+    expect(await submit(KEY)).toEqual(["sent", 2, 2]);
+  });
+
+  it("repeats once when the server answers 503 while connecting, whatever it says", async () => {
+    connectMock.mockRejectedValueOnce(refused(503, "busy", SdkErrorCode.EraNegotiationFailed));
+    callToolMock.mockResolvedValue(DONE);
+    expect(await submit(KEY)).toEqual(["sent", 2, 1]);
+  });
+
+  it("repeats once only", async () => {
+    callToolMock.mockRejectedValue(tryAgain());
+    expect(await submit(KEY)).toEqual(["failed", 2, 2]);
+  });
+
+  it.each([
+    ["a 503 that is not the marketplace's word to try again", () => refused(503, { code: "bad_gateway" })],
+    ["a 503 without a body", () => new SdkHttpError(SdkErrorCode.ClientHttpNotImplemented, "503", { status: 503 })],
+    ["a 404 with another code", () => refused(404, { error: { code: -32601 } })],
+    ["another server fault", () => refused(502, { code: "cinatra.temporarily_unavailable" })],
+    ["a timeout", () => new SdkError(SdkErrorCode.RequestTimeout, "timed out")],
+  ])("does not repeat after %s", async (_what, failure) => {
+    callToolMock.mockRejectedValueOnce(failure()).mockResolvedValue(DONE);
+    expect(await submit(KEY)).toEqual(["failed", 1, 1]);
+  });
+
+  it("does not repeat a refusal of the tool itself", async () => {
+    callToolMock.mockResolvedValueOnce({ isError: true, content: [] }).mockResolvedValue(DONE);
+    expect(await submit(KEY)).toEqual(["failed", 1, 1]);
+  });
+
+  it("repeats nothing for another login", async () => {
+    callToolMock.mockRejectedValueOnce(unknownSession()).mockResolvedValue(DONE);
+    expect(await submit("another-login")).toEqual(["failed", 1, 1]);
+  });
+});

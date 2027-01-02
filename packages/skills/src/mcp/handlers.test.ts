@@ -1,4 +1,3 @@
-// red-first-expect: No "installSkillPackageFromGitHub" export is defined on the "../github" mock
 /**
  * Regression coverage for agent-level skill listing.
  *
@@ -15,12 +14,25 @@
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+const selectEntry = vi.hoisted(() => vi.fn(async (skill: { id: string }, orgId?: string) =>
+  skill.id === "p:s" ? { ...skill, content: orgId, sourcePath: "/test/SKILL.md" } : null,
+));
+const readInstallationToEdit = vi.hoisted(() => vi.fn());
+vi.mock("../run-skill", async importOriginal => ({
+  ...await importOriginal<typeof import("../run-skill")>(), runSkillEntry: selectEntry,
+}));
+const editInstalledSkill = vi.hoisted(() => vi.fn());
+vi.mock("../skill-packages", async importOriginal => ({
+  ...await importOriginal<typeof import("../skill-packages")>(), readSkillCatalogUnmovedGuard: async () => [],
+}));
+vi.mock("../installed-skill-edit", () => ({ editInstalledSkill, installationToEdit: readInstallationToEdit }));
 vi.mock("server-only", () => ({}));
 
 // Mock the skills-store, personal-skills, skills-registry, github, and
 // the @/lib/* modules so handlers.ts can be imported without pulling in
 // any DB/network/server-only modules. Only `libraryListSchema` is exercised.
 vi.mock("../skills-store", () => ({
+  readSkillContent: async (skill: { content: string }) => skill.content,
   // Default-resolve to a shape with skillPackages so the W4 (#1073) effective-
   // policy resolution (`(await readSkillsCatalog()).skillPackages`) added to the
   // installed_list / installed_get / resolve_for_agent / upsert handlers doesn't
@@ -67,6 +79,7 @@ vi.mock("@/lib/mcp-pagination", () => ({
 // back the empty catalog these assertions have always been written against.
 vi.mock("@/lib/database", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/database")>()),
+  readSkillLifecycleStates: () => ({ ok: true, states: new Map() }),
   readSkillCatalogFromDatabase: vi.fn(() => ({ skillPackages: [], skills: [] })),
 }));
 
@@ -252,7 +265,59 @@ describe("skills_installed_list — visibility filter", () => {
   });
 });
 
+it("skills_installed_resolve_for_agent passes the run organization only inside a run", async () => {
+  const { withRunSkillOrganization } = await import("../run-skill");
+  const { getAssignedSkillIdsForAgent } = await import("@/lib/agents-store");
+  const { actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
+  const { listInstalledSkills } = await import("../skills-registry");
+  const actor = { principalId: "person", organizationId: "actor-org" };
+  vi.mocked(actorContextFromMcpRequest).mockResolvedValue(actor as never);
+  vi.mocked(listInstalledSkills).mockResolvedValue([]);
+  const assigned = vi.mocked(getAssignedSkillIdsForAgent).mockClear().mockResolvedValue([]);
+  const handlers = createSkillsPrimitiveHandlers();
+  const resolve = () => handlers.skills_installed_resolve_for_agent({
+    input: { agentId: "agent-x" }, actor: { userId: "person", source: "ui", orgId: "actor-org" },
+  } as never);
+
+  await withRunSkillOrganization("run-org", resolve);
+  await withRunSkillOrganization(null, resolve);
+  await resolve();
+
+  expect(assigned.mock.calls).toStrictEqual([
+    ["agent-x", actor, undefined, { snapshot: true, runOrgId: "run-org" }],
+    ["agent-x", actor, undefined, { snapshot: true, runOrgId: null }],
+    ["agent-x", actor, undefined, { snapshot: true }],
+  ]);
+});
+
 describe("skills_installed_get — visibility filter", () => {
+  it("answers an installation without a skill file like a missing installation", async () => {
+    const { requireResourceAccess, actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
+    const { getInstalledSkillById } = await import("../skills-registry");
+    vi.mocked(getInstalledSkillById).mockResolvedValue({ id: "p:s", level: "workspace", content: "shared" } as never);
+    vi.mocked(actorContextFromMcpRequest).mockResolvedValue({ principalId: "person" } as never);
+    vi.mocked(requireResourceAccess).mockImplementation(() => undefined);
+    selectEntry.mockResolvedValueOnce({ name: "Guide", content: "" } as never);
+    await expect(createSkillsPrimitiveHandlers().skills_installed_get({
+      input: { skillId: "p:s" }, actor: { userId: "person", source: "ui", orgId: "actor-org" },
+    } as never)).rejects.toMatchObject({ code: "SKILL_NOT_INSTALLED" });
+  });
+
+  it.each([undefined, "actor-org"])("reads text for the actor or session (actor %s)", async orgId => {
+    const { requireResourceAccess, actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
+    const { getInstalledSkillById, parseFrontmatter } = await import("../skills-registry");
+    const { getAuthSession } = await import("@/lib/auth-session");
+    vi.mocked(getInstalledSkillById).mockResolvedValue({ id: "p:s", level: "workspace", content: "shared" } as never);
+    vi.mocked(getAuthSession).mockResolvedValue({ session: { activeOrganizationId: "session-org" } } as never);
+    vi.mocked(actorContextFromMcpRequest).mockResolvedValue({ principalId: "person" } as never);
+    vi.mocked(requireResourceAccess).mockImplementation(() => undefined);
+    vi.mocked(parseFrontmatter).mockImplementation(body => ({ attributes: {}, body }));
+    const result = await createSkillsPrimitiveHandlers().skills_installed_get({
+      input: { skillId: "p:s", orgId: "input" }, actor: { userId: "person", source: "ui", orgId },
+    } as never);
+    expect(result).toMatchObject({ body: orgId ?? "session-org" });
+  });
+
   it("non-admin: system-level skill returns null (404 semantics)", async () => {
     const { requireResourceAccess, actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
     const systemSkillRow = { id: "sys-1", name: "Sys", level: "system", scope: null, content: "# Sys", sourcePath: null, packageName: null, basedOnSkillId: null };
@@ -309,6 +374,59 @@ describe("skills_installed_get — visibility filter", () => {
 
     expect(result).not.toBeNull();
     expect((result as { id: string }).id).toBe("sys-1");
+  });
+});
+
+describe("skills_installed_upsert — an edit changes one installation", () => {
+  async function edit(found: object) {
+    const { requireResourceAccess, actorContextFromMcpRequest } = await import("@cinatra-ai/agents/auth-policy");
+    const { getInstalledSkillById, parseFrontmatter } = await import("../skills-registry");
+    const { upsertSkill } = await import("../skills-store");
+    vi.mocked(upsertSkill).mockClear();
+    editInstalledSkill.mockReset();
+    vi.mocked(getInstalledSkillById).mockResolvedValue({ id: "@x/guide:main", name: "Guide", level: "workspace", content: "shared" } as never);
+    vi.mocked(actorContextFromMcpRequest).mockResolvedValue({ principalId: "person", organizationId: "A", orgRole: "org_admin" } as never);
+    vi.mocked(requireResourceAccess).mockImplementation(() => undefined);
+    vi.mocked(parseFrontmatter).mockImplementation(body => ({ attributes: {}, body }));
+    readInstallationToEdit.mockResolvedValue(found);
+    editInstalledSkill.mockImplementation(async ({ content }) => ({ name: "Guide", content }));
+    const answer = await createSkillsPrimitiveHandlers().skills_installed_upsert({
+      input: { skillId: "@x/guide:main", content: "new" }, actor: { userId: "person", source: "ui", orgId: "A" },
+    } as never);
+    expect(readInstallationToEdit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "@x/guide:main" }), { orgId: "A", orgRole: "org_admin", platformRole: undefined },
+    );
+    expect(upsertSkill).not.toHaveBeenCalled();
+    return answer;
+  }
+
+  it("refuses a person who does not administer the installation that applies", async () => {
+    expect(await edit({ installation: { id: "workspace" }, entry: { name: "Guide" }, administers: false }))
+      .toEqual({ error: "Access denied. You do not have permission to update this skill." });
+    expect(editInstalledSkill).not.toHaveBeenCalled();
+  });
+
+  it("writes the installation that applies, not the shared skill", async () => {
+    const entry = { id: "@x/guide:main", name: "Guide", content: "old" };
+    expect(await edit({ installation: { id: "own", organizationId: "A" }, entry, administers: true })).toMatchObject({ body: "new" });
+    expect(editInstalledSkill).toHaveBeenCalledWith({
+      installation: { id: "own", organizationId: "A", payload: entry }, content: "new", description: undefined,
+    });
+  });
+
+  it("keeps an installation as it is when a run saves the skill", async () => {
+    await edit({ installation: { id: "own", organizationId: "A" }, entry: { name: "Guide" }, administers: true });
+    editInstalledSkill.mockClear();
+    const answer = await createSkillsPrimitiveHandlers().skills_installed_upsert({
+      input: { skillId: "@x/guide:main", content: "new" }, actor: { userId: "person", source: "ui", orgId: "A", oboCeiling: {} },
+    } as never);
+    expect(answer).toEqual({ error: expect.stringContaining("a run can change only a personal skill") });
+    expect(editInstalledSkill).not.toHaveBeenCalled();
+  });
+
+  it("says that the skill is not installed when only another organization has it", async () => {
+    expect(await edit({ installation: null, entry: undefined, administers: true }))
+      .toEqual({ error: expect.stringContaining("The skill Guide is not installed for this organization.") });
   });
 });
 

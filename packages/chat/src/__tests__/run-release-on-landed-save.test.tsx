@@ -203,7 +203,8 @@ function chatNetwork() {
     if (u === "/api/assistants/chat") {
       init?.signal?.throwIfAborted(); // as the browser does
       turns.push(JSON.parse(String(init?.body)));
-      return new Response("");
+      // The shortest whole answer: a stream without an event is an error (cinatra#7964).
+      return new Response('data: {"type":"RUN_FINISHED","threadId":"t","runId":"r"}\n\n');
     }
     if (u === "/api/assistants/threads" && init?.method === "POST") {
       saves.push(JSON.parse(String(init.body)) as SavePost);

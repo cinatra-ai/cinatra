@@ -44,7 +44,7 @@
     },
     "packages/agents/src/markdown-render-core.ts": {
       "letters": 1,
-      "frame": 1
+      "frame": 3
     },
     "packages/agents/src/orchestrator-run-panel.tsx": {
       "restyle": 1
@@ -191,9 +191,6 @@
     },
     "packages/chat/src/inline-agent-run-card.tsx": {
       "restyle": 2
-    },
-    "packages/chat/src/markdown-render.ts": {
-      "frame": 1
     },
     "packages/chat/src/math-render.ts": {
       "frame": 1
@@ -437,7 +434,6 @@
     },
     "packages/sdk-ui/src/prompt-field.tsx": {
       "size": 1,
-      "frame": 1,
       "restyle": 3
     },
     "packages/sdk-ui/src/section-header.tsx": {

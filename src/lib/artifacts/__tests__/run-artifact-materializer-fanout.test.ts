@@ -12,6 +12,9 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+/** The scope that is stored with the run: the organization (cinatra#7632). */
+const RUN_SCOPE = '[{"tier":"organization","id":"org-a"}]';
+
 const {
   poolQueryMock,
   getAgentPackageMock,
@@ -150,7 +153,7 @@ const BASE_INPUT = {
 beforeEach(() => {
   vi.clearAllMocks();
   __resetRunPackageBindingsCacheForTests();
-  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/idea-agent" }] });
+  poolQueryMock.mockResolvedValue({ rows: [{ package_name: "@test/idea-agent", obo_ceiling: RUN_SCOPE }] });
   getAgentPackageMock.mockResolvedValue(ideaPackageFixture());
   resolveBoundArtifactTargetMock.mockResolvedValue({
     ok: true,

@@ -44,6 +44,10 @@ const COPIED = [
   ...["agent-flow-model-steps", "agent-flow-structure", "agent-flow-runtime", "agent-flow-optional", "agent-flow-graph"]
     .map((name) => `packages/extensions/check/src/${name}.mjs`)
     .filter((rel) => existsSync(path.join(REPO_ROOT, rel))),
+  // The readings of the steps that file an artifact or save a list (cinatra#7704).
+  ...["artifact-materialize", "list-bind-grammar"]
+    .map((name) => `packages/extensions/check/src/${name}.mjs`)
+    .filter((rel) => existsSync(path.join(REPO_ROOT, rel))),
   ...(generatorSource.includes(path.basename(CONNECTION_FIELDS)) ? [CONNECTION_FIELDS] : []),
   ...(generatorSource.includes(path.basename(DECLARED_LOGO)) ? [DECLARED_LOGO] : []),
   ...(generatorSource.includes(path.basename(WEBHOOK_DECLARATIONS)) ? [WEBHOOK_DECLARATIONS] : []),
