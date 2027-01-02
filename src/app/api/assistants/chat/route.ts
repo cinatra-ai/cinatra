@@ -616,8 +616,9 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
     : null;
   const runProducer: Parameters<typeof streamAgUiChatTurn>[0]["runProducer"] = (
     send,
-    signal,
+    stopSignal,
     turnIdentity,
+    mayGoOn,
   ) =>
     runAssistantTurn(runtimeConfig, {
       messages,
@@ -630,7 +631,8 @@ async function handleWidgetBrokerTurn(request: Request, citToken: string): Promi
       platformRole: widgetPrincipal.platformRole,
       sessionOrgId: widgetPrincipal.orgId,
       send,
-      signal,
+      stopSignal,
+      mayGoOn,
       // cinatra#2240 — the harness-bound turn/run identity keys this turn's
       // durable skill-delivery record.
       turnIdentity,
@@ -873,7 +875,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     return Response.json({ error: "Assistant not found" }, { status: 404 });
   }
   if (named === CINATRA_SELECTOR || (named === undefined && !answersHere)) {
-    runProducer = (send, signal, turnIdentity) =>
+    runProducer = (send, stopSignal, turnIdentity, mayGoOn) =>
       runChatTurn({
         messages,
         actorContext,
@@ -881,7 +883,8 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         platformRole,
         sessionOrgId,
         send,
-        signal,
+        stopSignal,
+        mayGoOn,
         // cinatra#2240 — keys this turn's durable skill-delivery record.
         turnIdentity,
         // cinatra#2815 S3: the DURABLE thread identifier, so assigned-skill
@@ -914,7 +917,7 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
     }
     producerAssistantUserId = assistantUserId;
     const runtimeConfig = resolved.runtimeConfig;
-    runProducer = (send, signal, turnIdentity) =>
+    runProducer = (send, stopSignal, turnIdentity, mayGoOn) =>
       runAssistantTurn(runtimeConfig, {
         messages,
         actorContext,
@@ -922,7 +925,8 @@ async function handleCookieSessionTurn(request: Request): Promise<Response> {
         platformRole,
         sessionOrgId,
         send,
-        signal,
+        stopSignal,
+        mayGoOn,
         // cinatra#2240 — keys this turn's durable skill-delivery record.
         turnIdentity,
         // cinatra#2815 S3: the DURABLE thread identifier, so assigned-skill

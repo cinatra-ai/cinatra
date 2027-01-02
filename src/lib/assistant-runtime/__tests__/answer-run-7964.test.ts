@@ -260,6 +260,45 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
     ["its request breaks", "does not give up its place, told to stop", "closed"], ["the renewals work", "", ""],
     ["3 s", "gives up its place", ""], ["says A", "log A", ""], ["is done", "row completed A, log end, expire", ""],
   ]],
+  // The question before the model and before each tool: may the answer go on?
+  ["it may go on, and the question renews its place", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["asks to go on", "renewed, may go on", ""],
+    ["asks to go on", "renewed, may go on", ""],
+  ]],
+  ["it may not go on after its answer was closed", [
+    ["asks", "log begin", "begin"], ["the answer is closed", "", ""],
+    ["asks to go on", `told to stop, log ${FAILED}, may not go on (assistant answer closed), nowhere error, expire`, `${FAILED}, closed`],
+  ]],
+  ["it may not go on after its page went away, and nobody asks the database", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["its request breaks", "gives up its place, told to stop", "closed"],
+    ["asks to go on", "may not go on (assistant chat request aborted)", ""],
+  ]],
+  ["it may not go on when its page goes away while the question is open", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the renewals take 2 s", "", ""], ["asks to go on", "", ""], ["1 s", "", ""],
+    ["its request breaks", "told to stop", "closed"], ["1 s", "renewed, may not go on (assistant chat request aborted)", ""], ["1 s", "gives up its place", ""],
+  ]],
+  ["it may not go on when its log breaks while the question is open", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the renewals take 2 s", "", ""], ["asks to go on", "", ""], ["the log refuses", "", ""],
+    ["says A", "no log (text, told to stop, row error A, expire", `${FAILED}, closed`], ["2 s", "may not go on (assistant chat durable publish failed)", ""],
+  ]],
+  ["it asks again after a question that failed", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the renewals fail", "", ""], ["asks to go on", "not renewed", ""],
+    ["the renewals work", "", ""], ["1 s", "renewed, may go on", ""],
+  ]],
+  ["it asks again when its process stood still before it read the yes", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the process stands still after the next renewal", "", ""],
+    ["asks to go on", "renewed", ""], ["1 s", "renewed, may go on", ""],
+  ]],
+  ["it may not go on when its answer was closed while the process stood still in front of a yes", [
+    ["renewals count", "", ""], ["asks", "log begin", "begin"], ["the process stands still after the next renewal", "", ""],
+    ["asks to go on", "renewed", ""], ["the answer is closed", "", ""],
+    ["1 s", `told to stop, log ${FAILED}, may not go on (assistant answer closed), nowhere error, expire`, `${FAILED}, closed`],
+  ]],
+  ["it may not go on when the database says nothing for 24 seconds", [
+    ["asks", "log begin", "begin"], ["the renewals hang", "", ""], ["asks to go on", "asked to renew", ""],
+    // Each question, and each renewal that does not wait for one any more.
+    ["23 s", Array(6).fill("asked to renew").join(", "), ""], ["1 s", "asked to renew, may not go on (The assistant could not go on. Please try again.)", ""],
+  ]],
 ];
 
 type Asked = Parameters<typeof streamAgUiChatTurn>[0];
@@ -348,11 +387,16 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
   store.renewAnswer.mockImplementation(async (_run: string, { left }: { left: boolean }) => {
     if (does.renews === "hangs") server.push("asked to renew");
     if (does.renews === "hangs" || does.rows === "silent") await new Promise(() => {});
+    if (does.renews === "slow") await wait(2_000);
     if (does.renews === "fails") server.push(left ? "does not give up its place" : "not renewed");
     if (does.renews === "fails" || does.rows === "away") throw new Error("the database is away");
     if (does.rows === "gone" || ended) return false;
     if (left) server.push("gives up its place");
     else if (does.counts) server.push("renewed");
+    if (does.renews === "well, and the process stands still") {
+      does.renews = "well";
+      vi.setSystemTime(Date.now() + 30_000);
+    }
     return true;
   });
   /** The row of the answer. False: it is not there, or somebody closed it. */
@@ -386,11 +430,12 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
   });
 
   let send: (event: string, data: unknown) => void = () => {};
+  let mayGoOn: () => Promise<void> = async () => {};
   let leaves: { well: () => void; badly: (reason: Error) => void } = { well: () => {}, badly: () => {} };
   let body: ReadableStreamDefaultReader<Uint8Array>;
   const asks = async () => {
-    const response = await ask((say, signal) => {
-      send = say;
+    const response = await ask((say, signal, _identity, question = mayGoOn) => {
+      [send, mayGoOn] = [say, question];
       signal.addEventListener("abort", () => server.push("told to stop"), { once: true });
       return new Promise<void>((well, badly) => { leaves = { well, badly }; });
     }, page.signal);
@@ -414,6 +459,7 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     "is done": done,
     "says A and is done": () => { send("text", { content: "A" }); done(); },
     returns: () => leaves.well(),
+    "asks to go on": () => void mayGoOn().then(() => server.push("may go on"), (err: Error) => server.push(`may not go on (${err.message})`)),
     fails: () => leaves.badly(new Error("It broke")),
     "its request breaks": () => page.abort(),
     "it closes its stream": () => body.cancel(),
@@ -445,6 +491,8 @@ async function play(steps: string[]): Promise<Array<[string, string, string]>> {
     "the renewals fail": mode({ renews: "fails" }),
     "the renewals hang": mode({ renews: "hangs" }),
     "the renewals work": mode({ renews: "well" }),
+    "the renewals take 2 s": mode({ renews: "slow" }),
+    "the process stands still after the next renewal": mode({ renews: "well, and the process stands still" }),
   };
   const found: Array<[string, string, string]> = [];
   for (const step of steps) {

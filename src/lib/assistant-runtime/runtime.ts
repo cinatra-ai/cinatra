@@ -79,7 +79,7 @@ import {
   resolveProviderAdapter,
   checkPublicMcpReachability,
 } from "@cinatra-ai/llm";
-import type { LlmToolReduction } from "@cinatra-ai/llm";
+import type { LlmTool, LlmToolReduction } from "@cinatra-ai/llm";
 // cinatra#2091 (epic #2086 S4): the assistant runtime routes through the ONE
 // typed injection contract + the provider delivery seam. Its former direct
 // `buildSkillTools` call was the last production bypass of that seam.
@@ -103,6 +103,7 @@ import { LIFECYCLE_PRODUCER_SERVER_LABEL } from "./lifecycle-view-envelope";
 import {
   observeSurfaceExecutionDispatches,
   resolveSurfaceExecutionBinding,
+  type SurfaceExecutionBinding,
 } from "@/lib/execution/surface-execution-session";
 import { evaluateExecutionProvenance } from "@cinatra-ai/llm/execution-plane";
 import { issueChatMcpActorToken, type ChatMcpActor } from "@/lib/chat-mcp-actor-token";
@@ -223,15 +224,18 @@ export type RunChatTurnArgs = {
    * which is every chat turn.
    */
   runFrame?: string;
-  /** Aborted when the client disconnects (#503) so the run stops LLM/MCP work
-   *  promptly instead of running to completion with nobody listening. It is only
-   *  handed to the adapter, and not every adapter passes it on while it streams. */
+  /** Only handed to the adapter, and not every adapter passes it on while it
+   *  streams. An end that has to hold is `stopSignal`. */
   signal?: AbortSignal;
   /** Aborted by a person's Stop of this answer (cinatra#7836, see
-   *  `openTurnStop`). The runtime then ends the turn itself, with every
+   *  `openTurnStop`), and when its page goes away or it has to end for another
+   *  reason (cinatra#7964). The runtime then ends the turn itself, with every
    *  provider: no further model step and no further tool that core runs. A tool
    *  that already runs is finished first. */
   stopSignal?: AbortSignal;
+  /** Asked directly before the model, when all is ready, and before each tool that core runs
+   *  itself. It rejects when this answer has to end, and then nothing starts (cinatra#7964). */
+  mayGoOn?: () => Promise<void>;
   /** Called after the model was asked, once no further step and no further tool
    *  can start, before the record of the turn is stored. An `error` frame does not
    *  say that: an adapter may read on after it. */
@@ -872,6 +876,57 @@ function mintTurnActorToken(issue: () => string): TurnActorToken {
   } catch (error) {
     return { ok: false, error };
   }
+}
+
+/**
+ * Let each tool that this process runs ask first (cinatra#7964).
+ *
+ * A process can stand still for longer than its answer keeps its place. When it wakes up,
+ * another answer can have the place, and the next renewal comes too late to stop a tool
+ * that is about to start. `mayGoOn` rejects when the answer has to end; then the tool does
+ * not start.
+ *
+ * The reader of skill files is a shell tool, and a provider need not catch what such a tool
+ * throws. So a refusal is its output there, as its own failures are: the assistant reads it.
+ * An answer that has to end (`stopSignal`) still ends.
+ *
+ * NOT COVERED: a tool that the provider calls by itself (`type: "mcp"`). It does
+ * not start in this process.
+ */
+function askBeforeTools(
+  mayGoOn: () => Promise<void>,
+  stopSignal: AbortSignal | undefined,
+  offered: { tools: LlmTool[]; binding: SurfaceExecutionBinding },
+): { tools: LlmTool[]; binding: SurfaceExecutionBinding } {
+  const asking =
+    <Args extends unknown[], Result>(run: (...args: Args) => Promise<Result>) =>
+    async (...args: Args): Promise<Result> => {
+      await mayGoOn();
+      return run(...args);
+    };
+  type RunShell = Extract<LlmTool, { type: "shell" }>["execute"];
+  const askingShell =
+    (run: RunShell): RunShell =>
+    async (action) => {
+      try {
+        await mayGoOn();
+      } catch (error) {
+        if (stopSignal?.aborted) throw error;
+        const stderr = error instanceof Error ? error.message : String(error);
+        return action.commands.map(() => ({ stdout: "", stderr, outcome: { type: "exit" as const, exitCode: 1 } }));
+      }
+      return run(action);
+    };
+  const { executionExecutor } = offered.binding;
+  return {
+    tools: offered.tools.map((tool) => {
+      if (tool.type === "shell") return { ...tool, execute: askingShell(tool.execute) };
+      return "execute" in tool ? ({ ...tool, execute: asking(tool.execute as (...args: unknown[]) => Promise<unknown>) } as LlmTool) : tool;
+    }),
+    binding: executionExecutor
+      ? { ...offered.binding, executionExecutor: asking(executionExecutor) }
+      : offered.binding,
+  };
 }
 
 /**
@@ -1751,11 +1806,15 @@ export async function runAssistantTurn(
     conversationOnlyNotice,
   };
 
+  const offered = { tools, binding: chatExecutionObserver.binding };
+  const asking = args.mayGoOn ? askBeforeTools(args.mayGoOn, stopSignal, offered) : offered;
+
   try {
+    await args.mayGoOn?.();
     await stream({
       provider: adapter.provider,
       actorContext,
-      ...chatExecutionObserver.binding,
+      ...asking.binding,
       // An explicit `model` pref overrides the connection default; absent, the
       // field is omitted so the call is byte-identical to the legacy chat.
       ...(modelPrefs.model ? { model: modelPrefs.model } : {}),
@@ -1774,7 +1833,7 @@ export async function runAssistantTurn(
           ? { attachments: m.attachments }
           : {}),
       })),
-      tools,
+      tools: asking.tools,
       // Per-message attachments flow through `messages[].attachments`;
       // stream resolves each user turn independently. Only the
       // resolver ports cross here.
@@ -1795,8 +1854,8 @@ export async function runAssistantTurn(
         ? { capabilityRequired: selfMcpCapabilityRequired }
         : {}),
       maxSteps: runtimeConfig.maxToolRounds,
-      // Abort on the 120s ceiling OR the caller's signal (client disconnect,
-      // #503) OR a person's Stop (cinatra#7836) OR the no-progress guard
+      // Abort on the 120s ceiling OR the caller's signal OR `stopSignal` (a
+      // person's Stop, or the page went away) OR the no-progress guard
       // (cinatra#2580) so a torn-down, stopped or stalled turn stops LLM/MCP
       // work promptly. The guard's controller never
       // aborts on a progressing turn, so the composed signal behaves exactly as
