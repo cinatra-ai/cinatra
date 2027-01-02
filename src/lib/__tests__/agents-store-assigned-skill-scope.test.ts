@@ -71,6 +71,10 @@ vi.mock("@cinatra-ai/agents/agent-runtime-mount", () => ({
   resolveDevExtensionSourceRoot: vi.fn(() => "/nonexistent-install-dir"),
 }));
 
+vi.mock("@cinatra-ai/skills/run-skill", () => ({
+  missingRunSkillIds: vi.fn(async () => new Set<string>()),
+}));
+
 vi.mock("@/lib/instance-identity-store", () => ({
   readInstanceIdentity: vi.fn(() => null),
 }));
@@ -112,6 +116,7 @@ vi.mock("@cinatra-ai/skills", async () => {
 });
 
 import { getAssignedSkillIdsForAgent } from "../agents-store";
+import { missingRunSkillIds } from "@cinatra-ai/skills/run-skill";
 import { resolveAgentRuntimeMountDir } from "@cinatra-ai/agents/agent-runtime-mount";
 import { readInstalledAgentTemplates } from "@cinatra-ai/agents/store";
 import {
@@ -284,6 +289,27 @@ describe("an unreadable folder in the agent mount", () => {
     expect(outcome).toContain("the installed agents could not be read");
     vi.mocked(readInstalledAgentTemplates).mockResolvedValueOnce([{ packageName: full }] as never);
     expect(await getAssignedSkillIdsForAgent(short, WIDE_ACTOR, scope)).toEqual(["own"]);
+  });
+});
+
+describe("a skill that is not installed for the run's organization", () => {
+  const scope = { snapshot: snapshot({}), durableOrgId: "org-1" };
+  beforeEach(() => {
+    vi.mocked(readSystemGlobalSkillIdsForAgent).mockReturnValueOnce(["sk-system"]);
+    vi.mocked(missingRunSkillIds).mockResolvedValue(new Set(["sk-system"]));
+  });
+  afterEach(() => {
+    vi.mocked(missingRunSkillIds).mockResolvedValue(new Set());
+  });
+
+  // red-first-pin: is left out of the list of a run without a choice
+  it("is left out of the list of a run without a choice", async () => {
+    expect(await getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope)).toEqual([]);
+  });
+
+  it("stays in the check of a recorded choice, so the read of the skill names it", async () => {
+    expect(await getAssignedSkillIdsForAgent(AGENT, WIDE_ACTOR, scope, { failOnReadError: true }))
+      .toEqual(["sk-system"]);
   });
 });
 

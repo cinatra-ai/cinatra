@@ -431,9 +431,14 @@ describe("an assigned skill REACHES THE MODEL on all three run shapes (AC 1)", (
     expect(runSkill?.runSkillEntry, "the run-skill module").toBeTypeOf("function");
     readAgentRunByTokenHashMock.mockResolvedValue(PROBE);
     readAgentRunByIdMock.mockResolvedValue(VERIFIED_RUN);
-    resolveAssignedSkillsActorForRunMock.mockResolvedValue(SCOPED_ACTOR);
+    buildActorContextFromRunMock.mockResolvedValue(SCOPED_ACTOR);
     const id = kind === "assigned" ? ASSIGNED : AUTO_ONLY;
     if (kind === "selected") {
+      // A chosen skill is checked against the skills of the run's own agent:
+      // this one is an automatic match of it.
+      matchRows = [{ skillId: id, matched: true, status: "ok" }];
+      readAgentRunByIdMock.mockResolvedValue({ ...VERIFIED_RUN, templateId: "template-1" });
+      readAgentTemplateByIdMock.mockResolvedValue({ packageName: AGENT_PKG });
       readRunSelectedSkillRevisionsMock.mockReturnValue([{
         runId: VERIFIED_RUN.id, skillId: id, skillRevisionId: "rev", selectionSource: SELECTION_SOURCES.userForced,
       }]);

@@ -1053,7 +1053,9 @@ export async function getAssignedSkillIdsForAgent(
     skills: Array<{ id: string; packageId?: string }> = [],
   ) {
     const visible = filterToRuntimeDeliverableSkillIds(ids, onUnread);
-    if (!runScope && options.runOrgId === undefined) return visible;
+    // The check of a recorded choice keeps a skill that is not installed, so a
+    // chosen one stops the step by name at its read instead of being left out.
+    if (options.failOnReadError || (!runScope && options.runOrgId === undefined)) return visible;
     const orgId = runScope
       ? runScope.durableOrgId === undefined ? scopeChain.snapshot.orgId || null : runScope.durableOrgId
       : options.runOrgId ?? null;
