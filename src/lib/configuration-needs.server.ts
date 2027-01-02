@@ -192,7 +192,7 @@ async function resolveConfigurationNeedsBatch(
     : undefined;
   const check = async (packageId: string): Promise<ConnectorReadiness> => {
     if (statuses?.get(packageId) === "archived") return { connected: false };
-    if (listed.get(packageId)) return probeOnce(cache, packageId, { userId: ctx.userId });
+    if (listed.get(packageId)) return probeOnce(cache, packageId, { userId: ctx.userId, organizationId: ctx.organizationId });
     const { isConnectorInstalledForOrganization } = await import("@/lib/extension-install-resolution");
     return { connected: await isConnectorInstalledForOrganization(packageId, ctx.actor!) };
   };

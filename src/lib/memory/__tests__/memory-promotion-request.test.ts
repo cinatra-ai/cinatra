@@ -107,6 +107,17 @@ describe("the actor-gated read", () => {
   });
 });
 
+describe("the place of a run (cinatra#7659)", () => {
+  it("a run asks only for a row inside its own place, not for one it may merely read", async () => {
+    const asRun = { ...actor, oboCeiling: [{ tier: "team", id: "team-1" }, { tier: "organization", id: "org-1" }] };
+    mocks.getObjectById.mockReturnValue({ ...ROW, ownerLevel: "organization", ownerId: "org-1", visibility: "organization" });
+    expect(await call({ actor: asRun })).toEqual(NOT_FOUND);
+    expect(mocks.createMemoryRowPromotionRequest).not.toHaveBeenCalled();
+    mocks.getObjectById.mockReturnValue({ ...ROW, ownerLevel: "team", ownerId: "team-1", visibility: "team" });
+    expect(await call({ actor: asRun })).toMatchObject({ ok: true });
+  });
+});
+
 describe("attribution", () => {
   it("refuses a request attributed to someone other than the acting principal", async () => {
     const res = await call({ requestedBy: "u-someone-else" });

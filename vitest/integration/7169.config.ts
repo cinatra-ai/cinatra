@@ -41,6 +41,8 @@ export default defineConfig({
       "src/lib/__tests__/connection-left-registration.integration.test.ts",
       // A connector asks whether the current call may use a connection it knows by its id.
       "src/lib/__tests__/connection-use-of-connector.integration.test.ts",
+      // cinatra#7174: the saved connections of a connector, in two organizations.
+      "src/lib/__tests__/connector-server.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {

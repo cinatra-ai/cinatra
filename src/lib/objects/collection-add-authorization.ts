@@ -7,7 +7,10 @@
  *
  *   1. actor-may-see(R)          — the acting principal can already open the
  *                                  row (the SAME visibility the read filter
- *                                  compiles: `actorMaySeeRow`).
+ *                                  compiles: `actorMaySeeRow`). For a run the
+ *                                  row must also lie inside its own place
+ *                                  (`rowWithinRunPlace`), because a run reads
+ *                                  more than it may hand over.
  *   2. actor-may-write-scope     — the acting principal may write the scope's
  *                                  collection surface. This is the CONSUMER's
  *                                  authorization (the junction/collection
@@ -42,6 +45,7 @@
 import type { ActorContext } from "@/lib/authz/actor-context";
 import {
   actorMaySeeRow,
+  rowWithinRunPlace,
   scopeMaySeeRow,
   type CollectionScope,
   type OwnershipEvalRow,
@@ -187,7 +191,8 @@ export function authorizeCollectionAdd(
   const { actor, scope, row, actorMayWriteScope } = input;
 
   // 1. actor-may-see — never act on (or reveal) a row the actor cannot open.
-  if (!actorMaySeeRow(actor, row)) {
+  //    A run adds only rows inside its own place, not everything it may read.
+  if (!actorMaySeeRow(actor, row) || !rowWithinRunPlace(actor, row)) {
     return { ok: false, reason: "actor_cannot_see_row", promotion: null };
   }
 

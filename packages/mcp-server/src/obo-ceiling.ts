@@ -40,6 +40,8 @@ export type OboCeiling = {
    * The wider owners this one was narrowed from, when one run started another
    * (`composeOboCeilingChain` writes them). They give no reach of their own: what
    * a run may touch is decided by the element itself (`resourceWithinCeiling`).
+   * The reading rule (`resourceReadableInCeiling`, src/lib/derived-store-ownership.ts)
+   * asks them before it opens anything beyond the element.
    */
   within?: OboCeiling[];
 };
@@ -407,10 +409,11 @@ export function oboCeilingAsSet(chain: OboCeilingChain | null | undefined): stri
 //
 // OWNER-AXIS CONTAINMENT CONTRACT (#1884 C4).  `user | team | workspace` are NOT
 // independent axes — they are TIERS of the ONE owner slot: a resource row carries
-// exactly one `(owner_level, owner_id)` pair, evaluated by `resourceWithinCeiling`
-// / `buildCeilingClause` as an EXACT tuple. So a composed chain carrying two
-// DISTINCT owner tiers (e.g. a team-anchored parent's `team T` folded onto a
-// user-anchored child's `user U`) can be satisfied by NO single-owner row — the
+// exactly one `(owner_level, owner_id)` pair, which `resourceWithinCeiling`
+// evaluates as an EXACT tuple. So, where that strict rule decides, a composed
+// chain carrying two DISTINCT owner tiers (e.g. a team-anchored parent's `team T`
+// folded onto a user-anchored child's `user U`) can be satisfied by NO
+// single-owner row — the
 // mixed-axis gap this slice closes. The owner axis is a VISIBILITY LATTICE
 // (private `user` ⊂ `team` ⊂ `workspace` public — the #1785/core__0033 canonical
 // visibility order); the intersection of two owner ceilings on that lattice is

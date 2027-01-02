@@ -21,66 +21,40 @@
 // key.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { answerForConnectorServers, connectionForCall, savedEarlier } from "./helpers/connector-servers-in-memory";
 
 vi.mock("server-only", () => ({}));
 
 const SECRET = "sk-twenty-synthetic-test-key";
+const PACKAGE = "@unit/connector";
 const INSTANCE = "http://localhost:3300";
-/** The id of one owner at one address (cinatra#7169). */
-const NEW_ID = expect.stringMatching(/^twenty-workspace-[0-9a-f]{16}$/);
+const NEW_ID = expect.stringMatching(/^external-mcp-[0-9a-f-]{36}$/);
 const EARLIER_ID = "twenty-workspace-earlier";
 const OWNER = { userId: "admin-1", organizationId: "org-1" };
 const OWNER_RECORD = { ownerUserId: OWNER.userId, organizationId: OWNER.organizationId };
 
 // ---- the external_mcp_servers table, in memory ------------------------------
-const table: {
-  row: Record<string, unknown> | null;
-  failInsert: boolean;
-  dropInsert: boolean;
-  failSelect: boolean;
-  failSelectAfterInsert: boolean;
-  inserted: boolean;
-} = {
-  row: null,
-  failSelect: false,
-  failSelectAfterInsert: false,
-  inserted: false,
-  failInsert: false,
-  dropInsert: false,
-};
-const runPostgresQueriesSync = vi.fn((arg: { queries: { text: string; values?: unknown[] }[] }) => {
-  const query = arg.queries[0];
-  const text = query?.text ?? "";
-  if (/^\s*SELECT/i.test(text)) {
-    if (table.failSelect) throw new Error(`select failed ${SECRET}`);
-    if (table.failSelectAfterInsert && table.inserted) throw new Error(`select failed ${SECRET}`);
-    return [{ rows: table.row ? [table.row] : [], rowCount: table.row ? 1 : 0 }];
-  }
-  if (/INSERT INTO .*external_mcp_servers/i.test(text)) {
-    if (table.failInsert) throw new Error(`insert failed ${SECRET}`);
-    if (table.dropInsert) return [{ rows: [], rowCount: 1 }];
-    table.inserted = true;
-    const v = query?.values ?? [];
-    table.row = {
-      id: v[0],
-      label: v[1],
-      server_url: v[2],
-      nango_connection_id: v[3],
-      scope: v[4],
-      org_id: v[5],
-      user_id: v[6],
-      enabled: v[7],
-      allowed_tools: v[8],
-      allowed_catalog_tools: v[9],
-      transport: v[10],
-      created_at: "2026-11-03",
-      updated_at: "2026-11-03",
-    };
-  }
-  return [{ rows: [], rowCount: 1 }];
-});
+const faults = { transaction: false, dropInsert: false, readAfterSave: false, gate: false };
+const state = vi.hoisted(() => ({
+  servers: new Map<string, Record<string, unknown>>(),
+  identities: [] as import("./helpers/connector-servers-in-memory").ConnectorServersInMemory["identities"],
+  grants: new Set<string>(),
+}));
+const savedConnection = () => [...state.servers.values()][0]?.nango_connection_id;
+const runPostgresQueriesAsync = vi.fn(
+  async (input: { transaction?: boolean; queries: { text: string; values?: unknown[] }[] }) => {
+    if (input.transaction && faults.transaction) throw new Error(`insert failed ${SECRET}`);
+    if (!input.transaction && faults.readAfterSave && state.servers.size > 0) throw new Error(`select failed ${SECRET}`);
+    const answers = input.queries.map((query) => answerForConnectorServers(state, query));
+    if (input.transaction && faults.dropInsert) state.servers.clear();
+    return answers;
+  },
+);
+vi.mock("@/lib/postgres-async", () => ({
+  runPostgresQueriesAsync: (input: never) => runPostgresQueriesAsync(input),
+}));
 vi.mock("@/lib/postgres-sync", () => ({
-  runPostgresQueriesSync: (...a: unknown[]) => runPostgresQueriesSync(...(a as [never])),
+  runPostgresQueriesSync: () => [{ rows: [], rowCount: 0 }],
 }));
 vi.mock("@/lib/database", () => ({
   getPostgresConnectionString: () => "postgres://test",
@@ -102,51 +76,29 @@ vi.mock("@/lib/nango-system", () => ({
   ensureNangoIntegration: (...a: unknown[]) => ensureNangoIntegration(...(a as [])),
   importNangoConnection: (...a: unknown[]) => importNangoConnection(...(a as [])),
   getNangoCredentials: (...a: unknown[]) => getNangoCredentials(...(a as [])),
-  deleteNangoConnection: (...a: unknown[]) => deleteNangoConnection(...(a as [])),
+  deleteNangoConnectionStrict: (...a: unknown[]) => deleteNangoConnection(...(a as [])),
 }));
 
-// ---- the identity store, the identity seam and the use gate -----------------
-const identities = new Map<string, { id: string; ownerUserId: string; organizationId: string | null }>();
-const grants = new Set<string>();
-const seam = { fail: false };
-const gate = { throwOther: false };
-const store = { readThrowsOnce: false, softDeleteThrows: false, softDeleted: [] as string[] };
-vi.mock("@cinatra-ai/extensions/connection-identity-store", () => ({
-  readNangoConnectionByNaturalKey: async (_key: string, connectionId: string) => {
-    if (store.readThrowsOnce) {
-      store.readThrowsOnce = false;
-      throw new Error(`identity store unavailable ${SECRET}`);
-    }
-    return identities.get(connectionId) ?? null;
-  },
-  softDeleteNangoConnection: async (id: string) => {
-    store.softDeleted.push(id);
-    if (store.softDeleteThrows) throw new Error(`soft delete failed ${SECRET}`);
-  },
-}));
-vi.mock("@/lib/connection-identity-seam", () => ({
-  registerSavedConnectionIdentity: async (input: {
-    connectionId: string;
-    ownerUserId: string;
-    organizationId: string | null;
-    seed: string;
-  }) => {
-    if (seam.fail) throw new Error(`identity seed failed ${SECRET}`);
-    const id = `ident-${input.connectionId}`;
-    identities.set(input.connectionId, { id, ownerUserId: input.ownerUserId, organizationId: input.organizationId });
-    if (input.seed === "workspace") grants.add(id);
-  },
-}));
+// ---- the identity seam and the use gate --------------------------------------
+vi.mock("@/lib/connection-identity-seam", () => ({ SHARED_CONNECTION_SEED: {} }));
 vi.mock("@/lib/connection-use-gate", () => {
   class ConnectionUseDeniedError extends Error {}
   return {
     ConnectionUseDeniedError,
-    enforceConnectionUse: async (input: { identity: { id: string } }) => {
-      if (gate.throwOther) throw new Error(`gate store unavailable ${SECRET}`);
-      if (!grants.has(input.identity.id)) throw new ConnectionUseDeniedError("denied");
-    },
+    EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL: "@unit/external-mcp",
+    selectConnectionForCall: async (packageName: string, call: never) => connectionForCall(state, packageName, call),
   };
 });
+vi.mock("@/lib/external-mcp-server-use", () => ({
+  decideExternalMcpServerUse: async (id: string) => {
+    if (faults.gate) throw new Error(`gate store unavailable ${SECRET}`);
+    const connectionId = state.servers.get(id)?.nango_connection_id;
+    return {
+      server: { nangoConnectionId: connectionId },
+      readKey: async () => ((await (getNangoCredentials as (id: unknown) => Promise<unknown>)(connectionId)) as { apiKey: string } | null)?.apiKey ?? null,
+    };
+  },
+}));
 vi.mock("@/lib/authz/actor-context", () => ({ POLICY_VERSION: "test" }));
 
 // ---- Twenty's REST probe -----------------------------------------------------
@@ -155,15 +107,9 @@ const twenty = { status: 200 };
 type Registry = typeof import("@/lib/external-mcp-registry");
 const CACHE_KEY = "__cinatraExternalMcpServerCache";
 
-/** The Twenty registration of an earlier save, and the owner of its connection. */
-function connectedBefore(serverUrl: string, ownerUserId: string, organizationId: string | null) {
-  table.row = {
-    id: "twenty-workspace", label: "Twenty CRM", server_url: serverUrl, nango_connection_id: EARLIER_ID,
-    scope: "workspace", org_id: null, user_id: null, enabled: true, allowed_tools: null,
-    allowed_catalog_tools: ["find_companies"], transport: "unknown", created_at: "2026-11-03", updated_at: "2026-11-03",
-  };
-  identities.set(EARLIER_ID, { id: "ident-earlier", ownerUserId, organizationId });
-}
+/** The connection that an earlier save made. */
+const connectedBefore = (serverUrl: string, userId: string, organizationId: string) =>
+  savedEarlier(state, { packageName: PACKAGE, userId, organizationId, connectionId: EARLIER_ID, serverUrl });
 
 /** A fresh module instance of the registry (another module instance in the same process). */
 async function freshInstance(): Promise<Registry> {
@@ -179,19 +125,10 @@ function loggedLines(): string[] {
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  table.row = null;
-  table.failInsert = false;
-  table.dropInsert = false;
-  table.failSelect = false;
-  table.failSelectAfterInsert = false;
-  table.inserted = false;
-  gate.throwOther = false;
-  store.readThrowsOnce = false;
-  store.softDeleteThrows = false;
-  store.softDeleted = [];
-  identities.clear();
-  grants.clear();
-  seam.fail = false;
+  Object.assign(faults, { transaction: false, dropInsert: false, readAfterSave: false, gate: false });
+  state.servers.clear();
+  state.identities.length = 0;
+  state.grants.clear();
   twenty.status = 200;
   isNangoConfigured.mockImplementation(() => true);
   getNangoCredentials.mockImplementation(async () => ({ apiKey: SECRET }));
@@ -239,18 +176,12 @@ describe("the dev owner holder is one per process (cinatra#4112)", () => {
 
     // Another binder's publication would hand the hook this instance's attach.
     const other = await freshInstance();
-    const result = await other.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    const result = await other.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
 
     expect(result).toEqual({ resolved: true, connectionId: NEW_ID });
     expect(importNangoConnection).toHaveBeenCalledTimes(1);
-    expect(table.row?.nango_connection_id).toEqual(NEW_ID);
-    const saved = String(table.row?.nango_connection_id);
-    expect(result.connectionId).toBe(saved);
-    expect(identities.get(saved)).toEqual({
-      id: `ident-${saved}`,
-      ownerUserId: OWNER.userId,
-      organizationId: OWNER.organizationId,
-    });
+    expect(result.connectionId).toBe(savedConnection());
+    expect(state.identities).toEqual([expect.objectContaining({ ...OWNER_RECORD, connectionId: savedConnection() })]);
     expect(loggedLines().filter((l) => l.startsWith("[dev-attach:twenty]"))).toEqual([]);
   });
 
@@ -263,7 +194,7 @@ describe("the dev owner holder is one per process (cinatra#4112)", () => {
     // With the owner read, the hand-over goes on to the row (none here): not "no-owner".
     const checkKey = vi.fn(async () => "ok" as const);
     const outcome = await other.devReownRefusedFixtureConnection({
-      serverId: "twenty-workspace",
+      packageName: PACKAGE,
       refusedFixtureUserId: "fixture-1",
       checkKey,
     });
@@ -275,7 +206,7 @@ describe("the dev owner holder is one per process (cinatra#4112)", () => {
     expect(other.getDevInstallConnectionOwner()).toBeNull();
     expect(
       await other.devReownRefusedFixtureConnection({
-        serverId: "twenty-workspace",
+        packageName: PACKAGE,
         refusedFixtureUserId: "fixture-1",
         checkKey,
       }),
@@ -288,7 +219,7 @@ describe("an attach that does not resolve names its step with one fixed word (ci
     const reg = await freshInstance();
     reg.setDevActorForExternalMcp(OWNER);
     setup();
-    return reg.devAttachTwentyBearerFromMintedKey({ instanceUrl, apiKey: SECRET });
+    return reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl, apiKey: SECRET });
   }
 
   function expectOneLine(word: string) {
@@ -302,7 +233,7 @@ describe("an attach that does not resolve names its step with one fixed word (ci
 
   it("no-owner: no pushed owner, nothing is saved", async () => {
     const reg = await freshInstance();
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "no-owner" });
     expect(isNangoConfigured).not.toHaveBeenCalled();
     expectOneLine("no-owner");
@@ -311,7 +242,7 @@ describe("an attach that does not resolve names its step with one fixed word (ci
   it("no-owner: a pushed owner without an organisation", async () => {
     const reg = await freshInstance();
     reg.setDevActorForExternalMcp({ userId: "admin-1", organizationId: "" });
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "no-owner" });
     expectOneLine("no-owner");
   });
@@ -319,7 +250,7 @@ describe("an attach that does not resolve names its step with one fixed word (ci
   it("key: a blank key stops the save at its first step", async () => {
     const reg = await freshInstance();
     reg.setDevActorForExternalMcp(OWNER);
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: "   " });
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: "   " });
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "key" });
     expect(isNangoConfigured).not.toHaveBeenCalled();
     expectOneLine("key");
@@ -354,24 +285,6 @@ describe("an attach that does not resolve names its step with one fixed word (ci
     expectOneLine("probe-unreachable");
   });
 
-  it("foreign-owner: the connection belongs to another owner", async () => {
-    const result = await attachWith(() => {
-      connectedBefore(`${INSTANCE}/mcp`, "someone-else", "org-1");
-    });
-    expect(result).toEqual({ resolved: false, connectionId: null, failure: "foreign-owner" });
-    expect(importNangoConnection).not.toHaveBeenCalled();
-    expectOneLine("foreign-owner");
-  });
-
-  it("row-read: the read of the prior row throws, before any import", async () => {
-    const result = await attachWith(() => {
-      table.failSelect = true;
-    });
-    expect(result).toEqual({ resolved: false, connectionId: null, failure: "row-read" });
-    expect(importNangoConnection).not.toHaveBeenCalled();
-    expectOneLine("row-read");
-  });
-
   it("nango-import: the import throws, and its message is not logged", async () => {
     const result = await attachWith(() =>
       importNangoConnection.mockImplementation(async () => {
@@ -385,44 +298,35 @@ describe("an attach that does not resolve names its step with one fixed word (ci
   it("readback: the stored key reads back different", async () => {
     const result = await attachWith(() => getNangoCredentials.mockImplementation(async () => ({ apiKey: "other" })));
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "readback" });
-    expect(table.row).toBeNull();
+    expect(state.servers.size).toBe(0);
     expectOneLine("readback");
   });
 
   it("row-upsert: the row write throws, and its message is not logged", async () => {
     const result = await attachWith(() => {
-      table.failInsert = true;
+      faults.transaction = true;
     });
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "row-upsert" });
     expect(importNangoConnection).toHaveBeenCalledTimes(1);
-    expect(identities.size).toBe(0);
+    expect(state.identities).toEqual([]);
     expectOneLine("row-upsert");
   });
 
   it("no-row: the save completed but the row reads back absent", async () => {
     const result = await attachWith(() => {
-      table.dropInsert = true;
+      faults.dropInsert = true;
     });
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "no-row" });
-    expect(identities.size).toBe(1);
+    expect(state.identities).toHaveLength(1);
     expectOneLine("no-row");
   });
 
   it("resolver-error: the gated resolver throws, and its message is not logged", async () => {
     const result = await attachWith(() => {
-      gate.throwOther = true;
+      faults.gate = true;
     });
     expect(result).toEqual({ resolved: false, connectionId: NEW_ID, failure: "resolver-error" });
     expectOneLine("resolver-error");
-  });
-
-  it("identity: the identity seed throws after the row upsert", async () => {
-    const result = await attachWith(() => {
-      seam.fail = true;
-    });
-    expect(result).toEqual({ resolved: false, connectionId: null, failure: "identity" });
-    expect(table.row?.nango_connection_id).toEqual(NEW_ID);
-    expectOneLine("identity");
   });
 
   it("resolver-null: the save completed but the gated resolver mints no bearer", async () => {
@@ -431,7 +335,7 @@ describe("an attach that does not resolve names its step with one fixed word (ci
     // The resolver's own credential read fails after the save's readback passed.
     let reads = 0;
     getNangoCredentials.mockImplementation(async () => (++reads === 1 ? { apiKey: SECRET } : null));
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
     expect(result).toEqual({ resolved: false, connectionId: NEW_ID, failure: "resolver-null" });
     expectOneLine("resolver-null");
   });
@@ -453,7 +357,7 @@ describe("the attach on the remaining branches of the save (cinatra#4112)", () =
     logSpy.mockImplementation(() => {
       throw new Error("log sink down");
     });
-    await expect(reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET })).resolves.toEqual({
+    await expect(reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET })).resolves.toEqual({
       resolved: false,
       connectionId: null,
       failure: "no-owner",
@@ -462,17 +366,17 @@ describe("the attach on the remaining branches of the save (cinatra#4112)", () =
 
   it("no-row: the read of the saved row throws after the save", async () => {
     const reg = await pushed();
-    table.failSelectAfterInsert = true;
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    faults.readAfterSave = true;
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "no-row" });
-    expect(table.row?.nango_connection_id).toEqual(NEW_ID);
+    expect(savedConnection()).toEqual(NEW_ID);
     expect(lastWord()).toEqual(["[dev-attach:twenty] not resolved: no-row"]);
   });
 
   it("key: a nullish key stops the save at its first step", async () => {
     for (const apiKey of [undefined, null]) {
       const reg = await pushed();
-      const result = await reg.devAttachTwentyBearerFromMintedKey({
+      const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, {
         instanceUrl: INSTANCE,
         apiKey: apiKey as unknown as string,
       });
@@ -483,7 +387,7 @@ describe("the attach on the remaining branches of the save (cinatra#4112)", () =
 
   it("no-owner: a pushed owner with an empty user id, nothing is saved", async () => {
     const reg = await pushed({ userId: "", organizationId: "org-1" });
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "no-owner" });
     expect(isNangoConfigured).not.toHaveBeenCalled();
   });
@@ -493,7 +397,7 @@ describe("the attach on the remaining branches of the save (cinatra#4112)", () =
     vi.stubGlobal("fetch", async () => {
       throw new TypeError("fetch failed");
     });
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "probe-unreachable" });
     expect(importNangoConnection).not.toHaveBeenCalled();
   });
@@ -510,7 +414,7 @@ describe("the attach on the remaining branches of the save (cinatra#4112)", () =
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       let settled = false;
-      const pending = reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+      const pending = reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
       void pending.then(() => {
         settled = true;
       });
@@ -523,22 +427,13 @@ describe("the attach on the remaining branches of the save (cinatra#4112)", () =
     }
   });
 
-  it("foreign-owner: the same user under another organisation", async () => {
+  it("the connection of another organization at the same address stays as it is", async () => {
     const reg = await pushed();
     connectedBefore(`${INSTANCE}/mcp`, OWNER.userId, "org-other");
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
-    expect(result).toEqual({ resolved: false, connectionId: null, failure: "foreign-owner" });
-    expect(importNangoConnection).not.toHaveBeenCalled();
-  });
-
-  it("foreign-owner: the owner of the connection at this address cannot be read", async () => {
-    const reg = await pushed();
-    connectedBefore(`${INSTANCE}/mcp`, "someone-else", "org-other");
-    store.readThrowsOnce = true;
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
-    expect(result).toEqual({ resolved: false, connectionId: null, failure: "foreign-owner" });
-    expect(importNangoConnection).not.toHaveBeenCalled();
-    expect(table.row?.nango_connection_id).toBe(EARLIER_ID);
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
+    expect(result).toEqual({ resolved: true, connectionId: NEW_ID });
+    expect(state.servers.get(`row-${EARLIER_ID}`)?.nango_connection_id).toBe(EARLIER_ID);
+    expect(deleteNangoConnection).not.toHaveBeenCalled();
   });
 
   it("nango-import: the integration setup rejects", async () => {
@@ -546,7 +441,7 @@ describe("the attach on the remaining branches of the save (cinatra#4112)", () =
     ensureNangoIntegration.mockImplementation(async () => {
       throw new Error(`integration failed ${SECRET}`);
     });
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "nango-import" });
     expect(importNangoConnection).not.toHaveBeenCalled();
     expect(loggedLines().some((l) => l.includes(SECRET))).toBe(false);
@@ -557,25 +452,24 @@ describe("the attach on the remaining branches of the save (cinatra#4112)", () =
     getNangoCredentials.mockImplementation(async () => {
       throw new Error(`readback failed ${SECRET}`);
     });
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
     expect(result).toEqual({ resolved: false, connectionId: null, failure: "readback" });
-    expect(table.row).toBeNull();
+    expect(state.servers.size).toBe(0);
     expect(loggedLines().some((l) => l.includes(SECRET))).toBe(false);
   });
 
-  it("both clean-up steps of a prior key fail and the attach still resolves", async () => {
+  it("the former key cannot be deleted and the attach still resolves", async () => {
     connectedBefore("https://old.example.com/mcp", OWNER.userId, OWNER.organizationId);
-    store.softDeleteThrows = true;
     deleteNangoConnection.mockImplementation(async () => {
       throw new Error(`delete failed ${SECRET}`);
     });
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const reg = await pushed();
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
     expect(result).toEqual({ resolved: true, connectionId: NEW_ID });
-    expect(store.softDeleted).toEqual(["ident-earlier"]);
-    expect(deleteNangoConnection).toHaveBeenCalledTimes(1);
-    expect(deleteNangoConnection.mock.calls[0]).toEqual([expect.any(String), EARLIER_ID]);
-    expect(loggedLines().some((l) => l.includes(SECRET))).toBe(false);
+    expect(deleteNangoConnection.mock.calls).toEqual([[expect.any(String), EARLIER_ID]]);
+    expect([...loggedLines(), ...errors.mock.calls.map(String)].some((l) => l.includes(SECRET))).toBe(false);
+    errors.mockRestore();
   });
 
   it("a writer that clears or replaces the holder during the save does not change the owner of that save", async () => {
@@ -585,8 +479,8 @@ describe("the attach on the remaining branches of the save (cinatra#4112)", () =
       otherInstance.setDevActorForExternalMcp(null);
       otherInstance.setDevActorForExternalMcp({ userId: "someone-else", organizationId: "org-other" });
     });
-    const result = await reg.devAttachTwentyBearerFromMintedKey({ instanceUrl: INSTANCE, apiKey: SECRET });
+    const result = await reg.devAttachTwentyBearerFromMintedKey(PACKAGE, { instanceUrl: INSTANCE, apiKey: SECRET });
     expect(result).toEqual({ resolved: true, connectionId: NEW_ID });
-    expect([...identities.values()]).toEqual([expect.objectContaining(OWNER_RECORD)]);
+    expect(state.identities).toEqual([expect.objectContaining(OWNER_RECORD)]);
   });
 });
