@@ -149,8 +149,9 @@ export async function renewAnswer(runId: string, { left, leaseMs = ANSWER_LEASE_
  * Close the answer of a run with the text it has. Without `content` the stored text stays.
  *
  * True: the row has this end. It may be given a second time, for a caller that lost the
- * first reply. False: there is nothing to close. The conversation was deleted, and its
- * answer with it, or the answer has another end already.
+ * first reply: the row keeps what it has, also a card that came into it meanwhile. False:
+ * there is nothing to close. The conversation was deleted, and its answer with it, or the
+ * answer has another end already.
  */
 export async function endAnswer({ runId, status, content }: {
   runId: string;
@@ -159,9 +160,11 @@ export async function endAnswer({ runId, status, content }: {
 }): Promise<boolean> {
   const [closed] = await run([
     {
-      // The reason tells this end from one that a claim wrote for it.
-      text: `UPDATE ${TURNS} SET status = $2, end_reason = $3, content = COALESCE($4::jsonb, content), lease_expires_at = NULL, updated_at = now()
-              WHERE run_id = $1 AND (status = 'running' OR (end_reason = $3 AND content IS NOT DISTINCT FROM COALESCE($4::jsonb, content)))`,
+      // The reason tells this end from one that a claim wrote for it. An ended row keeps its
+      // text: it has this one, and can have a card more.
+      text: `UPDATE ${TURNS} SET status = $2, end_reason = $3, lease_expires_at = NULL, updated_at = now(),
+                    content = CASE WHEN status = 'running' THEN COALESCE($4::jsonb, content) ELSE content END
+              WHERE run_id = $1 AND (status = 'running' OR (end_reason = $3 AND ($4::jsonb IS NULL OR content @> $4::jsonb)))`,
       values: [runId, status, status === "completed" ? "done" : "error", content === undefined ? null : JSON.stringify(content)],
     },
   ]);

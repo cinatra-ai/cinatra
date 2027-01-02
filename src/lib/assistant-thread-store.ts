@@ -1439,15 +1439,13 @@ export function findAssistantTurnForAgentRun(
  * a terminal status can no longer authorize a CMS write — even inside the
  * token's own 120 seconds.
  *
- * WHAT "ENDED" IS PRECISELY (codex round 0, MEDIUM 1). The revocation instant is
- * the terminal STATUS COMMIT, which `streamAgUiChatTurn` performs AFTER the
- * run's terminal frame has been published to the durable log — not at the frame
- * itself. So there is a short window in which a consumer has already seen
- * RUN_FINISHED and this predicate still says `active`. Nothing legitimate calls
- * in it (the producer awaits the provider stream, so the relay's last call has
- * settled before the frame exists), and it is stated here rather than papered
- * over because the alternative — writing the status before the frame — belongs
- * to the shared chat harness that also serves the cookie-session path.
+ * WHAT "ENDED" IS PRECISELY. The revocation instant is the terminal STATUS COMMIT,
+ * which the run of the answer performs (`assistant-runtime/answer-run.ts`). For a
+ * good end it comes BEFORE the frame in the log (cinatra#7964), so a consumer that
+ * has seen RUN_FINISHED finds `ended`. The frame of an error comes first, so there
+ * is a short window in which a consumer has seen RUN_ERROR and this predicate still
+ * says `active`. Nothing legitimate calls in it: the producer awaits the provider
+ * stream, so the relay's last call has settled before the frame exists.
  *
  * NEVER THROWS.
  */

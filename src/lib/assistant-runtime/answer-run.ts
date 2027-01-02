@@ -96,10 +96,15 @@ export const streamFailed = (threadId: string, runId: string): AgUiEvent => ({
  *  surfaces the failure instead of swallowing it. No reply in time is a failure too. */
 async function publishToRunLog(runId: string, event: AgUiEvent): Promise<void> {
   let stopClock = (): void => {};
-  const limit = new Promise<never>((_, reject) => {
-    stopClock = logTooLong(() => reject(new Error("The log of the run did not reply.")));
-  });
   const written = xaddRunEvent(runId, { channel: "ag-ui", ...(event as unknown as Record<string, unknown>) });
+  const limit = new Promise<never>((_, reject) => {
+    stopClock = logTooLong(() => {
+      // The log can still take it, after the end of this answer. Then it is told again how
+      // long to keep a log that this event may have begun.
+      written.then(() => expireRunStream(runId)).catch(() => {});
+      reject(new Error("The log of the run did not reply."));
+    });
+  });
   await Promise.race([written, limit]).finally(stopClock);
 }
 

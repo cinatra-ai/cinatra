@@ -244,13 +244,20 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     expect(await count(threadId)).toBe(1);
   });
 
-  /** Each end that is given, one after the other: what the caller hears, and the row after it. */
-  it.each<[string, string | null, End[], Array<[heard: boolean | string, row: string]>]>([
+  /** What another part of the application does with an ended answer. */
+  const CARD = `UPDATE ${TURNS} SET content = content || '{"dataParts":[{"data":1}]}' WHERE thread_id = $1`;
+  /** Each end that is given, one after the other: what the caller hears, and the row after it.
+   *  A text in between is a statement. */
+  it.each<[string, string | null, Array<End | string>, Array<[heard: boolean | string, row: string]>]>([
     ["one end", null, [DONE], [[true, "completed, done, All"]]],
     ["an end without a text", null, [NO_TEXT], [[true, "error, error, no text"]]],
     ["an end without a text, of an answer that has one", `UPDATE ${TURNS} SET content = '{"content":"Old"}' WHERE thread_id = $1`, [NO_TEXT], [[true, "error, error, Old"]]],
     ["the same end again, for a reply that was lost", null, [DONE, DONE, HALF],
       [[true, "completed, done, All"], [true, "completed, done, All"], [false, "completed, done, All"]]],
+    ["the same end again, after a card came into the answer", null, [DONE, CARD, DONE, HALF],
+      [[true, "completed, done, All"], ["UPDATE", "completed, done, All, a card"], [true, "completed, done, All, a card"], [false, "completed, done, All, a card"]]],
+    ["the same end without a text again, after a card", `UPDATE ${TURNS} SET content = '{"content":"Old"}' WHERE thread_id = $1`, [NO_TEXT, CARD, NO_TEXT],
+      [[true, "error, error, Old"], ["UPDATE", "error, error, Old, a card"], [true, "error, error, Old, a card"]]],
     ["another end after the first one", null, [HALF, DONE, { status: "error", content: text("More") }],
       [[true, "error, error, Half"], [false, "error, error, Half"], [false, "error, error, Half"]]],
     ["a text that Postgres refuses, and then the state alone", null, [REFUSED, NO_TEXT],
@@ -265,9 +272,10 @@ describe.skipIf(!RUN)("the running answer of a conversation", () => {
     const other = await row(otherRun);
     const found: Array<[boolean | string, string]> = [];
     for (const end of ends) {
-      const heard = await store.endAnswer({ runId, ...end }).catch((err: { code: string }) => err.code);
+      const heard = typeof end === "string" ? (await db.query(end, [threadId])).command
+        : await store.endAnswer({ runId, ...end }).catch((err: { code: string }) => err.code);
       const now = await row(runId);
-      found.push([heard, now ? `${now.status}, ${now.end_reason ?? "no reason"}, ${now.content?.content ?? "no text"}` : "no row"]);
+      found.push([heard, now ? `${now.status}, ${now.end_reason ?? "no reason"}, ${now.content?.content ?? "no text"}${now.content?.dataParts ? ", a card" : ""}` : "no row"]);
     }
     expect(found).toEqual(expected);
     expect(await row(otherRun)).toEqual(other);

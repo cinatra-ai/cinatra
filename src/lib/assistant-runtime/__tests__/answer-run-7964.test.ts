@@ -126,7 +126,12 @@ const CASES: Array<[name: string, steps: Array<[step: string, server: string, pa
   ["the log takes a word too late, and nothing happens twice", [
     ["asks", "log begin", "begin"], ["the log takes 12 s", "", ""], ["says A", "", ""], ["9 s", "", ""],
     ["1 s", "told to stop, row error A, expire", `${FAILED}, closed`],
-    ["2 s", "log (text", ""], ["is done", "", ""],
+    ["2 s", "log (text, expire", ""], ["is done", "", ""],
+  ]],
+  ["the log takes the first event too late: it is told again how long it is kept", [
+    ["the log takes 12 s", "", ""], ["asks", "", ""], ["9 s", "", ""],
+    ["1 s", "told to stop, row error, expire", `${FAILED}, closed`],
+    ["2 s", "log begin, expire", ""], ["is done", "", ""],
   ]],
   ["the log refuses the end of a text, before the word for a failure", [
     ["asks", "log begin", "begin"], ["says A", "log A", "A"], ["the log refuses", "", ""],
