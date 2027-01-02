@@ -460,6 +460,16 @@ export const RULE_DAYS = Object.freeze({
     "flow.run-id-not-supplied",
     "manifest.context-slot-fit",
   ],
+  "2027-01-02": [
+    "manifest.skill-head-invalid",
+    "manifest.skill-in-another-kind",
+    "manifest.skill-name-mismatch",
+    "manifest.skill-package-name",
+    "manifest.skill-reference-missing",
+    "manifest.skill-role-invalid",
+    "manifest.skill-too-large",
+    "manifest.skill-too-long",
+  ],
 });
 
 /** The rules for a submitted package; their names stand here, beside their day. */
@@ -468,6 +478,18 @@ export const SUBMISSION_RULES = Object.freeze({
   machineCode: "install.machine-code",
   secret: "secrets.key-in-package",
   imageOnlySetupPage: "connector.setup-page-only-in-image",
+});
+
+/** The rules of ./skill-packaging.mjs, which run at a submission: for a reason of the installation's verdict the rule that reports it. */
+export const SKILL_PACKAGING_RULES = Object.freeze({
+  "invalid-frontmatter": "manifest.skill-head-invalid",
+  "bundle-name-mismatch": "manifest.skill-name-mismatch",
+  "router-too-long": "manifest.skill-too-long",
+  "dangling-reference": "manifest.skill-reference-missing",
+  "bundle-oversize": "manifest.skill-too-large",
+  "package-name": "manifest.skill-package-name",
+  "invalid-skill-role": "manifest.skill-role-invalid",
+  "skill-md-in-non-skill-package": "manifest.skill-in-another-kind",
 });
 
 // ---------------------------------------------------------------------------
@@ -2863,7 +2885,7 @@ export function connectorSkillFindings(pkg, files) {
       return !(parts.length === 3 && parts[0] === "skills" && declared.includes(parts[1]));
     })
     .sort()
-    .map((rel) => finding(MORE_ROLE_RULES.connectorSkill, rel, `this connector ships the skill ${rel}, which its manifest does not declare. A skill of a connector stands at skills/<name>/SKILL.md, and a value of cinatra.capabilities is that <name>.`));
+    .map((rel) => finding(MORE_ROLE_RULES.connectorSkill, rel, `this connector ships the skill ${rel}, which its manifest does not declare. An installation refuses a SKILL.md in a connector: publish the skill as an extension of kind skill of its own.`));
 }
 
 // ---------------------------------------------------------------------------

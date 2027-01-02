@@ -114,10 +114,8 @@ row("connector-settings-owner-advisory", "connector-connection-fields", owner, "
 same("webhooks-shape", (v) => make("connector", { webhooks: { hooks: [{ id: "new-post", handler: v, factory: "create" }] } }),
   "post", /handler paths like (\S+) and/);
 
-const skillFile = (v) => make("connector", { capabilities: { tool: "read" } }, { [v.replace("<name>", "read")]: "Read" });
-rows.push(["connector.undeclared-skill", "connector.undeclared-skill", skillFile, "skill/<name>/SKILL.md", /skill at (\S+) and/]);
-rows.push(["connector.undeclared-skill", "connector.undeclared-skill",
-  (v) => make("connector", { [v]: { tool: "read" } }, { "skills/read/SKILL.md": "Read" }), "skills", /the cinatra\.(\w+) object\.$/]);
+const skillOf = (kind) => make("connector", { kind }, { "skills/read/SKILL.md": "Read" });
+rows.push(["connector.undeclared-skill", "connector.undeclared-skill", skillOf, "connector", /an extension of kind (\w+) of its own\.$/]);
 
 const input = (v) => make("agent", {}, { [oas]: { ...FLOW, input: v } });
 rows.push(["flow.environment-placeholder", "flow.environment-placeholder", input, "{{BASE_URL}}", /^Keep only (\{\{\w+\}\}) as/]);
