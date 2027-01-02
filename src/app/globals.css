@@ -1011,8 +1011,8 @@ textarea:focus::placeholder {
 [data-slot="alert-dialog-content"]:is([class~="top-1/2"], [class~="top-[50%]"]) {
   top: calc(50% + var(--app-header-edge) / 2);
 }
-[data-slot="dialog-content"]:is([class~="top-1/2"], [class~="top-[50%]"]):not([class*="max-h-"], [class~="p-0"]:not([class~="overflow-hidden"])),
-[data-slot="alert-dialog-content"]:is([class~="top-1/2"], [class~="top-[50%]"]):not([class*="max-h-"], [class~="p-0"]:not([class~="overflow-hidden"])) {
+[data-slot="dialog-content"]:is([class~="top-1/2"], [class~="top-[50%]"]):not([class^="max-h-"], [class*=" max-h-"], [class~="p-0"]:not([class~="overflow-hidden"])),
+[data-slot="alert-dialog-content"]:is([class~="top-1/2"], [class~="top-[50%]"]):not([class^="max-h-"], [class*=" max-h-"], [class~="p-0"]:not([class~="overflow-hidden"])) {
   max-height: calc(100% - var(--app-header-edge) - 2rem);
   overflow-y: auto;
 }

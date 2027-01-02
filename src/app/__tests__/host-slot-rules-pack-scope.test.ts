@@ -117,8 +117,19 @@ const DIALOG_COMMAND = '[data-slot="dialog-content"][class~="top-1/3"]';
  * ring at its edge stays whole. One that clips by itself loses nothing.
  */
 const DIALOGS_LIMITED = parts(DIALOGS_CENTRED)
-  .map((part) => `${part}:not([class*="max-h-"], [class~="p-0"]:not([class~="overflow-hidden"]))`)
+  .map((part) => `${part}:not([class^="max-h-"], [class*=" max-h-"], [class~="p-0"]:not([class~="overflow-hidden"]))`)
   .join(", ");
+
+/** The rules of the host for these dialogs: each selector list with its one allowed body. */
+const DIALOG_RULES: [string, string][] = [
+  [DIALOGS, "left: calc(50% + var(--app-sidebar-edge, 0px) / 2); transition: left 200ms linear, width 200ms linear; overflow-wrap: break-word;"],
+  [DIALOGS_CENTRED, "top: calc(50% + var(--app-header-edge) / 2);"],
+  [
+    DIALOG_COMMAND,
+    "top: max(100% / 3, var(--app-header-edge) + 1rem); max-height: calc(100% - max(100% / 3, var(--app-header-edge) + 1rem) - 1rem); overflow-y: auto;",
+  ],
+  [DIALOGS_LIMITED, "max-height: calc(100% - var(--app-header-edge) - 2rem); overflow-y: auto;"],
+];
 
 /**
  * What the host stylesheet gives the ground in one state of the window and the
@@ -158,26 +169,35 @@ const PLACED = "a.cinatra-forgot-password-link";
 
 const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
 
-/** Each rule outside a cascade layer and outside an at-rule: its selector list. */
-function unlayeredSelectors(css: string): string[] {
+/** Each rule outside a cascade layer and outside an at-rule: its selector list and its body. */
+function unlayeredRules(css: string): { selector: string; body: string }[] {
   const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  const found: string[] = [];
+  const found: { selector: string; body: string }[] = [];
+  let open = 0;
   let depth = 0;
   let start = 0;
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
     if (c === "{") {
-      if (depth === 0) found.push(text.slice(start, i).trim().replace(/\s+/g, " "));
+      if (depth === 0) {
+        found.push({ selector: text.slice(start, i).trim().replace(/\s+/g, " "), body: "" });
+        open = i + 1;
+      }
       depth += 1;
     } else if (c === "}") {
       depth -= 1;
-      if (depth === 0) start = i + 1;
+      if (depth === 0) {
+        found[found.length - 1].body = text.slice(open, i).trim().replace(/\s+/g, " ");
+        start = i + 1;
+      }
     } else if (c === ";" && depth === 0) {
       start = i + 1;
     }
   }
-  return found.filter((selector) => selector !== "" && !selector.startsWith("@"));
+  return found.filter(({ selector }) => selector !== "" && !selector.startsWith("@"));
 }
+
+const unlayeredSelectors = (css: string) => unlayeredRules(css).map(({ selector }) => selector);
 
 /** The parts of a selector list: split at the commas outside every bracket. */
 function parts(selector: string): string[] {
@@ -227,24 +247,31 @@ describe("a host rule outside a layer on a component slot", () => {
   const owners = slotOwners();
   const stock = JSON.parse(read(STOCK)) as { components: Record<string, { state: string }> };
 
-  const unscoped = new Map<string, string[]>();
-  for (const selector of unlayeredSelectors(read(HOST))) {
-    for (const part of parts(selector)) {
-      if (part.includes('[data-theme="retro"]')) continue;
-      if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
-      if (part === BANNER || part === HEADER_EDGE) continue;
-      if (part.includes(PLACED)) continue;
-      if (part === DIALOG_COMMAND || parts(DIALOGS_CENTRED).includes(part) || parts(DIALOGS_LIMITED).includes(part)) continue;
-      if (LAYERS.includes(part) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
-      for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
-        // A ui file that the registry does not hold is a Cinatra file in
-        // each pack: no stock component stands behind its slots.
-        const owner = owners.get(slot[1]);
-        if (!owner || !(owner in stock.components)) continue;
-        unscoped.set(slot[1], [...(unscoped.get(slot[1]) ?? []), part]);
+  /** The slots that a stylesheet draws in each pack, with the selectors that do it. */
+  function unscopedSlots(css: string): Map<string, string[]> {
+    const unscoped = new Map<string, string[]>();
+    for (const { selector, body } of unlayeredRules(css)) {
+      // A dialog rule is left out with its allowed body only, never by its selector.
+      if (DIALOG_RULES.some((rule) => rule[0] === selector && rule[1] === body)) continue;
+      for (const part of parts(selector)) {
+        if (part.includes('[data-theme="retro"]')) continue;
+        if (REGIONS.some((region) => part.startsWith(`${region} `) || part.startsWith(`${region}\n`))) continue;
+        if (part === BANNER || part === HEADER_EDGE) continue;
+        if (part.includes(PLACED)) continue;
+        if ((LAYERS.includes(part) && (!parts(DIALOGS).includes(part) || /^z-index: \d+;$/.test(body))) || HEADER_BAND.some((rule) => rule.split(/,\s*(?![^(]*\))/).includes(part))) continue;
+        for (const slot of positive(part).matchAll(/\[data-slot=["']([a-z-]+)["']\]/g)) {
+          // A ui file that the registry does not hold is a Cinatra file in
+          // each pack: no stock component stands behind its slots.
+          const owner = owners.get(slot[1]);
+          if (!owner || !(owner in stock.components)) continue;
+          unscoped.set(slot[1], [...(unscoped.get(slot[1]) ?? []), part]);
+        }
       }
     }
+    return unscoped;
   }
+
+  const unscoped = unscopedSlots(read(HOST));
 
   it("reads the host stylesheet and the slots of the components", () => {
     expect(owners.size).toBeGreaterThan(50);
@@ -263,6 +290,11 @@ describe("a host rule outside a layer on a component slot", () => {
       .filter(([slot]) => !(slot in UNSCOPED))
       .map(([slot, where]) => `${slot}: ${where[0]}`);
     expect(found, `${HOST} draws these slots in every pack`).toEqual([]);
+  });
+
+  it.each(DIALOG_RULES)("a second rule that draws the dialog in each pack is named: %s", (selector) => {
+    const second = `${read(HOST)}\n${selector} { border-radius: 4px; }\n`;
+    expect([...unscopedSlots(second).keys()]).toContain("dialog-content");
   });
 
   it("each region class is the first part of a host rule", () => {
@@ -340,13 +372,7 @@ describe("a host rule outside a layer on a component slot", () => {
   it("the centre rules of the host hold the centre, the width beside the sidebar and the height limit, and nothing more", () => {
     const css = read(HOST).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
     for (const [rule, body] of [
-      [DIALOGS, "left: calc(50% + var(--app-sidebar-edge, 0px) / 2); transition: left 200ms linear, width 200ms linear; overflow-wrap: break-word;"],
-      [DIALOGS_CENTRED, "top: calc(50% + var(--app-header-edge) / 2);"],
-      [
-        DIALOG_COMMAND,
-        "top: max(100% / 3, var(--app-header-edge) + 1rem); max-height: calc(100% - max(100% / 3, var(--app-header-edge) + 1rem) - 1rem); overflow-y: auto;",
-      ],
-      [DIALOGS_LIMITED, "max-height: calc(100% - var(--app-header-edge) - 2rem); overflow-y: auto;"],
+      ...DIALOG_RULES,
       [
         `@media (width >= 48rem) { :root:has([data-slot="sidebar"][data-state] + [data-slot="sidebar-inset"]) :is(${DIALOGS})`,
         "width: calc(100% - var(--app-sidebar-edge) - 2rem);",
