@@ -45,7 +45,8 @@ const ofAnotherKind = (packageName, kind, files) =>
   });
 
 /** The file of a finding: the SKILL.md of the skill that the reason is about, or package.json. */
-const fileOf = (path) => (path === undefined ? "package.json" : path.endsWith(SKILL_ROUTER_FILENAME) ? path : `${path}/${SKILL_ROUTER_FILENAME}`);
+// A path of the verdict is a SKILL.md or the folder of a skill, whose name can end like that file.
+const fileOf = (path) => (path === undefined ? "package.json" : path === SKILL_ROUTER_FILENAME || path.endsWith(`/${SKILL_ROUTER_FILENAME}`) ? path : `${path}/${SKILL_ROUTER_FILENAME}`);
 
 /** `files` are the files of a submitted package, `{ path, bytes }`, with a package.json that has been read. */
 export function skillPackagingFindings(files) {

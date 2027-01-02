@@ -2043,8 +2043,37 @@ submission says `connector.setup-page-only-in-image`, a warning, for such a pack
 
 The check package names no connector whose scope is
 fixed: the check of a repository reads the list from the SDK, and a caller with a list of files
-hands it over in `rules`. Without it, that rule does not run. The form of a version and of a range is not judged, and neither is the
-form of the name of an agent.
+hands it over in `rules`. Without it, that rule does not run. The form of a version and of a range is not judged, and the form
+of the name of an agent is judged at a submission alone (below).
+
+**What an installation refuses that only the package shows** (cinatra#7704,
+`packages/extensions/check/src/installation-refusals.mjs`). These rules run at a submission
+alone; the check of a repository and the installation read as before.
+
+| What is refused | Rule |
+|---|---|
+| `cinatra.declaredTables`, of a package of any kind, in a form that the installation does not read (`parseDeclaredTables`): names and types of tables, columns and indexes, the columns that the host writes itself, and the length of the names that it derives from the name of the package | `manifest.declared-tables-invalid` |
+| an agent: `cinatra.consumes`, `produces` or a member of `lifecycle` in another form than the installation reads, or an `executionProvider` that is no text | `manifest.agent-field-invalid` |
+| an agent: a `cinatra.lifecycle.regenerate` entry that does not fit the flow in `cinatra/oas.json` | `manifest.agent-field-invalid` |
+| an agent: a `name` that is not `@vendor/name` in lower case letters, digits and hyphens. An upload refuses it; an installation from the registry writes the agent and does not run it | `manifest.agent-package-name` |
+| an agent: a `cinatra/project-template.json` that is no JSON, does not hold the form of a template, or names a worker that is no dependency of the manifest with the same version | `manifest.agent-project-template-invalid` |
+| an agent: a type in `cinatra.produces` whose package is no required dependency of the kind artifact | `manifest.agent-produced-type-without-dependency` |
+| a start file (`cinatra.serverEntry`) that exports no `register` | `manifest.start-file-without-register` |
+
+The install gate of a project template and the graph check of a regenerate declaration are
+the functions of the check (`project-template.mjs`, `agent-declarations.mjs`), which the
+application imports. The declared tables and the form of the fields are copies of readings in
+the SDK and in `packages/agents`, which the check cannot load;
+`src/lib/__tests__/extension-installation-refusals-7704.test.ts` holds each in agreement.
+
+**Not read.** Which provider the text of `executionProvider` names (an installation refuses an
+unknown one); whether a dependency declares the produced type, which stands in that package;
+whether the names of the tables meet those of a package that an instance has installed; and what
+the start file exports where its text does not say: a CommonJS file, `export *` from a library or
+from a file that is not there, and a default export other than a function, a class, a text, a
+number, a list or an object with written keys. A start file ending in `.js` is read only in a
+package with `"type": "module"` and no `package.json` between the root and the file. Whether the
+export is a function is not read.
 
 **What an installation refuses about the skills of a package** (cinatra#7704,
 `packages/extensions/check/src/skill-packaging.mjs`). These rules run at a submission alone. They
@@ -2080,9 +2109,10 @@ functions of its own; the check says it before.
 | a `cinatra.entrypoint` that names another file than `cinatra/oas.json` | `manifest.agent-entrypoint` |
 | the `cinatra.executionProvider` "langgraph", whose graph the package cannot bring | `manifest.agent-graph-not-in-package` |
 
-Only the first of these rules says something about a field that is not there. Another
-`cinatra.executionProvider` is not judged: which ones an installation runs is a matter of the
-instance. The members of `produces`, `consumes` and `lifecycle` are not read.
+Only the first of these rules says something about a field that is not there. Whether an
+instance runs the `cinatra.executionProvider` of an agent is a matter of the instance. The
+members of `produces`, `consumes` and `lifecycle`, and a provider that is no text, are judged at a
+submission (below).
 
 **An agent that only declares an assistant** (`cinatra/config.json` with an `assistant`
 block and no published `cinatra/oas.json`). No install road makes an agent of it: an upload

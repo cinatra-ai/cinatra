@@ -53,6 +53,7 @@ const CASES = [
   ["a SKILL.md of 500 lines that each end with a line feed", skill(HEAD + "line\n".repeat(496)), "router-too-long", "manifest.skill-too-long", ROUTER],
   ["a reference to a file that is not in the folder of the skill", skill(`${HEAD}See [the list](references/list.md).\n`), "dangling-reference", "manifest.skill-reference-missing", ROUTER],
   ["a skill of 30 MiB", skill(undefined, { "skills/sample/data.bin": Buffer.alloc(SKILL_BUNDLE_MAX_BYTES) }), "bundle-oversize", "manifest.skill-too-large", ROUTER],
+  ["a folder of a skill whose name ends like SKILL.md", pack("skill", { "skills/MY-SKILL.md/SKILL.md": HEAD }), "bundle-name-mismatch", "manifest.skill-name-mismatch", "skills/MY-SKILL.md/SKILL.md"],
   ["a role that is none", skill(undefined, {}, { skillRole: "main" }), "invalid-skill-role", "manifest.skill-role-invalid", "package.json"],
   ["a skill package with a name without a scope", skill(undefined, {}, {}, "sample"), "package-name", "manifest.skill-package-name", "package.json"],
   ["an agent with a SKILL.md", pack("agent", { [ROUTER]: HEAD }), "skill-md-in-non-skill-package", "manifest.skill-in-another-kind", ROUTER],
@@ -67,7 +68,8 @@ describe("what the installation refuses about a skill is an error at a submissio
     const found = await atASubmission(files);
     expect(placed(found)).toEqual([[rule, file]]);
     expect(found[0].severity ?? "error").toBe("error");
-    expect(found[0].detail).toContain(file === "package.json" ? "" : file.replace(/\/?SKILL\.md$/, ""));
+    // The sentence names the folder of the skill; a finding of package.json has none.
+    if (file !== "package.json") expect(found[0].detail).toContain(file.replace(/\/?SKILL\.md$/, ""));
     expect(FIXES[rule]).toMatch(/^[A-Z].*\.$/);
     expect(Object.values(RULE_DAYS).flat()).toContain(rule);
   });

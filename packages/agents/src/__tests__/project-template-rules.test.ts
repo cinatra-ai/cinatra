@@ -5,12 +5,13 @@ import {
   type ProjectTemplate,
 } from "@cinatra-ai/sdk-extensions/project-template-contract";
 import * as gate from "../project-template-install-gate";
+import { versionConstraintsEqual } from "../../../extensions/check/src/project-template.mjs";
 
-// The project-template rules are host logic in the install gate module
-// (cinatra#5373); the SDK keeps only the template types they read.
+// The project-template rules are host logic (cinatra#5373): the install gate
+// module hands them on from the extension check, which holds them
+// (cinatra#7704); the SDK keeps only the template types they read.
 const {
   validateProjectTemplate,
-  versionConstraintsEqual,
   checkTemplateWorkerRefsAgainstDependencies,
   templateWorkerAllowlist,
 } = gate;
@@ -19,7 +20,6 @@ describe("the install gate module owns the project-template rules (cinatra#5373)
   it("exports the validator, the exact-match rule and the worker allowlist", () => {
     for (const name of [
       "validateProjectTemplate",
-      "versionConstraintsEqual",
       "checkTemplateWorkerRefsAgainstDependencies",
       "templateWorkerAllowlist",
     ]) {
