@@ -340,7 +340,9 @@ describe("§IX conformance id: scope-dashboards-add-picker (add to scope)", () =
     // viewport". The popup now also carries Create (and, from PR4, the catalog),
     // so it is bounded on BOTH axes and scrolls inside itself.
     expect(DIALOG).toMatch(/max-w-\[520px\]/);
-    expect(DIALOG).toMatch(/max-h-\[85svh\]/);
+    // The height of the area below the app header and the impersonation banner is
+    // named beside it, so the panel ends inside a low window too (cinatra#7866).
+    expect(DIALOG).toContain("max-h-[min(85svh,calc(100%-var(--app-header-edge,0px)-2rem))]");
     expect(DIALOG).toMatch(/overflow-y-auto/);
   });
 });

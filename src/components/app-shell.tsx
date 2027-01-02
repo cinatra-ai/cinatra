@@ -886,7 +886,16 @@ export function AppShell({
         pending approval decision — is always signalled (spec §IV).
         It is only provided in the main shell path — bypass/redirect paths
         do not render forms that call useNotify(). */}
-    <SidebarProvider>
+    <SidebarProvider
+      // The widths are values of the root (src/app/globals.css), so the dim
+      // ground of a dialog, which stands outside this wrapper, reads them too.
+      style={
+        {
+          "--sidebar-width": "var(--app-sidebar-width)",
+          "--sidebar-width-icon": "var(--app-sidebar-width-icon)",
+        } as React.CSSProperties
+      }
+    >
       <AppSidebar
         connectionReady={connectionReady}
         userAccentColor={userAccentColor}
