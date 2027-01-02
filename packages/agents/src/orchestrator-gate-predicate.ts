@@ -170,17 +170,20 @@ export function startChoiceBySlot(contextPicks: string | null | undefined): Map<
  * the chosen items that the card still offers in the revision that was chosen, and no
  * other item. A slot without a choice keeps its values.
  *
- * Decided here and not in the flow, because every context card passes here, whatever
- * flow asked for it. The slot id names the choice: a choice is made for the slots of
- * the started agent, and the flow runtime refuses a flow in which an agent inside it
- * asks for a slot of the same name.
+ * The ticks are set here and not in the flow, because every context card passes here,
+ * whatever flow asked for it. Whether the card is one of the started agent's own slots
+ * is what /api/context-resolve decided: it marks the slot with `chosenAtStart`. The slot
+ * id alone does not tell, because an agent inside the flow may have a slot of that name.
  */
 export function withStartChoiceTicked(
   values: Record<string, unknown>,
   contextPicks: string | null | undefined,
 ): Record<string, unknown> {
-  const slotId = (values.slotMeta as { slotId?: unknown } | null | undefined)?.slotId;
-  const made = typeof slotId === "string" ? startChoiceBySlot(contextPicks).get(slotId) : undefined;
+  const slot = values.slotMeta as { slotId?: unknown; chosenAtStart?: unknown } | null | undefined;
+  const made =
+    slot?.chosenAtStart === true && typeof slot.slotId === "string"
+      ? startChoiceBySlot(contextPicks).get(slot.slotId)
+      : undefined;
   if (!made) return values;
   const offered = Array.isArray(values.candidates) ? (values.candidates as ContextRef[]) : [];
   const selectedRefs = made.flatMap(

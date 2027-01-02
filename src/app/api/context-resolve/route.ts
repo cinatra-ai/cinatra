@@ -184,9 +184,10 @@ export async function POST(req: Request): Promise<Response> {
         "a Regenerate reruns one step with the answers of the run that produced the revision, and that run's answer to this slot cannot be proven",
       );
     }
-    const chosenAtStart = hasStartChoice(startChoiceFor(ctx), parsed.data.slotId);
+    const chosenAtStart = !inherited && hasStartChoice(startChoiceFor(ctx), parsed.data.slotId);
     const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited, chosenAtStart);
-    const slotMeta = { ...declaredSlotMeta, selectionMode };
+    // cinatra#7756: the mark tells core to tick the choice on the card of this slot.
+    const slotMeta = { ...declaredSlotMeta, selectionMode, ...(chosenAtStart ? { chosenAtStart } : {}) };
     const selectedRefs = inherited
       ? inherited.refs
       : computeRouteSelectedRefs(candidates, slot);

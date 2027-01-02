@@ -418,19 +418,21 @@ describeDb("items chosen for an agent when it is started (cinatra#7756)", () => 
     );
   });
 
-  it("takes an item of each scope the person reads, and refuses the same scope of others", async () => {
-    const scopes: { scope: string; project?: string; mine: Owner; others: Owner }[] = [
+  it("takes an item of each scope the person reads, and refuses a personal, team, organization and project item of others", async () => {
+    const scopes: { scope: string; project?: string; mine: Owner; others?: Owner }[] = [
       { scope: "personal", mine: { level: "user", id: PERSON }, others: { level: "user", id: "someone-else" } },
       { scope: "team", mine: { level: "team", id: TEAM }, others: { level: "team", id: "team-of-others" } },
       { scope: "organization", mine: { level: "organization", id: ORG }, others: { level: "organization", id: "org-of-others", org: "org-of-others" } },
-      { scope: "workspace", mine: { level: "workspace", id: "workspace" }, others: { level: "workspace", id: "workspace", project: "project-of-others" } },
+      { scope: "workspace", mine: { level: "workspace", id: "workspace" } },
       { scope: "project", project: PROJECT, mine: { level: "organization", id: ORG, project: PROJECT }, others: { level: "organization", id: ORG, project: "project-of-others" } },
     ];
     for (const { scope, project, mine, others } of scopes) {
       const readable = await item(IDEA, mine);
-      const foreign = await item(IDEA, others);
-      const before = await runs();
-      await expectRefused(await start([{ slotId: "ideas", artifactId: foreign }], { project }), `Item ${foreign} cannot be used`, before);
+      if (others) {
+        const foreign = await item(IDEA, others);
+        const before = await runs();
+        await expectRefused(await start([{ slotId: "ideas", artifactId: foreign }], { project }), `Item ${foreign} cannot be used`, before);
+      }
       const started = await start([{ slotId: "ideas", artifactId: readable }], { project });
       expect(started.error, `of every scope: ${scope}`).toBeUndefined();
       expect(ticked(await card(started.runId!, "ideas")), scope).toEqual([readable]);

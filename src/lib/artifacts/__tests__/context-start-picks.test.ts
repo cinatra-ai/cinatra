@@ -21,6 +21,7 @@ vi.mock("@cinatra-ai/extensions/agent-context-slots-reader", () => ({
   readAgentContextSlotsFromOas: () => [
     { slotId: "brandVoice", acceptedArtifactExtensions: ["x"], selectionMode: "interactive", resolutionMode: "override" },
     { slotId: "ideas", acceptedArtifactExtensions: ["y"], selectionMode: "interactive", resolutionMode: "accumulate", maxItems: 2 },
+    { slotId: "sources", acceptedArtifactExtensions: ["z"], selectionMode: "interactive", resolutionMode: "accumulate", minItems: 2 },
   ],
 }));
 
@@ -78,6 +79,13 @@ describe("items chosen when a run is started (cinatra#7756)", () => {
       const error = await errorOf(check(ids.map((artifactId) => ({ slotId, artifactId }))));
       expect(error).toContain(`Item ${extra} is one too many`);
     }
+  });
+
+  it("refuses fewer items than the slot needs, with a reason of its own", async () => {
+    const error = await errorOf(check([{ slotId: "sources", artifactId: "a" }, { slotId: "sources", artifactId: "a" }]));
+    expect(error).toContain('Too few items for the slot "sources": it needs at least 2, and only a was chosen');
+    expect(resolveCandidates).not.toHaveBeenCalled();
+    expect(await check([{ slotId: "sources", artifactId: "a" }, { slotId: "sources", artifactId: "b" }])).toMatchObject({ ok: true });
   });
 
   it("refuses a slot the agent does not have, and names its slots", async () => {

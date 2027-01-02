@@ -59,6 +59,14 @@ export async function checkStartPicks(input: {
     }
     chosen.set(slotId, [...ids, artifactId]);
   }
+  for (const { slotId, minItems = 0 } of slots) {
+    const ids = chosen.get(slotId);
+    if (ids && ids.length < minItems) {
+      return refused(
+        `Too few items for the slot ${JSON.stringify(slotId)}: it needs at least ${minItems}, and only ${ids.join(", ")} was chosen.`,
+      );
+    }
+  }
 
   const person = run.oboCeiling?.length ? await deriveContextPersonForRun(run) : null;
   if (!person) return refused("The items cannot be checked: the person or the scope of the run is not known.");

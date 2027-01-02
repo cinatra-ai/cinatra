@@ -514,7 +514,8 @@ describe("execution.ts: the ticks of a context card after a choice at the start 
   });
   const ref = (id: string, revision = `${id}-rev`) => ({ artifactId: id, representationRevisionId: revision, semanticAssertionId: `${id}-sem` });
   /** The card of a flow that ticks everything it offers, for a run with this choice. */
-  async function card(contextPicks: string | null, offered = [ref("x"), ref("y"), ref("z")]) {
+  async function card(contextPicks: string | null, mark: object = { chosenAtStart: true }) {
+    const offered = [ref("x"), ref("y"), ref("z")];
     const run = { ...makeRun(), contextPicks };
     await handleWayflowTaskState({ authority: TEST_AUTHORITY,
       runId: run.id,
@@ -523,7 +524,7 @@ describe("execution.ts: the ticks of a context card after a choice at the start 
       task: taskWithAgentJson({
         candidates: offered,
         selectedRefs: offered,
-        slotMeta: { slotId: "ideas", resolutionMode: "accumulate", selectionMode: "interactive" },
+        slotMeta: { slotId: "ideas", resolutionMode: "accumulate", selectionMode: "interactive", ...mark },
       }),
     });
     return onInterruptSpy.mock.calls[0]![2] as { candidates: unknown; selectedRefs: unknown };
@@ -541,6 +542,10 @@ describe("execution.ts: the ticks of a context card after a choice at the start 
 
   it("ticks nothing when the chosen item has another revision", async () => {
     expect((await card(JSON.stringify({ ideas: [ref("y", "y-older")] }))).selectedRefs).toEqual([]);
+  });
+
+  it("keeps the ticks of the card of an agent inside the flow whose slot has the same name", async () => {
+    expect((await card(JSON.stringify({ ideas: [ref("y")] }), {})).selectedRefs).toEqual([ref("x"), ref("y"), ref("z")]);
   });
 
   it("keeps the ticks of the flow without a choice for the slot", async () => {

@@ -186,7 +186,7 @@ describe("/api/context-resolve with items chosen at the start (cinatra#7756)", (
     resolveCandidates.mockReturnValue([makeCandidate("a"), makeCandidate("b")]);
     const res = await POST(makeRequest());
     expect(res.status).toBe(200);
-    return (await res.json()) as { selectionMode: string };
+    return (await res.json()) as { selectionMode: string; slotMeta: Record<string, unknown> };
   }
 
   it("answers that the card is shown for a slot with a choice, also one that would choose by itself", async () => {
@@ -196,6 +196,12 @@ describe("/api/context-resolve with items chosen at the start (cinatra#7756)", (
 
   it("answers the slot's own mode for a slot of the same name of an agent inside the flow", async () => {
     expect((await answer(picked(["b"]), "autonomous", "@example/inner-agent")).selectionMode).toBe("autonomous");
+  });
+
+  it("marks a slot with a choice only when it is the started agent's own", async () => {
+    expect((await answer(picked(["b"]), "interactive")).slotMeta.chosenAtStart).toBe(true);
+    expect((await answer(picked(["b"]), "interactive", "@example/inner-agent")).slotMeta).not.toHaveProperty("chosenAtStart");
+    expect((await answer(null, "interactive")).slotMeta).not.toHaveProperty("chosenAtStart");
   });
 
   it("answers the slot's own mode without a choice, or with an unreadable one", async () => {
