@@ -64,14 +64,19 @@ export async function isTestAgentRun(runId: string): Promise<boolean> {
 }
 
 /**
- * Whether this run created the object, by the object's history: its row names only the run that wrote it last. An
- * object without a recorded creation and a failed look answer false. Never throws.
+ * Whether the object is this run's own: the run created it, every recorded change of it names this run, and the content
+ * that the caller read is what the last of them wrote. The object's row does not answer this: its `run_id` stays when
+ * somebody else changes the object. An object without a recorded creation and a failed look answer false. Never throws.
+ *
+ * The caller's write pins the version it read (`collisionGuard`), so a change after that read refuses the write.
  */
-export async function objectCreatedByRun(objectId: string, runId: string): Promise<boolean> {
+export async function objectWrittenOnlyByRun(object: { id: string; data: unknown }, runId: string): Promise<boolean> {
   try {
-    const row = await firstRow((schema) => `SELECT run_id FROM ${schema}."object_change_event"
-      WHERE object_id = $1 AND operation = 'create' ORDER BY created_at DESC LIMIT 1`, [objectId]);
-    return row?.run_id === runId;
+    const row = await firstRow((schema) => `SELECT bool_or(operation = 'create') AND bool_and(run_id IS NOT DISTINCT FROM $2)
+        AND (SELECT after_snapshot->'data' FROM ${schema}."object_change_event"
+              WHERE object_id = $1 ORDER BY result_version DESC LIMIT 1) = $3::jsonb AS own
+      FROM ${schema}."object_change_event" WHERE object_id = $1`, [object.id, runId, JSON.stringify(object.data)]);
+    return row?.own === true;
   } catch {
     return false;
   }

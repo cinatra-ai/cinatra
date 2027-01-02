@@ -28,8 +28,8 @@ import { PrimitiveInvocationError } from "@cinatra-ai/mcp-client";
 
 vi.mock("server-only", () => ({}));
 const isTestAgentRun = vi.hoisted(() => vi.fn(async (_runId: string) => false));
-const objectCreatedByRun = vi.hoisted(() => vi.fn(async (_objectId: string, _runId: string) => true));
-vi.mock("@/lib/authz/test-agent-run", async (original) => ({ ...(await original<object>()), isTestAgentRun, objectCreatedByRun }));
+const objectWrittenOnlyByRun = vi.hoisted(() => vi.fn(async (_object: { id: string; data: unknown }, _runId: string) => true));
+vi.mock("@/lib/authz/test-agent-run", async (original) => ({ ...(await original<object>()), isTestAgentRun, objectWrittenOnlyByRun }));
 
 // --- store seam -------------------------------------------------------------
 
@@ -978,11 +978,12 @@ describe("objects_save in a test run (cinatra#6310)", () => {
   const RUN_ACTOR = { actorType: "agent", source: "agent", orgId: ORG, userId: "usr-1", runId: "run-test", projectGrants: [] };
   beforeEach(() => {
     isTestAgentRun.mockReset().mockResolvedValue(true);
-    objectCreatedByRun.mockReset().mockResolvedValue(true);
+    objectWrittenOnlyByRun.mockReset().mockResolvedValue(true);
     identityHash = "stable";
   });
 
   it.each([null, "run-other"])("refuses a save onto an object of run %s, writing nothing", async (runId) => {
+    objectWrittenOnlyByRun.mockResolvedValue(false);
     existingRows.set("obj-stable", makeRow({ runId }));
     const err = await save({}, RUN_ACTOR).catch((refusal: unknown) => refusal);
     expect(err).toBeInstanceOf(PrimitiveInvocationError);
@@ -991,12 +992,12 @@ describe("objects_save in a test run (cinatra#6310)", () => {
     expect(upsertCalls).toHaveLength(0);
   });
 
-  it("does not save onto an object that it wrote last and did not create", async () => {
-    objectCreatedByRun.mockResolvedValue(false);
+  it("does not save onto an object whose history is not its own, whatever run its row names", async () => {
+    objectWrittenOnlyByRun.mockResolvedValue(false);
     existingRows.set("obj-stable", makeRow({ runId: "run-test" }));
     const err = await save({}, RUN_ACTOR).catch((refusal: unknown) => refusal);
     expect(err).toMatchObject({ code: "test_run_only_reads" });
-    expect(objectCreatedByRun).toHaveBeenCalledWith("obj-stable", "run-test");
+    expect(objectWrittenOnlyByRun).toHaveBeenCalledWith(existingRows.get("obj-stable"), "run-test");
     expect(upsertCalls).toHaveLength(0);
   });
 
@@ -1005,7 +1006,10 @@ describe("objects_save in a test run (cinatra#6310)", () => {
     const frame = { runAttempt: { runId: "run-test", resetGeneration: 0 } };
     runFrame = frame as never;
     await save({}, job);
+    const [write] = vi.mocked(upsertObjectAndEnqueue).mock.calls.at(-1)! as unknown as [{ upsertInput: { runId: string | null }; eventRunId: string | null }];
+    expect([write.upsertInput.runId, write.eventRunId]).toEqual(["run-test", "run-test"]);
     expect(upsertCalls).toHaveLength(1);
+    objectWrittenOnlyByRun.mockResolvedValue(false);
     existingRows.set("obj-stable", makeRow({ runId: "run-other" }));
     const err = await save({}, job).catch((refusal: unknown) => refusal);
     expect(err).toMatchObject({ code: "test_run_only_reads" });
@@ -1039,6 +1043,7 @@ describe("objects_save in a test run (cinatra#6310)", () => {
     });
 
     it.each([null, "run-other"])("a test run's job does not save onto an object of run %s", async (runId) => {
+    objectWrittenOnlyByRun.mockResolvedValue(false);
       existingRows.set("obj-stable", makeRow({ runId }));
       const err = await save({}, JOB_ACTOR).catch((refusal: unknown) => refusal);
       expect(err).toMatchObject({ code: "test_run_only_reads" });

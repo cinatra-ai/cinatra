@@ -47,6 +47,9 @@ describe.skipIf(!HAS_DB)("the mark of an agent that is tried out (cinatra#6310)"
     const { replayStoreSchema } = await import("@/lib/test-support/store-schema-replay");
     // The foreign key of a run on its agent is created in such a block; the replay leaves them out by default.
     await replayStoreSchema(db, buildCreateStoreSchemaQueries(SCHEMA), { additionalHeads: ["DO $$\n"] });
+    // A restore and a merge ask whether the organization may be written to.
+    await db.query(
+      `INSERT INTO public."organization" (id, name, slug, "createdAt") VALUES ($1, $1, $1, now()) ON CONFLICT (id) DO NOTHING`, [ORG]);
     (globalThis as { __cinatraPostgresSchemaInitialized?: boolean }).__cinatraPostgresSchemaInitialized = true;
     store = await import("@cinatra-ai/agents/store");
     limits = await import("@/lib/authz/test-agent-run");
@@ -58,6 +61,7 @@ describe.skipIf(!HAS_DB)("the mark of an agent that is tried out (cinatra#6310)"
     await db?.query("BEGIN");
     await db?.query(`LOCK TABLE public."user", public."organization", public."team" IN ACCESS EXCLUSIVE MODE`);
     await db?.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
+    await db?.query(`DELETE FROM public."organization" WHERE id = $1`, [ORG]);
     await db?.query("COMMIT");
     await db?.end();
   });
@@ -158,13 +162,57 @@ describe.skipIf(!HAS_DB)("the mark of an agent that is tried out (cinatra#6310)"
     expect((await inJobOf(testRun, "own", "second")).objectId).toBe(own);
     expect(await row(own)).toEqual({ text: "second", run: testRun });
 
-    // A call that a person released for the run wrote it last; the run did not create it.
+    // The run its row names does not make the object the run's own.
     await db.query(`UPDATE "${SCHEMA}".objects SET run_id = $2 WHERE id = $1`, [foreign, testRun]);
     await expect(inJobOf(testRun, "foreign", "changed")).rejects.toMatchObject({ code: limits.TEST_RUN_REFUSED });
     expect(await row(foreign)).toEqual({ text: "first", run: testRun });
 
     await inJobOf(ordinaryRun, "foreign", "changed");
     expect(await row(foreign)).toEqual({ text: "changed", run: null });
+
+    // Whoever changes an object of the run, on whichever road, it is no longer the run's own.
+    const person = { actorId: "person", actorKind: "user" as const, orgId: ORG };
+    const authority = { orgId: ORG, can: () => true };
+    const { createObjectsPrimitiveHandlers } = await import("@cinatra-ai/objects/mcp-handlers");
+    const update = (objectId: string, runId?: string) => createObjectsPrimitiveHandlers().objects_update({
+      primitiveName: "objects_update", input: { objectId, data: { text: "edited" } }, actor: { ...actor, runId }, mode: "deterministic",
+    } as never);
+    const roads: Record<string, (id: string) => Promise<unknown>> = {
+      "a person's objects_update": (id) => update(id),
+      "another run's objects_update": (id) => update(id, ordinaryRun),
+      "a restore": async (id) => {
+        const { restoreChangeSet } = await import("@/lib/object-history/restore-engine");
+        const last = await db.query(
+          `SELECT change_set_id AS id FROM "${SCHEMA}".object_change_event WHERE object_id = $1 ORDER BY result_version DESC LIMIT 1`, [id]);
+        restoreChangeSet({ changeSetId: last.rows[0].id, actor: person, authority } as never);
+      },
+      "a merge": async (id) => {
+        const { approveMergeProposal, submitMergeProposal } = await import("@/lib/object-history/merge-proposals");
+        const { data, type, version } = (await db.query(`SELECT data, type, version FROM "${SCHEMA}".objects WHERE id = $1`, [id])).rows[0];
+        const proposal = submitMergeProposal({
+          objectId: id, objectType: type, baseVersion: version, proposingActor: person, sourceKind: "test",
+          proposedFields: { text: { value: "merged" } },
+        } as never);
+        approveMergeProposal({ proposalId: proposal.id, actor: person, currentData: data, authority } as never);
+      },
+      "a change that no history records": async (id) =>
+        db.query(`UPDATE "${SCHEMA}".objects SET data = data || '{"text":"edited"}', version = version + 1 WHERE id = $1`, [id]),
+    };
+    for (const [name, change] of Object.entries(roads)) {
+      const id = (await inJobOf(testRun, name, "first")).objectId;
+      await inJobOf(testRun, name, "second");
+      await change(id);
+      const changed = await row(id);
+      expect([name, changed.text === "second", changed.run]).toEqual([name, false, name.startsWith("another") ? ordinaryRun : testRun]);
+      const again = await inJobOf(testRun, name, "third").catch((refusal: unknown) => refusal);
+      expect([name, again]).toEqual([name, expect.objectContaining({ code: limits.TEST_RUN_REFUSED })]);
+      expect(await row(id)).toEqual(changed);
+    }
+
+    // A change that touches no content, as the host's own bookkeeping makes it, leaves the object the run's own.
+    await db.query(`UPDATE "${SCHEMA}".objects SET version = version + 1 WHERE id = $1`, [own]);
+    await inJobOf(testRun, "own", "third");
+    expect(await row(own)).toEqual({ text: "third", run: testRun });
   });
 
   it("an artifact is a run's own only when that run wrote every revision of it", async () => {

@@ -1686,7 +1686,7 @@ async function handleBridge(req: Request, holdRelease: (release: () => Promise<v
   // cinatra#6310: a toolbox of a connector or of an outside server is handed to the provider, which then calls that
   // server itself. A test run works with Cinatra's own tools only, where its limits stand, so such a step is refused.
   const namesOutsideToolbox = body.toolbox_ids?.some((id) => id !== "cinatra-mcp" && !BUILT_IN_BRIDGE_TOOLS.has(id));
-  if (runFromToken && namesOutsideToolbox && (await isTestAgentRun(runFromToken.id))) {
+  if (callRun && namesOutsideToolbox && (await isTestAgentRun(callRun.id))) {
     return NextResponse.json(
       {
         error: "This agent is being tried out before its approval. Its steps use Cinatra's own tools only, so this step, which names another toolbox, was not run.",

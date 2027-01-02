@@ -2626,17 +2626,17 @@ export function createObjectsPrimitiveHandlers() {
         );
       }
       // cinatra#6310: a test run saves only onto an object that it created and
-      // that nobody else wrote last. An `ifAbsent` save writes nothing onto the
+      // that nobody else changed since, by the object's history. An `ifAbsent` save writes nothing onto the
       // row it finds. A package job and the run's own execution job name no run,
       // and their rows keep none. In a test run they record that run on their
       // rows, so that they find their own again.
-      const { TEST_RUN_REFUSED, isTestAgentRun, objectCreatedByRun, runOfCall } = await import("@/lib/authz/test-agent-run");
+      const { TEST_RUN_REFUSED, isTestAgentRun, objectWrittenOnlyByRun, runOfCall } = await import("@/lib/authz/test-agent-run");
       const callRunId = runOfCall(actorExt.runId ?? mcpRequestContextStorage.getStore()?.runAttempt?.runId);
       const ontoRow = existingRow && !ifAbsent ? existingRow : null;
       let rowRunId = actorExt.runId;
       if (callRunId && (ontoRow || !actorExt.runId) && (await isTestAgentRun(callRunId))) {
         rowRunId = callRunId;
-        if (ontoRow && (ontoRow.runId !== callRunId || !(await objectCreatedByRun(objectId, callRunId)))) {
+        if (ontoRow && !(await objectWrittenOnlyByRun(ontoRow, callRunId))) {
           throw new PrimitiveInvocationError({
             code: TEST_RUN_REFUSED,
             message:
@@ -2878,6 +2878,7 @@ export function createObjectsPrimitiveHandlers() {
           ownerId: ownershipForWrite.ownerId,
           visibility: ownershipForWrite.visibility,
         },
+        eventRunId: rowRunId,
         operation: "upsert",
         payloadHash: identityHash ?? undefined,
         // Explicit project binding (cinatra#1377). Forwarded ONLY when the
@@ -3813,6 +3814,8 @@ export function createObjectsPrimitiveHandlers() {
           ownerId: existing.ownerId,
           visibility: existing.visibility,
         },
+        // The row keeps the run it came from; its history names the run of this call, none for a person.
+        eventRunId: actorExt.runId,
         operation: "upsert",
         // With an expectedVersion the write is conditional: the store's
         // collision guard runs the version check inside the same UPDATE that
