@@ -486,6 +486,8 @@ test("knip.json holds exactly these entries, file patterns and exceptions", () =
       "**/vitest.integration.config.ts",
       "src/components/ui/**",
     ],
+    // A stock file has to keep all its parts (check-stock-components), also the ones that nothing uses yet.
+    ignoreIssues: { "packages/sdk-ui/src/ui/card.tsx": ["exports"] },
     ignoreExportsUsedInFile: true,
   });
 });
