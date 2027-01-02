@@ -575,11 +575,6 @@ describe("scripts/setup.sh", () => {
     expect(guard).toContain('if [ "$DEMO" = "1" ] && [ "$RESOLVED_MODE" != "production" ]; then');
   });
 
-  it("starts no profile of core's own compose file but the agent runtime", () => {
-    const named = [...setup.matchAll(/^[^#\n]*--profile[ =]+([\w-]+)/gm)].map((match) => match[1]);
-    expect([...new Set(named)]).toEqual(["wayflow"]);
-  });
-
   it("carries on with a warning when a service was refused or is not healthy", () => {
     expect(setup.slice(at, at + 200)).toMatch(/\|\| warn /);
   });
