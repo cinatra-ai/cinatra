@@ -1,23 +1,12 @@
-// cinatra#7756: the items a person chose at the start of a run. They are no answer:
-// the context card opens with them ticked, and the person decides there.
-
-type Ref = { artifactId: string; representationRevisionId: string };
-
-/** The stored choice per slot. Nothing for a run without one, or with one that cannot be read. */
-function choiceBySlot(contextPicks: string | null | undefined): Map<string, Ref[]> {
-  if (!contextPicks) return new Map();
-  try {
-    const stored = JSON.parse(contextPicks) as Record<string, unknown> | null;
-    return new Map(Object.entries(stored ?? {}).filter((entry): entry is [string, Ref[]] => Array.isArray(entry[1])));
-  } catch {
-    return new Map();
-  }
-}
+// cinatra#7756: what a choice made at the start of a run changes in the plan of its
+// context slots and in the mode of a slot. The ticks of the card are set where core
+// makes the card's values (withStartChoiceTicked in @cinatra-ai/agents/context-start-choice).
+import { startChoiceBySlot } from "@cinatra-ai/agents/context-start-choice";
 
 /**
  * The choice that counts for the slot a context step asks for. Items are chosen
- * for the slots of the agent that was started. An agent inside its flow may
- * declare a slot of the same name; no choice was made for that one.
+ * for the slots of the agent that was started, not for those of an agent inside
+ * its flow.
  */
 export function startChoiceFor(ctx: {
   run: { contextPicks?: string | null };
@@ -30,26 +19,12 @@ export function startChoiceFor(ctx: {
 }
 
 /**
- * The chosen items among what the slot offers now, or null when no choice was made
- * for the slot. One whose offered revision is no longer the chosen one is left out.
- * With a choice the card is shown, also when nothing is left of it: a slot that
- * chooses by itself would take another item in its place without a word.
+ * Whether a choice was made for the slot. Then the card is shown, also when the slot
+ * offers none of the chosen items any more: a slot that chooses by itself would take
+ * another item in their place without a word.
  */
-export function startChosenCandidates<C extends Ref>(
-  contextPicks: string | null,
-  slotId: string,
-  offered: readonly C[],
-): C[] | null {
-  const made = choiceBySlot(contextPicks).get(slotId);
-  if (!made) return null;
-  return made.flatMap((ref) => {
-    const found = offered.find(
-      (candidate) =>
-        candidate.artifactId === ref.artifactId &&
-        candidate.representationRevisionId === ref.representationRevisionId,
-    );
-    return found ? [found] : [];
-  });
+export function hasStartChoice(contextPicks: string | null, slotId: string): boolean {
+  return startChoiceBySlot(contextPicks).has(slotId);
 }
 
 /**
@@ -61,7 +36,7 @@ export function withStartChoice(
   contextPicks: string | null | undefined,
 ): Map<string, ReadonlyMap<string, number>> {
   const merged = new Map(assigned);
-  for (const [slotId, refs] of choiceBySlot(contextPicks)) {
+  for (const [slotId, refs] of startChoiceBySlot(contextPicks)) {
     const ranks = new Map<string, number>();
     for (const ref of refs) if (!ranks.has(ref.artifactId)) ranks.set(ref.artifactId, ranks.size);
     const rest = [...(assigned.get(slotId) ?? [])].sort((a, b) => a[1] - b[1]);

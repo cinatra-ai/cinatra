@@ -49,6 +49,7 @@
     "./pages": "./src/pages.tsx",
     "./client-entry": "./src/client-entry.ts",
     "./wayflow-url": "./src/wayflow-url.ts",
+    "./context-start-choice": "./src/context-start-choice.ts",
     "./run-status": "./src/run-status.ts",
     "./schema": "./src/schema.ts",
     "./waiting-conversation-store": "./src/waiting-conversation-store.ts",

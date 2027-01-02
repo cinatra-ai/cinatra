@@ -7,6 +7,7 @@ import "server-only";
 // inside the limits stored with the run, and it fits the slot.
 
 import type { AgentRunRecord } from "@cinatra-ai/agents";
+import { probeInstalledOasPathForRead } from "@cinatra-ai/agents/installed-oas-path";
 import { readAgentContextSlotsFromOas } from "@cinatra-ai/extensions/agent-context-slots-reader";
 import { planAllocationForGate } from "./context-allocation-gate";
 import { allocationForSlot } from "./context-allocation-planner";
@@ -18,9 +19,12 @@ export type RunToStart = Pick<
   "id" | "orgId" | "runBy" | "projectId" | "sourceType" | "oboCeiling" | "assignmentScopeSnapshot"
 >;
 
+/** The context slots of an agent; none for one without an installed flow. Throws when they cannot be read. */
 export async function listAgentContextSlots(packageName: string) {
+  if (!probeInstalledOasPathForRead(packageName).path) return [];
   const oas = await readInstalledOasForPackage(packageName);
-  return oas ? readAgentContextSlotsFromOas(oas) : [];
+  if (!oas) throw new Error(`the installed flow of ${packageName} cannot be read`);
+  return readAgentContextSlotsFromOas(oas);
 }
 
 const refused = (error: string) => ({ ok: false as const, error: `${error} Nothing was started.` });
@@ -31,7 +35,11 @@ export async function checkStartPicks(input: {
   run: RunToStart;
 }): Promise<{ ok: true; stored: string } | { ok: false; error: string }> {
   const { packageName, picks, run } = input;
-  const slots = await listAgentContextSlots(packageName);
+  const slots = await listAgentContextSlots(packageName).catch((error: unknown) => {
+    console.error(`[context-start-picks] the context slots of ${packageName} cannot be read`, error);
+    return null;
+  });
+  if (!slots) return refused("The items cannot be checked: the context slots of the agent cannot be read.");
   const named = slots.map((slot) => JSON.stringify(slot.slotId)).join(", ");
 
   const chosen = new Map<string, string[]>();
@@ -58,7 +66,9 @@ export async function checkStartPicks(input: {
   const { allocation } = await planAllocationForGate(
     {
       actor: { ...person, oboCeiling: run.oboCeiling ?? undefined },
-      runId: run.id,
+      // A key of its own: a plan is kept for some seconds under this id, and the
+      // card has to plan against what is there when it opens.
+      runId: `start-check:${run.id}`,
       trustedSlotPackageName: packageName,
       projectId: contextProjectOfRun(run),
       assignmentScope: { snapshot: run.assignmentScopeSnapshot, durableOrgId: run.orgId },

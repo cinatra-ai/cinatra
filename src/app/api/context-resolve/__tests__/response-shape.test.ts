@@ -186,30 +186,21 @@ describe("/api/context-resolve with items chosen at the start (cinatra#7756)", (
     resolveCandidates.mockReturnValue([makeCandidate("a"), makeCandidate("b")]);
     const res = await POST(makeRequest());
     expect(res.status).toBe(200);
-    return (await res.json()) as { selectedRefs: Array<{ artifactId: string }>; selectionMode: string };
+    return (await res.json()) as { selectionMode: string };
   }
 
-  it("ticks the chosen item and shows the card, also for a slot that would choose by itself", async () => {
-    const body = await answer(picked(["b"]), "autonomous");
-    expect(body.selectedRefs.map((ref) => ref.artifactId)).toEqual(["b"]);
-    expect(body.selectionMode).toBe("interactive");
+  it("answers that the card is shown for a slot with a choice, also one that would choose by itself", async () => {
+    expect((await answer(picked(["b"]), "autonomous")).selectionMode).toBe("interactive");
+    expect((await answer(picked(["gone"]), "autonomous")).selectionMode).toBe("interactive");
   });
 
-  it("ticks nothing in a slot of the same name of an agent inside the flow", async () => {
-    const body = await answer(picked(["b"]), "autonomous", "@example/inner-agent");
-    expect(body.selectionMode).toBe("autonomous");
+  it("answers the slot's own mode for a slot of the same name of an agent inside the flow", async () => {
+    expect((await answer(picked(["b"]), "autonomous", "@example/inner-agent")).selectionMode).toBe("autonomous");
   });
 
-  it("shows the card with nothing ticked when the slot no longer offers the chosen item", async () => {
-    const body = await answer(picked(["gone"]), "autonomous");
-    expect(body.selectionMode).toBe("interactive");
-    expect(body.selectedRefs).toEqual([]);
-  });
-
-  it("is unchanged without a choice, or with an unreadable one", async () => {
+  it("answers the slot's own mode without a choice, or with an unreadable one", async () => {
     for (const contextPicks of [null, "not json"]) {
-      const body = await answer(contextPicks, "autonomous");
-      expect(body.selectionMode).toBe("autonomous");
+      expect((await answer(contextPicks, "autonomous")).selectionMode).toBe("autonomous");
     }
   });
 });

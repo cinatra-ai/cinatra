@@ -902,8 +902,15 @@ async function handleAgentBuilderGet(
     // cinatra#7756: what the agent takes, so a chosen item can name its slot.
     const packageName = "error" in found ? null : found.packageName;
     if (!packageName) return found;
-    const contextSlots = (await contextStartPicksHost()?.listAgentContextSlots(packageName).catch(() => [])) ?? [];
-    return contextSlots.length > 0 ? { ...found, contextSlots } : found;
+    try {
+      const host = contextStartPicksHost();
+      if (!host) throw new Error("no reader of context slots is registered");
+      const contextSlots = await host.listAgentContextSlots(packageName);
+      return contextSlots.length > 0 ? { ...found, contextSlots } : found;
+    } catch (err) {
+      console.error("[agent_get] the context slots of an agent could not be read", { packageName }, err);
+      return { ...found, contextSlotsError: "The context slots of this agent cannot be read, so it is not known which items it takes." };
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { error: `Get failed: ${message}` };
@@ -949,7 +956,7 @@ async function handleAgentBuilderRunGet(
     const roles = await resolveRoleHintsFromSession(request.actor as RoleHintsActor, { organizationId });
     const run = await readAgentRunById(runId, actor, roles);
     if (!run) return { error: `Run not found: ${runId}` };
-    return run;
+    return { ...run, contextPicks: undefined }; // the items chosen at the start are for the context card only
   };
   try {
     return waitMs === undefined ? await readOnce() : await readRunUntilItMovedOn(readOnce, waitMs, request.signal);

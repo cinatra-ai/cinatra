@@ -34,7 +34,7 @@ const SCHEMA = vi.hoisted(() => {
 });
 
 /** What the product decided on the way to a file, in its order, and what a test breaks there on purpose. */
-const way = vi.hoisted(() => ({ refusals: [] as string[], broken: "" }));
+const way = vi.hoisted(() => ({ refusals: [] as string[], broken: "", reads: 0 }));
 vi.mock("@/lib/artifacts/artifact-read", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/artifacts/artifact-read")>();
   return {
@@ -44,6 +44,10 @@ vi.mock("@/lib/artifacts/artifact-read", async (importOriginal) => {
       const row = real.readArtifactRowForActor(input);
       if (!row) way.refusals.push("may not read it");
       return row;
+    },
+    readArtifactRowsForActor: (input: Parameters<typeof real.readArtifactRowsForActor>[0]) => {
+      way.reads += 1;
+      return real.readArtifactRowsForActor(input);
     },
     resolveArtifactVersionForServe: (input: Parameters<typeof real.resolveArtifactVersionForServe>[0]) => {
       const version = real.resolveArtifactVersionForServe(input);
@@ -525,6 +529,12 @@ describeDb("the files of a message, opened with the rights of the person of the 
     expect(given).not.toContain(foreign.artifactId);
     await send(onAWebsite(PERSON), own);
     expect(given, "the chat window on a website").not.toContain(own.artifactId);
+  });
+
+  it("names all files of a turn with one read of the files", async () => {
+    way.reads = 0;
+    await send(inTheChat(PERSON), [await file("one of three"), await file("two of three"), await file("three of three")]);
+    expect(way.reads).toBe(1);
   });
 
   it("gives a person the own file in the chat window on a website", async () => {

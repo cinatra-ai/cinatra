@@ -1,6 +1,6 @@
 import "server-only";
 
-import { startChoiceFor, startChosenCandidates } from "@/lib/artifacts/context-start-chosen";
+import { hasStartChoice, startChoiceFor } from "@/lib/artifacts/context-start-chosen";
 import { z } from "zod";
 import { NextResponse } from "next/server";
 import {
@@ -184,17 +184,12 @@ export async function POST(req: Request): Promise<Response> {
         "a Regenerate reruns one step with the answers of the run that produced the revision, and that run's answer to this slot cannot be proven",
       );
     }
-    const chosen = inherited ? null : startChosenCandidates(startChoiceFor(ctx), parsed.data.slotId, allocatedRefs);
-    const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited, chosen !== null);
-    // A chosen item is offered even when the card's own cut would leave it out.
-    const offered = [
-      ...(chosen ?? []).filter((ref) => !candidates.some((c) => c.artifactId === ref.artifactId)),
-      ...candidates,
-    ];
+    const chosenAtStart = hasStartChoice(startChoiceFor(ctx), parsed.data.slotId);
+    const selectionMode = effectiveSelectionMode(slot.selectionMode, inherited, chosenAtStart);
     const slotMeta = { ...declaredSlotMeta, selectionMode };
     const selectedRefs = inherited
       ? inherited.refs
-      : (chosen ?? computeRouteSelectedRefs(candidates, slot));
+      : computeRouteSelectedRefs(candidates, slot);
     // The no-person branch submits `plannedRefs`, so an inherited answer is
     // handed to it AS the planned set: finalize then checks the submission is
     // exactly that answer. The token is unchanged — the allocation is the
@@ -216,7 +211,7 @@ export async function POST(req: Request): Promise<Response> {
     // producing run's answer — from that stored answer, never from request
     // input. `/api/context-finalize` re-derives the same mode the same way.
     return NextResponse.json({
-      candidates: offered,
+      candidates,
       slotMeta,
       selectedRefs,
       selectionMode: slotMeta.selectionMode,

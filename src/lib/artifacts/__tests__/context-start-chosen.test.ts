@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { startChoiceFor, startChosenCandidates, withStartChoice } from "../context-start-chosen";
+import { hasStartChoice, startChoiceFor, withStartChoice } from "../context-start-chosen";
 
 const ref = (id: string) => ({ artifactId: id, representationRevisionId: `${id}-rev` });
 const picks = (slot: string, ...ids: string[]) => JSON.stringify({ [slot]: ids.map(ref) });
@@ -21,9 +21,10 @@ describe("the choice made at the start in the allocation (cinatra#7756)", () => 
     expect(withStartChoice(assigned, "not json")).toEqual(assigned);
   });
 
-  it("finds the chosen items only in the revision that was chosen", () => {
-    const offered = [ref("a"), { artifactId: "b", representationRevisionId: "b-newer" }];
-    expect(startChosenCandidates(picks("s", "a", "b"), "s", offered)).toEqual([ref("a")]);
+  it("knows for which slot a choice was made", () => {
+    expect(hasStartChoice(picks("s", "a"), "s")).toBe(true);
+    expect(hasStartChoice(picks("s", "a"), "other")).toBe(false);
+    expect(hasStartChoice(null, "s")).toBe(false);
   });
 
   // red-first-expect: startChoiceFor

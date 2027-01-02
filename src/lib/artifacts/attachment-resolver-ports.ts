@@ -17,6 +17,7 @@ import {
 } from "@/lib/artifacts/provider-file-cache";
 import {
   readArtifactRowForActor,
+  readArtifactRowsForActor,
   resolveArtifactVersionForServe,
 } from "@/lib/artifacts/artifact-read";
 import { createLocalDiskBlobStore } from "@/lib/artifacts/local-disk-blob-store";
@@ -53,25 +54,23 @@ export type AttachmentReader =
   | { withoutPerson: string };
 
 /** Those of the named files that the person of the turn can read, with the title each one is stored with.
- *  A file whose reading fails is left out, and so is every file when the person cannot be read. */
+ *  None when the person or the files cannot be read: the turn goes on without the names. */
 export async function readableAttachedFiles(input: {
   orgId: string;
   currentActor: () => Promise<ActorContext | undefined>;
   artifactIds: readonly string[];
 }): Promise<{ artifactId: string; title: string }[]> {
-  const failed = (error: unknown) => void console.error("[attachments] naming the files of a turn failed", error);
-  const actor = input.artifactIds.length > 0 ? await input.currentActor().catch(failed) : undefined;
-  if (!actor) return [];
-  return input.artifactIds.flatMap((artifactId) => {
-    try {
-      const row = readArtifactRowForActor({ artifactId, orgId: input.orgId, actor });
-      const title = (row?.data as { title?: unknown } | null | undefined)?.title;
-      return row ? [{ artifactId, title: typeof title === "string" ? title : "" }] : [];
-    } catch (error) {
-      failed(error);
-      return [];
-    }
-  });
+  try {
+    const actor = input.artifactIds.length > 0 ? await input.currentActor() : undefined;
+    if (!actor) return [];
+    return readArtifactRowsForActor({ artifactIds: input.artifactIds, orgId: input.orgId, actor }).map((row) => {
+      const title = (row.data as { title?: unknown } | null | undefined)?.title;
+      return { artifactId: row.id, title: typeof title === "string" ? title : "" };
+    });
+  } catch (error) {
+    console.error("[attachments] naming the files of a turn failed", error);
+    return [];
+  }
 }
 
 export function buildAttachmentResolverPorts(input: {

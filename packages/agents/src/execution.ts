@@ -32,6 +32,7 @@ import {
 import type { AgentTemplateRecord, AgentRunRecord, AgentRunStatus } from "./store";
 import type { ResumeGateIdentity } from "./run-transition";
 import { taskStateEndsExecutionLeg } from "./run-status";
+import { withStartChoiceTicked } from "./context-start-choice";
 import {
   resolveWayflowUrl,
   describeWayflowDispatchError,
@@ -3672,7 +3673,7 @@ export async function handleWayflowTaskState(args: HandleWayflowTaskStateArgs): 
     const enrichedValues: Record<string, unknown> = {
       ...withoutKeys(gateRunInputs, keysWithheldFromRunInputs),
       ...gateInputValues,
-      ...spreadSafe,
+      ...(gateAsksForContext ? withStartChoiceTicked(spreadSafe, run.contextPicks) : spreadSafe),
       ...(wayflowStepNumber !== null ? { stepNumber: wayflowStepNumber } : {}),
       ...(interruptOutput !== undefined ? { output: interruptOutput } : {}),
     };

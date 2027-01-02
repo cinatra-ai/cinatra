@@ -1,14 +1,18 @@
 /**
  * ITEMS CHOSEN FOR AN AGENT WHEN IT IS STARTED, ON A REAL POSTGRES (cinatra#7756).
  *
- * The whole `agent_run` handler makes the run, the check of the items is the
- * product's own, and the answer of the context card comes from the real route,
- * with the run's own token. Substituted: the user directory (who is a member, in
- * which teams, with which projects), the probe of the flow runtime, the job
- * queue, and the secret between the flow runtime and the route.
+ * The whole `agent_run` handler makes the run and the check of the items is the
+ * product's own. The card is followed over its real edges: the answer of the
+ * resolve route goes over the edges and the message of the flow runtime's own
+ * context template into core's step, which makes the values of the card. An
+ * untouched Continue sends those values through the product's own envelope to
+ * the finalize route, and the run's items are read back. Substituted: the user
+ * directory (who is a member, in which teams, with which projects), the probe of
+ * the flow runtime, the job queue, the event stream that carries the card, and
+ * the secret between the flow runtime and the route.
  */
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "pg";
@@ -55,6 +59,28 @@ vi.mock("../../../../packages/agents/src/wayflow-preflight", async (importOrigin
   ...(await importOriginal<Record<string, unknown>>()),
   preflightWayflowAgent: async () => ({ code: "OK" }),
 }));
+const cards = vi.hoisted(() => [] as [Record<string, unknown>, string, Record<string, unknown>, string][]);
+vi.mock("@cinatra-ai/agent-ui-protocol/server", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  readLatestAgUiInterrupt: async () => {
+    const last = cards.at(-1);
+    return last ? { schema: last[0], xRenderer: last[1], values: last[2], reviewTaskId: last[3] } : null;
+  },
+  DualAdapterDispatch: class {
+    onInterrupt = (...card: (typeof cards)[number]) => void cards.push(card);
+    onText() {}
+    onTextChunk() {}
+    onToolCall() {}
+    onState() {}
+    onError() {}
+    onFinish() {}
+    onResume() {}
+  },
+}));
+vi.mock("@cinatra-ai/a2a", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  rememberLatestWayflowGateTask: async () => undefined,
+}));
 vi.mock("@/lib/wayflow-bridge-auth", () => ({ isAuthorizedBridgeRequest: () => true }));
 
 const DB_URL = process.env.SUPABASE_DB_URL ?? "";
@@ -80,7 +106,9 @@ const SLOTS = [
 
 type Owner = { level: "user" | "team" | "organization" | "workspace"; id: string; project?: string; org?: string };
 type Answer = { runId?: string; status?: string; error?: string };
-type Card = { selectedRefs: { artifactId: string }[]; selectionMode: string; candidates: { artifactId: string }[]; allocationToken: string; resolutionMode: string };
+type Refs = { artifactId: string }[];
+type Resolved = Record<string, unknown> & { selectionMode: string; allocationToken: string };
+type Card = { renderer: string; values: { selectedRefs: Refs; candidates: Refs } & Record<string, unknown>; resolved: Resolved };
 
 let admin: Client;
 let dataRoot: string;
@@ -161,21 +189,71 @@ async function step(kind: "resolve" | "finalize", runId: string, slotId: string,
   return body;
 }
 
-/** What the product answers before the context card is shown. */
-const card = (runId: string, slotId: string) => step("resolve", runId, slotId) as Promise<Card>;
+type Node = { id?: string; message?: string };
+type Edge = { source_output: string; destination_node: { $component_ref: string }; destination_input: string };
 
-/** The items the run has after the person pressed Continue with these ticks. */
-async function itemsAfterContinue(runId: string, slotId: string, shown: Card, selectedRefs: object[]) {
+/** The message the context step of the flow sends, from the template the flow runtime adds to every agent. */
+async function messageOfTheFlow(resolved: Resolved): Promise<string> {
+  const template = JSON.parse(
+    await readFile(join(process.cwd(), "docker/wayflow/context_subflow_template.json"), "utf8"),
+  ) as object;
+  const nodes: Node[] = [];
+  const edges: Edge[] = [];
+  const collect = (value: unknown): void => {
+    if (typeof value !== "object" || value === null) return;
+    if ("message" in value) nodes.push(value as Node);
+    if ("destination_input" in value) edges.push(value as unknown as Edge);
+    Object.values(value).forEach(collect);
+  };
+  collect(template);
+  const emit = nodes.find((node) => node.id?.endsWith("-emit_context_payload"));
+  const into = new Map(
+    edges
+      .filter((edge) => edge.destination_node.$component_ref === emit?.id)
+      .map((edge) => [edge.destination_input, resolved[edge.source_output]]),
+  );
+  return emit!.message!
+    .replace(/\{#.*?#\}/g, "")
+    .replace(/\{\{ (\w+) \| tojson \}\}/g, (_all, name: string) => JSON.stringify(into.get(name)));
+}
+
+/** The context card of the run, as core makes it when the flow stops at its context step. */
+async function card(runId: string, slotId: string): Promise<Card> {
+  const resolved = (await step("resolve", runId, slotId)) as Resolved;
+  await admin.query(`UPDATE ${S}."agent_runs" SET status = 'running' WHERE id = $1`, [runId]);
+  const { readAgentRunById } = await import("@cinatra-ai/agents");
+  const { handleWayflowTaskState } = await import("../../../../packages/agents/src/execution");
+  cards.length = 0;
+  await handleWayflowTaskState({
+    authority: { orgId: ORG, can: () => true } as never,
+    runId,
+    run: (await readAgentRunById(runId))!,
+    fromStatus: "running",
+    task: {
+      id: `task-${randomUUID()}`, contextId: runId, status: { state: "input-required", message: { parts: [] } }, metadata: {},
+      history: [{ role: "agent", parts: [{ kind: "text", text: await messageOfTheFlow(resolved) }] }],
+    } as never,
+  });
+  expect(cards).toHaveLength(1);
+  return { renderer: cards[0]![1], values: cards[0]![2] as Card["values"], resolved };
+}
+
+/** The items the run has after Continue: pressed on the untouched card, or with these ticks. */
+async function itemsAfterContinue(runId: string, slotId: string, shown: Card, ticks?: object[]) {
+  const { withContextSelectorEnvelope } = await import("../../../../packages/agents/src/hitl-gate-submit");
+  const values = ticks ? { ...shown.values, selectedRefs: ticks } : shown.values;
+  const { userResponse } = withContextSelectorEnvelope(shown.renderer, values, {});
   await step("finalize", runId, slotId, {
-    selectionMode: shown.selectionMode,
-    allocationToken: shown.allocationToken,
-    userResponse: JSON.stringify({ slotId, resolutionMode: shown.resolutionMode, selectedRefs }),
+    selectionMode: shown.resolved.selectionMode,
+    allocationToken: shown.resolved.allocationToken,
+    userResponse,
   });
   const { listPickedContextItems } = await import("../context-item-read");
   return listPickedContextItems({ orgId: ORG, runId }).map((picked) => picked.artifactId);
 }
 
-const ticked = (shown: Card) => shown.selectedRefs.map((ref) => ref.artifactId);
+const idsOf = (refs: Refs) => refs.map((ref) => ref.artifactId);
+const ticked = (shown: Card) => idsOf(shown.values.selectedRefs);
 const runs = async () => Number((await admin.query(`SELECT count(*) FROM ${S}."agent_runs"`)).rows[0].count);
 
 async function expectRefused(answer: Answer, names: string, before: number) {
@@ -261,24 +339,69 @@ describeDb("items chosen for an agent when it is started (cinatra#7756)", () => 
     enqueued.length = 0;
   });
 
+  /** Three items the person can read, and nothing else that the slot takes. */
+  async function threeIdeas(): Promise<[string, string, string]> {
+    await admin.query(`UPDATE ${S}."objects" SET deleted_at = now() WHERE type = $1`, [`${IDEA}:text`]);
+    const owner: Owner = { level: "organization", id: ORG };
+    return [await item(IDEA, owner), await item(IDEA, owner), await item(IDEA, owner)];
+  }
+  const chooseIdea = async (artifactId: string) => (await start([{ slotId: "ideas", artifactId }])).runId!;
+
   it("starts an agent with an item for a slot, and the context card shows that item ticked", async () => {
-    const other = await item(IDEA, { level: "organization", id: ORG });
-    const chosen = await item(IDEA, { level: "organization", id: ORG });
-    const { runId } = await start([{ slotId: "ideas", artifactId: chosen }]);
-    const shown = await card(runId!, "ideas");
-    expect(ticked(shown), "the chosen item is ticked").toEqual([chosen]);
-    expect(shown.selectionMode).toBe("interactive");
-    expect(shown.candidates.map((ref) => ref.artifactId)).toEqual(expect.arrayContaining([other, chosen]));
+    for (const chosen of await threeIdeas()) {
+      const shown = await card(await chooseIdea(chosen), "ideas");
+      expect(ticked(shown), "the chosen item is ticked").toEqual([chosen]);
+      // The slot takes two items: the card offers the chosen one and one more.
+      expect(idsOf(shown.values.candidates)).toHaveLength(2);
+      expect(idsOf(shown.values.candidates)).toContain(chosen);
+    }
   });
 
-  it("gives the run the ticked item when the person continues, and nothing when the person takes the tick away", async () => {
-    const chosen = await item(IDEA, { level: "organization", id: ORG });
+  it("gives the run the chosen item and no other after an untouched Continue, and nothing when the tick is taken away", async () => {
+    const [, chosen] = await threeIdeas();
     for (const keeps of [true, false]) {
-      const { runId } = await start([{ slotId: "ideas", artifactId: chosen }]);
-      const shown = await card(runId!, "ideas");
-      const has = await itemsAfterContinue(runId!, "ideas", shown, keeps ? shown.selectedRefs : []);
+      const runId = await chooseIdea(chosen);
+      const shown = await card(runId, "ideas");
+      const has = await itemsAfterContinue(runId, "ideas", shown, keeps ? undefined : []);
       expect(has, "after Continue").toEqual(keeps ? [chosen] : []);
     }
+  });
+
+  it("ticks nothing and gives the run nothing when the chosen item is deleted before the card opens", async () => {
+    const [, chosen] = await threeIdeas();
+    const runId = await chooseIdea(chosen);
+    await admin.query(`UPDATE ${S}."objects" SET deleted_at = now() WHERE id = $1`, [chosen]);
+    const shown = await card(runId, "ideas");
+    expect(ticked(shown), "no other item is ticked").toEqual([]);
+    expect(idsOf(shown.values.candidates)).toHaveLength(2);
+    expect(await itemsAfterContinue(runId, "ideas", shown)).toEqual([]);
+  });
+
+  it("ticks nothing when the chosen item has a new revision before the card opens", async () => {
+    const [, chosen] = await threeIdeas();
+    const runId = await chooseIdea(chosen);
+    await admin.query(
+      `INSERT INTO ${S}."representation" (id, org_id, artifact_id, resource_id, revision, form, created_by)
+       VALUES ($1,$2,$3,$4,2,'file','someone')`,
+      [`${chosen}-rev-2`, ORG, chosen, `res-${chosen}`],
+    );
+    await admin.query(
+      `UPDATE ${S}."objects" SET data = jsonb_set(data, '{latestRepresentationRevisionId}', to_jsonb($2::text)) WHERE id = $1`,
+      [chosen, `${chosen}-rev-2`],
+    );
+    const shown = await card(runId, "ideas");
+    expect(shown.values.candidates).toContainEqual(expect.objectContaining({ artifactId: chosen, representationRevisionId: `${chosen}-rev-2` }));
+    expect(ticked(shown), "no item is ticked").toEqual([]);
+  });
+
+  it("leaves a run without a choice as it was: every item the card offers is ticked", async () => {
+    await admin.query(`UPDATE ${S}."objects" SET deleted_at = now() WHERE type = $1`, [`${VOICE}:text`]);
+    const voice = await item(VOICE, { level: "organization", id: ORG });
+    const runId = (await start([])).runId!;
+    const shown = await card(runId, "brandVoice");
+    expect(ticked(shown)).toEqual([voice]);
+    expect(shown.values.selectedRefs).toEqual(shown.values.candidates);
+    expect(await itemsAfterContinue(runId, "brandVoice", shown)).toEqual([voice]);
   });
 
   it("refuses an unreadable item, a misfit and one too many, names it, and creates no run", async () => {

@@ -5,8 +5,13 @@ vi.mock("server-only", () => ({}));
 const resolveCandidates = vi.fn();
 const person = vi.fn();
 
+const flow = vi.hoisted(() => ({ installed: true, readable: true }));
+const readFlow = vi.hoisted(() => vi.fn());
+vi.mock("@cinatra-ai/agents/installed-oas-path", () => ({
+  probeInstalledOasPathForRead: () => ({ path: flow.installed ? "/flow/oas.json" : null, roots: [] }),
+}));
 vi.mock("@/lib/artifacts/context-route-io", () => ({
-  readInstalledOasForPackage: vi.fn(async () => ({})),
+  readInstalledOasForPackage: readFlow,
   resolveCandidates: (input: unknown) => resolveCandidates(input),
   deriveContextPersonForRun: (run: unknown) => person(run),
   contextProjectOfRun: () => undefined,
@@ -41,6 +46,8 @@ const errorOf = async (answer: ReturnType<typeof check>) => ((await answer) as {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  Object.assign(flow, { installed: true, readable: true });
+  readFlow.mockImplementation(async () => (flow.readable ? {} : null));
   person.mockResolvedValue({ principalId: "user-1" });
   resolveCandidates.mockResolvedValue([candidate("a"), candidate("b"), candidate("c")]);
 });
@@ -83,5 +90,19 @@ describe("items chosen when a run is started (cinatra#7756)", () => {
     person.mockResolvedValue(null);
     expect(await errorOf(check([{ slotId: "ideas", artifactId: "a" }]))).toContain("cannot be checked");
     expect(resolveCandidates).not.toHaveBeenCalled();
+  });
+
+  it("lists no slot for an agent without an installed flow, and asks no reader that would log a miss", async () => {
+    flow.installed = false;
+    const { listAgentContextSlots } = await import("../context-start-picks");
+    expect(await listAgentContextSlots("@example/writer-agent")).toEqual([]);
+    expect(readFlow).not.toHaveBeenCalled();
+  });
+
+  it("refuses the start when the slots of the agent cannot be read, and never says that it has none", async () => {
+    flow.readable = false;
+    const { listAgentContextSlots } = await import("../context-start-picks");
+    await expect(listAgentContextSlots("@example/writer-agent")).rejects.toThrow("cannot be read");
+    expect(await errorOf(check([{ slotId: "brandVoice", artifactId: "a" }]))).toContain("the context slots of the agent cannot be read");
   });
 });

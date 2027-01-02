@@ -83,6 +83,7 @@
       "@cinatra-ai/agents/readme-render": ["./packages/agents/src/readme-render.ts"],
       "@cinatra-ai/agents/schema": ["./packages/agents/src/schema.ts"],
       "@cinatra-ai/agents/execution-config": ["./packages/agents/src/execution-config.ts"],
+      "@cinatra-ai/agents/context-start-choice": ["./packages/agents/src/context-start-choice.ts"],
       "@cinatra-ai/agents/run-status": ["./packages/agents/src/run-status.ts"],
       "@cinatra-ai/agents/run-surface-status": ["./packages/agents/src/run-surface-status.ts"],
       "@cinatra-ai/agents/markdown-render-core": ["./packages/agents/src/markdown-render-core.ts"],
