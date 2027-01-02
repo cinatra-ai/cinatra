@@ -1321,6 +1321,45 @@ export async function installExtensionPackageFormAction(input: {
   redirect("/configuration/extensions/installations");
 }
 
+/**
+ * The actor of an update: no role, and the place of the row that is updated.
+ *
+ * The row is found with the administrator's real standing, and that standing is
+ * checked over it, as on the settings page. The role ends here, because the actor
+ * goes on into the dependency batch (see `buildLifecycleActorFromSession`). What goes
+ * on is the row's organization, or none for a row of the whole workspace: with the
+ * administrator's own organization such an update was refused, or made a second row.
+ *
+ * A bundled row stays as it is: it describes the image, and each start writes the
+ * image's version back on it. Its update is an install that overrides it, at the
+ * administrator's own place (static-bundle-anchor.ts). A package without any row is
+ * installed there too.
+ */
+async function buildUpdateActor(
+  session: FormActionSession,
+  packageName: string,
+  refuseArchived: boolean,
+): Promise<Actor> {
+  const own = buildActorEnvelope(session);
+  const { readInstalledExtensionsByPackageName } = await import("./canonical-store");
+  const rows = await readInstalledExtensionsByPackageName(packageName);
+  if (rows.length === 0) return own;
+  const { pickLifecycleTargetRow, assertActorWriteStandingOverRow } = await import(
+    "./lifecycle-target-resolver"
+  );
+  const standing = await buildLifecycleActorFromSession(session, "update", packageName);
+  const row = pickLifecycleTargetRow(rows, standing);
+  assertActorWriteStandingOverRow(standing, row);
+  // An update makes an archived extension active again (cinatra#9267). The page offers
+  // none for it, but a page that was opened before still can. The card asks for its own
+  // row: after "Roll back to bundled" it offers the update of the bundled one.
+  if (refuseArchived && row.status === "archived") {
+    throw new Error(`"${packageName}" is archived. Activate it to update it.`);
+  }
+  if (row.source.type === "bundled") return own;
+  return { ...own, orgId: row.organizationId ?? undefined };
+}
+
 export async function updateExtensionPackageFormAction(input: {
   packageName: string;
   packageVersion: string;
@@ -1329,9 +1368,19 @@ export async function updateExtensionPackageFormAction(input: {
 }): Promise<MarketplaceInstallActionResult | void> {
   "use server";
   const session = await requireAdminSession();
-  // Standing-free envelope by design — see installExtensionPackageFormAction
-  // (the #1039 update path routes through the same dependency batch).
-  const actor = buildActorEnvelope(session);
+  let actor: Actor;
+  try {
+    actor = await buildUpdateActor(session, input.packageName, input.returnTo === "settings");
+  } catch (err) {
+    const { category, reference } = classifyAndLogInstallFailure(
+      "update",
+      input.packageName,
+      input.packageVersion,
+      err,
+    );
+    logMarketplaceFailureForOperator("update", input.packageName, category, err);
+    return { ok: false, category, reference };
+  }
   const result = await updateExtensionPackage(input.packageName, input.packageVersion, actor);
   if (!result.success) {
     // cinatra#685: return the classified category (see install action note).

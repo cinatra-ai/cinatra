@@ -56,6 +56,8 @@ export default defineConfig({
       "src/lib/__tests__/object-tools-team-of-run.integration.test.ts",
       "src/lib/assistant-runtime/__tests__/message-file-rights.integration.test.ts",
       "src/lib/__tests__/extension-lifecycle-lock.integration.test.ts",
+      // cinatra#9267: an update works on the row of the extension, whatever organization is chosen.
+      "src/lib/__tests__/extension-update-row.integration.test.ts",
     ],
     exclude: ["**/node_modules/**"],
     env: {
