@@ -4,7 +4,6 @@ import {
 import {
   buildDeleteAllRowsQuery,
   buildDeleteJsonRowQuery,
-  buildDeleteRowsNotInQuery,
   buildInsertJsonRowQuery,
   buildInsertExtensionLifecycleAuditQuery,
   buildSelectJsonRowsQuery,
@@ -61,6 +60,7 @@ import {
   writeMetadataValueIfGuardTokenHeldInternal,
   writeMetadataValueInternal,
   systemGlobalSkillIdsFromCatalog,
+  installationQueries, pruneCatalog, type InstallationChange,
 } from "@/lib/database-metadata";
 
 // Connection/schema primitives + schema init moved to SYNC LEAF modules
@@ -372,8 +372,8 @@ export function readStoredSkillRowsFromDatabase() {
  * available — what changes is the failure mode when removing a row that
  * still has dependents (loud error, not silent CASCADE).
  */
-
 export function replaceSkillCatalogInDatabase(input: {
+  installation?: InstallationChange;
   skillPackages: Array<{ id: string } & Record<string, unknown>>;
   skills: Array<{ id: string } & Record<string, unknown>>;
   /** Immutable revisions to write ATOMICALLY with this catalog write
@@ -400,6 +400,7 @@ export function replaceSkillCatalogInDatabase(input: {
     // catalog write and a concurrent revoke can each project from their own
     // pre-other snapshot and the later commit wins with a stale answer.
     buildSkillUploadConsentLockQuery(postgresSchema), ...(input.rowGuard ?? []),
+    ...installationQueries(postgresSchema, input.installation),
     // Bump the cross-process generation token IN THIS transaction (#1364).
     buildBumpSkillCatalogGenerationQuery(postgresSchema),
     // UPSERT skill_packages with full identity columns set. The legacy
@@ -417,12 +418,12 @@ export function replaceSkillCatalogInDatabase(input: {
     // DELETE only rows that vanished. With RESTRICT on the co-owner FK, this
     // fails loudly if any vanished package still has co-owners — explicit
     // uninstall paths must clean up the sibling rows first.
-    buildDeleteRowsNotInQuery(postgresSchema, "skill_packages", keptPackageIds),
+    pruneCatalog(postgresSchema, "skill_packages", keptPackageIds),
     ...input.skills.map((row) => buildUpsertJsonRowQuery(postgresSchema, "skills", {
       id: row.id,
       payload: JSON.stringify(row),
     })),
-    buildDeleteRowsNotInQuery(postgresSchema, "skills", keptSkillIds),
+    pruneCatalog(postgresSchema, "skills", keptSkillIds),
     // cinatra#2092 (S5): recompute the DERIVED `allowAnthropicUpload`
     // projection from the consent ledger over the just-upserted rows, then
     // append the reconcile-request row — BOTH inside this same transaction, so

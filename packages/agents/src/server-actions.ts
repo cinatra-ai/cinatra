@@ -18,6 +18,7 @@ import {
   readSkillsCatalog,
   resolveEffectiveSkillAccessPolicy,
 } from "@cinatra-ai/skills";
+import { skillsAsInstalled } from "@cinatra-ai/skills/run-skill";
 import {
   buildActorContextFromPrimitive,
   type ActorRoleHints,
@@ -143,7 +144,7 @@ export async function getSkillsForAgentAction(
     if (!assignedIds || assignedIds.length === 0) return [];
 
     const assignedSet = new Set(assignedIds);
-    return catalog
+    const readable = catalog
       .filter((skill) => assignedSet.has(skill.id))
       .filter((skill) => {
         try {
@@ -159,7 +160,8 @@ export async function getSkillsForAgentAction(
         } catch {
           return false;
         }
-      })
+      });
+    return (await skillsAsInstalled(readable, actor.organizationId ?? null))
       .map((skill) => ({
         id: skill.id,
         name: skill.name,

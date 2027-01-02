@@ -162,6 +162,44 @@ export function buildBumpSkillCatalogGenerationQuery(schema: string) {
   );
 }
 
+export type InstallationChange = {
+  installId: string;
+  skills: readonly { id: string }[];
+} | { removePackage: string };
+
+/** Writes the skills of one installation, or removes those of every installation of a package. */
+export function installationQueries(schema: string, change?: InstallationChange) {
+  if (!change) return [];
+  const namespace = `"${schema.replaceAll('"', '""')}"`;
+  const table = `${namespace}."skill_installation_entries"`;
+  if ("removePackage" in change) {
+    return [{
+      text: `DELETE FROM ${table} WHERE install_id IN
+        (SELECT id FROM ${namespace}."installed_extension" WHERE package_name = $1)`,
+      values: [change.removePackage],
+    }];
+  }
+  return [
+    { text: `DELETE FROM ${table} WHERE install_id = $1`, values: [change.installId] },
+    ...change.skills.map(skill => ({
+      text: `INSERT INTO ${table} (install_id, skill_id, payload) VALUES ($1,$2,$3)`,
+      values: [change.installId, skill.id, JSON.stringify(skill)],
+    })),
+  ];
+}
+
+// Removes the shared rows that are in neither the new catalog nor an installation. The
+// database refuses it while a row of another table still needs one of them.
+export function pruneCatalog(schema: string, table: "skills" | "skill_packages", ids: string[]) {
+  const namespace = `"${schema.replaceAll('"', '""')}"`;
+  return {
+    text: `DELETE FROM ${namespace}."${table}" c WHERE c.id <> ALL($1::text[])
+      AND NOT EXISTS (SELECT FROM ${namespace}."skill_installation_entries" e
+        WHERE ${table === "skills" ? "e.skill_id" : "e.payload->>'packageId'"} = c.id)`,
+    values: [ids],
+  };
+}
+
 /** What a catalog write fails with when another writer committed since its snapshot. */
 export const SKILL_CATALOG_MOVED = "cinatra.skill_catalog_moved";
 

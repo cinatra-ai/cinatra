@@ -86,6 +86,19 @@ function escapeAttribute(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
+/**
+ * Text as element content: every special character is escaped, and an entity
+ * the author wrote (`&amp;`, `&copy;`) stays that entity, as in markdown.
+ */
+function escapeText(value: string): string {
+  return value
+    .replace(/&(?!(?:#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function buildSanitizingMarked(options: { demoteHeadings: boolean }): Marked {
   const marked = new Marked({ gfm: true, breaks: false, pedantic: false });
   marked.use({
@@ -128,6 +141,10 @@ function buildSanitizingMarked(options: { demoteHeadings: boolean }): Marked {
         return safeSrc
           ? `<img src="${escapeAttribute(safeSrc)}"${altAttr}${titleAttr} loading="lazy" referrerpolicy="no-referrer" />`
           : `<span class="text-muted-foreground">[image]${text ? ` ${escapeAttribute(text)}` : ""}</span>`;
+      },
+      // Text inside inline HTML is escaped like every other text.
+      text(this: RendererThis, token: { text: string; tokens?: Token[] }): string {
+        return token.tokens ? this.parser.parseInline(token.tokens) : escapeText(token.text);
       },
       // Raw HTML passthrough is disabled COMPLETELY — an author cannot inject
       // any markup this renderer does not itself emit.

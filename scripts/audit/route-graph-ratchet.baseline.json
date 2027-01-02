@@ -5,7 +5,7 @@
     "/api/mcp": 1346,
     "/chat": 1475,
     "/api/a2a": 1354,
-    "/api/llm-bridge": 1364
+    "/api/llm-bridge": 1366
   },
   "absorbs": {
     "/api/a2a": {
@@ -15,10 +15,10 @@
       "pr": 5921
     },
     "/api/llm-bridge": {
-      "from": 1356,
-      "to": 1364,
-      "reason": "Issue 5902 (the component files of the host and of the SDK UI are the stock shadcn files). A stock file holds one component, and a composition of the application leaves the stock file, so component modules that this route reached before now import files of their own: packages/sdk-ui/src/ui/input-group.tsx with textarea.tsx (from the stock command) and switch.tsx (from the prompt field); src/components/bounded-overlays.tsx with ui/dropdown-menu.tsx and ui/popover.tsx (from the field renderers of packages/agents and the client manager of packages/mcp-server); src/components/tabs-list-row.tsx (from the agent instance navigation); src/components/ui/spinner.tsx (from the review gate states). The importers were on this route before this change and no module of behaviour is new; no import form keeps a component file off the route while its importer stays on it. Measured by scripts/audit/route-graph-ratchet.mjs with the pinned extensions cloned, on the merge of this change with origin/main at 2e0f102b: +8 over the main ceiling of 1356. At that commit main reaches its ceiling exactly on this route.",
-      "pr": 5921
+      "from": 1364,
+      "to": 1366,
+      "reason": "Issue 6470 (Allow on a stop for held calls). The route reaches the actions that answer a run's decision, and Allow there is the first code of the app that lets a held call of a run through to its tool. So three modules are reached for the first time: src/lib/connector-instance-pending-call-executor.ts (the release of one call), src/lib/connector-instance-pending-call-decision-token.ts (which that module uses for a call of a chat) and src/lib/run-held-call-frame.ts (whom the call is made for). They are loaded only when a person allows such calls. Main stood one below the ceiling, so the raise is 2.",
+      "pr": 0
     },
     "/api/mcp": {
       "from": 1338,

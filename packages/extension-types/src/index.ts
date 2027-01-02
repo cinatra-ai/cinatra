@@ -393,7 +393,12 @@ export interface ExtensionTypeHandler {
       };
     },
   ): Promise<void>;
-  update(ref: PackageRef, actor: Actor): Promise<void>;
+  /** `rowOwnership`: the anchor of the installation that is updated, which is not always the actor's organization. */
+  update(
+    ref: PackageRef,
+    actor: Actor,
+    options?: { rowOwnership?: { ownerLevel: string; ownerId: string | null; organizationId: string | null } },
+  ): Promise<void>;
   /** `force`: a force delete, which has already deleted the runs. The caller still
    *  has to clean up after them, so a step that is new here must not stop it. */
   uninstall(ref: PackageRef, actor: Actor, options?: { force?: boolean }): Promise<void>;

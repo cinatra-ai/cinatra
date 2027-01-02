@@ -298,7 +298,7 @@ describe("dispatcher host-install ordering + rollback", () => {
       },
     ];
     const handler = makeHandler("skill");
-    (handler.update as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("native swap boom"));
+    (handler.update as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("native swap boom"));
     extensionRegistry.register(handler);
     fireExtensionActivate.mockResolvedValue({ finalized: true, activated: false, reason: "metadata-only-kind" });
 
@@ -310,6 +310,8 @@ describe("dispatcher host-install ordering + rollback", () => {
     // forward re-install of the CAPTURED PRIOR version (0.9.0).
     expect(fireExtensionActivate).toHaveBeenNthCalledWith(1, "@v/upd-skill", "org-1", "2.0.0");
     expect(fireExtensionActivate).toHaveBeenNthCalledWith(2, "@v/upd-skill", "org-1", "0.9.0");
+    // The prior version's skills go back with it.
+    expect(vi.mocked(handler.update).mock.calls.map(([ref]) => ref.version)).toEqual(["2.0.0", "0.9.0"]);
     // The previously-working row is never deleted.
     expect(_internalDeleteInstalledExtension).not.toHaveBeenCalled();
     expect(rows.find((r) => r.id === "iext_prior")).toBeDefined();

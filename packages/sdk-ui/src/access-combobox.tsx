@@ -1008,7 +1008,7 @@ function AccessComboboxMultiSelect({
           <span className="text-foreground whitespace-nowrap">{parts.name}</span>
         </span>
         {state.impliedNote && (
-          <span className="ml-auto text-xs italic text-muted-foreground whitespace-nowrap">
+          <span data-hint="" className="ml-auto text-xs text-muted-foreground whitespace-nowrap">
             {state.impliedNote}
           </span>
         )}
