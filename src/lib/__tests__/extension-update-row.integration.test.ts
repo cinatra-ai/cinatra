@@ -307,7 +307,7 @@ describe.skipIf(!hasDb)("one press of Update", () => {
     expect(await rows(extra)).toEqual([...before, { ...added, version: "0.6.0" }]);
   });
 
-  it("takes back what it installed beside a bundled row when the extension itself fails after it", async () => {
+  it("takes back the row that it created beside a bundled one when the extension itself fails after it", async () => {
     const name = "@x9267/fails-after";
     const extra = `${name}-extra`;
     const before = await installed(name, WORKSPACE);
