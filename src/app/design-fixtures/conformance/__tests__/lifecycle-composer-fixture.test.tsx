@@ -93,9 +93,8 @@ describe("the conformance harness mount for the review-composer row", () => {
       '[data-conformance-id="chat-composer-primary"]',
     );
     expect(field).not.toBeNull();
-    // §I's primary input is the filled field primitive. The classes are the
-    // shipped component's, chosen by its `primary` declaration — the harness
-    // passes the declaration, not the class.
+    expect(field!.getAttribute("data-slot")).toBe("prompt-field");
+    expect(field!.closest("[data-conversation-composer]")).not.toBeNull();
     const classes = field!.className.split(/\s+/);
     expect(classes).toContain("bg-input/50");
     expect(classes).toContain("border-transparent");

@@ -1,6 +1,7 @@
 // What cancelBackgroundJob does since no job listens for a stop (cinatra#4866):
 // it takes a job that has not started out of the queue. A job that runs stays,
 // and nothing is stored about it. A job with children is not covered here.
+// Below it: what an add with a job id that is used already does (cinatra#7454).
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type FakeJob = { getState: () => Promise<string>; remove: () => Promise<void> };
@@ -42,7 +43,7 @@ vi.mock("@/lib/database", async (original) => ({
   writeMetadataValueToDatabase: h.write,
 }));
 
-import { cancelBackgroundJob } from "@/lib/background-jobs";
+import { BACKGROUND_JOB_NAMES, cancelBackgroundJob, enqueueBackgroundJob } from "@/lib/background-jobs";
 
 let removed: string[];
 function put(id: string, state: string) {
@@ -80,5 +81,31 @@ describe("cancelBackgroundJob", () => {
     expect(await cancelBackgroundJob(" ")).toBe(false);
     expect(await cancelBackgroundJob("nobody")).toBe(false);
     expect(h.write.mock.calls, "A stored mark").toEqual([]);
+  });
+});
+
+describe("enqueueBackgroundJob with a job id that the queue holds already", () => {
+  const add = (id: string, overwriteIfStale?: boolean) =>
+    enqueueBackgroundJob(BACKGROUND_JOB_NAMES.AGENT_BUILDER_EXECUTION, { runId: "run" }, {
+      jobId: id, inheritActorContext: false, ...(overwriteIfStale ? { overwriteIfStale } : {}),
+    });
+
+  // red-first-pin: keeps a job that waits or runs, and a finished one that nobody asked to replace
+  it("takes a finished or failed job away first when the caller asks for it", async () => {
+    put("done", "completed");
+    put("broken", "failed");
+    await add("done", true);
+    await add("broken", true);
+    expect(removed).toEqual(["done", "broken"]);
+  });
+
+  it("keeps a job that waits or runs, and a finished one that nobody asked to replace", async () => {
+    put("waits", "waiting");
+    put("runs", "active");
+    put("done", "completed");
+    await add("waits", true);
+    await add("runs", true);
+    await add("done");
+    expect(removed).toEqual([]);
   });
 });

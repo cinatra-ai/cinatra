@@ -337,6 +337,49 @@ describe("agent_run optional idempotencyKey (cinatra#6285 step 4)", () => {
     installRunTable();
   });
 
+  const TIMED = { kind: "scheduled", runAt: "2099-01-01T10:00", timezone: "UTC" };
+
+  it("refuses a time stated the wrong way for its caller, before a run exists -7454", async () => {
+    expect((await run({ startAt: "2099-01-01T10:00:00Z" }, { chat: true })).error).toMatch(/person is present/);
+    expect((await run({ schedule: TIMED })).error).toMatch(/none is present/);
+    expect((await run({ schedule: { ...TIMED, runAt: "2001-01-01T10:00" } }, { chat: true })).error).toMatch(/over or does not exist/);
+    expect((await run({ schedule: { ...TIMED, runAt: "2099-02-30T10:00" } }, { chat: true })).error).toMatch(/over or does not exist/);
+    const selection = {
+      frequency: "weekly", interval: 1, weekdays: [1], dayOfMonth: 1, monthlyMode: "date", nthWeek: 1,
+      monthlyWeekday: 1, quarterAnchor: "start", yearlyMonth: 1, hour: 9, minute: 0,
+    };
+    const weekly = { kind: "recurring", timezone: "Nowhere/None", selection };
+    expect((await run({ schedule: weekly }, { chat: true })).error).toMatch(/over or does not exist/);
+    expect((await run({ schedule: { kind: "scheduled" } }, { chat: true })).error).toMatch(/cannot|not a schedule/);
+    expect(inserts).toBe(0);
+    const { START_AT_INVALID } = await import("../later-start");
+    expect((await run({ startAt: "invalid" })).error).toBe(START_AT_INVALID);
+  });
+
+  it("keeps the stated time on the run and says that it is not confirmed -7454", async () => {
+    const answer = await run({ schedule: TIMED }, { chat: true });
+    expect(storeMock.createAgentRun.mock.calls[0]?.[0]).toMatchObject({ statedSchedule: TIMED, humanPresent: true });
+    expect(answer).toMatchObject({ scheduleConfirmed: false });
+    expect(await run({}, { chat: true })).not.toHaveProperty("scheduleConfirmed");
+  });
+
+  it("the same key after the stated time has passed still answers the first run, and a new start is refused -7454", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2098-12-31T10:00:00Z"));
+      const first = await run({ idempotencyKey: "stated", schedule: TIMED }, { chat: true });
+      rows[0]!.status = "pending_trigger";
+      vi.setSystemTime(new Date("2099-01-01T10:00:01Z"));
+      expect(await run({ idempotencyKey: "stated", schedule: TIMED }, { chat: true })).toMatchObject({
+        runId: first.runId, status: "pending_trigger", alreadyStarted: true,
+      });
+      expect((await run({ idempotencyKey: "another", schedule: TIMED }, { chat: true })).error).toMatch(/over or does not exist/);
+      expect(inserts).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the same key twice yields one run; the second answer is the first run", async () => {
     const first = await run({ idempotencyKey: "project-7/task-3" });
     rows[0]!.status = "running";

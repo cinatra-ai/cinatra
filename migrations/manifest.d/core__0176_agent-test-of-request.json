@@ -1,0 +1,7 @@
+{
+  "seq": "0176",
+  "file": "core/core__0176_agent-test-of-request.mjs",
+  "summary": "Add the nullable id of the proposal request an agent is tried out for to agent_templates (cinatra#6310). Existing rows remain unchanged.",
+  "destructive": false,
+  "tables": ["agent_templates"]
+}

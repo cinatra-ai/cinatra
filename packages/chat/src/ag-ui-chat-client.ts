@@ -320,6 +320,11 @@ async function foldSseBody(
 
 const GENERIC_TURN_REJECTION = "Chat request failed.";
 
+/** The server's name for the run, on its response to a turn (cinatra#7964). The same literal
+ *  as in the host's `ag-ui-stream-route.ts`, which this module cannot import; a test of the
+ *  route reads it with this client. */
+const RUN_ID_HEADER = "X-Cinatra-Run-Id";
+
 /**
  * The ONE rejection code whose server-supplied reason this client will render.
  *
@@ -406,7 +411,11 @@ export async function streamAssistantTurn(
   const resumeHeaders = options.resumeAuthHeaders?.() ?? {};
 
   let state = initialConversationState();
+  let broken: { err: unknown } | null = null;
+  /** What the last event gave. Null: no event came yet, from the response or from the log. */
+  let last: ConversationViewState | null = null;
   const emit = (event: AgUiEvent, next: ConversationViewState): void => {
+    last = next;
     options.onState(next);
     options.onEvent?.(event, next);
   };
@@ -477,16 +486,49 @@ export async function streamAssistantTurn(
     ) {
       return await resumeOnce(state.runId).catch(() => state);
     }
-    return state;
+    if (last || options.signal.aborted) return state;
   } catch (err) {
     if (options.signal.aborted) throw err; // user abort / thread switch
     // Mid-run transport drop — resume from the durable run-stream tail.
     const runId = state.runId;
-    if (!runId) throw err;
-    return await resumeOnce(runId).catch(() => {
-      throw err; // surface the ORIGINAL transport failure
-    });
+    if (runId) {
+      return await resumeOnce(runId).catch(() => {
+        throw err; // surface the ORIGINAL transport failure
+      });
+    }
+    if (last || !response.headers.has(RUN_ID_HEADER)) throw err;
+    broken = { err };
   }
+  // NO EVENT AT ALL (cinatra#7964). A response that names its run says that the server took
+  // the turn. To ask again would start a second answer, so the page reads the log of that
+  // run first.
+  const runId = response.headers.get(RUN_ID_HEADER);
+  const read = runId ? await resumeOnce(runId).then(() => last, () => last) : null;
+  options.signal.throwIfAborted();
+  // The log gave nothing either, whether it refused, broke or closed. A broken connection
+  // stays what it was, so the caller asks the turn again.
+  if (!runId || !read) throw broken ? broken.err : new Error(GENERIC_TURN_REJECTION);
+  if (read.status === "error") return read;
+  const ended = read.status === "finished";
+  // A card that every layout draws is an answer without words.
+  if (ended && turnCarriesLifecycleItems({ dataParts: read.dataParts, parts: read.message.parts })) return read;
+  // The log keeps about its last 1000 events, and each piece of text is one. So a long answer
+  // has lost its start there, and words with it: what is left is not the answer.
+  if (read.runId) {
+    // A part with words stays as it is, like a stream that breaks after its first event: the
+    // page hides the words of a message that has an error.
+    if (read.message.content.trim()) return read;
+    // The server stops an answer whose connection broke. Its log can then have an end and
+    // nothing for the person.
+    if (ended && !broken) return read;
+  }
+  // A part without words would be an empty message. A card that it holds stays beside the error.
+  const failed: AgUiEvent = {
+    type: "RUN_ERROR", threadId: options.threadId, runId, message: GENERIC_TURN_REJECTION, timestamp: Date.now(),
+  };
+  const end = agUiReduce(read, failed);
+  emit(failed, end);
+  return end;
 }
 
 // ---------------------------------------------------------------------------

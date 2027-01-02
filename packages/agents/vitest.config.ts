@@ -292,6 +292,10 @@ export default defineConfig({
         root,
         "packages/agent-ui-protocol/src/renderable-views/chart.ts",
       ),
+      "@cinatra-ai/agent-ui-protocol/renderable-views/trigger-schedule-proposal-view": path.join(
+        root,
+        "packages/agent-ui-protocol/src/renderable-views/trigger-schedule-proposal-view.ts",
+      ),
       "@cinatra-ai/agent-ui-protocol/renderable-views": path.join(
         root,
         "packages/agent-ui-protocol/src/renderable-views/index.ts",
@@ -401,6 +405,7 @@ export default defineConfig({
     setupFiles: [
       path.join(root, "vitest/setup-focus-scope-timer.ts"),
       path.join(root, "tests/mock-extension-database-lock.ts"),
+      path.join(root, "tests/mock-ordinary-agent-run.ts"),
     ],
     // Several suites do an in-body `await import("../mcp/handlers")` (deferred so
     // `vi.mock(...)` is set up first). That dynamic import pulls the heavy agents

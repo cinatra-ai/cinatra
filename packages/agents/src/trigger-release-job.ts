@@ -570,7 +570,7 @@ export async function runAgentRunTriggerReleaseJob(
   try {
     await enqueueAgentRun(
       { runId: data.runId },
-      { jobId: `agent-builder-${data.runId}` },
+      { jobId: `agent-builder-${data.runId}`, overwriteIfStale: true },
     );
   } catch (err) {
     if (!isScopeDenial(err)) throw err;

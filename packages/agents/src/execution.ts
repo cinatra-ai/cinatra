@@ -42,7 +42,7 @@ import { runSkillAutosaveOnRunCompletion } from "./skill-autosave";
 import { isTriggerReleased } from "./trigger-gate";
 // cinatra#2523, cinatra#6940: the setup-success hand-off asks, under the trigger
 // claim, whether the user has already answered "When should this run?".
-import type { TriggerRecord } from "./trigger-store";
+import { readRunTriggerByRunId, type TriggerRecord } from "./trigger-store";
 import { withTriggerClaim, TriggerClaimUnavailableError } from "./trigger-claim";
 // cinatra#2484: the declared-type guard rides the resolver module — same
 // import, no extra first-party module in the locked routes' reachable graph.
@@ -50,7 +50,10 @@ import {
   resolveTemplateInputSchema,
   assertValuesMatchDeclaredObjectTypes,
   assertUnsatisfiableHiddenInputs,
+  isEmptyDeclaredValue,
+  openRequiredInputs,
 } from "./input-schema-resolver";
+export { setupFieldIsAlreadyAnswered } from "./input-schema-resolver";
 import { resolveSkillIdsForRecordedChoice } from "@/lib/agent-run-actor-resolve";
 import { getAssignedSkillIdsForAgent } from "@/lib/agents-store";
 import { snapshotSkillsAtRunStart } from "@/lib/agent-run-skills-used";
@@ -653,6 +656,7 @@ import type { SendFence } from "./run-status";
 import {
   persistStepSnapshots,
   writeStepSnapshotRow,
+  type StepSnapshotRow,
   scrubWayflowHistoryCredentials,
   snapshotNodesMetadata,
   stripStepSnapshotClaims,
@@ -2442,14 +2446,6 @@ function lastAgentResponseText(
  * The value is returned with surrounding whitespace trimmed and nothing else
  * changed: no label is invented around it.
  */
-function isEmptyDeclaredValue(value: unknown): boolean {
-  if (value === null || value === undefined) return true;
-  if (typeof value === "string") return value.trim().length === 0;
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "object") return Object.keys(value as object).length === 0;
-  return false;
-}
-
 export function declaredOutputsResponseText(
   endNodeOutputs: Record<string, unknown> | null,
 ): string {
@@ -2491,7 +2487,7 @@ export function runAnswerText(
  * started (its `onLegStarted`). Besides that caller only `handleResumedLegTaskState` below uses
  * this function, for the resume roads that record; every other road calls `handleWayflowTaskState` itself and records nothing. When `leg` is present, the answer is final and the handler
  * RETURNS, this records that the leg ended (`recordExecutionLegEnded`); a throw records nothing.
- * A stop for held calls ends no leg (cinatra#6469): the outputs of its finished steps are not stored yet.
+ * A stop for held calls records no end of its leg yet (cinatra#6469).
  */
 export async function handleFirstDispatchTaskState(args: HandleWayflowTaskStateArgs & { mayRecordEnd?: () => boolean }): Promise<void> {
   let receiptNotStored = false;
@@ -2560,6 +2556,8 @@ export async function handleResumedLegTaskState(args: HandleWayflowTaskStateArgs
  * cinatra#6469: the one place that reads a stop for held calls, for every road that hands over an answer. The stop is recorded
  * for the leg and the attempt the answer belongs to, or the run ends as failed; it is never an ordinary pause. Read is the
  * claim of the last agent message, where the runtime puts it. The caller is told what became of the stop (`onStopForHeldCalls`).
+ * What the finished steps handed over is stored first, as at every pause: also when the run ends here or a person has ended it,
+ * but not from a late report. An answer whose leg is not known cannot be told from a late one and stores nothing.
  */
 async function handleStopForHeldCalls(args: HandleWayflowTaskStateArgs): Promise<void> {
   const { runId, run, fromStatus, task, authority } = args;
@@ -2569,6 +2567,11 @@ async function handleStopForHeldCalls(args: HandleWayflowTaskStateArgs): Promise
   // A first dispatch made its attempt itself: when it names none, none was sent. A resume sent the one it claimed or read.
   const attemptId = args.attemptGeneration !== undefined ? args.attemptId ?? null : args.claimedGate?.executionAttemptId ?? run.executionAttemptId ?? null;
   const attemptGeneration = args.attemptGeneration ?? run.resetGeneration ?? 0;
+  if (leg !== null) {
+    const outputs = { runId, orgId: run.orgId, history, write: (row: StepSnapshotRow) => writeStepSnapshotRow(row, { stop: { attemptGeneration, leg } }) };
+    await persistStepSnapshots(outputs);
+    await persistSegmentReceipt(outputs);
+  }
   let became = "recorded" as HeldCallsStopOutcome;
   try {
     await recordStopOrTryLater({ runId, attemptId, attemptGeneration },
@@ -4336,29 +4339,6 @@ export async function assertOrchestratorReady(
 // ---------------------------------------------------------------------------
 
 /**
- * cinatra#3582 — IS THIS REQUIRED FIELD ALREADY ANSWERED?
- *
- * The setup loop used to read KEY PRESENCE alone, so a run created with
- * `brief: ""` had nothing pending: it never parked, never asked, and dispatched
- * with an empty brief that failed at the agent's first step. Presence is not an
- * answer — a blank value is the same silence an absent key is, read with the
- * file's own `isEmptyDeclaredValue`.
- *
- * A field that declares a `default` IS answered, by that default: the run
- * carries it and the loop must not ask (the same ruling the approval road takes
- * in review-task-actions.ts, cinatra#3452).
- */
-export function setupFieldIsAlreadyAnswered(
-  fieldSchema: Record<string, unknown>,
-  inputParams: Record<string, unknown>,
-  fieldName: string,
-): boolean {
-  if (!Object.prototype.hasOwnProperty.call(inputParams, fieldName)) return false;
-  if (Object.prototype.hasOwnProperty.call(fieldSchema, "default")) return true;
-  return !isEmptyDeclaredValue(inputParams[fieldName]);
-}
-
-/**
  * Does the trigger a run holds when setup ends let the run start now? (cinatra#6940)
  *
  * A disabled or stopped trigger starts nothing, and neither does a recurring
@@ -5028,20 +5008,7 @@ async function runAgentBuilderExecutionJobInner(
   // fields. (GROUPED_SETUP_FORM_RENDERER_ID is imported from ./agent-builder-ids
   // — the single id authority — rather than re-declared locally.)
 
-  const pendingFields = segmentPlan ? [] : requiredFields.filter((fieldName) => {
-    const fieldSchema = properties[fieldName] ?? {};
-    if ((fieldSchema as { "x-hidden"?: boolean })["x-hidden"]) return false;
-    if (
-      setupFieldIsAlreadyAnswered(
-        fieldSchema as Record<string, unknown>,
-        run.inputParams as Record<string, unknown>,
-        fieldName,
-      )
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const pendingFields = segmentPlan ? [] : openRequiredInputs(inputSchema, (run.inputParams ?? {}) as Record<string, unknown>);
 
   const agentOptsIntoGrouped = pendingFields.some((fieldName) => {
     const fieldSchema = properties[fieldName] ?? {};
@@ -5327,6 +5294,12 @@ async function runAgentBuilderExecutionJobInner(
   // orchestrator children, the Run button) reaches this point without it and
   // dispatches byte-identically.
   //
+  // ONE MORE RUN OWES THE STEP (cinatra#7454): one that carries a stated time and
+  // has no trigger row. Nobody has confirmed that time, so the run never starts
+  // without the step, also when no input was missing. A row that did not fire yet
+  // goes through the hand-off too, which arms the run for it. The fire itself, and
+  // "right after setup", go past it.
+  //
   // THE ROW DECIDES, AND ONLY UNDER THE TRIGGER CLAIM (cinatra#6940). A schedule can
   // be set while the setup form is still open. The run is `pending_approval` then,
   // so nothing arms it, and skipping this hand-off because "a row exists" started
@@ -5334,7 +5307,12 @@ async function runAgentBuilderExecutionJobInner(
   // beside it can show a time that is already replaced. A save, a delete, a stop and
   // the schedule's own fire all decide under the same claim, so each comes wholly
   // before this hand-off, and the row it left decides, or wholly after it.
-  if (data.resumedFromSetup === true) {
+  let owesStatedSchedule = false;
+  if (!segmentPlan && run.statedSchedule != null) {
+    const row = await readRunTriggerByRunId(runId);
+    owesStatedSchedule = row === null || (row.triggerType !== "immediate" && row.releasedAt === null);
+  }
+  if (data.resumedFromSetup === true || owesStatedSchedule) {
     const setupEnd: { runGoesOn?: boolean } = {};
     try {
       await withTriggerClaim(runId, async (live) => {

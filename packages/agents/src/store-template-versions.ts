@@ -626,6 +626,7 @@ export function serializeTemplate(input: CreateAgentTemplateInput) {
     ownerLevel: input.ownerLevel ?? null,
     ownerId: input.ownerId ?? null,
     installedFor: input.installedFor ?? null,
+    testOfRequest: input.testOfRequest ?? null,
     creatorId: input.creatorId ?? null,
     name: input.name,
     description: input.description ?? null,
