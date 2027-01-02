@@ -24,7 +24,10 @@
     {"item": "@cinatra-ai/crm-connector: crm_list_search", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/drupal-mcp-connector: drupal_instances_list", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/drupal-mcp-connector: drupal_node_create_draft_revision", "issue": "cinatra#6435"},
+    {"item": "@cinatra-ai/drupal-mcp-connector: drupal_node_get", "issue": "cinatra#6435"},
+    {"item": "@cinatra-ai/drupal-mcp-connector: drupal_node_list", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/drupal-mcp-connector: drupal_node_publish", "issue": "cinatra#6435"},
+    {"item": "@cinatra-ai/drupal-mcp-connector: drupal_node_read_for_edit", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/drupal-mcp-connector: drupal_node_update", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/drupal-mcp-connector: drupal_status", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/email-connector: email_send", "issue": "cinatra#6435"},
@@ -42,6 +45,8 @@
     {"item": "@cinatra-ai/media-feeds-connector: media_feed_youtube_list", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/twenty-connector: twenty_instances_list", "issue": "cinatra#6435"},
     {"item": "@cinatra-ai/twenty-connector: twenty_status", "issue": "cinatra#6435"},
-    {"item": "@cinatra-ai/wordpress-mcp-connector: wordpress_site_tool_write", "issue": "cinatra#6435"}
+    {"item": "@cinatra-ai/wordpress-mcp-connector: wordpress_site_tool_call", "issue": "cinatra#6435"},
+    {"item": "@cinatra-ai/wordpress-mcp-connector: wordpress_site_tool_write", "issue": "cinatra#6435"},
+    {"item": "@cinatra-ai/wordpress-mcp-connector: wordpress_site_tools_list", "issue": "cinatra#6435"}
   ]
 }
