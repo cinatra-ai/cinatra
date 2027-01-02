@@ -935,7 +935,28 @@ def _body(text: str) -> tuple:
 
 
 _WITH_STATUS = '{"title": "New", "status": "draft"}'
-_STATUS_RUN = {**_RUN, "outsideCalls": [{**_RUN["outsideCalls"][0], "input": {"to": "room", "body": json.loads(_WITH_STATUS)}}]}
+
+
+def _expecting(*bodies) -> dict:
+    """The run, expecting one call of "send" for each body."""
+    first = _RUN["outsideCalls"][0]
+    return {**_RUN, "answers": ["yes"] * len(bodies),
+            "outsideCalls": [{**first, "input": {"to": "room", "body": body}} for body in bodies]}
+
+
+def _writes(body: str) -> dict:
+    return {"send": {"to": "room", "body": body}}
+
+
+def _case(written: str, shown: dict, sent: str, expected=None) -> tuple:
+    return (_expecting(sent if expected is None else expected),
+            _record(stop=json.dumps(shown), after=_body(sent)), _writes(written))
+
+
+_STATUS_RUN = _expecting(json.loads(_WITH_STATUS))
+_UMLAUT = {"note": "\u00dcbersicht", "page": "\u00c4rger"}
+_TWICE = [*_record(stop=json.dumps({"body": "one"}), after=_body("one"))[:-1],
+          ("stop", json.dumps({"body": "two"})), *_body("two"), ("end", "completed")]
 
 
 @pytest.mark.parametrize(
@@ -945,6 +966,17 @@ _STATUS_RUN = {**_RUN, "outsideCalls": [{**_RUN["outsideCalls"][0], "input": {"t
         pytest.param(_RUN, _record(stop='{"title": "New"}'), _PUT_TOGETHER, None, id="a text the step puts together"),
         pytest.param(_STATUS_RUN, _record(stop=json.dumps({"body": _WITH_STATUS}), after=_body(_WITH_STATUS)),
                      _WRITTEN, None, id="a status field the scenario expects"),
+        pytest.param(*_case("{{ count }}", {"count": 7}, "7"), None, id="a whole number as text"),
+        pytest.param(*_case("p-{{ x }}{# {{ y }} #}", {"x": "one"}, "p-one"), None, id="fixed text around a value"),
+        pytest.param(*_case('{"note": "\u00dcbersicht", "page": {{ page | tojson }}}', {"page": "\u00c4rger"},
+                            json.dumps(_UMLAUT), _UMLAUT), None, id="an umlaut in fixed JSON text"),
+        pytest.param({**_RUN, "steps": {**_RUN["steps"], "slot": {"answer": {}}}},
+                     _record(before=(("call", "slot", None, None),)), _WRITTEN, None, id="a context slot"),
+        pytest.param(_expecting("one", "two"), _TWICE, _writes("{{ body }}"), None, id="two calls of one step"),
+        pytest.param(*_case("p-{{ x }}", {"x": "two"}, "p-one"), "does not carry",
+                     id="fixed text around another value"),
+        pytest.param(*_case("{{ x | upper }}", {"x": "one"}, "ONE"), "a form the host does not read",
+                     id="a form the host refuses"),
         pytest.param(_RUN, _record(before=(_call(),), after=()), _WRITTEN, "before a person's answer",
                      id="the write before the stop"),
         pytest.param(_RUN, _record(before=(_call(step="early"),)), _WRITTEN, "before a person's answer",
@@ -978,6 +1010,25 @@ def test_the_reading_of_a_recorded_run(scenario, record, written, problem):
         assert problems == []
     else:
         assert any(problem in found for found in problems), problems
+
+
+@pytest.mark.skipif(AgentSpecLoader is None, reason="wayflowcore not installed (run inside the wayflow image)")
+@pytest.mark.parametrize(
+    ("header", "path", "step", "answers"),
+    [
+        pytest.param("X-Cinatra-Step-Node", "/api/agents/passthrough", "send", [{"n": 1}, {"n": 2}],
+                     id="two calls of one step"),
+        pytest.param("X-Cinatra-Context-Node", "/api/context-resolve", "slot", [{"n": 3}], id="a context slot"),
+    ],
+)
+def test_the_stand_in_answers_a_step_by_the_id_its_call_carries(header, path, step, answers):
+    import httpx  # wayflowcore brings it
+
+    calls = [{"step": "send", "tool": "made_up_send", "answer": {"n": n}} for n in (1, 2)]
+    stand_in = run_scenario.StandIn({"steps": {"slot": {"answer": {"n": 3}}}, "outsideCalls": calls})
+    request = lambda: httpx.Request("POST", "http://host.invalid" + path, headers={header: step}, json={})
+    assert [stand_in.answer(request()).json() for _ in answers] == answers
+    assert [recorded[1] for recorded in stand_in.record] == [step] * len(answers)
 
 
 @pytest.mark.skipif(

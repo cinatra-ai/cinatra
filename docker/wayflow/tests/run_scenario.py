@@ -5,18 +5,21 @@ A pack carries the run as ``test/run-scenario.json``:
   start         the values the run starts with (``cinatra_run_id`` is added)
   answers       what a person answers, one text for each stop, in order
   steps         by step id, what a step that calls Cinatra gets back: ``answer``,
-                and ``tool`` for a fixed tool call
+                and ``tool`` for a fixed tool call; a context step goes by its
+                context node id
   outsideCalls  the calls that leave Cinatra, in order: ``step``, ``tool``,
                 ``input`` and ``answer``; an object or a list in ``input``
-                also stands for the JSON text of it
+                also stands for the JSON text of it; a step with more than one
+                entry gets their answers in order
 
 The flow is mounted in the runtime's own app and only the network is replaced.
 ``run`` records each request of a step with its tool and input and each stop
 with its text, and ``judge`` reads that record:
 
   - no outside call is made before a person's answer;
-  - the stop a person answered last before an outside call carries each value
-    that goes out, except the ones the step writes as they are;
+  - the input of an outside call is what the step's written input makes of the
+    values of the stop a person answered last before it, filled as the host
+    fills it (a literal stands for itself);
   - the outside calls are the expected ones, with exactly their values, each
     once, and none carries a status field that the scenario does not expect;
   - every other call is one the scenario answers;
@@ -26,8 +29,8 @@ An outside call is a call by a step, or of a tool, that ``outsideCalls`` names.
 Nothing here reads which step publishes, so a stop that moves is still read.
 
 Not read: what happens inside a model step (a stand-in answers for the model),
-what Cinatra does with a call or an answer, how a card looks, and a value that a
-stop shows only inside a sentence.
+what Cinatra does with a call or an answer, how a card looks, and any value of a
+stop that is not a JSON object.
 """
 from __future__ import annotations
 
@@ -36,7 +39,7 @@ import re
 import shutil
 import warnings
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, List
 
 SCENARIO = Path("test") / "run-scenario.json"
 
@@ -73,32 +76,87 @@ def _same(sent: Any, expected: Any) -> bool:
     return type(sent) is type(expected) and sent == expected
 
 
-def _members(node: Any) -> List[Any]:
-    """The values directly inside an object, a list or a JSON text."""
-    inner = _json(node) if isinstance(node, str) else node
-    if isinstance(inner, dict):
-        return list(inner.values())
-    return inner if isinstance(inner, list) else []
+# The host's reading of a step's written input (``reviewedValue`` in
+# packages/agents/src/run-action-decision-consumption.ts): a comment falls away, ``{{ name }}`` takes a text or a whole
+# number, ``{{ name | tojson }}`` takes JSON, and no other template form is read.
+_TEMPLATE = re.compile(r"\{#[\s\S]*?#\}|\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\|\s*tojson\s*)?\}\}|\{[{%#]")
 
 
-def _values(node: Any) -> Iterator[Any]:
-    """``node`` and every value inside it, also inside a JSON text."""
-    yield node
-    for member in _members(node):
-        yield from _values(member)
+class _Unread(Exception):
+    """A written form the host refuses."""
 
 
-def _shown(value: Any, stop: str, template: Any) -> bool:
-    """Whether the stop carries ``value``: as it is, or member by member where the
-    step writes a JSON text of its own around the values the stop shows."""
-    if any(_same(value, other) for other in _values(stop)):
-        return True
-    written = template if isinstance(template, str) else "" if template is None else json.dumps(template)
-    literal = re.sub(r"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}", "", written, flags=re.S).strip()
-    members = _members(value)
-    return bool(literal and members) and all(
-        _shown(member, stop, template) or json.dumps(member) in literal for member in members
-    )
+def _exact(value: Any) -> str:
+    return json.dumps(value, sort_keys=True)
+
+
+def _made(written: Any, sent: Any, values: Dict[str, Any]) -> bool:
+    """Whether ``sent`` is what the written form makes of ``values``."""
+    if isinstance(written, list):
+        return isinstance(sent, list) and len(sent) == len(written) and all(
+            _made(piece, value, values) for piece, value in zip(written, sent)
+        )
+    if isinstance(written, dict):
+        return isinstance(sent, dict) and sent.keys() == written.keys() and all(
+            _made(piece, sent[key], values) for key, piece in written.items()
+        )
+    if not isinstance(written, str):
+        return _exact(sent) == _exact(written)
+    forms: set = set()
+    missing: List[str] = []
+
+    def take(match: "re.Match[str]") -> str:
+        found, name = match.group(0), match.group(1)
+        if name is None:
+            if found.startswith("{#") and len(found) > 2:
+                return ""
+            raise _Unread
+        if name not in values:
+            missing.append(name)
+            return ""
+        value = values[name]
+        if match.group(2) is not None:
+            forms.add("json")
+            return json.dumps(value)
+        forms.add("text")
+        if isinstance(value, str):
+            return value
+        if type(value) is int or (isinstance(value, float) and value.is_integer()):
+            return str(int(value))
+        raise _Unread
+
+    text = _TEMPLATE.sub(take, written)
+    if missing:
+        return False
+    if "json" not in forms:
+        return isinstance(sent, str) and sent == text
+    if "text" in forms or not isinstance(sent, str):
+        raise _Unread
+    try:
+        released = json.loads(text)
+    except ValueError as error:
+        raise _Unread from error
+    try:
+        came = json.loads(sent)
+    except ValueError:
+        return False
+    return _exact(came) == _exact(released)
+
+
+def _not_carried(written: Any, sent: Any, stop: str) -> List[str]:
+    """What of a sent input is not what the step's written input makes of the values the stop shows."""
+    values = _json(stop)
+    values = values if isinstance(values, dict) else {}
+    if not (isinstance(written, dict) and isinstance(sent, dict) and written.keys() == sent.keys()):
+        written, sent = {"input": written}, {"input": sent}
+    found = []
+    for name, piece in written.items():
+        try:
+            if not _made(piece, sent[name], values):
+                found.append(f"sends {name}, which the stop answered before it does not carry")
+        except _Unread:
+            found.append(f"writes {name} in a form the host does not read")
+    return found
 
 
 def _status_fields(node: Any, path: str = "") -> set:
@@ -143,15 +201,7 @@ def judge(scenario: Dict[str, Any], record: List[tuple], written: Dict[str, Any]
                 if shown is None:
                     problems.append(f"{step} calls {tool} before a person's answer")
                     continue
-                template = written.get(step)
-                if isinstance(sent, dict):
-                    pieces = template if isinstance(template, dict) else {}
-                    parts = [(name, value, pieces.get(name)) for name, value in sent.items()]
-                else:
-                    parts = [("input", sent, template)]
-                for name, value, piece in parts:
-                    if piece != value and not _shown(value, shown, piece):
-                        problems.append(f"{step} sends {name}, which the stop answered before it does not carry")
+                problems += [f"{step} {found}" for found in _not_carried(written.get(step), sent, shown)]
             elif step not in steps or steps[step].get("tool") != tool:
                 problems.append(f"{step} makes a call the scenario does not expect (tool {tool})")
     if len(made) != len(expected):
@@ -195,23 +245,21 @@ def _stop_text(result: Dict[str, Any]) -> str:
     return "".join(part.get("text", "") for part in asked[-1]["parts"]) if asked else ""
 
 
-def run(scenario: Dict[str, Any], pack: Path, monkeypatch: Any, root: Path) -> List[tuple]:
-    """Mount a copy of ``pack`` alone under ``root``, run it as the scenario says and record it."""
-    import httpx
-    from starlette.testclient import TestClient
+class StandIn:
+    """Stands in for Cinatra: records the call of each step and answers it as the scenario says."""
 
-    import agent_loader
-    import waiting_calls
+    def __init__(self, scenario: Dict[str, Any]) -> None:
+        self.record: List[tuple] = []
+        self._fixed = {step: entry.get("answer", {}) for step, entry in scenario.get("steps", {}).items()}
+        self._in_order: Dict[str, List[Any]] = {}
+        for call in scenario.get("outsideCalls", []):
+            self._in_order.setdefault(call["step"], []).append(call.get("answer", {}))
 
-    from .test_bridge_declared_failure_no_retry import ATTEST_KEY, _Mounted, _patch_both
+    def answer(self, request: Any) -> Any:
+        import httpx
 
-    copy = root / pack.parent.name / pack.name
-    shutil.copytree(pack / "cinatra", copy / "cinatra")
-    shutil.copy(pack / "package.json", copy / "package.json")
-    record: List[tuple] = []
-    replies = {**scenario.get("steps", {}), **{call["step"]: call for call in scenario.get("outsideCalls", [])}}
+        import waiting_calls
 
-    def host(request: "httpx.Request") -> "httpx.Response":
         # The runtime's own two calls, no step's: this host keeps nothing, and no call waits.
         if request.url.path == "/api/agents/waiting-conversation":
             return httpx.Response(404)
@@ -220,15 +268,39 @@ def run(scenario: Dict[str, Any], pack: Path, monkeypatch: Any, root: Path) -> L
         request.read()
         body = _json(request.content.decode("utf-8", "replace"))
         body = body if isinstance(body, dict) else {}
-        step: Optional[str] = request.headers.get("X-Cinatra-Step-Node")
-        record.append(("call", step or request.url.path, body.get("tool"), body.get("input")))
-        return httpx.Response(200, json=replies.get(step, {}).get("answer", {}))
+        # A context step names itself in a header of its own.
+        step = (
+            request.headers.get("X-Cinatra-Step-Node")
+            or request.headers.get("X-Cinatra-Context-Node")
+            or request.url.path
+        )
+        self.record.append(("call", step, body.get("tool"), body.get("input")))
+        queued = self._in_order.get(step)
+        if queued:
+            return httpx.Response(200, json=queued.pop(0) if len(queued) > 1 else queued[0])
+        return httpx.Response(200, json=self._fixed.get(step, {}))
+
+
+def run(scenario: Dict[str, Any], pack: Path, monkeypatch: Any, root: Path) -> List[tuple]:
+    """Mount a copy of ``pack`` alone under ``root``, run it as the scenario says and record it."""
+    import httpx
+    from starlette.testclient import TestClient
+
+    import agent_loader
+
+    from .test_bridge_declared_failure_no_retry import ATTEST_KEY, _Mounted, _patch_both
+
+    copy = root / pack.parent.name / pack.name
+    shutil.copytree(pack / "cinatra", copy / "cinatra")
+    shutil.copy(pack / "package.json", copy / "package.json")
+    stand_in = StandIn(scenario)
+    record = stand_in.record
 
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
-        lambda *args, **kwargs: real_client(*args, **{**kwargs, "transport": httpx.MockTransport(host)}),
+        lambda *args, **kwargs: real_client(*args, **{**kwargs, "transport": httpx.MockTransport(stand_in.answer)}),
     )
     _patch_both(monkeypatch, attest_key=ATTEST_KEY)
     with warnings.catch_warnings():
