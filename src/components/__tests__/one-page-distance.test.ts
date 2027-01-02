@@ -222,7 +222,8 @@ describe("one distance between a page and the sidebar", () => {
     expect(lists.flatMap(({ constants }) => constants)).not.toContain("PAGE_GUTTER");
   });
 
-  it("is on the sharing section only under a page with a Main of its own", () => {
+  // Which variant of the section has the distance is rendered in connection-sharing-section-external-mcp.test.ts.
+  it("is on the sharing section where the route draws it under a page with a Main of its own, and only there", () => {
     expect(classLists("src/components/extensions/connection-sharing-section.tsx").flatMap(({ classes }) => classes.filter(isSide))).toEqual([]);
     const route = read("src/app/connectors/[vendor]/[slug]/[subroute]/page.tsx");
     expect(route.match(/variant="under-page"/g)).toHaveLength(1);
@@ -252,7 +253,9 @@ describe("one distance between a page and the sidebar", () => {
     expect(Object.fromEntries(centred)).toEqual(Object.fromEntries(Object.entries(LONE_PAGES).map(([file, { columns }]) => [file, columns])));
   });
 
-  it("is there once: nothing inside Main draws a Main of its own, in its file or through another component", () => {
+  // Followed: each component written between <Main> and </Main>, by its name, into the file that defines it. Not seen: a Main
+  // that comes through a prop or as children (`body={<Main>…</Main>}`), and a component that is handed over in a prop.
+  it("is there once: no component written inside a <Main> draws a Main of its own", () => {
     const { tagsOf, isMain } = components();
     const nested = sources.flatMap((file) => {
       const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true);

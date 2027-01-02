@@ -77,6 +77,7 @@ vi.mock("@/components/extensions/connector-sharing-panels", () => ({
 }));
 
 import { ConnectionSharingSection } from "@/components/extensions/connection-sharing-section";
+import { PAGE_GUTTER } from "@/components/layout/main";
 import type { PermissionsPanelProps } from "@cinatra-ai/sdk-ui/permissions-panel";
 import { EXTERNAL_MCP_CONNECTOR_PACKAGE_SENTINEL } from "@/lib/connection-use-gate";
 import { getConnectorDescriptorBySlug } from "@cinatra-ai/connectors-catalog/descriptors.mjs";
@@ -198,6 +199,21 @@ beforeEach(() => {
       ? [{ organizationId: null, accessDeclaration: recommendWorkspace }]
       : [{ organizationId: ORG, accessDeclaration: null }],
   );
+});
+
+describe("ConnectionSharingSection: the distance from the sidebar", () => {
+  // On a tab and on an error page the section stands inside Main, which has the distance.
+  it.each([
+    ["tab", "flex w-full flex-col gap-4"],
+    ["standalone", "flex w-full max-w-3xl flex-col gap-4 pb-10"],
+    ["under-page", `mx-auto box-content flex max-w-3xl flex-col gap-4 pb-10 ${PAGE_GUTTER}`],
+  ] as const)("%s", async (variant, classes) => {
+    listNangoConnectionsByOwner.mockResolvedValue([externalMcpRow]);
+
+    const rendered = await ConnectionSharingSection({ packageId: MCP_SERVERS_PACKAGE, variant });
+
+    expect((rendered as ReactElement<{ className: string }>).props.className).toBe(classes);
+  });
 });
 
 describe("ConnectionSharingSection — a server registered on the MCP Servers Setup tab", () => {
